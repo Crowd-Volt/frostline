@@ -1,6 +1,5 @@
 """Track one screen region on the recorder's app clock and render its frames."""
 
-import argparse
 import hashlib
 import json
 import math
@@ -8,7 +7,6 @@ import os
 import shutil
 import subprocess
 from bisect import bisect_right
-from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -31,43 +29,6 @@ class RegionError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-def add_watch_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "target",
-        metavar="TARGET",
-        help="what to watch: an accessibility label or identifier, or a fixed rectangle X,Y,W,H in points",
-    )
-    parser.add_argument(
-        "--during",
-        required=True,
-        metavar="STEPS",
-        help='the screen commands to run while watching, one after the other, separated by ";" (1 to 12; tap, type, key, swipe, '
-        'gesture (a plan only as --plan-json), wait), e.g. --during \'tap "Settings"; wait "General"\'',
-    )
-    parser.add_argument(
-        "--frames",
-        type=int,
-        default=8,
-        help="2 to 12 evenly spaced samples (default 8)",
-    )
-    parser.add_argument(
-        "--scale",
-        choices=("1", "native"),
-        default="1",
-        help="native crops need a smaller region or fewer samples",
-    )
-    parser.add_argument(
-        "--out",
-        metavar="DIR",
-        help="keep the contact strip (strip.png) and the measured evidence (watch.json) in this directory, which is made as you",
-    )
-    parser.add_argument(
-        "--video",
-        action="store_true",
-        help="also keep the watched window as video.mp4 in --out (video.mkv where ffmpeg is not installed)",
-    )
 
 
 def point_rect(value: object) -> tuple[float, ...]:
@@ -184,19 +145,26 @@ def layer_geometry(
     return positions
 
 
-def analyzed(export: motion.Motion, *words: str) -> dict[str, Any]:
-    """`frostline record analyze` of the take's export, run here as the caller: a missing front or a refusal fails the take"""
+def analyzed(
+    export: Path, *words: str, timeout: float = ANALYZE_TIMEOUT_S
+) -> dict[str, Any]:
+    """`frostline record analyze` of a take's export folder, run here as the caller (a region take, d.record's analyze): a
+    missing front, a refusal or no answer within `timeout` raises"""
     if not os.access(FRONT, os.X_OK):
         raise RegionError(
             "unsupported",
-            f"the kit's front {FRONT} is missing, and record --element reads the region's moves with it (frostline update)",
+            f"the kit's front {FRONT} is missing, and the take's moves are read with it (frostline update)",
         )
-    argv = [str(FRONT), "record", "analyze", str(export.dir), *words, "--json"]
+    argv = [str(FRONT), "record", "analyze", str(export), *words, "--json"]
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=ANALYZE_TIMEOUT_S, check=False
+            argv, capture_output=True, text=True, timeout=timeout, check=False
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired as error:
+        raise RegionError(
+            "timeout", f"record analyze did not answer within {timeout:.1f} s"
+        ) from error
+    except OSError as error:
         raise RegionError(
             "tracking", f"record analyze did not answer: {error}"
         ) from error
@@ -220,10 +188,10 @@ def region_summary(
     export: motion.Motion, lid: int, positions: list[tuple[float, ...] | None]
 ) -> dict[str, Any]:
     element = f"#{lid}"
-    moves = analyzed(export, "--element", element, "--channel", "cx,cy,w,h,opacity")[
-        "moves"
-    ][:12]
-    hitches = analyzed(export, "--stutter", "--element", element)
+    moves = analyzed(
+        export.dir, "--element", element, "--channel", "cx,cy,w,h,opacity"
+    )["moves"][:12]
+    hitches = analyzed(export.dir, "--stutter", "--element", element)
     held = {frame["t_s"] for frame in hitches.get("element_held_frames", [])}
     return {
         "layer": lid,
@@ -496,11 +464,9 @@ def contact_strip(
         "time_scale": timescale,
         "clock": meta.get("clock"),
         "window_ms": round(stop - start, 3),
-        "presented": meta.get("presented"),
         "expected_presented": expected,
         "presentation_basis": basis,
         "frame_exact": False,
-        "missed_presentations": meta.get("missed"),
         "held_strip_samples": count - len({row["i"] for row in picks}),
         "capture_ended_by": meta.get("capture_ended_by"),
         "image": {
@@ -517,15 +483,3 @@ def contact_strip(
         ),
     }
     return result, png
-
-
-def add_parser(
-    sub: argparse._SubParsersAction, ex: Callable[..., dict[str, Any]]
-) -> None:
-    add_watch_arguments(
-        sub.add_parser(
-            "watch",
-            help="observe a changing region and return a timestamped contact strip",
-            **ex("frostline watch Card --during 'tap Settings' --out /tmp/watch1"),
-        )
-    )

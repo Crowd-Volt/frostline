@@ -27,7 +27,6 @@ IO_KINDS = {
     "_prewarm": {"app": "in-dir", "shot": "out-file"},
     "state push": {"app": "app-or-path", "source": "in-file"},
     "frame": {"out": "out-dir"},
-    "motion": {"dir": "out-dir"},
     "record": {"out": "deferred-out-dir"},
     "relaunch": {"app": "app-or-path"},
     "report": {"out": "out-dir", "redact": "in-file"},
@@ -41,7 +40,6 @@ IO_KINDS = {
     },
     "device trust": {"certificate": "in-file"},
     "device untrust": {"certificate": "in-file"},
-    "watch": {"out": "out-dir"},
     "up": {"target": "app-or-path", "app": "app-or-path", "secrets": "env-file"},
     "setup": {
         "xctest_platform": "in-dir",
@@ -154,7 +152,6 @@ REACHES = {
     "logs": {"broker_window": "none", "grep": "none", "run": "run", "service": "none"},
     "look": {"out": "none", "zoom": "none"},
     "mcp": {"device": "device"},
-    "motion": {"dir": "none"},
     "net forward": {"alias": "none", "port": "none", "to": "none"},
     "net probe": {"contains": "none", "url": "none"},
     "record": {
@@ -301,7 +298,6 @@ REACHES = {
         "region": "none",
         "timeout": "none",
     },
-    "watch": {"during": "none", "out": "none", "target": "none"},
 }
 
 # Actions that carry no name a caller chooses: a flag, a count, a constant, help.

@@ -94,7 +94,7 @@ Known limits (0.1 preview) through a laptop context, not over ssh:
 
   - MCP execute and search work for your own devices. Code Mode is on by default. An admin can turn it
     off with --no-code-mode at install, or: echo off | sudo tee /etc/frostline/run
-  - run, gc, watch, artifacts, setup, serve, team, token and device trust|untrust are box-only:
+  - run, gc, artifacts, setup, serve, team, token and device trust|untrust are box-only:
     use ssh, or execute where search lists an operation.
   - The invite's token drives MCP for your own devices. For one device only, make a pinned token on the box
     (frostline token create --name N --scope drive --device D) and log in with it under its own name:

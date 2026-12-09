@@ -140,12 +140,11 @@ class CliTest(unittest.TestCase):
     def test_parser_has_the_new_commands(self):
         import frostline_core as F
         p = F.parser()
-        a = p.parse_args(['motion', 'stop', '/tmp/m'])
-        self.assertEqual((a.cmd, a.action, a.dir), ('motion', 'stop', '/tmp/m'))
-        with self.assertRaises(SystemExit):   # the readers are `record analyze`, in the front
-            p.parse_args(['motion', 'analyze', '/tmp/m'])
-        a = p.parse_args(['record', '/tmp/t', '--slowmo', '8', '--strip'])
-        self.assertEqual((a.slowmo, a.strip), (8, True))
+        for gone in (['motion', 'stop', '/tmp/m'], ['motion', 'analyze', '/tmp/m'], ['watch', 'Card', '--during', 'tap Go']):
+            with self.assertRaises(SystemExit):   # §8 (d): the layer export rides a take; the readers are `record analyze`
+                p.parse_args(gone)
+        a = p.parse_args(['record', '/tmp/t', '--slowmo', '8', '--strip', '--layers'])
+        self.assertEqual((a.slowmo, a.strip, a.layers), (8, True, True))
         a = p.parse_args(['wait', 'Done', '--gone', '--timeout', '5'])
         self.assertTrue(a.gone)
         a = p.parse_args(['look', '--raw', '--diff'])

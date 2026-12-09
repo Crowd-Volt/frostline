@@ -76,12 +76,6 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return nil
 	}
-	if verb.Name == "motion" && len(files) > 0 { // Go's: the export folder the caller names, as a tar
-		if len(files) != 1 || len(specs) != 1 || specs[0] != (wire.FDSpec{Name: "dir", Kind: wire.FDInDir}) {
-			return errFileSlot
-		}
-		return wire.CheckFD(wire.FDInDir, files[0])
-	}
 	if verb.Name == "state push" { // Go's: the file, or the tar of the folder or of stdin, and the app's Info.plist when the app is given by path
 		return checkPushSlots(specs, files)
 	}

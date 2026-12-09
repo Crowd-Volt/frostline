@@ -1,4 +1,4 @@
-"""Code Mode usability (bench 11-24, findings 3 to 7): d.watch shapes, a clock that moves, tap_and_diff settling,
+"""Code Mode usability (bench 11-24, findings 3 to 7): d.record region shapes, a clock that moves, tap_and_diff settling,
 assert_clean reasons, failure messages and the image reason. The guest is node running the real prelude against a real
 Broker (see codemode_bridge.py)."""
 
@@ -31,7 +31,7 @@ EXAMPLES = HERE.parent / "examples" / "run"
 needs_node = unittest.skipUnless(bridge.NODE, "node runs the guest prelude here")
 
 
-class WatchDevice(Device):
+class TakeDevice(Device):
     """a recorder that starts on `record --background` and, at `record --stop`, writes the cropped take of the card fixture"""
 
     def __init__(self, raw: Path, export: motion.Motion, **replies: Reply) -> None:
@@ -61,7 +61,7 @@ class WatchDevice(Device):
 
 
 @needs_node
-class Watch(unittest.TestCase):
+class RecordRegion(unittest.TestCase):
     def setUp(self) -> None:
         scratch = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="fl-uw-"))
@@ -72,32 +72,32 @@ class Watch(unittest.TestCase):
         self.raw = scratch / "raw"
         self.export = card_capture(self.raw)
 
-    def watch(
+    def take(
         self, script: str, capture_images: bool
-    ) -> tuple[int, str, "RUN.Broker", WatchDevice]:
-        device = WatchDevice(self.raw, self.export)
+    ) -> tuple[int, str, "RUN.Broker", TakeDevice]:
+        device = TakeDevice(self.raw, self.export)
         code, out, broker = bridge.run_guest(
             script, device, capture_images=capture_images
         )
         return code, out, broker, device
 
     def test_the_documented_shapes_work(self) -> None:
-        """fl.d.ts documents {target, during}, a rect target and frames; each was refused as 'refused its options'"""
+        """fl.d.ts documents {target, during}, a rect target and frames"""
         for name, script, frames in (
             (
                 "label",
-                'const r = d.watch({target: "Card", during: () => { d.tap("Go") }}); return [r.ok, r.frames]',
+                'const r = d.record({target: "Card", during: () => { d.tap("Go") }}); return [r.ok, r.region.frames]',
                 8,
             ),
             (
                 "rect and frames:30",
-                'const r = d.watch({target: {rect: {x: 10, y: 16, w: 8, h: 8}}, during: () => { d.tap("Go") }, frames: 30});'
-                " return [r.ok, r.frames, r.frames_requested]",
+                'const r = d.record({target: {rect: {x: 10, y: 16, w: 8, h: 8}}, during: () => { d.tap("Go") }, frames: 30});'
+                " return [r.ok, r.region.frames, r.frames_requested]",
                 12,
             ),
         ):
             with self.subTest(name):
-                code, out, broker, device = self.watch(script, capture_images=True)
+                code, out, broker, device = self.take(script, capture_images=True)
                 self.assertEqual(code, 0, out)
                 got = json.loads(out)
                 self.assertEqual(got[:2], [True, frames])
@@ -107,20 +107,22 @@ class Watch(unittest.TestCase):
                 self.assertIn("tap-label", device.verbs)
 
     def test_the_example_runs(self) -> None:
-        device = WatchDevice(self.raw, self.export)
+        device = TakeDevice(self.raw, self.export)
         code, out, _ = bridge.run_guest(
-            (EXAMPLES / "watch-a-region.js").read_text(), device, capture_images=True
+            (EXAMPLES / "record-a-region.js").read_text(), device, capture_images=True
         )
         self.assertEqual(code, 0, out)
-        self.assertEqual(json.loads(out)["requested"], 30)
+        self.assertEqual(
+            json.loads(out), {"frames": 12, "requested": 30, "moves": 1, "missed": None}
+        )
 
-    def test_without_an_image_channel_the_watch_still_measures_and_says_why(
+    def test_without_an_image_channel_the_take_still_measures_and_says_why(
         self,
     ) -> None:
-        """a plain `frostline run` has no image channel: watch refused outright with a message the prelude replaced"""
-        code, out, broker, _ = self.watch(
-            'const r = d.watch({target: "Card", during: () => { d.tap("Go") }});'
-            " return [r.ok, r.image_attached, r.image_reason, r.motion.moves.length > 0]",
+        """a plain `frostline run` has no image channel: the take still measures and says why there is no image"""
+        code, out, broker, _ = self.take(
+            'const r = d.record({target: "Card", during: () => { d.tap("Go") }});'
+            " return [r.ok, r.image_attached, r.image_reason, r.region.motion.moves.length > 0]",
             capture_images=False,
         )
         self.assertEqual(
@@ -128,12 +130,12 @@ class Watch(unittest.TestCase):
         )
 
     def test_a_refusal_says_what_was_refused_not_a_generic_line(self) -> None:
-        code, out, _, _ = self.watch(
-            'try { d.watch({target: "Card", scale: 7, during: () => {}}) } catch (e) { return e.message }',
+        code, out, _, _ = self.take(
+            'try { d.record({target: "Card", scale: 7, during: () => {}}) } catch (e) { return e.message }',
             capture_images=True,
         )
         self.assertIn("scale", out)
-        self.assertNotEqual(out.strip(), "d.watch refused its options")
+        self.assertNotEqual(out.strip(), "d.record refused its options")
 
 
 @needs_node

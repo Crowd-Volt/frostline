@@ -39,7 +39,6 @@ OLDER_CLIENT_CALLS = (
     ["run", "-", "--timeout", "30"],
     ["record", "/home/u/.frostline-remote/out/t", "--seconds", "2"],
     ["test", "flow", "f.yaml", "--env-file", "/home/u/.frostline-remote/sec/s.x/e.env"],
-    ["motion", "stop", "/home/u/.frostline-remote/out/m"],
 )
 
 

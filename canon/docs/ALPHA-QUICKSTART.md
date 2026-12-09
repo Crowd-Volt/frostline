@@ -152,7 +152,7 @@ frostline down --all --wait              # stop them all and check that nothing 
 
 A laptop's `frostline help` lists what runs there, and `frostline help VERB` shows its options. Commands such as
 `status`, `doctor`, `autopsy`, `report` and `frame stats` also run from a laptop. Box-only commands (`run`, `gc`,
-`watch`, `artifacts`, `setup`, `serve`, `team`, `token`, `device trust|untrust` and help topics other
+`artifacts`, `setup`, `serve`, `team`, `token`, `device trust|untrust` and help topics other
 than `team`) print the `ssh` form on refusal. On the box:
 
 ```sh
@@ -184,7 +184,7 @@ animations render every frame. On the box, `frostline help time` has the rules.
 step 10 --out /tmp/frames` (every frame as a PNG), `frostline frame resume`; scripts use `d.frame`. To watch what an
 input does frame by frame: `frame freeze`, `tap 200 400`, `frame step 3`, `look --out f.png`, step again; the input is
 delivered as you step, and the frozen device takes the next one after it has been stepped through. To capture an
-animation as it runs, `record`, `d.watch` and `d.motion` need no freezing. From another machine, with a token, `frame freeze`,
+animation as it runs, `record` and `d.record` need no freezing. From another machine, with a token, `frame freeze`,
 `step`, `resume` and `status` need the admin scope, in the CLI and in `d.frame` alike; `frame stats` needs drive.
 
 **Clean state.** `frostline up MyApp --clear-state` (or `relaunch --clear-state`) erases the app's saved data and

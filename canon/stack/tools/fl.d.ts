@@ -10,7 +10,7 @@
 // Limits. A script stops after 300 s of host time by default: pass --timeout N to frostline run, or timeout to execute, up to 600 s. A run that runs out of time fails with error timeout, and its message gives the timeout it had. A run makes at most 2000 calls.
 // Settling. d.tap, d.type, d.swipe and d.key return as soon as the input is delivered (settled: false), and the screen settles in the background; the next d.look, d.tap, d.wait or other call on that device waits for it, and its reply carries the previous input's effect as previous_input (cmd, settled, settle_ms, effect.navigated, effect.screen_changed, effect.covered). So the screen is never read or tapped while it moves, and the settle overlaps with your own time between calls. Pass settle: true to wait in the call and get effect in its reply, or expect to check the screen in the call. A tap that is not followed by a read in the same script never says whether it did anything: read the next call's previous_input, or pass settle: true.
 // Typing. d.type types key by key by default only when the text is lower-case letters, digits, spaces and -; its time grows with the length of the text. Any other text (capitals, punctuation, emoji, accents) is set in one step through via: "text". For a masked or formatted field (a password, an e-mail address, a phone number with brackets) pass via: "hid" to type it key by key.
-// Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.watch still returns its measurements.
+// Images. d.look({ image: true }) and d.record with a target attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.record still returns its measurements.
 type DeviceName = string;
 type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
@@ -23,16 +23,20 @@ type GestureSample = { t: number; x: number; y: number } | [number, number, numb
 type GestureFingers = GestureSample[][];
 type Rect = { x: number; y: number; w: number; h: number };
 type RegionTarget = string | Rect | { label: string } | { id: string } | { rect: Rect };
+type RecordAnalyze = { elements?: string[]; channels?: string[]; stutter?: boolean };
 type TapTarget = string | Point | { label: string } | { ref: string } | { id: string } | { text: string };
 type Conditions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number };
 type FrostlineRegionTarget = string | FrostlineRect | { label: string } | { id: string } | { rect: FrostlineRect };
 interface FrostlineMotionMove { channel: string; class: string; duration_s: number; overshoot_pct: number; curve?: string; residual_rms: number }
-interface FrostlineWatch extends FrostlineResult {
-  frames: number; times_ms: number[]; present_times_ms: number[]; clock: string; time_scale: number; settled: boolean; frame_exact: boolean;
-  presented: number | null; expected_presented: number | null; missed_presentations: number | null; held_strip_samples: number;
-  window_ms: number; image_attached: boolean; image: { w: number; h: number; pixel_scale: number; claude_tokens: number };
-  motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };
-  ended_where_expected: boolean | null;
+interface FrostlineRecordAnalysis { moves: { [element: string]: FrostlineMotionMove[] }; stutter?: { [key: string]: unknown }; refused?: { [element: string]: string }; error?: "budget"; message?: string; next?: string; note?: string }
+interface FrostlineRecord extends FrostlineResult {
+  presented: number | null; missed: number | null; kept?: number; fps?: number | null; seconds?: number; clock?: string; time_scale?: number; settled: boolean;
+  artifact?: FrostlineArtifact; moved?: { id: number; label?: string; activity: number }[]; layers_error?: string; analysis?: FrostlineRecordAnalysis;
+  region?: { frames: number; times_ms: number[]; present_times_ms: number[]; frame_exact: boolean; expected_presented: number | null; held_strip_samples: number; window_ms: number;
+    image: { w: number; h: number; pixel_scale: number; claude_tokens: number };
+    motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };
+    ended_where_expected: boolean | null };
+  image_attached?: boolean; image_reason?: string;
 }
 type FrostlineLogSource = "js" | "native" | "app-stdout";
 interface FrostlineJsLog { message: string; kind?: string; level?: string }
@@ -76,8 +80,6 @@ interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
 interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
-interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moved?: { id: number; label?: string; activity: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
-interface FrostlineMotionCapture extends FrostlineMotion { capture: string }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
 interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
@@ -102,7 +104,7 @@ interface FrostlineDevice {
   relaunch(options?: { clearState?: boolean }): FrostlineLifecycle;
   /** Check the selected device and app lifecycle. */
   status(): FrostlineLifecycle;
-  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. A name that is not one of your devices is a type error before the run: name a new one with d.on("b", {create: true}). It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device. */
+  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. A name that is not one of your devices is a type error before the run: name a new one with d.on("b", {create: true}). It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.record runs only on the run's device. */
   on(options: { name: DeviceName }): FrostlineDevice;
   on(name: DeviceName): FrostlineDevice;
   on(name: string, options: { create: true }): FrostlineDevice;
@@ -113,13 +115,11 @@ interface FrostlineDevice {
   when(event: "screen", handler: (e: FrostlineScreenEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
   when(event: "crash", handler: (e: FrostlineCrashEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
   when(event: "log", handler: (e: FrostlineLogEvent) => void, options?: { once?: boolean; source?: "js" | "native" | "app-stdout"; grep?: string }): FrostlineSubscription;
-  /** The same call on several devices at once: d.all([d, d.on("b")]).tap("Sign in") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot. */
+  /** The same call on several devices at once: d.all([d, d.on("b")]).tap("Sign in") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (record, a wait with a predicate). A device another run drives answers busy in its slot. */
   all(options?: { devices?: DeviceName[] }): FrostlineGroup;
   all(devices?: (DeviceName | FrostlineDevice)[]): FrostlineGroup;
   /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated, over_limit) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. webgl_note, on one look of a session, says the app asked for WebGL while it was off: d.down() and d.up() it again to get it. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings. */
   look(options?: { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean }): FrostlineLook;
-  /** Track a region and its motion while the synchronous callback acts. */
-  watch(options: { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineWatch;
   /** Tap a label, accessibility ID, fresh ref, visible text or screen point. */
   tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean }): FrostlineAction;
@@ -146,8 +146,9 @@ interface FrostlineDevice {
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs;
   /** Summarize the last device failure with redacted diagnostics. */
   autopsy(): FrostlineAutopsy;
+  /** Record a take while the synchronous callback acts: every presented frame, or a region (target) with a contact strip of `frames` samples (2 to 12, default 8). presented and missed count the app's frames over the take (missed: null where the kit has no present record). layers: true keeps the app's per-frame layer export, and moved lists what moved most. analyze (it implies layers) returns the curve fits of at most 5 elements (labels or #IDs; default: the one that moved most) and, with stutter: true, the missed frames, all within 2 s; more elements are a TypeError, and an element past the budget is listed in analysis.refused. keep: true keeps the take as the reply's artifact (a tar of its folder: frostline artifacts save ID take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR reads all of it); without keep the take is analysed and dropped, and the reply carries no artifact. A region take keeps at most about 13 s of frames on the largest screen (24 s on a 402-point one). */
+  record(options: { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineRecord;
   readonly frame: FrostlineFrameNamespace;
-  readonly motion: FrostlineMotionNamespace;
   readonly net: FrostlineNetNamespace;
   readonly state: FrostlineStateNamespace;
   readonly device: FrostlineDeviceNamespace;
@@ -166,20 +167,6 @@ interface FrostlineFrameNamespace {
   // Advanced
   /** Check whether the frame clock is frozen. */
   status(): FrostlineFrame;
-}
-
-interface FrostlineMotionNamespace {
-  /**
-   * Start a bounded animation capture.
-   * Example: d.motion.start({"layers": 400, "frames": 1800, "maxMiB": 64})
-   */
-  start(options?: { layers?: number; frames?: number; maxMiB?: number }): FrostlineMotion;
-  /**
-   * Stop the capture and retain its evidence: moved lists the elements that moved most. The capture folder is read from a shell with frostline record analyze CAPTURE (curve fits with --element LABEL, --stutter, --timeline).
-   * Example: d.motion.stop()
-   * Example: d.motion.stop({"output": "out/tap-motion", "maxMiB": 128})
-   */
-  stop(options?: { output?: string; maxMiB?: number }): FrostlineMotionCapture;
 }
 
 interface FrostlineNetNamespace {
@@ -300,7 +287,7 @@ interface FrostlineDeviceGroup {
   openUrl(url: string, options?: { wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
 }
 
-type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test" | "artifacts";
+type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }

@@ -19,9 +19,7 @@ Output: JSON when your stdout is not a terminal or with --json, else plain lines
 import argparse
 import contextlib
 import json
-import base64
 import os
-import tempfile
 import re
 import shutil
 import stat
@@ -32,7 +30,7 @@ import time
 from collections.abc import Callable, Generator
 from functools import cache
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import NoReturn
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
@@ -609,115 +607,6 @@ def _json_usage_parser(verb: str, description: str | None = None) -> argparse.Ar
     return Parser(prog='frostline ' + verb, description=description)
 
 
-def watch_as_caller(argv, interactive):
-    from contextlib import redirect_stdout
-    from io import StringIO
-
-    import frostline_region_record as region
-    from frostline_run_verbs import watch_action
-
-    parser = _json_usage_parser('watch', description='Observe a region while steps act.')
-    region.add_watch_arguments(parser)
-    args = parser.parse_args(argv)
-
-    def reply(value):
-        print(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
-        return 0 if value.get('ok') else 2
-
-    if args.video and not args.out:
-        return reply({'ok': False, 'error': 'usage', 'message': '--video keeps the video in --out DIR: name a folder'})
-    if args.out and (why := unseen_output(args.out)):   # before the steps act
-        return reply({'ok': False, 'error': 'usage', 'message': why, 'next': 'frostline watch ... --out /tmp/watch'})
-
-    try:
-        from frostline_run_verbs import watch_steps
-        actions = ','.join('()=>' + watch_action(step) for step in watch_steps(args.during))
-        locator = (dict(zip(('x', 'y', 'w', 'h'), region.point_rect(args.target), strict=True))
-                   if re.fullmatch(r'-?[0-9.]+(,-?[0-9.]+){3}', args.target) else args.target)
-        region.target_args(locator)
-        options = json.dumps({'target': locator, 'frames': args.frames,
-                              'scale': 'native' if args.scale == 'native' else 1})
-    except (ValueError, OSError, UnicodeError, region.RegionError) as error:
-        return reply({'ok': False, 'error': 'usage', 'message': str(error)[:200]})
-    script = (
-        'const actions=[];const result=d.watch({...' + options + ',during:()=>{for (const step of '
-        + '[' + actions + ']) {'
-        'let action;try {action=step();} catch (error) {'
-        'action={ok:false,error:error.code,message:error.message};}'
-        'actions.push({ok:action.ok,error:action.error,message:action.message});'
-        'if(!action.ok) return action;}}});'
-        'console.log(JSON.stringify({...result,actions}));'
-    )
-    out = StringIO()
-    video_dir = None
-    with contextlib.ExitStack() as held:
-        if args.video:   # the broker leaves the encoded video here; it is copied into --out below, as you
-            video_dir = held.enter_context(tempfile.TemporaryDirectory(prefix='fl-watch-video-'))
-            held.enter_context(_environment({'FROSTLINE_WATCH_VIDEO': video_dir}))
-        with redirect_stdout(out):
-            run_as_caller(['run', '--mcp-images'], True, interactive, inline_script=script)
-        kept_video = sorted(os.listdir(video_dir)) if video_dir else []
-        kept_bytes = {name: (Path(video_dir) / name).read_bytes() for name in kept_video} if video_dir else {}
-    run_receipt: dict[str, Any] = {}
-    observation: dict[str, Any] = {'ok': False, 'error': 'capture', 'message': 'watch returned no observation'}
-    try:
-        receipt = json.loads(out.getvalue())
-        if isinstance(receipt, dict):
-            run_receipt = receipt
-            parsed = json.loads(run_receipt.get('stdout') or '')
-            if isinstance(parsed, dict):
-                observation = parsed
-    except (ValueError, TypeError):
-        pass
-    observation['run'] = run_receipt.get('run_id')
-    observation['_images'] = run_receipt.get('_images', [])
-    actions = observation.get('actions')
-    failed = next((action for action in actions if isinstance(action, dict) and not action.get('ok')), None) \
-        if isinstance(actions, list) else None
-    if failed is not None or run_receipt.get('ok') is False:
-        failed = failed or {}
-        observation.update(ok=False, error=failed.get('error') or run_receipt.get('error') or observation.get('error'),
-                           message=failed.get('message') or run_receipt.get('message') or observation.get('message'))
-    if args.out and observation.get('ok'):
-        try:
-            with _pinned_folder(Path(args.out)) as fd:
-                kept = {k: v for k, v in observation.items() if k != '_images'}
-                _write_in(fd, 'watch.json', json.dumps(kept, ensure_ascii=False, indent=2).encode() + b'\n')
-                for image in observation.get('_images') or []:
-                    data = image.get('data') if isinstance(image, dict) else image
-                    if isinstance(data, str):
-                        _write_in(fd, 'strip.png', base64.b64decode(data))
-                        break
-                for name, data in kept_bytes.items():
-                    _write_in(fd, name, data)
-            observation['out'] = args.out
-        except (OSError, ValueError) as error:
-            observation.update(ok=False, error='artifact', message='could not write %s: %s' % (args.out, str(error)[:120]))
-    return reply(observation)
-
-
-@contextlib.contextmanager
-def _environment(values: dict[str, str]) -> Generator[None]:
-    """VALUES in this process's environment for the block (the broker runs in this process, as the caller)"""
-    before = {key: os.environ.get(key) for key in values}
-    os.environ.update(values)
-    try:
-        yield
-    finally:
-        for key, old in before.items():
-            if old is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = old
-
-
-def _write_in(fd, name, data):
-    """one new file in a pinned folder (never through a link, never over a file already there)"""
-    file = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
-    with os.fdopen(file, 'wb') as stream:
-        stream.write(data)
-
-
 @contextlib.contextmanager
 def _pinned_folder(path: Path) -> Generator[int]:
     """dj-field B7: the folder made and pinned as the caller (OutputDirectory), validated again before it is released"""
@@ -1076,8 +965,6 @@ def main():
     passthrough = list(sys.argv[1:])
     import frostline_guard as G
     G.detach_stdin(argv)   # tooling lane: sudo (use_pty) and the CLI's children no longer eat the caller's stdin
-    if cmd == 'watch':
-        sys.exit(watch_as_caller(argv[1:], interactive))
     if cmd == 'artifacts':
         sys.exit(artifacts_as_caller(argv[1:]))
 

@@ -8,9 +8,9 @@ rotation / translation, hidden) to FRAMES/frostline-motion.jsonl, a two-segment 
 which is the device's CLOCK_MONOTONIC (MEASURED lab 4 t74: the two agree within 6 us), so under `up --time-scale N` they are app
 time, and they share a clock with `frostline record` (display.present).
 
-A motion directory (what `motion stop DIR` writes):
+A motion directory (DIR/motion of `record DIR --layers`):
   motion.jsonl     the export (older segment first), every line as the app wrote it
-  tree-start.json  ui-tree at `motion start`; tree-stop.json at stop (labels for elements the layer records cannot name)
+  tree-start.json  ui-tree when the take's layer export starts; tree-stop.json at stop (labels for elements the layer records cannot name)
   summary.json     counts, walk cost, and `moved`: the elements that moved most
 """
 import json
@@ -38,7 +38,7 @@ class Motion:
         src = Path(src)
         files = [src] if src.is_file() else ([src / 'motion.jsonl'] if (src / 'motion.jsonl').is_file() else segment_files(src))
         if not files:
-            raise MotionError('no motion export in %s (frostline motion start, then stop DIR)' % src)
+            raise MotionError('no motion export in %s (frostline record DIR --layers)' % src)
         self.dir = src if src.is_dir() else src.parent
         self.meta, self.layers, self.frames, self.end = None, {}, [], None
         self.changes = {}     # id -> [(frame index, values tuple or None for gone)]
@@ -295,7 +295,7 @@ FONT = {k: v for k, v in {
 
 
 def span_s(mo, window_s=None):
-    """L4-0231: the export's span: first to last frame, or the capture window (motion start to stop) when longer (a still
+    """L4-0231: the export's span: first to last frame, or the capture window (the layer export's start to stop) when longer (a still
     screen exports one frame, which read as a 0 s span)"""
     span = mo.frames[-1][1] - mo.t0
     if window_s is None:

@@ -80,7 +80,7 @@ class ExportLimits(unittest.TestCase):
 
     def test_collect_output_follows_the_umask_like_the_rest_of_the_export(self):
         # lab 5 r5: the installed client stages the output (umask 000) and copies it back as the caller; a 0600
-        # motion.jsonl owned by the service user made `motion stop DIR` and `record --motion` fail to hand it over
+        # motion.jsonl owned by the service user made the layer export's stop (now `record --layers`) fail to hand it over
         import os
         import stat
         for umask, want in ((0o000, 0o666), (0o022, 0o644), (0o077, 0o600)):

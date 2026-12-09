@@ -351,9 +351,9 @@ class MalformedAndLimitedCalls(unittest.TestCase):
                 "device path that is not a string",
                 'call("device", {path: 7, options: {}})',
             ),
-            ("watch through device", 'call("device", {path: "watch", options: {}})'),
+            ("record through device", 'call("device", {path: "record", options: {}})'),
             ("device frame without options", 'call("device", {path: "look"})'),
-            ("watch action", 'call("watch", {action: "bogus"})'),
+            ("record action", 'call("record", {action: "bogus"})'),
             ("artifacts action", 'call("artifacts", {action: "bogus"})'),
         ):
             with self.subTest(name):
@@ -386,7 +386,7 @@ class MalformedAndLimitedCalls(unittest.TestCase):
 
     def test_a_script_mistake_in_a_valid_frame_stays_catchable(self) -> None:
         code, out, broker = run(
-            'try { d.watch({target: "Card", during: () => {}, bogus: 1}) } catch (e) { var got = e.name }\n'
+            'try { d.record({target: "Card", during: () => {}, bogus: 1}) } catch (e) { var got = e.name }\n'
             "try { fl.artifacts.list({cursor: 7}) } catch (e) { var listed = e.name }\n"
             "d.look(); return {got, listed}",
             Device(),
@@ -486,7 +486,7 @@ class BrokerFailedItsOwnChecks(unittest.TestCase):
                 self.assertEqual(json.loads(out)[1], "run-stopped", out)
                 self.assertIsNotNone(broker.first_failure)
 
-    def test_a_watch_whose_device_broke_or_whose_reply_was_lost_ends_the_run(
+    def test_a_take_whose_device_broke_or_whose_reply_was_lost_ends_the_run(
         self,
     ) -> None:
         for name, reply in (
@@ -510,7 +510,7 @@ class BrokerFailedItsOwnChecks(unittest.TestCase):
         ):
             with self.subTest(name):
                 code, out, broker = run(
-                    'try { d.watch({target: "Card", during: () => {}}) } catch (e) { var first = e.code }\n'
+                    'try { d.record({target: "Card", during: () => {}}) } catch (e) { var first = e.code }\n'
                     'try { d.look() } catch (e) { return [first, e.code] }\nreturn [first, "went on"]',
                     Device(record=reply),
                     capture_images=True,
@@ -519,9 +519,9 @@ class BrokerFailedItsOwnChecks(unittest.TestCase):
                 self.assertEqual(json.loads(out), ["capture-start", "run-stopped"], out)
                 self.assertIsNotNone(broker.first_failure)
 
-    def test_a_watch_that_got_no_reply_at_all_ends_the_run(self) -> None:
+    def test_a_take_that_got_no_reply_at_all_ends_the_run(self) -> None:
         code, out, broker = run(
-            'try { d.watch({target: "Card", during: () => {}}) } catch (e) { var first = e.code }\n'
+            'try { d.record({target: "Card", during: () => {}}) } catch (e) { var first = e.code }\n'
             'try { d.look() } catch (e) { return [first, e.code] }\nreturn [first, "went on"]',
             Device(record=lambda argv: cast(dict[str, Any], None)),
             capture_images=True,
@@ -530,7 +530,7 @@ class BrokerFailedItsOwnChecks(unittest.TestCase):
             (code, json.loads(out)), (0, ["capture-start", "run-stopped"]), out
         )
 
-    def test_a_watch_the_verb_refused_is_catchable_and_an_uncaught_one_is_the_runs(
+    def test_a_take_the_verb_refused_is_catchable_and_an_uncaught_one_is_the_runs(
         self,
     ) -> None:
         refused = {
@@ -540,21 +540,21 @@ class BrokerFailedItsOwnChecks(unittest.TestCase):
             "message": "Card is not visible",
         }
         code, out, broker = run(
-            'try { d.watch({target: "Card", during: () => {}}) } catch (e) {}\nreturn d.look().ok',
+            'try { d.record({target: "Card", during: () => {}}) } catch (e) {}\nreturn d.look().ok',
             Device(record=refused),
             capture_images=True,
         )
         self.assertEqual((code, out.strip()), (0, "true"), out)
         self.assertIsNone(broker.first_failure)
         code, out, broker = run(
-            'd.watch({target: "Card", during: () => {}})',
+            'd.record({target: "Card", during: () => {}})',
             Device(record=refused),
             capture_images=True,
         )
         self.assertNotEqual(code, 0)
         self.assertTrue(broker.adopt_uncaught(), out)
         assert broker.first_failure is not None
-        self.assertEqual(broker.first_failure["call"]["verb"], "watch")
+        self.assertEqual(broker.first_failure["call"]["verb"], "record")
 
     def test_the_image_budget_is_still_catchable(self) -> None:
         code, out, broker = run(

@@ -34,10 +34,14 @@ class Guides(unittest.TestCase):
             self.assertNotIn(gone, skill)
 
     def test_help_topic_prints_the_guide_then_where_the_verb_page_is(self):
-        rc, out, _ = cli('help', 'motion')
+        rc, out, _ = cli('help', 'record')
         self.assertEqual(rc, 0)
-        self.assertIn('frostline motion stop', out)
-        self.assertTrue(out.rstrip().endswith('Usage\n  frostline motion --help   (its flags and examples)'), out[-200:])
+        self.assertIn('frostline record --stop /tmp/anim1', out)
+        self.assertTrue(out.rstrip().endswith('Usage\n  frostline record --help   (its flags and examples)'), out[-200:])
+        rc, out, _ = cli('help', 'motion')   # a guide, no longer a verb: record --layers took it (DESIGN-8d)
+        self.assertEqual(rc, 0)
+        self.assertIn('frostline record /tmp/m --layers --background', out)
+        self.assertNotIn('motion start', out)
 
     def test_the_front_sends_every_guide_topic_here(self) -> None:
         """help_index.json's guides are the topics the Go front leaves to this CLI (`help NAME` is the guide, not the page)."""

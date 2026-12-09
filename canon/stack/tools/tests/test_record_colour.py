@@ -165,33 +165,13 @@ class TakeColours(unittest.TestCase):
         self.assertEqual(r["encode_status"], "complete", r)
         self.check(r["video"])
 
-    def test_fast_path_is_tagged_and_round_trips_through_the_mp4_remux(self) -> None:
+    def test_fast_path_is_tagged_and_round_trips(self) -> None:
         (self.dir / "frames").mkdir()
         argv = REC.encoder_command("fast", W, H, self.dir)
         assert argv is not None
         subprocess.run(argv, input=rgba_frame() * 3, check=True, timeout=120)
         # the fast path reads BGRA, so the frame above reached it with red and blue swapped
         self.check(self.dir / "video.mkv", [(b, g, r) for r, g, b in PATCHES])
-        # `watch --video` keeps a fast take as video.mp4 by a -c copy remux: the tags travel in the H.264 stream
-        import frostline_run as RUN
-
-        (self.dir / "kept").mkdir()
-        with mock.patch.object(
-            RUN.shutil, "which", lambda name: self.ff if name == "ffmpeg" else None
-        ):  # it looks on PATH only
-            self.assertEqual(
-                RUN._keep_watch_video(self.dir, self.dir / "kept"), "video.mp4"
-            )
-        kept = self.dir / "kept" / "video.mp4"
-        t = tags(self.probe, kept)
-        found = (
-            t.get("color_space"),
-            t.get("color_primaries"),
-            t.get("color_transfer"),
-            t.get("color_range"),
-        )
-        self.assertEqual(found, ("bt709", "bt709", REC.VIDEO_TRC, "tv"), t)
-        self.assertIn(b"colr", kept.read_bytes())
 
 
 class EncoderArgv(unittest.TestCase):

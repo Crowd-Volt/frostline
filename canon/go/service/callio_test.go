@@ -108,12 +108,6 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"device spawn", ImplGo, nil, []wire.FDSpec{{Name: "same_path-0", Kind: wire.FDInDir}}, false},
 		{"device list", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 		// the capture verbs: the take or export folder a caller names arrives as one tar, or no folder at all
-		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, true},
-		{"motion", ImplGo, nil, nil, true},
-		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInFile}}, false},
-		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, false},
-		{"motion", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, false},
-		{"motion", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}, {Name: "dir", Kind: wire.FDInDir}}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
 		if tc.allowed != (err == nil) {

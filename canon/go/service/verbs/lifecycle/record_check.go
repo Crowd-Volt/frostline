@@ -148,9 +148,9 @@ func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *s
 }
 
 // checkRemote is the options a remote caller (a call that came over a serve token: service.Request.Remote) may ask for: the bounded recorder, as the core's argument
-// decoder allowed it before the verb was Go's, plus --video. The options that start a native or crop recorder, a motion capture
+// decoder allowed it before the verb was Go's, plus --video. The options that start a native or crop recorder, a layer export
 // or a lease take scratch space outside the take's charge on the box (or change the device) and are a person's at the box. An MCP
-// session's Code Mode d.record runs on the box as the member: its crops, native and motion are the run broker's own scope check
+// session's Code Mode d.record runs on the box as the member: its crops, native and layers are the run broker's own scope check
 // (frostline_run_policy: a token without the verb's scope never reaches the verb), not this one.
 // --strip-count and --strip-every only tune options this refuses, and arrive with their defaults.
 func checkRemote(args *schema.RecordArgs) *service.Failure {
@@ -160,11 +160,11 @@ func checkRemote(args *schema.RecordArgs) *service.Failure {
 		set  bool
 	}{
 		{"--element", args.Element != nil}, {"--rect", args.Rect != nil},
-		{"--region", deref(args.Region) != ""}, {"--motion", isSet(args.Motion)},
+		{"--region", deref(args.Region) != ""}, {"--layers", isSet(args.Layers)},
 		{"--native", isSet(args.Native)}, {"--owner", args.Owner != nil},
 		{"--slowmo", args.Slowmo != nil}, {"--start-on-motion", isSet(args.StartOnMotion)},
 		{"--strip", isSet(args.Strip)},
-		{"--video-format", args.VideoFormat != nil}, {"--watch-window", isSet(args.WatchWindow)},
+		{"--video-format", args.VideoFormat != nil},
 	} {
 		if option.set {
 			refused = append(refused, option.name)

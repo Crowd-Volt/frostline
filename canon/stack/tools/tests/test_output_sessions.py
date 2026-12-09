@@ -17,20 +17,22 @@ import frostline_run_verbs as verbs
 
 
 class Captures:
-    """a fake client: motion stop writes the capture it is given (its content names the session that wrote it), a multitouch plan
+    """a fake client: frame step writes the capture it is given (its content names the session that wrote it), a multitouch plan
     or a flow beside it reads it back and writes nothing; a missing capture fails with the host path, as the core's lstat error does"""
 
     def __call__(self, argv: list[str], run_id: str, **_: object) -> dict[str, Any]:
-        verb, action = argv[3], argv[4]
-        path = Path(next(word for word in argv[5:] if not word.startswith("-")))
-        if path.suffix == ".yaml":
-            path = path.parent  # a flow file in the capture's folder
-        if (verb, action) == ("motion", "stop"):
+        if argv[3] == "frame":
+            path = Path(
+                next(w for w in argv[4:] if w.startswith("--out=")).split("=", 1)[1]
+            )
             path.mkdir(parents=True, exist_ok=True)
             (path / "tree-stop.json").write_text(
                 os.environ.get("FROSTLINE_SESSION", "")
             )
-            return {"ok": True, "cmd": "motion", "out": str(path)}
+            return {"ok": True, "cmd": "frame", "out": str(path)}
+        path = Path(next(word for word in argv[5:] if not word.startswith("-")))
+        if path.suffix == ".yaml":
+            path = path.parent  # a flow file in the capture's folder
         if not (path / "tree-stop.json").is_file():
             return {
                 "ok": False,
@@ -71,7 +73,7 @@ class OutputSessions(unittest.TestCase):
 
     def test_a_session_never_reads_or_overwrites_another_session_s_output(self) -> None:
         self.assertTrue(
-            self.call("sessb", "motion.stop", output="out/tap-motion")["ok"]
+            self.call("sessb", "frame.step", count=1, output="out/tap-motion")["ok"]
         )
         read = self.call(
             "sessa", "gesture", kind="multitouch", planFile="out/tap-motion"
@@ -80,7 +82,7 @@ class OutputSessions(unittest.TestCase):
             read["error"], "not-found"
         )  # B's capture is not at A's out/tap-motion
         self.assertTrue(
-            self.call("sessa", "motion.stop", output="out/tap-motion")["ok"]
+            self.call("sessa", "frame.step", count=1, output="out/tap-motion")["ok"]
         )
         self.assertTrue(
             self.call("sessb", "gesture", kind="multitouch", planFile="out/tap-motion")[
@@ -108,7 +110,9 @@ class OutputSessions(unittest.TestCase):
         area = self.root / "out" / art.WORKSPACE
         for planted_after in (False, True):
             if planted_after:
-                self.assertTrue(self.call("sessb", "motion.stop", output="out/x")["ok"])
+                self.assertTrue(
+                    self.call("sessb", "frame.step", count=1, output="out/x")["ok"]
+                )
             name = f"legacy{int(planted_after)}"
             (area / name / "cap8b").mkdir(parents=True)
             (area / name / "cap8b" / "tree-stop.json").write_text("sessb")
@@ -118,7 +122,9 @@ class OutputSessions(unittest.TestCase):
             self.assertEqual(
                 (moved / "cap8b" / "tree-stop.json").read_text(), "sessb"
             )  # a person still finds it
-            self.assertTrue(self.call(name, "motion.stop", output="out/cap8b")["ok"])
+            self.assertTrue(
+                self.call(name, "frame.step", count=1, output="out/cap8b")["ok"]
+            )
             self.assertEqual(
                 (area / name / "cap8b" / "tree-stop.json").read_text(), name
             )
@@ -127,7 +133,7 @@ class OutputSessions(unittest.TestCase):
             )  # the session's own area stays
 
     def test_a_call_publishes_only_what_it_wrote(self) -> None:
-        saved = self.call("sessa", "motion.stop", output="out/acap")
+        saved = self.call("sessa", "frame.step", count=1, output="out/acap")
         self.assertEqual(len(saved["artifacts"]), 1)
         with mock.patch.dict(os.environ, {"FROSTLINE_SESSION": "sessa"}):
             (verbs.workspace(self.root) / "acap" / "flow.yaml").write_text(

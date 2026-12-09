@@ -41,7 +41,7 @@ func fixtureDir(t *testing.T) string {
 	return abs
 }
 
-// A take folder (record --motion) keeps its export in motion/: the take, the folder and the file are the same export.
+// A take folder (record --layers) keeps its export in motion/: the take, the folder and the file are the same export.
 func TestTheTakeTheFolderAndTheFileAreOneExport(t *testing.T) {
 	take := t.TempDir()
 	if err := os.Symlink(fixtureDir(t), filepath.Join(take, "motion")); err != nil {

@@ -19,7 +19,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"artifacts":      {"list", "--cursor=--device=foreign"},
 		"device trust":   {"/ca.pem"},
 		"device untrust": {"--all"},
-		"watch":          {"Card", "--during", "tap Go; wait Done"},
 	}
 	registered := SchemaDecoders(cat)
 	count := 0
@@ -54,7 +53,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 11 || len(custom) != 0 {
+	if count != 10 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -105,7 +104,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_ps", "_session", "app add", "app list", "app remove", "autopsy", "device appearance", "device claim", "device list", "device open-url", "device rotate", "device spawn", "device types", "doctor", "down", "expect", "fork", "frame", "gesture", "key", "logs", "look", "motion", "net", "record", "relaunch", "report", "state clear", "state list", "state push", "state restore", "state rm", "state save", "status", "swipe", "tap", "test", "type", "up", "version", "wait"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_ps", "_session", "app add", "app list", "app remove", "autopsy", "device appearance", "device claim", "device list", "device open-url", "device rotate", "device spawn", "device types", "doctor", "down", "expect", "fork", "frame", "gesture", "key", "logs", "look", "net", "record", "relaunch", "report", "state clear", "state list", "state push", "state restore", "state rm", "state save", "status", "swipe", "tap", "test", "type", "up", "version", "wait"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

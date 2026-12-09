@@ -7,7 +7,6 @@ import math
 import os
 import re
 import stat
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -357,8 +356,7 @@ def normal_args(
 
 def normalized(name: object, args: object, *, admin: bool = True) -> dict[str, Any]:
     """the {pos, flags[, image]} an agent meant: normal_args, then path arguments as caller paths (/tmp/mp -> out/mp; flag paths stay
-    strict) and the default
-    output folder (motion stop -> out/motion). The broker derives outputs and budgets from this, the same as translate."""
+    strict). The broker derives outputs and budgets from this, the same as translate."""
     if not isinstance(name, str) or name not in routes():
         raise VerbArgsError(
             name,
@@ -370,15 +368,6 @@ def normalized(name: object, args: object, *, admin: bool = True) -> dict[str, A
     pos, flags, extra = normal_args(name, route, args, admin=admin)
     if isinstance(pos, list):
         kinds = list(route["pos"])
-        outputs = route.get("outputs_on") or {}
-        if pos and isinstance(pos[0], str) and pos[0] in outputs:
-            index = outputs[pos[0]]
-            if (
-                len(pos) == index
-            ):  # motion stop with no folder: out/motion, the folder a later analyze names
-                pos = [*pos, f"out/{name}"]
-            if index < len(kinds):
-                kinds[index] = "PO"
         pos = [
             caller_path(kind, value) for kind, value in zip(kinds, pos, strict=False)
         ] + pos[len(kinds) :]
@@ -435,20 +424,6 @@ def translate(
         raise VerbArgsError(name, "image", "is a boolean, and only on a screen verb")
     fixed = route["cli"]
     kinds = list(route["pos"])
-    if (
-        pos
-        and route.get("outputs_on")
-        and isinstance(pos[0], str)
-        and pos[0] in route["outputs_on"]
-    ):
-        index = route["outputs_on"][pos[0]]
-        if len(pos) < index:
-            raise VerbArgsError(
-                name,
-                f"pos[{index}]",
-                f"is required after {json.dumps(pos[0])}: an output folder under out/",
-            )
-        kinds[index] = "PO"
     parsed_pos = []
     for i, (kind, value) in enumerate(zip(kinds, pos, strict=False)):
         try:
@@ -646,8 +621,6 @@ def generic_outputs(
     flags = options.get("flags", {})
     pos = options.get("pos", [])
     kinds = list(route["pos"])
-    if pos and isinstance(pos[0], str) and pos[0] in route.get("outputs_on", {}):
-        kinds[route["outputs_on"][pos[0]]] = "PO"
     sources = [
         value for kind, value in zip(kinds, pos, strict=False) if kind in ("PO", "PO-")
     ]
@@ -703,228 +676,4 @@ def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return "gesture-drag", {"pos": pos, "flags": flags}
 
 
-def watch_duration(value: object, unit: str) -> float:
-    from frostline_cliux import DUR_RE
-
-    match = DUR_RE.fullmatch(str(value))
-    if not match or match[1] == "wall":
-        raise ValueError("watch durations need a number of app seconds or milliseconds")
-    amount = float(match[2])
-    source = match[3] or unit
-    if source != unit:
-        amount = amount / 1000 if unit == "s" else amount * 1000
-    if not math.isfinite(amount):
-        raise ValueError("watch duration must be finite")
-    return amount
-
-
-WATCH_STEP_VERBS = ("tap", "type", "key", "swipe", "gesture", "wait")
-WATCH_MAX_STEPS = 12
-
-
-def watch_steps(text: str) -> list[dict[str, Any]]:
-    """`watch --during "tap Save; wait Done"`: the steps, each a CLI command line without the word frostline, as typed calls.
-    A step is one of tap, type, key, swipe, gesture or wait on this device, as the caller; `;` inside quotes belongs to the step."""
-    import shlex
-
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=";")
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError as error:
-        raise ValueError(f"--during: {error}") from error
-    steps: list[list[str]] = [[]]
-    for word in words:
-        if word == ";":
-            steps.append([])
-        else:
-            steps[-1].append(word)
-    steps = [step for step in steps if step]
-    if not 1 <= len(steps) <= WATCH_MAX_STEPS:
-        raise ValueError(f"--during needs 1 to {WATCH_MAX_STEPS} steps separated by ;")
-    return [watch_step(step) for step in steps]
-
-
-def watch_step(words: list[str]) -> dict[str, Any]:
-    """one step's words as the {name, args} the typed compiler takes"""
-    verb = words[0]
-    if verb not in WATCH_STEP_VERBS:
-        raise ValueError(
-            f"--during {verb}: a step is {', '.join(WATCH_STEP_VERBS)} (up, down and relaunch would change the session being watched)"
-        )
-    step = verb
-    if verb == "gesture":
-        step, words = f"gesture-{words[1] if len(words) > 1 else ''}", words[1:]
-        if step not in routes():
-            raise ValueError("--during gesture takes pinch, drag, rotate or multitouch")
-    route = routes()[step]
-    kinds = route["flags"]
-    pos: list[Any] = []
-    flags: dict[str, Any] = {}
-    rest = iter(words[1:])
-    literal = False
-    for word in rest:
-        if literal or not word.startswith("--"):
-            pos.append(word)
-            continue
-        if word == "--":
-            literal = True
-            continue
-        name, equals, value = word.partition("=")
-        kind = kinds.get(name)
-        if kind is None:
-            raise ValueError(f"--during {verb}: no option {name}")
-        key = name[2:]
-        if kind == "F":
-            flags[key] = True
-            continue
-        if not equals:
-            value = next(rest, None)
-            if value is None:
-                raise ValueError(f"--during {verb} {name} needs a value")
-        if kind.endswith("+"):
-            flags.setdefault(key, []).append(value)
-        elif kind.startswith("N") and (verb, name) != ("gesture", "--ms"):
-            try:
-                number = float(value)
-            except ValueError as error:
-                raise ValueError(f"--during {verb} {name} takes a number") from error
-            if not math.isfinite(number):
-                raise ValueError(f"--during {verb} {name} takes a finite number")
-            flags[key] = int(number) if number == int(number) else number
-        else:
-            flags[key] = value
-    if (
-        verb in ("swipe", "tap")
-        and len(pos) in (2, 4, 5)
-        and all(re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", str(p)) for p in pos)
-    ):
-        pos = [float(p) for p in pos]
-    if step == "gesture-multitouch" and (pos or "plan-json" not in flags):
-        raise ValueError(
-            "--during gesture multitouch takes the plan inline, --plan-json JSON: a watch step reads no file"
-        )
-    return {"name": step, "args": {"pos": pos, "flags": flags}}
-
-
-# what a script is written with
 script_json = functools.partial(json.dumps, allow_nan=False)
-
-
-def inline_plan(raw: str) -> dict[str, Any] | list[Any]:
-    """a watch step's --plan-json: at most 32 KiB (gesture.MaxInline), shallow, and every number finite"""
-    if len(raw.encode()) > 32 * 1024:
-        raise ValueError("--plan-json is over 32 KiB: put a larger plan in a file")
-    try:
-        plan = json.loads(raw)
-    except RecursionError as error:
-        raise ValueError("--plan-json nests too deeply") from error
-    if not isinstance(plan, (dict, list)):
-        raise ValueError("--plan-json takes a JSON object or list")
-    level: list[Any] = [plan]
-    for _ in range(8):  # {"fingers": [[[t, x, y]]]} is 5 levels with its numbers
-        numbers = [v for v in level if isinstance(v, (int, float))]
-        if not all(abs(n) <= sys.float_info.max for n in numbers):
-            raise ValueError("--plan-json takes finite numbers")
-        nested = [v for v in level if isinstance(v, (dict, list))]
-        level = [c for v in nested for c in (v.values() if isinstance(v, dict) else v)]
-    if level:
-        raise ValueError("--plan-json nests too deeply")
-    return plan
-
-
-def watch_action(step: dict[str, Any]) -> str:
-    """Compile a CLI watch step to a typed call before sending the check."""
-    name = step["name"]
-    args = normalized(name, step.get("args", {}))
-    pos, flags = args["pos"], args["flags"]
-    if not isinstance(pos, list):
-        raise ValueError("watch step arguments must name their target")
-    fields: dict[str, Any] = {}
-    expect = {}
-    for key, value in flags.items():
-        if key.startswith("expect-"):
-            expect[key.removeprefix("expect-")] = value
-        else:
-            fields[key] = value
-    if "timeout" in expect:
-        expect["timeout"] = watch_duration(expect["timeout"], "s")
-    if expect:
-        fields["expect"] = expect
-    fields.pop("no-settle", None)  # a script's calls answer once delivered already
-    if name == "tap" and 1 <= len(pos) <= 2:
-        if len(pos) == 2:
-            target = {"x": pos[0], "y": pos[1]}
-        else:
-            from frostline_look import is_ref
-
-            target = {"ref" if is_ref(pos[0]) else "label": pos[0]}
-        return (
-            "d.tap("
-            + script_json(target)
-            + ","
-            + script_json(rename(fields, {"hold-ms": "holdMs"}))
-            + ")"
-        )
-    if name == "wait" and flags.get("still") and not pos:
-        still = {
-            "still": True,
-            **rename(
-                {k: v for k, v in fields.items() if k != "still"},
-                {"or-after": "orAfter"},
-            ),
-        }
-        return "d.wait(" + script_json(still) + ")"
-    if (
-        name == "wait"
-        and len(pos) == 1
-        and not flags.get("still")
-        and "for" not in flags
-    ):
-        return "d.wait(" + script_json(pos[0]) + "," + script_json(fields) + ")"
-    if name == "type" and len(pos) == 1:
-        return "d.type(" + script_json(pos[0]) + "," + script_json(fields) + ")"
-    if name == "key" and len(pos) == 1:
-        if "hold-ms" in fields:
-            fields["holdMs"] = fields.pop("hold-ms")
-        return "d.key(" + script_json(pos[0]) + "," + script_json(fields) + ")"
-    if name == "swipe" and 4 <= len(pos) <= 5 and not fields:
-        return "d.swipe(" + ", ".join(map(script_json, pos)) + ")"
-    if name == "swipe" and 4 <= len(pos) <= 5 and set(fields) == {"fingers"}:
-        points = dict(zip(("x1", "y1", "x2", "y2", "ms"), pos, strict=False))
-        return "d.swipe(" + script_json(points | fields) + ")"
-    if name.startswith("gesture-"):
-        return "d.gesture(" + script_json(watch_gesture(name[8:], pos, fields)) + ")"
-    raise ValueError("watch plans take tap, type, key, swipe, gesture and wait steps")
-
-
-def watch_gesture(kind: str, pos: list[Any], fields: dict[str, Any]) -> dict[str, Any]:
-    """one `gesture KIND ...` step's d.gesture options"""
-    out: dict[str, Any] = {"kind": kind}
-    if "expect" in fields:
-        out["expect"] = fields.pop("expect")
-    if kind == "multitouch":
-        out["plan"] = inline_plan(fields.pop("plan-json"))
-    else:
-        count = {"pinch": 3, "drag": 4, "rotate": 3}[kind]
-        if len(pos) != count:
-            raise ValueError(f"--during gesture {kind} takes {count} numbers")
-        values = [float(p) for p in pos]
-        if not all(map(math.isfinite, values)):
-            raise ValueError(f"--during gesture {kind} takes finite numbers")
-        points = [{"x": values[i], "y": values[i + 1]} for i in (0, 2) if i + 1 < count]
-        if kind == "drag":
-            out["fromPoint"], out["to"] = points
-        else:
-            out["center"] = points[0]
-            out["scale" if kind == "pinch" else "degrees"] = values[2]
-        names = {"ms": "durationMs", "hold-ms": "holdMs", "distance": "distance"}
-        for flag, name in names.items():
-            if flag in fields:
-                value = fields.pop(flag)
-                out[name] = watch_duration(value, "ms") if flag == "ms" else value
-        if "durationMs" in out:
-            out["durationMs"] = int(out["durationMs"])
-    if fields:
-        raise ValueError(f"--during gesture {kind}: no option --{next(iter(fields))}")
-    return out

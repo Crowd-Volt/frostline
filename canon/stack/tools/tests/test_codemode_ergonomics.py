@@ -5,7 +5,7 @@
 3. top-level return and await work (the script is an async function body);
 4. d.* calls are synchronous, their results can be awaited or chained, and an unknown name answers with the one to use;
 5. d.wait honours its timeout on a still screen (wait-for's still stop is opt-in, #1313).
-Plus the motion route takes what agents write (task 36) and tap-label never taps under the status bar (#1290).
+Plus the motion calls agents wrote (task 36) are d.record now and tap-label never taps under the status bar (#1290).
 """
 
 import json
@@ -128,20 +128,19 @@ class CallLimit(unittest.TestCase):
 
 
 class MotionRoute(unittest.TestCase):
-    """task 36: the motion calls the agents wrote, each refused before"""
+    """task 36 wrote `motion start|stop`; both moved to d.record({layers: true, during}) (DESIGN-8d), as did `watch`"""
 
     def test_motion_as_agents_write_it(self) -> None:
-        self.assertEqual(translate("motion", {"pos": ["stop"]})[:2], ["motion", "stop"])
-        self.assertTrue(translate("motion", {"pos": ["stop"]})[2].endswith("/motion"))
-        self.assertTrue(
-            translate("motion", {"pos": ["stop", "/tmp/mp_before"]})[2].endswith(
-                "/mp_before"
-            )
-        )
-        with self.assertRaises(
-            VERBS.VerbArgsError
-        ):  # the readers are `record analyze`, a command of the front
-            translate("motion", {"pos": ["analyze"]})
+        for verb, pos in (
+            ("motion", ["stop"]),
+            ("motion", ["start"]),
+            ("watch", ["Card"]),
+        ):
+            with (
+                self.subTest(verb=verb, pos=pos),
+                self.assertRaises(VERBS.VerbArgsError),
+            ):
+                translate(verb, {"pos": pos})
         self.assertEqual(
             translate("wait", {"pos": ["Home"], "timeout": 5}),
             ["wait", "--timeout=5", "Home"],
@@ -274,7 +273,7 @@ class GuestPrelude(unittest.TestCase):
             ' d.type("hello", {into: "Name"}); d.type("hi", {clear: true});'
             ' d.wait("Ready", {timeout: 4}); d.key("return", {count: 2});'
             " d.swipe(10, 20, 30, 40, 250);"
-            ' d.watch({target: "Card", during: () => d.tap(10, 20)}); d.down();'
+            ' d.record({target: "Card", during: () => d.tap(10, 20)}); d.down();'
         )
         self.assertEqual(code, 0, out)
         self.assertEqual(
@@ -300,9 +299,9 @@ class GuestPrelude(unittest.TestCase):
                         "options": {"x1": 10, "y1": 20, "x2": 30, "y2": 40, "ms": 250},
                     },
                 ],
-                ["watch", {"action": "start", "target": "Card"}],
+                ["record", {"target": "Card", "action": "start"}],
                 ["device", {"path": "tap", "options": {"target": {"x": 10, "y": 20}}}],
-                ["watch", {"action": "stop"}],
+                ["record", {"action": "stop"}],
                 ["device", {"path": "down", "options": {}}],
             ],
         )
@@ -450,14 +449,14 @@ class GuestPrelude(unittest.TestCase):
             "Loop instead: for (let i = 0; i < n; i++) { d.wait({ms: 100}); ... }", out
         )
 
-    def test_watch_takes_a_synchronous_callback(self) -> None:
+    def test_record_takes_a_synchronous_callback(self) -> None:
         code, out, frames = self.run_guest(
-            'return d.watch({target: "Card", during: () => d.tap({label: "Go"})}).ok'
+            'return d.record({target: "Card", during: () => d.tap({label: "Go"})}).ok'
         )
         self.assertEqual((code, out.strip()), (0, "true"))
-        self.assertEqual([op for op, _ in frames], ["watch", "device", "watch"])
+        self.assertEqual([op for op, _ in frames], ["record", "device", "record"])
         code, out, _ = self.run_guest(
-            'd.watch({target: "Card", during: async () => { await d.tap({label: "Go"}); }})'
+            'd.record({target: "Card", during: async () => { await d.tap({label: "Go"}); }})'
         )
         self.assertIn("runs its callback synchronously", out)
 

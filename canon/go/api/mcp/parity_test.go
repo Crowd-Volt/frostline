@@ -122,7 +122,7 @@ func sessions(t *testing.T) (string, []session) {
 			`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"search","arguments":[1]}}`,
 		}},
 		{name: "search", requests: []string{
-			call(1, "search", `{"query":"tap"}`), call(2, "search", `{"namespace":"motion","limit":2}`),
+			call(1, "search", `{"query":"tap"}`), call(2, "search", `{"namespace":"frame","limit":2}`),
 			call(3, "search", `{"limit":0}`), call(4, "search", `{"bogus":1}`), call(5, "nope", `{}`),
 			`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search"}}`,
 		}},

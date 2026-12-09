@@ -49,7 +49,6 @@
     "mcp call": "call one MCP tool",
     "mcp install": "add the server to agents",
     "mcp skill": "install the agent skill",
-    "motion": "what moved, and how",
     "net": "the device's network",
     "net forward": "let the device reach here",
     "net probe": "request a URL from the app",
@@ -77,8 +76,7 @@
     "up": "launch an app",
     "update": "change or roll back the kit",
     "version": "this kit's release and sources",
-    "wait": "wait for a label or stillness",
-    "watch": "contact strip of a region"
+    "wait": "wait for a label or stillness"
   },
   "see_also": {
     "app": ["frostline up", "frostline state"],
@@ -86,7 +84,7 @@
     "device": ["frostline up", "frostline status"],
     "down": ["frostline up", "frostline device list"],
     "expect": ["frostline wait", "frostline look"],
-    "frame": ["frostline record", "frostline motion"],
+    "frame": ["frostline record", "frostline help motion"],
     "gesture": ["frostline swipe", "frostline tap"],
     "key": ["frostline type", "frostline help time"],
     "logs": ["frostline autopsy", "frostline run show"],

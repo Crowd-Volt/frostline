@@ -87,8 +87,8 @@ const found = d.wait(() => d.look().labels, {every: 0.5}); d.wait("a", {timeout:
 d.on("buyer").tap("y"); d.on({name: "buyer"}).look();
 d.on("new", {create: true}).up("App"); d.on("new").tap("x"); d.on({name: "other", create: true}).down(); d.on("other").status();
 const copy = d.fork({name: "copy", url: "x", ends: "session"}); copy.look(); d.on("copy").tap("x"); d.fork(); d.on("buyer").fork({wait: 0});
-const cap = d.motion.stop({output: "out/m"}); const named = cap.capture.length;
-d.watch({target: "x", during: () => { d.tap("y"); }});
+const take = d.record({layers: true, analyze: {elements: ["x"], stutter: true}, during: () => { d.tap("y"); }}); const fits = take.analysis.moves; const n = take.presented;
+d.record({target: "x", during: () => { d.tap("y"); }});
 d.net.probe("http://x", {timeout: 2}); d.state.list(); d.state.clear("a"); d.device.list(); d.device.list({all: true});
 d.device.openUrl("a://b", {wait: 3}); d.device.rotate("portrait"); d.test.flow("a.yaml"); d.artifacts.read("x", {range: {offset: 0}});
 d.frame.freeze(); d.frame.step({count: 1}); d.logs({source: "js"}); d.expect({visible: "a"});
@@ -123,7 +123,7 @@ func TestWrongCallsRunNothing(t *testing.T) {
 		{name: "unknown method with a near name", script: "d.lok()", code: "TS2551", meant: "d.look", accepted: "d.look(", line: 1},
 		{name: "unknown namespace", script: "const s = d.forward.status()", code: "TS2339", line: 1},
 		{name: "renamed method", script: "d.tapLabel(\"x\")", code: "TS2339", meant: "d.tap", accepted: "d.tap(", line: 1},
-		{name: "a removed reader names its command", script: "d.motion.analyze({element: \"x\"})", code: "TS2339", meant: "frostline record analyze CAPTURE --element LABEL", line: 1},
+		{name: "a removed namespace names its successor", script: "d.motion.start()", code: "TS2339", meant: "d.record", line: 1},
 		{name: "unknown namespace method", script: "d.net.prob(\"x\")", code: "TS2551", meant: "d.net.probe", accepted: "d.net.probe(", line: 1},
 		{name: "unknown helper", script: "fl.assert_cleen()", code: "TS2551", meant: "fl.assert_clean", line: 1},
 		{name: "option of another method", script: "d.tap(\"x\", {timeout: 3})", code: "TS2353", line: 1},
@@ -137,7 +137,7 @@ func TestWrongCallsRunNothing(t *testing.T) {
 		{name: "unknown device in a group's options", script: "d.all({devices: [\"byer\"]})", code: "TS2820", meant: "buyer", says: "not one of your devices", line: 1},
 		{name: "unknown group method", script: "d.all().tapp(\"x\")", code: "TS2551", meant: "tap", line: 1},
 		{name: "unknown group namespace method", script: "const g = d.all();\ng.frame.stepp()", code: "TS2551", meant: "step", line: 2},
-		{name: "a device method no group has", script: "d.all().watch({target: \"x\"})", code: "TS2339", says: "g.members[i].watch", line: 1},
+		{name: "a device method no group has", script: "d.all().record({during: () => {}})", code: "TS2339", says: "g.members[i].record", line: 1},
 		{name: "wrong group option", script: "const g = d.all([\"buyer\"]);\ng.tap(\"x\", {nope: 1})", code: "TS2353", line: 2},
 		{name: "wrong option on a member", script: "d.all().members[0].tap(\"x\", {nope: 1})", code: "TS2353", line: 1},
 		{name: "wrong option on a bound member", script: "const m = d.all().members; const g = d.all(); const one = g.members[1]; one.tap(\"x\", {nope: 1})", code: "TS2353", line: 1},
@@ -219,7 +219,7 @@ func TestOtherFindingsOnlyWarn(t *testing.T) {
 		{name: "an undeclared name", script: "return missing"},
 		{name: "a user's own call", script: "function f(a) { return a } f(1, 2)"},
 		{name: "a user's own object", lang: "ts", script: "const o: {a: number} = {a: 1, b: 2}"},
-		{name: "a statement in a callback", script: "d.watch({target: \"x\", during: () => { const n = {a: 1}; n.b.c = 2; }})"},
+		{name: "a statement in a callback", script: "d.record({target: \"x\", during: () => { const n = {a: 1}; n.b.c = 2; }})"},
 		{name: "a member probed in a try", script: "let has = true; try { has = !!d.device.status } catch { has = false }\nreturn has"},
 		{name: "a member read deep in a try", script: "try { if (d.look()) { [1].forEach(() => d.nothing) } } catch (e) { return e.message }"},
 		{name: "a computed list of devices", script: "const names = d.device.list().devices.map(r => r.device); d.all(names).look()"},

@@ -98,19 +98,19 @@ func TestTheFirstLineSkipsTheCheck(t *testing.T) {
 
 func TestWhichCallHoldsAnArgument(t *testing.T) {
 	for script, want := range map[string]string{
-		`d.tap("a", {§expct: 1})`:                          "d tap",
-		`d.on("b").tap({label: §x})`:                       "d on() tap",
-		`fl.snapshot().find({§rol: 1})`:                    "fl snapshot() find",
-		`d.tap(label(§5))`:                                 "label",
-		`d.watch({during: () => { const n = 1; §n.x() }})`: "n x",
-		`d.watch({during: () => { x = §y }})`:              "",
-		`if (§x) {}`:                                       "",
-		`d.§autopsy(1)`:                                    "d autopsy",
-		`d.type(` + "`a ${b} c`" + `, {§intoo: 1})`:        "d type",
-		`d.tap(/)/.source, {§x: 1})`:                       "d tap",
-		`d.wait("a)", /* ) */ {§gonee: 1})`:                "d wait",
-		`fl.scroll_until<string>(s => 1, {§dirr: 1})`:      "fl scroll_until",
-		`d.tap({expect: {visible: [§1]}})`:                 "d tap",
+		`d.tap("a", {§expct: 1})`:                           "d tap",
+		`d.on("b").tap({label: §x})`:                        "d on() tap",
+		`fl.snapshot().find({§rol: 1})`:                     "fl snapshot() find",
+		`d.tap(label(§5))`:                                  "label",
+		`d.record({during: () => { const n = 1; §n.x() }})`: "n x",
+		`d.record({during: () => { x = §y }})`:              "",
+		`if (§x) {}`:                                        "",
+		`d.§autopsy(1)`:                                     "d autopsy",
+		`d.type(` + "`a ${b} c`" + `, {§intoo: 1})`:         "d type",
+		`d.tap(/)/.source, {§x: 1})`:                        "d tap",
+		`d.wait("a)", /* ) */ {§gonee: 1})`:                 "d wait",
+		`fl.scroll_until<string>(s => 1, {§dirr: 1})`:       "fl scroll_until",
+		`d.tap({expect: {visible: [§1]}})`:                  "d tap",
 	} {
 		offset := strings.Index(script, "§")
 		got := strings.Join(enclosingCall(tokenize(strings.Replace(script, "§", "", 1)), offset), " ")

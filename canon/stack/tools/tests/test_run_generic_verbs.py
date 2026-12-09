@@ -228,7 +228,9 @@ class GenericVerbs(unittest.TestCase):
             "--max-mb=20",
             self.entry("record", "admin", ["out/movie"], **{"max-mb": 20}),
         )
-        self.assertEqual(self.entry("motion", pos=["stop", "out/motion"])[0], "motion")
+        self.assertIn(
+            "--layers", self.entry("record", "admin", ["out/take"], layers=True)
+        )
 
     def test_reports_history_and_logs(self) -> None:
         for name in ("report", "doctor", "gc-plan", "run-show", "run-list", "logs"):

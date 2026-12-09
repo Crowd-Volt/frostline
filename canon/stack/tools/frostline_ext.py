@@ -24,14 +24,14 @@ from typing import TypedDict
 PARSER_VERBS = frozenset("""
  app artifacts autopsy device
  doctor down expect fork frame gc gesture help key
- logs look motion net
+ logs look net
  record relaunch report run state
  status swipe tap test
- type up version wait watch
+ type up version wait
 """.split())
 # removed verbs stay reserved: each still answers with the command that does its job now
 REMOVED_VERBS = frozenset('''add apps appearance capture claim data devices do double-tap explore hold list locate log ls open-url posture ps push-file remove
-    rotate session snapshot stop strip tree trust ui use wait-home'''.split())
+    rotate session snapshot stop strip tree trust ui use wait-home motion watch'''.split())
 LAPTOP_VERBS = frozenset('compare context control dev exec flb job project push recipe restart-app svc'.split())
 SHIPPED_WORKFLOWS: frozenset[str] = frozenset()   # compare moved into the Go front; this seam is kept for the next workflow
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')

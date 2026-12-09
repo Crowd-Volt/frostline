@@ -147,22 +147,6 @@ class GoServedCallers(unittest.TestCase):
         with mock.patch.object(F, "INSTALLED", False):
             self.assertEqual(F.via_front(me, ["look", "--raw"]), [*me, "look", "--raw"])
 
-    def test_a_child_verb_the_core_serves_runs_through_the_front(self) -> None:
-        seen = []
-
-        def run(argv: list[str], **_kw: object) -> mock.Mock:
-            seen.append(argv)
-            return mock.Mock(returncode=0, stdout=b'{"ok": true}', stderr=b"")
-
-        with (
-            mock.patch.object(F, "INSTALLED", True),
-            mock.patch.object(F.subprocess, "run", run),
-        ):
-            F._capture_child(["look", "--only", "buttons"], 5, mock.Mock())
-            F._capture_child(["_ocr", "a"], 5, mock.Mock())
-        self.assertEqual(seen[0][0], F.KIT_FRONT)
-        self.assertEqual(seen[1][0], sys.executable)
-
     def test_a_launch_that_ends_its_own_session_does_it_through_the_front(self) -> None:
         # r17c (canary-lite lab 6): the cache build ended its warm-up with `me + down_own(...)`: this CLI refused the `down` (exit 2)
         # and the warm-up stayed live its 23 minutes, holding the device against the update's rollback and every later wait

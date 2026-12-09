@@ -52,7 +52,7 @@ class InTheScript(unittest.TestCase):
         for script in (
             "d.device.rotate()",
             "d.net.probe(7)",
-            "d.motion.stop({nope: 1})",
+            "d.record({nope: 1, during: () => {}})",
         ):
             with self.subTest(script=script):
                 code, out, broker = bridge.run_guest(script, Device())

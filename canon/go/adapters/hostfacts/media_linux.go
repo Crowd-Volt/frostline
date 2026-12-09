@@ -3,7 +3,6 @@ package hostfacts
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"frostline/domain/model"
@@ -42,29 +41,4 @@ func (m media) Command(ctx context.Context, verb, argument string, wait time.Dur
 		return nil, ClassifyRead(err)
 	}
 	return reply, nil
-}
-
-func (m media) Nodes(ctx context.Context) ([]ports.MediaNode, error) {
-	screen, err := observer(m).Read(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ports.MediaNode, 0, len(screen.Nodes))
-	for i := range screen.Nodes {
-		n := &screen.Nodes[i]
-		out = append(out, ports.MediaNode{Label: n.Label, Text: n.Text, ID: n.Identifier, Frame: n.Frame})
-	}
-	return out, nil
-}
-
-func (m media) Remove(ctx context.Context, name string) error {
-	dir, err := OpenFrames(ctx, m.session.state, m.session.uid, &m.session.session)
-	if err != nil {
-		return fmt.Errorf("pin the frames folder: %w", err)
-	}
-	defer func() { _ = dir.Close() }()
-	if err := dir.Unlink(ctx, name); err != nil {
-		return fmt.Errorf("remove %s: %w", name, err)
-	}
-	return nil
 }

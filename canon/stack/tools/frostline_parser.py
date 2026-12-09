@@ -241,11 +241,6 @@ def build_parser(
 
         ART.add_parser(sub, legacy_examples)
 
-    if wanted("watch"):
-        import frostline_region_record as REGION
-
-        REGION.add_parser(sub, legacy_examples)
-
     registered("DOWN")
     registered("PS")
     registered("VERSION")
@@ -355,7 +350,6 @@ def build_parser(
     registered("LOGS")
     registered("WAIT")
     registered("RUN")
-    registered("MOTION")
     add_input_options(sub.choices)
     registered("EXPECT")
     registered("DOCTOR")

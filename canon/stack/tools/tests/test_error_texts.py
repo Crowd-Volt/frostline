@@ -128,14 +128,6 @@ class Others(unittest.TestCase):
         msg, x = ERR.home_not_ready(60, {}, None)
         self.assertIn('nothing was logged yet', msg)
 
-    def test_copy_back_line_needs_no_sudo(self):
-        msg, nxt = ERR.copy_back('record', 1, '/home/me/take', 'motion.jsonl: Permission denied', '/var/tmp/frostline-stage-1000/out-ab')
-        self.assertIn('still in /var/tmp/frostline-stage-1000/out-ab', msg)
-        self.assertTrue(nxt.startswith('cp -r --no-preserve=mode,ownership /var/tmp/frostline-stage-1000/out-ab/. /home/me/take/'))
-        self.assertNotIn('sudo', nxt)
-        src = (HERE / 'frostline_client_main.py').read_text()
-        self.assertNotIn("'recover the retained stage before retrying'", src)
-
     def test_sudo_update_says_run_as_yourself(self):   # already fixed by lab 4 t86: pinned here so it stays
         src = (HERE / 'frostline_update.py').read_text()
         self.assertIn('without sudo', src)

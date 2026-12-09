@@ -1,18 +1,17 @@
 """An animated card fixture evaluated on the app clock through the capture paths."""
 
 import base64
-import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
+import time
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-import frostline_client_main as client
 import frostline_motion as motion
 import frostline_record as record
 import frostline_region_record as region
@@ -131,10 +130,10 @@ class Regions(unittest.TestCase):
             )
         )
         self.assertLessEqual(out["image"]["claude_tokens"], 1500)
-        self.assertEqual(
-            (out["time_scale"], out["presented"], out["expected_presented"]),
-            (4, 11, 11),
-        )
+        self.assertEqual((out["time_scale"], out["expected_presented"]), (4, 11))
+        self.assertNotIn(
+            "presented", out
+        )  # the take's own reply carries presented/missed, once
         self.assertTrue(out["ended_where_expected"])
         self.assertFalse(out["frame_exact"])
 
@@ -155,7 +154,7 @@ class Regions(unittest.TestCase):
         rect = (12, 9, 82, 32)
         take = region.crop_take(self.raw, self.crop, rect=rect, export=export)
         explicit = region.analyzed(
-            motion.Motion(self.raw),
+            self.raw,
             "--element",
             "#42",
             "--channel",
@@ -280,13 +279,14 @@ class Regions(unittest.TestCase):
         with self.assertRaisesRegex(region.RegionError, "positive size"):
             region.point_rect("1,2,-3,4")
 
-    def test_watch_window_fits_the_record_budget_and_publishes_only_the_crop(
+    def test_a_region_take_tracks_under_the_one_layer_guard_and_publishes_only_the_crop(
         self,
     ) -> None:
+        """a rect take turns the layer export on like an element take: one start/stop path, and its failure fails the take
+        (no best-effort branch); with --layers the export is the take's too (d.record's analyze reads DIR/motion)"""
         card_capture(self.raw)
         state = self.path / "service"
         session = {"id": "r-region"}
-        destination = self.path / "retained"
 
         class FixtureRecorder:
             def __init__(
@@ -298,8 +298,6 @@ class Regions(unittest.TestCase):
                 control_out: Path | None,
                 **options: object,
             ) -> None:
-                self.assertGreater(seconds, 4)
-                self.assertLessEqual(seconds * 15 * 1.405, 96)
                 self.assertEqual(control_out, destination)
                 self.assertNotEqual(out.parent, destination)
                 inner.out = out
@@ -319,18 +317,6 @@ class Regions(unittest.TestCase):
             out.mkdir()
             shutil.copyfile(self.raw / "motion.jsonl", out / "motion.jsonl")
 
-        argv = [
-            "record",
-            str(destination),
-            "--rect",
-            "10,16,8,8",
-            "--min-frames",
-            "1",
-            "--watch-window",
-            "--fps=15",
-            "--seconds=8",
-            "--max-mb=96",
-        ]
         with (
             mock.patch.multiple(
                 F,
@@ -338,12 +324,9 @@ class Regions(unittest.TestCase):
                 frames=lambda _: self.raw,
                 record_frame_mb=lambda *a: (1.405, 1),
                 _record_identity=lambda *a: {},
-                _motion_state=lambda *a: state / "motion-live.json",
             ),
             mock.patch.object(F, "motion_start") as start_motion,
-            mock.patch.object(
-                F, "motion_stop", side_effect=stop_motion
-            ) as finish_motion,
+            mock.patch.object(F, "motion_stop") as finish_motion,
             mock.patch.multiple(
                 record,
                 Recorder=FixtureRecorder,
@@ -352,236 +335,148 @@ class Regions(unittest.TestCase):
             ),
         ):
             state.mkdir()
-            marker = state / "motion-live.json"
-            for case in (
-                "available",
-                "busy",
-                "start-failed",
-                "stop-failed",
-                "ordinary",
-                "explicit-busy",
-                "explicit-start-failed",
-                "explicit-stop-failed",
-            ):
+            for case in ("rect", "layers", "busy", "start-failed", "stop-failed"):
                 with self.subTest(case=case):
                     destination = self.path / case
-                    argv[1] = str(destination)
-                    flags = (
-                        argv
-                        if case != "ordinary"
-                        else [
-                            "--seconds=4.2" if word == "--seconds=8" else word
-                            for word in argv
-                            if word != "--watch-window"
-                        ]
-                    )
-                    explicit = case.startswith("explicit-")
-                    condition = case.removeprefix("explicit-")
-                    if explicit:
-                        flags = [*flags, "--motion"]
-                    if condition == "busy":
-                        marker.touch()
-                    else:
-                        marker.unlink(missing_ok=True)
+                    flags = [
+                        "record",
+                        str(destination),
+                        "--rect",
+                        "10,16,8,8",
+                        "--min-frames",
+                        "1",
+                        "--fps=15",
+                        "--seconds=4.2",
+                        "--max-mb=96",
+                        *(["--layers"] if case == "layers" else []),
+                    ]
                     start_motion.reset_mock()
                     finish_motion.reset_mock()
-                    start_motion.side_effect = (
-                        F.Fail("unsupported", "no export")
-                        if condition == "start-failed"
-                        else None
-                    )
+                    start_motion.side_effect = {
+                        "busy": F.Fail(
+                            "busy", "another take on this device keeps the layer export"
+                        ),
+                        "start-failed": F.Fail("unsupported", "no export"),
+                    }.get(case)
                     finish_motion.side_effect = (
                         F.Fail("usage", "no export")
-                        if condition == "stop-failed"
+                        if case == "stop-failed"
                         else stop_motion
                     )
-                    if explicit:
+                    if case in ("busy", "start-failed", "stop-failed"):
                         with self.assertRaisesRegex(
                             F.Fail,
-                            "motion capture" if condition == "busy" else "no export",
+                            "keeps the layer export" if case == "busy" else "no export",
                         ):
                             F.cmd_record(F.parser().parse_args(flags), session=session)
+                        self.assertEqual(start_motion.call_count, 1)
+                        self.assertEqual(list((state / "tmp").iterdir()), [])
                         continue
                     result = F.cmd_record(F.parser().parse_args(flags), session=session)
                     self.assertTrue(result["ok"], result)
                     self.assertEqual(
-                        start_motion.call_count, int(case not in ("busy", "ordinary"))
+                        (start_motion.call_count, finish_motion.call_count), (1, 1)
                     )
-                    self.assertEqual(
-                        finish_motion.call_count,
-                        int(case in ("available", "stop-failed")),
-                    )
-                    if case == "available":
-                        self.assertTrue(result["region"]["moves"], result["region"])
-                    else:
-                        self.assertEqual(result["region"]["moves"], [])
-                        self.assertIn(
-                            "no layer export", result["region"]["no_track_reason"]
-                        )
+                    self.assertTrue(result["region"]["moves"], result["region"])
                     self.assertEqual(
                         motion.png_read(destination / "frames/000000.png")[:2], (8, 8)
                     )
                     self.assertFalse((destination / "motion.jsonl").exists())
+                    if case == "layers":
+                        self.assertTrue((destination / "motion/motion.jsonl").exists())
+                        self.assertEqual(result["motion"]["moved"][0]["id"], 42)
+                    else:
+                        self.assertFalse((destination / "motion").exists())
+                        self.assertNotIn("motion", result)
                     self.assertEqual(list((state / "tmp").iterdir()), [])
 
-    def test_legacy_watch_durations_compile_to_typed_options(self) -> None:
-        from frostline_run_verbs import watch_action
-
-        self.assertEqual(
-            watch_action({"name": "key", "args": {"pos": ["return"], "hold-ms": 500}}),
-            'd.key("return",{"holdMs": 500})',
+    def test_a_background_take_refuses_busy_before_its_worker_starts(self) -> None:
+        """review N2: the worker claims the export, so a busy one would only kill the worker; the parent refuses first, and
+        d.record's caller sees busy and its next"""
+        card_capture(self.raw)
+        state = self.path / "live.json"
+        parent = os.getppid()
+        state.write_text(
+            json.dumps({"pid": parent, "ticks": record.proc_start(parent)[0]})
         )
-        for verb in ("tap", "type", "key"):
-            with self.subTest(verb=verb):
-                action = watch_action(
-                    {"name": verb, "args": {"pos": ["Go"], "expect-timeout": "5s"}}
-                )
-                self.assertIn('"expect": {"timeout": 5.0}', action)
-
-    def test_cli_uses_the_same_watch_and_preserves_image(self) -> None:
-        image = {"type": "image", "mimeType": "image/png", "data": "fixture"}
-        output = io.StringIO()
-
-        def execute(
-            argv: list[str], json_out: bool, interactive: bool, inline_script: str = ""
-        ) -> None:
-            self.assertIn("d.watch", inline_script)
-            self.assertIn('d.tap({"label": "Card"},{})', inline_script)
-            self.assertTrue(json_out)
-            print(
-                json.dumps(
-                    {
-                        "ok": True,
-                        "run_id": "test-run",
-                        "_images": [image],
-                        "stdout": '{"ok":true,"frames":8,"actions":[{"ok":true}]}',
-                    }
-                )
-            )
-
         with (
-            mock.patch.object(client, "run_as_caller", side_effect=execute),
-            redirect_stdout(output),
+            mock.patch.multiple(
+                F,
+                R=self.path / "service",
+                frames=lambda _: self.raw,
+                record_frame_mb=lambda *a: (1.405, 1),
+                _record_identity=lambda *a: {},
+                _motion_state=lambda _s: state,
+            ),
+            mock.patch.object(subprocess, "Popen") as spawn,
         ):
-            self.assertEqual(
-                client.watch_as_caller(["0,0,40,40", "--during", "tap Card"], False),
-                0,
-            )
-        self.assertEqual(json.loads(output.getvalue())["_images"], [image])
+            for flags in (["--rect", "10,16,8,8"], ["--layers"]):
+                with (
+                    self.subTest(flags=flags),
+                    self.assertRaisesRegex(F.Fail, "keeps the layer export") as caught,
+                ):
+                    F.cmd_record(
+                        F.parser().parse_args(
+                            [
+                                "record",
+                                str(self.path / "bg"),
+                                *flags,
+                                "--background",
+                                "--min-frames",
+                                "1",
+                                "--seconds=4.2",
+                            ]
+                        ),
+                        session={"id": "r-bg"},
+                    )
+                self.assertEqual(caught.exception.kind, "busy")
+            spawn.assert_not_called()
 
-    def test_watch_video_needs_an_out_folder(self) -> None:
-        output = io.StringIO()
-        with redirect_stdout(output):
-            rc = client.watch_as_caller(
-                ["0,0,40,40", "--during", "tap Card", "--video"], False
-            )
-        said = json.loads(output.getvalue())
-        self.assertEqual((rc, said["error"]), (2, "usage"))
-        self.assertIn("--out", said["message"])
-
-    def test_watch_refuses_an_out_folder_only_frostline_sees(self) -> None:
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        record = tmp / "userns.json"
-        record.write_text("{}")
-        out = tmp / "state" / "w1"
-        output = io.StringIO()
-        with (
-            mock.patch.object(client, "STATE_VIEW", str(tmp / "state")),
-            mock.patch.object(client, "NAMESPACE_RECORD", str(record)),
-            mock.patch.object(client, "run_as_caller") as acted,
-            redirect_stdout(output),
-        ):
-            rc = client.watch_as_caller(
-                ["0,0,40,40", "--during", "tap Card", "--out", str(out)], False
-            )
-            with self.assertRaisesRegex(OSError, "would not be at that path"):
-                client.OutputDirectory(out)
-        said = json.loads(output.getvalue())
-        self.assertEqual((rc, said["error"]), (2, "usage"), said)
-        self.assertFalse(acted.called)
-        self.assertFalse(out.parent.exists())
-
-    def test_watch_video_is_kept_in_out_as_the_caller(self) -> None:
-        image = {
-            "type": "image",
-            "mimeType": "image/png",
-            "data": base64.b64encode(b"\x89PNG fixture").decode(),
-        }
-        output = io.StringIO()
-        seen = {}
-
-        def execute(
-            argv: list[str], json_out: bool, interactive: bool, inline_script: str = ""
-        ) -> None:
-            seen["dir"] = os.environ.get(
-                "FROSTLINE_WATCH_VIDEO"
-            )  # what the broker of this process leaves the video in
-            Path(str(seen["dir"]), "video.mp4").write_bytes(b"mp4 fixture")
-            print(
-                json.dumps(
-                    {
-                        "ok": True,
-                        "run_id": "r",
-                        "_images": [image],
-                        "stdout": '{"ok":true,"frames":8,"video":"video.mp4","actions":[{"ok":true}]}',
-                    }
-                )
-            )
-
-        with tempfile.TemporaryDirectory() as folder:
-            out = Path(folder) / "kept"
-            with (
-                mock.patch.object(client, "run_as_caller", side_effect=execute),
-                redirect_stdout(output),
+    def test_the_layer_export_has_one_live_holder(self) -> None:
+        """record --layers/--element/--rect/--slowmo all claim the session's one layer export: a live holder refuses busy,
+        a dead one is replaced, the holder itself may claim again"""
+        state = self.path / "live.json"
+        session = {"id": "r-claim"}
+        with mock.patch.object(F, "_motion_state", return_value=state):
+            F._claim_motion(session)
+            self.assertEqual(json.loads(state.read_text())["pid"], os.getpid())
+            F._claim_motion(session)  # the holder itself
+            parent = os.getppid()
+            ticks = record.proc_start(parent)[0]
+            state.write_text(json.dumps({"pid": parent, "ticks": ticks}))
+            with self.assertRaisesRegex(F.Fail, "keeps the layer export") as caught:
+                F._claim_motion(session)
+            self.assertEqual(caught.exception.kind, "busy")
+            dead = subprocess.Popen(["true"])
+            dead.wait()
+            for gone in (
+                {"pid": dead.pid},  # it died
+                {
+                    "pid": parent,
+                    "ticks": ticks + 1,
+                },  # its PID now names another process
+                None,  # an unreadable claim
             ):
-                rc = client.watch_as_caller(
-                    ["0,0,40,40", "--during", "tap Card", "--video", "--out", str(out)],
-                    False,
-                )
-            self.assertEqual(rc, 0, output.getvalue())
-            self.assertEqual((out / "video.mp4").read_bytes(), b"mp4 fixture")
-            self.assertEqual(
-                sorted(path.name for path in out.iterdir()),
-                ["strip.png", "video.mp4", "watch.json"],
-            )
-        self.assertIsNone(
-            os.environ.get("FROSTLINE_WATCH_VIDEO")
-        )  # the broker's folder is not left set
-        self.assertFalse(os.path.exists(seen["dir"]))
-
-    def test_the_broker_keeps_the_recorders_video_as_mp4_or_as_it_is(self) -> None:
-        import frostline_run as RUN
-
-        with tempfile.TemporaryDirectory() as folder:
-            take, kept = Path(folder, "take"), Path(folder, "kept")
-            take.mkdir()
-            kept.mkdir()
-            self.assertIsNone(
-                RUN._keep_watch_video(take, kept)
-            )  # the recorder made none
-            (take / "video.mkv").write_bytes(b"mkv fixture")
-            with mock.patch.object(RUN.shutil, "which", return_value=None):
-                self.assertEqual(RUN._keep_watch_video(take, kept), "video.mkv")
-            self.assertEqual((kept / "video.mkv").read_bytes(), b"mkv fixture")
-
-            def remux(argv: list[str], **_: object) -> mock.Mock:
-                self.assertEqual(
-                    argv[argv.index("-c") + 1], "copy"
-                )  # a remux, not a re-encode
-                Path(argv[-1]).write_bytes(b"mp4 fixture")
-                return mock.Mock(returncode=0)
-
-            with (
-                mock.patch.object(RUN.shutil, "which", return_value="/usr/bin/ffmpeg"),
-                mock.patch.object(RUN.subprocess, "run", remux),
-            ):
-                self.assertEqual(RUN._keep_watch_video(take, kept), "video.mp4")
+                with self.subTest(gone=gone):
+                    state.write_text("" if gone is None else json.dumps(gone))
+                    F._claim_motion(session)
+                    self.assertEqual(json.loads(state.read_text())["pid"], os.getpid())
 
 
-@unittest.skipUnless(_worker(), "requires a built goru worker")
-class WatchBridge(unittest.TestCase):
+def analyze_cli(folder: Path, *words: str) -> dict[str, Any]:
+    """what `frostline record analyze FOLDER WORDS --json` prints, read by the test itself"""
+    done = subprocess.run(
+        [str(region.FRONT), "record", "analyze", str(folder), *words, "--json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+class RecordBridge(unittest.TestCase):
     def setUp(self) -> None:
-        # a watch reserves room in the token's area: here a ledger, a spool and a disk floor of this test's own. The box's
+        # a take reserves room in the token's area: here a ledger, a spool and a disk floor of this test's own. The box's
         # free disk and other tests' reservations refused it `space` on a check runner with 9.9 GB free (12-03).
         own = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         for name, value in (
@@ -590,115 +485,376 @@ class WatchBridge(unittest.TestCase):
             ("MIN_FREE", -(1 << 62)),
         ):
             self.enterContext(mock.patch.object(run.AUTH, name, value))
-
-    def test_scoped_watch_runs_callback_between_ready_and_stop_and_attaches_one_image(
-        self,
-    ) -> None:
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(scratch)}))
-        raw = scratch / "fixture"
-        export = card_capture(raw)
-        calls = []
-        directory = None
-        fail_tap = False
+        self.raw = scratch / "fixture"
+        self.export = card_capture(self.raw)
+        self.calls: list[str] = []
+        self.directory: Path | None = None
+        self.fail_tap = False
+        self.no_export = False  # the layer export failed: the take has no DIR/motion
+        self.layers_error = ""  # what the stop said of a layer export that failed
+        self.start_reply: dict[str, Any] | None = None  # a start the recorder refused
 
-        def backend(argv: list[str], run_id: str, **kwargs: object) -> dict[str, Any]:
-            nonlocal directory
-            self.assertEqual(argv[1:3], ["--device", "fake"])
-            verb = argv[3]
-            if verb == "record" and "--background" in argv:
-                directory = Path(argv[4])
-                self.assertIn("--element=Card", argv)
-                self.assertTrue(any(arg.startswith("--owner=") for arg in argv))
-                calls.append("start-ready")
-            elif verb == "record" and "--stop" in argv:
-                assert directory is not None
-                self.assertEqual(Path(argv[-1]), directory)
-                directory.mkdir(parents=True)
-                region.crop_take(raw, directory, element="Card", export=export)
-                calls.append("stop")
+    def backend(self, argv: list[str], run_id: str, **kwargs: object) -> dict[str, Any]:
+        """the record worker's two answers: `record DIR --background` and `record --stop DIR` (a region take crops; --layers
+        keeps the layer export in DIR/motion, as capture.py does)"""
+        self.assertEqual(argv[1:3], ["--device", "fake"])
+        verb = argv[3]
+        if verb == "record" and "--background" in argv:
+            self.directory = Path(argv[4])
+            self.assertTrue(any(arg.startswith("--owner=") for arg in argv))
+            self.layers = "--layers" in argv
+            self.target = [
+                arg for arg in argv if arg.startswith(("--element=", "--rect="))
+            ]
+            self.calls.append("start")
+            if self.start_reply is not None:
+                return self.start_reply
+        elif verb == "record" and "--stop" in argv:
+            assert self.directory is not None
+            self.assertEqual(Path(argv[-1]), self.directory)
+            self.directory.mkdir(parents=True)
+            stopped: dict[str, Any] = {
+                "ok": True,
+                "presented": 11,
+                "missed": 0,
+                "kept": 11,
+            }
+            if self.target:
+                region.crop_take(
+                    self.raw, self.directory, element="Card", export=self.export
+                )
             else:
-                calls.append(verb)
-                if fail_tap and verb == "tap":
-                    return {
-                        "ok": False,
-                        "error": "not-found",
-                        "message": "Go is not visible",
-                    }
-            return {"ok": True}
+                shutil.copytree(self.raw / "frames", self.directory / "frames")
+            if self.layers and not self.no_export:
+                (self.directory / "motion").mkdir()
+                shutil.copyfile(
+                    self.raw / "motion.jsonl", self.directory / "motion/motion.jsonl"
+                )
+                stopped["motion"] = {"moved": motion.moved(self.export, 6)}
+            if self.layers_error:
+                stopped["motion"] = {
+                    "error": self.layers_error.format(take=self.directory)
+                }
+            self.calls.append("stop")
+            return stopped
+        else:
+            self.calls.append(verb)
+            if self.fail_tap and verb == "tap":
+                return {
+                    "ok": False,
+                    "error": "not-found",
+                    "message": "Go is not visible",
+                }
+        return {"ok": True}
 
-        result = run.run_script(
-            """
-            const r = d.watch({target:{label:"Card"}, during:()=>d.tap("Go")});
-            console.log(JSON.stringify({ok:r.ok, frames:r.frames, attached:r.image_attached}));
-        """,
-            backend,
+    def run_js(self, script: str, **options: bool) -> dict[str, Any]:
+        return run.run_script(
+            script,
+            self.backend,
             device="fake",
-            capture_images=True,
             journal=False,
             goru_bin=str(_worker()),
             token_policy={"scopes": ["drive"], "devices": ["fake"], **TOKEN},
+            **options,
+        )
+
+    def test_scoped_record_runs_callback_between_start_and_stop_and_attaches_one_image(
+        self,
+    ) -> None:
+        result = self.run_js(
+            """
+            const r = d.record({target:{label:"Card"}, keep:true, during:()=>d.tap("Go")});
+            console.log(JSON.stringify({ok:r.ok, frames:r.region.frames, attached:r.image_attached, presented:r.presented,
+                missed:r.missed, kind:typeof r.artifact.id}));
+        """,
+            capture_images=True,
         )
         self.assertTrue(result["ok"], result)
-        self.assertEqual(calls, ["start-ready", "tap", "wait", "stop"])
+        self.assertIn("--element=Card", self.target)
+        self.assertEqual(self.calls, ["start", "tap", "wait", "stop"])
         self.assertEqual(
-            json.loads(result["stdout"]), {"ok": True, "frames": 8, "attached": True}
+            json.loads(result["stdout"]),
+            {
+                "ok": True,
+                "frames": 8,
+                "attached": True,
+                "presented": 11,
+                "missed": 0,
+                "kind": "string",
+            },
         )
         self.assertEqual(len(result["_images"]), 1)
         self.assertTrue(
             base64.b64decode(result["_images"][0]["data"]).startswith(b"\x89PNG")
         )
-        assert directory is not None
-        self.assertFalse(directory.exists())
+        assert self.directory is not None
+        self.assertFalse(
+            self.directory.exists()
+        )  # published as the run's recording artifact, then removed
 
-        fail_tap = True
-        calls.clear()
-        output = io.StringIO()
-
-        def execute(
-            argv: list[str], json_out: bool, interactive: bool, *, inline_script: str
-        ) -> None:
-            result = run.run_script(
-                inline_script,
-                backend,
-                device="fake",
-                capture_images=True,
-                journal=False,
-                goru_bin=str(_worker()),
-                token_policy={"scopes": ["drive"], "devices": ["fake"], **TOKEN},
+    def test_without_keep_the_take_is_analysed_and_dropped_with_no_artifact(
+        self,
+    ) -> None:
+        """root's ruling on review N1: only keep: true publishes the take; the analysis and frame timing come back either way"""
+        with mock.patch.object(
+            run.ART, "publish", side_effect=run.ART.publish
+        ) as publish:
+            result = self.run_js(
+                'console.log(JSON.stringify(d.record({analyze:{elements:["Card"]}, during:()=>d.tap("Go")})));'
             )
-            self.assertTrue(
-                result["ok"], result
-            )  # the generated script caught the miss: the run goes on and reports it in actions
-            print(json.dumps(result))
+        self.assertTrue(result["ok"], result)
+        reply = json.loads(result["stdout"])
+        self.assertNotIn("artifact", reply)
+        publish.assert_not_called()
+        self.assertEqual((reply["presented"], reply["missed"]), (11, 0))
+        self.assertEqual(
+            reply["analysis"]["moves"]["Card"],
+            analyze_cli(self.raw, "--element", "Card")["moves"],
+        )
+        assert self.directory is not None
+        self.assertFalse(self.directory.exists())
 
-        with (
-            mock.patch.object(client, "run_as_caller", side_effect=execute),
-            redirect_stdout(output),
+    def test_a_kept_take_reserves_its_published_copy_and_a_dropped_one_does_not(
+        self,
+    ) -> None:
+        """review N5: the area holds the take, and with keep its published copy (512 MB each, plus 32 MB of export)"""
+        for keep, mb in ((False, 512 + 32), (True, 2 * 512 + 32)):
+            with (
+                self.subTest(keep=keep),
+                mock.patch.object(run.AUTH, "room", side_effect=run.AUTH.room) as room,
+            ):
+                result = self.run_js(
+                    f'd.record({{keep:{json.dumps(keep)}, during:()=>d.tap("Go")}});'
+                )
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(room.call_args.args[1], mb << 20)
+
+    def test_a_refused_start_keeps_its_code_and_next_and_names_no_kit_path(
+        self,
+    ) -> None:
+        """review r3/r4: a busy layer export (refused by the background parent) or an unsupported start reaches the script as
+        its own code, with its next, never as capture-start, and no message names the kit's front path, quoted or not"""
+        for code, message in (
+            (
+                "busy",
+                "another take on this device keeps the layer export (pid 4242): stop it first",
+            ),
+            (
+                "unsupported",
+                f"the kit's front {region.FRONT} is missing, and the take's moves are read with it",
+            ),
+            ("unsupported", f"[Errno 8] Exec format error: '{region.FRONT}'"),
         ):
-            rc = client.watch_as_caller(["Card", "--during", 'tap "Go"'], False)
-        self.assertEqual(rc, 2)
-        failed = json.loads(output.getvalue())
-        self.assertEqual(failed["error"], "not-found")
-        self.assertEqual(failed["message"], "Go is not visible")
-        self.assertEqual(
-            failed["actions"],
-            [{"ok": False, "error": "not-found", "message": "Go is not visible"}],
+            self.start_reply = {
+                "ok": False,
+                "error": code,
+                "message": message,
+                "next": "frostline record --stop DIR",
+            }
+            with self.subTest(message=message):
+                result = self.run_js(
+                    "try { d.record({layers:true, during:()=>d.tap('Go')}) } catch (e) {"
+                    " console.log(JSON.stringify({code: e.code, next: e.next, message: e.message})) }"
+                )
+                got = json.loads(result["stdout"])
+                self.assertEqual(
+                    (got["code"], got["next"]),
+                    (code, "frostline record --stop DIR"),
+                    result,
+                )
+                self.assertNotIn(str(region.FRONT), got["message"])
+
+    def test_a_failed_callback_still_stops_the_take(self) -> None:
+        self.fail_tap = True
+        result = self.run_js(
+            'd.record({target:{label:"Card"}, during:()=>d.tap("Go")});'
         )
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error"], "not-found")
         self.assertEqual(
-            calls, ["start-ready", "tap", "wait", "stop"]
-        )  # a caught miss no longer skips the settle
-        self.assertEqual(len(failed["_images"]), 1)
-        self.assertTrue(
-            base64.b64decode(failed["_images"][0]["data"]).startswith(b"\x89PNG")
+            self.calls, ["start", "tap", "wait", "stop"]
+        )  # the take is still settled, stopped and kept
+        assert self.directory is not None
+        self.assertFalse(self.directory.exists())
+
+    def test_analysis_is_what_record_analyze_prints_on_the_take(self) -> None:
+        """DESIGN-8d gate: the reply's analysis is `frostline record analyze TAKE/motion --element X --json` (and --stutter)"""
+        result = self.run_js(
+            """
+            const r = d.record({layers:true, analyze:{elements:["Card"], stutter:true}, during:()=>d.tap("Go")});
+            console.log(JSON.stringify(r));
+        """
         )
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(self.layers)
+        reply = json.loads(result["stdout"])
+        self.assertEqual((reply["presented"], reply["missed"]), (11, 0))
+        self.assertEqual(reply["moved"][0]["id"], 42)
+        moves = analyze_cli(self.raw, "--element", "Card")["moves"]
+        self.assertTrue(moves)
+        self.assertEqual(reply["analysis"]["moves"], {"Card": moves})
+        stutter = {
+            k: v
+            for k, v in analyze_cli(self.raw, "--stutter").items()
+            if k not in ("ok", "dir")
+        }
+        self.assertEqual(reply["analysis"]["stutter"], stutter)
+        self.assertNotIn("refused", reply["analysis"])
+
+    def test_analysis_without_elements_fits_the_element_that_moved_most(self) -> None:
+        result = self.run_js(
+            'console.log(JSON.stringify(d.record({analyze:{}, during:()=>d.tap("Go")})));'
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(self.layers)  # analyze turns the layer export on
+        reply = json.loads(result["stdout"])
+        self.assertEqual(
+            list(reply["analysis"]["moves"]), ["#42"]
+        )  # by its layer id: a label can be shared
+        self.assertEqual(
+            reply["analysis"]["moves"]["#42"],
+            analyze_cli(self.raw, "--element", "#42")["moves"],
+        )
+
+    def test_analysis_past_its_budget_is_refused_with_the_command_and_the_take_stays_ok(
+        self,
+    ) -> None:
+        read = r"frostline artifacts save {id} take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR --element \"Card\"$"
+        for keep, expect in (
+            ("true", "^" + read.format(id="[0-9a-f]{32}")),
+            ("false", "^record again with keep: true, then " + read.format(id="ID")),
+        ):
+            with (
+                self.subTest(keep=keep),
+                mock.patch.object(run, "RECORD_ANALYSIS_S", 0.0),
+            ):
+                result = self.run_js(
+                    f'console.log(JSON.stringify(d.record({{keep:{keep}, analyze:{{elements:["Card"]}}, during:()=>d.tap("Go")}})));'
+                )
+                self.assertTrue(result["ok"], result)
+                analysis = json.loads(result["stdout"])["analysis"]
+                self.assertEqual(analysis["error"], "budget")
+                self.assertEqual(analysis["moves"], {})
+                self.assertIn("analysis budget", analysis["refused"]["Card"])
+                self.assertRegex(analysis["next"], expect)
+                self.assertIn(
+                    "the kept take"
+                    if keep == "true"
+                    else "a take kept with keep: true",
+                    analysis["message"],
+                )
+
+    def test_a_take_with_no_layer_export_skips_the_analysis_and_names_no_host_path(
+        self,
+    ) -> None:
+        """review N3: no export (or a failed one) is a note, never a front run or a `next` that points at a take without it"""
+        for case in ("missing", "failed"):
+            self.no_export = case == "missing"
+            self.layers_error = (
+                "" if self.no_export else "motion stop could not write {take}/motion"
+            )
+            with self.subTest(case), mock.patch.object(region, "analyzed") as reads:
+                result = self.run_js(
+                    'console.log(JSON.stringify(d.record({analyze:{elements:["Card"]}, during:()=>d.tap("Go")})));'
+                )
+                self.assertTrue(result["ok"], result)
+                reply = json.loads(result["stdout"])
+                reads.assert_not_called()
+                if self.no_export:
+                    self.assertEqual(
+                        reply["analysis"],
+                        {"moves": {}, "note": "the take has no layer export"},
+                    )
+                else:
+                    self.assertEqual(set(reply["analysis"]), {"moves", "note"})
+                    self.assertRegex(
+                        reply["analysis"]["note"],
+                        r"^the take has no layer export: motion stop could not write out/",
+                    )
+                    self.assertNotIn(os.environ["XDG_STATE_HOME"], result["stdout"])
+
+    def test_a_missing_front_is_refused_without_the_kit_path(self) -> None:
+        with mock.patch.object(region, "FRONT", Path("/nonexistent/kit/bin/frostline")):
+            result = self.run_js(
+                'console.log(JSON.stringify(d.record({analyze:{elements:["Card"]}, during:()=>d.tap("Go")})));'
+            )
+        self.assertTrue(result["ok"], result)
+        refused = json.loads(result["stdout"])["analysis"]["refused"]["Card"]
+        self.assertTrue(refused.startswith("the kit's front is missing"), refused)
+        self.assertNotIn("/nonexistent", result["stdout"])
+
+    def test_a_take_that_cannot_be_kept_says_so_and_leaves_nothing(self) -> None:
+        full = run.ART.ArtifactError("budget", "artifact catalog is full")
+        with mock.patch.object(run.ART, "publish", side_effect=full):
+            result = self.run_js('d.record({keep:true, during:()=>d.tap("Go")});')
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error"], "budget")
+        self.assertIn(
+            "keep: true could not keep it: artifact catalog is full", result["message"]
+        )
+        self.assertIn(
+            "Without keep the reply still has the analysis", result["message"]
+        )
+        assert self.directory is not None
+        self.assertFalse(self.directory.exists())
+
+    def test_a_slow_analysis_stops_at_the_budget_and_starts_nothing_after_it(
+        self,
+    ) -> None:
+        """the 2 s cap is the call's: a front still running at the budget is stopped, and no later fit is started"""
+        started = Path(self.enterContext(tempfile.TemporaryDirectory())) / "started"
+        slow = started.with_name("slow-front")
+        slow.write_text(f"#!/bin/sh\necho x >> {started}\nexec sleep 5\n")
+        slow.chmod(0o755)
+        with (
+            mock.patch.object(run, "RECORD_ANALYSIS_S", 0.5),
+            mock.patch.object(region, "FRONT", slow),
+            mock.patch.object(region, "analyzed", side_effect=region.analyzed) as reads,
+        ):
+            t0 = time.monotonic()
+            result = self.run_js(
+                'const r = d.record({analyze:{elements:["Card"], stutter:true}, during:()=>d.tap("Go")});'
+                " console.log(JSON.stringify(r.analysis));"
+            )
+            waited = time.monotonic() - t0
+        self.assertTrue(result["ok"], result)
+        analysis = json.loads(result["stdout"])
+        self.assertEqual(analysis["error"], "budget")
+        self.assertEqual(set(analysis["refused"]), {"Card", "--stutter"})
+        self.assertEqual(reads.call_count, 1)  # the stutter read was never started
+        self.assertEqual(started.read_text(), "x\n")
+        self.assertLess(waited, 4)  # not the front's 5 s
+
+    def test_six_elements_are_refused_before_the_take(
+        self,
+    ) -> None:
+        six = ["A", "B", "C", "D", "E", "F"]
+        result = self.run_js(
+            f"d.record({{analyze:{{elements:{json.dumps(six)}}}, during:()=>d.tap('Go')}});"
+        )
+        self.assertFalse(result["ok"], result)
+        self.assertIn("at most 5 elements", result["message"])
+        self.assertIn(
+            "record with keep: true, then frostline artifacts save ID take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR --element LABEL",
+            result["message"],
+        )
+        self.assertEqual(self.calls, [])
+        broker = run.Broker(mock.Mock(), run_id="rec", device="fake", journal=False)
+        refused = broker.handle(
+            {"op": "record", "args": {"action": "start", "analyze": {"elements": six}}}
+        )
+        self.assertFalse(refused["ok"])
+        self.assertIn("at most 5 elements", refused["message"])
+        broker.exec_cli.assert_not_called()
 
     def test_permission_and_fourth_image_are_checked_before_start(self) -> None:
         backend = mock.Mock()
-        request = {"op": "watch", "args": {"action": "start", "target": "Card"}}
+        request = {"op": "record", "args": {"action": "start", "target": "Card"}}
         installed_only = run.Broker(
             backend,
-            run_id="watch",
+            run_id="rec",
             device="fake",
             capture_images=True,
             journal=False,
@@ -706,7 +862,7 @@ class WatchBridge(unittest.TestCase):
         )
         self.assertEqual(installed_only.handle(request)["error"], "scope")
         broker = run.Broker(
-            backend, run_id="watch", device="fake", capture_images=True, journal=False
+            backend, run_id="rec", device="fake", capture_images=True, journal=False
         )
         broker.images.extend([{}, {}, {}])
         self.assertEqual(broker.handle(request)["error"], "image-budget")

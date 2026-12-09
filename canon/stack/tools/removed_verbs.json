@@ -666,7 +666,18 @@
    "ruling": "one animation API; the Go analyzer reads a take on the caller's machine as `record analyze`, the Python analyzer is gone",
    "use": "record analyze",
    "rewrite": {
-    "valued": ["--channel", "--deadline", "--element", "--every", "--fields", "--frames", "--layers", "--max-mb", "--mb", "--plot"],
+    "valued": [
+     "--channel",
+     "--deadline",
+     "--element",
+     "--every",
+     "--fields",
+     "--frames",
+     "--layers",
+     "--max-mb",
+     "--mb",
+     "--plot"
+    ],
     "flags": {
      "--deadline": null,
      "--every": "",
@@ -683,8 +694,21 @@
    "ruling": "one animation API; the Go analyzer reads a take on the caller's machine as `record analyze`, the Python analyzer is gone",
    "use": "record analyze",
    "rewrite": {
-    "add": ["--stutter"],
-    "valued": ["--channel", "--deadline", "--element", "--every", "--fields", "--frames", "--layers", "--max-mb", "--mb", "--plot"],
+    "add": [
+     "--stutter"
+    ],
+    "valued": [
+     "--channel",
+     "--deadline",
+     "--element",
+     "--every",
+     "--fields",
+     "--frames",
+     "--layers",
+     "--max-mb",
+     "--mb",
+     "--plot"
+    ],
     "flags": {
      "--channel": "",
      "--deadline": null,
@@ -703,8 +727,21 @@
    "ruling": "one animation API; the Go analyzer reads a take on the caller's machine as `record analyze`, the Python analyzer is gone",
    "use": "record analyze",
    "rewrite": {
-    "add": ["--timeline"],
-    "valued": ["--channel", "--deadline", "--element", "--every", "--fields", "--frames", "--layers", "--max-mb", "--mb", "--plot"],
+    "add": [
+     "--timeline"
+    ],
+    "valued": [
+     "--channel",
+     "--deadline",
+     "--element",
+     "--every",
+     "--fields",
+     "--frames",
+     "--layers",
+     "--max-mb",
+     "--mb",
+     "--plot"
+    ],
     "flags": {
      "--channel": "",
      "--deadline": null,
@@ -714,6 +751,104 @@
      "--mb": null,
      "--plot": ""
     }
+   }
+  },
+  "motion": {
+   "pr": 2385,
+   "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",
+   "use": "record",
+   "note": "the layer export rides a take: frostline record DIR --layers, then frostline record analyze DIR"
+  },
+  "motion start": {
+   "pr": 2385,
+   "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",
+   "use": "record",
+   "note": "the layer export rides a take; end it with frostline record --stop /tmp/take",
+   "rewrite": {
+    "add": [
+     "/tmp/take",
+     "--layers",
+     "--background"
+    ],
+    "valued": [
+     "--frames",
+     "--layers",
+     "--mb"
+    ],
+    "flags": {
+     "--frames": "",
+     "--layers": "",
+     "--mb": ""
+    }
+   }
+  },
+  "motion stop": {
+   "pr": 2385,
+   "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",
+   "use": "record",
+   "note": "the take started with frostline record DIR --layers --background ends with record --stop DIR",
+   "rewrite": {
+    "add": [
+     "--stop"
+    ],
+    "valued": [
+     "--max-mb"
+    ],
+    "flags": {
+     "--max-mb": ""
+    }
+   }
+  },
+  "record --motion": {
+   "pr": 2385,
+   "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",
+   "use": "record",
+   "rewrite": {
+    "flags": {
+     "--motion": "--layers"
+    },
+    "valued": [
+     "--deadline",
+     "--element",
+     "--fps",
+     "--max-mb",
+     "--min-frames",
+     "--owner",
+     "--rect",
+     "--region",
+     "--scale",
+     "--seconds",
+     "--slowmo",
+     "--strip-count",
+     "--strip-every",
+     "--video-format"
+    ]
+   }
+  },
+  "record --watch-window": {
+   "pr": 2385,
+   "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",
+   "use": "record",
+   "rewrite": {
+    "flags": {
+     "--watch-window": ""
+    },
+    "valued": [
+     "--deadline",
+     "--element",
+     "--fps",
+     "--max-mb",
+     "--min-frames",
+     "--owner",
+     "--rect",
+     "--region",
+     "--scale",
+     "--seconds",
+     "--slowmo",
+     "--strip-count",
+     "--strip-every",
+     "--video-format"
+    ]
    }
   },
   "motion status": {
@@ -1388,8 +1523,8 @@
   "take": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
-   "use": "watch",
-   "note": "`frostline watch TARGET --during \"STEP; STEP\"` takes the frames; it locks the clock itself"
+   "use": "record",
+   "note": "`frostline record /tmp/take --element TARGET --background`, the steps, then `frostline record --stop /tmp/take`"
   },
   "tap --hold": {
    "pr": 1952,
@@ -1933,6 +2068,33 @@
    "ruling": "removed on purpose (surface purge); the front answers it with the flow command",
    "use": null,
    "note": "Use `frostline test flow FILE`."
+  },
+  "watch": {
+   "pr": 2385,
+   "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",
+   "use": "record",
+   "note": "run the --during steps while it records, then frostline record --stop /tmp/take (a rectangle X,Y,W,H is --rect); in code mode: d.record({target, during})",
+   "rewrite": {
+    "add": [
+     "/tmp/take",
+     "--background"
+    ],
+    "pos": [
+     "--element"
+    ],
+    "valued": [
+     "--during",
+     "--frames",
+     "--out",
+     "--scale"
+    ],
+    "flags": {
+     "--during": "",
+     "--frames": "",
+     "--out": "",
+     "--scale": ""
+    }
+   }
   }
  },
  "code_mode": {
@@ -1946,7 +2108,7 @@
   "ocr": null,
   "pinch": "gesture",
   "multitouch": "gesture",
-  "take": "watch",
+  "take": "record",
   "state.pushFile": "state.push",
   "forward.status": "net.status",
   "forward.address": "net.status",
@@ -1956,9 +2118,8 @@
   "net.record": null,
   "net.replay": null,
   "test.artifacts": "artifacts.list",
-  "motion.analyze": "frostline record analyze CAPTURE --element LABEL",
-  "motion.stutter": "frostline record analyze CAPTURE --stutter",
-  "motion.timeline": "frostline record analyze CAPTURE --element LABEL --timeline"
+  "watch": "record",
+  "motion": "record"
  },
  "fl": {
   "wait_until": "d.wait(predicate, {timeout})",

@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"frostline/api/wire"
@@ -65,7 +64,7 @@ type Verbs struct {
 	Forwards ports.ForwardHost
 	Probe    ports.ProbeFacts
 	Browser  Browser
-	// Media reaches a live device's observer for motion start, stop and status (nil: this core cannot).
+	// Media reaches a live device's observer for status's capture state and frame stepping (nil: this core cannot).
 	Media ports.MediaOpener
 	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).
 	Frame ports.ClockOpener
@@ -73,9 +72,6 @@ type Verbs struct {
 	Stats service.Handler
 	// Leased says whether something is reading a device's frames now (nil: this core cannot tell).
 	Leased func(ctx context.Context, device model.DeviceID) bool
-	// live is the capture verbs' own memory (media_motion_store.go): a started export's record.
-	live    map[string]liveRecord
-	mediaMu sync.Mutex
 }
 
 // Family is the verbs, ready to register. Each is a device read; logs, report and autopsy judge the run they resolve.
@@ -89,7 +85,7 @@ func (v *Verbs) Family() service.Family {
 	verbs := append([]service.Native{
 		read("expect", v.expect, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, nil),
 		read("report", v.serveReport, nil), read("autopsy", v.serveAutopsy, nil),
-		v.motionNative(), v.frameNative()}, v.NetNatives()...)
+		v.frameNative()}, v.NetNatives()...)
 	return service.Family{Name: "observe", Verbs: verbs}
 }
 

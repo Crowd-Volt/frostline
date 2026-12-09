@@ -53,7 +53,7 @@ func load(contract []byte, reducers string, capabilities []Capability) (*Surface
 	return &Surface{contract: root, catalog: catalog, methods: methods, reducers: reducers, capabilities: slices.Clone(capabilities)}, nil
 }
 
-// Namespaces lists the device namespaces (d.frame, d.motion, ...) in catalog order.
+// Namespaces lists the device namespaces (d.frame, d.state, ...) in catalog order.
 func (s *Surface) Namespaces() []string {
 	namespaces := s.catalog.get("namespaces")
 	result := make([]string, 0, len(namespaces.members))
@@ -195,7 +195,7 @@ func (s *Surface) ExecuteDescription() string {
 		}
 	}
 	lines = append(lines, s.catalog.text("several_devices"),
-		`Use search({namespace}) or search("query") in the script or call the MCP search tool:`)
+		`Use search({namespace}) or search("query") in the script, or the MCP search tool:`)
 	for _, namespace := range s.Namespaces() {
 		count := 0
 		for _, entry := range available {

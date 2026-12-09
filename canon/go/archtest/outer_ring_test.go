@@ -108,8 +108,8 @@ func TestOuterRingReasonsCoverEveryEdge(t *testing.T) {
 var serviceIO = map[string]int{
 	// TODO(E1 record capture: Runtime.Frames, and the media tools behind ports.Media): the media verbs stage their reads
 	// in private temp files and run ffmpeg to mux audio.
-	"service/verbs/observe/media.go|write":              2,
-	"service/verbs/observe/media_motion_store.go|write": 2,
+	"service/verbs/observe/media.go|write":       2,
+	"service/verbs/observe/media_files.go|write": 2,
 	// TODO(E1 test orchestration): `test` makes and fills its own stage folders and writes the evidence tar.
 	"service/verbs/lifecycle/test.go|write": 6,
 }
@@ -378,8 +378,6 @@ var jsonState = map[string]int{
 	// writers move into one artifacts adapter. The autopsy engine writes nothing (it only reads a run), so this is not its entry.
 	"service/verbs/observe/report_collect.go": 5,
 	"service/verbs/observe/expect.go":         1,
-	// TODO(E1 record capture): the motion files are artifacts of the capture; their writer moves with the media tools.
-	"service/verbs/observe/media_motion_store.go": 4,
 }
 
 func TestNoJSONStateOutsideArtifactsRuntimeAndClients(t *testing.T) {

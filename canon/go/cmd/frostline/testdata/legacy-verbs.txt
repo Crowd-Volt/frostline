@@ -6,4 +6,3 @@ run
 setup
 token
 update
-watch

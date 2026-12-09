@@ -139,17 +139,6 @@ VERBS = {
         },
     ),
     "device rotate": ("drive", ["W"], {}),
-    "watch": (
-        "drive",
-        ["T"],
-        {
-            "--during": "T",
-            "--frames": "N:12",
-            "--scale": "W",
-            "--out": "PO",
-            "--video": "F",
-        },
-    ),
     "record": (
         "drive",
         ["PO"],
@@ -167,7 +156,7 @@ VERBS = {
             "--strip": "F",
             "--strip-every": "N",
             "--strip-count": "N:200",
-            "--motion": "F",
+            "--layers": "F",
         },
     ),
     "status": ("drive", [], {}),
@@ -184,16 +173,6 @@ VERBS = {
             "--js": "F",
             "--native": "F",
             "--app-stdout": "F",
-        },
-    ),
-    "motion": (
-        "drive",
-        ["W", "PO"],
-        {
-            "--layers": "W",
-            "--frames": "W",
-            "--mb": "N:2048",
-            "--max-mb": "N:2048",
         },
     ),
     # review 2 N1: no --run / run positional: a session id names any device's run (screenshots, logs); the default is the

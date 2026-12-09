@@ -112,8 +112,39 @@ func TestDroppedFlagsAndRemovedNames(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	got = Rename([]string{"take", "out"}, nil)
-	if got == nil || got.Use != "watch" || got.Next != "frostline watch --help" {
+	if got == nil || got.Use != "record" || got.Next != "frostline record --help" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// §8 (d): the layer export rides a take, so motion start|stop, watch and record's own old flags each answer with the record
+// command that does their job, runnable as printed.
+func TestTheCaptureVerbsAnswerWithRecord(t *testing.T) {
+	for _, c := range []struct {
+		next string
+		argv []string
+	}{
+		{"frostline record /tmp/take --layers --background", []string{"motion", "start"}},
+		{"frostline record /tmp/take --layers --background", []string{"motion", "start", "--layers", "400", "--frames=1800", "--mb", "16"}},
+		{"frostline record --stop /tmp/m", []string{"motion", "stop", "/tmp/m", "--max-mb", "128"}},
+		{"frostline record /tmp/take --background --element Card --video",
+			[]string{"watch", "Card", "--during", "tap Settings", "--frames", "6", "--out", "/tmp/w", "--video"}},
+		{"frostline record /tmp/t --seconds 3 --layers", []string{"record", "/tmp/t", "--seconds", "3", "--motion"}},
+		{"frostline record /tmp/t --seconds 3", []string{"record", "/tmp/t", "--watch-window", "--seconds", "3"}},
+	} {
+		got := Rename(c.argv, nil)
+		if got == nil || got.Use != "record" || got.Next != c.next || len(got.Dropped) != 0 {
+			t.Errorf("%q: %+v", c.argv, got)
+		}
+	}
+	if got := Rename([]string{"motion"}, nil); got == nil || got.Next != "frostline record --help" ||
+		!strings.Contains(got.Message, "record DIR --layers") {
+		t.Errorf("motion: %+v", got)
+	}
+	for path, now := range map[string]string{"watch": "record", "motion": "record", "take": "record"} {
+		if got, ok := CodeModeRename(path); !ok || got != now {
+			t.Errorf("d.%s: %q", path, got)
+		}
 	}
 }
 

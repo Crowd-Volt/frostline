@@ -67,7 +67,7 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **One serve port on a one-person box.** `frostline serve invite` uses port 7400; if another account's program holds it,
   no invite is made. A one-person box serves its tailnet address or loopback (ssh tunnel); for a VPN or private-network
   address use team mode.
-- **Some commands are box-only for now** (`run`, `gc`, `watch`, `artifacts`, `setup`, `serve`, `team`, `token`,
+- **Some commands are box-only for now** (`run`, `gc`, `artifacts`, `setup`, `serve`, `team`, `token`,
   `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
   form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
 - An invite works once and for 24 hours. The login it makes lasts 90 days.
@@ -129,10 +129,13 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   is refused with `busy` and nothing is sent (`frame resume` plays a held one live). `look` reads the held screen, but a
   native-scale picture (`--scale`, `--zoom`) needs a running clock; commands that read the screen to act (`tap LABEL`,
   `type`, `key back`) are refused. The box's own copies of
-  stepped frames are temporary: pass `--out DIR` to keep them. `record`, `d.watch` and `d.motion` capture animations
-  without freezing (real time; frames can drop). `frostline record analyze DIR` reads a capture's layer export on your
-  own machine (what moved, `--element LABEL` curve fits, `--stutter`, `--timeline`); `motion analyze|stutter|timeline`
-  and `d.motion.analyze|stutter|timeline` were removed and answer with it. The first freeze, step or time-scale change after a few seconds of
+  stepped frames are temporary: pass `--out DIR` to keep them. `record` and `d.record` capture animations
+  without freezing (real time; frames can drop). `frostline record analyze DIR` reads a take's layer export
+  (`record DIR --layers`) on your own machine (what moved, `--element LABEL` curve fits, `--stutter`, `--timeline`);
+  `d.record({layers: true, analyze: {elements: [LABEL]}, during})` returns the same fits for at most 5 elements within 2 s;
+  with `keep: true` the take is also kept as an artifact, without it the take is dropped.
+  `motion start|stop`, `watch`, `record --motion|--watch-window`, `d.watch` and `d.motion.*` were removed and answer
+  with their `record` form. The first freeze, step or time-scale change after a few seconds of
   untouched time answers about 1 s later: the device's waits first leave their 1 s idle slices. The frozen moment
   is the same.
 - **Profiles.** `up --profile warm` (default) starts the keyboard service after the first screen; `lean` leaves it until
@@ -224,7 +227,7 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
   namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
 - **`up`, `down` and `relaunch`** call Python steps (about 20 Python processes for an `up`, 15 for a `down`). They move to
   Go by 2026-12-31.
-- **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `watch`, `motion`, `frame`,
+- **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `frame`,
   `net`, `device rotate|appearance|trust|untrust`, `artifacts` and `token`** run all or part of their work in Python. They
   move to Go by 2027-01-31.
 

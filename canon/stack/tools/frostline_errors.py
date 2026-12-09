@@ -250,13 +250,6 @@ def home_not_ready(budget, ph, cache, state=None):
                   'next_options': ['frostline down   (stop this launch)', 'frostline autopsy   (if it never gets there)']})
 
 
-def copy_back(cmd, n, target, first, stage):
-    """outputs the client could not move into the caller's folder: a command that finishes the job without sudo"""
-    return ('could not copy %d item(s) into %s: %s. Everything is still in %s' % (n, target, first, stage),
-            'cp -r --no-preserve=mode,ownership %s/. %s/   (as yourself; items the service user kept private stay behind: '
-            'frostline %s again into a folder under /var/tmp gets those)' % (stage, target, cmd))
-
-
 # ------------------------------------------------------------------ tooling round 8: the line that says why, in the error
 
 LOADER_NEXT = (

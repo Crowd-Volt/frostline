@@ -195,7 +195,7 @@ class AtTheChokePoint(unittest.TestCase):
     def test_a_members_script_does_not_see_an_admin_only_hint(self) -> None:
         unsupported = {
             "ok": False,
-            "cmd": "motion",
+            "cmd": "record",
             "error": "unsupported",
             "message": "needs framestep",
             "next": FRAMESTEP,
@@ -214,8 +214,8 @@ class AtTheChokePoint(unittest.TestCase):
         ):
             with self.subTest(scoped=bool(scoped)):
                 code, out, _ = bridge.run_guest(
-                    "try { d.motion.start() } catch (e) { return JSON.stringify(e.next ?? null) }",
-                    Device(motion=unsupported),
+                    "try { d.record({layers: true, during: () => {}}) } catch (e) { return JSON.stringify(e.next ?? null) }",
+                    Device(record=unsupported),
                     token_policy=scoped,
                 )
                 self.assertEqual((code, json.loads(out)), (0, want), out)

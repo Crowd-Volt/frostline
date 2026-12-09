@@ -22,7 +22,7 @@ frostline record --stop /tmp/anim1                            # frames/, strip.p
 ```
 
 - Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
-- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.watch({target, during})` for region motion. Use `d.artifacts.list()` and `d.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true`. To share MP4, add `--video-format mp4`.
+- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.record({target, during})` for a region, `d.record({layers: true, analyze: {elements: ["Card"]}, during})` for its curve fits. Use `d.artifacts.list()` and `d.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true`. To share MP4, add `--video-format mp4`.
 - `frostline record /tmp/take --seconds 5 --strip` also writes a contact sheet (`--strip-every`, `--strip-count`). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try.
 - Sound: `record --video` carries it. No sound = nothing captured.
 - Frame rate, memory and CPU: `frostline frame stats --seconds 5`. The app's own frame rate is there for an app that draws with Metal (games, Flutter), in every launch, with no flag; the `display` numbers are what the screen showed, not the app's rate.
@@ -32,18 +32,19 @@ frostline record --stop /tmp/anim1                            # frames/, strip.p
 _7. Motion: what moved, how, and whether it stuttered_
 
 ```sh
-frostline motion start                           # or record --motion / --slowmo
+frostline record /tmp/m --layers --background    # the app's per-frame layer export rides with the take (--slowmo, --element too)
 frostline tap "Show card"; frostline wait --still
-frostline motion stop /tmp/m                     # moved[] labels and ids; next: record analyze
-frostline record analyze /tmp/m                  # what moved, most first (a take of record --motion works too)
+frostline record --stop /tmp/m                   # moved[] labels and ids, presented, missed; next: record analyze
+frostline record analyze /tmp/m                  # what moved, most first
 frostline record analyze /tmp/m --element "Card" --plot /tmp/card.png
 frostline record analyze /tmp/m --element "Card" --timeline --fields cx,cy,opacity
 frostline record analyze /tmp/m --stutter        # app-clock gaps during main-thread hitches
 ```
 
-- `--element` takes an accessibility label, text or identifier, or a layer id from `motion stop`. Unlabelled layers (script-driven UIs, SwiftUI) show `within`: the nearest labelled ancestor.
+- `--element` takes an accessibility label, text or identifier, or a layer id from `record --stop`'s `moved`. Unlabelled layers (script-driven UIs, SwiftUI) show `within`: the nearest labelled ancestor.
 - `record analyze --element` cuts each changing channel (cx, cy, w, h, opacity, sx, sy, rot) into moves and fits each: `linear`, `cubic-bezier` (control points, named when close to a standard curve) or `spring` (damping_ratio, response_s, overshoot_pct), with `duration_s`, `settle_s`, `residual_rms`; `truncated` when the export ended mid-move.
-- Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `--stutter` reports. Layers per frame are capped at 2000 (`motion start --layers N`).
+- Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `--stutter` reports. Layers per frame are capped at 2000.
+- In execute, `d.record({layers: true, analyze: {elements: ["Card"], stutter: true}, during: () => d.tap("Show card")})` returns the same fits for at most 5 elements within 2 s. With `keep: true` the take is its `artifact`: `frostline artifacts save ID take.tar`, `tar -xf take.tar -C DIR`, then `record analyze DIR` reads the rest; without `keep` the take is dropped.
 
 ## guide: test
 
@@ -103,7 +104,7 @@ _15. What ships in which release_
 
 | Since | Verbs and options |
 |---|---|
-| 0.1 | One path per operation (CLI = Code Mode): `app add\|list\|remove`, `device list\|types\|claim\|open-url`, `state list\|clear\|save\|restore\|rm\|push`, `frame freeze\|step\|resume\|status\|stats`, `net forward\|probe\|status`, `test xctest\|flow`, `watch`, `gesture`, `token`, `doctor`, `autopsy`; old names are removed and print their replacement; one per-user core tenancy model (no service user) |
+| 0.1 | One path per operation (CLI = Code Mode): `app add\|list\|remove`, `device list\|types\|claim\|open-url`, `state list\|clear\|save\|restore\|rm\|push`, `frame freeze\|step\|resume\|status\|stats`, `net forward\|probe\|status`, `test xctest\|flow`, `gesture`, `token`, `doctor`, `autopsy`; old names are removed and print their replacement; one per-user core tenancy model (no service user) |
 | 4.37.6 | `wait --for`; `look`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `--deadline` on every verb; `status` `progress` during a launch; `help first-hour`; `report` hides typed text and `--app-arg` values; `record --status`, `--start-on-motion`, `--min-frames`, `--stop` on an ended take; `tap --strict`; `test flow --strict`; `expect --pixel`; `up --timezone`; exit 17 `still`, 18 `no-effect` |
 | 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `up --minutes N` (1 to 1440); `record --native` |
 | earlier | everything else on this page |
@@ -166,7 +167,7 @@ frostline state push MyApp seed.json "Library/Application Support/seed.json" --t
 GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'shared', 'releases', 'check', 'trouble', 'media')
 # Topics that are not verbs (`frostline help TOPIC` prints only the guide), and the words an agent tries for one of them (team box
 # 11-26: `help media` and `help photos` were refused as `no verb`).
-TOPICS_NOT_VERBS = ('shared', 'releases', 'check', 'trouble', 'media')
+TOPICS_NOT_VERBS = ('motion', 'shared', 'releases', 'check', 'trouble', 'media')
 GUIDE_ALIASES = {'photos': 'media', 'photo': 'media', 'videos': 'media', 'video': 'media', 'contacts': 'media', 'fixtures': 'media'}
 
 

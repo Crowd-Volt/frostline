@@ -103,7 +103,7 @@ func TestCheckTypesHaveOneSignaturePerMethod(t *testing.T) {
 	for _, line := range []string{
 		"  up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;",
 		"  swipe(x1: SwipeArguments | number, y1?: number, x2?: number, y2?: number, ms?: number): FrostlineAction;",
-		"  watch(options: WatchOptions): FrostlineWatch;",
+		"  record(options: RecordOptions): FrostlineRecord;",
 		"  status(options?: Record<string, never>): FrostlineLifecycle;",
 		"  wait(predicate: () => unknown, options?: { timeout?: number; every?: number }): FrostlineWait;",
 	} {

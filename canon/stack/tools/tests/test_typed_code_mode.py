@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import frostline_code_mode as code
 import frostline_run as run
 import frostline_run_policy as run_policy
 from frostline_commands import up, up_effects
@@ -131,26 +130,6 @@ class TypedBroker(unittest.TestCase):
             broker.first_failure["remaining_resources"], result["remaining_resources"]
         )
 
-    def test_documented_motion_examples_are_declared(self) -> None:
-        """every example a d.motion entry documents is in fl.d.ts and in the entry's description (the verbs run in the Go core)"""
-        declarations = Path(code.__file__).with_name("fl.d.ts").read_text()
-        for entry in [
-            row for row in code.entries() if row["path"].startswith("d.motion.")
-        ]:
-            path = entry["path"].removeprefix("d.")
-            method = code.methods()[path]
-            examples = method["examples"]
-            self.assertEqual(
-                {key.removesuffix("?") for key in method["args"]},
-                {key for example in examples for key in example},
-            )
-            for options in examples:
-                argument = json.dumps(options) if options else ""
-                example = f"Example: d.{path}({argument})"
-                with self.subTest(example=example):
-                    self.assertIn(example, declarations)
-                    self.assertIn(example, entry["description"])
-
     def test_running_up_uses_bundle_identity_and_keeps_the_running_variant(
         self,
     ) -> None:
@@ -231,13 +210,6 @@ class TypedBroker(unittest.TestCase):
             ),
             ("frame.resume", "admin", {}, ["frame", "resume"]),
             ("frame.status", "admin", {}, ["frame", "status"]),
-            ("motion.start", "drive", {"maxMiB": 16}, ["motion", "start", "--mb=16"]),
-            (
-                "motion.stop",
-                "drive",
-                {},
-                ["motion", "stop", str(self.root / "out/.code/_none/typed-1-motion")],
-            ),
             (
                 "net.probe",
                 "drive",
@@ -318,8 +290,6 @@ class TypedBroker(unittest.TestCase):
                     "state.save",
                     "state.restore",
                     "state.push",
-                    "motion.start",
-                    "motion.stop",
                     "test.flow",
                     "test.xctest",
                 ):

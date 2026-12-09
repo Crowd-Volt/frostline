@@ -1,4 +1,5 @@
 """Real stop decisions, bounded owned workers, no native runtime or unrelated signals."""
+
 import json
 import os
 import subprocess
@@ -17,12 +18,22 @@ from test_flow_maestro import F
 class Identity(unittest.TestCase):
     def setUp(self) -> None:
         # the recorder child processes run against the shared fake session store
-        self.enterContext(patch.dict(os.environ, {'FL_FAKE_SESSIONS': os.path.join(self.enterContext(tempfile.TemporaryDirectory()), 'fake-sessions.json'),
-                                                  'PYTHONPATH': str(Path(__file__).resolve().parent / 'fake_core')}))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "FL_FAKE_SESSIONS": os.path.join(
+                        self.enterContext(tempfile.TemporaryDirectory()),
+                        "fake-sessions.json",
+                    ),
+                    "PYTHONPATH": str(Path(__file__).resolve().parent / "fake_core"),
+                },
+            )
+        )
 
     @contextmanager
     def worker(self, out, marker=False):
-        code = '''import json,os,sys,time
+        code = """import json,os,sys,time
 from pathlib import Path
 sys.path.insert(0,sys.argv[2])
 import frostline_record as R
@@ -38,14 +49,24 @@ while time.monotonic()<end:
   R.complete_identity(out)
   break
  time.sleep(.01)
-'''
-        p = subprocess.Popen([sys.executable, '-c', code, str(out), str(Path(R.__file__).parent), str(marker)])
+"""
+        p = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                code,
+                str(out),
+                str(Path(R.__file__).parent),
+                str(marker),
+            ]
+        )
         try:
             import time
+
             end = time.monotonic() + 5
-            while not (out / 'ready').exists() and time.monotonic() < end:
-                time.sleep(.01)
-            self.assertTrue((out / 'ready').exists())
+            while not (out / "ready").exists() and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertTrue((out / "ready").exists())
             yield p
         finally:
             if p.poll() is None:
@@ -55,67 +76,176 @@ while time.monotonic()<end:
     def test_capture_and_encoding_publication_failures(self):
         import struct
         from types import SimpleNamespace
-        for failure in ('identity', 'encode', 'complete', None):
+
+        for failure in ("identity", "encode", "complete", None):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as d:
-                root = Path(d); frames = root/'frames'; frames.mkdir(); out = root/'take'
-                (frames/'display.rgba').write_bytes(b'\0' * (40*30*4))
+                root = Path(d)
+                frames = root / "frames"
+                frames.mkdir()
+                out = root / "take"
+                (frames / "display.rgba").write_bytes(b"\0" * (40 * 30 * 4))
                 present = bytearray(4096)
-                struct.pack_into('<IIQQQddIIII', present, 0, R.MAGIC, 1, 0, 1, 0, 0., 0., 40, 30, 1, 0)
-                (frames/'display.present').write_bytes(present)
-                args = SimpleNamespace(stop=False, region=None, seconds=.02, scale='native', out=str(out),
-                                       max_mb=1, background=False, raw=False, video=True, no_audio=True,
-                                       motion=False, slowmo=None, strip=False)
-                state = {'id':'actual', 'run':str(root/'run'), 'frames':str(frames)}
+                struct.pack_into(
+                    "<IIQQQddIIII",
+                    present,
+                    0,
+                    R.MAGIC,
+                    1,
+                    0,
+                    1,
+                    0,
+                    0.0,
+                    0.0,
+                    40,
+                    30,
+                    1,
+                    0,
+                )
+                (frames / "display.present").write_bytes(present)
+                args = SimpleNamespace(
+                    stop=False,
+                    region=None,
+                    seconds=0.02,
+                    scale="native",
+                    out=str(out),
+                    max_mb=1,
+                    background=False,
+                    raw=False,
+                    video=True,
+                    no_audio=True,
+                    layers=False,
+                    slowmo=None,
+                    strip=False,
+                )
+                state = {
+                    "id": "actual",
+                    "run": str(root / "run"),
+                    "frames": str(frames),
+                }
                 from contextlib import ExitStack
+
                 with ExitStack() as stack:
-                    stack.enter_context(patch.object(R, 'ffmpeg', return_value='synthetic'))
-                    stack.enter_context(patch.object(R, 'encode', side_effect=OSError('encode failed') if failure=='encode' else None,
-                                                     return_value={'encode_status':'complete'}))
-                    if failure in ('identity','complete'):
-                        stack.enter_context(patch.object(R, 'publish_identity' if failure=='identity' else 'complete_identity',
-                                                         side_effect=OSError('publication failed')))
+                    stack.enter_context(
+                        patch.object(R, "ffmpeg", return_value="synthetic")
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            R,
+                            "encode",
+                            side_effect=OSError("encode failed")
+                            if failure == "encode"
+                            else None,
+                            return_value={"encode_status": "complete"},
+                        )
+                    )
+                    if failure in ("identity", "complete"):
+                        stack.enter_context(
+                            patch.object(
+                                R,
+                                "publish_identity"
+                                if failure == "identity"
+                                else "complete_identity",
+                                side_effect=OSError("publication failed"),
+                            )
+                        )
                     if failure:
-                        with self.assertRaises(OSError): F.cmd_record(args, session=state)
+                        with self.assertRaises(OSError):
+                            F.cmd_record(args, session=state)
                     else:
                         F.cmd_record(args, session=state)
-                if failure=='identity':
-                    self.assertFalse((out/'summary.json').exists())
-                    self.assertTrue((out/'session.json').exists())
-                    before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+                if failure == "identity":
+                    self.assertFalse((out / "summary.json").exists())
+                    self.assertTrue((out / "session.json").exists())
+                    before = {
+                        p.name: p.read_bytes() for p in out.iterdir() if p.is_file()
+                    }
                     with self.assertRaises(F.Fail):
-                        F.cmd_record(args, session=dict(state, id='replacement'))
-                    self.assertEqual(before, {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()})
+                        F.cmd_record(args, session=dict(state, id="replacement"))
+                    self.assertEqual(
+                        before,
+                        {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()},
+                    )
                 else:
-                    self.assertTrue((out/'summary.json').exists())
+                    self.assertTrue((out / "summary.json").exists())
                     self.assertEqual(completed(out), failure is None)
-                    self.assertEqual(json.loads((out/'recorder-identity.json').read_text())['session']['session'], 'actual')
+                    self.assertEqual(
+                        json.loads((out / "recorder-identity.json").read_text())[
+                            "session"
+                        ]["session"],
+                        "actual",
+                    )
 
     def test_foreground_refuses_partial_and_legacy_evidence(self):
         from types import SimpleNamespace
-        for name in ('recorder.pid', 'session.json', 'frames.raw', 'recording-complete.json'):
+
+        for name in (
+            "recorder.pid",
+            "session.json",
+            "frames.raw",
+            "recording-complete.json",
+        ):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 out = Path(d)
-                (out/name).write_bytes(b'original evidence')
-                args = SimpleNamespace(stop=False, region=None, seconds=.02, scale='native', out=str(out),
-                    max_mb=1, background=False, raw=False, video=False, motion=False, slowmo=None, strip=False)
+                (out / name).write_bytes(b"original evidence")
+                args = SimpleNamespace(
+                    stop=False,
+                    region=None,
+                    seconds=0.02,
+                    scale="native",
+                    out=str(out),
+                    max_mb=1,
+                    background=False,
+                    raw=False,
+                    video=False,
+                    layers=False,
+                    slowmo=None,
+                    strip=False,
+                )
                 with self.assertRaises(F.Fail):
-                    F.cmd_record(args, session={'id':'replacement', 'run':'/new', 'frames':'/new/frames'})
-                self.assertEqual((out/name).read_bytes(), b'original evidence')
+                    F.cmd_record(
+                        args,
+                        session={
+                            "id": "replacement",
+                            "run": "/new",
+                            "frames": "/new/frames",
+                        },
+                    )
+                self.assertEqual((out / name).read_bytes(), b"original evidence")
                 self.assertEqual({p.name for p in out.iterdir()}, {name})
 
     def test_background_worker_publishes_own_identity(self):
         import struct
         from types import SimpleNamespace
+
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d); frames = root/'fb'; frames.mkdir(); out = root/'take'
-            (frames/'display.rgba').write_bytes(bytes(40*30*4))
+            root = Path(d)
+            frames = root / "fb"
+            frames.mkdir()
+            out = root / "take"
+            (frames / "display.rgba").write_bytes(bytes(40 * 30 * 4))
             present = bytearray(4096)
-            struct.pack_into('<IIQQQddIIII', present, 0, R.MAGIC, 1, 0, 1, 0, 0., 0., 40, 30, 1, 0)
-            (frames/'display.present').write_bytes(present)
-            args = SimpleNamespace(stop=False, region=None, seconds=5, scale='native', out=str(out), max_mb=1,
-                background=True, raw=False, video=False, no_audio=True, motion=False, slowmo=None, strip=False, core_record_words=[])
-            state = {'id':'original', 'run':str(root/'run'), 'frames':str(frames)}
-            code = '''import sys,json,time
+            struct.pack_into(
+                "<IIQQQddIIII", present, 0, R.MAGIC, 1, 0, 1, 0, 0.0, 0.0, 40, 30, 1, 0
+            )
+            (frames / "display.present").write_bytes(present)
+            args = SimpleNamespace(
+                stop=False,
+                region=None,
+                seconds=5,
+                scale="native",
+                out=str(out),
+                max_mb=1,
+                background=True,
+                raw=False,
+                video=False,
+                no_audio=True,
+                layers=False,
+                slowmo=None,
+                strip=False,
+                core_record_words=[],
+            )
+            state = {"id": "original", "run": str(root / "run"), "frames": str(frames)}
+            code = """import sys,json,time
 from types import SimpleNamespace
 sys.path.insert(0,sys.argv[1])
 import frostline_core as F,frostline_record as R
@@ -125,35 +255,58 @@ def delayed_mapping(*a,**kw):
  return mapping(*a,**kw)
 R.mmap.mmap=delayed_mapping
 F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.argv[3]))
-'''
+"""
             popen = subprocess.Popen
             children = []
+
             def launch(argv, **kw):
                 child_args = dict(vars(args), background=False)
-                child = popen([sys.executable, '-B', '-c', code, str(Path(R.__file__).parent),
-                    json.dumps(child_args), json.dumps(state)], **kw)
+                child = popen(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        code,
+                        str(Path(R.__file__).parent),
+                        json.dumps(child_args),
+                        json.dumps(state),
+                    ],
+                    **kw,
+                )
                 children.append(child)
                 return child
+
             try:
-                with patch.object(F.subprocess, 'Popen', side_effect=launch):
+                with patch.object(F.subprocess, "Popen", side_effect=launch):
                     result = F.cmd_record(args, session=state)
-                self.assertTrue(result['ok'], result)
-                self.assertEqual(int((out/'recorder.pid').read_text()), children[0].pid)
-                self.assertEqual(json.loads((out/'recorder-identity.json').read_text())['pid'], children[0].pid)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(
+                    int((out / "recorder.pid").read_text()), children[0].pid
+                )
+                self.assertEqual(
+                    json.loads((out / "recorder-identity.json").read_text())["pid"],
+                    children[0].pid,
+                )
                 # A frames directory is created before capture. This case tests
                 # normal capture, so wait for an actual frame before stopping.
                 import time
+
                 deadline = time.monotonic() + 3
-                while not list((out/'frames').glob('*.png')) and time.monotonic() < deadline:
+                while (
+                    not list((out / "frames").glob("*.png"))
+                    and time.monotonic() < deadline
+                ):
                     self.assertIsNone(children[0].poll())
-                    time.sleep(.01)
-                self.assertTrue(list((out/'frames').glob('*.png')))
+                    time.sleep(0.01)
+                self.assertTrue(list((out / "frames").glob("*.png")))
                 # Retrieve after child exit: a parent is responsible for reaping
                 # its own test child, unlike the orphaned production worker.
-                (out/'stop').touch()
+                (out / "stop").touch()
                 self.assertEqual(children[0].wait(timeout=8), 0)
                 self.assertTrue(completed(out))
-                self.assertGreater(json.loads((out/'summary.json').read_text())['kept'], 0)
+                self.assertGreater(
+                    json.loads((out / "summary.json").read_text())["kept"], 0
+                )
             finally:
                 for child in children:
                     if child.poll() is None:
@@ -163,34 +316,92 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
     def test_stop_before_capture_is_preserved_and_prevents_frames(self):
         import struct
         from types import SimpleNamespace
-        for timing in ('before-start', 'during-identity'):
+
+        for timing in ("before-start", "during-identity"):
             with self.subTest(timing=timing), tempfile.TemporaryDirectory() as d:
-                root = Path(d); frames = root/'fb'; frames.mkdir(); out = root/'take'; out.mkdir()
-                (frames/'display.rgba').write_bytes(bytes(40*30*4))
+                root = Path(d)
+                frames = root / "fb"
+                frames.mkdir()
+                out = root / "take"
+                out.mkdir()
+                (frames / "display.rgba").write_bytes(bytes(40 * 30 * 4))
                 present = bytearray(4096)
-                struct.pack_into('<IIQQQddIIII', present, 0, R.MAGIC, 1, 0, 1, 0, 0., 0., 40, 30, 1, 0)
-                (frames/'display.present').write_bytes(present)
-                args = SimpleNamespace(stop=False, region=None, seconds=.2, scale='native', out=str(out), max_mb=1,
-                    background=False, raw=False, video=False, no_audio=True, motion=False, slowmo=None, strip=False)
-                marker = out/'stop'
+                struct.pack_into(
+                    "<IIQQQddIIII",
+                    present,
+                    0,
+                    R.MAGIC,
+                    1,
+                    0,
+                    1,
+                    0,
+                    0.0,
+                    0.0,
+                    40,
+                    30,
+                    1,
+                    0,
+                )
+                (frames / "display.present").write_bytes(present)
+                args = SimpleNamespace(
+                    stop=False,
+                    region=None,
+                    seconds=0.2,
+                    scale="native",
+                    out=str(out),
+                    max_mb=1,
+                    background=False,
+                    raw=False,
+                    video=False,
+                    no_audio=True,
+                    layers=False,
+                    slowmo=None,
+                    strip=False,
+                )
+                marker = out / "stop"
                 publish = R.publish_identity
+
                 def stopped(*a):
-                    marker.write_text('requested before capture')
+                    marker.write_text("requested before capture")
                     return publish(*a)
-                if timing == 'before-start':
-                    marker.write_text('requested before capture')
-                with patch.object(R, 'publish_identity', side_effect=stopped if timing=='during-identity' else publish):
-                    result = F.cmd_record(args, session={'id':'original','run':str(root/'run'),'frames':str(frames)})
-                self.assertEqual(result['kept'], 0)
-                self.assertFalse(result['ok'])
-                self.assertEqual(marker.read_text(), 'requested before capture')
-                self.assertEqual(json.loads((out/'frames.json').read_text())['frames'], [])
+
+                if timing == "before-start":
+                    marker.write_text("requested before capture")
+                with patch.object(
+                    R,
+                    "publish_identity",
+                    side_effect=stopped if timing == "during-identity" else publish,
+                ):
+                    result = F.cmd_record(
+                        args,
+                        session={
+                            "id": "original",
+                            "run": str(root / "run"),
+                            "frames": str(frames),
+                        },
+                    )
+                self.assertEqual(result["kept"], 0)
+                self.assertFalse(result["ok"])
+                self.assertEqual(marker.read_text(), "requested before capture")
+                self.assertEqual(
+                    json.loads((out / "frames.json").read_text())["frames"], []
+                )
                 self.assertTrue(completed(out))
 
     def test_session_schema(self):
         import frostline_audio as A
-        with tempfile.TemporaryDirectory() as d, patch.object(A, 'find', return_value=None):
-            for state, expected in (({'id':'actual','session':'old'},'actual'), ({'session':'legacy'},'legacy'), ({},None)):
-                self.assertEqual(F._record_identity(state,d)['session'], expected)
 
-if __name__=='__main__': unittest.main()
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(A, "find", return_value=None),
+        ):
+            for state, expected in (
+                ({"id": "actual", "session": "old"}, "actual"),
+                ({"session": "legacy"}, "legacy"),
+                ({}, None),
+            ):
+                self.assertEqual(F._record_identity(state, d)["session"], expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

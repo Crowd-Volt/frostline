@@ -64,8 +64,8 @@ func TestEveryVerbIsClassifiedForTheSettle(t *testing.T) {
 			t.Errorf("%q says screen=%v and its verb %q says %v", name, *m.Guard.Screen, parent, *top.Guard.Screen)
 		}
 	}
-	wait := []string{"_ocr", "motion", "frame", "device appearance", "state clear", "state save", "state restore", "state push", "record",
-		"watch", "gesture", "device rotate", "device open-url", "wait", "look", "tap", "swipe", "key", "type",
+	wait := []string{"_ocr", "frame", "device appearance", "state clear", "state save", "state restore", "state push", "record",
+		"gesture", "device rotate", "device open-url", "wait", "look", "tap", "swipe", "key", "type",
 		"expect", "down", "up", "relaunch", "test", "_shot"}
 	for _, name := range wait {
 		if v, ok := manifest.Lookup(name); !ok || !settlesFirst(&v) {

@@ -32,7 +32,7 @@ var DefaultChannels = []string{"cx", "cy", "w", "h", "opacity", "sx", "sy", "rot
 type ErrNoExport struct{ Where string }
 
 func (e *ErrNoExport) Error() string {
-	return "no motion export in " + e.Where + " (frostline motion start, then stop DIR)"
+	return "no motion export in " + e.Where + " (frostline record DIR --layers)"
 }
 
 // Error is a refusal of the reader or the analysis, with the text the Python verb gave.
@@ -792,7 +792,7 @@ func (mo *Export) Moved(top int) []*Object {
 	return out
 }
 
-// SpanS is the export's span: first to last frame, or the capture window (motion start to stop) when longer.
+// SpanS is the export's span: first to last frame, or the capture window (the layer export's start to stop) when longer.
 func (mo *Export) SpanS(window float64) float64 {
 	span := mo.Frames[len(mo.Frames)-1].T - mo.T0
 	return observe.Round(math.Max(span, window), 4)

@@ -93,7 +93,6 @@ class AwaitSettle(unittest.TestCase):
                 self.assertIsInstance(row["guard"].get("screen"), bool, name)
         for name in (
             "_ocr",
-            "motion",
             "frame stats",
             "frame",
             "device appearance",

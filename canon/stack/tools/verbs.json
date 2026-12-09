@@ -53,7 +53,6 @@
      "net",
      "test",
      "artifacts",
-     "watch",
      "down",
      "_ps",
      "version",
@@ -74,7 +73,6 @@
      "logs",
      "wait",
      "run",
-     "motion",
      "expect",
      "doctor",
      "report",
@@ -132,11 +130,6 @@
       "metavar": "artifacts"
      },
      {
-      "name": "watch",
-      "help": "observe a changing region and return a timestamped contact strip",
-      "metavar": "watch"
-     },
-     {
       "name": "version",
       "help": "the kit's release; --licence: where the source of its GPL-licensed parts is",
       "metavar": "version"
@@ -176,11 +169,6 @@
       "name": "run",
       "help": "run sandboxed JavaScript or TypeScript next to the device (`run FILE | -`), or inspect past runs (`run show|list`)",
       "metavar": "run"
-     },
-     {
-      "name": "motion",
-      "help": "start and stop the app's per-frame layer export (frostline record analyze DIR reads it)",
-      "metavar": "motion"
      },
      {
       "name": "expect",
@@ -262,7 +250,7 @@
  "code_mode": {
   "surface": {
    "saved_check_lifecycle": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
-   "several_devices": "Several devices: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps on each at once; fl.each(devices, (d, args) => { ... }) runs a script per device in parallel; d.fork() copies this device's app data to a new one.",
+   "several_devices": "Several devices: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps each at once; fl.each(devices, (d, args) => { ... }) runs a script per device in parallel; d.fork() copies the app data to a new device.",
    "helper_keywords": {
     "snapshot": "tree nodes elements rows find visible text diff alerts",
     "scroll_until": "scroll swipe reveal list find search until",
@@ -281,11 +269,10 @@
     "Limits. A script stops after 300 s of host time by default: pass --timeout N to frostline run, or timeout to execute, up to 600 s. A run that runs out of time fails with error timeout, and its message gives the timeout it had. A run makes at most 2000 calls.",
     "Settling. d.tap, d.type, d.swipe and d.key return as soon as the input is delivered (settled: false), and the screen settles in the background; the next d.look, d.tap, d.wait or other call on that device waits for it, and its reply carries the previous input's effect as previous_input (cmd, settled, settle_ms, effect.navigated, effect.screen_changed, effect.covered). So the screen is never read or tapped while it moves, and the settle overlaps with your own time between calls. Pass settle: true to wait in the call and get effect in its reply, or expect to check the screen in the call. A tap that is not followed by a read in the same script never says whether it did anything: read the next call's previous_input, or pass settle: true.",
     "Typing. d.type types key by key by default only when the text is lower-case letters, digits, spaces and -; its time grows with the length of the text. Any other text (capitals, punctuation, emoji, accents) is set in one step through via: \"text\". For a masked or formatted field (a password, an e-mail address, a phone number with brackets) pass via: \"hid\" to type it key by key.",
-    "Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: \"no-image-channel\", and d.watch still returns its measurements."
+    "Images. d.look({ image: true }) and d.record with a target attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: \"no-image-channel\", and d.record still returns its measurements."
    ],
    "namespaces": {
     "frame": "Deterministic frame stepping",
-    "motion": "High-frequency animation capture and analysis",
     "net": "Backend probe and forward status; a forward is started by the MCP tool net, never by a script",
     "state": "App data snapshots and files",
     "device": "Device environment and settings",
@@ -315,6 +302,7 @@
     "GestureFingers": "GestureSample[][]",
     "Rect": {"x": "number", "y": "number", "w": "number", "h": "number"},
     "RegionTarget": ["string", "Rect", {"label": "string"}, {"id": "string"}, {"rect": "Rect"}],
+    "RecordAnalyze": {"elements?": "string[]", "channels?": "string[]", "stutter?": "boolean"},
     "TapTarget": ["string", "Point", {"label": "string"}, {"ref": "string"}, {"id": "string"}, {"text": "string"}],
     "Conditions": {
      "visible?": ["string", "string[]"],
@@ -337,8 +325,6 @@
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
     "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }",
     "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }",
-    "interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moved?: { id: number; label?: string; activity: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }",
-    "interface FrostlineMotionCapture extends FrostlineMotion { capture: string }",
     "interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }",
     "interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }",
     "interface FrostlineTape extends FrostlineResult { mode: \"record\" | \"replay\" | \"off\"; entries?: number; served?: number; misses?: number }",
@@ -354,17 +340,20 @@
    "Whole screen | d.look({image:true}) | 402×874 at 1x, about 470 Claude tokens.",
    "Detail | d.look({zoom:\"Continue\"}) | crisp 3x crop, up to about 200 tokens.",
    "After an action | d.look({diff:true}) | changed region at 1x or no visible change.",
-   "Motion | d.watch({target, during}) | how a region moves. Eight 1x frames by default, up to about 1,500 image tokens."
+   "Motion | d.record({target, during}) | how a region moves. Eight 1x frames by default, up to about 1,500 image tokens; analyze adds curve fits."
   ],
   "types": [
    "type FrostlineRegionTarget = string | FrostlineRect | { label: string } | { id: string } | { rect: FrostlineRect };",
    "interface FrostlineMotionMove { channel: string; class: string; duration_s: number; overshoot_pct: number; curve?: string; residual_rms: number }",
-   "interface FrostlineWatch extends FrostlineResult {",
-   "  frames: number; times_ms: number[]; present_times_ms: number[]; clock: string; time_scale: number; settled: boolean; frame_exact: boolean;",
-   "  presented: number | null; expected_presented: number | null; missed_presentations: number | null; held_strip_samples: number;",
-   "  window_ms: number; image_attached: boolean; image: { w: number; h: number; pixel_scale: number; claude_tokens: number };",
-   "  motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };",
-   "  ended_where_expected: boolean | null;",
+   "interface FrostlineRecordAnalysis { moves: { [element: string]: FrostlineMotionMove[] }; stutter?: { [key: string]: unknown }; refused?: { [element: string]: string }; error?: \"budget\"; message?: string; next?: string; note?: string }",
+   "interface FrostlineRecord extends FrostlineResult {",
+   "  presented: number | null; missed: number | null; kept?: number; fps?: number | null; seconds?: number; clock?: string; time_scale?: number; settled: boolean;",
+   "  artifact?: FrostlineArtifact; moved?: { id: number; label?: string; activity: number }[]; layers_error?: string; analysis?: FrostlineRecordAnalysis;",
+   "  region?: { frames: number; times_ms: number[]; present_times_ms: number[]; frame_exact: boolean; expected_presented: number | null; held_strip_samples: number; window_ms: number;",
+   "    image: { w: number; h: number; pixel_scale: number; claude_tokens: number };",
+   "    motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };",
+   "    ended_where_expected: boolean | null };",
+   "  image_attached?: boolean; image_reason?: string;",
    "}",
    "type FrostlineLogSource = \"js\" | \"native\" | \"app-stdout\";",
    "interface FrostlineJsLog { message: string; kind?: string; level?: string }",
@@ -2009,7 +1998,7 @@
    "impl": "front",
    "agent": {
     "path": "on",
-    "doc": "Another device of yours with this same API; d stays the run's device. d.on(\"b\") and d.on({name: \"b\"}) are the same. A name that is not one of your devices is a type error before the run: name a new one with d.on(\"b\", {create: true}). It is not started for you: d.on(\"b\").up(\"App\") starts or attaches it, d.on(\"b\").tap(...) drives it, d.on(\"b\").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device.",
+    "doc": "Another device of yours with this same API; d stays the run's device. d.on(\"b\") and d.on({name: \"b\"}) are the same. A name that is not one of your devices is a type error before the run: name a new one with d.on(\"b\", {create: true}). It is not started for you: d.on(\"b\").up(\"App\") starts or attaches it, d.on(\"b\").tap(...) drives it, d.on(\"b\").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.record runs only on the run's device.",
     "keywords": "second another multiple two devices device name create new multi user",
     "args": {"name": "DeviceName"},
     "reply": "FrostlineDevice",
@@ -2050,7 +2039,7 @@
    "impl": "front",
    "agent": {
     "path": "all",
-    "doc": "The same call on several devices at once: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot.",
+    "doc": "The same call on several devices at once: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (record, a wait with a predicate). A device another run drives answers busy in its slot.",
     "keywords": "group many several multiple devices multi parallel concurrent simultaneously at once every each fan out all",
     "args": {"devices?": "DeviceName[]"},
     "optional": true,
@@ -2432,183 +2421,6 @@
    "guesses": [
     {"words": ["shot", "snap"], "cli": "frostline look --out PATH"},
     {"words": ["screen", "labels", "tree", "rows"], "call": "d.look()"}
-   ]
-  },
-  "watch": {
-   "exposure": "core",
-   "site": "box",
-   "impl": "python",
-   "parser": "frostline_client_main.watch_as_caller",
-   "json": "always",
-   "human": "frostline_client_main.watch_as_caller",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 90,
-    "serve_scope": ["drive"]
-   },
-   "kit": [
-    "frostline.py",
-    "frostline_client_main.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
-   "policy": ["watch", "help"],
-   "skill": false,
-   "cli_only": "Use d.watch in execute.",
-   "not_in_skill": "See the CLI help for this command.",
-   "args": [
-    {
-     "name": "help",
-     "flags": ["-h", "--help"],
-     "action": "help",
-     "type": "str",
-     "choices": null,
-     "nargs": 0,
-     "default": "==SUPPRESS==",
-     "required": false,
-     "help": "show this help message and exit",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "target",
-     "flags": [],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": true,
-     "help": "what to watch: an accessibility label or identifier, or a fixed rectangle X,Y,W,H in points",
-     "metavar": "TARGET",
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "during",
-     "flags": ["--during"],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": true,
-     "help": "the screen commands to run while watching, one after the other, separated by \";\" (1 to 12; tap, type, key, swipe, gesture (a plan only as --plan-json), wait), e.g. --during 'tap \"Settings\"; wait \"General\"'",
-     "metavar": "STEPS",
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "frames",
-     "flags": ["--frames"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": 8,
-     "required": false,
-     "help": "2 to 12 evenly spaced samples (default 8)",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "scale",
-     "flags": ["--scale"],
-     "action": "store",
-     "type": "str",
-     "choices": ["1", "native"],
-     "nargs": null,
-     "default": "1",
-     "required": false,
-     "help": "native crops need a smaller region or fewer samples",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "out",
-     "flags": ["--out"],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "keep the contact strip (strip.png) and the measured evidence (watch.json) in this directory, which is made as you",
-     "metavar": "DIR",
-     "const": null,
-     "io_kind": "out-dir",
-     "reach": "none"
-    },
-    {
-     "name": "video",
-     "flags": ["--video"],
-     "action": "storetrue",
-     "type": "str",
-     "choices": null,
-     "nargs": 0,
-     "default": false,
-     "required": false,
-     "help": "also keep the watched window as video.mp4 in --out (video.mkv where ffmpeg is not installed)",
-     "metavar": null,
-     "const": true,
-     "reach": "none"
-    },
-    {
-     "name": "deadline",
-     "flags": ["--deadline"],
-     "action": "store",
-     "type": "float",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "==SUPPRESS==",
-     "metavar": "S",
-     "const": null,
-     "reach": "none"
-    }
-   ],
-   "cli": {
-    "prog": "frostline watch",
-    "description": null,
-    "epilog": "examples:\n  frostline watch Card --during 'tap Settings' --out /tmp/watch1",
-    "usage": null,
-    "formatter": "RawDescriptionHelpFormatter",
-    "allow_abbrev": true,
-    "defaults": {},
-    "groups": [
-     {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7]}
-    ],
-    "mutex": []
-   },
-   "agent": {
-    "path": "watch",
-    "doc": "Track a region and its motion while the synchronous callback acts.",
-    "keywords": "record video take animation region frames strip motion transition",
-    "args": {
-     "target": "RegionTarget",
-     "during": "() => void",
-     "frames?": "integer",
-     "scale?": ["1", "\"native\""],
-     "expectedEnd?": "Rect"
-    },
-    "reply": "FrostlineWatch",
-    "custom": "watch"
-   },
-   "guesses": [
-    {
-     "words": ["record", "recording", "video"],
-     "call": "d.watch({target, during}) for a region, or d.motion.start() then d.motion.stop()"
-    }
    ]
   },
   "tap": {
@@ -5528,96 +5340,6 @@
     "optional": true,
     "route": "frame",
     "selector": "status"
-   }
-  },
-  "motion start": {
-   "exposure": "namespace",
-   "site": "box",
-   "impl": "python",
-   "inherits": "motion",
-   "parser": "frostline.parser",
-   "json": "global",
-   "human": "frostline_human.render:fallback",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 300,
-    "serve_scope": ["drive"]
-   },
-   "kit": [
-    "frostline.py",
-    "frostline_commands/host.py",
-    "frostline_commands/observation.py",
-    "frostline_commands/schema.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
-   "policy": ["motion", "free"],
-   "skill": false,
-   "cli_only": "Use code mode for typed device operations.",
-   "not_in_skill": "Reference surface outside the agent quickstart.",
-   "agent": {
-    "path": "motion.start",
-    "doc": "Start a bounded animation capture.",
-    "keywords": "record animation capture video",
-    "args": {"layers?": "integer", "frames?": "integer", "maxMiB?": "integer"},
-    "reply": "FrostlineMotion",
-    "optional": true,
-    "route": "motion",
-    "selector": "start",
-    "options": {"layers": "layers", "frames": "frames", "maxMiB": "mb"},
-    "examples": [{"layers": 400, "frames": 1800, "maxMiB": 64}]
-   }
-  },
-  "motion stop": {
-   "exposure": "namespace",
-   "site": "box",
-   "impl": "python",
-   "inherits": "motion",
-   "parser": "frostline.parser",
-   "json": "global",
-   "human": "frostline_human.render:fallback",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 300,
-    "serve_scope": ["drive"]
-   },
-   "kit": [
-    "frostline.py",
-    "frostline_commands/host.py",
-    "frostline_commands/observation.py",
-    "frostline_commands/schema.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
-   "policy": ["motion", "free"],
-   "skill": false,
-   "cli_only": "Use code mode for typed device operations.",
-   "not_in_skill": "Reference surface outside the agent quickstart.",
-   "agent": {
-    "path": "motion.stop",
-    "doc": "Stop the capture and retain its evidence: moved lists the elements that moved most. The capture folder is read from a shell with frostline record analyze CAPTURE (curve fits with --element LABEL, --stutter, --timeline).",
-    "keywords": "animation analyze curve fit stutter timeline moved",
-    "args": {"output?": "string", "maxMiB?": "integer"},
-    "reply": "FrostlineMotionCapture",
-    "optional": true,
-    "route": "motion",
-    "selector": "stop",
-    "positionals": ["output"],
-    "options": {"maxMiB": "max-mb"},
-    "examples": [
-     {},
-     {"output": "out/tap-motion", "maxMiB": 128}
-    ]
    }
   },
   "net probe": {
@@ -12595,191 +12317,6 @@
    "not_in_skill": "The agent skill installs itself with `frostline mcp skill --install`.",
    "cli_only": "Runtime or local installation entry point."
   },
-  "motion": {
-   "exposure": "cli-only",
-   "site": "box",
-   "impl": "go",
-   "parser": "frostline.parser",
-   "json": "global",
-   "human": "frostline_human.render:fallback",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 300,
-    "serve_scope": ["drive"]
-   },
-   "kit": ["frostline.py", "frostline_commands/host.py", "frostline_commands/observation.py", "frostline_commands/schema.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
-   "policy": ["motion", "free"],
-   "skill": false,
-   "not_in_skill": "See the CLI help for this command.",
-   "cli_only": "Use code mode for typed device operations.",
-   "core_route": "public",
-   "examples": ["frostline motion start", "frostline motion stop /tmp/motion", "frostline record analyze /tmp/motion --element \"Card\""],
-   "args": [
-    {
-     "name": "help",
-     "flags": ["-h", "--help"],
-     "action": "help",
-     "type": "str",
-     "choices": null,
-     "nargs": 0,
-     "default": "==SUPPRESS==",
-     "required": false,
-     "help": "show this help message and exit",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "action",
-     "flags": [],
-     "action": "store",
-     "type": "str",
-     "choices": ["start", "stop"],
-     "nargs": null,
-     "default": null,
-     "required": true,
-     "help": "start or stop the export",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "dir",
-     "flags": [],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": "?",
-     "default": null,
-     "required": false,
-     "help": "stop: where to write the export (frostline record analyze DIR reads it)",
-     "metavar": null,
-     "const": null,
-     "io_kind": "out-dir",
-     "reach": "none"
-    },
-    {
-     "name": "layers",
-     "flags": ["--layers"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": 2000,
-     "required": false,
-     "help": "start: at most this many layers per frame (default 2000)",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "frames",
-     "flags": ["--frames"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": 36000,
-     "required": false,
-     "help": "start: stop after this many frames (default 36000)",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "mb",
-     "flags": ["--mb"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": 64,
-     "required": false,
-     "help": "start: ring size in MB (default 64; the newest half-ring is always kept)",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "max_mb",
-     "flags": ["--max-mb"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": 512,
-     "required": false,
-     "help": "==SUPPRESS==",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "deadline",
-     "flags": ["--deadline"],
-     "action": "store",
-     "type": "float",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "==SUPPRESS==",
-     "metavar": "S",
-     "const": null,
-     "reach": "none"
-    }
-   ],
-   "cli": {
-    "prog": "frostline motion",
-    "description": null,
-    "epilog": "examples:\n  frostline motion start\n  frostline motion stop /tmp/motion\n  frostline record analyze /tmp/motion --element \"Card\"",
-    "usage": null,
-    "formatter": "RawDescriptionHelpFormatter",
-    "allow_abbrev": true,
-    "defaults": {},
-    "groups": [
-     {
-      "title": "positional arguments",
-      "description": null,
-      "members": [1, 2]
-     },
-     {
-      "title": "options",
-      "description": null,
-      "members": [0, 3, 4, 5, 6, 7]
-     }
-    ],
-    "mutex": []
-   },
-   "routes": {
-    "motion": {
-     "cli": ["motion"],
-     "scope": "drive",
-     "pos": ["W", "PI"],
-     "flags": {
-      "--layers": "N:2000",
-      "--frames": "N:36000",
-      "--mb": "N:128",
-      "--max-mb": "N:512"
-     },
-     "writes": true,
-     "min_pos": 1,
-     "choices": [
-      ["start", "stop"]
-     ],
-     "outputs_on": {
-      "stop": 1
-     },
-     "pos_first": true
-    }
-   },
-   "flag_guesses": {
-    "--out": "frostline motion stop DIR   (the folder is positional)"
-   }
-  },
   "_ocr": {
    "exposure": "cli-only",
    "site": "box",
@@ -13105,7 +12642,7 @@
    }
   },
   "record": {
-   "exposure": "cli-only",
+   "exposure": "core",
    "site": "box",
    "impl": "go",
    "parser": "frostline.parser",
@@ -13132,7 +12669,31 @@
    ],
    "policy": ["record", "free"],
    "skill": true,
-   "cli_only": "Use code mode for typed device operations.",
+   "cli_only": "Use d.record in execute.",
+   "agent": {
+    "path": "record",
+    "doc": "Record a take while the synchronous callback acts: every presented frame, or a region (target) with a contact strip of `frames` samples (2 to 12, default 8). presented and missed count the app's frames over the take (missed: null where the kit has no present record). layers: true keeps the app's per-frame layer export, and moved lists what moved most. analyze (it implies layers) returns the curve fits of at most 5 elements (labels or #IDs; default: the one that moved most) and, with stutter: true, the missed frames, all within 2 s; more elements are a TypeError, and an element past the budget is listed in analysis.refused. keep: true keeps the take as the reply's artifact (a tar of its folder: frostline artifacts save ID take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR reads all of it); without keep the take is analysed and dropped, and the reply carries no artifact. A region take keeps at most about 13 s of frames on the largest screen (24 s on a 402-point one).",
+    "keywords": "record recording video take animation transition region frames strip present missed dropped jank stutter layers motion curve fit easing spring analyze",
+    "args": {
+     "during": "() => void",
+     "target?": "RegionTarget",
+     "layers?": "boolean",
+     "analyze?": "RecordAnalyze",
+     "keep?": "boolean",
+     "seconds?": "number",
+     "frames?": "integer",
+     "scale?": ["1", "\"native\""],
+     "expectedEnd?": "Rect"
+    },
+    "reply": "FrostlineRecord",
+    "custom": "record"
+   },
+   "guesses": [
+    {
+     "words": ["recording", "video", "capture", "screencast"],
+     "call": "d.record({during: () => { ... }}) (a region: target; curve fits: analyze)"
+    }
+   ],
    "core_route": "public",
    "examples": [
     "frostline record /tmp/take --seconds 10   (every presented frame + its present time)",
@@ -13311,20 +12872,6 @@
      "reach": "none"
     },
     {
-     "name": "watch_window",
-     "flags": ["--watch-window"],
-     "action": "storetrue",
-     "type": "str",
-     "choices": null,
-     "nargs": 0,
-     "default": false,
-     "required": false,
-     "help": "==SUPPRESS==",
-     "metavar": null,
-     "const": true,
-     "reach": "none"
-    },
-    {
      "name": "region",
      "flags": ["--region"],
      "action": "store",
@@ -13431,7 +12978,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the session must run at --time-scale N; implies --strip and --motion",
+     "help": "the session must run at --time-scale N; implies --strip and --layers",
      "metavar": "N",
      "const": null,
      "reach": "none"
@@ -13479,15 +13026,15 @@
      "reach": "none"
     },
     {
-     "name": "motion",
-     "flags": ["--motion"],
+     "name": "layers",
+     "flags": ["--layers"],
      "action": "storetrue",
      "type": "str",
      "choices": null,
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "also export every frame's layer values to DIR/motion (frostline motion)",
+     "help": "also keep every frame's layer values in DIR/motion: frostline record analyze DIR reads them",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -13520,7 +13067,7 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
      }
     ],
     "mutex": [{"required": false, "members": [10, 11]}]
@@ -13542,7 +13089,7 @@
       "--strip": "F",
       "--strip-every": "N",
       "--strip-count": "N:200",
-      "--motion": "F",
+      "--layers": "F",
       "--video-format": "W",
       "--fps": "N:120",
       "--start-on-motion": "F",

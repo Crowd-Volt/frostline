@@ -49,8 +49,6 @@ class BrokerPaths(unittest.TestCase):
                 *route["flags"].values(),
                 *route.get("admin_flags", {}).values(),
             ]
-            if route.get("outputs_on"):
-                kinds.append("PO")
             for kind in {k.rstrip("+") for k in kinds} & set(PATH_KINDS):
                 yield name, kind
             if "COND" in kinds:

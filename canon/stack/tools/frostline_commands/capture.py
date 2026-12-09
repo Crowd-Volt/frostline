@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,17 +15,8 @@ from pathlib import Path
 
 from .host import Host
 from .schema import Result
-from .specs import MOTION as MOTION
 from .specs import RECORD as RECORD
-from .specs import MotionArgs as MotionArgs
 from .specs import RecordArgs as RecordArgs
-
-
-def watch_window_seconds(
-    seconds: float, max_mb: float, frame_mb: float, interval_ms: float
-) -> float:
-    """the longest 1x watch window whose frames fit max_mb (a 2% margin under the record fit check)"""
-    return min(seconds, 0.98 * max_mb / (frame_mb * 1000.0 / interval_ms))
 
 
 def _complete_failed_take(
@@ -209,17 +201,12 @@ def _record(
     if crop and getattr(a, "native", False):
         a.quality = "full"
     stream_cfg, quality_note = host.record_stream(a)
-    if (default_duration or getattr(a, "watch_window", False)) and a.native:
+    if default_duration and a.native:
         frame_mb, _ = host.record_frame_mb(s, a, host.frames(s))
         max_s, _ = host.native_seconds_fit(
             a.max_mb, frame_mb, start_on_motion, rate=host.native_pacing_rate(s)
         )
         a.seconds = min(a.seconds, max_s or 0.001)
-    elif getattr(a, "watch_window", False) and interval_ms:
-        # d.watch at 1x: the window is what fits --max-mb, as at native scale (agent-checks r2, MEASURED on 4.37.16: 8 s at
-        # 15 frames/s of 1.41 MB frames is 169 MB, over the watch's 96, so every 1x watch answered capture-start)
-        frame_mb, _ = host.record_frame_mb(s, a, host.frames(s))
-        a.seconds = watch_window_seconds(a.seconds, a.max_mb, frame_mb, interval_ms)
     fit = (
         host.record_fit(
             a,
@@ -237,6 +224,10 @@ def _record(
             "frostline record: {}".format(fit["warning"]), file=sys.stderr, flush=True
         )
     host.slowmo_check(a, s)  # lab 4 L4-0197
+    # lab 4 L4-0197: the layer export rides along with the frames (a region, by element or rect, is tracked with it)
+    motion_on = bool(a.layers or a.slowmo or crop)
+    if a.background and motion_on:  # the worker claims: refuse busy here
+        host.motion_busy(s)
     for path, copies in disk_use.items():
         try:
             free = REC._free_mb(path, strict=True)
@@ -353,19 +344,6 @@ def _record(
         ) from None
     ident = host._record_identity(s, out)
     REC.publish_identity(out, ident)
-    motion_required = bool(
-        a.motion or a.slowmo or element is not None
-    )  # lab 4 L4-0197: the layer export rides along with the frames
-    motion_on = motion_required or (
-        rect is not None and getattr(a, "watch_window", False)
-    )
-    if crop and motion_on and host._motion_state(s).exists():
-        if motion_required:
-            raise host.Fail(
-                "busy",
-                "the device already has a motion capture; finish it before the region take",
-            )
-        motion_on = False
     work = None
     frame_out = out
     if crop:
@@ -373,15 +351,9 @@ def _record(
         work = tempfile.TemporaryDirectory(prefix="region-record-", dir=host.R / "tmp")
         frame_out = Path(work.name)
     if motion_on:
-        if crop:
-            try:
-                host.motion_start(s, layers=1200, frames_cap=2400, mb=16)
-            except host.Fail:
-                if motion_required:
-                    raise
-                motion_on = False
-        else:
-            host.motion_start(s)
+        host.motion_start(
+            s, **({"layers": 1200, "frames_cap": 2400, "mb": 16} if crop else {})
+        )
     progress = None  # lab 5 r6: one stderr line every 2 s (a --background worker and the MCP server read DIR/live.json)
     if not os.environ.get("FROSTLINE_RECORD_WORKER") and not getattr(a, "quiet", False):
 
@@ -475,15 +447,11 @@ def _record(
 
             export = None
             try:
+                motion_dir = frame_out / "motion"
                 if motion_on:
-                    motion_dir = frame_out / "motion"
                     motion_on = False
-                    try:
-                        host.motion_stop(s, motion_dir, max_mb=32, transient=True)
-                        export = MO.Motion(motion_dir)
-                    except (host.Fail, MO.MotionError):
-                        if motion_required:
-                            raise
+                    host.motion_stop(s, motion_dir, max_mb=32, transient=True)
+                    export = MO.Motion(motion_dir)
                 summ.update(
                     REGION.crop_take(
                         frame_out,
@@ -495,6 +463,15 @@ def _record(
                         summary=summ,
                     )
                 )
+                if (
+                    a.layers and export is not None
+                ):  # the region's layer export is the take's too (d.record's analyze)
+                    shutil.move(motion_dir, out / "motion")
+                    summ["motion"] = {
+                        "dir": str(out / "motion"),
+                        "frames": len(export.frames),
+                        "moved": MO.moved(export, 6),
+                    }
             except (REGION.RegionError, MO.MotionError) as error:
                 raise host.Fail(
                     getattr(error, "code", "tracking"), str(error)

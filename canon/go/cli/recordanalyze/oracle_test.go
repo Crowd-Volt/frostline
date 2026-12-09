@@ -158,7 +158,7 @@ func TestRefusals(t *testing.T) {
 	if _, err := mo.Resolve("#99"); err == nil || err.Error() != "no layer 99 in this export" {
 		t.Errorf("unknown id: %v", err)
 	}
-	if _, err := motion.Load(&motion.Source{}, "/x"); err == nil || err.Error() != "no motion export in /x (frostline motion start, then stop DIR)" {
+	if _, err := motion.Load(&motion.Source{}, "/x"); err == nil || err.Error() != "no motion export in /x (frostline record DIR --layers)" {
 		t.Errorf("empty: %v", err)
 	}
 	png, err := mo.Plot(mustResolve(t, mo, "Box"), firstMove(t, mo))

@@ -1,5 +1,5 @@
-// Package recordanalyze is `frostline record analyze PATH`: the app's per-frame layer export of a take (record --motion, --slowmo,
-// --element, or a `motion stop` folder), read on the caller's machine. It answers what moved, an element's moves (curve fits), its
+// Package recordanalyze is `frostline record analyze PATH`: the app's per-frame layer export of a take (record --layers, --slowmo,
+// --element, or its motion/ folder), read on the caller's machine. It answers what moved, an element's moves (curve fits), its
 // sampled values, or the missed frames, with domain/motion. It needs no device and no core: it is arithmetic over the caller's files.
 package recordanalyze
 
@@ -20,7 +20,7 @@ import (
 // Help is the verb's help.
 const Help = `usage: frostline record analyze PATH [--element LABEL] [--channel C,...] [--plot PNG] [--stutter] [--timeline [--fields F,...] [--every N]] [--top N] [--json]
 
-The motion export of a take, read on this machine. PATH is a take folder (its motion/ folder), a motion folder (motion stop DIR)
+The motion export of a take, read on this machine. PATH is a take folder (its motion/ folder), a motion folder (TAKE/motion)
 or one export file (*.jsonl). It needs no device.
 
   (no --element)        the elements that moved, most first (--top N, default 12)
@@ -31,7 +31,7 @@ or one export file (*.jsonl). It needs no device.
   --timeline            the element's sampled values (--fields F,... only these; --every N every Nth sample)
 
 examples:
-  frostline record /tmp/take --seconds 3 --motion ... frostline record analyze /tmp/take
+  frostline record /tmp/take --seconds 3 --layers ... frostline record analyze /tmp/take
   frostline record analyze /tmp/take --element "Card" --plot /tmp/curve.png
   frostline record analyze /tmp/take --element "Card" --timeline --fields cx,cy,opacity
   frostline record analyze /tmp/take --stutter
@@ -288,7 +288,7 @@ func refused(err error) *refusal {
 	var bad *motion.Error
 	switch {
 	case errors.As(err, &none):
-		return &refusal{Kind: "usage", Message: err.Error(), Next: "frostline record TAKE --seconds 3 --motion, then frostline record analyze TAKE"}
+		return &refusal{Kind: "usage", Message: err.Error(), Next: "frostline record TAKE --seconds 3 --layers, then frostline record analyze TAKE"}
 	case errors.As(err, &bad):
 		return &refusal{Kind: "usage", Message: err.Error(), Next: "frostline record analyze " + "PATH   (the elements that moved, with their labels)"}
 	}

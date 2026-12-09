@@ -24,7 +24,7 @@ import time
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import frostline_artifacts as ART
 import frostline_code_mode as CODE
@@ -148,7 +148,7 @@ def agent_file(path: object, contract: dict[str, Any] = CHECK_FILES) -> dict[str
 
 
 class MalformedCall(ValueError):
-    """A frame the prelude never sends: an unknown operation or device path, a bad envelope, a watch or artifacts action that is
+    """A frame the prelude never sends: an unknown operation or device path, a bad envelope, a record or artifacts action that is
     neither of its two. A guest sending it is not using the API, so the run ends."""
 
 
@@ -406,8 +406,7 @@ def _url(args: dict, byte_limit: int) -> str:
 # The guest is untrusted, including callers using the socket without Device.
 ARG_KEYS = {
     'artifacts': 'action id cursor limit range',
-    'watch': 'action target frames scale expectedEnd',
-    'record': 'target path seconds scale video',
+    'record': 'action target layers analyze seconds frames scale expectedEnd',
     'tap': 'ref label text x y contains index wait scroll hold_ms settle',
     'type': 'into text submit clear via settle',
     'swipe': 'x1 y1 x2 y2 ms curve fingers hold_ms settle', 'key': 'name count hold_ms settle',
@@ -419,7 +418,7 @@ ARG_KEYS = {
     'device_list': 'all', 'device_rotate': 'orientation',
     'device_appearance': 'style', 'inspect': '',
 }
-GUEST_OPS = ('device', 'group', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock', 'each')
+GUEST_OPS = ('device', 'group', 'record', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock', 'each')
 BOOL_KEYS = {'settle', 'contains', 'clear', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
 
 
@@ -486,26 +485,102 @@ def device_reply(op, reply):
 
 
 
-WATCH_VIDEO_ENV = 'FROSTLINE_WATCH_VIDEO'   # set by `frostline watch --video`: the private folder the broker leaves the video in
+# d.record's analysis (DESIGN-8d-record-analysis.md, root's ruling 12-08): the kit's front reads the take's layer export, at most
+# RECORD_ELEMENTS elements and RECORD_ANALYSIS_S seconds for all of them; anything past either is refused with the command that
+# reads a kept take (keep: true publishes the take as an artifact, a tar of its folder; without it the take is dropped).
+RECORD_ELEMENTS = 5
+READ_TAKE = 'frostline artifacts save {id} take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR'
+KEEP_TAKE = 'record again with keep: true, then '
+RECORD_ANALYSIS_S = 2.0
+# the take's own answer, as d.record's reply carries it (a region's strip answers the rest under `region`)
+TAKE_KEYS = ('presented', 'missed', 'kept', 'fps', 'seconds', 'clock', 'scale', 'time_scale', 'note', 'quality_note',
+             'encode_status')
 
 
-def _keep_watch_video(directory: Path, dest: Path) -> str | None:
-    """the recorder's video.mkv kept in DEST as video.mp4 (a remux), or as it is without ffmpeg: the name kept, or None if none"""
-    source = directory / 'video.mkv'
-    if not source.is_file():
-        return None
-    ffmpeg = shutil.which('ffmpeg')
-    target = dest / 'video.mp4'
-    if ffmpeg:
+class Take(NamedTuple):
+    """d.record's take between its start and its stop"""
+    directory: str
+    target: object
+    count: int
+    native: bool
+    expected: tuple[float, ...] | None
+    analyze: dict[str, Any] | None
+    elements: list[str]
+    keep: bool
+    reservation: contextlib.ExitStack
+
+
+def record_elements(analyze: object) -> list[str]:
+    """the elements d.record's analyze names, refused past RECORD_ELEMENTS (before the take starts)"""
+    if not isinstance(analyze, dict):
+        return []   # the type check refused any other shape
+    elements = analyze.get('elements') or []
+    if len(elements) > RECORD_ELEMENTS:
+        raise ValueError(f'record analyzes at most {RECORD_ELEMENTS} elements; for more, record with keep: true, then {READ_TAKE.format(id="ID")} --element LABEL')
+    for name in [*elements, *(analyze.get('channels') or [])]:
+        if not 0 < len(name) <= 240 or not name.isprintable() or name.startswith('-'):
+            raise ValueError('an analyze element or channel is a label, #ID or channel name of 1 to 240 characters')
+    return list(elements)
+
+
+def take_reply(stopped: dict[str, Any], handle: dict[str, Any] | None, say: Callable[[str], str]) -> dict[str, Any]:
+    """d.record's reply from `record --stop`: the frame timing (presented, missed), what was kept, and a kept take's artifact"""
+    result = {'ok': True, **{key: stopped[key] for key in TAKE_KEYS if key in stopped}, **({'artifact': handle} if handle else {})}
+    for key in ('presented', 'missed'):
+        result.setdefault(key, None)
+    motion = stopped.get('motion')
+    if isinstance(motion, dict):
+        if 'error' in motion:
+            result['layers_error'] = say(str(motion['error']))[:200]
+        else:
+            result['moved'] = motion.get('moved') or []
+    return result
+
+
+def record_analysis(export: Path, analyze: dict[str, Any], elements: list[str], moved: list[dict[str, Any]],
+                    handle: dict[str, Any] | None, say: Callable[[str], str], layers_error: str | None = None) -> dict[str, Any]:
+    """`frostline record analyze` of the take's layer export: each element's moves (curve fits) and, with stutter, the missed
+    frames, the same objects the command prints. No element named: the layer that moved most, by its id (a label can be shared)."""
+    if layers_error or not export.is_dir():
+        return {'moves': {}, 'note': 'the take has no layer export' + (f': {layers_error}' if layers_error else '')}
+    if not elements:
+        elements = [f'#{row["id"]}' for row in moved[:1]]
+    channels = analyze.get('channels')
+    jobs: list[tuple[str | None, list[str]]] = [
+        (name, ['--element', name, *(['--channel', ','.join(channels)] if channels else [])]) for name in elements]
+    if analyze.get('stutter'):
+        jobs.append((None, ['--stutter']))
+    result: dict[str, Any] = {'moves': {}}
+    if not jobs:
+        result['note'] = 'nothing moved in the layer export'
+        return result
+    refused: dict[str, str] = {}
+    later = READ_TAKE.format(id=handle.get('id')) if handle is not None else KEEP_TAKE + READ_TAKE.format(id='ID')
+    deadline = time.monotonic() + RECORD_ANALYSIS_S
+    for name, words in jobs:
+        key = name if name is not None else '--stutter'
+        left = deadline - time.monotonic()
+        if left <= 0:
+            refused[key] = f'past the {RECORD_ANALYSIS_S:g} s analysis budget'
+            continue
         try:
-            done = subprocess.run([ffmpeg, '-v', 'error', '-y', '-i', str(source), '-c', 'copy', '-movflags', '+faststart', str(target)],
-                                  capture_output=True, timeout=60, check=False)
-        except (OSError, subprocess.SubprocessError):
-            done = None
-        if done is not None and done.returncode == 0 and target.is_file():
-            return target.name
-    shutil.copyfile(source, dest / 'video.mkv')
-    return 'video.mkv'
+            reply = REGION.analyzed(export, *words, timeout=left)
+        except REGION.RegionError as error:
+            refused[key] = (f'past the {RECORD_ANALYSIS_S:g} s analysis budget' if error.code == 'timeout' else say(str(error)))[:300]
+            continue
+        if name is None:
+            result['stutter'] = {k: v for k, v in reply.items() if k not in ('ok', 'dir')}
+        else:
+            result['moves'][name] = reply.get('moves') or []
+    if refused:
+        result['refused'] = refused
+        if any('analysis budget' in why for why in refused.values()):
+            result['error'] = 'budget'
+            result['message'] = (f'the analysis stopped at its {RECORD_ANALYSIS_S:g} s budget; frostline record analyze reads '
+                                 + ('the kept take' if handle is not None else 'a take kept with keep: true') + ' in full')
+        first = next(iter(refused))
+        result['next'] = later + (' --stutter' if first == '--stutter' else ' --element ' + json.dumps(first))
+    return result
 
 
 class Broker:
@@ -545,7 +620,7 @@ class Broker:
         self.capture_images = capture_images
         self.images = []
         self.image_reasons = []
-        self.active_watch = None
+        self.active_take: Take | None = None
         self.take_seq = 0
         self.first_failure: dict[str, Any] | None = None   # a failure that ends the run: every later call is answered `run-stopped`
         self.uncaught: dict[str, Any] | None = None     # what the prelude reported its script died of (see _uncaught)
@@ -556,15 +631,15 @@ class Broker:
         self._lock = threading.Lock()
 
     def teardown(self):
-        """Stop what this run started on the device (a watch still open) and close the broker; idempotent, also on timeout and kill."""
+        """Stop what this run started on the device (a take still open) and close the broker; idempotent, also on timeout and kill."""
         with self._lock:
             self.closed = True
             idle = [name for name in self._member_locks if not self._member_calls.get(name)]
             held = [self._member_locks.pop(name) for name in idle]   # a member whose call is in flight keeps its lock until it ends
         for locks in held:
             locks.release()
-        if self.active_watch is not None:
-            self._watch_finish(publish=False)
+        if self.active_take is not None:
+            self._take_finish(publish=False)
         self._stop_each()
 
     def _stop_each(self) -> None:
@@ -837,7 +912,7 @@ class Broker:
         raise ValueError('operation %r is not allowed by the run broker' % (op,))
 
     def _image_room(self):
-        return len(self.images) + int(self.active_watch is not None) < MAX_RUN_IMAGES
+        return len(self.images) + int(self.active_take is not None) < MAX_RUN_IMAGES
 
     def _capture_image(self, encoded, reason=None):
         if not isinstance(encoded, str) or not self._image_room():
@@ -1000,87 +1075,124 @@ class Broker:
         return {'ok': False, 'error': error, 'message': message, 'failure_id': seq, **(extra or {})}
 
     @staticmethod
-    def _watch_ends(raw: object) -> bool:
+    def _take_ends(raw: object) -> bool:
         """does the recorder's failed reply (or its absence) end the run? The same classifier as every other call"""
         if not isinstance(raw, dict):
             return True   # no reply at all: the transport lost it
-        return ends_run('watch', raw, 'cmd' in raw)
+        return ends_run('record', raw, 'cmd' in raw)
 
-    def _watch_done(self, result: dict[str, Any], seq: int, t0: float) -> dict[str, Any]:
-        """a watch result that failed is answered through the one failure path (its `_ends` is the classifier's verdict)"""
+    def _take_done(self, result: dict[str, Any], seq: int, t0: float) -> dict[str, Any]:
+        """a take that failed is answered through the one failure path (its `_ends` is the classifier's verdict)"""
         if result.get('ok') is not False:
             return result
-        return self._reject('watch', seq, t0, str(result.get('message')), error=str(result.get('error')),
-                            terminal=bool(result.get('_ends')))
+        extra = {key: result[key] for key in ('artifact', 'next') if key in result}
+        return self._reject('record', seq, t0, str(result.get('message')), error=str(result.get('error')),
+                            terminal=bool(result.get('_ends')), extra=extra or None)
 
-    def _watch_call(self, args, seq: int, t0: float):
+    def _record_call(self, args, seq: int, t0: float):
+        """d.record: `record DIR --background` before the script's callback, `record --stop DIR` after it (the prelude)"""
         if not isinstance(args, dict):
-            raise MalformedCall('watch needs options')
+            raise MalformedCall('record needs options')
         action = args.get('action')
         if action == 'stop' and set(args) == {'action'}:
-            if self.active_watch is None:
-                raise REGION.RegionError('capture', 'this script has no active watch')
-            return self._watch_done(self._watch_finish(), seq, t0)
+            if self.active_take is None:
+                raise REGION.RegionError('capture', 'this script has no active take')
+            return self._take_done(self._take_finish(), seq, t0)
         if action != 'start':
-            raise MalformedCall('watch takes the action start or stop')
-        if self.active_watch is not None:
-            raise REGION.RegionError('busy', 'finish the current watch first')
-        if self.capture_images and not self._image_room():
+            raise MalformedCall('record takes the action start or stop')
+        if self.active_take is not None:
+            raise REGION.RegionError('busy', 'finish the current take first')
+        options = {key: value for key, value in args.items() if key != 'action'}
+        shape = {key: value for key, value in CODE.methods()['record']['args'].items() if key != 'during'}
+        if (bad := CODE.mismatch(options, shape)) is not None:
+            key = VERBS.shown_key(bad) if bad else 'options'
+            raise TypedArgsError('record', f'refused {key}', [key])
+        target = options.get('target')
+        if target is None and options.keys() & {'frames', 'expectedEnd'}:
+            raise ValueError('record takes frames and expectedEnd with a target (the region the contact strip shows)')
+        analyze = options.get('analyze')
+        elements = record_elements(analyze)
+        if self.capture_images and target is not None and not self._image_room():
             raise REGION.RegionError('image-budget', 'execute may attach at most three images')
         rec = self.token_policy
         if self.scoped and rec is not None:
             if AUTH.device_for(rec, self.device) != self.device:
-                raise AUTH.Refused(403, 'scope', 'watch requires access to the selected device')
+                raise AUTH.Refused(403, 'scope', 'record requires access to the selected device')
             AUTH.require_verb_scope(rec, 'record')
-        shape = {key: value for key, value in CODE.methods()['watch']['args'].items() if key != 'during'}
-        if (bad := CODE.mismatch({key: value for key, value in args.items() if key != 'action'}, shape)) is not None:
-            key = VERBS.shown_key(bad) if bad else 'options'
-            raise TypedArgsError('watch', f'refused {key}', [key])
-        target = args.get('target')
-        argv = REGION.target_args(target)
-        count = _int(args.get('frames', 8), 'frames', 2, 12)
-        scale = args.get('scale', 1)
+        count = _int(options.get('frames', 8), 'frames', 2, 12)
+        scale = options.get('scale', 1)
         if not (type(scale) is int and scale == 1 or scale == 'native'):
-            raise ValueError('watch scale is 1 or native')
+            raise ValueError('record scale is 1 or native')
         native = scale == 'native'
-        expected = REGION.point_rect(args['expectedEnd']) if 'expectedEnd' in args else None
+        keep = options.get('keep') is True
+        words = ['--background', '--min-frames=1', '--owner=' + self._owner_spec()]
+        if 'seconds' in options:
+            seconds = options['seconds']
+            if not 0.1 <= seconds <= 600:
+                raise ValueError('record seconds is between 0.1 and 600 (app seconds)')
+            words.append(f'--seconds={seconds:g}')
+        elif target is not None and not native:
+            words.append('--seconds=wall:8s')
+        # one budget: a 1x region take of 8 s at 15 frames/s is 169 MB on a 402-point screen and 305 MB on the largest (review of
+        # #2385: 192 MB refused three device sizes at start); a longer take ends with the frames it kept
+        max_mb = 512
+        words.append(f'--max-mb={max_mb}')
+        if target is not None:
+            words += ['--fps=15', *REGION.target_args(target)]
+        if native:
+            words.append('--native')
+        if options.get('layers') or analyze is not None:
+            words.append('--layers')
+        expected = REGION.point_rect(options['expectedEnd']) if 'expectedEnd' in options else None
         directory = self._new_take_dir()
         reservation = contextlib.ExitStack()
         if self.scoped and rec and rec.get('name') and rec.get('hash'):
-            reservation.enter_context(AUTH.room(rec, (576 if native else 160) << 20, floor=True))
-        video = os.environ.get(WATCH_VIDEO_ENV)   # `watch --video`: the folder its caller keeps the video in
-        lease = (directory, count, native, expected, reservation, video)
+            # the take, and with keep its published copy
+            reservation.enter_context(AUTH.room(rec, (2 if keep else 1) * (max_mb << 20) + (32 << 20), floor=True))
+        lease = Take(directory, target, count, native, expected, analyze, elements, keep, reservation)
         with self._lock:
             closed = self.closed
             if not closed:
-                self.active_watch = lease
+                self.active_take = lease
         if closed:
             reservation.close()
             return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
-        options = ['--native', '--max-mb=512'] if native else ['--max-mb=96']
-        if video:
-            options.append('--video')
-        result = self._run_cli(['record', directory, '--background', '--watch-window', '--seconds=wall:8s',
-                                '--fps=15', '--min-frames=1', '--owner=' + self._owner_spec(), *options, *argv])
+        result = self._run_cli(['record', directory, *words])
         if self.closed:
             # Teardown could have tried to stop a recorder that had not started yet.
-            self._watch_finish(publish=False, lease=lease)
+            self._take_finish(publish=False, lease=lease)
             return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
         if not isinstance(result, dict) or not result.get('ok'):
-            self._watch_finish(publish=False)
-            return self._watch_done({'ok': False, 'error': 'capture-start', 'message': 'the region capture could not start',
-                                     '_ends': self._watch_ends(result)}, seq, t0)
+            self._take_finish(publish=False, lease=lease)
+            said = self._caller_words(result.get('message') if isinstance(result, dict) else None)
+            code = result.get('error') if isinstance(result, dict) and result.get('error') in ('busy', 'unsupported') else 'capture-start'
+            reply = {'ok': False, 'error': code, 'message': 'the take could not start' + (f': {said}' if said else ''),
+                     '_ends': self._take_ends(result)}
+            if isinstance(result, dict) and isinstance(result.get('next'), str):
+                reply['next'] = result['next']
+            return self._take_done(reply, seq, t0)
         return {'ok': True}
 
-    def _watch_finish(self, publish=True, lease=None):
+    def _say(self, text: str) -> str:
+        return self._caller_words(text) or ''
+
+    def _caller_words(self, text: object) -> str | None:
+        """a recorder's message in the caller's own spelling of its files, never a host or kit path (J6)"""
+        if not isinstance(text, str) or not text:
+            return None
+        root = artifact_root(self.token_policy, state_dir())
+        text = text.replace(f' {REGION.FRONT}', '').replace(str(REGION.FRONT), "the kit's front")   # the box's path, not the caller's
+        return text.replace(str(VERBS.workspace(root)), 'out').replace(str(root), 'files')[:200]
+
+    def _take_finish(self, publish=True, lease=None):
         with self._lock:
             if lease is None:
-                lease = self.active_watch
-            if self.active_watch is lease:
-                self.active_watch = None
+                lease = self.active_take
+            if self.active_take is lease:
+                self.active_take = None
         if lease is None:
-            return {'ok': False, 'error': 'capture', 'message': 'this script has no active watch'}
-        directory, count, native, expected, reservation, video = lease
+            return {'ok': False, 'error': 'capture', 'message': 'this script has no active take'}
+        directory = Path(lease.directory)
         prefix = ['--json', *(['--device', self.device] if self.device else [])]
         settled = None
         stopped = None
@@ -1090,50 +1202,54 @@ class Broker:
                                         max_seconds=3)
         finally:
             try:
-                stopped = self.cleanup_cli([*prefix, 'record', '--stop', directory], self.run_id)
+                stopped = self.cleanup_cli([*prefix, 'record', '--stop', str(directory)], self.run_id)
             except (OSError, ValueError):
                 stopped = None
+        with lease.reservation:
+            try:
+                return self._take_answer(lease, directory, stopped, settled, publish)
             finally:
-                reservation.close()
-        try:
-            if not isinstance(stopped, dict) or not (stopped.get('ok') or stopped.get('error') == 'still'):
-                error = (stopped or {}).get('error') if isinstance(stopped, dict) else None
-                ends = self._watch_ends(stopped)
-                if error not in ('not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported', 'busy', 'budget'):
-                    error = 'capture'
-                return {'ok': False, 'error': error, 'message': 'the region take did not complete', '_ends': ends}
-            if not publish:
-                return {'ok': True}
-            result, png = REGION.contact_strip(Path(directory), count, native, MAX_RUN_IMAGE_BYTES, expected)
-            if video:
-                result['video'] = _keep_watch_video(Path(directory), Path(video))
-            result['settled'] = bool((settled or {}).get('ok') and (settled or {}).get('still', True))
-            result['image_attached'] = self.capture_images and self._capture_image(base64.b64encode(png).decode('ascii'), 'watch')
+                # a kept take's artifact holds its published copy; an ambiguous stop may still be writing (its PID lease ends with the run)
+                if isinstance(stopped, dict) and (stopped.get('ok') or stopped.get('error') in
+                        ('still', 'not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported')):
+                    shutil.rmtree(directory, ignore_errors=True)
+
+    def _take_answer(self, lease: Take, directory: Path, stopped: object, settled: object, publish: bool) -> dict[str, Any]:
+        """the stopped take as d.record answers it: its region strip, its analysis and, with keep, its recording artifact"""
+        if not isinstance(stopped, dict) or not (stopped.get('ok') or stopped.get('error') == 'still'):
+            error = (stopped or {}).get('error') if isinstance(stopped, dict) else None
+            ends = self._take_ends(stopped)
+            if error not in ('not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported', 'busy', 'budget'):
+                error = 'capture'
+            said = self._caller_words((stopped or {}).get('message') if isinstance(stopped, dict) else None)
+            return {'ok': False, 'error': error, 'message': 'the take did not complete' + (f': {said}' if said else ''),
+                    '_ends': ends}
+        if not publish:
+            return {'ok': True}   # a take the run never answered with is not kept
+        handle = None
+        if lease.keep:
+            root = artifact_root(self.token_policy, state_dir())
+            try:
+                handle = ART.publish(root, directory, 'recording', self.run_id, session=SESSION.run_session(), limit=ART.MAX_ARTIFACT)
+            except ART.ArtifactError as error:   # the take is not kept: say why, not only the catalog's words
+                return {'ok': False, 'error': error.code, 'message': f'the take was recorded but keep: true could not keep it: '
+                        f'{error}. Without keep the reply still has the analysis, presented and missed', '_ends': False}
+        if stopped.get('error') == 'still':
+            return {'ok': False, 'error': 'still', 'message': str(stopped.get('message') or 'nothing moved during the take'), '_ends': False,
+                    'next': stopped.get('next') or 'start the take before the interaction', **({'artifact': handle} if handle else {})}
+        result = take_reply(stopped, handle, self._say)
+        result['settled'] = isinstance(settled, dict) and bool(settled.get('ok') and settled.get('still', True))
+        if lease.target is not None:
+            region, png = REGION.contact_strip(directory, lease.count, lease.native, MAX_RUN_IMAGE_BYTES, lease.expected)
+            result['region'] = {key: value for key, value in region.items() if key != 'ok' and key not in TAKE_KEYS}
+            result['image_attached'] = self.capture_images and self._capture_image(base64.b64encode(png).decode('ascii'),
+                                                                                   'record')
             if not self.capture_images:
                 result['image_reason'] = NO_IMAGE_CHANNEL
-            return result
-        finally:
-            # An ambiguous stop may still be writing. Its PID lease ends when this run exits.
-            if isinstance(stopped, dict) and (stopped.get('ok') or stopped.get('error') in
-                    ('still', 'not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported')):
-                shutil.rmtree(directory, ignore_errors=True)
-
-    def _record_call(self, args, seq, started):
-        if not isinstance(args, dict) or args.keys() - {'target', 'path', 'seconds', 'scale', 'video'}:
-            raise ValueError('record takes a target and optional path, scale, seconds and video')
-        flag, value = REGION.target_args(args.get('target'))[0][2:].split('=', 1)
-        flags = {flag: value, 'min-frames': 1}
-        if 'seconds' in args:
-            flags['seconds'] = args['seconds']
-        scale = args.get('scale', 1)
-        if scale == 'native':
-            flags['native'] = True
-        elif type(scale) is not int or scale != 1:
-            raise ValueError('record scale is 1 or native')
-        if 'video' in args:
-            flags['video'] = args['video']
-        path = args.get('path', f'out/{self.run_id}-{seq}-recording')
-        return self._generic_call({'name': 'record', 'args': {'pos': [path], 'flags': flags}}, seq, started)
+        if lease.analyze is not None:
+            result['analysis'] = record_analysis(directory / 'motion', lease.analyze, lease.elements, result.get('moved') or [], handle,
+                                                 self._say, result.get('layers_error'))
+        return result
 
     def _artifact_call(self, args):
         if not isinstance(args, dict):
@@ -1176,7 +1292,6 @@ class Broker:
         VERBS.checked_route(name, rec, self.device)
         options = VERBS.normalized(name, args.get('args', {}), admin=rec is None or AUTH.is_admin(rec))
         root = artifact_root(rec, state_dir())
-        motion = options['pos'][0] if name == 'motion' and options['pos'] else None
         route, argv = translate(name, options, root, rec, self.device)
         flags = options.get('flags', {})
         screen = route.get('screen')
@@ -1200,8 +1315,6 @@ class Broker:
             amount = math.ceil(max_mb * (1 << 20))
         if name in ('state-save', 'state-restore'):
             amount = int(flags.get('limit-mib', 2048) or 2048) << 20
-        if name == 'motion':
-            amount = math.ceil(max(flags.get('mb', 64), flags.get('max-mb', 512) if options['pos'][0] == 'stop' else 0) * (1 << 20))
         if name in ('report', 'doctor') and writes and 'out' not in flags:
             dest = Path(artifact_path(root, f'out/{self.run_id}-{seq}', output=True))
             dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1284,18 +1397,12 @@ class Broker:
         self.trace.append(entry)
         if self.journal:
             append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
-        projected = project(reply)
-        if motion == 'stop':
-            projected.pop('out', None)
-            projected['capture'] = options['pos'][1]
-        return projected | kept
+        return project(reply) | kept
 
     def _typed_call(self, path: str, spec: dict[str, Any], args: dict[str, Any], seq: int, started: float) -> dict[str, Any]:
         """Dispatch only catalogued methods. The caller cannot choose a CLI route."""
         if spec.get('route'):
             VERBS.checked_route(spec['route'], self.token_policy, self.device)   # the scope first: a refusal is not a bad argument
-            if path == 'motion.stop' and 'output' not in args:
-                args = {**args, 'output': f'out/{self.run_id}-{seq}-motion'}
             options = CODE.route_args(spec, args)
             if path == 'state.push' and not AUTH.APPNAME.fullmatch(args['app']):
                 raise ValueError('push needs an added app name or bundle ID')
@@ -1604,13 +1711,13 @@ class Broker:
         with self._lock:
             if self.closed:
                 return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
-            closing_watch = self.active_watch is not None and req == {'op': 'watch', 'args': {'action': 'stop'}}
-            if self.first_failure and not closing_watch:
+            closing_take = self.active_take is not None and req == {'op': 'record', 'args': {'action': 'stop'}}
+            if self.first_failure and not closing_take:
                 self.after_failure += 1
                 if self.after_failure > MAX_AFTER_FAILURE:
                     self.hangup = True
                 return self._stopped()
-            if (stop := self._member_stops.get(self.device)) and not closing_watch:
+            if (stop := self._member_stops.get(self.device)) and not closing_take:
                 return {'ok': False, 'error': 'run-stopped', 'stopped': True, 'cause': stop.get('error'),
                         'message': f'this device stopped at call {stop.get("id")} ({stop.get("error")}): a failure that leaves a member '
                                    'unverified stops it; the other devices go on'}
@@ -1689,7 +1796,7 @@ class Broker:
                     raise MalformedCall('expected a typed device method and its options')
                 path = args['path'] if isinstance(args['path'], str) else None
                 spec = CODE.methods().get(path or '')
-                if path is None or spec is None or path in ('watch', 'on', 'when'):   # all three run in the prelude
+                if path is None or spec is None or path in ('record', 'on', 'when'):   # all three run in the prelude
                     raise MalformedCall('operation is not allowed by the run broker')
                 typed_path = path   # only a validated method makes its refusals the script's to catch
                 args = args['options']
@@ -1706,8 +1813,6 @@ class Broker:
                 op, args, repeat, expect_flags = direct
             if op == 'artifacts':
                 return self._artifact_call(args)
-            if op == 'watch':
-                return self._watch_call(args, seq, t0)
             if op == 'record':
                 return self._record_call(args, seq, t0)
             argv, target, kind = self._translate(op, args)
@@ -1735,9 +1840,9 @@ class Broker:
         except TypedArgsError as error:
             if typed_path and error.op != typed_path:
                 error = TypedArgsError(typed_path, 'refused its options')
-            return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=typed_path is None and op != 'watch', extra=error.record())
+            return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=typed_path is None and op != 'record', extra=error.record())
         except (OSError, ValueError, OverflowError, TypeError, RecursionError) as e:
-            if typed_path or op in ('artifacts', 'screenshot', 'record', 'watch', 'search', 'each'):
+            if typed_path or op in ('artifacts', 'screenshot', 'record', 'search', 'each'):
                 accepted = call_declaration(typed_path or op)
                 why = str(e)[:200] if isinstance(e, ValueError) and str(e) else 'the arguments were refused'
                 return self._reject(op, seq, t0, why + (f'. Accepted: {accepted}' if accepted else ''),

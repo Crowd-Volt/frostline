@@ -640,8 +640,7 @@ func TestARemoteCallerIsOfferedTheBoundedRecorder(t *testing.T) {
 	}
 	for flag, raw := range map[string]string{
 		"--native": `{"out":"/caller/x","native":true}`, "--rect": `{"out":"/caller/x","rect":"1,2,3,4"}`, "--element": `{"out":"/caller/x","element":"Go"}`,
-		"--owner": `{"out":"/caller/x","background":true,"owner":"1:2"}`, "--motion": `{"out":"/caller/x","motion":true}`,
-		"--watch-window": `{"out":"/caller/x","background":true,"watch_window":true}`,
+		"--owner": `{"out":"/caller/x","background":true,"owner":"1:2"}`, "--layers": `{"out":"/caller/x","layers":true}`,
 	} {
 		before := h.takes.began
 		reply, _, _, obj := h.call(raw, wire.OutputJSON)

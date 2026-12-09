@@ -385,23 +385,23 @@ function when(...given) {
     return Object.freeze({event, get fired() { return sub.fired; }, off: () => off(sub)});
 }
 
-function watch(...given) {
-    if (given.length !== 1) throw usage("watch", "takes one named options object");
-    const {during, ...args} = options("watch", given[0]);
-    if (typeof during !== "function") throw usage("watch", "needs a synchronous during callback");
-    if (Object.hasOwn(args, "action")) throw usage("watch", "does not take action");
+function record(...given) {
+    if (given.length !== 1) throw usage("record", "takes one named options object");
+    const {during, ...args} = options("record", given[0]);
+    if (typeof during !== "function") throw usage("record", "needs a synchronous during callback");
+    if (Object.hasOwn(args, "action")) throw usage("record", "does not take action");
     // the contact strip holds 2-12 frames: a larger count is clamped and reported, not refused
     const requested = args.frames;
     if (Number.isInteger(requested) && requested > 12) args.frames = 12;
-    checked("watch", rpc("watch", {...args, action: "start"}));
+    checked("record", rpc("record", {...args, action: "start"}));
     let action, result;
     try {
         action = during();
-        if (action instanceof Promise) throw usage("watch", "runs its callback synchronously");
+        if (action instanceof Promise) throw usage("record", "runs its callback synchronously");
     } finally {
-        result = rpc("watch", {action: "stop"});
+        result = rpc("record", {action: "stop"});
     }
-    checked("watch", result);
+    checked("record", result);
     return settled(Number.isInteger(requested) && requested > 12 ? {...result, frames_requested: requested} : result);
 }
 
@@ -566,9 +566,9 @@ function makeDevice(device, extra = {}) {
     for (const path of Object.keys(DECLARATIONS)) {
         const [first, second] = path.split(".");
         let method;
-        if (path === "watch") {
-            method = device === null ? watch : () => {
-                throw usage("watch", "runs on the run's own device: use d.watch, or run execute with device " + JSON.stringify(device));
+        if (path === "record") {
+            method = device === null ? record : () => {
+                throw usage("record", "runs on the run's own device: use d.record, or run execute with device " + JSON.stringify(device));
             };
         } else if (path === "wait") {
             method = (...given) => wait(device, given);

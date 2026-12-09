@@ -104,9 +104,6 @@ class RecordArgs:
         group="source",
         help="save a fixed crop x,y,w,h in points throughout the take",
     )
-    watch_window: bool = flag(
-        False, "--watch-window", visibility=Visibility.HIDDEN, action="store_true"
-    )
     region: str | None = flag(
         None,
         "--region",
@@ -160,7 +157,7 @@ class RecordArgs:
         "--slowmo",
         convert=int,
         metavar="N",
-        help="the session must run at --time-scale N; implies --strip and --motion",
+        help="the session must run at --time-scale N; implies --strip and --layers",
     )
     strip: bool = flag(
         False,
@@ -178,11 +175,11 @@ class RecordArgs:
     strip_count: int = flag(
         12, "--strip-count", convert=int, visibility=Visibility.HIDDEN
     )
-    motion: bool = flag(
+    layers: bool = flag(
         False,
-        "--motion",
+        "--layers",
         action="store_true",
-        help="also export every frame's layer values to DIR/motion (frostline motion)",
+        help="also keep every frame's layer values in DIR/motion: frostline record analyze DIR reads them",
     )
 
 
@@ -200,59 +197,7 @@ RECORD = Command[RecordArgs, Host, Result](
 )
 
 
-@dataclass(frozen=True, slots=True)
-class MotionArgs:
-    action: str | None = flag(
-        None,
-        "action",
-        choices=("start", "stop"),
-        help="start or stop the export",
-    )
-    dir: str | None = flag(
-        None,
-        "dir",
-        nargs="?",
-        help="stop: where to write the export (frostline record analyze DIR reads it)",
-    )
-    layers: int = flag(
-        2000,
-        "--layers",
-        convert=int,
-        help="start: at most this many layers per frame (default 2000)",
-    )
-    frames: int = flag(
-        36000,
-        "--frames",
-        convert=int,
-        help="start: stop after this many frames (default 36000)",
-    )
-    mb: int = flag(
-        64,
-        "--mb",
-        convert=int,
-        help="start: ring size in MB (default 64; the newest half-ring is always kept)",
-    )
-    max_mb: int = flag(512, "--max-mb", convert=int, visibility=Visibility.HIDDEN)
-
-
-MOTION = Command[MotionArgs, Host, Result](
-    name="motion",
-    args_type=MotionArgs,
-    handler=LazyHandler("observation", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="start and stop the app's per-frame layer export (frostline record analyze DIR reads it)",
-    examples=(
-        "frostline motion start",
-        "frostline motion stop /tmp/motion",
-        'frostline record analyze /tmp/motion --element "Card"',
-    ),
-)
-
-
-CAPTURE_COMMANDS = (
-    RECORD,
-    MOTION,
-)
+CAPTURE_COMMANDS = (RECORD,)
 
 
 # Conditions
