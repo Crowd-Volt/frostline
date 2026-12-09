@@ -10,7 +10,6 @@
    "canon/stack/tools",
    "canon/stack/scoreboard/tools",
    "canon/stack/runner",
-   "canon/stack/lifecycle",
    "canon/ci"
   ]
  }

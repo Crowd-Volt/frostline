@@ -109,6 +109,16 @@ class Bind(unittest.TestCase):
         self.assertEqual(gen.got, 'eof')
         self.assertIsNone(device.bind)
 
+    def test_a_partial_bind_is_refused(self):
+        # the generation applied 1 of 2 lines and refused none (an allocation failure counted as applied): the claimed app
+        # would spawn without its bundle id, so the runner must not take it as bound
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        theirs.send(b'B 1 0\n')
+        with self.assertRaisesRegex(RuntimeError, 'applied 1 of 2 lines'):
+            runner.standby_bind_send(ours, ['argv\t2\t/x/Ice.app/Ice', 'env\tLINUX_DISPLAY_APP_BUNDLE_ID=com.example.ice'], timeout=2)
+
     def test_a_silent_generation_is_an_error_not_a_hang(self):
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.addCleanup(ours.close)

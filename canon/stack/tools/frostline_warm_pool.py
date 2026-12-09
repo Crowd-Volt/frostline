@@ -488,7 +488,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         run = Path(s["run"])
         if (
             fl.launch_controller_done(run) is not None
-        ):  # lifecycle N4: its launch ended; a request would be answered by the timeout
+        ):  # its launch ended; a request would be answered by the timeout
             raise fl.Fail(
                 "no-session",
                 "this device's standby launch has ended",
@@ -665,7 +665,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 back = fl.read_session() or {}
                 if back.get("id") == cur.get("id") and back.get("state") == "launching":
                     back.update(before)
-                    # lifecycle N2: only over the launching record this claim wrote (the supervisor may have ended it since)
+                    # only over the launching record this claim wrote (the supervisor may have ended it since)
                     fl.write_session(
                         back, fields=tuple(before), expect={"state": "launching"}
                     )
@@ -1078,7 +1078,7 @@ def _pool_cancel_request(fl: ModuleType) -> None:
 
 def _pool_epoch(fl: ModuleType, bump: bool = False, state: Path | None = None) -> int:
     """STATE/pool-epoch: how many ups began on this device (read or bumped under the device's pool lock). A down asks for a refill
-    only if no up began since it read the device (canon/stack/lifecycle/pool.py found the race: a down finishing after an up
+    only if no up began since it read the device (a model check of the pool found the race: a down finishing after an up
     found the device empty asked for a standby, which then held the device and the up was refused busy)."""
     state = fl.STATE if state is None else Path(state)
     p = state / "pool-epoch"

@@ -403,6 +403,16 @@ class Claim(unittest.TestCase):
         self.assertEqual(e.exception.kind, "launch-failed")
         self.assertIn("the app exited", str(e.exception))
 
+    def test_a_standby_whose_launch_ended_is_refused_at_once(self) -> None:
+        # a request to a runner that has exited would be answered only by the timeout
+        box = Box(self)
+        box.controller_done = {"exit": 3}
+        with self.assertRaises(Fail) as e:
+            box.ns()["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "no-session")
+        self.assertFalse((box.ctl / "frostline-claim.req").exists())
+        self.assertEqual((box.writes, box.session["state"]), ([], "standby"))
+
     def test_f2_no_device_state_is_no_session(self) -> None:
         box = Box(self)
         ns = box.ns(STATE=box.root / "no-such-device")
@@ -454,6 +464,32 @@ class ClaimPublication(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             ns["_up_warm"](warm_args())
         self.assertEqual(box.session["state"], "launching")
+
+    def test_a_rollback_never_writes_over_a_launch_the_supervisor_ended(self) -> None:
+        # interrupted before publication: the rollback reads `launching`, the supervisor then ends the device; the
+        # rollback must not merge state=standby over that `ended`
+        box = Box(self)
+        ns = box.ns()
+
+        def interrupt(fd: int, name: str, body: Record) -> None:
+            raise KeyboardInterrupt
+
+        read = ns["read_session"]
+
+        def read_then_supervisor_ends() -> Record:
+            cur = read()
+            if (
+                box.session.get("state") == "launching"
+                and not (box.ctl / "frostline-claim.req").exists()
+            ):
+                box.session["state"] = "ended"
+            return cur
+
+        ns["control_write"] = interrupt
+        ns["read_session"] = read_then_supervisor_ends
+        with self.assertRaises(KeyboardInterrupt):
+            ns["_up_warm"](warm_args())
+        self.assertEqual(box.session["state"], "ended")
 
 
 class Options(unittest.TestCase):
@@ -588,6 +624,24 @@ class SupervisorPhase(unittest.TestCase):
             json.loads((box.ctl / "standby.expire").read_text())["why"], "idle expiry"
         )
         self.assertEqual(box.stopped, ["agent-1"])  # stopped now, as down stops it
+
+    def test_f5_expiry_stops_the_run_when_the_marker_cannot_be_written(self) -> None:
+        box = self.box
+        box.session["standby"]["idle_s"] = 0.2
+        (box.ctl / "standby.ready").write_text("{}")
+        ns = box.ns()
+
+        def broken(fd: int, name: str, body: Record) -> None:
+            raise OSError(5, "control write fails")
+
+        ns["control_write"] = broken
+        self.assertFalse(
+            ns["_supervise_standby"](
+                dict(box.session), FakeProc(), box.root / "stop", self.update
+            )
+        )
+        self.assertFalse((box.ctl / "standby.expire").exists())
+        self.assertEqual(box.stopped, ["agent-1"])  # no marker, the run still stopped
 
     def test_a_launch_that_ends_before_a_claim_is_stopped_now(self) -> None:
         box = self.box

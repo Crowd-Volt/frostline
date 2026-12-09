@@ -64,7 +64,6 @@ canon/stack/kit/install.sh
 canon/stack/kit/make_kit412.py
 canon/stack/kit/variants.txt
 canon/stack/legal/
-canon/stack/lifecycle/
 canon/stack/runner/
 canon/stack/scoreboard/tools/boardmember.py
 canon/stack/scoreboard/tools/buildvariant.py
