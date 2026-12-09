@@ -134,12 +134,12 @@ func TestUpLinesSayTheLifeOfASlowedClock(t *testing.T) {
 	t.Parallel()
 	o := map[string]any{"app": map[string]any{"display": "Settings"}, "boot": map[string]any{"first_frame": 5.0},
 		"lifetime": map[string]any{"time_scale": 6.0, "host_minutes": 240.0, "app_minutes": 40.0}}
-	text := strings.Join(upLines(status.UnicodeMarks, o), "\n")
+	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n")
 	if !strings.Contains(text, "Lives       240 host min = 40 app min at --time-scale 6") || !strings.Contains(text, "Settings is on screen") {
 		t.Fatal(text)
 	}
 	o["lifetime"] = map[string]any{"time_scale": 1.0}
-	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o), "\n"), "Lives") {
+	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n"), "Lives") {
 		t.Fatal("a plain clock has no Lives line")
 	}
 }
@@ -218,7 +218,7 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	p.look(t0.Add(2*time.Second), "booting")
 	p.look(t0.Add(3*time.Second), "launching")
 	p.done()
-	want := "\r\x1b[K  ⠙ Launching Demo  Preparing the runtime · 2 s\r\x1b[K  ⠹ Launching Demo  Starting iOS · 3 s\r\x1b[K"
+	want := "\r\x1b[K  ⠙ Launching Demo  Preparing the device · 2 s\r\x1b[K  ⠹ Launching Demo  Starting iOS · 3 s\r\x1b[K"
 	if tty.String() != want {
 		t.Fatalf("terminal: %q\nwant %q", tty.String(), want)
 	}
@@ -227,8 +227,9 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	for _, sec := range []int{1, 14, 15, 20, 24, 25, 40} {
 		q.look(t0.Add(time.Duration(sec)*time.Second), "launching")
 	}
+	q.look(t0.Add(65*time.Second), "")
 	q.done()
-	if want := "frostline up: starting ios, 15 s so far\nfrostline up: starting ios, 25 s so far\nfrostline up: starting ios, 40 s so far\n"; plain.String() != want {
+	if want := "frostline up: starting iOS, 15 s so far\nfrostline up: starting iOS, 25 s so far\nfrostline up: starting iOS, 40 s so far\nfrostline up: checking the install, 1m 05s so far\n"; plain.String() != want {
 		t.Fatalf("not a terminal: %q\nwant %q", plain.String(), want)
 	}
 	var none *launchProgress

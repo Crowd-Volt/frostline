@@ -38,13 +38,13 @@ func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launch
 func phase(state string) string {
 	switch state {
 	case "booting":
-		return "Preparing the runtime"
+		return "Preparing the device"
 	case "launching":
 		return "Starting iOS"
 	case "first-ui":
 		return "Starting the app"
 	}
-	return "Checking the kit"
+	return "Checking the install"
 }
 
 // look draws one look at the record (state) taken at now.
@@ -63,7 +63,8 @@ func (p *launchProgress) look(now time.Time, state string) {
 		return
 	}
 	p.last = now
-	_, _ = fmt.Fprintf(p.w, "frostline up: %s, %d s so far\n", strings.ToLower(phase(state)), int(elapsed.Seconds()))
+	where := phase(state) // mid-sentence: only the first letter is lowered, so iOS stays iOS
+	_, _ = fmt.Fprintf(p.w, "frostline up: %s, %s so far\n", strings.ToLower(where[:1])+where[1:], status.HumanTime(elapsed.Seconds()))
 }
 
 // done clears the terminal line the answer is about to replace.

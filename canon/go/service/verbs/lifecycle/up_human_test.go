@@ -1,0 +1,59 @@
+package lifecycleverbs
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"frostline/api/wire"
+	"frostline/ports"
+	"frostline/ports/fake"
+	"frostline/service"
+)
+
+// The first thing a person reads: what is on screen and what to type next. The launch's timings and its cache are for
+// --json, and the line for agents is one that works where the person is: through a context (the serve origin) `mcp install`,
+// on the box the command that prints it.
+func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
+	t.Parallel()
+	done := ports.Report{
+		"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`), "app": json.RawMessage(`{"display":"Probe"}`),
+		"up_s":   json.RawMessage(`12.3`),
+		"phases": json.RawMessage(`{"prepare_s":0.42,"device_boot_s":3.1,"cache_admitted":true}`),
+		"mcp":    json.RawMessage(`"claude mcp add frostline -- ssh you@box frostline mcp"`),
+	}
+	run := func(origin wire.Origin, output wire.OutputMode) string {
+		var out strings.Builder
+		h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: done}}}
+		c := &service.Request{Caller: service.Caller{Origin: origin}, Output: output, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
+		if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 {
+			t.Fatalf("%+v %v %q", r, err, out.String())
+		}
+		return out.String()
+	}
+	for _, tc := range []struct {
+		origin wire.Origin
+		agents string
+	}{
+		{wire.OriginServe, "frostline mcp install"},
+		{wire.OriginCLI, "frostline mcp --connect  (prints the command for your own machine)"},
+	} {
+		origin, agents := tc.origin, tc.agents
+		want := "✓ Probe is on screen  (12 s)\n" +
+			"  Drive it    frostline tap 200 400 · frostline tap \"Settings\" · frostline look\n" +
+			"  Agents      " + agents + "\n" +
+			"  Stop        frostline down\n"
+		if got := run(origin, wire.OutputHuman); got != want {
+			t.Errorf("%s:\n%s\nwant:\n%s", origin, got, want)
+		}
+		var obj map[string]any
+		got := run(origin, wire.OutputJSON)
+		if err := json.Unmarshal([]byte(got), &obj); err != nil {
+			t.Fatalf("%s: %v in %q", origin, err, got)
+		}
+		phases, _ := obj["phases"].(map[string]any)
+		if phases["prepare_s"] != 0.42 || phases["cache_admitted"] != true || obj["mcp"] != "claude mcp add frostline -- ssh you@box frostline mcp" {
+			t.Errorf("%s: --json lost a field: %s", origin, got)
+		}
+	}
+}

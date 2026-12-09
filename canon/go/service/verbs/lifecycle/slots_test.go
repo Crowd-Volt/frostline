@@ -177,7 +177,7 @@ func TestThePressureWarningIsOnlyForAnUpThatWorked(t *testing.T) {
 			t.Errorf("%s: memory_pressure %q after %d asks, want %q after %d", name, warn, gate.asked, tc.want, tc.asked)
 		}
 	}
-	text := strings.Join(upLines(status.UnicodeMarks, map[string]any{"ok": true, "memory_pressure": line}), "\n")
+	text := strings.Join(upLines(status.UnicodeMarks, map[string]any{"ok": true, "memory_pressure": line}, wire.OriginCLI), "\n")
 	if !strings.Contains(text, "Memory      "+line) || !strings.Contains(text, "frostline limits") {
 		t.Errorf("the human answer does not show the warning and the way on:\n%s", text)
 	}

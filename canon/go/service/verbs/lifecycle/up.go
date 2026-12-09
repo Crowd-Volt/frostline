@@ -347,7 +347,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		} else if ok, _ := answer["ok"].(bool); ok {
 			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
 		}
-		return h.answerLaunch(c, "up", started, h.withPressure(ctx, answer), upLines)
+		return h.answerUp(c, started, h.withPressure(ctx, answer))
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -374,7 +374,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if ok, _ := answer["ok"].(bool); ok {
 		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
 	}
-	return h.answerLaunch(c, "up", started, h.withPressure(ctx, answer), upLines)
+	return h.answerUp(c, started, h.withPressure(ctx, answer))
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
@@ -497,8 +497,14 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 	return sampler.PauseOrWake(ctx, max(d, time.Millisecond), wakes...) == nil
 }
 
-// upLines is frostline_human.r_up (no colour).
-func upLines(m status.Marks, o map[string]any) []string {
+// answerUp is `up`'s answer, worded for where the call came from.
+func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
+	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
+}
+
+// upLines is what a person reads of a launch (no colour): what is on screen, what needs their attention and what to type next.
+// The timings and the cache's admission are the JSON's alone.
+func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 	app, _ := o["app"].(map[string]any)
 	name := str(app, "display")
 	if name == "" {
@@ -517,23 +523,6 @@ func upLines(m status.Marks, o map[string]any) []string {
 	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(shown) + ")"}
 	if o["state"] == "booting" {
 		lines[0] = m.OK + " Device is booting · frostline wait --for ready"
-	}
-	if phases, ok := o["phases"].(map[string]any); ok && len(phases) > 0 {
-		var times []string
-		for _, p := range [][2]string{{"prepare_s", "prepare"}, {"device_boot_s", "boot"}, {"install_s", "install"}, {"launch_s", "launch"},
-			{"first_frame_s", "first frame"}, {"settle_s", "settle"}} {
-			if v, ok := phases[p[0]].(float64); ok {
-				times = append(times, fmt.Sprintf("%s %gs", p[1], v))
-			}
-		}
-		cache := "unknown"
-		switch phases["cache_admitted"] {
-		case true:
-			cache = "admitted"
-		case false:
-			cache = "uncached"
-		}
-		lines = append(lines, "  Phases      "+strings.Join(append(times, "cache "+cache), " · "))
 	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)
@@ -561,11 +550,13 @@ func upLines(m status.Marks, o map[string]any) []string {
 			lines = append(lines, fmt.Sprintf("  Lives       %g host min = %g app min at --time-scale %d  (--minutes is host time)", host, appMin, int(scale)))
 		}
 	}
-	mcp := str(o, "mcp")
-	if mcp == "" {
-		mcp = "frostline mcp"
+	// The serve origin is a call through a context (api/https forces it): the person is on their own machine, where `mcp install`
+	// adds the server to their agents. A bare `mcp` is that server on stdio and only waits; on the box, --connect prints the command.
+	agents := "frostline mcp --connect  (prints the command for your own machine)"
+	if from == wire.OriginServe {
+		agents = "frostline mcp install"
 	}
-	return append(lines, `  Drive it    frostline tap 200 400 · frostline tap "Settings" · frostline look`, "  Agents      "+mcp, "  Stop        frostline down")
+	return append(lines, `  Drive it    frostline tap 200 400 · frostline tap "Settings" · frostline look`, "  Agents      "+agents, "  Stop        frostline down")
 }
 
 // Handle answers one relaunch call.
