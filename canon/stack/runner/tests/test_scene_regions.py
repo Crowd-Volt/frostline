@@ -44,7 +44,7 @@ class SceneRegions(unittest.TestCase):
         return root
 
     def entry(self, version, **kw):
-        args = argparse.Namespace(posture=kw.pop('posture', None), scene_regions=kw.pop('scene_regions', None))
+        args = argparse.Namespace(posture=kw.pop('posture', None))
         env, frames = {}, self.tmp / 'frames'
         return M['scene_regions_entry'](args, self.runtime(version), env, frames), env, frames
 
@@ -63,11 +63,6 @@ class SceneRegions(unittest.TestCase):
         self.assertNotIn('FROSTLINE_SCENE_REGIONS', env)
         self.assertEqual(env['FROSTLINE_SCENE_REGIONS_LIVE'], '1')
         self.assertEqual(entry['spec'], '')
-
-    def test_explicit_spec_wins(self):
-        os.environ.pop('FROSTLINE_SCENE_REGIONS_OFF', None)
-        _, env, _ = self.entry('27.2', posture='half', scene_regions='occlusion:0,0,402,60')
-        self.assertEqual(env['FROSTLINE_SCENE_REGIONS'], 'occlusion:0,0,402,60')
 
     def test_older_runtime_is_refused(self):
         with self.assertRaises(SystemExit):

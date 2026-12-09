@@ -5,21 +5,19 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from types import SimpleNamespace
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
 TREE = ast.parse(SOURCE.read_text())
 BLOCK = next(n for n in ast.walk(TREE) if isinstance(n, ast.If)
-             and ast.unparse(n.test).startswith('not args.no_prefix_tmp and'))
+             and ast.unparse(n.test) == "fl_switch('FROSTLINE_PREFIX_TMP') != '0'")
 CODE = compile(ast.Module(body=[BLOCK], type_ignores=[]), str(SOURCE), 'exec')
 
 
 class TempOrdering(unittest.TestCase):
-    def initialize(self, prefix, disabled=False, switch='1'):
+    def initialize(self, prefix, switch='1'):
         record = {}
-        exec(CODE, dict(Path=Path, os=os, prefix=str(prefix), record=record,
-                       args=SimpleNamespace(no_prefix_tmp=disabled), fl_switch=lambda _: switch))
+        exec(CODE, dict(Path=Path, os=os, prefix=str(prefix), record=record, fl_switch=lambda _: switch))
         return record
 
     def test_app_cleanup_cannot_remove_device_fallback(self):
@@ -43,12 +41,11 @@ class TempOrdering(unittest.TestCase):
             self.initialize(prefix)
             self.assertEqual((fallback / 'probe').read_text(), 'writable')
 
-    def test_existing_kill_switches(self):
-        for disabled, switch in ((True, '1'), (False, '0')):
-            with tempfile.TemporaryDirectory() as directory:
-                prefix = Path(directory)
-                self.assertEqual(self.initialize(prefix, disabled, switch), {})
-                self.assertEqual(list(prefix.iterdir()), [])
+    def test_existing_kill_switch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            self.assertEqual(self.initialize(prefix, '0'), {})
+            self.assertEqual(list(prefix.iterdir()), [])
 
     def test_before_guest_admission_and_outside_home_seed(self):
         # In main(), the block runs before the device home is made and before the generation loop (_generations), which starts

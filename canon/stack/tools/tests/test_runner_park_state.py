@@ -457,8 +457,7 @@ ticks = int(Path('/proc/%d/stat' % gen.pid).read_text().rsplit(')', 1)[1].split(
 args = argparse.Namespace(
     relaunch_requests=True, relaunch_keep_server=True, device_host=True, seconds=60,
     textinputui_input=None, full_record=False, software_display=False,
-    uis_initialization=False, hid_exit_origin_trace=False, hid_client_four_site_trace=False,
-    runtime_base_layer_cache=None, observe_frontboard_endpoint=False, frontboard_listener=False,
+    uis_initialization=False, runtime_base_layer_cache=None,
     core_record='', core_sha256='', runtime_composition='', runtime_receipt='',
 )
 record = {'status': 'running', 'launch': {'pid': gen.pid, 'kept_server_pid': kept.pid, 'generations': [{'generation': 1}]}, 'steps': []}
@@ -473,7 +472,7 @@ S = {
     'base_layer_module': None, 'bootstrap': None, 'build': {'artifacts': {}}, 'cache_view': None,
     'dyld_cache': None, 'dyld_cache_pending': None, 'env': {}, 'generation': 1, 'geo_dir': None,
     'guest_policy': None, 'guest_roots': [], 'nonce': '', 'plistlib': None, 'relaunch': None,
-    'shared_dns': None, 'start': now_m, 'users': None, 'users_seed': None, 'verdict_module': None,
+    'start': now_m, 'users': None, 'users_seed': None, 'verdict_module': None,
     'view_binding': None, 'workspace': None, 'INFRA': None, 'argv': [],
 }
 L = {

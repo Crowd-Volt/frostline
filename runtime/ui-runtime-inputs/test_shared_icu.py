@@ -326,9 +326,9 @@ class SharedICUTests(unittest.TestCase):
                  '--glyph-input', str(self.glyph), '--glyph-receipt', self.glyph_digest]
         cases = [(['--icu-input', str(self.icu)], 'required together'),
                  (['--icu-receipt', self.icu_digest], 'required together'),
-                 (['--icu-shared'], 'requires paired ICU'),
-                 (pairs + ['--icu-shared'], 'requires paired ICU'),
-                 (pairs + ['--icu-shared', '--software-display', '--dns-sd-build', 'unused'], 'required together')]
+                 (pairs + ['--software-display', '--dns-sd-build', 'unused'], 'required together'),
+                 # the runner's shared ICU mode left with its option: nothing passed --icu-shared
+                 (pairs + ['--icu-shared'], 'unrecognized arguments: --icu-shared')]
         for flags, message in cases:
             with self.subTest(flags=flags), patch.object(sys, 'argv', required + flags), \
                     patch.object(cli.platform, 'system', return_value='SYNTHETIC-NO-NATIVE'), \

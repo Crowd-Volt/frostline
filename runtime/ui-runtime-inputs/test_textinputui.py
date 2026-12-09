@@ -229,9 +229,9 @@ class TextInputUITests(unittest.TestCase):
         pair = ['--textinputui-input', 'unused', '--textinputui-receipt', 'unused']
         font = ['--font-input', 'unused', '--font-receipt', 'unused']
         shared = ['--icu-input', 'unused', '--icu-receipt', 'unused', '--glyph-input', 'unused',
-                  '--glyph-receipt', 'unused', '--software-display', '--icu-shared']
+                  '--glyph-receipt', 'unused', '--software-display', '--icu-shared']   # ICU copy mode only: --icu-shared is gone
         for args, message in ((pair[:2], 'required together'), (pair[2:], 'required together'),
-                              (pair, 'requires the font resource view'), (pair + font + shared, 'not qualified')):
+                              (pair, 'requires the font resource view'), (pair + font + shared, 'unrecognized arguments: --icu-shared')):
             with self.subTest(args=args), patch.object(sys, 'argv', required + args), \
                     contextlib.redirect_stderr(io.StringIO()) as errors:
                 with self.assertRaises(SystemExit) as stopped:

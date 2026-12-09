@@ -161,7 +161,7 @@ class Fallback(unittest.TestCase):
             server.proc.pid = 2
             state = dict(
                 args=SimpleNamespace(standby_claim=True, relaunch_requests=True, relaunch_keep_server=True,
-                                     device_host=True, device_host_tags=None, seconds=100, textinputui_input=None,
+                                     device_host=True, seconds=100, textinputui_input=None,
                                      lsd_register_app=False),
                 generation=1, start=runner.time.monotonic(), prefix=root, run=root, control=control, app=root,
                 app_copy=root, receipt={'executable': 'Profile', 'bundle_id': 'profile'}, users=users,
@@ -316,7 +316,7 @@ with open(sys.argv[1], 'rb'):
         import types
         root = self.users.parent / 'stores'
         args = types.SimpleNamespace(lsd_system_store=str(root), lsd_register_app=True, no_lsd_app_store=False,
-                                     paste_from_other_apps=None, daemon_logs=None)
+                                     daemon_logs=None)
         record = {'lsd_system_store': {'source': 'cache', 'key': 'k1'}, 'lsd_register_app': {'bundles': ['/Volumes/SystemRoot/a.app']}}
         app = self.users.parent / 'A.app'
         app.mkdir()
@@ -330,7 +330,7 @@ with open(sys.argv[1], 'rb'):
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [], 'an incomplete store is not used')
         (adir / 'complete.json').write_text('{}')
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [adir / 'System-x-v2.csstore'])
-        for change in ({'paste_from_other_apps': 'allow'}, {'daemon_logs': 'lsregister'}, {'no_lsd_app_store': True}):
+        for change in ({'daemon_logs': 'lsregister'}, {'no_lsd_app_store': True}):
             self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), **change)), record, app, source), [], change)
         seeded = dict(record, lsd_system_store={'source': 'seed', 'key': 'k1'})
         self.assertEqual(runner.standby_lsd_kept(args, seeded, app, source), [], 'a launch that seeds the system store registers')

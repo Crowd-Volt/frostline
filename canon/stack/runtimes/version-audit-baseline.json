@@ -1107,11 +1107,11 @@
   },
   "runtime/demoapp-launch/run.py": {
    "offset": {
-    "count": 33,
-    "digest": "8a9d714a03582cbce0cf9d213597af5b39ec0bd88597368a2442e312189ecb2e"
+    "count": 21,
+    "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 34,
+    "count": 33,
     "digest": "2a5e4d79f4ed46286950efa8fbea064f629bf3ebc4c0242b650f02024b20450c"
    }
   },

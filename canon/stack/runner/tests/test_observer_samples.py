@@ -1,7 +1,9 @@
 """scroll-load r1: the UI observer's window samples (launch 2, 6, 12, 20 s; late 300, 420, 540 s) each block the app's main
 thread ~100 ms (MEASURED on 4.37.11: display-link gaps of 99-117 ms at those delays in every launch; none with the samples
 off). Nothing reads their outputs except the run record's file list, so they are opt-in. launch.py passes --late-ui-observer
-on every launch, so the late samples must follow the same opt-in, not --late-ui-observer alone.
+on every launch, so the late samples must follow the same opt-in, not --late-ui-observer alone. The runner's opt-in
+(--ui-observer-samples) and the diagnostic modes that needed samples (--app-lifecycle-driver, --capture-delegate-window)
+left run.py: nothing passed them, so no launch asks for samples.
 Run: python3 -m unittest canon/stack/runner/tests/test_observer_samples.py"""
 import re
 import unittest
@@ -41,12 +43,12 @@ class ObserverSamples(unittest.TestCase):
         self.assertLess(body.index('drive_launch=driver'), body.index('const BOOL samples='))
         self.assertLess(body.index('capture_delegate_window=capture'), body.index('const BOOL samples='))
 
-    def test_runner_opt_in_and_record(self):
-        self.assertIn("ap.add_argument('--ui-observer-samples', action='store_true'", RUN)
-        self.assertIn("env['LINUX_UI_OBSERVER_SAMPLES']='1'", RUN)
-        self.assertIn("ap.error('--ui-observer-samples requires --ui-observer')", RUN)
-        self.assertIn("record['ui_observer']['observation_delays_seconds']=[2,6,12,20] if samples else []", RUN)
-        self.assertIn("[300,420,540] if samples and args.late_ui_observer else []", RUN)
+    def test_runner_never_asks_for_samples(self):
+        for name in ('--ui-observer-samples', 'LINUX_UI_OBSERVER_SAMPLES', 'LINUX_UI_OBSERVER_DRIVE_LAUNCH',
+                     'LINUX_UI_OBSERVER_CAPTURE_DELEGATE_WINDOW'):
+            self.assertNotIn(name, RUN)
+        self.assertIn("record['ui_observer']['observation_delays_seconds']=[]", RUN)
+        self.assertIn("record['ui_observer']['late_observation_delays_seconds']=[]", RUN)
 
     def test_default_launch_does_not_ask_for_samples(self):
         self.assertIn("'--late-ui-observer'", LAUNCH)   # still passed: it alone must not bring the samples back

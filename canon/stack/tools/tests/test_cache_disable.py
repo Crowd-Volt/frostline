@@ -170,7 +170,7 @@ class CacheDisable(unittest.TestCase):
         cache.admit, cache.carry, cache.withdraw = admit, carry, withdraw
         cache.link_host = cache.link_roots = lambda *a: []
         ctx = dict(os=os, sys=sys, Path=Path, args=NS(dyld_cache_root=root, dyld_cache_tools=root,
-                   runtime_base_layer_receipt='base', runtime_receipt='runtime', dyld_admission_verdict='off',
+                   runtime_base_layer_receipt='base', runtime_receipt='runtime',
                    daemon_dyld_cache=True, dyld_cache_generate=True),
                    load=lambda *a: cache, SRC=root, sha=lambda p: 'sha',
                    runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},

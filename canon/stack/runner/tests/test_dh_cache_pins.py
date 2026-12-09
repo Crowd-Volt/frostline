@@ -432,7 +432,7 @@ class RunnerWiring(unittest.TestCase):
         real = pins
         stub = NS(check=check, islands_env=real.islands_env)
         args = NS(**dict(dict(dyld_cache_root=root, dyld_cache_tools=root, runtime_base_layer_receipt='base', runtime_receipt='runtime',
-                  dyld_admission_verdict='off', daemon_dyld_cache=False, dyld_cache_generate=False, displayhost_dyld_cache=True,
+                  daemon_dyld_cache=False, dyld_cache_generate=False, displayhost_dyld_cache=True,
                   no_displayhost_dyld_cache=False), **(args_extra or {})))
         ctx = dict(os=os, sys=sys, Path=Path, args=args, load=lambda name, path: stub if name == 'dh_cache_pins' else cache,
                    SRC=root, sha=lambda p: 'sha', runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},
