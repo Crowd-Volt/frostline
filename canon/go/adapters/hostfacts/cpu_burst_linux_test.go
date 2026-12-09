@@ -15,6 +15,15 @@ import (
 
 const burstUnit = "ios-linux-app-h85-I-20261125T000000Z-abcdef.service"
 
+// noBurstSwitch unsets FROSTLINE_CPU_BURST for this test, so the hold follows the test's own opt-in file and not whatever the
+// caller's environment says (the variable beats the file: =0, empty or any other value turned the fixture's hold off). The
+// caller's value comes back when the test ends. Not for parallel tests: the environment is the process's.
+func noBurstSwitch(t *testing.T) {
+	t.Helper()
+	t.Setenv("FROSTLINE_CPU_BURST", "") // registers the restore of the caller's value
+	os.Unsetenv("FROSTLINE_CPU_BURST")  //nolint:errcheck,gosec // restored by t.Setenv's cleanup
+}
+
 type burstFixture struct {
 	roots  burstRoots
 	run    string
@@ -30,6 +39,7 @@ type burstFixture struct {
 // newBurstFixture starts a child pinned to one CPU, names it in a fake unit cgroup and writes a session record whose block is that CPU.
 func newBurstFixture(t *testing.T) *burstFixture {
 	t.Helper()
+	noBurstSwitch(t)
 	var host unix.CPUSet
 	if err := unix.SchedGetaffinity(0, &host); err != nil || host.Count() < 2 {
 		t.Skip("needs two allowed CPUs")
@@ -221,7 +231,7 @@ func TestCPUBurstIsOptIn(t *testing.T) {
 	if cpuBurstEnabled(roots) {
 		t.Fatal("an empty environment value turned the hold on")
 	}
-	os.Unsetenv("FROSTLINE_CPU_BURST") //nolint:errcheck,gosec // restored by t.Setenv's cleanup
+	noBurstSwitch(t)
 	if cpuBurstEnabled(roots) {
 		t.Fatal("no file turned the hold on")
 	}
@@ -268,8 +278,7 @@ func TestCPUBurstHealsAHoldAKilledCoreLeft(t *testing.T) {
 
 func TestCPUBurstSwitchReadsAreSafe(t *testing.T) {
 	dir := t.TempDir()
-	os.Unsetenv("FROSTLINE_CPU_BURST")                       //nolint:errcheck,gosec // a clean slate for this test
-	t.Cleanup(func() { os.Unsetenv("FROSTLINE_CPU_BURST") }) //nolint:errcheck,gosec // leave no switch behind
+	noBurstSwitch(t)
 	t.Run("a link is not followed", func(t *testing.T) {
 		target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
 		if err := os.WriteFile(target, []byte("1"), 0o600); err != nil {
@@ -380,8 +389,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 }
 
 func TestCPUBurstOptInFileMustBeRootsRegularFile(t *testing.T) {
-	os.Unsetenv("FROSTLINE_CPU_BURST")                       //nolint:errcheck,gosec // a clean slate for this test
-	t.Cleanup(func() { os.Unsetenv("FROSTLINE_CPU_BURST") }) //nolint:errcheck,gosec // leave no switch behind
+	noBurstSwitch(t)
 	file := filepath.Join(t.TempDir(), "cpu-burst")
 	if err := os.WriteFile(file, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
