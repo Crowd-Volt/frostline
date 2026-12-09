@@ -70,7 +70,7 @@ func CheckNamespaces(proc, target string, uid int) error {
 	}
 	gidMap, _ := os.ReadFile(filepath.Join(host, "gid_map")) //nolint:gosec // fixed procfs entry; unread, no gid= group is held
 	if why := procHides(hostMounts, strconv.FormatUint(procMount.Mnt_id, 10), gidMap, inGroup); why != "" {
-		return fmt.Errorf("%w: %s can hide a device process from the dispatcher (%s)", errUnmaskedCoreIO, proc, why)
+		return procHidesRefusal{proc: proc, why: why}
 	}
 	state := filepath.Dir(target)
 	stateMount, ok := stateMountAt(hostMounts, state)
@@ -99,6 +99,21 @@ func CheckNamespaces(proc, target string, uid int) error {
 	}
 	return nil
 }
+
+// procHidesRefusal is the refusal of a /proc whose options can hide a device process (procHides says why), in the words of the
+// box's admin: the cause and its fix, and nothing about mount namespaces, which this box may never have had. It is still the
+// private-I/O refusal underneath (errors.Is errUnmaskedCoreIO), answered at once like before.
+type procHidesRefusal struct{ proc, why string }
+
+func (e procHidesRefusal) Error() string {
+	if strings.HasPrefix(e.why, "hidepid=") {
+		return fmt.Sprintf("%s is mounted with hidepid; Frostline needs it off (%s). Fix: sudo mount -o remount,hidepid=off %s, and "+
+			"remove hidepid from the %s line of /etc/fstab", e.proc, e.why, e.proc, e.proc)
+	}
+	return fmt.Sprintf("%s has mount options Frostline cannot check (%s); it needs a plain proc mount", e.proc, e.why)
+}
+
+func (procHidesRefusal) Unwrap() error { return errUnmaskedCoreIO }
 
 // procHides says how the procfs mounted at proc (mounts is the dispatcher's own table) can hide a live process of the dispatcher's
 // account from it, or "" when it shows them all. The check finds every device thread in /proc and passes over one /proc says is

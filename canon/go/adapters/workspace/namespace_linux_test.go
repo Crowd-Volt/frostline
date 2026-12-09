@@ -630,6 +630,12 @@ func TestAProcThatCanHideADeviceProcessRefuses(t *testing.T) {
 			if errors.As(err, &refused) {
 				t.Fatalf("a /proc that can hide processes is answered at once, not repeated: %v", err)
 			}
+			// the refusal names the real cause and its fix first, not a namespace the box never had
+			if want := proc + " is mounted with hidepid; Frostline needs it off"; !tc.allow &&
+				(!strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "sudo mount -o remount,hidepid=off "+proc) ||
+					!strings.Contains(err.Error(), "/etc/fstab") || strings.Contains(err.Error(), "mount namespace")) {
+				t.Fatalf("refusal %q, want it to start %q and give the fix", err, want)
+			}
 		})
 	}
 }
