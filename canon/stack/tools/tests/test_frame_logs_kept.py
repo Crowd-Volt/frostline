@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from typing import Any
 
 TOOLS = Path(__file__).resolve().parents[1]
 SOURCE = TOOLS / 'frostline_core.py'
@@ -22,6 +23,18 @@ sys.path.insert(0, str(TOOLS))
 import frostline_framelogs as FL  # noqa: E402
 
 DROP = 'notifyd: knote_copyout failed filter=-8 errno=0\n'
+
+
+def stop_follower(fl: "FL.FrameLogs | None") -> None:
+    """End a started follower before the test's folder is removed. A thread only told to stop may still be inside a copy:
+    it then makes the removed folder again (out.mkdir + index.json), and pr_check names the leftover after the NEXT test
+    (test_total_cap, 12-09). Registered with addCleanup after the folder's own clean-up, so it runs first."""
+    if fl is None:
+        return
+    fl.stop.set()
+    if fl.thread is not None:
+        fl.thread.join(timeout=10)
+        assert not fl.thread.is_alive(), 'frame-log follower did not stop'
 
 
 class Follow(unittest.TestCase):
@@ -120,13 +133,13 @@ class Follow(unittest.TestCase):
 
     def test_thread_follows_without_calls_from_the_supervisor_loop(self):
         fl = self.logs(period=0.05).start()
+        self.addCleanup(stop_follower, fl)
         (self.frames / 'notifyd.stderr').write_text(DROP)
         deadline = time.time() + 5
         while time.time() < deadline and not (self.out / 'notifyd.stderr').exists():
             time.sleep(0.02)
         shutil.rmtree(self.frames)   # killed supervisor / app bound: no finish() before the teardown
         self.assertEqual((self.out / 'notifyd.stderr').read_text(), DROP)
-        fl.stop.set()
 
     def test_switch_off_and_missing_frames_never_raise(self):
         os.environ['FROSTLINE_FRAMELOGS'] = 'off'
@@ -153,14 +166,14 @@ class LauncherHook(unittest.TestCase):
         nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
                  or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_FRAME_LOGS' for t in n.targets))]
         self.assertEqual(len(nodes), 4)
-        self.ns = dict(Path=Path, os=os, signal=signal, subprocess=subprocess, CANON=Path('/kit'), pid_argv=lambda pid: [],
+        self.ns: dict[str, Any] = dict(Path=Path, os=os, signal=signal, subprocess=subprocess, CANON=Path('/kit'), pid_argv=lambda pid: [],
                        killrun=lambda s, sig: None)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), self.ns)
 
     def test_stop_run_keeps_the_logs_before_the_teardown(self):
         ns = self.ns
         ns['_frame_logs_start'](str(self.prefix), self.run)
-        self.addCleanup(lambda: ns['_FRAME_LOGS'].stop.set())
+        self.addCleanup(lambda: stop_follower(ns['_FRAME_LOGS']))
         (self.prefix / 'frames/notifyd.stderr').write_text(DROP)   # written just before down: no periodic copy has seen it
 
         def teardown(timeout=None):   # run.sh's cleanup: the prefix is gone when stop_run returns
