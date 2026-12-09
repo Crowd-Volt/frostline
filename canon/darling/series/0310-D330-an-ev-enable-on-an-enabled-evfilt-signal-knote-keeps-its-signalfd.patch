@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 9 Dec 2026 02:20:36 +0000
+Subject: [PATCH] fix(libkqueue): an EV_ENABLE on an enabled EVFILT_SIGNAL
+ knote keeps its one signalfd (D330)
+
+kevent_copyin_one calls a filter's enable for every EV_ENABLE, also on a knote that is enabled already, and
+EV_ADD|EV_ENABLE on an existing knote takes the same branch, so a plain re-registration of a signal is enough.
+evfilt_signal_knote_enable called knote_create unconditionally: it made a second signalfd, added it to the epoll set
+with the knote as data.ptr and overwrote kn_signalfd. The first signalfd stayed in the epoll set pointing at the knote
+and leaked. EV_DELETE removed only the second, the knote was freed after the changelist, and libkqueue keeps the
+signal blocked, so with the signal pending the orphan was readable and the next wait copied out the freed knote
+(heap-use-after-free in linux_kevent_copyout). Without a delete the signal was delivered twice.
+Now enable keeps the signalfd of a knote that has one, as D327 does for EVFILT_USER. A disabled knote has none
+(disable closes it), so enable after a disable still creates it.
+The same orphan came from knote_create: it took a signalfd on fd 0 (the app closed stdin) as a failure, after
+signalfd_create had already added it to the epoll set pointing at the knote. The failed EV_ADD freed the knote and
+the next signal copied it out; on the re-enable of a disabled knote, kn_signalfd stayed -1 with fd 0 still
+registered, so a later EV_DELETE left it there. fd 0 is now a signalfd like any other.
+The other filters that own an fd were read: read, write, fs, machport and proc re-add their fd to the epoll set and
+fail with EEXIST, which orphans nothing; timer re-arms the same timerfd; vnode tolerates EEXIST; user is D327.
+Not covered: a signal that arrives while the knote is disabled is still lost (disable closes the signalfd). A
+repeated enable from a second thread no longer blocks the signal in that thread: only signalfd creation calls
+sigprocmask, which is per thread. That matches XNU, which blocks nothing, and upstream 166c927; before, the leaked
+signalfd's creation blocked it as a side effect.
+
+Evidence: host test run_libkqueue_signal_enable_test.sh (the tree's libkqueue common/ and Linux filters built for the
+host in DARLING mode with AddressSanitizer, driven through kevent64; each case in its own process), two runs per
+arm, MEASURED: before (D01..D328), six of seven cases fail: a repeated EV_ENABLE added an fd, delivered the signal
+twice and left an fd open after EV_DELETE; an EV_DISPATCH knote re-armed by EV_ENABLE twice got two fds; the three
+add/enable/delete sequences of the security read (one changelist with IMMEDIATE or ERROR_EVENTS, EV_ADD|EV_ENABLE
+twice) and an EV_ADD with stdin closed were each a heap-use-after-free at platform.c:306. With only the enable guard,
+the fd 0 case alone still fails that way. After, PASS: one fd, one event, nothing left open, no AddressSanitizer
+report.
+
+Origin: ours. darlinghq/darling-libkqueue 166c927 (Lubos Dolezel, 2026-11-28) also keeps an existing signalfd on
+enable, as part of keeping it across a disable; that change is not taken here.
+---
+ src/external/libkqueue/src/linux/signal.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/libkqueue/src/linux/signal.c b/src/external/libkqueue/src/linux/signal.c
+index e2b2707..4b3f148 100644
+--- a/src/external/libkqueue/src/linux/signal.c
++++ b/src/external/libkqueue/src/linux/signal.c
+@@ -180,7 +180,9 @@ evfilt_signal_knote_create(struct filter *filt, struct knote *kn)
+     int fd;
+ 
+     fd = signalfd_create(filter_epfd(filt), kn, kn->kev.ident);
+-    if (fd > 0) {
++    /* D330: fd 0 is a signalfd too (the app closed stdin). Taken as a failure, it stayed open in the epoll set pointing
++       at the knote, which the failed EV_ADD then freed: the next signal copied out freed memory. */
++    if (fd >= 0) {
+         kn->kev.flags |= EV_CLEAR;
+         kn->kdata.kn_signalfd = fd;
+         return (0);
+@@ -225,10 +227,16 @@ evfilt_signal_knote_delete(struct filter *filt, struct knote *kn)
+     return (0);
+ }
+ 
++/* D330: kevent_copyin_one calls this for every EV_ENABLE, also on a knote that is enabled already (EV_ADD|EV_ENABLE
++   on an existing knote too): it keeps its signalfd then. A second one overwrote kn_signalfd and left the first in the
++   epoll set, pointing at this knote: EV_DELETE removed only the second, and with the signal pending (it stays blocked)
++   the next wait returned the freed knote. A disabled knote has none (disable closes it), so enable creates it. */
+ int
+ evfilt_signal_knote_enable(struct filter *filt, struct knote *kn)
+ {
+     dbg_printf("enabling ident %u", (unsigned int) kn->kev.ident);
++    if (kn->kdata.kn_signalfd >= 0)
++        return (0);
+     return evfilt_signal_knote_create(filt, kn);
+ }
+ 
+-- 
+2.43.0
+

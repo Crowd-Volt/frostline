@@ -23,6 +23,7 @@ probes=(
     run_libkqueue_changelist_error_test.sh
     run_libkqueue_user_enable_test.sh
     run_libkqueue_deleted_knote_test.sh
+    run_libkqueue_signal_enable_test.sh
     run_rpc_retry_controllen_test.sh
     run_semaphore_restart_test.sh
     run_rpc_sender_test.sh
