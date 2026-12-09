@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -148,7 +150,8 @@ func TestFlowAnswersWhatItCouldNotDo(t *testing.T) {
 	reply, out, err := notStarted.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
 	// canary-r22: the reason went to stderr only, and the answer said "test ended with exit 22 and no answer".
 	if err != nil || reply.Code != 22 || reply.Started || reply.Err == nil || reply.Err.Effect != wire.EffectNone ||
-		reply.Err.Message != "could not start the command: no room" || !strings.Contains(string(reply.Err.Data), `"next":"nothing ran: try again`) {
+		reply.Err.Message != "could not start the command: the host's part failed (the detail is in your core's log: "+flowCoreLog+")" ||
+		!strings.Contains(string(reply.Err.Data), `"next":"nothing ran: try again`) {
 		t.Errorf("not started: %+v %v %q", reply, err, out)
 	}
 	refused := &flowHarness{runs: &fakeFlows{err: ports.ErrFlowNotCommitted}}
@@ -257,4 +260,66 @@ func TestAFlowWithAnAddedAppStampsItBeforeTheEngineRuns(t *testing.T) {
 			t.Fatalf("%s: stamped %v", tc.raw, stamps.launched)
 		}
 	}
+}
+
+// A flow's failure names what failed, never the call's private run folder (its full detail is the core's log's), and the box's own
+// refusal is answered in its words with the administrator's step.
+func TestFlowAnswersNameNoPrivateFolder(t *testing.T) {
+	const private = "/home/mia/.local/state/frostline/core-io/archive-123"
+	leak := func(what string) error {
+		return &ports.PrivateError{What: what, Err: errors.New("open " + private + "/failure.png: too many levels of symbolic links")}
+	}
+	host := &ports.PrivateError{What: "the flow's folder could not be made", Err: fmt.Errorf("make %s: %w", private, &ports.HostRefusal{Message: hostWords})}
+	for name, tc := range map[string]struct { //nolint:govet // a test table
+		ran          ports.FlowRan
+		err          error
+		message      string
+		next, stderr string
+		send         error
+	}{
+		"not started": {err: leak("the flow's folder could not be made"),
+			message: "could not start the command: the flow's folder could not be made (the detail is in your core's log: " + flowCoreLog + ")",
+			next:    "nothing ran: try again"},
+		"the box's refusal": {err: host, message: "could not start the command: " + hostWords, next: hostNext},
+		"cut off":           {ran: ports.FlowRan{Started: true}, err: leak("the flow's output could not be taken"), message: "the command's output was cut off: the flow's output could not be taken"},
+		"a failed flow's evidence": {ran: ports.FlowRan{Started: true, Code: 1}, err: leak("the failure picture could not be taken"),
+			stderr: "frostline: the flow's output could not be handed over: the failure picture could not be taken"},
+		"the transfer": {ran: ports.FlowRan{Started: true, Picture: pictureFile(t), PictureSize: 3}, send: errors.New("write " + private + "/failure.png: broken pipe"),
+			message: "the flow ran but its output could not be handed over: the transfer failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &flowHarness{runs: &fakeFlows{ran: tc.ran, err: tc.err}}
+			reply, out, err := h.call(t, `{"file":"/f/x.yaml","flow_root":"/f","failure_as":"/f/fail.png"}`, func(c *service.Request) {
+				if tc.send != nil {
+					c.Artifact = func(wire.Artifact, *os.File) error { return tc.send }
+				}
+			})
+			said := out
+			if reply.Err != nil {
+				said += reply.Err.Message + string(reply.Err.Data)
+			}
+			if err != nil || strings.Contains(said, private) || strings.Contains(said, "core-io") {
+				t.Fatalf("the answer names the private folder: %v %q", err, said)
+			}
+			if tc.message != "" && (reply.Err == nil || reply.Err.Message != tc.message || !strings.Contains(string(reply.Err.Data), `"next":"`+tc.next)) {
+				t.Fatalf("answer %+v, want %q next %q", reply.Err, tc.message, tc.next)
+			}
+			if !strings.Contains(out, tc.stderr) {
+				t.Fatalf("stderr %q, want %q", out, tc.stderr)
+			}
+		})
+	}
+}
+
+func pictureFile(t *testing.T) *os.File {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "failure.png")
+	if err := os.WriteFile(name, []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
 }

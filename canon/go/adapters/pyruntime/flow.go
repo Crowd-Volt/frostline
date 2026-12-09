@@ -41,17 +41,22 @@ type Flows struct {
 
 var _ ports.FlowRuns = Flows{}
 
-// Run implements ports.FlowRuns.
+// Run implements ports.FlowRuns. Every failure of its own is a *ports.PrivateError: its detail names the run folder, which is the
+// core's private one, so the verb answers only what failed.
 func (f Flows) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowRan, error) {
 	work, err := f.Work.Scratch(ports.ScratchArchive)
 	if work != "" {
 		defer func() { _ = os.RemoveAll(work) }()
 	}
 	if err != nil {
-		return ports.FlowRan{}, fmt.Errorf("make the flow's folder: %w", err)
+		return ports.FlowRan{}, private("the flow's folder could not be made", err)
 	}
 	if unpackErr := unpackFlowTree(ctx, s.Tree, work); unpackErr != nil {
-		return ports.FlowRan{}, unpackErr
+		what := "the flow's folder could not be unpacked"
+		if errors.Is(unpackErr, errFlowTree) {
+			what = errFlowTree.Error()
+		}
+		return ports.FlowRan{}, private(what, unpackErr)
 	}
 	argv := []string{}
 	if s.RunOwnerOnly {
@@ -67,21 +72,33 @@ func (f Flows) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowRan, error
 		return ports.FlowRan{}, ports.ErrFlowNotCommitted
 	}
 	ran := ports.FlowRan{Code: res.Code, Started: res.Started}
-	if !res.Started || ctx.Err() != nil {
+	if !res.Started {
+		return ran, private("the flow's engine could not be started", runErr)
+	}
+	runErr = private("the flow's engine did not answer in full", runErr)
+	if ctx.Err() != nil {
 		return ran, runErr
 	}
 	// What the engine left is the caller's, whether the flow passed, failed a step or died: the evidence of a failure is the point.
 	if s.WantOutput {
 		if ran.Output, ran.OutputSize, err = packFlowOutput(ctx, filepath.Join(work, "output")); err != nil {
-			return ran, errors.Join(runErr, err)
+			return ran, errors.Join(runErr, private("the flow's output could not be taken", err))
 		}
 	}
 	if s.WantPicture {
 		if ran.Picture, ran.PictureSize, err = openFlowPicture(filepath.Join(work, "failure.png")); err != nil {
-			return ran, errors.Join(runErr, closeAll(ran.Output), err)
+			return ran, errors.Join(runErr, private("the failure picture could not be taken", errors.Join(closeAll(ran.Output), err)))
 		}
 	}
 	return ran, runErr
+}
+
+// private is err with what failed in the caller's words (nil for nil).
+func private(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &ports.PrivateError{What: what, Err: err}
 }
 
 func closeAll(files ...*os.File) error {

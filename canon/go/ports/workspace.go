@@ -55,6 +55,17 @@ type HostRefusal struct{ Message string }
 
 func (e *HostRefusal) Error() string { return e.Message }
 
+// PrivateError is a failure of the host's part of a call whose detail can name the core's private folders: What says what failed in
+// the caller's words and names none, Err is the detail, which only the core's own log (the account's journal) is given.
+type PrivateError struct {
+	Err  error
+	What string
+}
+
+func (e *PrivateError) Error() string { return e.What + ": " + e.Err.Error() }
+
+func (e *PrivateError) Unwrap() error { return e.Err }
+
 // Written is what a run adds to or changes in the folders Stamp recorded. The device writes them: nothing outside them is
 // ever read, and only plain files of one name are.
 type Written interface {

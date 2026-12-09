@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path"
@@ -99,20 +100,47 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		if ctx.Err() != nil {
 			return service.Interrupted(), nil // the call ended before the engine started: the pipeline reports it
 		}
-		return service.NotStarted(err), nil
+		return flowNotStarted(err), nil
 	case err != nil && ran.Code == 0:
 		// The engine said success but its output did not all arrive, or what it left could not be taken: not a success.
-		return handedOver("the command's output was cut off: " + err.Error()), nil
+		return handedOver("the command's output was cut off: " + flowCause(err, "its output did not all arrive")), nil
 	}
 	if err != nil { // the flow ended, but what it left for the caller could not be taken: its own exit status stands, and this says why
-		_, _ = fmt.Fprintf(c.Stderr, "frostline: the flow's output could not be handed over: %v\n", err)
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: the flow's output could not be handed over: %s\n", flowCause(err, "see your core's log"))
 	}
 	if ctx.Err() == nil && c.Artifact != nil {
 		if sendErr := sendFlowArtifacts(c, ran); sendErr != nil {
-			return handedOver("the flow ran but its output could not be handed over: " + sendErr.Error()), nil
+			return handedOver("the flow ran but its output could not be handed over: " + flowCause(sendErr, "the transfer failed")), nil
 		}
 	}
 	return service.Reply{Code: ran.Code, Started: ran.Started}, nil
+}
+
+// flowCoreLog is where a flow failure's full detail is: the core's own log, in the account's journal.
+const flowCoreLog = "journalctl --user -u frostline-core -n 50"
+
+// flowCause is what failed in a flow call, in words that name no private folder: a *ports.PrivateError's What, else fallback. The
+// full error, which can name the call's private run folder, goes to the core's own log only.
+func flowCause(err error, fallback string) string {
+	slog.Warn("flow: the host's part failed", "err", err)
+	var named *ports.PrivateError
+	if errors.As(err, &named) {
+		return named.What
+	}
+	return fallback
+}
+
+// flowNotStarted is the answer of a flow whose engine never started: the box's own refusal in its words, with the administrator's
+// step (ports.HostRefusal), else what failed and where its detail is.
+func flowNotStarted(err error) service.Reply {
+	var host *ports.HostRefusal
+	if !errors.As(err, &host) {
+		return service.NotStarted(errors.New(flowCause(err, "the host's part failed") + " (the detail is in your core's log: " + flowCoreLog + ")"))
+	}
+	slog.Warn("flow: the host's part failed", "err", err)
+	f := service.Fail(service.ClassInternal, "could not start the command: "+host.Message)
+	f.Effect, f.Next = wire.EffectNone, hostNext
+	return f.Outcome()
 }
 
 // handedOver is the reply of a flow whose output did not all arrive: the engine ran, so what it did is unknown.

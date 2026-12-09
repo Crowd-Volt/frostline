@@ -291,3 +291,47 @@ func TestFlowsStopBeforeTheEngineWhenTheFolderIsBad(t *testing.T) {
 		t.Errorf("the run folder was kept: %v", statErr)
 	}
 }
+
+// Every failure of the host's part of a flow names what failed without the run folder, which is the core's private one: the folder's
+// path is only in the detail (Error, for the core's log).
+func TestFlowsNameWhatFailedWithoutTheRunFolder(t *testing.T) {
+	good := func(dst io.Writer, _ int64) (int64, error) {
+		return io.Copy(dst, tarOf(t, entry{name: "x.yaml", body: "x"}))
+	}
+	for name, tc := range map[string]struct {
+		script string
+		edit   func(*Runner, *fake.Workspace, *ports.FlowStep)
+		what   string
+		host   bool
+	}{
+		"no folder": {"exit 0", func(_ *Runner, w *fake.Workspace, _ *ports.FlowStep) {
+			w.ScratchFails = errors.Join(errors.New("mkdir "+w.Dir+"/archive-1: no space left on device"), &ports.HostRefusal{Message: "/proc is mounted with hidepid"})
+		}, "the flow's folder could not be made", true},
+		"a bad folder": {"exit 0", func(_ *Runner, _ *fake.Workspace, s *ports.FlowStep) {
+			s.Tree = func(dst io.Writer, _ int64) (int64, error) {
+				return io.Copy(dst, tarOf(t, entry{name: "../x.yaml", body: "x"}))
+			}
+		}, errFlowTree.Error(), false},
+		"no engine": {"exit 0", func(r *Runner, _ *fake.Workspace, _ *ports.FlowStep) { r.Wrapper += "-gone" },
+			"the flow's engine could not be started", false},
+		"a picture that is a link": {`ln -s /etc/passwd "$FROSTLINE_CORE_IO_DIR/failure.png"; exit 1`, func(_ *Runner, _ *fake.Workspace, s *ports.FlowStep) {
+			s.WantPicture = true
+		}, "the failure picture could not be taken", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := wrapper(t, tc.script)
+			made := fake.Workspace{Dir: t.TempDir()}
+			step := &ports.FlowStep{Stdout: io.Discard, Stderr: io.Discard, Output: "json", Args: []string{"flow", "/f/x.yaml"}, Tree: good}
+			tc.edit(r, &made, step)
+			ran, err := (Flows{CLI: r, Work: &made}).Run(t.Context(), step)
+			defer func() { _ = closeAll(ran.Output, ran.Picture) }()
+			var named *ports.PrivateError
+			if !errors.As(err, &named) || named.What != tc.what || strings.Contains(named.What, made.Dir) {
+				t.Fatalf("err %v, want what failed %q without %s", err, tc.what, made.Dir)
+			}
+			if host := (*ports.HostRefusal)(nil); errors.As(err, &host) != tc.host {
+				t.Fatalf("the box's refusal under %v: %t", err, !tc.host)
+			}
+		})
+	}
+}
