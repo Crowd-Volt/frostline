@@ -91,7 +91,7 @@ class Clip(unittest.TestCase):
     def test_an_apng_has_the_animation_chunks_and_every_frame(self):
         clip, note = P.apng(self.frames(5), [100] * 5, cap=2 << 20)
         tags = [t for t, _ in self.chunks(clip)]
-        self.assertEqual(tags[:3], [b'IHDR', b'acTL', b'fcTL'])
+        self.assertEqual(tags[:4], [b'IHDR', b'sRGB', b'acTL', b'fcTL'])   # sRGB: the frames are sRGB (test_record_colour.py)
         self.assertEqual(tags.count(b'fcTL'), 5)
         self.assertEqual(tags.count(b'fdAT'), 4)
         self.assertEqual(int.from_bytes(dict(self.chunks(clip))[b'acTL'][:4], 'big'), 5)

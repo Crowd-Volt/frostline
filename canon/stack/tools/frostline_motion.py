@@ -610,11 +610,12 @@ def png_read(path):
 
 
 def png_write(path, w, h, rgba):
+    from frostline_record import SRGB_CHUNK
     rows = b''.join(b'\x00' + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
 
     def chunk(tag, data):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+    Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + SRGB_CHUNK +
                            chunk(b'IDAT', zlib.compress(rows, 6)) + chunk(b'IEND', b''))
 
 

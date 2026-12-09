@@ -127,3 +127,14 @@ func TestContactSheetNeedsTiles(t *testing.T) {
 		t.Fatalf("sheet = %+v", img)
 	}
 }
+
+func TestEncodePNGIsTaggedSRGB(t *testing.T) {
+	data := EncodePNG(1, 1, []byte{255, 0, 0, 255})
+	want := []byte("\x00\x00\x00\x01sRGB\x00\xae\xce\x1c\xe9")
+	if len(data) < 33+len(want) || !bytes.Equal(data[33:33+len(want)], want) {
+		t.Fatalf("no sRGB chunk right after IHDR: % x", data[:min(len(data), 48)])
+	}
+	if _, err := DecodePNG(data); err != nil {
+		t.Fatal(err)
+	}
+}

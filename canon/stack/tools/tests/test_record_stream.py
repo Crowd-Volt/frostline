@@ -255,7 +255,8 @@ class Pieces(unittest.TestCase):
         try:
             fast = REC.encoder_command('fast', 1206, 2622, '/o', ts_n=6)
             self.assertIn('-use_wallclock_as_timestamps', fast)
-            self.assertEqual(fast[fast.index('-vf') + 1], 'setpts=PTS/6,pad=ceil(iw/2)*2:ceil(ih/2)*2')
+            self.assertEqual(fast[fast.index('-vf') + 1], 'setpts=PTS/6,pad=ceil(iw/2)*2:ceil(ih/2)*2,' + REC.VIDEO_COLOUR_VF)
+            self.assertEqual(fast[fast.index('-colorspace') + 1], 'bt709')   # tagged as converted: test_record_colour.py
             self.assertEqual(fast[fast.index('-crf') + 1], '23')
             self.assertEqual(fast[fast.index('-preset') + 1], 'ultrafast')
             self.assertEqual(fast[fast.index('-pix_fmt', fast.index('-crf')) + 1], 'yuv420p')
@@ -264,7 +265,7 @@ class Pieces(unittest.TestCase):
             self.assertEqual(full[-1], '/o/frames/%06d.png')
             self.assertNotIn('libx264', full)
             one = REC.encoder_command('fast', 1110, 105, '/o', ts_n=1)   # a watched element's odd crop: yuv420p takes even sides only
-            self.assertEqual(one[one.index('-vf') + 1], 'pad=ceil(iw/2)*2:ceil(ih/2)*2')
+            self.assertEqual(one[one.index('-vf') + 1], 'pad=ceil(iw/2)*2:ceil(ih/2)*2,' + REC.VIDEO_COLOUR_VF)
             REC.ffmpeg = lambda: None
             self.assertIsNone(REC.encoder_command('fast', 4, 4, '/o'))
         finally:

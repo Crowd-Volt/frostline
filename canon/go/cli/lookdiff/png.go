@@ -172,7 +172,7 @@ func abs(v int) int {
 	return v
 }
 
-// EncodePNG writes w x h RGBA bytes as an 8-bit RGBA PNG, compressed at level 6.
+// EncodePNG writes w x h RGBA bytes as an 8-bit RGBA PNG tagged sRGB, compressed at level 6.
 func EncodePNG(w, h int, rgba []byte) []byte {
 	var buf bytes.Buffer
 	buf.Write(pngMagic)
@@ -190,6 +190,7 @@ func EncodePNG(w, h int, rgba []byte) []byte {
 	binary.BigEndian.PutUint32(header[4:], uint32(h)) // #nosec G115 -- a picture of at most 4096 x 8192
 	copy(header[8:], []byte{8, 6, 0, 0, 0})
 	chunk("IHDR", header)
+	chunk("sRGB", []byte{0}) // sRGB, rendering intent 0: the frames are sRGB, as the Mac simulator's screenshots are
 	var packed bytes.Buffer
 	zw, _ := zlib.NewWriterLevel(&packed, 6)
 	for y := range h {

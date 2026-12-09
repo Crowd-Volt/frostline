@@ -55,6 +55,11 @@ MAX_SECONDS = 1200
 MAX_FRAMES = MAX_SECONDS * 60
 RECENT = 4   # content_new: a frame equal to none of the last RECENT kept frames
 QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
+# p-video-colour 12-08 (MEASURED, FROM-p-video-colour.md): frames are sRGB, like the Mac simulator's screenshots, so every PNG gets an sRGB chunk;
+# video is BT.709 limited range converted here and tagged so (untagged, ffmpeg used BT.601 and QuickTime/Chrome read BT.709: dull greens, orange reds)
+SRGB_CHUNK, PNG_SRGB_VF = b'\x00\x00\x00\x01sRGB\x00\xae\xce\x1c\xe9', 'setparams=color_primaries=bt709:color_trc=iec61966-2-1'
+VIDEO_TRC, VIDEO_COLOUR_VF = 'iec61966-2-1', 'scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd,format=yuv420p'   # sRGB curve: bt709's shifts greys in QuickTime
+VIDEO_COLOUR_TAGS = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', VIDEO_TRC]
 
 
 def png(raw, w, h, level=1, *, alpha: bool = False):
@@ -71,7 +76,7 @@ def png(raw, w, h, level=1, *, alpha: bool = False):
 
     def chunk(tag, data):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, color_type, 0, 0, 0)) +
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, color_type, 0, 0, 0)) + SRGB_CHUNK +
             chunk(b'IDAT', zlib.compress(rows, level)) + chunk(b'IEND', b''))
 
 
@@ -964,7 +969,7 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, vi
     output_name = 'video.' + video_format
     audio_codec = 'aac' if video_format == 'mp4' else 'flac'
     k = max(1, int(scale_to or native) // max(1, native))
-    vf = ['-vf', ('scale=iw*%d:ih*%d:flags=neighbor,' % (k, k) if k > 1 else '') + 'pad=ceil(iw/2)*2:ceil(ih/2)*2']   # even sides: yuv420p
+    vf = ['-vf', ('scale=iw*%d:ih*%d:flags=neighbor,' % (k, k) if k > 1 else '') + 'pad=ceil(iw/2)*2:ceil(ih/2)*2,' + VIDEO_COLOUR_VF]   # even sides: yuv420p
     audio, ain, amap = None, [], []
     if audio_dir:
         try:
@@ -986,9 +991,9 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, vi
         except (LookupError, KeyError, IndexError, ValueError, TypeError, OSError) as e:
             audio = {'track': None, 'why': 'audio not muxed: %s' % e}
             ain, amap = [], []
-    container = ['-video_track_timescale', '1000', '-movflags', '+faststart'] if video_format == 'mp4' else []
+    container = ['-video_track_timescale', '1000', '-movflags', '+faststart+write_colr'] if video_format == 'mp4' else []
     argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', concat] + ain + vf + amap + [
-        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p'] + container + [output_name]
+        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p'] + VIDEO_COLOUR_TAGS + container + [output_name]
     try:
         p = subprocess.run(argv, cwd=str(out), capture_output=True, text=True, timeout=1800)
     finally:
@@ -1306,12 +1311,12 @@ def encoder_command(mode, w, h, out, ts_n=1, start_number=1):
         return None
     head = [ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h)]
     if mode == 'full':
-        return head + ['-i', '-', '-fps_mode', 'passthrough', '-compression_level', '1', '-pix_fmt', 'rgb24', '-start_number', str(start_number),
+        return head + ['-i', '-', '-vf', PNG_SRGB_VF, '-fps_mode', 'passthrough', '-compression_level', '1', '-pix_fmt', 'rgb24', '-start_number', str(start_number),
                        str(Path(out) / 'frames' / '%06d.png')]
     v = FAST_VIDEO
     # -framerate 1000: wallclock pts are rounded to the input's time base (default 25 fps = 40 ms), which collapsed 758 frames to 192 packets
-    return head + ['-framerate', '1000', '-use_wallclock_as_timestamps', '1', '-i', '-'] + ['-vf', ('setpts=PTS/%d,' % ts_n if ts_n > 1 else '') + 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] + [
-        '-fps_mode', 'vfr', '-c:v', v['codec'], '-preset', v['preset'], '-crf', str(v['crf']), '-pix_fmt', v['pix_fmt'],
+    return head + ['-framerate', '1000', '-use_wallclock_as_timestamps', '1', '-i', '-'] + ['-vf', ('setpts=PTS/%d,' % ts_n if ts_n > 1 else '') + 'pad=ceil(iw/2)*2:ceil(ih/2)*2,' + VIDEO_COLOUR_VF] + [
+        '-fps_mode', 'vfr', '-c:v', v['codec'], '-preset', v['preset'], '-crf', str(v['crf']), '-pix_fmt', v['pix_fmt']] + VIDEO_COLOUR_TAGS + [
         '-x264-params', 'threads=%d:keyint=60' % v['threads'], '-f', 'matroska', str(Path(out) / 'video.mkv')]
 
 
@@ -1889,7 +1894,7 @@ class NativeRecorder(_LiveClock):
             ff = ffmpeg()
             if ff and capped:   # only the kept frames go to ffmpeg, on its stdin
                 p = subprocess.Popen([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h), '-i', '-',
-                                      '-frames:v', str(len(good)), '-start_number', str(k), '-compression_level', '1',
+                                      '-frames:v', str(len(good)), '-start_number', str(k), '-vf', PNG_SRGB_VF, '-compression_level', '1',
                                       '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')], stdin=subprocess.PIPE)
                 try:
                     with open(raw, 'rb') as src:
@@ -1907,7 +1912,7 @@ class NativeRecorder(_LiveClock):
                     raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % p.returncode)
             elif ff:
                 rc = subprocess.run([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h), '-i',
-                                     str(raw), '-frames:v', str(len(good)), '-start_number', str(k), '-compression_level', '1',
+                                     str(raw), '-frames:v', str(len(good)), '-start_number', str(k), '-vf', PNG_SRGB_VF, '-compression_level', '1',
                                      '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')], stdin=subprocess.DEVNULL).returncode
                 if rc:
                     raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % rc)

@@ -126,6 +126,7 @@ def apng(frames, delays_ms, cap=None, width=CLIP_WIDTH):
         d = delays[:len(small)]
         out = bytearray(b'\x89PNG\r\n\x1a\n')
         out += _chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+        out += REC.SRGB_CHUNK
         out += _chunk(b'acTL', struct.pack('>II', len(small), 0))
         seq = 0
         for i, (fw, fh, rgba) in enumerate(small):
