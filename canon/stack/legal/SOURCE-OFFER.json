@@ -389,6 +389,18 @@
    "licence": "GPL-3.0"
   },
   {
+   "patch": "D326",
+   "repository": "darlinghq/darlingserver",
+   "commit": "0f05a842cf812fa02f64c33eb223ea715da573cd",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D326",
+   "repository": "x86sim/darlingserver",
+   "commit": "1caaa5cd7cfe986f1a5796cbfc59b80fd812ac7f",
+   "licence": "GPL-3.0"
+  },
+  {
    "patch": "D327",
    "repository": "darlinghq/darling-libkqueue",
    "commit": "799ee221273d0c4720716f86e042a3ac38174049",

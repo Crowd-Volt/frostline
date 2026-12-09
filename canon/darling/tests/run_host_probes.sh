@@ -35,6 +35,7 @@ probes=(
     run_linux_ucontext_test.sh
     run_getentropy_errors_test.sh
     run_siginfo_layout_test.sh
+    run_s2c_death_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

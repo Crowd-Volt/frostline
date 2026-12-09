@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:18:59 +0000
+Subject: [PATCH] fix(darlingserver): S2C calls on a dying thread fail with
+ ESRCH instead of panicking the server (D326)
+
+What: every S2C call pins its thread's four S2C semaphores. The release of a dead thread only retires it; whoever drops the
+last pin destroys the semaphores and then releases the duct-taped thread. A call on a dead thread fails at once with
+ESRCH. The death wakes every S2C wait (slot, green light, reply), and so does the retire; a woken wait that finds the
+thread dead passes the wake-up on, gives up the slot, lets a signalled thread resume, and fails with ESRCH. The wake-up
+raises only the semaphores the thread has (none on a kernel thread). notifyDead() holds a pin from setting _dead to its
+end, so a release that runs meanwhile (the thread's own call can end, and the wake-up can end it) cannot free the
+duct-taped thread it passes to dtape_thread_dying(). An S2C reply raises the reply semaphore only while
+pinned. _s2cPerform reports EINTR or ESRCH through a new errno out-parameter instead of its callers assuming EINTR.
+
+Why: an S2C call another thread waits for on a thread that dies (a debugger's mach_vm_protect on a stopped child that is
+then killed) was never answered, and nothing woke its waiter. When the dead thread was released, _scheduleRelease
+destroyed all four semaphores unconditionally. XNU's semaphore_destroy wakes a waiter with THREAD_RESTART, semaphore_wait
+returns KERN_TERMINATED, and dtape_semaphore_down_simple() panics "Failed to lower up-count of duct-taped XNU semaphore":
+darlingserver aborts and every guest of the device dies. With an active call the release came later and the caller hung
+until then. A call started after the release did dtape_semaphore_down(NULL).
+This port differs from upstream in three ways, each covered by a scenario that fails without it:
+- upstream releases the duct-taped thread at once and defers only the destroy. That thread holds the reference on the task
+  that owns the semaphores, so the task's semaphore_destroy_all could run first and the deferred destroy or a pass-on
+  then panicked; here the last pin does both, in that order;
+- upstream wakes from a kernel async job queued at death. Our runners run jobs concurrently and doneWorking queues the
+  release job as soon as _dead is set, so the retire could come first and the wake-up was then refused (the waiter hung).
+  Here the retire wakes too, and the death wakes directly, after dtape_thread_dying() and under notifyDead's pin
+  (dtape_semaphore_up already runs outside microthreads in kernelAsync), which also spares a job per exiting kernel runner;
+- 0f05a84's mach_vm_protect error mapping (ESRCH -> MACH_SEND_INVALID_DEST, a duct-tape hook signature change) is not
+  taken: ours keeps returning KERN_FAILURE for any failure.
+Not covered: an exec still replaces the main thread's semaphores without pins (as upstream does).
+
+Evidence: host test run_s2c_death_test.sh cuts the real Thread S2C/death/release functions out of thread.cpp and the real
+dtape_semaphore_* out of semaphore.c, over an XNU semaphore/task model (destroy wakes waiters with THREAD_RESTART; a task's
+last reference runs semaphore_destroy_all), with real caller threads. Before (base D317), 2 runs: 8 of 10 scenarios fail
+(green-light wait, queued caller, release before the wake-up and woken caller: the server panic; reply wait and the dying
+thread's own call: hang; call after the release: SIGSEGV; the thread's own call released before dtape_thread_dying: use
+after free). After, 2 runs: 10 of 10 pass, also under ThreadSanitizer and AddressSanitizer. Removing each guard alone fails its scenario (upstream's release order: panic; no retire wake-up: hang;
+no NULL check: SIGSEGV; no death wake-up: hang; no pin in notifyDead: dtape_thread_dying on a released thread).
+
+Origin: darlinghq/darlingserver 0f05a842cf812fa02f64c33eb223ea715da573cd (Lubos Dolezel, 2026-12-06, GPL-3.0) and
+x86sim/darlingserver 1caaa5cd7cfe986f1a5796cbfc59b80fd812ac7f (designgears, 2026-12-07, GPL-3.0), re-derived by hand onto
+our _s2cPerform (D109 abandoned replies, lab 3 0228 self-wait) with the changes above. 91aff6e, 92e7bfe and the
+167830c/e483b7a/4eb4e4c receive restart are not needed for this bug and are not taken.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../internal-include/darlingserver/thread.hpp |  13 +-
+ src/external/darlingserver/src/call.cpp       |   8 +-
+ src/external/darlingserver/src/thread.cpp     | 207 +++++++++++++++---
+ 3 files changed, 195 insertions(+), 33 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 0b19ea7..d6b9e1d 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -129,7 +129,18 @@ namespace DarlingServer {
+ 		bool _lab3DroppedRun = false;   /* lab 3 0228: doWork() was asked to run while the microthread was running */
+ 		void _lab3DeferInterruptLocked(std::shared_ptr<Call> interrupt);
+ 		bool _lab3InterruptQueuedLocked() const;   /* lab 3 0228: an interrupt_enter is queued (held, or behind a pending call) */
+-		std::optional<Message> _s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize);
++		// Darling D326: S2C calls under way on this thread (and wake-ups of their waits) pin its S2C semaphores; a released
++		// thread is retired and the last pin destroys them and releases the duct-taped thread. Both guarded by `_rwlock`.
++		size_t _s2cPins = 0;
++		bool _s2cRetired = false;
++		std::optional<Message> _s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize, int& outErrno);
++		std::optional<Message> _s2cPerformPinned(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize, int& outErrno);
++		bool _s2cPin(bool evenIfDead);
++		void _s2cUnpin();
++		void _s2cWakeWaiters();
++		void _s2cRetire();
++		void _s2cFinishRelease();
++		bool _s2cFailIfDead(dtape_semaphore_t* wokenFrom, bool usingInterrupt, int& outErrno);
+ 
+ 		uintptr_t _mmap(uintptr_t address, size_t length, int protection, int flags, int fd, off_t offset, int& outErrno);
+ 		int _munmap(uintptr_t address, size_t length, int& outErrno);
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index a831180..286afeb 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -268,7 +268,13 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			thread->_s2cReply = std::move(requestMessage);
+ 		}
+ 
+-		dtape_semaphore_up(thread->_s2cReplySempahore);
++		// Darling D326: pinned, so a reply that races the thread's release never raises a destroyed semaphore
++		if (thread->_s2cPin(true)) {
++			if (thread->_s2cReplySempahore) {
++				dtape_semaphore_up(thread->_s2cReplySempahore);
++			}
++			thread->_s2cUnpin();
++		}
+ 
+ 		return nullptr;
+ 	} else if (header->number == dserver_callnum_push_reply) {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index fde99bb..f879781 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -226,7 +226,9 @@ extern "C" void dserver_thread_reap_report(unsigned int scanned, unsigned int de
+ 
+ #include <assert.h>
+ 
++#include <array>
+ #include <limits>
++#include <utility>
+ #include <sys/ptrace.h>
+ #include <sys/user.h>
+ #include <sys/wait.h>
+@@ -1473,13 +1475,142 @@ void DarlingServer::Thread::setPendingCallOverride(bool pendingCallOverride) {
+ 
+ static DarlingServer::Log s2cLog("s2c");
+ 
+-std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize) {
++/*
++ * Darling D326: S2C calls and the death of the thread they are made on (darlinghq/darlingserver 0f05a84, x86sim/darlingserver
++ * 1caaa5c).
++ *
++ * A dead thread never answers an S2C call another thread waits for on it (a debugger's mach_vm_protect on a stopped task
++ * that is then killed), and its release destroyed the S2C semaphores under that waiter: XNU's semaphore_destroy wakes it
++ * with THREAD_RESTART, dtape_semaphore_down_simple() panicked "Failed to lower up-count", and every guest died. So:
++ * - every S2C call pins the S2C semaphores while it runs (`_s2cPin()`); the release only retires the thread
++ *   (`_s2cRetire()`), and whoever drops the last pin destroys the semaphores and releases the duct-taped thread
++ *   (`_s2cFinishRelease()`): that thread holds the reference on the task that owns the semaphores;
++ * - a call on a dead thread fails at once with ESRCH;
++ * - the death wakes every S2C wait (`notifyDead()`, which holds a pin of its own from setting `_dead` to its end, so the
++ *   duct-taped thread it passes to dtape_thread_dying() is not released under it), and so does the retire (the release job
++ *   may run first); a woken wait that finds the thread dead passes the wake-up on, gives up the thread's S2C slot and fails
++ *   with ESRCH (`_s2cFailIfDead()`). Semaphores count, so a wake-up that comes before the wait is not lost.
++ * Not covered: an exec replaces the main thread's semaphores without pins (process.cpp).
++ */
++
++bool DarlingServer::Thread::_s2cPin(bool evenIfDead) {
++	std::unique_lock lock(_rwlock);
++	if (_s2cRetired || (_dead && !evenIfDead)) {
++		return false;
++	}
++	++_s2cPins;
++	return true;
++};
++
++void DarlingServer::Thread::_s2cUnpin() {
++	{
++		std::unique_lock lock(_rwlock);
++		if (--_s2cPins > 0 || !_s2cRetired) {
++			return;
++		}
++	}
++	// the last pin of a released thread: finish the release in a kernel microthread, as `_scheduleRelease()` does
++	kernelAsync([self = shared_from_this()]() {
++		self->_s2cFinishRelease();
++	});
++};
++
++// the S2C waits a death wakes: only on the semaphores the thread has (x86sim 1caaa5c: a kernel thread has none, and an
++// exec replaces the main thread's)
++void DarlingServer::Thread::_s2cWakeWaiters() {
++	std::array<dtape_semaphore_t*, 3> semaphores {};
++	{
++		std::shared_lock lock(_rwlock);
++		semaphores = { _s2cPerformSempahore, _s2cInterruptEnterSemaphore, _s2cReplySempahore };
++	}
++	for (auto semaphore: semaphores) {
++		if (semaphore) {
++			dtape_semaphore_up(semaphore);
++		}
++	}
++};
++
++void DarlingServer::Thread::_s2cRetire() {
++	{
++		std::unique_lock lock(_rwlock);
++		_s2cRetired = true;
++		++_s2cPins;
++	}
++	// the release job can run before `notifyDead()` reached its wake-up (doneWorking queues it once `_dead` is set)
++	_s2cWakeWaiters();
++	{
++		std::unique_lock lock(_rwlock);
++		if (--_s2cPins > 0) {
++			// a call still under way finishes the release (`_s2cUnpin()`)
++			return;
++		}
++	}
++	_s2cFinishRelease();
++};
++
++void DarlingServer::Thread::_s2cFinishRelease() {
++	std::array<dtape_semaphore_t*, 4> semaphores {};
++	dtape_thread_t* dtapeThread = nullptr;
++	{
++		std::unique_lock lock(_rwlock);
++		semaphores = { std::exchange(_s2cPerformSempahore, nullptr), std::exchange(_s2cReplySempahore, nullptr),
++			std::exchange(_s2cInterruptEnterSemaphore, nullptr), std::exchange(_s2cInterruptExitSemaphore, nullptr) };
++		dtapeThread = std::exchange(_dtapeThread, nullptr);
++	}
++	for (auto semaphore: semaphores) {
++		if (semaphore) {
++			dtape_semaphore_destroy(semaphore);
++		}
++	}
++	// after the semaphores: the duct-taped thread holds a reference on the task that owns them
++	if (dtapeThread) {
++		dtape_thread_release(dtapeThread);
++	}
++};
++
++// after a wait of an S2C call that holds the thread's S2C slot: if the thread died, pass the wake-up on to the next waiter on
++// the same semaphore, give up the slot, let a signalled thread resume, and fail the call
++bool DarlingServer::Thread::_s2cFailIfDead(dtape_semaphore_t* wokenFrom, bool usingInterrupt, int& outErrno) {
++	if (!isDead()) {
++		return false;
++	}
++	s2cLog.debug() << *this << ": thread died; failing the S2C call" << s2cLog.endLog;
++	if (wokenFrom) {
++		dtape_semaphore_up(wokenFrom);
++	}
++	dtape_semaphore_up(_s2cPerformSempahore);
++	if (usingInterrupt) {
++		dtape_semaphore_up(_s2cInterruptExitSemaphore);
++	}
++	outErrno = ESRCH;
++	return true;
++};
++
++std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize, int& outErrno) {
++	if (!_s2cPin(false)) {
++		s2cLog.debug() << *this << ": thread is dead; S2C call refused" << s2cLog.endLog;
++		outErrno = ESRCH;
++		return std::nullopt;
++	}
++	// unpinned on every return, a throw included
++	struct Unpin {
++		Thread* thread;
++		~Unpin() { thread->_s2cUnpin(); }
++	} unpin { this };
++	return _s2cPerformPinned(std::move(call), expectedReplyNumber, expectedReplySize, outErrno);
++};
++
++std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerformPinned(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize, int& outErrno) {
+ 	std::optional<Message> reply = std::nullopt;
+ 	bool usingInterrupt = false;
+ 
+ 	// make sure we're the only one performing an S2C call on this thread
+ 	if (!dtape_semaphore_down_simple(_s2cPerformSempahore)) {
+ 		// got interrupted while waiting
++		outErrno = EINTR;
++		return std::nullopt;
++	}
++	if (_s2cFailIfDead(nullptr, false, outErrno)) {
+ 		return std::nullopt;
+ 	}
+ 
+@@ -1503,6 +1634,10 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 			if (!dtape_semaphore_down_simple(_s2cInterruptEnterSemaphore)) {
+ 				// got interrupted while waiting
+ 				dtape_semaphore_up(_s2cPerformSempahore);
++				outErrno = EINTR;
++				return std::nullopt;
++			}
++			if (_s2cFailIfDead(_s2cInterruptEnterSemaphore, true, outErrno)) {
+ 				return std::nullopt;
+ 			}
+ 			s2cLog.debug() << *this << ": Got green light to perform S2C call" << s2cLog.endLog;
+@@ -1543,6 +1678,7 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 			_s2cSelfWait = false;   // lab 3 0228 (the thread is dying: only that clears this wait now)
+ 		}
+ 		dtape_semaphore_up(_s2cPerformSempahore);
++		outErrno = EINTR;
+ 		return std::nullopt;
+ 	}
+ 
+@@ -1552,6 +1688,21 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 	{
+ 		std::unique_lock lock(_rwlock);
+ 
++		if (!_s2cReply && _dead) {
++			// D326: woken by the thread's death; nobody answers this call now
++			_s2cSelfWait = false;
++			if (_deferReplyForS2C) {
++				_deferReplyForS2C = false;
++				if (_deferredReply) {
++					Server::sharedInstance().sendMessage(std::move(*_deferredReply));
++					_deferredReply = std::nullopt;
++				}
++			}
++			lock.unlock();
++			_s2cFailIfDead(_s2cReplySempahore, usingInterrupt, outErrno);
++			return std::nullopt;
++		}
++
+ 		if (!_s2cReply) {
+ 			// impossible, but just in case
+ 			dtape_semaphore_up(_s2cPerformSempahore);
+@@ -1636,10 +1787,10 @@ uintptr_t DarlingServer::Thread::_mmap(uintptr_t address, size_t length, int pro
+ 
+ 	s2cLog.debug() << "Performing _mmap with address=" << call->address << ", length=" << call->length << ", protection=" << call->protection << ", flags=" << call->flags << ", fd=" << call->fd << " (" << fd << ")" << ", offset=" << call->offset << s2cLog.endLog;
+ 
+-	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_mmap, sizeof(dserver_s2c_reply_mmap_t));
++	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_mmap, sizeof(dserver_s2c_reply_mmap_t), outErrno);
+ 	if (!maybeReplyMessage) {
+-		s2cLog.debug() << "_mmap call interrupted" << s2cLog.endLog;
+-		outErrno = EINTR;
++		// interrupted (EINTR) or the thread died (ESRCH, D326)
++		s2cLog.debug() << "_mmap call failed: " << outErrno << s2cLog.endLog;
+ 		return (uintptr_t)MAP_FAILED;
+ 	}
+ 
+@@ -1663,10 +1814,10 @@ int DarlingServer::Thread::_munmap(uintptr_t address, size_t length, int& outErr
+ 
+ 	s2cLog.debug() << "Performing _munmap with address=" << call->address << ", length=" << call->length << s2cLog.endLog;
+ 
+-	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_munmap, sizeof(dserver_s2c_reply_munmap_t));
++	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_munmap, sizeof(dserver_s2c_reply_munmap_t), outErrno);
+ 	if (!maybeReplyMessage) {
+-		s2cLog.debug() << "_munmap call interrupted" << s2cLog.endLog;
+-		outErrno = EINTR;
++		// interrupted (EINTR) or the thread died (ESRCH, D326)
++		s2cLog.debug() << "_munmap call failed: " << outErrno << s2cLog.endLog;
+ 		return -1;
+ 	}
+ 
+@@ -1691,10 +1842,10 @@ int DarlingServer::Thread::_mprotect(uintptr_t address, size_t length, int prote
+ 
+ 	s2cLog.debug() << "Performing _mprotect with address=" << call->address << ", length=" << call->length << ", protection=" << call->protection << s2cLog.endLog;
+ 
+-	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_mprotect, sizeof(dserver_s2c_reply_mprotect_t));
++	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_mprotect, sizeof(dserver_s2c_reply_mprotect_t), outErrno);
+ 	if (!maybeReplyMessage) {
+-		s2cLog.debug() << "_mprotect call interrupted" << s2cLog.endLog;
+-		outErrno = EINTR;
++		// interrupted (EINTR) or the thread died (ESRCH, D326)
++		s2cLog.debug() << "_mprotect call failed: " << outErrno << s2cLog.endLog;
+ 		return -1;
+ 	}
+ 
+@@ -1719,10 +1870,10 @@ int DarlingServer::Thread::_msync(uintptr_t address, size_t size, int sync_flags
+ 
+ 	s2cLog.debug() << "Performing _msync with address=" << call->address << ", size=" << call->size << ", sync_flags=" << call->sync_flags << s2cLog.endLog;
+ 
+-	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_msync, sizeof(dserver_s2c_reply_msync_t));
++	auto maybeReplyMessage = _s2cPerform(std::move(callMessage), dserver_s2c_msgnum_msync, sizeof(dserver_s2c_reply_msync_t), outErrno);
+ 	if (!maybeReplyMessage) {
+-		s2cLog.debug() << "_msync call interrupted" << s2cLog.endLog;
+-		outErrno = EINTR;
++		// interrupted (EINTR) or the thread died (ESRCH, D326)
++		s2cLog.debug() << "_msync call failed: " << outErrno << s2cLog.endLog;
+ 		return -1;
+ 	}
+ 
+@@ -1973,6 +2124,9 @@ void DarlingServer::Thread::notifyDead() {
+ 
+ 		threadLog.info() << *this << ": thread dying" << threadLog.endLog;
+ 		_dead = true;
++		// Darling D326: held to the end of this function, so a release that runs meanwhile (the thread's own call can end
++		// at any time, and the wake-up below can end it) leaves the duct-taped thread and the S2C semaphores to our unpin
++		++_s2cPins;
+ 
+ 		if (!_activeCall) {
+ 			// if we have no active call, we won't ever need to run again,
+@@ -1987,6 +2141,9 @@ void DarlingServer::Thread::notifyDead() {
+ 
+ 	dtape_thread_dying(_dtapeThread);
+ 
++	// Darling D326: S2C calls other threads wait for on this one are never answered now; they fail with ESRCH
++	_s2cWakeWaiters();
++
+ 	if (canRelease) {
+ 		_scheduleRelease();
+ 	} else {
+@@ -1994,6 +2151,9 @@ void DarlingServer::Thread::notifyDead() {
+ 	}
+ 
+ 	threadRegistry().unregisterEntry(shared_from_this());
++
++	// Darling D326: the pin taken with `_dead`; the last pin finishes a release that already ran
++	_s2cUnpin();
+ };
+ 
+ bool DarlingServer::Thread::isDead() const {
+@@ -2021,24 +2181,9 @@ void DarlingServer::Thread::_scheduleRelease() {
+ 	// dtape_thread_release needs a microthread context, so we call it within a kernel microthread
+ 	threadLog.debug() << *this << ": scheduling release" << threadLog.endLog;
+ 	kernelAsync([self = shared_from_this()]() {
+-		if (self->_s2cPerformSempahore) {
+-			dtape_semaphore_destroy(self->_s2cPerformSempahore);
+-			self->_s2cPerformSempahore = nullptr;
+-		}
+-		if (self->_s2cReplySempahore) {
+-			dtape_semaphore_destroy(self->_s2cReplySempahore);
+-			self->_s2cReplySempahore = nullptr;
+-		}
+-		if (self->_s2cInterruptEnterSemaphore) {
+-			dtape_semaphore_destroy(self->_s2cInterruptEnterSemaphore);
+-			self->_s2cInterruptEnterSemaphore = nullptr;
+-		}
+-		if (self->_s2cInterruptExitSemaphore) {
+-			dtape_semaphore_destroy(self->_s2cInterruptExitSemaphore);
+-			self->_s2cInterruptExitSemaphore = nullptr;
+-		}
+-		dtape_thread_release(self->_dtapeThread);
+-		self->_dtapeThread = nullptr;
++		// Darling D326: S2C calls still under way on this thread keep its semaphores (and its duct-taped thread) until the
++		// last of them leaves; the retire wakes their waits
++		self->_s2cRetire();
+ 	});
+ };
+ 
+-- 
+2.43.0
+
