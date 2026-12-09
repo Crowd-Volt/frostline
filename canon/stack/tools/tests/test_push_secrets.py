@@ -63,6 +63,33 @@ class Secrets(unittest.TestCase):
         self.assertNotIn('424242', json.dumps(kept))
         self.assertEqual(kept['env'], ['LAB_PIN'])
 
+    def test_loader_names_are_refused_as_secret_env(self) -> None:
+        # SEC-2490 INFO-3: --secret-env refuses the loader's reserved __mldr_* names the way exec --env does
+        for var in ('__mldr_secret_argv', '__mldr_vchroot', '__mldr_'):
+            with self.subTest(var=var):
+                a = self.parse(['--secrets', str(self.sec), '--secret-env', f'{var}=pin'])
+                with self.assertRaises(fl.Fail) as caught:
+                    fl._launch_secrets(a, 'sid-r')
+                self.assertIn('reserved', str(caught.exception))
+                self.assertNotIn('424242', str(caught.exception))
+        self.assertEqual(list((self.d / 'secrets').iterdir()) if (self.d / 'secrets').exists() else [], [])
+        a = self.parse(['--secrets', str(self.sec), '--secret-env', '__MLDR_SECRET_ARGV=pin', '--secret-env', 'mldr_x=pin'])
+        pending, kept = fl._launch_secrets(a, 'sid-ok')   # the prefix is case-sensitive, as in mldr's strncmp
+        self.assertEqual(sorted(kept['env']), ['__MLDR_SECRET_ARGV', 'mldr_x'])
+        pending.unlink()
+
+    def test_the_runner_refuses_loader_names_in_a_secrets_file(self) -> None:
+        # SEC-2490 INFO-3 backstop: a payload that names __mldr_* (not written by this CLI) fails the launch, value unnamed
+        from test_runner_park_state import runner
+        m = runner()
+        parsed = m.parse_launch_secrets({'env': {'__mldr_secret_argv': 'deadbeef00000000:6869', 'OK': 'v'}})
+        with self.assertRaises(RuntimeError) as caught:
+            m.check_secret_env_names(parsed)
+        self.assertIn('__mldr_secret_argv', str(caught.exception))
+        self.assertNotIn('6869', str(caught.exception))
+        m.check_secret_env_names(m.parse_launch_secrets({'env': {'__MLDR_X': 'v', 'OK': 'v'}}))
+        m.check_secret_env_names(m.parse_launch_secrets({}))
+
     def test_a_staged_payload_leaves_nothing_when_dropped(self) -> None:
         # REVIEW-1561 P1: a launch killed or failed before its supervisor starts leaves no payload file behind
         a = self.parse(['--secrets', str(self.sec), '--secret-arg', 'pin'])

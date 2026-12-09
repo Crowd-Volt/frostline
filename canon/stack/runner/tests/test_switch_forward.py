@@ -216,7 +216,7 @@ class RollbackSwitches(unittest.TestCase):
         cap = cap[:cap.index('\n}') + 2]
         self.assertIn('v[i]=strdup(environ[i])', cap)          # the daemons' snapshot copies the whole environment
         self.assertNotIn('strncmp', cap)                         # unfiltered
-        call = launcher.index('daemon_env_capture(); }   /* lab 2 C16: before any child-only environment */')
+        call = launcher.index('daemon_env_capture();   /* lab 2 C16: before any child-only environment')   # metal-16: any count
         unwrap = launcher.index('if(!strncmp(*e,"FROSTLINE_CHILD_ENV_",20))')
         self.assertLess(call, unwrap, 'the snapshot must be taken before the app-only unwrap')
         self.assertIn('linux_call(221,(long)mldr,(long)args,(long)environ,0,0)', child)   # the app child: the whole environment

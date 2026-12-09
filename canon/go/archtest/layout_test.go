@@ -112,7 +112,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4510,
 	"cmd/frostline/forward_context.go":          11327,
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     20751, // +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls)
+	"cmd/frostline/main.go":                     20685, // +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line)
 	"cmd/frostline/mcp.go":                      12554,
 	"cmd/frostline/mcp_remote.go":               3068,
 	"cmd/frostline/mcpbroker_linux.go":          530,

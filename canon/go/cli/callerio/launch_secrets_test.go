@@ -121,3 +121,18 @@ func TestLaunchSecretsBlamesArgumentsOnlyForSecretMistakes(t *testing.T) {
 		t.Fatalf("a --secrets mistake: %v", err)
 	}
 }
+
+// SEC-2490 INFO-3: a --secret-env name the loader reserves (__mldr_*) is refused the way exec --env refuses it, before any value is read.
+func TestLaunchSecretEnvRefusesLoaderNames(t *testing.T) {
+	for _, spec := range []string{"__mldr_secret_argv=key", "__mldr_vchroot=key", "__mldr_=key"} {
+		args := schema.RawArgs{"secrets": json.RawMessage(`"-"`), "secret_env": json.RawMessage(`["` + spec + `"]`)}
+		_, err := LaunchSecrets(t.Context(), args, "", strings.NewReader(`{"key":"v"}`))
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("%s: %v", spec, err)
+		}
+	}
+	args := schema.RawArgs{"secrets": json.RawMessage(`"-"`), "secret_env": json.RawMessage(`["__MLDR_SECRET_ARGV=key","mldr_x=key"]`)}
+	if _, err := LaunchSecrets(t.Context(), args, "", strings.NewReader(`{"key":"v"}`)); err != nil {
+		t.Fatalf("names outside the case-sensitive __mldr_ prefix stay allowed: %v", err)
+	}
+}

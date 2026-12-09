@@ -381,7 +381,6 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		if err != nil {
 			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
 		}
-		serve.WarnSecretArg(app.stderr, parsed.Args, app.remote == nil)
 	}
 	var transfer *callerio.Transfer
 	if app.remote != nil {

@@ -158,8 +158,9 @@ func Analyze(src *Source, opt Options) *Obj {
 				return true
 			}
 			// A device's environment files (the daemons' <job>-spawn-env.txt dumps, a launch's 0600 .fl-child-* files) hold
-			// variables verbatim, and this answer leaves the box (serve, report): never read.
-			if r.Label() == "frames" && (strings.HasPrefix(low, ".") || strings.HasSuffix(low, "-spawn-env.txt")) {
+			// variables verbatim, and this answer leaves the box (serve, report): never read. A rule on the name in every root,
+			// so it holds whichever root reaches the frames folder first (roots dedupe by real path, in the session's order).
+			if strings.HasPrefix(low, ".") || strings.HasSuffix(low, "-spawn-env.txt") {
 				return true
 			}
 			kind := frameExts[e]

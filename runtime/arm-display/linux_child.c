@@ -30,6 +30,7 @@ static void child_default_sigpipe(void) {
 }
 
 #include <stdlib.h>
+#include "spawn_env_dump.h"   /* metal-16: fl_spawn_env_line, one line of a job's spawn-env dump */
 static int guest_policy_fd = -1;
 enum { guest_policy_exit = 96 };
 
@@ -484,7 +485,8 @@ long linux_display_clone_image_redirect_envp(const char *mldr,char *const *args,
   if(fd_err>=0&&fd_err!=2)linux_call(24,fd_err,2,0,0,0);
   { long df=linux_call(56,-100,(long)dump,0x241,0600,0);
     if(df>=0){ char line[8192]; int n;
-      for(char *const *e=envp;*e;e++){ n=0; for(char *p=*e;*p&&n<(int)sizeof(line)-2;p++)line[n++]=*p; line[n++]='\n'; linux_call(64,df,(long)line,n,0,0); }
+      /* metal-16: caller and test data as NAME=<n bytes> (spawn_env_dump.h); everything else verbatim */
+      for(char *const *e=envp;*e;e++){ n=fl_spawn_env_line(*e,line,(int)sizeof(line)); linux_call(64,df,(long)line,n,0,0); }
       n=0; for(char **a=args;*a;a++){ for(char *p=*a;*p&&n<(int)sizeof(line)-40;p++)line[n++]=*p; line[n++]=32; }
       line[n++]='\n'; linux_call(64,df,(long)line,n,0,0);
       char cw[512]; long c=linux_call(17,(long)cw,4096,0,0,0); if(c>0){ linux_call(64,df,(long)"cwd=",4,0,0); linux_call(64,df,(long)cw,c,0,0); linux_call(64,df,(long)"\n",1,0,0);} 

@@ -45,11 +45,18 @@ canary-lite step), these are open in 0.1:
 
 - **Processes and command lines** (#2134). `/proc` is mounted without `hidepid`, so every account can list every other account's
   processes and read their command lines and status: which apps a member runs, their run folders, and the launcher's arguments,
-  including the `--env NAME=VALUE` settings a launch passes to the app. `up --secret-env` values travel in a file the launcher
-  reads and deletes and reach the app only as its environment, which other accounts cannot read. `up --secret-arg` values do
-  not stay private: they are launch arguments, so they are in the app's command line (and its launcher's), which every
-  account can read for as long as the app runs (measured on a team box); `up` run on the team box itself warns (a remote call through a member's serve does not
-  yet). Use `--secret-env` for secrets other members must not see. A `hidepid` mount
+  including the `--env NAME=VALUE` settings a launch passes to the app. Launch secrets (`up --secrets` with `--secret-env` or
+  `--secret-arg`) are never on a command line. They travel in 0600 files the launcher reads and deletes; a launch without
+  DisplayHost carries them instead in the app loader's own environment, which only the owner can read, and the loader wipes the
+  `--secret-arg` values from it before the app starts. A `--secret-env` value reaches the app only as its environment, which
+  other accounts cannot read. A `--secret-arg` value reaches the app's own arguments, while every Linux command line in the
+  launch chain holds a placeholder (earlier releases put these values on the command line, readable by every account). A launch
+  with secrets runs its app chain with a core limit of 0, so it leaves no Linux core file. A value the app prints itself, on
+  stdout or stderr or in its own crash files, is not scrubbed as a known value (only the shape rules for secret-like text
+  apply): it is in the run folder (`stderr.log`, which the CI example uploads) and in `frostline report`. Ubuntu's apport
+  `.crash` reports (`/var/crash`, readable by the member and root) record a crashing process's command line, some of its
+  environment and its memory, whatever the core limit; apport skips processes in another mount namespace, which is where
+  Frostline runs devices and their apps. A `hidepid` mount
   for team boxes is planned after 0.1; it needs changes in Frostline first, because the core also finds its own processes in `/proc`.
 - **Resource usage** (#2124). The cgroup counters of every account's devices (CPU time, memory, pressure) and the device unit names
   are readable by every account, so a member can tell when another member's devices run and how hard. No one can change them.

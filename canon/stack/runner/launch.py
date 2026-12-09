@@ -1937,7 +1937,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # CENSUS-fixed-limits rows 9 and 12: capture the unit's cgroup counters in ExecStopPost before --collect unloads
     # the unit, so OOM evidence survives the runner or worker being SIGKILLed.
     cgroup_post = [cgroup_stop_post_property(FL_HOME / 'stack/tools/frostline_cgroup.py', ctl / 'unit-cgroup.json')]
-    test_cleanup = tree_helper + ['cleanup', str(FL_STATE), str(ctl)]
+    test_cleanup = tree_helper + ['cleanup', str(FL_STATE), str(ctl), str(prefix)]   # metal-16: and frames/.fl-child-*
     cgroup_post.append('--property=ExecStopPost=-:' + ' '.join(map(_systemd_exec_arg, test_cleanup)))
     if overlay_source is not None:
         cleanup = ['/usr/bin/python3', '-B', '-I', str(FL_HOME / 'stack/tools/frostline_overlay.py'),

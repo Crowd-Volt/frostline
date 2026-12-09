@@ -1968,7 +1968,7 @@ class UpArgs:
         action=Converter.ORDERED_ARG,
         dest="app_arg",
         metavar="NAME",
-        help="one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; unavailable to team members, use --secret-env). The value is in the app's command line, which every account on this machine can read: use --secret-env for anything other accounts must not see",
+        help="one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; unavailable to team members, use --secret-env). The app gets the value; every Linux command line holds a placeholder",
     )
     appearance: str | None = flag(
         None, "--appearance", choices=("light", "dark"), help="light or dark mode"

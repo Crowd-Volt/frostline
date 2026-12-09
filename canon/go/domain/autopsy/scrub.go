@@ -2,9 +2,14 @@ package autopsy
 
 import (
 	"bytes"
+	"regexp"
 
 	"frostline/domain/redact"
 )
+
+// tabVariable is a NAME<TAB>value line, the shape of a launch's child-variable file (frames/.fl-child-env), which the
+// assignment rules of redact.Scrub (name=value, name: value) do not see.
+var tabVariable = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_]*)\t[^\n]*`)
 
 // scrubber hides what must not reach an answer: the known secret values and the shapes of secrets.
 type scrubber struct{ secrets [][]byte }
@@ -17,7 +22,7 @@ func (s scrubber) bytes(data []byte) []byte {
 	if bytes.Contains(data, []byte("-----BEGIN")) && bytes.Contains(data, []byte("PRIVATE KEY-----")) || bytes.Contains(data, []byte("frostline-text-cmd ")) {
 		return []byte(redact.Redacted)
 	}
-	return redact.Scrub(data, s.secrets, false)
+	return tabVariable.ReplaceAll(redact.Scrub(data, s.secrets, false), []byte("${1}\t"+redact.Redacted))
 }
 
 // str is scrub_str: nil for nothing, else the text of v with its secrets hidden and cut to maxLen characters (maxLen < 0: not cut).

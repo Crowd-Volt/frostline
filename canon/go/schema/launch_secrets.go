@@ -8,6 +8,9 @@ import (
 
 var launchEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// loaderEnvPrefix is mldr's reserved variable prefix, case-sensitive like its strncmp; exec --env refuses it too.
+const loaderEnvPrefix = "__mldr_"
+
 // LaunchSecretNames returns the distinct references from a typed up call.
 func LaunchSecretNames(up *UpArgs) (map[string]struct{}, error) {
 	names := make(map[string]struct{})
@@ -23,6 +26,9 @@ func LaunchSecretNames(up *UpArgs) (map[string]struct{}, error) {
 		variable, name, ok := strings.Cut(spec, "=")
 		if !ok || !launchEnvName.MatchString(variable) || name == "" {
 			return nil, errors.New("--secret-env requires VAR=NAME")
+		}
+		if strings.HasPrefix(variable, loaderEnvPrefix) {
+			return nil, errors.New("--secret-env " + variable + " is reserved: the runner sets __mldr_* for the device")
 		}
 		names[name] = struct{}{}
 	}

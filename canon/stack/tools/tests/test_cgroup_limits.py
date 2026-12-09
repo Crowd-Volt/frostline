@@ -572,6 +572,10 @@ class LaunchExecStopPost(unittest.TestCase):
             cgroup, cleanup = props
             self.assertIn('frostline_tree.py', cleanup)
             self.assertIn('cleanup', cleanup)
+            # metal-16 SEC r2: the cleanup also gets the launch prefix (its frames/ launch secrets files go, even after a kill)
+            cleanup_words = _parse_systemd_exec_words(cleanup[len('--property=ExecStopPost=-:'):])
+            self.assertEqual(cleanup_words[-1], str(fl_state / 'dn-12345678/p'))
+            self.assertEqual(cleanup_words[-4], 'cleanup')
             prop = cgroup
             self.assertTrue(prop.startswith('--property=ExecStopPost=-:'), prop)
             self.assertNotIn('\r', prop)

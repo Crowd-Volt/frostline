@@ -16,6 +16,8 @@ extern int linux_display_guest_policy(int);
 #include <unistd.h>
 extern int linux_display_start(const char *);
 extern int linux_display_argv(const char *,char *const *,const char *);
+extern long linux_display_spawn_child(const char *,char *const *,const char *,int);
+extern int linux_display_wait_child(long);
 #ifdef ARM_UIS_INITIALIZATION
 #include <mach/mach.h>
 #include <errno.h>
@@ -232,6 +234,9 @@ static void daemon_demand(long old_owner);   /* lab 2 C50: companions */
 extern long linux_display_clone_image_redirect_envp(const char *,char *const *,const char *,const char *,char *const *);
 static pthread_mutex_t daemon_env_lock=PTHREAD_MUTEX_INITIALIZER;
 static char **daemon_env_snapshot; static int daemon_env_n;
+/* metal-16 (AUDIT-spawn-env-dumps fix 1): set once spawn_daemons has parsed its list; from then on no job takes the snapshot
+ * from the live environment, which app_child_environment() fills with the app child's (secrets included) */
+static int daemon_env_sealed;
 static void daemon_env_capture_locked(void) {
  extern char **environ;
  if(daemon_env_snapshot)return;
@@ -243,6 +248,7 @@ static void daemon_env_capture_locked(void) {
 static void daemon_env_capture(void){ pthread_mutex_lock(&daemon_env_lock); daemon_env_capture_locked(); pthread_mutex_unlock(&daemon_env_lock); }
 #include "secondary_open_auth.h"   /* fl_job_is_view_service_kind (review of #1137) */
 #include "spawn_env.h"   /* struct denv, denv_init/get/set/unset/release, denv_add_uitarget_indium (lab 2 t70) */
+#include "secret_args_file.h"   /* metal-16: fl_secret_args_load (up --secret-arg values for the app child's mldr) */
 #include "../arm-genuine-ca/dh_image.h"   /* fix-1215: dh_islands_ready before DisplayHost maps its hooks into the cache */
 /* lab 2 t65 (security review 4.35 F11): a per-DisplayHost random token, given only to view-service jobs (vs_ tags, not a UI
  * test's top-level app) as FROSTLINE_GLASS_VS_TOKEN. A service's glass hint file must start with "W <token>" or DisplayHost
@@ -280,7 +286,9 @@ static long daemon_spawn(int idx) {
      * (UI observer, TLS/map guards) and XPC_SERVICE_NAME=<app bundle id> (MEASURED fe2: the relaunched lsd loaded
      * LinuxUIObserver). The process environment is never modified here, so the main thread's child preparation cannot race. */
     pthread_mutex_lock(&daemon_env_lock);
-    daemon_env_capture_locked();
+    if(!daemon_env_snapshot&&!daemon_env_sealed)daemon_env_capture_locked();   /* the first job of spawn_daemons' own list */
+    if(!daemon_env_snapshot){pthread_mutex_unlock(&daemon_env_lock);
+     fprintf(stderr,"linux-display job-env-refused tag=%s reason=no-snapshot (never the live environment)\n",tag);return -15;}
     struct denv e;
     /* lab 2 C153: + launch environment; C180: + Indium. lab 2 t70: every failure below leaves through env_fail (denv_release). */
     if(denv_init(&e,daemon_env_snapshot,daemon_env_n,47+DAEMON_OPT_ENV_MAX)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
@@ -1073,12 +1081,15 @@ static int spawn_daemons(char **argv) {
     daemon_count++;
    }
    if(daemon_count>0)apps_first_sigterm_arm();   /* p-crashes: on SIGTERM the application jobs die before this provider */
-   if(daemon_count>0){ atexit(daemons_stop); daemon_env_capture(); }   /* lab 2 C16: before any child-only environment */
+   daemon_env_capture();   /* lab 2 C16: before any child-only environment; metal-16: whatever daemon_count is */
+   if(daemon_count>0)atexit(daemons_stop);
    if(daemon_count>0)daemon_prewarm_arm();   /* lab 2 C44 */
   }
  }
+ pthread_mutex_lock(&daemon_env_lock); daemon_env_sealed=1; pthread_mutex_unlock(&daemon_env_lock);   /* metal-16 */
  return 0;
 }
+static char *secret_argv_keep;   /* metal-16: the app child's __mldr_secret_argv value, for an app-only respawn */
 static int app_child_environment(void) {
  /* lab 2 L2-LS-0024: install before launch. LINUX_DISPLAY_WAIT_READY=<guest path>:<seconds>: the app starts once a provider
   * install helper (the LaunchServices registration helper, as installd finishes an install before a launch) wrote that file,
@@ -1200,7 +1211,27 @@ static int app_child_environment(void) {
        fclose(f); unlink(cf); fprintf(stderr,"frostline-child-env-file vars=%d\n",k); }
      else fprintf(stderr,"frostline-child-env-file unreadable errno=%d\n",errno); }
    unsetenv("FROSTLINE_SECRET_ENV_FILE"); }
+ /* metal-16: up --secret-arg. Every Linux command line of the launch carries @fl-secret:<nonce>:<n> in place of each value
+  * (/proc/<pid>/cmdline is readable by every account); run.py writes the values to a 0600 file. They go to the app child's exec
+  * only, as __mldr_secret_argv: its mldr points the guest argv at them and removes the variable before the app runs (Darling
+  * D320). This process drops it right after that exec (secret_argv_spawned), so no daemon or later child inherits it. A missing
+  * or malformed file fails the launch: the app never runs with a placeholder for a value. Never printed. */
+ { const char *af=getenv("FROSTLINE_SECRET_ARGS_FILE");
+   if(af&&*af){ int k=0; const char *why="setenv"; char *v=fl_secret_args_load(af,&k,&why);
+     if(!v||setenv("__mldr_secret_argv",v,1)){
+       fprintf(stderr,"frostline-child-args-file refused reason=%s\n",why);
+       if(v){fl_secret_wipe(v,strlen(v));free(v);}
+       return 16; }
+     secret_argv_keep=v;
+     fprintf(stderr,"frostline-child-args-file values=%d\n",k); }
+   unsetenv("FROSTLINE_SECRET_ARGS_FILE"); }
  return 0;
+}
+/* metal-16: the app child's exec has its copy of __mldr_secret_argv; this process drops its own. KEEP: an app-only generation
+ * respawns the same argv (app_child_wait_loop sets it again for that exec only); otherwise the copy is wiped too. */
+static void secret_argv_spawned(int keep) {
+ unsetenv("__mldr_secret_argv");
+ if(!keep&&secret_argv_keep){fl_secret_wipe(secret_argv_keep,strlen(secret_argv_keep));free(secret_argv_keep);secret_argv_keep=NULL;}
 }
 static char **app_child_argv(int argc,char **argv) {
  char **child=calloc((size_t)argc+1,sizeof(char *));if(!child)return NULL;
@@ -1251,6 +1282,7 @@ static int early_children_main(int argc,char **argv) {
  char **child_argv=app_child_argv(argc,argv);if(!child_argv)return 5;
  long child=linux_display_spawn_child(argv[1],child_argv,"/frames/client-pid.txt",0);
  free(child_argv);
+ secret_argv_spawned(0);   /* metal-16: before the snapshot that becomes this process's environment again */
  if(child<0)return (int)-child;
  char **children=env_snapshot();
  if(!children||(rc=env_restore(own))){fprintf(stderr,"linux-display early-children restore failed %d\n",rc);kill((pid_t)child,SIGKILL);return 3;}
@@ -1297,7 +1329,11 @@ static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
   if(e){fprintf(stderr,"linux-display app-only cycle=%u replace-failed=%d (generation ends)\n",cycle,e);
    linux_display_apps_first("child-exit");linux_display_child_exited(child);return rc;}
   unlink("/frames/client-pid.txt");
+  if(secret_argv_keep&&setenv("__mldr_secret_argv",secret_argv_keep,1)){   /* metal-16: the same arguments as the first exec */
+   fprintf(stderr,"linux-display app-only cycle=%u secret-args setenv failed (generation ends)\n",cycle);
+   linux_display_apps_first("child-exit");linux_display_child_exited(child);return 16;}
   long next=linux_display_spawn_child(mldr,child_argv,"/frames/client-pid.txt",1);
+  secret_argv_spawned(1);
   clock_gettime(CLOCK_MONOTONIC,&t1);
   long us=(t1.tv_sec-t0.tv_sec)*1000000L+(t1.tv_nsec-t0.tv_nsec)/1000;
   fprintf(stderr,"linux-display app-only cycle=%u old=%ld new=%ld exit-code=%d replace_us=%ld\n",cycle,child,next,rc,us);
@@ -1547,11 +1583,15 @@ int main(int argc,char **argv) {
  extern int linux_display_app_only_capable(void);
  if(device_child&&linux_display_app_only_capable()){
   long pid=linux_display_spawn_child(argv[1],child,"/frames/client-pid.txt",1);
+  secret_argv_spawned(1);   /* metal-16 */
   if(pid<0)rc=(int)-pid;
   else{app_only_mark_ready();rc=app_child_wait_loop(argv[1],child,pid);}
  } else
 #endif
- rc=linux_display_argv(argv[1],child,"/frames/client-pid.txt");
+ { /* linux_display_argv, with this process's __mldr_secret_argv dropped between the exec and the wait (metal-16) */
+  long pid=linux_display_spawn_child(argv[1],child,"/frames/client-pid.txt",1);
+  secret_argv_spawned(0);
+  rc=pid<0?(int)-pid:linux_display_wait_child(pid); }
 #ifdef ARM_UIS_INITIALIZATION
  linux_display_finish();
 #endif

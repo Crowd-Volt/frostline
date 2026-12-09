@@ -137,7 +137,15 @@ def endpoint(
             yield sock
 
 
-def cleanup(state: str | Path, controller: str | Path) -> None:
+def cleanup(
+    state: str | Path, controller: str | Path, prefix: str | Path | None = None
+) -> None:
+    # metal-16 SEC r2: the launch secrets files a killed runner left in frames/; only these two names, never through a link
+    if prefix is not None:
+        with contextlib.suppress(OSError), directory_fd(Path(prefix) / "frames") as fd:
+            for secret in (".fl-child-args", ".fl-child-env"):
+                with contextlib.suppress(OSError):  # missing (ENOENT) or not a file
+                    os.unlink(secret, dir_fd=fd)
     folder = Path(state) / "control-socket"
     name = endpoint_name(controller)
     with contextlib.suppress(FileNotFoundError), directory_fd(folder) as fd:
