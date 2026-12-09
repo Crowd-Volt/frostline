@@ -25,7 +25,7 @@ import (
 
 const (
 	// Usage is the usage line of `frostline mcp install`.
-	Usage      = "frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]"
+	Usage      = "frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run] [--diff]"
 	serverName = "frostline"
 	configEnv  = "FROSTLINE_CONFIG"
 	hidden     = "(hidden)"
@@ -166,6 +166,7 @@ func usage(message string) error {
 type options struct {
 	clients []string
 	dryRun  bool
+	diff    bool // the terminal report also shows each entry's old and new lines
 }
 
 func parse(args []string) (options, error) {
@@ -175,6 +176,8 @@ func parse(args []string) (options, error) {
 		switch {
 		case args[i] == "--dry-run":
 			o.dryRun = true
+		case args[i] == "--diff":
+			o.diff = true
 		case flag == "--client" && (inline || i+1 < len(args)):
 			if !inline {
 				i++
@@ -185,7 +188,7 @@ func parse(args []string) (options, error) {
 			}
 			o.clients = append(o.clients, value)
 		default:
-			return o, usage("mcp install takes --client, --device and --dry-run, not " + args[i])
+			return o, usage("mcp install takes --client, --device, --dry-run and --diff, not " + args[i])
 		}
 	}
 	return o, nil
@@ -227,6 +230,7 @@ type result struct {
 	Change string `json:"change"` // "added", "updated", "unchanged" or "skipped"
 	Diff   string `json:"diff,omitempty"`
 	Note   string `json:"note,omitempty"`
+	title  string // the agent's name in the terminal report
 }
 
 type write struct {
@@ -279,7 +283,7 @@ func (m *Machine) Install(args []string) error {
 			return err
 		}
 	}
-	return m.report(results, o.dryRun, len(writes) > 0)
+	return m.report(results, o, len(writes) > 0)
 }
 
 func (m *Machine) isRoot() bool {
@@ -415,7 +419,7 @@ func plan(chosen []agent, want *entry) ([]result, []write, error) {
 		if err != nil {
 			return nil, nil, refuseConfig(&a, want, err)
 		}
-		r := result{Agent: a.name, Kind: "config", Path: a.config.path(), Change: "unchanged"}
+		r := result{Agent: a.name, Kind: "config", Path: a.config.path(), Change: "unchanged", title: a.title}
 		if !c.unchanged {
 			r.Change, r.Diff = "added", diff(a.config.path(), a.table, c.removed, c.added)
 			if c.removed != "" {
@@ -428,6 +432,7 @@ func plan(chosen []agent, want *entry) ([]result, []write, error) {
 			continue
 		}
 		r, w := planSkill(a.name, *a.skill)
+		r.title = a.title
 		results = append(results, r)
 		if w != nil {
 			writes = append(writes, *w)
@@ -503,7 +508,31 @@ func diff(path, table, removed, added string) string {
 	return out.String()
 }
 
-func (m *Machine) report(results []result, dryRun, changes bool) error {
+// line is one file in the terminal report, its path from ~ when it is under home.
+func (r *result) line(home string, dryRun bool) string {
+	what := r.Change
+	changed := what == "added" || what == "updated"
+	if dryRun && changed {
+		what = "would be " + what
+	}
+	label := r.title
+	switch {
+	case r.Kind == "skill":
+		label += " skill"
+	case changed && dryRun:
+		what = serverName + " " + what
+	case changed:
+		what += " " + serverName
+	}
+	path := r.Path
+	if rest, under := strings.CutPrefix(path, filepath.Clean(home)+string(filepath.Separator)); under {
+		path = "~/" + rest
+	}
+	return label + ": " + what + " (" + path + ")\n"
+}
+
+func (m *Machine) report(results []result, o options, changes bool) error {
+	dryRun := o.dryRun
 	next := "restart the agent, or reload its MCP servers; it then has Frostline's execute and search"
 	switch {
 	case !changes:
@@ -531,20 +560,18 @@ func (m *Machine) report(results []result, dryRun, changes bool) error {
 	if dryRun {
 		out.WriteString("Dry run: nothing is written.\n")
 	}
-	for _, r := range results {
-		what := r.Change
-		if dryRun && (what == "added" || what == "updated") {
-			what = "would be " + what
-		}
-		label := r.Agent
-		if r.Kind == "skill" {
-			label += " skill"
-		}
-		fmt.Fprintf(&out, "%s: %s %s\n", label, r.Path, what)
+	for i := range results {
+		r := &results[i]
+		out.WriteString(r.line(m.Getenv("HOME"), dryRun))
 		if r.Note != "" {
 			out.WriteString("  " + r.Note + "\n")
 		}
-		out.WriteString(r.Diff)
+		if o.diff {
+			out.WriteString(r.Diff)
+		}
+	}
+	if changes && !dryRun {
+		next = "restart the agents; they then have Frostline's tools"
 	}
 	out.WriteString("  Next:  " + next + "\n")
 	if _, err := io.WriteString(m.Out, out.String()); err != nil {

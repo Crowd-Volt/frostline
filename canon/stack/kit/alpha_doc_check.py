@@ -264,11 +264,11 @@ class CLI:
             if toks[1:] in ([], ['--connect']):
                 return None
             if toks[1:2] == ['install'] and re.fullmatch(
-                    r'( --client (claude|codex|cursor)| --device [A-Za-z0-9][A-Za-z0-9-]*| --dry-run)*', ''.join(' ' + t for t in toks[2:])):
+                    r'( --client (claude|codex|cursor)| --device [A-Za-z0-9][A-Za-z0-9-]*| --dry-run| --diff)*', ''.join(' ' + t for t in toks[2:])):
                 return None   # go/cli/mcpinstall parses it
             if toks[1:2] == ['skill'] and re.fullmatch(r'( --install| --print| --refresh| --dir \S+)*', ''.join(' ' + t for t in toks[2:])):
                 return None   # go/cli/frontdocs parses it
-            return 'use mcp --connect, mcp install [--client claude|codex|cursor] [--device NAME] [--dry-run] or mcp skill [--install|--refresh|--print] [--dir D]'
+            return 'use mcp --connect, mcp install [--client claude|codex|cursor] [--device NAME] [--dry-run] [--diff] or mcp skill [--install|--refresh|--print] [--dir D]'
         if cmd != 'add':   # lab 4 L4-0224: --force is the CLI's global owner override (add keeps its own --force)
             toks = [t for t in toks if t != '--force']
         toks = [t for t in toks if t != '--solo']   # lab 4 L4-0232: the CLI's global whole-box flag (taken before the parser)

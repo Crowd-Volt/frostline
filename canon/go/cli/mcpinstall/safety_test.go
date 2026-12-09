@@ -237,7 +237,7 @@ func TestAReadOnlyConfigThatNeedsNoChangeIsFine(t *testing.T) {
 	if err := os.Chmod(filepath.Join(l.home, ".cursor", "mcp.json"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if out := l.ok(t, "--client", "cursor"); !strings.Contains(out, "mcp.json unchanged") {
+	if out := l.ok(t, "--client", "cursor"); !strings.Contains(out, "Cursor: unchanged (~/.cursor/mcp.json)") {
 		t.Fatalf("%s", out)
 	}
 }
@@ -249,7 +249,7 @@ func TestAReadOnlySkillIsLeftAndReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := l.ok(t, "--client", "claude")
-	if !strings.Contains(out, "SKILL.md skipped") || !strings.Contains(out, "is read-only") || l.get(t, ".claude/skills/frostline/SKILL.md") != "mine\n" ||
+	if !strings.Contains(out, "Claude Code skill: skipped ") || !strings.Contains(out, "is read-only") || l.get(t, ".claude/skills/frostline/SKILL.md") != "mine\n" ||
 		!isOurs(server(t, l.get(t, ".claude.json"))) {
 		t.Fatalf("%s", out)
 	}
@@ -310,7 +310,7 @@ func TestAFIFOIsRefusedWithoutWaitingForIt(t *testing.T) {
 		l := newLaptop(t)
 		fifo(t, l, ".claude/skills/frostline/SKILL.md")
 		out, err := within(t, func() (string, error) { return l.run(t, "--client", "claude") })
-		if err != nil || !strings.Contains(out, "SKILL.md skipped") {
+		if err != nil || !strings.Contains(out, "Claude Code skill: skipped ") {
 			t.Fatalf("%v %s", err, out)
 		}
 	})
@@ -424,7 +424,7 @@ func TestJSONKeepsCRLFLineEnds(t *testing.T) {
 			if bare := strings.ReplaceAll(got, "\r\n", ""); strings.ContainsAny(bare, "\r\n") || !isOurs(server(t, got)) && name != "old entry" {
 				t.Fatalf("%q", got)
 			}
-			if out := l.ok(t, "--client", "cursor"); !strings.Contains(out, "mcp.json unchanged") || l.get(t, ".cursor/mcp.json") != got {
+			if out := l.ok(t, "--client", "cursor"); !strings.Contains(out, "Cursor: unchanged (~/.cursor/mcp.json)") || l.get(t, ".cursor/mcp.json") != got {
 				t.Fatalf("second run: %s", out)
 			}
 		})

@@ -109,7 +109,7 @@ func isOurs(s jsonServer) bool {
 
 func TestClaudeCodeFormat(t *testing.T) {
 	l := newLaptop(t)
-	out := l.ok(t, "--client", "claude")
+	out := l.ok(t, "--client", "claude", "--diff")
 	if got := l.get(t, ".claude.json"); !isOurs(server(t, got)) {
 		t.Fatalf("entry: %s", got)
 	}
@@ -120,7 +120,7 @@ func TestClaudeCodeFormat(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("a new config must be private: %v %v", info.Mode(), err)
 	}
-	for _, want := range []string{"claude: " + filepath.Join(l.home, ".claude.json") + " added", "@@ mcpServers.frostline @@\n+{\n", "\n+  \"command\": \"" + front + "\",\n", "\n+}\n", "claude skill: "} {
+	for _, want := range []string{"Claude Code: added frostline (~/.claude.json)\n--- " + filepath.Join(l.home, ".claude.json") + "\n", "@@ mcpServers.frostline @@\n+{\n", "\n+  \"command\": \"" + front + "\",\n", "\n+}\n", "Claude Code skill: added (~/.claude/skills/frostline/SKILL.md)\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -144,7 +144,7 @@ func TestClaudeCodeKeepsTheRestOfItsFileAndItsKeysStayOutOfTheDiff(t *testing.T)
 	if err := os.Chmod(path, 0o640); err != nil { //nolint:gosec // the test checks the mode is kept
 		t.Fatal(err)
 	}
-	out := l.ok(t, "--client", "claude")
+	out := l.ok(t, "--client", "claude", "--diff")
 	after := l.get(t, ".claude.json")
 	head, tail, found := strings.Cut(before, "\"sk-other-secret\"}}\n")
 	if !found || !strings.HasPrefix(after, head+`"sk-other-secret"}},`) || !strings.HasSuffix(after, "\n"+tail) {
@@ -159,8 +159,8 @@ func TestClaudeCodeKeepsTheRestOfItsFileAndItsKeysStayOutOfTheDiff(t *testing.T)
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
 		t.Fatalf("mode: %v %v", info.Mode(), err)
 	}
-	again := l.ok(t, "--client", "claude")
-	if got := l.get(t, ".claude.json"); got != after || !strings.Contains(again, ".claude.json unchanged") || strings.Contains(again, "@@") || !strings.Contains(again, "nothing to change") {
+	again := l.ok(t, "--client", "claude", "--diff")
+	if got := l.get(t, ".claude.json"); got != after || !strings.Contains(again, "Claude Code: unchanged (~/.claude.json)") || strings.Contains(again, "@@") || !strings.Contains(again, "nothing to change") {
 		t.Fatalf("the second run must change nothing:\n%s\n%s", again, got)
 	}
 }
@@ -180,7 +180,7 @@ func TestClaudeCodeEntryWrittenByClaudeItselfIsLeftAlone(t *testing.T) {
 func TestAnOldEntryIsReplacedKeepingSettingsAndHidingItsKeys(t *testing.T) {
 	l := newLaptop(t)
 	l.put(t, ".cursor/mcp.json", `{"mcpServers": {"frostline": {"url": "https://x/?token=tok-123", "headers": {"Authorization": "Bearer hdr-456"}, "env": {"K": "env-789"}, "timeout": 5}}}`)
-	out := l.ok(t, "--client", "cursor")
+	out := l.ok(t, "--client", "cursor", "--diff")
 	got := server(t, l.get(t, ".cursor/mcp.json"))
 	if got.Command != front || got.Timeout != 5 || len(got.Env) != 0 || strings.Contains(l.get(t, ".cursor/mcp.json"), "url") {
 		t.Fatalf("%+v %s", got, l.get(t, ".cursor/mcp.json"))
@@ -190,7 +190,7 @@ func TestAnOldEntryIsReplacedKeepingSettingsAndHidingItsKeys(t *testing.T) {
 			t.Errorf("the diff printed %q:\n%s", secret, out)
 		}
 	}
-	if !strings.Contains(out, " updated\n") || !strings.Contains(out, "\n-") || !strings.Contains(out, hidden) {
+	if !strings.Contains(out, "Cursor: updated frostline (~/.cursor/mcp.json)\n") || !strings.Contains(out, "\n-") || !strings.Contains(out, hidden) {
 		t.Errorf("no diff of the old entry:\n%s", out)
 	}
 }
@@ -253,7 +253,7 @@ func TestCodexReplacesOnlyItsTables(t *testing.T) {
 	env := "[mcp_servers.frostline.env]\nTOKEN = \"old-secret\"\n"
 	tools := "\n[mcp_servers.frostline.tools.execute]\napproval_mode = \"approve\"\n"
 	l.put(t, ".codex/config.toml", head+old+middle+env+tools)
-	out := l.ok(t, "--client", "codex")
+	out := l.ok(t, "--client", "codex", "--diff")
 	got := l.get(t, ".codex/config.toml")
 	entry := "[mcp_servers.frostline]\ncommand = \"" + front + "\"\nargs = [\"--context\", \"box1\", \"mcp\", \"--device\", \"sam\"]\nstartup_timeout_sec = 30 # slow link\ntool_timeout_sec = 660\n\n[mcp_servers.frostline.tools.execute]\napproval_mode = \"approve\"\n"
 	if want := head + entry + "\n" + middle; !strings.HasPrefix(got, want) || strings.TrimSpace(strings.TrimPrefix(got, want)) != "" {
@@ -262,7 +262,7 @@ func TestCodexReplacesOnlyItsTables(t *testing.T) {
 	if strings.Contains(out, "old-secret") || strings.Contains(out, "other-secret") || !strings.Contains(out, `-TOKEN = "`+hidden+`"`) {
 		t.Fatalf("diff:\n%s", out)
 	}
-	if again := l.ok(t, "--client", "codex"); !strings.Contains(again, "config.toml unchanged") || l.get(t, ".codex/config.toml") != got {
+	if again := l.ok(t, "--client", "codex"); !strings.Contains(again, "Codex: unchanged (~/.codex/config.toml)") || l.get(t, ".codex/config.toml") != got {
 		t.Fatalf("second run: %s\n%s", again, l.get(t, ".codex/config.toml"))
 	}
 }
@@ -272,7 +272,7 @@ func TestCodexReplacesOnlyItsTables(t *testing.T) {
 func TestCodexReadsKeysHoweverTheyAreWritten(t *testing.T) {
 	l := newLaptop(t)
 	l.put(t, ".codex/config.toml", "[mcp_servers.frostline]\n\"tool_timeout_sec\" = 30\ntools.execute.approval_mode = \"approve\"\nenv.command = \"dotted-secret\"\n")
-	out := l.ok(t, "--client", "codex")
+	out := l.ok(t, "--client", "codex", "--diff")
 	want := "[mcp_servers.frostline]\ncommand = \"" + front + "\"\nargs = [\"--context\", \"box1\", \"mcp\", \"--device\", \"sam\"]\n\"tool_timeout_sec\" = 30\ntools.execute.approval_mode = \"approve\"\n"
 	if got := l.get(t, ".codex/config.toml"); got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
@@ -424,7 +424,7 @@ func TestASkillsFolderThatLeadsOutIsSkippedNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := l.ok(t, "--client", "claude")
-	if !isOurs(server(t, l.get(t, ".claude.json"))) || !strings.Contains(out, "SKILL.md skipped") || !strings.Contains(out, "frostline mcp skill --install --dir ") {
+	if !isOurs(server(t, l.get(t, ".claude.json"))) || !strings.Contains(out, "Claude Code skill: skipped (~/.claude/skills/frostline/SKILL.md)\n  ") || !strings.Contains(out, "frostline mcp skill --install --dir ") {
 		t.Fatalf("%s", out)
 	}
 	if left, err := os.ReadDir(outside); err != nil || len(left) != 0 {
@@ -432,12 +432,56 @@ func TestASkillsFolderThatLeadsOutIsSkippedNotFollowed(t *testing.T) {
 	}
 }
 
-func TestDryRunPrintsTheDiffAndWritesNothing(t *testing.T) {
+// The terminal report is one line per file; the entry's lines show only with --diff (the founder: "long ass copies").
+func TestTheReportIsOneLinePerFile(t *testing.T) {
+	l := newLaptop(t)
+	l.put(t, ".codex/.keep", "")
+	l.put(t, ".claude/.keep", "")
+	l.put(t, ".cursor/mcp.json", `{"mcpServers": {"frostline": {"command": "old"}}}`)
+	want := "Claude Code: added frostline (~/.claude.json)\n" +
+		"Claude Code skill: added (~/.claude/skills/frostline/SKILL.md)\n" +
+		"Codex: added frostline (~/.codex/config.toml)\n" +
+		"Cursor: updated frostline (~/.cursor/mcp.json)\n" +
+		"  Next:  restart the agents; they then have Frostline's tools\n"
+	if out := l.ok(t); out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+	want = "Claude Code: unchanged (~/.claude.json)\n" +
+		"Claude Code skill: unchanged (~/.claude/skills/frostline/SKILL.md)\n" +
+		"Codex: unchanged (~/.codex/config.toml)\n" +
+		"Cursor: unchanged (~/.cursor/mcp.json)\n" +
+		"  Next:  nothing to change: the agents here already have this entry\n"
+	if out := l.ok(t); out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// A folder outside HOME keeps its full path, also one whose name only begins like HOME.
+func TestTheReportKeepsAPathOutsideHome(t *testing.T) {
+	l := newLaptop(t)
+	outside := l.home + "-codex"
+	t.Cleanup(func() { _ = os.RemoveAll(outside) })
+	l.env["CODEX_HOME"] = outside
+	if out := l.ok(t, "--client", "codex"); !strings.Contains(out, "Codex: added frostline ("+filepath.Join(outside, "config.toml")+")\n") {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestADryRunWritesNothingAndShowsTheDiffOnlyWithDiff(t *testing.T) {
 	l := newLaptop(t)
 	l.put(t, ".codex/config.toml", "model = \"x\"\n")
 	l.put(t, ".cursor/.keep", "")
 	l.put(t, ".claude/.keep", "")
-	out := l.ok(t, "--dry-run")
+	want := "Dry run: nothing is written.\n" +
+		"Claude Code: frostline would be added (~/.claude.json)\n" +
+		"Claude Code skill: would be added (~/.claude/skills/frostline/SKILL.md)\n" +
+		"Codex: frostline would be added (~/.codex/config.toml)\n" +
+		"Cursor: frostline would be added (~/.cursor/mcp.json)\n" +
+		"  Next:  run it without --dry-run to write these changes\n"
+	if out := l.ok(t, "--dry-run"); out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+	out := l.ok(t, "--dry-run", "--diff")
 	for _, want := range []string{"Dry run: nothing is written.", "would be added", "+[mcp_servers.frostline]", "@@ mcp_servers.frostline @@", "@@ mcpServers.frostline @@", "without --dry-run"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -452,7 +496,7 @@ func TestDryRunPrintsTheDiffAndWritesNothing(t *testing.T) {
 func TestADryRunWithNoAgentConfigShowsEveryAgent(t *testing.T) {
 	l := newLaptop(t)
 	out := l.ok(t, "--dry-run") // seal audit 12-04: it was a usage error, so a dry run could not show what install would do
-	for _, want := range []string{"Dry run: nothing is written.", "+[mcp_servers.frostline]", "@@ mcpServers.frostline @@"} {
+	for _, want := range []string{"Dry run: nothing is written.", "Claude Code: ", "Codex: ", "Cursor: "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

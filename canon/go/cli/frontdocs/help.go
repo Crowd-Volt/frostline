@@ -18,7 +18,7 @@ var MCPPage = argparse.Page{
 		"login adds rn and net, which run on the laptop.",
 	Usage: []string{
 		"frostline mcp [flags]",
-		"frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]",
+		"frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run] [--diff]",
 		"frostline mcp call TOOL [JSON-OBJECT]",
 		"frostline mcp skill [--install [--dir DIR] | --refresh | --print]",
 	},
@@ -37,12 +37,14 @@ var MCPPage = argparse.Page{
 			{Label: "--keep", Text: "keep the session for 7 days after the connection ends"},
 			{Label: "--client NAME", Text: "install: only this agent (repeatable)"},
 			{Label: "--dry-run", Text: "install: print the changes and write nothing"},
+			{Label: "--diff", Text: "install: print each file's diff, not one line per file"},
 		}},
 		{Title: "Sessions", Text: "One connection is one agent session with its own device (a-ID). Until the grace ends, " +
 			"its devices and the app data its runs made are its own. Then its devices go down and that app data is cleared; " +
 			"snapshots it saved stay. A person takes a session's device from a shell with frostline --device NAME up APP."},
 		{Title: "Install", Text: "install writes the frostline server into each agent's user config (~/.claude.json or under " +
 			"CLAUDE_CONFIG_DIR, ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code. " +
+			"It asks nothing and prints a line per file (--diff: diffs). " +
 			"It writes every file or none, keeps each file's owner and mode, and changes nothing on the box. A config it cannot " +
 			"parse, or one that is read-only, hard-linked or not a regular file, is left alone and the entry to add by hand is " +
 			"printed. Run it as yourself, not with sudo."},

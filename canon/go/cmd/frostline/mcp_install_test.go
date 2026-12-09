@@ -62,7 +62,7 @@ func TestMCPInstallTakesOnlyATypedDeviceAndAnswersHelpHere(t *testing.T) {
 		}
 		return getenv(key)
 	}
-	if code := r.run(t, "mcp", "install", "--client", "codex", "--dry-run"); code != 0 || strings.Contains(r.stdout.String(), "shell-device") ||
+	if code := r.run(t, "mcp", "install", "--client", "codex", "--dry-run", "--diff"); code != 0 || strings.Contains(r.stdout.String(), "shell-device") ||
 		!strings.Contains(r.stdout.String(), "mcp_servers.frostline") {
 		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
 	}

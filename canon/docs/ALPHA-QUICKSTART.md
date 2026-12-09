@@ -45,7 +45,8 @@ frostline mcp install --device NAME
 ```
 
 It adds the `frostline` MCP server to Claude Code (with the agent skill), Codex and Cursor, whichever are on the laptop.
-It prints what it changed. `--dry-run` only shows it, and `--client claude|codex|cursor` picks one. Restart the agent.
+It prints one line per file, and `--diff` shows the changed lines. `--dry-run` writes nothing, and
+`--client claude|codex|cursor` picks one. Restart the agent.
 
 **4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`). Device,
 TestFlight and App Store builds do not run. Adding a build of an app you already added (the same bundle id) under another
