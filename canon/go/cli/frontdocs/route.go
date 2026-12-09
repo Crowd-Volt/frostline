@@ -90,8 +90,9 @@ func HelpRequested(args []string) bool {
 
 // Help is the box's human help for this line, in the one style (argparse/helpstyle.go), or "" when another route answers.
 // It writes `frostline --help`, `help`, `help --all`, `help VERB` and the front's own pages (login, context, compare, rn,
-// mcp, whether asked as `help NAME` or `NAME --help`). A guide topic, an extension, an unknown word and every JSON form of a
-// catalog page stay with the CLI behind the front, which answers them from the same catalog. shipped lists the extensions.
+// mcp, whether asked as `help NAME`, `help NAME --json` or `NAME --help`: the same page a context gives). A guide topic, an
+// extension, an unknown word and every JSON form of a catalog page stay with the CLI behind the front, which answers them
+// from the same catalog. shipped lists the extensions.
 func Help(catalog *schema.Catalog, tokens []string, device wire.DeviceID, jsonAsked bool, opts argparse.Options, shipped func() []argparse.Row) string {
 	return strings.TrimSuffix(help(catalog, tokens, string(device), jsonAsked, opts, shipped), "\n")
 }
@@ -106,9 +107,9 @@ func help(catalog *schema.Catalog, tokens []string, device string, jsonAsked boo
 	if name == "help" && len(words) > 0 {
 		name = words[0]
 	}
-	// help NAME (even with --json, but for mcp: the CLI behind the front has no other of these verbs), rn help, and NAME
-	// --help, but not mcp skill --help, which is the skill's own usage.
-	asked := tokens[0] == "help" && len(words) > 0 && (!jsonAsked || name != "mcp") ||
+	// help NAME (even with --json, as through a context), rn help, and NAME --help, but not mcp skill --help, which is the
+	// skill's own usage.
+	asked := tokens[0] == "help" && len(words) > 0 ||
 		name == "rn" && slices.Contains(tokens[1:2], "help") ||
 		HelpRequested(tokens[1:]) && !slices.Equal(tokens[:min(2, len(tokens))], []string{"mcp", "skill"})
 	if page := Front(name); page != nil && asked {

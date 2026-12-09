@@ -118,7 +118,7 @@ func TestTheFrontRendersTheBoxHelp(t *testing.T) {
 		{"help context --json", "The boxes this machine uses", false, false},
 		{"compare --help --json", "Compare two builds of your app", false, false},
 		{"help record", "", true, false},
-		{"help mcp --json", "", true, false},
+		{"help mcp --json", "The MCP server for agents", false, false},
 		{"--help --json", "", true, false},
 		{"help up --json", "", true, false},
 		{"", "", true, false},

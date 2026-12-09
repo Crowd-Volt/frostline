@@ -1400,7 +1400,7 @@
      "nargs": null,
      "default": 240,
      "required": false,
-     "help": "wait, default 240",
+     "help": "seconds, default 240",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -1801,7 +1801,7 @@
      "nargs": null,
      "default": 120,
      "required": false,
-     "help": "wait, default 120",
+     "help": "seconds, default 120",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -2584,7 +2584,7 @@
      "nargs": null,
      "default": 0,
      "required": false,
-     "help": "with a label or --text: keep looking up to S app seconds (wall:S = host seconds)",
+     "help": "with a label or --text: keep looking up to SECONDS app seconds (wall:SECONDS = host seconds)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -2682,7 +2682,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+     "help": "app seconds to wait for it (default 10); wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3075,7 +3075,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+     "help": "app seconds to wait for it (default 10); wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3454,7 +3454,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+     "help": "app seconds to wait for it (default 10); wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3789,7 +3789,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+     "help": "app seconds to wait for it (default 10); wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -4120,7 +4120,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds to wait for it (default 10); wall:S = host seconds",
+     "help": "app seconds to wait for it (default 10); wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -4491,7 +4491,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "seconds. LABEL: app time (default 10; 0 answers from the screen now); --still: app time (default 15); --for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:S = host seconds",
+     "help": "seconds. LABEL: app time (default 10; 0 answers from the screen now); --still: app time (default 15); --for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -4728,7 +4728,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds (default 10); wall:S = host seconds",
+     "help": "app seconds (default 10); wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -4967,7 +4967,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "js only: the last S seconds",
+     "help": "js only: how many seconds back to show",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -9004,7 +9004,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "kill the tool after S seconds (exit 124), 1 to 7200 (default 1800)",
+     "help": "kill the tool after SECONDS seconds (exit 124), 1 to 7200 (default 1800)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -12740,7 +12740,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "maximum app seconds (default up to 10 within the native raw budget; wall:S = host seconds; at most 1200 s on the host)",
+     "help": "maximum app seconds (default up to 10 within the native raw budget; wall:SECONDS = host seconds; at most 1200 s on the host)",
      "metavar": null,
      "const": null,
      "reach": "none"

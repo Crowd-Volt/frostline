@@ -100,7 +100,7 @@ def spawn_grammar(ap: argparse.ArgumentParser) -> None:
     ap.add_argument('--evidence-dir', metavar='DIR', help='where the written files go: DIR/same-path/N/, N counting --same-path from 0')
     ap.add_argument('--env', action='append', default=[], metavar='K=V', help='extra environment for the tool')
     ap.add_argument('--timeout', type=float, default=None,
-                    help='kill the tool after S seconds (exit 124), 1 to 7200 (default %d)' % DEFAULT_TIMEOUT_S)
+                    help='kill the tool after SECONDS seconds (exit 124), 1 to 7200 (default %d)' % DEFAULT_TIMEOUT_S)
     ap.add_argument('--check', action='store_true', help='exit 0 when a device is up and ready to run a tool, 125 when not')
     ap.add_argument('program', nargs='?', help='a runtime path, or a file below a --same-path folder')
     ap.add_argument('args', nargs=argparse.REMAINDER, help="the program's arguments (after --)")

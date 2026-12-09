@@ -45,7 +45,7 @@ class RecordArgs:
         None,
         "--seconds",
         convert=Converter.DURATION,
-        help="maximum app seconds (default up to 10 within the native raw budget; wall:S = host seconds; at most 1200 s on the host)",
+        help="maximum app seconds (default up to 10 within the native raw budget; wall:SECONDS = host seconds; at most 1200 s on the host)",
     )
     background: bool = flag(
         False,
@@ -297,7 +297,7 @@ class WaitArgs:
         "--timeout",
         convert=Converter.DURATION,
         help="seconds. LABEL: app time (default 10; 0 answers from the screen now); --still: app time (default 15); "
-        "--for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:S = host seconds",
+        "--for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:SECONDS = host seconds",
     )
     hold: float | None = flag(
         None,
@@ -372,7 +372,7 @@ class ExpectArgs:
         None,
         "--timeout",
         convert=Converter.DURATION,
-        help=f"app seconds (default {EXPECT_TIMEOUT_S:g}); wall:S = host seconds",
+        help=f"app seconds (default {EXPECT_TIMEOUT_S:g}); wall:SECONDS = host seconds",
     )
     step: str | None = flag(None, "--step", help="a name for this step in the failure")
 
@@ -1299,7 +1299,7 @@ STATE_RM = Command[StateRmArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class DownArgs:
-    timeout: float = flag(240, "--timeout", convert=float, help="wait, default 240")
+    timeout: float = flag(240, "--timeout", convert=float, help="seconds, default 240")
     no_refill: bool = flag(
         False, "--no-refill", visibility=Visibility.HIDDEN, action="store_true"
     )
@@ -1354,7 +1354,7 @@ DOWN = Command[DownArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class RelaunchArgs:
-    timeout: float = flag(120, "--timeout", convert=float, help="wait, default 120")
+    timeout: float = flag(120, "--timeout", convert=float, help="seconds, default 120")
     clear_state: bool = flag(
         False,
         "--clear-state",
@@ -1712,7 +1712,7 @@ class LogsArgs:
         help="--native: also the runtime's own lines (frostline-*, linux-display, darling:, FLIndiumMetal, unimplemented syscalls, the write guard, objc duplicates inside the runtime), hidden by default",
     )
     since: float | None = flag(
-        None, "--since", convert=float, help="js only: the last S seconds"
+        None, "--since", convert=float, help="js only: how many seconds back to show"
     )
     cursor: int | None = flag(
         None, "--cursor", convert=int, help="byte offset from a previous call"

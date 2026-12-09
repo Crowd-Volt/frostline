@@ -217,3 +217,22 @@ func TestPipedHelpThroughAContextIsText(t *testing.T) {
 		t.Fatalf("--json: %d: %s", code, r.stdout)
 	}
 }
+
+// A front page answers the same here and through a context, with or without --json: `help mcp --json` was the MCP page through
+// a context but the Python CLI's one-line summary here.
+func TestAFrontPageIsTheSameThroughAContext(t *testing.T) {
+	for _, argv := range [][]string{{"help", "mcp", "--json"}, {"--json", "help", "mcp"}, {"help", "login", "--json"}, {"help", "mcp"}} {
+		box := newRig(t, "")
+		box.save(t, "one", "")
+		here := newRig(t, "")
+		if code := box.run(t, argv...); code != 0 {
+			t.Fatalf("%v through a context: %d %s", argv, code, box.stderr)
+		}
+		if code := here.run(t, argv...); code != 0 || *here.local != 0 {
+			t.Fatalf("%v here: %d, %d sent to the CLI behind the front: %s", argv, code, *here.local, here.stderr)
+		}
+		if box.stdout.String() != here.stdout.String() || !strings.Contains(here.stdout.String(), "\nUsage\n") {
+			t.Errorf("%v: through a context %q, here %q", argv, box.stdout.String(), here.stdout.String())
+		}
+	}
+}

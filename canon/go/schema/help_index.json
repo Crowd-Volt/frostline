@@ -127,7 +127,7 @@
     "key --no-settle": "return once delivered (the next call waits)",
     "tap --text": "tap this visible text (a label, else OCR)",
     "tap --index": "which match, when several show it (0 = first)",
-    "tap --wait": "keep looking for the label up to S app seconds",
+    "tap --wait": "keep looking for the label up to SECONDS app seconds",
     "tap --scroll": "scroll up to N pages looking for the label (default 0)",
     "tap --no-settle": "return once delivered (the next call waits)",
     "look --out": "save the screen as a PNG here (- for stdout)",

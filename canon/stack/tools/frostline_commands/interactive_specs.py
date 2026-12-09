@@ -144,7 +144,7 @@ class TapArgs:
     wait: float | str = flag(
         0,
         "--wait",
-        help="with a label or --text: keep looking up to S app seconds (wall:S = host seconds)",
+        help="with a label or --text: keep looking up to SECONDS app seconds (wall:SECONDS = host seconds)",
         convert=Converter.DURATION,
     )
     scroll: int = flag(
