@@ -1098,6 +1098,20 @@ func (b *bodyReader) stop() error {
 	return b.err
 }
 
+// endReason says what ended an upload body early: this box's limit on the whole body (total), its no-progress limit, or the
+// stream ending beneath it (the client or the link). The read deadline is the earlier of the two limits, so a deadline at or
+// past the whole-body cap is that cap even while data was still arriving.
+func (b *bodyReader) endReason(err error, total time.Duration) string {
+	switch {
+	case !errors.Is(err, os.ErrDeadlineExceeded):
+		return "the stream ended before the body did"
+	case !time.Now().Before(b.cap):
+		return "the body took longer than " + total.String()
+	default:
+		return "no data for " + b.idle.String()
+	}
+}
+
 func earlier(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -1164,7 +1178,7 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, grant Grant) {
 		return
 	case err != nil && bodyErr != nil:
 		// Retryable: the store may keep a durable prefix, and the client re-reads the state and continues from it.
-		a.deny(KindUnavailable, "the upload body stalled or ended early")
+		a.deny(KindUnavailable, "the upload body stalled or ended early ("+body.endReason(bodyErr, s.cfg.Limits.BodyCap)+")")
 		return
 	case errors.As(err, &refused):
 		a.deny(BlobRefusalKind(refused.Refusal), refused.Message)

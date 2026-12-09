@@ -113,7 +113,7 @@ func (t *typist) hosted(ctx context.Context, argument string, pid int) (ports.Ty
 	if name == "" {
 		return ports.TypingTree{}, ClassifyRead(errors.New("the hosted process is gone"))
 	}
-	reply, err := t.mailbox.HostedCommand(ctx, pid, "tree", argument, ax.HostedTimeout)
+	reply, err := t.mailbox.HostedCommand(ctx, pid, "tree", argument, t.mailbox.HostedWait())
 	if err != nil {
 		return ports.TypingTree{}, ClassifyRead(err)
 	}

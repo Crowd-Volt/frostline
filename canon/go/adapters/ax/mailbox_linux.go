@@ -33,8 +33,8 @@ const (
 	probeLimit     = 4096
 )
 
-// HostedTimeout is how long a hosted process, or a placement or occlusion question, is waited for.
-var HostedTimeout = 4 * time.Second //nolint:gochecknoglobals // raised in tests only, whose fake observer is a goroutine of the test process
+// hostedTimeout is how long a hosted process, or a placement or occlusion question, is waited for when the mailbox names no other.
+const hostedTimeout = 4 * time.Second
 
 // Sequence is the device's text command numbering, shared with the other writers of the mailbox.
 type Sequence interface {
@@ -52,6 +52,17 @@ type Mailbox struct {
 	Seq Sequence
 	// Alive says whether a process is still running (a hosted process that exited leaves its announcement behind).
 	Alive func(pid int) bool
+	// Hosted is how long a hosted process, or a placement or occlusion question, is waited for; 0 is 4 s. Only a test whose
+	// observer is a goroutine of its own process (stalled with it on a loaded runner) sets another.
+	Hosted time.Duration
+}
+
+// HostedWait is how long this mailbox waits for a hosted process, or a placement or occlusion question.
+func (m *Mailbox) HostedWait() time.Duration {
+	if m.Hosted > 0 {
+		return m.Hosted
+	}
+	return hostedTimeout
 }
 
 // StallError says an observer command went unanswered, and which side stopped: the words and fields the legacy

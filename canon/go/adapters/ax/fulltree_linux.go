@@ -28,14 +28,14 @@ func (m *Mailbox) Complete(ctx context.Context, resident *validated.Tree, hosted
 		Hosted: m.hostedTrees(ctx, hostedArg),
 		Alert:  m.alert(ctx),
 		Hosts: func() ([]observe.RemoteHost, error) {
-			reply, err := m.Command(ctx, "remotehosts", "", HostedTimeout)
+			reply, err := m.Command(ctx, "remotehosts", "", m.HostedWait())
 			if err != nil {
 				return nil, err
 			}
 			return guest.ValidateRemoteHosts(reply)
 		},
 		Hit: func(points []observe.Point) (observe.HitAnswer, error) {
-			reply, err := m.Command(ctx, "hitremote", observe.HitPointsArgument(points), HostedTimeout)
+			reply, err := m.Command(ctx, "hitremote", observe.HitPointsArgument(points), m.HostedWait())
 			if err != nil {
 				return observe.HitAnswer{}, err
 			}
@@ -59,7 +59,7 @@ func (m *Mailbox) hostedTrees(ctx context.Context, arg string) []observe.HostedT
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; group.Done() }()
-			reply, readErr := m.HostedCommand(ctx, processes[i].PID, "tree", arg, HostedTimeout)
+			reply, readErr := m.HostedCommand(ctx, processes[i].PID, "tree", arg, m.HostedWait())
 			if readErr != nil {
 				return
 			}

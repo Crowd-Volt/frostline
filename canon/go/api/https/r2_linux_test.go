@@ -116,6 +116,38 @@ func TestStalledBodyIsRetryable(t *testing.T) {
 	if err == nil {
 		t.Fatal("a stalled body was accepted")
 	}
+	if !strings.Contains(err.Error(), "(no data for 300ms)") { // the refusal says it was the box's own limit
+		t.Fatalf("a stalled body's refusal: %v", err)
+	}
+}
+
+// A body still arriving when the whole-body limit runs out is refused for that limit, not as a stall: the read
+// deadline is the earlier of the two, so both expire the same way.
+func TestABodyPastTheWholeLimitSaysSo(t *testing.T) {
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{Body: time.Minute, BodyCap: 500 * time.Millisecond}})
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	req, err := h.client.request(context.Background(), http.MethodPut, "/v2/blob/"+someDigest.String(), pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = 1000
+	req.Header.Set("Content-Range", "bytes 0-999/1000")
+	go func() { // 10 bytes each 50 ms: 5 s for the body, never a minute without data
+		for range 100 {
+			if _, werr := pw.Write(make([]byte, 10)); werr != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	_, err = h.client.blobAnswer(req)
+	if err == nil || !isTransient(err) {
+		t.Fatalf("a body past the whole limit must be refused as retryable, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "(the body took longer than 500ms)") {
+		t.Fatalf("a body past the whole limit's refusal: %v", err)
+	}
 }
 
 // F2: two uploads of one blob both finish: progress by either refills the other's budget.

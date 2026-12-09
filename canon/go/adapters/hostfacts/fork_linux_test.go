@@ -15,17 +15,28 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/adapters/ax"
 	"frostline/domain/model"
 )
 
-// TestMain gives the fakes of what answers outside the core (the kernel's freezer, fakeUnitAt; the in-app observer, observer)
-// as long as they need. Each is a goroutine of this process, and a loaded runner can stall the whole process past the product's
-// bounds (1 s for a freeze, 4 s for a hosted question), while the real kernel and app answer whatever this process is doing
-// (12-09: "did not report frozen 1" and PlaceFailed in full checks under -race). No test here waits for either bound to run out.
+// realLimitsEnv=1 and exactly realLimitsRun mark the child TestTheRealFreezeAndHostedLimits starts: only that run keeps the
+// product's own freeze bound.
+const (
+	realLimitsEnv = "FROSTLINE_TEST_REAL_LIMITS"
+	realLimitsRun = "-test.run=^TestTheRealFreezeAndHostedLimits$"
+)
+
+// TestMain gives the fake kernel (fakeUnitAt) as long as it needs to report a freeze. It is a goroutine of this process, and a
+// loaded runner can stall the whole process past the product's 1 s, while the real kernel reports a freeze whatever this process
+// is doing (12-09: "did not report frozen 1" in a full check under -race). The fake observer's mailbox says the same for hosted
+// questions in newMailbox. TestTheRealFreezeAndHostedLimits holds the product to both bounds.
+//
+// A caller's own FROSTLINE_TEST_REAL_LIMITS is not that child: it is cleared, so every other run keeps the raised bound and the
+// real-limits test still starts its child.
 func TestMain(m *testing.M) {
-	forkFreezeWait = 30 * time.Second
-	ax.HostedTimeout = 30 * time.Second
+	if os.Getenv(realLimitsEnv) != "1" || !slices.Contains(os.Args[1:], realLimitsRun) {
+		os.Unsetenv(realLimitsEnv) //nolint:errcheck,gosec // a caller's value is not the real-limits child
+		forkFreezeWait = 30 * time.Second
+	}
 	os.Exit(m.Run())
 }
 

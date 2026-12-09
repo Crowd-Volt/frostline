@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"frostline/adapters/ax"
 	"frostline/adapters/guest"
+	"frostline/adapters/hostfacts"
 	"frostline/domain/observe"
 )
 
@@ -42,7 +45,9 @@ func newMailbox(t *testing.T) (*ax.Mailbox, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dir.Close() })
-	return &ax.Mailbox{Dir: dir, Seq: &sequence{}, Alive: func(pid int) bool { return pid == os.Getpid() }}, filepath.Join(root, "frames")
+	// The fake observer is a goroutine of this process: it gets as long as it needs (12-09: PlaceFailed under -race at load ~360).
+	return &ax.Mailbox{Dir: dir, Seq: &sequence{}, Alive: func(pid int) bool { return pid == os.Getpid() }, Hosted: 30 * time.Second},
+		filepath.Join(root, "frames")
 }
 
 // observer answers command files in folder the way the in-app observer does: claim (.taken), mark the start, write the result
@@ -264,5 +269,48 @@ func TestCompleteAddsHostedTreesPlacementOcclusionAndTheAlert(t *testing.T) {
 	defer mu.Unlock()
 	if len(asked) != 2 || asked[0] != "remotehosts " || asked[1] != "hitremote 60,640;201,730" {
 		t.Fatalf("asked %q", asked)
+	}
+}
+
+// The bounds the fakes are spared are the product's: a unit whose freeze is never reported fails after 1 s, and a hosted process
+// that never answers after 4 s. TestMain raises the first for the rest of the package, so this runs in a process of its own with
+// that override off. A wait under the bound fails, and so does one as long as the override (30 s): a loaded runner may stretch a
+// bound, never shorten it.
+func TestTheRealFreezeAndHostedLimits(t *testing.T) {
+	if os.Getenv(hostfacts.RealLimitsEnv) == "" {
+		child := exec.CommandContext(t.Context(), os.Args[0], hostfacts.RealLimitsRun, "-test.count=1", "-test.v") //nolint:gosec // this test binary
+		child.Env = append(os.Environ(), hostfacts.RealLimitsEnv+"=1")
+		out, err := child.CombinedOutput()
+		if err == nil && strings.Contains(string(out), "--- SKIP: TestTheRealFreezeAndHostedLimits") {
+			t.Skipf("the child skipped:\n%s", out)
+		}
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestTheRealFreezeAndHostedLimits") {
+			t.Fatalf("with the product's bounds: %v\n%s", err, out)
+		}
+		return
+	}
+	mailbox, _ := newMailbox(t)
+	mailbox.Hosted = 0 // the product's own
+	if freeze, hosted := hostfacts.ForkFreezeWait(), mailbox.HostedWait(); freeze != time.Second || hosted != 4*time.Second {
+		t.Fatalf("bounds %s and %s, want 1s and 4s", freeze, hosted)
+	}
+	unit := t.TempDir() // a unit whose kernel never answers: cgroup.events keeps saying frozen 0
+	for name, body := range map[string]string{"cgroup.freeze": "0", "cgroup.events": "populated 1\nfrozen 0\n"} {
+		if err := os.WriteFile(filepath.Join(unit, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	began := time.Now()
+	err := hostfacts.FreezeUnit(unit, true)
+	if err != nil && strings.Contains(err.Error(), "watch cgroup.events") && (errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENOSPC)) {
+		t.Skipf("no inotify watch for the fake unit; the user's inotify instances or watches are used up: %v", err) // REV-2501 NOTE-C
+	}
+	if took := time.Since(began); err == nil || !strings.Contains(err.Error(), "did not report frozen 1") || took < time.Second || took >= 25*time.Second {
+		t.Errorf("a freeze never reported: %v after %s, want the 1 s bound", err, took)
+	}
+	began = time.Now()
+	_, err = mailbox.HostedCommand(t.Context(), os.Getpid()+1, "tree", "", mailbox.HostedWait())
+	if took := time.Since(began); !errors.Is(err, ax.ErrNoAnswer) || took < 4*time.Second || took >= 25*time.Second {
+		t.Errorf("a hosted process that never answers: %v after %s, want the 4 s bound", err, took)
 	}
 }
