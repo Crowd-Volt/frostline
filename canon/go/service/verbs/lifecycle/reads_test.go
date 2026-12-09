@@ -200,7 +200,7 @@ func TestDeviceListAndDoctorNameTheBackgroundWork(t *testing.T) {
 		t.Fatalf("row %v", row)
 	}
 	lines := strings.Join(deviceLines(map[string]any{"devices": []map[string]any{}, "background": []map[string]any{row}}), "\n")
-	if !strings.HasPrefix(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)\n") || !strings.Contains(lines, "Background  shared-cache work (bgcache), up 1m 40s") {
+	if !strings.HasPrefix(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)\n") || !strings.Contains(lines, "Background: shared-cache work, up 1m 40s (it uses CPU") {
 		t.Fatalf("human: %q", lines)
 	}
 	res := map[string]any{"status": "ok"}
@@ -288,7 +288,7 @@ func TestHumanLinesShowReplayAndLabel(t *testing.T) {
 		t.Fatalf("apps line %q", got)
 	}
 	res := map[string]any{"devices": []map[string]any{{"device": "alice", "label": "DJ lane", "state": "ready", "app": "Hello.app"}}}
-	if got := deviceLines(res); len(got) != 1 || !strings.Contains(got[0], "alice (DJ lane)") {
+	if got := deviceLines(res); len(got) != 2 || got[1] != "  alice (DJ lane)  ready  Hello" {
 		t.Fatalf("device lines %q", got)
 	}
 }
@@ -309,5 +309,29 @@ func TestPsPidsAreNotCapped(t *testing.T) {
 	}
 	if got, _ := left[0]["pids"].([]int); len(got) != 120 || left[0]["count"] != 120 {
 		t.Fatalf("leftover pids %d, count %v", len(got), left[0]["count"])
+	}
+}
+
+// p-cli-polish: device list was rows with no header, an unexplained 402x874 and the bundle's .app suffix. It is now a
+// table with a header row, aligned columns, the app's name and the device type's name.
+func TestDeviceListIsAnAlignedTable(t *testing.T) {
+	iphone := status.DeviceType{Name: "iPhone 17", Points: status.Points{402, 874}}
+	res := map[string]any{"devices": []map[string]any{
+		{"device": "alice", "label": "DJ lane", "state": "ready", "app": "Hello.app", "device_type": iphone},
+		{"device": "sim-2", "state": "booting", "app": "Settings", "device_type": status.DeviceType{Points: status.Points{402, 874}}},
+	}, "not_listed": "1 ended or internal (--all lists them)"}
+	want := []string{
+		"  DEVICE           STATE    APP       SCREEN",
+		"  alice (DJ lane)  ready    Hello     iPhone 17 (402x874 pt)",
+		"  sim-2            booting  Settings  402x874 pt",
+		"  1 ended or internal (--all lists them)",
+	}
+	if got := deviceLines(res); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	bg := map[string]any{"device": "bgcache", "what": "shared-cache work", "age_s": 100.0}
+	if got := deviceLines(map[string]any{"devices": []map[string]any{}, "background": []map[string]any{bg}}); got[len(got)-1] !=
+		"  Background: shared-cache work, up 1m 40s (it uses CPU beside your devices until it ends by itself)" {
+		t.Fatalf("background: %q", got)
 	}
 }

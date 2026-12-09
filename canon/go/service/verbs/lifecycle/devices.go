@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
@@ -263,15 +264,19 @@ func backgroundWhat(device string) string {
 
 // backgroundLine is one background job as the human answers say it.
 func backgroundLine(b map[string]any) string {
+	return fmt.Sprintf("%s (%v)%s: it uses CPU beside your devices until it ends by itself", b["what"], b["device"], backgroundTime(b))
+}
+
+// backgroundTime is how long a background job has run, and whether it waits while you work.
+func backgroundTime(b map[string]any) string {
 	up := ""
 	if age, ok := b["age_s"].(float64); ok {
 		up = ", up " + status.HumanTime(age)
 	}
-	paused := ""
 	if _, ok := b["paused"]; ok {
-		paused = ", paused while you use frostline"
+		up += ", paused while you use frostline"
 	}
-	return fmt.Sprintf("%s (%v)%s%s: it uses CPU beside your devices until it ends by itself", b["what"], b["device"], up, paused)
+	return up
 }
 
 // pause adds the background build's pause note (canon4.16: the build waits while the user works).
@@ -347,10 +352,11 @@ func typeLines(types []lifecycle.DeviceType) []string {
 // deviceLines is the session half of frostline_human.r_devices.
 func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
-	var lines []string
+	lines := make([]string, 0, len(devs)+3)
 	if len(devs) == 0 {
 		lines = append(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)")
 	}
+	rows := [][]string{{"DEVICE", "STATE", "APP", "SCREEN"}}
 	for _, d := range devs {
 		name := "solo"
 		if s, ok := d["device"].(string); ok {
@@ -359,20 +365,53 @@ func deviceLines(res map[string]any) []string {
 		if l, ok := d["label"].(string); ok && l != "" {
 			name += " (" + l + ")"
 		}
-		size := ""
-		if dt, ok := d["device_type"].(status.DeviceType); ok && len(dt.Points) == 2 {
-			size = fmt.Sprintf(" %dx%d", dt.Points[0], dt.Points[1])
-		}
 		app, _ := d["app"].(string)
 		state, _ := d["state"].(string)
-		lines = append(lines, fmt.Sprintf("  %-12s %-10s %s%s", name, state, app, size))
+		rows = append(rows, []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])})
+	}
+	if len(rows) > 1 {
+		lines = append(lines, columns(rows)...)
 	}
 	if nl, ok := res["not_listed"].(string); ok && len(devs) > 0 {
 		lines = append(lines, "  "+nl)
 	}
 	bg, _ := res["background"].([]map[string]any)
 	for _, b := range bg {
-		lines = append(lines, "  Background  "+backgroundLine(b))
+		lines = append(lines, fmt.Sprintf("  Background: %s%s (it uses CPU beside your devices until it ends by itself)", b["what"], backgroundTime(b)))
+	}
+	return lines
+}
+
+// screenWords is a device type as people say it: its name and size in points, or the size alone.
+func screenWords(v any) string {
+	dt, ok := v.(status.DeviceType)
+	if !ok || dt.Points[0] == 0 {
+		return ""
+	}
+	size := fmt.Sprintf("%dx%d pt", dt.Points[0], dt.Points[1])
+	if dt.Name == "" {
+		return size
+	}
+	return dt.Name + " (" + size + ")"
+}
+
+// columns lays rows out in left-aligned columns two spaces apart, indented two, the first row being the header (every row
+// has its cells; extra ones are dropped). It stays
+// this small so it can give way to a shared table helper.
+func columns(rows [][]string) []string {
+	width := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, cell := range row[:len(width)] {
+			width[i] = max(width[i], utf8.RuneCountInString(cell))
+		}
+	}
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		var line strings.Builder
+		for i, cell := range row[:len(width)] {
+			line.WriteString("  " + cell + strings.Repeat(" ", width[i]-utf8.RuneCountInString(cell)))
+		}
+		lines = append(lines, strings.TrimRight(line.String(), " "))
 	}
 	return lines
 }
