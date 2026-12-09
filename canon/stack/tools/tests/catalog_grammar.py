@@ -456,7 +456,9 @@ def mcp_options(argv: list[str]) -> argparse.Namespace:
     """The `frostline mcp` grammar. The Go front serves MCP (canon/go/cmd/frostline/mcp.go); this keeps the catalog's
     parser for it, as frostline_mcp.options declared it."""
     parser = argparse.ArgumentParser(prog="frostline mcp")
-    parser.add_argument("--device")
+    parser.add_argument(
+        "--device", help="the device the server drives (default: FROSTLINE_DEVICE)"
+    )
     parser.add_argument(
         "--client-files",
         action="store_true",

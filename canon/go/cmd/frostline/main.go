@@ -110,7 +110,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if columns > 0 && columns <= 1000 {
 		tty.Cols = columns
 	}
-	opts := argparse.Options{Columns: tty.Cols, JSON: argparse.JSONOutput(tty.Stdout, app.getenv("FROSTLINE_OUTPUT"))}
+	opts := argparse.Terminal(tty.Cols, tty.Stdout, app.getenv)
 	session := app.getenv("FROSTLINE_SESSION")
 	if session != "" && !namedDevice(session, 14) {
 		_, _ = fmt.Fprintln(app.stderr, "frostline:", invalidSession)
@@ -149,13 +149,13 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if handled {
 		return code
 	}
-	view := render.VersionView{JSON: jsonMode, Licence: licence}
+	view, helpJSON := render.VersionView{JSON: jsonMode, Licence: licence}, frontdocs.JSONAsked(argv)
 	if !dispatchOnly {
 		if slices.Equal(tokens, []string{"help", "team"}) {
-			return app.answered("help", jsonMode, frontdocs.HelpTeam(app.stdout, jsonMode))
+			return app.answered("help", helpJSON, frontdocs.HelpTeam(app.stdout, helpJSON))
 		}
 		// version and help describe this machine and the box when a context is chosen.
-		if code, handled := app.routeContextInfo(ctx, tokens, contextName, view, opts); handled {
+		if code, handled := app.routeContextInfo(ctx, tokens, contextName, view, opts, helpJSON); handled {
 			return code
 		}
 	}
@@ -180,14 +180,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		code, _ := argparse.Answer(&catalog, help, opts, app.stdout, app.stderr, color)
 		return code
 	}
+	if page := frontdocs.Help(&catalog, tokens, device, helpJSON, opts, shippedRows(&catalog, kit)); page != "" && !dispatchOnly {
+		return app.printResult(false, nil, page)
+	}
 	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
 		return app.legacy(kit, raw)
-	}
-	if !dispatchOnly && asksForRNHelp(tokens) {
-		if _, werr := fmt.Fprintln(app.stdout, rn.Usage); werr != nil {
-			return writeFailure(app.stderr, werr)
-		}
-		return 0
 	}
 	if len(argv) > 0 && argv[0] == "_dispatch" {
 		return writeFailure(app.stderr, errInternalUsage)
@@ -271,7 +268,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if !dispatchOnly && app.remote == nil {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
-		if len(extensionArgs) > 0 && name != "" && !catalog.Owns(name) && !reservedExtension(name) {
+		if len(extensionArgs) > 0 && name != "" && !catalog.Owns(name) { // a reserved name: Resolve finds none
 			if extensionDevice == "" {
 				extensionDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
 			}
@@ -299,6 +296,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 	}
 	if status, known := schema.CoreRoute(catalog.RouteVerb(tokens)); app.remote == nil && status != schema.RoutePublic && (known || catalog.Owns(command)) {
+		if page := frontdocs.VerbHelp(&catalog, argv, opts); page != "" {
+			return app.printResult(false, nil, page)
+		}
 		return app.legacy(kit, raw)
 	}
 	parsed, err := argparse.Parse(&catalog, argv, opts)
@@ -487,13 +487,4 @@ func terminal(file *os.File) (bool, int) {
 	var size [4]uint16
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size[0]))) // #nosec G103 -- TIOCGWINSZ writes four uint16 fields.
 	return errno == 0, min(1000, int(size[1]))
-}
-
-func reservedExtension(name string) bool {
-	switch name {
-	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "rn", "svc":
-		return true
-	default:
-		return false
-	}
 }

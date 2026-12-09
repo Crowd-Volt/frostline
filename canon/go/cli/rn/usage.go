@@ -1,19 +1,35 @@
 package rn
 
-// Usage is `frostline help rn`: the front prints it, on a box and through a context.
-const Usage = `Run a React Native or Expo development build on a device, against the Metro that runs on this machine.
-Frostline starts no Metro and no backend: start them first, then run this where they run (your laptop, after frostline login).
-It carries Metro, and each --forward port, to the device and returns once the app is ready.
+import "frostline/cli/argparse"
 
-usage: frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]   leave it running
-       frostline rn up --attach | rn down | rn status
-       frostline rn reload [--expect LABEL] [--settle S]
-
-  --port PORT      Metro's port on this machine's 127.0.0.1 (default 8081)
-  --forward PORT   a backend on this machine's 127.0.0.1 the app calls; the app uses the device address rn up prints
-                   (frostline net status prints it before you start anything). Repeat it, up to 7 times.
-  --wait-for LABEL return once LABEL is on screen
-
-A failed launch leaves its run folder (logs and answer): rn status names it, and the answer's "run" and "forward_log" fields too.
-
-example: frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home`
+// UsagePage is `frostline help rn` and `frostline rn --help`: the front prints it, on a box and through a context.
+var UsagePage = argparse.Page{
+	Summary: "React Native Metro for a device",
+	Body: "Runs a React Native or Expo development build on a device against the Metro that runs on this machine. " +
+		"Frostline starts no Metro and no backend: start them first, then run this where they run (your laptop, after " +
+		"frostline login). It carries Metro and each --forward port to the device and returns once the app is ready.",
+	Usage: []string{
+		"frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]",
+		"frostline rn up --attach | rn down | rn status",
+		"frostline rn reload [--expect LABEL] [--settle SECONDS]",
+	},
+	Sections: []argparse.Section{
+		{Title: "Commands", Rows: []argparse.Row{
+			{Label: "up", Text: "launch the app against Metro and leave it running"},
+			{Label: "down", Text: "stop it and its forwards"},
+			{Label: "status", Text: "what is running, and the last failed launch's run folder"},
+			{Label: "reload", Text: "reload the JavaScript bundle"},
+		}},
+		{Title: "Flags", Rows: []argparse.Row{
+			{Label: "--port PORT", Text: "Metro's port on this machine's 127.0.0.1 (default 8081)"},
+			{Label: "--forward PORT", Text: "a backend on 127.0.0.1 the app calls, at the device address rn up prints " +
+				"(repeat up to 7 times)"},
+			{Label: "--wait-for LABEL", Text: "return once LABEL is on screen"},
+			{Label: "--attach", Text: "up: hold the session in this process (default: return once ready)"},
+			{Label: "--expect LABEL", Text: "reload: wait for LABEL after reloading"},
+			{Label: "--settle SECONDS", Text: "reload: how long to wait for the screen to settle"},
+		}},
+	},
+	Examples: []string{"frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home"},
+	SeeAlso:  []string{"frostline net status", "frostline help team"},
+}

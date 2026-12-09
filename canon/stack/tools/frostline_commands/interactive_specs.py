@@ -109,10 +109,11 @@ class TapArgs:
         None,
         "x",
         nargs="?",
+        metavar="TARGET",
         help="the label to tap, a ref (@e2~s1), or the point's X",
         convert=Converter.TARGET,
     )
-    y: float | None = flag(None, "y", nargs="?", convert=float)
+    y: float | None = flag(None, "y", nargs="?", convert=float, help="the point's Y")
     hold_ms: int | None = flag(
         None,
         "--hold-ms",

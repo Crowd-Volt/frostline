@@ -422,14 +422,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     listing = sub.add_parser(
         "list", help="list artifacts from this account across runs"
     )
-    listing.add_argument("--cursor")
-    listing.add_argument("--limit", type=int, default=25)
+    listing.add_argument("--cursor", help="where a previous page ended")
+    listing.add_argument("--limit", type=int, default=25, help="at most N (default 25)")
     reading = sub.add_parser("read", help="read one byte range as base64 JSON")
-    reading.add_argument("id")
-    reading.add_argument("--offset", type=int, default=0)
-    reading.add_argument("--length", type=int, default=MAX_RANGE)
+    reading.add_argument("id", help="the artifact id (artifacts list)")
+    reading.add_argument("--offset", type=int, default=0, help="first byte (default 0)")
+    reading.add_argument("--length", type=int, default=MAX_RANGE, help="how many")
     saving = sub.add_parser("save", help="copy one whole artifact to a file of yours")
-    saving.add_argument("id")
+    saving.add_argument("id", help="the artifact id (artifacts list)")
     saving.add_argument("dest", help="a new file; missing folders are made as you")
     return parser
 

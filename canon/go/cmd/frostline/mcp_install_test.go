@@ -75,7 +75,7 @@ func TestMCPInstallTakesOnlyATypedDeviceAndAnswersHelpHere(t *testing.T) {
 	}
 	for _, line := range []string{"help mcp", "help mcp install"} {
 		r.stdout.Reset()
-		if code := r.run(t, strings.Fields(line)...); code != 0 || r.stdout.String() != frontdocs.MCPHelp {
+		if code := r.run(t, strings.Fields(line)...); code != 0 || r.stdout.String() != frontdocs.MCPPage.Render(0, false) {
 			t.Fatalf("%s: code %d: %s", line, code, r.stdout)
 		}
 	}

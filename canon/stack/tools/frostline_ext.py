@@ -113,13 +113,6 @@ def shipped_extensions(prefix: str | Path | None = None, *, issues: list[str] | 
                 issues.append(f'{path.name}: {error}')
 
 
-def extension_help() -> list[str]:
-    rows = list(shipped_extensions())
-    return ['', 'Installed extensions', *[
-        f'  {row["name"]:<25} {row["description"]}' for row in rows
-    ]] if rows else []
-
-
 def command(argv):
     """Return (verb, tail, device, json) for a command with only supported prefix flags."""
     device, json_out, i = None, False, 0

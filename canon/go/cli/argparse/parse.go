@@ -17,6 +17,7 @@ type Options struct {
 	Columns  int
 	JSON     bool
 	Advanced bool
+	Color    bool // help in bold and dim: stdout is a terminal and NO_COLOR is unset
 }
 
 // Result holds the selected command, its arguments, and any help output.
@@ -288,7 +289,7 @@ func (p *parser) parse(g *schema.Grammar, name string, args []string) (map[strin
 	take := func(index int, raw []string, flag string) string {
 		a := g.Arguments[index]
 		if a.Action == "help" {
-			p.result.Help = Help(g, p.options.Columns, p.options.Advanced)
+			p.result.Help = Help(g, p.options.Columns, p.options.Advanced, p.options.Color)
 			return ""
 		}
 		value, problem := convert(a, raw)

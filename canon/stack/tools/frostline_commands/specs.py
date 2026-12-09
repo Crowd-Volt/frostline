@@ -206,6 +206,7 @@ class MotionArgs:
         None,
         "action",
         choices=("start", "stop", "timeline", "analyze", "stutter"),
+        help="start or stop the export, or read it: timeline, analyze, stutter",
     )
     dir: str | None = flag(
         None,
@@ -878,10 +879,10 @@ ROTATE = Command[RotateArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class SwipeArgs:
-    x1: float | None = flag(None, "x1", convert=float, nargs="?")
-    y1: float | None = flag(None, "y1", convert=float, nargs="?")
-    x2: float | None = flag(None, "x2", convert=float, nargs="?")
-    y2: float | None = flag(None, "y2", convert=float, nargs="?")
+    x1: float | None = flag(None, "x1", convert=float, nargs="?", help="start x")
+    y1: float | None = flag(None, "y1", convert=float, nargs="?", help="start y")
+    x2: float | None = flag(None, "x2", convert=float, nargs="?", help="end x")
+    y2: float | None = flag(None, "y2", convert=float, nargs="?", help="end y")
     ms: int | float | str = flag(
         300,
         "ms",
@@ -938,10 +939,10 @@ SWIPE = Command[SwipeArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class TypeArgs:
-    text: str | None = flag(None, "text", nargs="?")
+    text: str | None = flag(None, "text", nargs="?", help="the text (or --secret)")
     text2: str | None = flag(None, "text2", nargs="?", visibility=Visibility.HIDDEN)
-    via: str | None = flag(None, "--via", choices=("hid", "text"))
-    verify: bool = flag(True, "--no-verify", action="store_false")
+    via: str | None = flag(None, "--via", choices=("hid", "text"), help="keys or paste")
+    verify: bool = flag(True, "--no-verify", action="store_false", help="no read-back")
     secret: bool = flag(
         False,
         "--secret",
@@ -1012,9 +1013,10 @@ class KeyArgs:
         None,
         "name",
         nargs="?",
+        metavar="KEY",
         help="a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left); back goes back one screen (the navigation bar's back button, else the edge swipe)",
     )
-    count: int = flag(1, "--count", convert=int)
+    count: int = flag(1, "--count", convert=int, help="press it N times (default 1)")
     hold_ms: int | None = flag(
         None,
         "--hold-ms",
@@ -1373,7 +1375,7 @@ STATE_RM = Command[StateRmArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class DownArgs:
-    timeout: float = flag(240, "--timeout", convert=float)
+    timeout: float = flag(240, "--timeout", convert=float, help="wait, default 240")
     no_refill: bool = flag(
         False, "--no-refill", visibility=Visibility.HIDDEN, action="store_true"
     )
@@ -1428,7 +1430,7 @@ DOWN = Command[DownArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class RelaunchArgs:
-    timeout: float = flag(120, "--timeout", convert=float)
+    timeout: float = flag(120, "--timeout", convert=float, help="wait, default 120")
     clear_state: bool = flag(
         False,
         "--clear-state",
@@ -1744,7 +1746,7 @@ LIFECYCLE_COMMANDS = (
 
 @dataclass(frozen=True, slots=True)
 class LogsArgs:
-    js: bool = flag(False, "--js", group="source", action="store_true")
+    js: bool = flag(False, "--js", group="source", action="store_true", help="JS only")
     native: bool = flag(
         False,
         "--native",
@@ -2215,7 +2217,7 @@ UP = Command[UpArgs, Host, Result](
     handler=LazyHandler("up", "run"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary='launch an app and wait for its first screen. Each agent passes its own --device NAME: agents that omit it share the device "default"',
-    description="Launch an app. The result includes wall seconds for preparation, device boot, app install, launch, first frame and settling, plus this launch’s cache admission. Unknown phases are null.",
+    description="The result includes wall seconds for preparation, device boot, app install, launch, first frame and settling, plus this launch’s cache admission. Unknown phases are null.",
     examples=(
         'frostline up "Ice Cubes"            an added app, by name',
         "frostline up settings                iOS Settings (no app needed)",

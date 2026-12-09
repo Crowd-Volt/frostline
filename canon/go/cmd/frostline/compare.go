@@ -19,7 +19,7 @@ import (
 
 const compareCallTimeout = 1800 * time.Second
 
-// routeCompare runs `frostline compare` (and its help) in the front: it is a workflow on the caller's machine, built from the
+// routeCompare runs `frostline compare` in the front: it is a workflow on the caller's machine, built from the
 // ordinary verbs, so it works the same through a context as on the box. Every pass is a call of this same front, as you.
 func (app *frontend) routeCompare(ctx context.Context, tokens []string, jsonMode bool, contextName string, device string) (int, bool) {
 	if code, handled := suite.Route(ctx, tokens, app.suiteFront(jsonMode, contextName)); handled {
@@ -28,13 +28,8 @@ func (app *frontend) routeCompare(ctx context.Context, tokens []string, jsonMode
 	if len(tokens) == 0 {
 		return 0, false
 	}
-	helpTopic := tokens[0] == "help" && len(tokens) == 2 && tokens[1] == "compare"
-	if tokens[0] != "compare" && !helpTopic {
-		return 0, false
-	}
-	if helpTopic || helpRequested(tokens[1:]) {
-		_, _ = io.WriteString(app.stdout, compare.Help)
-		return 0, true
+	if tokens[0] != "compare" {
+		return 0, false // its help: cli/frontdocs
 	}
 	fail := func(problem *compare.Error) (int, bool) {
 		next := problem.Next

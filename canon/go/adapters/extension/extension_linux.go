@@ -37,6 +37,9 @@ func CheckMode(pinned string, mode os.FileMode, getxattr func(string, string, []
 // Resolve is the extension to run for NAME (an executable frostline-NAME): the kit's own, else the first acceptable one on path,
 // pinned open. With none to run, why says what was found and why it was refused ("" when there is nothing of that name).
 func Resolve(kit, name, path string) (resolved string, file *os.File, why string) {
+	if Reserved(name) {
+		return "", nil, ""
+	}
 	filename := "frostline-" + name
 	shipped := filepath.Join(kit, "libexec", "frostline", filename)
 	if _, err := os.Lstat(shipped); !errors.Is(err, os.ErrNotExist) { // the kit's own name is never taken from PATH
@@ -243,4 +246,42 @@ func extensionManifestPublic(data []byte) bool {
 	}
 	_, err = decoder.Token()
 	return public && errors.Is(err, io.EOF)
+}
+
+// Shipped is the kit's public extensions in name order, each held to the checks Resolve makes before it runs one, with the
+// description its manifest gives (printable characters only).
+func Shipped(kit string) []Listed {
+	directory := filepath.Join(kit, "libexec", "frostline")
+	manifests, err := filepath.Glob(filepath.Join(directory, "*.ext.json"))
+	if err != nil {
+		return nil
+	}
+	var listed []Listed
+	for _, manifest := range manifests {
+		name := strings.TrimSuffix(filepath.Base(manifest), ".ext.json")
+		if name == "" || Reserved(name) || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			continue
+		}
+		file, why := acceptExtension(filepath.Join(directory, "frostline-"+name), directory, name, true)
+		if file == nil || why != "" {
+			continue
+		}
+		_ = file.Close()
+		listed = append(listed, Listed{Name: name, Description: manifestDescription(manifest)})
+	}
+	return listed
+}
+
+func manifestDescription(manifest string) string {
+	file := openExtension(manifest, true, false)
+	if file == nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	var fields map[string]json.RawMessage
+	var description string
+	if json.NewDecoder(io.LimitReader(file, 4096)).Decode(&fields) != nil || json.Unmarshal(fields["description"], &description) != nil {
+		return ""
+	}
+	return strings.Join(strings.FieldsFunc(description, func(r rune) bool { return !strconv.IsPrint(r) || r == ' ' }), " ")
 }

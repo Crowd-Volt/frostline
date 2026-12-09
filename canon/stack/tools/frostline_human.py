@@ -749,56 +749,6 @@ def overview(ui, cfg, read_session):
     return lines
 
 
-HELP = [
-    ('Get going', [('setup', 'get iOS {ios} from Apple and prepare this machine (once)'),
-                   ('app add APP', 'install a simulator build (.app, .zip or .tar.gz)'),
-                   ('app list', 'list installed apps'),
-                   ('state list · state clear NAME', "apps' saved data and your snapshots (kept across sessions), erase one"),
-                   ('up NAME', 'launch an app and wait for its first screen'),
-                   ('down · down --all --wait', 'stop it; stop every device of yours and check nothing is left'),
-                   ('device list', 'what is up: devices, apps, time left')]),
-    ('Look and touch', [('look', 'the screen in one call: labels, roles, frames, verdict (--image adds the picture)'),
-                        ('look --out PATH', 'save the screen as PNG'),
-                        ('tap X Y · tap LABEL', 'tap a point or a labelled element'),
-                        ('type TEXT · key return', 'type into the focused field, press a key'),
-                        ('swipe X1 Y1 X2 Y2 · key back', 'swipe, go back'),
-                        ('wait --still', 'wait until the screen stops changing')]),
-    ('Wait and check', [('wait --for CONDITION', 'ready, device-gone, cache-ready, background-idle, quiet [--hold S], run-done NAME, file PATH'),
-                        ('wait LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
-                        ('expect --visible LABEL', 'check a step did what you assumed; also --expect-* on tap, type, swipe'),
-                        ('record DIR --seconds N', 'every frame, with --video a clip'),
-                        ('frame stats', "one measured window: the app's frame rate, memory, CPU"),
-                        ('help time', 'durations and units (app time, wall time)')]),
-    ('When things go wrong', [('doctor', 'check this machine: kit, namespace service, systemd --user, CPUs, disk'),
-                              ('autopsy', 'explain the last launch'),
-                              ('report', 'one scrubbed, audited bug bundle (.tar.gz) to send us'),
-                              ('run show · run list', 'what a run was and how it ended'),
-                              ('logs [--native] [--run last]', "the app's logs, live or of a finished run"),
-                              ('status', 'is something running? the background job and when it is due'),
-                              ('gc --dry-run', 'disk: what can be removed (gc --yes removes it)')]),
-    ('Workflows', [('test flow FILE.yaml', 'run a Maestro flow'),
-                   ('test flow DIR --devices N', 'run a folder of Maestro flows on N devices, write JUnit XML')]),
-    ('Agents and CI', [('mcp skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
-                       ('mcp', 'MCP server on stdio (your agents: frostline mcp --connect)'),
-                       ('test xctest DIR', 'run XCTest bundles, write JUnit XML')]),
-]
-
-
-def help_lines(ui):
-    import frostline_ext as EXT
-
-    lines = ['%s  %s' % (ui.c('1', 'frostline'), _dim(ui, 'run iOS simulator apps on Linux; drive them from a shell or an agent')), '']
-    for title, rows in HELP:
-        lines.append(ui.c('1', title))
-        w = 26
-        lines += ['  %s %s' % (c.ljust(w), _dim(ui, d.replace('{ios}', _runtimes().default_version()) if '{ios}' in d else d))
-                  for c, d in rows]
-        lines.append('')
-    lines += [_dim(ui, 'Every command takes --help with examples. All commands: frostline help --all (agents: frostline help --json).'),
-              _dim(ui, 'Output is JSON when piped, or with --json.')]
-    return lines + EXT.extension_help()
-
-
 # ---------------------------------------------------------------------------------------------------- one flow format
 # lab 4 L4-0151: `frostline test flow FILE.json` runs a scoreboard flow (canon/stack/scoreboard/flows/<app>.json: steps, waits,
 # tap_hosted, fixture_cmd server checks, the flow's fixtures, {"secret": ...} values) through the scoreboard's own runner, so

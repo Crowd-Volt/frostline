@@ -110,28 +110,27 @@ class Pointers(Base):
 
     def test_the_front_help_page_names_no_removed_verb(self) -> None:
         """`frostline help` lists each row's command as a person types it: none may be a spelling that answers `removed`."""
-        import frostline_human as HUMAN
-
         listed = json.loads((TOOLS / "removed_verbs.json").read_text())["verbs"]
-        for _title, rows in HUMAN.HELP:
-            for command, _what in rows:
-                for spelling in command.split(" · "):
-                    words = spelling.split()
-                    with self.subTest(spelling=spelling):
-                        for verb in listed:
-                            head = verb.split()
-                            if " -" in verb or len(words) < len(head):
-                                continue
-                            placeholder = (
-                                head[-1].isupper() and words[len(head) - 1].isupper()
-                            )
-                            self.assertFalse(
-                                words[: len(head)] == head
-                                or (
-                                    placeholder and words[: len(head) - 1] == head[:-1]
-                                ),
-                                f"{verb!r} is removed (use {listed[verb].get('use')})",
-                            )
+        index = json.loads((TOOLS.parents[1] / "go/schema/help_index.json").read_text())
+        commands = [
+            verb
+            for group in [index["laptop_group"], *index["groups"]]
+            for verb in group["verbs"]
+        ]
+        for command in [*commands, *index["summaries"], *index["more"]]:
+            spelling = command.removeprefix("frostline ")
+            words = spelling.split()
+            with self.subTest(spelling=spelling):
+                for verb in listed:
+                    head = verb.split()
+                    if " -" in verb or len(words) < len(head):
+                        continue
+                    placeholder = head[-1].isupper() and words[len(head) - 1].isupper()
+                    self.assertFalse(
+                        words[: len(head)] == head
+                        or (placeholder and words[: len(head) - 1] == head[:-1]),
+                        f"{verb!r} is removed (use {listed[verb].get('use')})",
+                    )
 
     def test_the_replacements_run(self) -> None:
         for argv in REPLACEMENTS:

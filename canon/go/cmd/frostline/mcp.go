@@ -85,9 +85,6 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	}
 	words := tokens[1:]
 	switch {
-	case helpRequested(words):
-		_, _ = fmt.Fprint(app.stdout, frontdocs.MCPHelp)
-		return 0, true
 	case len(words) > 0 && words[0] == "install":
 		_ = app.printResult(true, mcpinstall.NotHere(app.uid != nil && app.uid() == 0), "") // root opens no saved box: sudo ends here
 		return 2, true
@@ -114,13 +111,13 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 
 // contextMCP is `frostline mcp` through a context: `install` writes this machine's agent configs; the rest pipes to the box.
 func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote.Resolved, device, named wire.DeviceID, jsonMode bool) int {
-	if len(tokens) >= 2 && tokens[1] == "call" && !helpRequested(tokens[2:]) {
+	if len(tokens) >= 2 && tokens[1] == "call" {
 		return app.mcpCall(ctx, tokens[2:], device, rc)
 	}
 	if len(tokens) >= 2 && tokens[1] == "skill" {
 		return app.mcpSkill(tokens[2:], rc.Name, jsonMode)
 	}
-	if len(tokens) < 2 || tokens[1] != "install" || helpRequested(tokens[2:]) {
+	if len(tokens) < 2 || tokens[1] != "install" {
 		mcpinstall.RefreshAtStart(app.getenv, app.uid, app.stderr)
 		return app.remoteMCP(ctx, tokens, device, jsonMode)
 	}

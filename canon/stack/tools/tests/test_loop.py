@@ -97,6 +97,18 @@ class LoopText(unittest.TestCase):
                 self.assertIn(line, text.stdout)
 
 
+    def test_piped_help_is_text_and_an_asked_for_json_is_json(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_OUTPUT'}
+        env['FROSTLINE_HOME'] = str(TOOLS_DIR.parent)
+        cmd = [sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'help', 'loop']
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-300:])
+        self.assertFalse(p.stdout.lstrip().startswith('{'), p.stdout[:200])
+        self.assertIn('frostline test flow open-dev.yaml -e DEV_URL=', p.stdout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                           env=dict(env, FROSTLINE_OUTPUT='json'))
+        self.assertEqual(json.loads(p.stdout)['topic'], 'loop')
+
     def test_the_agent_skill_shows_the_check_loop_and_links_to_examples(self):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
         loop = skill.split('## The loop\n', 1)[1].split('## Flows\n', 1)[0]

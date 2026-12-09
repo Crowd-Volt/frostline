@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -227,5 +228,42 @@ func TestTheShippedMatrixManifestIsAccepted(t *testing.T) {
 	}
 	if !extensionManifestPublic(manifest) {
 		t.Fatalf("the front refuses the shipped manifest %q", manifest)
+	}
+}
+
+// TestShippedListsThePublicOnes is what `frostline --help` lists: public manifests with a protected program, in name order, with
+// a printable description.
+func TestShippedListsThePublicOnes(t *testing.T) {
+	trusted := trustedExtensionComponent
+	trustedExtensionComponent = func(int) bool { return true } // the temporary kit stands in for a root-owned /opt
+	t.Cleanup(func() { trustedExtensionComponent = trusted })
+	kit := t.TempDir()
+	shipped := filepath.Join(kit, "libexec", "frostline")
+	if err := os.MkdirAll(shipped, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, manifest := range map[string]string{
+		"zeta":    `{"public":true,"description":"last\u0007 one"}`,
+		"alpha":   `{"public":true,"description":"the first"}`,
+		"private": `{"public":false,"description":"hidden"}`,
+		"noexec":  `{"public":true}`,
+		"open":    `{"public":true,"description":"group writable"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(shipped, name+".ext.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if name != "noexec" {
+			if err := os.WriteFile(filepath.Join(shipped, "frostline-"+name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // an executable fixture needs its execute bit
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Chmod(filepath.Join(shipped, "open.ext.json"), 0o666); err != nil { //nolint:gosec // the refused case
+		t.Fatal(err)
+	}
+	got := Shipped(kit)
+	want := []Listed{{"alpha", "the first"}, {"zeta", "last one"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Shipped = %v; want %v", got, want)
 	}
 }

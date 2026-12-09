@@ -2448,7 +2448,7 @@ def main(argv=None):
         epilog='examples:\n'
                '  frostline setup                 download, check and prepare (about 12 min on a 4-CPU VM)\n'
                '  frostline setup --status        what is installed\n'
-               '  frostline setup --verify --deep re-check every file of the installed runtime\n'
+               '  frostline setup --verify --deep  re-check every file of the installed runtime\n'
                '  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n'
                '  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n'
                '  frostline setup --export /data/fl-state.zst   one file with this machine\'s prepared runtime\n'
@@ -2466,11 +2466,11 @@ def main(argv=None):
     ap.add_argument('--keep-archive', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--keep-work', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--force', action='store_true', help='set the runtime up again even if one is installed')
-    ap.add_argument('--export-image', metavar='FILE', help='canon4.26: write this machine\'s sealed runtime as the kit-pinned '
-                    'read-only squashfs image (needs squashfs-tools) for --import-image on CI hosts')
-    ap.add_argument('--import-image', metavar='FILE', help='canon4.26: set up from a runtime image (- for stdin): no unpack, '
-                    '8.65 GB on disk; mounted read-only; launches run without the shared cache')
-    ap.add_argument('--min-free-gb', type=float, default=None, help='never leave less than this free (default 10; 1 with --import-image)')
+    ap.add_argument('--export-image', metavar='FILE', help='write this machine\'s sealed runtime as the kit-pinned '
+                    'read-only squashfs image (needs squashfs-tools), for setting up CI hosts')
+    # Hidden lab flags (they keep working): --import-image (a runtime image), --runtime-tools*, --runtime-layer, --prewarm-*.
+    ap.add_argument('--import-image', metavar='FILE', help=argparse.SUPPRESS)
+    ap.add_argument('--min-free-gb', type=float, default=None, help='never leave less than this free (default 10; 1 to import an image)')
     ap.add_argument('--jobs', type=int, help=argparse.SUPPRESS)
     ap.add_argument('--connections', type=int, default=4, help=argparse.SUPPRESS)
     ap.add_argument('--base-layer-module', help=argparse.SUPPRESS)
@@ -2483,14 +2483,12 @@ def main(argv=None):
     ap.add_argument('-v', '--verbose', action='store_true', help='show every step')
     ap.add_argument('-q', '--quiet', action='store_true', help='print only the result and errors')
     ap.add_argument('-y', '--yes', action='store_true', help='never ask (setup asks nothing today; accepted for scripts)')
-    ap.add_argument('--runtime-tools', action='store_true', help='lab 4 L4-0066: extract and verify the runtime\'s shared-cache '
-                    'builder and order files for an existing layer (from --runtime-tools-dmg, the runtime DMG)')
-    ap.add_argument('--runtime-tools-dmg', help='with --runtime-tools: the runtime DMG (its files are verified against the pinned manifest)')
-    ap.add_argument('--runtime-layer', help='with --runtime-tools: the published layer (default <cache>/runtimes/<key>)')
+    ap.add_argument('--runtime-tools', action='store_true', help=argparse.SUPPRESS)
+    ap.add_argument('--runtime-tools-dmg', help=argparse.SUPPRESS)
+    ap.add_argument('--runtime-layer', help=argparse.SUPPRESS)
     ap.add_argument('--no-prewarm', action='store_true', help="skip the first launch that does this machine's one-time work")
-    ap.add_argument('--prewarm-app', action='append', default=[], help='canon4.12 (lab 4 L4-0060): also launch this simulator .app '
-                    'once at the end of setup (its own verdicts and readahead record); repeatable')
-    ap.add_argument('--prewarm-variant', default='', help='variant for the prewarm launches (the one later launches use)')
+    ap.add_argument('--prewarm-app', action='append', default=[], help=argparse.SUPPRESS)
+    ap.add_argument('--prewarm-variant', default='', help=argparse.SUPPRESS)
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
     ap.add_argument('--refresh-custody', action='store_true', help=argparse.SUPPRESS)

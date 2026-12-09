@@ -30,8 +30,8 @@ func mcpApp(t *testing.T, state, self string, stdin string) (*frontend, *bytes.B
 
 func TestMCPHelpConnectAndInstall(t *testing.T) {
 	app, stdout, _ := mcpApp(t, t.TempDir(), "/bin/true", "")
-	if code := app.run(t.Context(), []string{"mcp", "--help"}); code != 0 || !strings.HasPrefix(stdout.String(), "usage: frostline mcp [--connect]") ||
-		!strings.Contains(stdout.String(), "--device NAME") || !strings.Contains(stdout.String(), frontdocs.MCPHelp) {
+	if code := app.run(t.Context(), []string{"mcp", "--help"}); code != 0 || !strings.Contains(stdout.String(), "Usage\n  frostline mcp [flags]") ||
+		!strings.Contains(stdout.String(), "--device NAME") || stdout.String() != frontdocs.MCPPage.Render(0, false) {
 		t.Fatalf("help %d %q", code, stdout.String())
 	}
 	app, stdout, _ = mcpApp(t, t.TempDir(), "/bin/true", "")

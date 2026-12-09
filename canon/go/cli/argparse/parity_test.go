@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -45,17 +46,24 @@ func TestPythonParity(t *testing.T) {
 		if err := json.Unmarshal(scanner.Bytes(), &expected); err != nil {
 			t.Fatal(err)
 		}
+		if expected.Help != "" && expected.Name == "" {
+			continue // the root's page is Top, from help_index.json
+		}
 		if expected.Help != "" {
 			helps++
 			spec := catalog.Parser(expected.Name)
 			if spec == nil {
 				t.Fatalf("no grammar for %q", expected.Name)
 			}
-			got := Help(spec, expected.Columns, expected.Advanced)
-			if strings.Join(strings.Fields(got), "") != strings.Join(strings.Fields(expected.Help), "") {
-				helpDrift++
-				if helpDrift <= 5 {
-					t.Logf("%q help width %d advanced %v: %s", expected.Name, expected.Columns, expected.Advanced, firstDifference(got, expected.Help))
+			// The front renders every help page in its own style (helpstyle.go); argparse's page is the inventory: each flag
+			// it shows is on the front's page too, so the restyle drops nothing.
+			got := Help(spec, expected.Columns, expected.Advanced, false)
+			for _, flag := range optionFlags(expected.Help) {
+				if flag != "--help" && flag != "-h" && !regexp.MustCompile(`(^|[\s,\[])`+regexp.QuoteMeta(flag)+`($|[\s,=\]])`).MatchString(got) { // -h/--help: on every page, so on none
+					helpDrift++
+					if helpDrift <= 5 {
+						t.Logf("%q help width %d advanced %v lacks %s", expected.Name, expected.Columns, expected.Advanced, flag)
+					}
 				}
 			}
 			continue
@@ -85,6 +93,23 @@ func TestPythonParity(t *testing.T) {
 	if helpDrift > 0 || errorDrift > 0 || helps == 0 || usageCases == 0 {
 		t.Fail()
 	}
+}
+
+// optionFlags are every spelling of every option row of an argparse page ("  -c, --count N  text": -c and --count).
+func optionFlags(page string) []string {
+	var flags []string
+	for _, line := range strings.Split(page, "\n") {
+		if !strings.HasPrefix(line, "  -") {
+			continue
+		}
+		label, _, _ := strings.Cut(strings.TrimSpace(line), "  ")
+		for _, part := range strings.Split(label, ", ") {
+			if flag, _, _ := strings.Cut(part, " "); strings.HasPrefix(flag, "-") {
+				flags = append(flags, flag)
+			}
+		}
+	}
+	return flags
 }
 
 func firstDifference(got, want string) string {

@@ -181,7 +181,6 @@ class ExtensionDispatch(unittest.TestCase):
     def test_metadata_surfaces_shell_commands(self) -> None:
         from frostline_commands.host import Host
         from frostline_commands.host_reads import doctor
-        from frostline_human import help_lines
 
         shipped = self.executable(self.prefix / 'libexec/frostline')
         shipped.parent.chmod(0o755)
@@ -195,20 +194,13 @@ class ExtensionDispatch(unittest.TestCase):
         self.manifest(shipped.parent / 'frostline-orphan')
         broken = self.executable(shipped.parent, 'frostline-aaa-invalid')
         self.manifest(broken, description=3)
-        ui = SimpleNamespace(c=lambda _style, line: line)
         with mock.patch.object(EXT, 'extension_dir', return_value=shipped.parent), \
                 mock.patch.object(EXT, '_fstat', self.protected_stat):
-            help_rows = help_lines(ui)
-            self.assertIn('Installed extensions', help_rows)
-            workflows = help_rows[help_rows.index('Workflows') + 1:help_rows.index('Agents and CI')]
-            for name in EXT.SHIPPED_WORKFLOWS:
-                matches = [line for line in help_rows if line.startswith(f'  {name} ')]
-                self.assertEqual(len(matches), 1, name)
-                self.assertIn(matches[0], workflows)
-            lines = '\n'.join(help_rows)
-            self.assertIn('Launch with a local packager', lines)
-            self.assertNotIn('\x1b', lines)
-            self.assertEqual([row['name'] for row in CU.help_json(argparse.ArgumentParser())['extensions']], ['custom'])
+            # The human pages are the Go front's (adapters/extension Shipped, TestShippedListsThePublicOnes); help --json is here.
+            rows = CU.help_json(argparse.ArgumentParser())['extensions']
+            self.assertEqual([row['name'] for row in rows], ['custom'])
+            self.assertIn('Launch with a local packager', rows[0]['description'])
+            self.assertNotIn('\x1b', json.dumps(rows))
             host = Host({
                 'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
                 '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},

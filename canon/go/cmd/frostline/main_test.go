@@ -22,6 +22,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
+	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/refusal"
 	"frostline/schema"
@@ -121,14 +122,20 @@ func TestRNHelpIsAnsweredByTheFront(t *testing.T) {
 				exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
 				legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
-			if status := app.run(t.Context(), strings.Fields(line)); status != 0 || !strings.Contains(stdout.String(), "example: frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home") ||
+			if status := app.run(t.Context(), strings.Fields(line)); status != 0 || !strings.Contains(stdout.String(), "Examples\n  frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home") ||
 				!strings.Contains(stdout.String(), "Frostline starts no Metro") || strings.Contains(stdout.String(), "with a local Metro packager") {
 				t.Fatalf("status %d: %s%s", status, stdout.String(), stderr.String())
 			}
 		})
 	}
-	if asksForRNHelp([]string{"rn", "up", "MyApp", "--", "--help"}) || asksForRNHelp([]string{"help", "up"}) || asksForRNHelp([]string{"rn", "up"}) {
-		t.Fatal("not a help request")
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range [][]string{{"rn", "up", "MyApp", "--", "--help"}, {"rn", "up"}} {
+		if frontdocs.Help(&catalog, line, "", false, argparse.Options{}, nil) != "" {
+			t.Fatalf("%q is not a help request", line)
+		}
 	}
 }
 
@@ -329,7 +336,7 @@ func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
 func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"setup", "--status"},
-		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
+		{}, {"--help", "--json"}, {"help", "--json"}, {"help", "status", "--json"}, {"help", "record"}, {"_dispatch", "--", "update"},
 	} {
 		var legacyArgs []string
 		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },

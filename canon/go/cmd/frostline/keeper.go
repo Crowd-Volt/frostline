@@ -5,29 +5,22 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"frostline/cli/frontdocs"
 )
 
-// helpRequested is frostline_cliux.help_requested: any help flag before "--".
-func helpRequested(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			return false
-		}
-		if arg == "-h" || arg == "--help" {
-			return true
-		}
-	}
-	return false
-}
+var helpRequested = frontdocs.HelpRequested
 
 func (app *frontend) printResult(jsonMode bool, result any, human string) int {
+	var err error
 	if jsonMode {
-		if err := json.NewEncoder(app.stdout).Encode(result); err != nil {
-			return writeFailure(app.stderr, err)
-		}
-		return 0
+		err = json.NewEncoder(app.stdout).Encode(result)
+	} else {
+		_, err = fmt.Fprintln(app.stdout, human)
 	}
-	_, _ = fmt.Fprintln(app.stdout, human)
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
 	return 0
 }
 

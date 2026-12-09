@@ -6,40 +6,33 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"slices"
 	"strings"
 
+	"frostline/adapters/extension"
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
-	"frostline/cli/compare"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/remote"
-	"frostline/cli/rn"
 	"frostline/render"
 	"frostline/schema"
 )
 
-// asksForRNHelp is `help rn`, `rn help` and `rn ... --help` (anything after `--` is not a help request). The front answers
-// them from rn.Usage; through a context, contextHelp answers `help rn` first, with the same text.
-func asksForRNHelp(tokens []string) bool {
-	switch {
-	case len(tokens) < 2:
-		return false
-	case tokens[0] == "help":
-		return tokens[1] == "rn"
-	}
-	return tokens[0] == "rn" && (tokens[1] == "help" || helpRequested(tokens[1:]))
-}
-
 // routeContextInfo answers `version` and `help` when a context is chosen: a laptop has no kit, so version shows this front
 // and asks the box for its build, and help lists what a context carries. It reports false for every other command or none.
-func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, contextName string, view render.VersionView, opts argparse.Options) (int, bool) {
+// helpJSON is --json on the line: help is text otherwise, piped or not.
+func (app *frontend) routeContextInfo(
+	ctx context.Context,
+	tokens []string,
+	contextName string,
+	view render.VersionView,
+	opts argparse.Options,
+	helpJSON bool,
+) (int, bool) {
 	command := ""
 	if len(tokens) > 0 {
 		command = tokens[0]
@@ -67,7 +60,9 @@ func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, cont
 			}
 		}
 	}
-	return app.contextHelp(&rc, words, view.JSON, opts), true
+	all := command == "--help-all" || command == "help" && (slices.Contains(tokens, "--all") || slices.Contains(tokens, "--help-all"))
+	opts.Advanced = slices.Contains(tokens, "--help-all")
+	return app.contextHelp(&rc, words, helpJSON, all, opts), true
 }
 
 // contextVersion prints the box's `version` and this front's build; a box that does not answer fails after the front's line.
@@ -107,8 +102,8 @@ func (app *frontend) contextVersion(ctx context.Context, caller remoteCaller, rc
 	return 0
 }
 
-// contextHelp is `help`, `help VERB [ACTION]` and the bare command through a context.
-func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode bool, opts argparse.Options) int {
+// contextHelp is `help`, `help --all`, `help VERB [ACTION]` and the bare command through a context.
+func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode, all bool, opts argparse.Options) int {
 	catalog, err := schema.Commands()
 	if err != nil {
 		return writeFailure(app.stderr, err)
@@ -117,26 +112,16 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 	if host == "" {
 		host = "BOX"
 	}
+	say := func(text string) int { return app.printResult(false, nil, strings.TrimRight(text, "\n")) }
+	if len(words) == 0 && jsonMode {
+		return app.printResult(true, map[string]any{"ok": true, "cmd": "help", "context": rc.Name, "box": frontdocs.ContextVerbs(&catalog),
+			"this_machine": []string{"login", "context", "update", "compare", "rn", "mcp", "version", "help"}}, "")
+	}
 	if len(words) == 0 {
-		return app.laptopHelp(&catalog, rc, host, jsonMode)
+		return say(frontdocs.Laptop(&catalog, rc.Name, rc.URL, host, all, opts))
 	}
-	say := func(text string) int {
-		if _, werr := fmt.Fprintln(app.stdout, strings.TrimRight(text, "\n")); werr != nil {
-			return writeFailure(app.stderr, werr)
-		}
-		return 0
-	}
-	switch words[0] {
-	case "login":
-		return say("usage: " + loginUsage)
-	case "context":
-		return say("usage: " + contextUsage)
-	case "compare":
-		return say(compare.Help)
-	case "rn":
-		return say(rn.Usage)
-	case "mcp":
-		return say(frontdocs.MCPHelp)
+	if page := frontdocs.Front(words[0]); page != nil {
+		return say(page.Render(opts.Columns, opts.Color))
 	}
 	if !catalog.Owns(words[0]) {
 		return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage,
@@ -156,51 +141,14 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 	return say(parsed.Help)
 }
 
-// contextVerbs are the catalog's verbs a context sends to the box. It is derived from the same rule that refuses the
-// others, so the list cannot drift from what runs.
-func contextVerbs(catalog *schema.Catalog) []string {
-	var verbs []string
-	for name := range catalog.Verbs {
-		if strings.HasPrefix(name, "_") || strings.Contains(name, " ") || name == "version" {
-			continue
+// shippedRows lists the extensions the kit ships that the front would run, for the help pages.
+func shippedRows(catalog *schema.Catalog, kit string) func() []argparse.Row {
+	return func() (rows []argparse.Row) {
+		for _, listed := range extension.Shipped(kit) {
+			if namedDevice(listed.Name, 40) && !catalog.Owns(listed.Name) {
+				rows = append(rows, argparse.Row{Label: listed.Name, Text: listed.Description})
+			}
 		}
-		if status, known := schema.CoreRoute(name); known && (status == schema.RouteCore || status == schema.RoutePublic) {
-			verbs = append(verbs, name)
-		}
+		return rows
 	}
-	slices.Sort(verbs)
-	return verbs
-}
-
-func (app *frontend) laptopHelp(catalog *schema.Catalog, rc *remote.Resolved, host string, jsonMode bool) int {
-	verbs := contextVerbs(catalog)
-	if jsonMode {
-		encodeErr := json.NewEncoder(app.stdout).Encode(struct {
-			Command string   `json:"cmd"`
-			Context string   `json:"context"`
-			Local   []string `json:"this_machine"`
-			Box     []string `json:"box"`
-			OK      bool     `json:"ok"`
-		}{"help", rc.Name, []string{"login", "context", "update", "compare", "rn", "mcp", "version", "help"}, verbs, true})
-		if encodeErr != nil {
-			return writeFailure(app.stderr, encodeErr)
-		}
-		return 0
-	}
-	var text strings.Builder
-	fmt.Fprintf(&text, frontdocs.LaptopHeader, rc.Name, rc.URL)
-	line := " "
-	for _, verb := range verbs {
-		if len(line)+1+len(verb) > frontdocs.LaptopWidth {
-			text.WriteString(line + "\n")
-			line = " "
-		}
-		line += " " + verb
-	}
-	text.WriteString(line + "\n")
-	fmt.Fprintf(&text, frontdocs.LaptopFooter, host)
-	if _, err := io.WriteString(app.stdout, text.String()); err != nil {
-		return writeFailure(app.stderr, err)
-	}
-	return 0
 }

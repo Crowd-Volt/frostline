@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"frostline/cli/argparse"
 )
 
 // Verdicts of a step and of a compare.
@@ -124,30 +126,36 @@ func Parse(rest []string) (*Options, *Error) {
 	return o, nil
 }
 
-// Help is `frostline compare --help`.
-const Help = `usage: frostline compare --base-app PATH.app --head-app PATH.app --flow FILE.yaml [options]
-
-Run one flow on two simulator builds of your app and report what changed, step by step: rows that were added, removed or moved,
-and the parts of the picture that differ. The base runs twice and the head once; what differs between the two base runs is noise
-and is left out. It runs as you and adds no privilege; over a context the builds go up and the pictures come back as for any call.
-
-options:
-  --base-app PATH.app   base simulator .app bundle
-  --head-app PATH.app   head simulator .app bundle
-  --flow FILE.yaml      Maestro flow file to run on both builds
-  --out DIR             where the pictures and the result go (default frostline-compare-NAME-BASE-HEAD)
-  --approve FILE        a JSON or YAML list of {step, region?, labels?} a reviewer accepted: those changes report approved and do not fail
-  --report-only         always exit 0; the report and result say what changed
-  --pixels measured|off measured: pictures compared with the noise between the two base runs left out; off: rows only
-  --head-ready TEXT     the label the head shows when it is ready, before the flow starts on the head build
-  --deadline S          stop between passes after S wall seconds with error "timeout" (exit 5); --timeout is the same option
-
-exit codes: 0 same (or every change approved, or --report-only), 41 changed, 11 the flow failed, 40 infrastructure, 5 --deadline passed,
-  2 usage, 130 interrupted with Ctrl-C (the passes done so far stay in --out)
-
-limits: the builds are not copied: the three passes run whatever is at --base-app and --head-app then, so do not rebuild while it runs.
-  A file only its owner can read (mode 0600) inside a bundle or the flow's tree is left out of what goes up.
-
-examples:
-  frostline compare --base-app build/Base.app --head-app build/Head.app --flow login.yaml
-`
+// HelpPage is `frostline compare --help` and `frostline help compare`.
+var HelpPage = argparse.Page{
+	Summary: "Compare two builds of your app",
+	Body: "Runs one flow on two simulator builds and reports what changed, step by step: rows added, removed or moved, " +
+		"and the parts of the picture that differ. The base runs twice and the head once; what differs between the two " +
+		"base runs is noise and is left out. It runs as you; over a context the builds go up and the pictures come back.",
+	Usage: []string{"frostline compare --base-app PATH.app --head-app PATH.app --flow FILE.yaml [flags]"},
+	Sections: []argparse.Section{
+		{Title: "Flags", Rows: []argparse.Row{
+			{Label: "--base-app PATH.app", Text: "the base simulator build"},
+			{Label: "--head-app PATH.app", Text: "the head simulator build"},
+			{Label: "--flow FILE.yaml", Text: "the Maestro flow to run on both"},
+			{Label: "--out DIR", Text: "where the pictures and the result go (default frostline-compare-NAME-BASE-HEAD)"},
+			{Label: "--approve FILE", Text: "a JSON or YAML list of {step, region?, labels?} a reviewer accepted: those changes pass"},
+			{Label: "--report-only", Text: "always exit 0; the report says what changed"},
+			{Label: "--pixels measured|off", Text: "measured compares pictures without the base runs' noise; off compares rows only"},
+			{Label: "--head-ready TEXT", Text: "the label the head build shows when it is ready"},
+			{Label: "--deadline SECONDS", Text: "stop between passes after this many wall seconds (exit 5); --timeout is the same"},
+		}},
+		{Title: "Exit codes", Rows: []argparse.Row{
+			{Label: "0", Text: "the same (or every change approved, or --report-only)"},
+			{Label: "41", Text: "changed"},
+			{Label: "11", Text: "the flow failed"},
+			{Label: "40", Text: "infrastructure"},
+			{Label: "5", Text: "--deadline passed"},
+			{Label: "2", Text: "usage"},
+			{Label: "130", Text: "interrupted with Ctrl-C (the passes done stay in --out)"},
+		}},
+		{Title: "Limits", Text: "The builds are not copied: the passes run whatever is at --base-app and --head-app, so do " +
+			"not rebuild while it runs. A file only its owner can read (mode 0600) in a bundle or the flow's folder stays here."},
+	},
+	Examples: []string{"frostline compare --base-app build/Base.app --head-app build/Head.app --flow login.yaml"},
+}

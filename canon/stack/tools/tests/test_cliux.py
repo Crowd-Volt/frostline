@@ -178,12 +178,7 @@ class Help(unittest.TestCase):
         code, out, _ = run('help', 'tap', '--json')
         self.assertEqual([v['name'] for v in json.loads(out)['verbs']], ['tap'])
 
-    def test_help_all_lists_every_verb(self):   # DOGFOOD-1 #7
-        code, out, _ = run('help', '--all')
-        self.assertEqual(code, 0)
-        for verb in ('state', 'record', 'relaunch', 'device', 'wait', 'down', 'status', 'mcp', 'setup'):
-            self.assertRegex(out, r'(?m)^  %s\s+\S' % verb)
-        self.assertNotIn('prewarm', out)
+    def test_help_json_gives_every_verb_a_summary(self):   # DOGFOOD-1 #7; the human help --all is the Go front's (help_style_test.go)
         code, out, _ = run('help', '--json')
         self.assertEqual([v['name'] for v in json.loads(out)['verbs'] if not v.get('summary')], [])
 

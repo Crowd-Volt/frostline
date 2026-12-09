@@ -57,6 +57,18 @@ class FirstHour(unittest.TestCase):
         for st in CU.FIRST_HOUR:
             self.assertIn(st['cli'], text)
 
+    def test_piped_help_is_text_and_an_asked_for_json_is_json(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_OUTPUT'}
+        env['FROSTLINE_HOME'] = str(TOOLS_DIR.parent)
+        cmd = [sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'help', 'first-hour']
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-300:])
+        self.assertFalse(p.stdout.lstrip().startswith('{'), p.stdout[:200])
+        self.assertIn(CU.FIRST_HOUR[0]['cli'], p.stdout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                           env=dict(env, FROSTLINE_OUTPUT='json'))
+        self.assertEqual(json.loads(p.stdout)['topic'], 'first-hour')
+
     def test_the_agent_skill_points_to_the_first_hour_walkthrough(self):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
         self.assertIn('frostline help first-hour', skill)

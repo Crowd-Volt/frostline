@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -16,7 +15,6 @@ import (
 	"frostline/api/mcp"
 	"frostline/api/wire"
 	"frostline/cli/callerio"
-	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/machine"
 	"frostline/codemode"
@@ -30,10 +28,6 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 		return writeFailure(app.stderr, errInternalUsage)
 	}
 	words := tokens[1:]
-	if helpRequested(words) {
-		_, _ = fmt.Fprint(app.stdout, frontdocs.MCPHelp)
-		return 0
-	}
 	options, problem := parseMCP(words)
 	if problem != "" {
 		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage,

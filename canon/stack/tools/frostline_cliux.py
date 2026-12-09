@@ -524,25 +524,6 @@ SUMMARIES = {
 }
 
 
-def help_all(p):
-    """every public verb with one line (frostline help --all): the short `frostline help` lists only the common ones"""
-    import frostline_ext as EXT
-
-    sub = _sub(p)
-    summaries = {ca.dest: ca.help for ca in (sub._choices_actions if sub is not None else [])}
-    rows = []
-    for name in sorted(list(public_verbs(p)) + list(EXTRA_VERBS)):
-        s = EXTRA_VERBS.get(name) or summaries.get(name) or SUMMARIES.get(name) or ''
-        if s is argparse.SUPPRESS:
-            s = SUMMARIES.get(name, '')
-        rows.append((name, ' '.join(str(s).split())))
-    w = max(len(n) for n, _ in rows)
-    lines = ['frostline: every verb (%d). `frostline VERB --help` has options and examples; `frostline help --json` is the same for agents.' % len(rows), '']
-    lines += ['  %s  %s' % (n.ljust(w), s[:150]) for n, s in rows]
-    lines += ['', 'also: --device NAME anywhere on the line picks the device; --json prints one JSON object.']
-    return lines + EXT.extension_help()
-
-
 GLOBAL_FLAGS = [
     {'flags': ['--json'], 'help': 'one JSON object on stdout (the default when stdout is not a terminal)'},
     {'flags': ['--device'], 'value': 'NAME', 'help': 'run the verb against this device (or FROSTLINE_DEVICE); `up --device auto` takes a free one'},

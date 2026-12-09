@@ -121,11 +121,11 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
 	for want, argv := range map[string][]string{
-		"usage: frostline tap":         {"help", "tap"},
-		"usage: frostline device":      {"help", "device"},
-		"usage: frostline doctor":      {"help", "doctor"},
-		"usage: frostline net":         {"help", "net"},
-		"usage: frostline login":       {"help", "login"},
+		"Usage\n  frostline tap":       {"help", "tap"},
+		"Usage\n  frostline device":    {"help", "device"},
+		"Usage\n  frostline doctor":    {"help", "doctor"},
+		"Usage\n  frostline net":       {"help", "net"},
+		"Usage\n  frostline login":     {"help", "login"},
 		"sudo frostline team add NAME": {"help", "team"},
 	} {
 		if code := r.run(t, argv...); code != 0 || !strings.Contains(r.stdout.String(), want) {
@@ -153,11 +153,12 @@ func TestDeviceListRunsThroughAContext(t *testing.T) {
 	}
 }
 
-// Without a context nothing changes: help is the box's own.
+// Without a context help is the box's own: the front renders the box's page and nothing is sent anywhere.
 func TestHelpWithoutAContextStaysLocal(t *testing.T) {
 	r := newRig(t, "")
-	if code := r.run(t, "help"); code != 99 || *r.local != 1 {
-		t.Fatalf("%d, %d local: %s", code, *r.local, r.stdout)
+	if code := r.run(t, "help"); code != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "Look and touch\n  look ") ||
+		strings.Contains(r.stdout.String(), "On this machine") {
+		t.Fatalf("%d, %d sent: %s", code, r.got.n, r.stdout)
 	}
 }
 
@@ -187,5 +188,32 @@ func TestVersionRefusesAnOptionItDoesNotHave(t *testing.T) {
 		if code := r.run(t, "version", "--deadline", "9", "--json"); context && code != 0 {
 			t.Errorf("context %v: version --deadline answered %d %s %s", context, code, r.stdout, r.stderr)
 		}
+	}
+}
+
+// Through a context `help --all` lists every command the context carries, not only the short page's groups.
+func TestHelpAllThroughAContextListsTheBoxCommands(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	for _, flag := range []string{"--all", "--help-all"} {
+		r.stdout.Reset()
+		if code := r.run(t, "help", flag); code != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "\n  relaunch ") ||
+			!strings.Contains(r.stdout.String(), "\n  login ") || strings.Contains(r.stdout.String(), "Look and touch") {
+			t.Fatalf("help %s: %d, %d sent: %s", flag, code, r.got.n, r.stdout)
+		}
+	}
+}
+
+// Through a context help is text when piped too; only --json on the line makes it JSON.
+func TestPipedHelpThroughAContextIsText(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	r.app.getenv = func(string) string { return "" } // no FROSTLINE_OUTPUT and no terminal: calls answer JSON
+	if code := r.run(t, "help"); code != 0 || strings.HasPrefix(r.stdout.String(), "{") || !strings.Contains(r.stdout.String(), "On this machine") {
+		t.Fatalf("%d: %s", code, r.stdout)
+	}
+	r.stdout.Reset()
+	if code := r.run(t, "help", "--json"); code != 0 || !strings.HasPrefix(r.stdout.String(), "{") {
+		t.Fatalf("--json: %d: %s", code, r.stdout)
 	}
 }

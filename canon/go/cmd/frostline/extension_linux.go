@@ -14,7 +14,7 @@ import (
 
 func runExtension(call *extensionCall) (int, bool) {
 	name := call.argv[0]
-	if !namedDevice(name, 40) || reservedExtension(name) {
+	if !namedDevice(name, 40) {
 		return 0, false
 	}
 	path, fd, why := extension.Resolve(call.kit, name, extensionSearchPath(call.member, os.Getenv("PATH")))

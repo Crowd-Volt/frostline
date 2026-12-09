@@ -1265,7 +1265,7 @@
    ],
    "cli": {
     "prog": "frostline up",
-    "description": "Launch an app. The result includes wall seconds for preparation, device boot, app install, launch, first frame and settling, plus this launch’s cache admission. Unknown phases are null.",
+    "description": "The result includes wall seconds for preparation, device boot, app install, launch, first frame and settling, plus this launch’s cache admission. Unknown phases are null.",
     "epilog": "examples:\n  frostline up \"Ice Cubes\"            an added app, by name\n  frostline up settings                iOS Settings (no app needed)\n  frostline up --app /path/to/MyApp.app\n  frostline up MyApp --appearance dark\n  frostline up MyApp --json    (agents: one JSON object)\n  frostline up --help-all           every option, including diagnostics",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
@@ -1446,7 +1446,7 @@
      "nargs": null,
      "default": 240,
      "required": false,
-     "help": null,
+     "help": "wait, default 240",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -1847,7 +1847,7 @@
      "nargs": null,
      "default": 120,
      "required": false,
-     "help": null,
+     "help": "wait, default 120",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -2634,7 +2634,7 @@
      "default": null,
      "required": false,
      "help": "the label to tap, a ref (@e2~s1), or the point's X",
-     "metavar": null,
+     "metavar": "TARGET",
      "const": null,
      "reach": "none"
     },
@@ -2647,7 +2647,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "the point's Y",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -2917,13 +2917,13 @@
      {"title": "positional arguments", "description": null, "members": [1, 2]},
      {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 20]},
      {
-      "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
-      "description": null,
+      "title": "expect",
+      "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
       "members": [11, 12, 13, 14, 15, 16]
      },
      {
-      "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
-      "description": null,
+      "title": "settle",
+      "description": "Returns once the screen has changed and is still (--no-settle: once delivered).",
       "members": [17, 18, 19]
      }
     ],
@@ -3054,7 +3054,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "the text (or --secret)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3082,7 +3082,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": null,
+     "help": "keys or paste",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3096,7 +3096,7 @@
      "nargs": 0,
      "default": true,
      "required": false,
-     "help": null,
+     "help": "no read-back",
      "metavar": null,
      "const": false,
      "reach": "none"
@@ -3324,13 +3324,13 @@
      {"title": "positional arguments", "description": null, "members": [1, 2]},
      {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 19]},
      {
-      "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
-      "description": null,
+      "title": "expect",
+      "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
       "members": [12, 13]
      },
      {
-      "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
-      "description": null,
+      "title": "settle",
+      "description": "Returns once the screen has changed and is still (--no-settle: once delivered).",
       "members": [14, 15, 16, 17, 18]
      }
     ],
@@ -3447,7 +3447,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "start x",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3461,7 +3461,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "start y",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3475,7 +3475,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "end x",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3489,7 +3489,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "end y",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -3703,13 +3703,13 @@
      {"title": "positional arguments", "description": null, "members": [1, 2, 3, 4, 5]},
      {"title": "options", "description": null, "members": [0, 6, 7, 8, 9, 10, 18]},
      {
-      "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
-      "description": null,
+      "title": "expect",
+      "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
       "members": [11, 12]
      },
      {
-      "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
-      "description": null,
+      "title": "settle",
+      "description": "Returns once the screen has changed and is still (--no-settle: once delivered).",
       "members": [13, 14, 15, 16, 17]
      }
     ],
@@ -3825,7 +3825,7 @@
      "default": null,
      "required": false,
      "help": "a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left); back goes back one screen (the navigation bar's back button, else the edge swipe)",
-     "metavar": null,
+     "metavar": "KEY",
      "const": null,
      "reach": "none"
     },
@@ -3838,7 +3838,7 @@
      "nargs": null,
      "default": 1,
      "required": false,
-     "help": null,
+     "help": "press it N times (default 1)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -4038,13 +4038,13 @@
      {"title": "positional arguments", "description": null, "members": [1]},
      {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 15]},
      {
-      "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
-      "description": null,
+      "title": "expect",
+      "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
       "members": [8, 9]
      },
      {
-      "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
-      "description": null,
+      "title": "settle",
+      "description": "Returns once the screen has changed and is still (--no-settle: once delivered).",
       "members": [10, 11, 12, 13, 14]
      }
     ],
@@ -4313,13 +4313,13 @@
      {"title": "positional arguments", "description": null, "members": [1, 2]},
      {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 11]},
      {
-      "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
-      "description": null,
+      "title": "expect",
+      "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
       "members": [8, 9]
      },
      {
-      "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
-      "description": null,
+      "title": "settle",
+      "description": "Returns once the screen has changed and is still (--no-settle: once delivered).",
       "members": [10]
      }
     ],
@@ -5016,7 +5016,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": null,
+     "help": "JS only",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -5759,7 +5759,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": null,
+     "help": "the http(s) URL to request",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -5773,7 +5773,7 @@
      "nargs": null,
      "default": "GET",
      "required": false,
-     "help": null,
+     "help": "GET or HEAD",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -5810,7 +5810,7 @@
    "cli": {
     "prog": "frostline net probe",
     "description": null,
-    "epilog": "origins the probe reaches:\n  public hosts the app has already reached, with no setup.\n  private, loopback, link-local and tailnet hosts (10/8, 172.16/12, 192.168/16, 100.64.0.0/10, fd7a:115c:a1e0::/48):\n    only when the box administrator lists the exact origin, one line each, in /etc/frostline/probe-origins\n    (a root-owned file in a root-owned directory, no group or world write). A tailnet host on another machine\n    needs the line, e.g. https://laptop.example.ts.net:8447\n  never: cloud metadata, 100.100.100.0/24 (Tailscale's services) and this box's own tailnet addresses, even when listed.\n    To reach a backend on the box, run it where you run the client and use frostline net forward PORT.",
+    "epilog": "origins the probe reaches:\n  public hosts the app has already reached, with no setup.\n  private, loopback, link-local and tailnet hosts (10/8, 172.16/12,\n    192.168/16, 100.64.0.0/10, fd7a:115c:a1e0::/48): only if the box admin\n    lists the exact origin, one per line, in /etc/frostline/probe-origins\n    (root-owned, no group or world write): https://laptop.example.ts.net:8447\n  never, even when listed: cloud metadata, 100.100.100.0/24, own tailnet IPs.\nFor a backend on the box, run frostline net forward PORT where the client is.",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -7080,7 +7080,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": null,
+     "help": "the URL to open (a custom scheme or https)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8408,7 +8408,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": null,
+     "help": "where a previous page ended",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8422,7 +8422,7 @@
      "nargs": null,
      "default": 25,
      "required": false,
-     "help": null,
+     "help": "at most N (default 25)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8518,7 +8518,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": null,
+     "help": "the artifact id (artifacts list)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8532,7 +8532,7 @@
      "nargs": null,
      "default": 0,
      "required": false,
-     "help": null,
+     "help": "first byte (default 0)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8546,7 +8546,7 @@
      "nargs": null,
      "default": 65536,
      "required": false,
-     "help": null,
+     "help": "how many",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -9420,7 +9420,7 @@
      "nargs": "...",
      "default": null,
      "required": true,
-     "help": null,
+     "help": "the program's arguments (after --)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -12218,7 +12218,7 @@
    "impl": "python",
    "parser": "frostline.parser",
    "json": "global",
-   "human": "frostline_human.help_lines",
+   "human": "go:cli/frontdocs/route.go:Help",
    "guard": {
     "device_gate": "exempt",
     "screen": false,
@@ -12421,7 +12421,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": null,
+     "help": "the artifact id (artifacts list)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -12590,7 +12590,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": null,
+     "help": "the device the server drives (default: FROSTLINE_DEVICE)",
      "metavar": null,
      "const": null,
      "reach": "device"
@@ -12752,7 +12752,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": null,
+     "help": "start or stop the export, or read it: timeline, analyze, stutter",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -14412,7 +14412,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "canon4.26: write this machine's sealed runtime as the kit-pinned read-only squashfs image (needs squashfs-tools) for --import-image on CI hosts",
+     "help": "write this machine's sealed runtime as the kit-pinned read-only squashfs image (needs squashfs-tools), for setting up CI hosts",
      "metavar": "FILE",
      "const": null,
      "reach": "none"
@@ -14426,7 +14426,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "canon4.26: set up from a runtime image (- for stdin): no unpack, 8.65 GB on disk; mounted read-only; launches run without the shared cache",
+     "help": "==SUPPRESS==",
      "metavar": "FILE",
      "const": null,
      "reach": "none"
@@ -14440,7 +14440,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "never leave less than this free (default 10; 1 with --import-image)",
+     "help": "never leave less than this free (default 10; 1 to import an image)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -14622,7 +14622,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "lab 4 L4-0066: extract and verify the runtime's shared-cache builder and order files for an existing layer (from --runtime-tools-dmg, the runtime DMG)",
+     "help": "==SUPPRESS==",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -14636,7 +14636,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "with --runtime-tools: the runtime DMG (its files are verified against the pinned manifest)",
+     "help": "==SUPPRESS==",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -14650,7 +14650,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "with --runtime-tools: the published layer (default <cache>/runtimes/<key>)",
+     "help": "==SUPPRESS==",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -14678,7 +14678,7 @@
      "nargs": null,
      "default": [],
      "required": false,
-     "help": "canon4.12 (lab 4 L4-0060): also launch this simulator .app once at the end of setup (its own verdicts and readahead record); repeatable",
+     "help": "==SUPPRESS==",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -14692,7 +14692,7 @@
      "nargs": null,
      "default": "",
      "required": false,
-     "help": "variant for the prewarm launches (the one later launches use)",
+     "help": "==SUPPRESS==",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -14758,7 +14758,7 @@
    "cli": {
     "prog": "frostline setup",
     "description": "Get the iOS 26.5 simulator runtime from Apple, check every file, and prepare this machine to run apps.",
-    "epilog": "examples:\n  frostline setup                 download, check and prepare (about 12 min on a 4-CPU VM)\n  frostline setup --status        what is installed\n  frostline setup --verify --deep re-check every file of the installed runtime\n  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n  frostline setup --export /data/fl-state.zst   one file with this machine's prepared runtime\n  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n",
+    "epilog": "examples:\n  frostline setup                 download, check and prepare (about 12 min on a 4-CPU VM)\n  frostline setup --status        what is installed\n  frostline setup --verify --deep  re-check every file of the installed runtime\n  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n  frostline setup --export /data/fl-state.zst   one file with this machine's prepared runtime\n  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -14948,7 +14948,7 @@
      "nargs": 0,
      "default": false,
      "required": true,
-     "help": null,
+     "help": "a logic-test bundle with the device's XCTest agent",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -14962,7 +14962,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": null,
+     "help": "the .xctest bundle, or its .xctestrun",
      "metavar": null,
      "const": null,
      "io_kind": "test-bundle",
@@ -14977,7 +14977,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": null,
+     "help": "the .xctestrun file (default: TARGET when it is one)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -15034,7 +15034,7 @@
      "nargs": null,
      "default": 900,
      "required": false,
-     "help": null,
+     "help": "seconds before the run is stopped (default 900)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -15048,7 +15048,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": null,
+     "help": "start a device with APP first (default settings)",
      "metavar": "APP",
      "const": "settings",
      "reach": "none"
@@ -15147,7 +15147,7 @@
      "nargs": null,
      "default": 2,
      "required": false,
-     "help": "lab 3 v62: relaunch up to N times in a row when an iteration started no new test",
+     "help": "relaunch up to N times in a row when an iteration started no new test",
      "metavar": "N",
      "const": null,
      "reach": "none"

@@ -265,7 +265,7 @@ func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
 		launched := false
 		app.legacy = func(string, []string) int { launched = true; return 1 }
 		code := app.run(context.Background(), argv)
-		want := "usage: frostline"
+		want := "Usage\n  frostline"
 		if len(argv) > 1 {
 			want += " " + argv[1]
 		}

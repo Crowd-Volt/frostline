@@ -103,7 +103,7 @@ def spawn_grammar(ap: argparse.ArgumentParser) -> None:
                     help='kill the tool after S seconds (exit 124), 1 to 7200 (default %d)' % DEFAULT_TIMEOUT_S)
     ap.add_argument('--check', action='store_true', help='exit 0 when a device is up and ready to run a tool, 125 when not')
     ap.add_argument('program', nargs='?', help='a runtime path, or a file below a --same-path folder')
-    ap.add_argument('args', nargs=argparse.REMAINDER)
+    ap.add_argument('args', nargs=argparse.REMAINDER, help="the program's arguments (after --)")
 
 
 def spawn_args(argv: list[str]) -> argparse.Namespace:
@@ -965,14 +965,14 @@ def same_path_specs(root, testroot, aliases, extra, scan=None):
 
 def test_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog='frostline test xctest --headless')
-    ap.add_argument('--headless', action='store_true', required=True)
-    ap.add_argument('target')
-    ap.add_argument('--xctestrun')
+    ap.add_argument('--headless', action='store_true', required=True, help="a logic-test bundle with the device's XCTest agent")
+    ap.add_argument('target', help='the .xctest bundle, or its .xctestrun')
+    ap.add_argument('--xctestrun', help='the .xctestrun file (default: TARGET when it is one)')
     ap.add_argument('--target', dest='target_name', help='TestTarget (BlueprintName) when the .xctestrun has several')
     ap.add_argument('--only', action='append', default=[], help='Class or Class/method (repeatable): xctest -XCTest')
     ap.add_argument('--junit', help='JUnit XML output path')
-    ap.add_argument('--timeout', type=float, default=900)
-    ap.add_argument('--up', nargs='?', const='settings', metavar='APP')
+    ap.add_argument('--timeout', type=float, default=900, help='seconds before the run is stopped (default 900)')
+    ap.add_argument('--up', nargs='?', const='settings', metavar='APP', help='start a device with APP first (default settings)')
     ap.add_argument('--json', action='store_true', help='the summary JSON (exec + results) as the last stderr line')
     ap.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
                     help='lab 3 v58: also show this host directory at its own path (e.g. the project source directory a test reads)')
@@ -982,7 +982,7 @@ def test_args(argv: list[str]) -> argparse.Namespace:
                     'stopped and counts as crashed; the run relaunches with the tests not yet run (0 = off)')
     ap.add_argument('--max-iterations', type=int, default=6, help='lab 3 v58: relaunches after a crash or hang')
     ap.add_argument('--no-progress-retries', type=int, default=2, metavar='N',
-                    help='lab 3 v62: relaunch up to N times in a row when an iteration started no new test')
+                    help='relaunch up to N times in a row when an iteration started no new test')
     ap.add_argument('--keep-products', action='store_true', help=argparse.SUPPRESS)   # hosted runs only (no copy here)
     ap.add_argument('--staged', metavar='DIR', help=argparse.SUPPRESS)   # the core's private copy of the products: the inputs are in it already
     return ap.parse_args(argv)

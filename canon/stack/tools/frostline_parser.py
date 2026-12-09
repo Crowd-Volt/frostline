@@ -23,12 +23,12 @@ _REGISTERED_NAMES = {
 
 NET_PROBE_HELP = """origins the probe reaches:
   public hosts the app has already reached, with no setup.
-  private, loopback, link-local and tailnet hosts (10/8, 172.16/12, 192.168/16, 100.64.0.0/10, fd7a:115c:a1e0::/48):
-    only when the box administrator lists the exact origin, one line each, in /etc/frostline/probe-origins
-    (a root-owned file in a root-owned directory, no group or world write). A tailnet host on another machine
-    needs the line, e.g. https://laptop.example.ts.net:8447
-  never: cloud metadata, 100.100.100.0/24 (Tailscale's services) and this box's own tailnet addresses, even when listed.
-    To reach a backend on the box, run it where you run the client and use frostline net forward PORT."""
+  private, loopback, link-local and tailnet hosts (10/8, 172.16/12,
+    192.168/16, 100.64.0.0/10, fd7a:115c:a1e0::/48): only if the box admin
+    lists the exact origin, one per line, in /etc/frostline/probe-origins
+    (root-owned, no group or world write): https://laptop.example.ts.net:8447
+  never, even when listed: cloud metadata, 100.100.100.0/24, own tailnet IPs.
+For a backend on the box, run frostline net forward PORT where the client is."""
 
 
 class Examples(TypedDict):
@@ -187,8 +187,10 @@ def build_parser(
             formatter_class=argparse.RawDescriptionHelpFormatter,
             epilog=NET_PROBE_HELP,
         )
-        probe.add_argument("url")
-        probe.add_argument("--method", choices=("GET", "HEAD"), default="GET")
+        probe.add_argument("url", help="the http(s) URL to request")
+        probe.add_argument(
+            "--method", choices=("GET", "HEAD"), default="GET", help="GET or HEAD"
+        )
         probe.add_argument(
             "--contains",
             help="look for this UTF-8 text in the first 64 KiB of a GET response",
@@ -271,7 +273,7 @@ def build_parser(
             help="open a URL on the selected device and capture a fresh presentation",
             **ex("frostline device open-url 'myapp://fixture/list'"),
         )
-        link.add_argument("url")
+        link.add_argument("url", help="the URL to open (a custom scheme or https)")
         link.add_argument(
             "--wait",
             metavar="S",

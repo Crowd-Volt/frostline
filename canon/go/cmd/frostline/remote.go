@@ -89,8 +89,8 @@ func (app *frontend) openStore(create bool) (*remote.Store, error) {
 
 // routeContexts answers `login` and `context`, which belong to the laptop front and never reach a box.
 func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMode bool) (int, bool) {
-	if len(tokens) == 0 || (tokens[0] != "login" && tokens[0] != "context") {
-		return 0, false
+	if len(tokens) == 0 || (tokens[0] != "login" && tokens[0] != "context") || helpRequested(tokens[1:]) {
+		return 0, false // help: cli/frontdocs writes the page
 	}
 	usage := loginUsage
 	if tokens[0] == "context" {
@@ -98,10 +98,6 @@ func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMod
 	}
 	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
 		return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, 2), true
-	}
-	if helpRequested(tokens[1:]) {
-		_, _ = fmt.Fprintln(app.stdout, "usage: "+usage)
-		return 0, true
 	}
 	if !app.contextsAllowed() {
 		return fail(render.ClientPermission, contextsRefused, usage)

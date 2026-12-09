@@ -138,7 +138,7 @@ func TestCompareRefusesWhatItShouldBeforeAnyCall(t *testing.T) {
 func TestCompareHelpNeedsNoCoreAndNoAccount(t *testing.T) {
 	for _, argv := range [][]string{{"compare", "--help"}, {"compare", "-h"}, {"help", "compare"}} {
 		app, stdout, _ := compareApp(t, 0, nil)
-		if code := app.run(t.Context(), argv); code != 0 || !strings.Contains(stdout.String(), "usage: frostline compare --base-app") {
+		if code := app.run(t.Context(), argv); code != 0 || !strings.Contains(stdout.String(), "Usage\n  frostline compare --base-app") {
 			t.Errorf("%v: %d %q", argv, code, stdout)
 		}
 	}

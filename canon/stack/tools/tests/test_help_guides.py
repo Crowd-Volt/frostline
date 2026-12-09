@@ -33,11 +33,18 @@ class Guides(unittest.TestCase):
         for gone in ('What ships in which release', 'Watch the device live', 'A shared box', 'Update and roll back'):
             self.assertNotIn(gone, skill)
 
-    def test_help_topic_prints_the_guide_then_the_verb(self):
+    def test_help_topic_prints_the_guide_then_where_the_verb_page_is(self):
         rc, out, _ = cli('help', 'motion')
         self.assertEqual(rc, 0)
-        self.assertIn('frostline motion stop', out.split('usage:')[0])
-        self.assertIn('usage:', out)
+        self.assertIn('frostline motion stop', out)
+        self.assertTrue(out.rstrip().endswith('Usage\n  frostline motion --help   (its flags and examples)'), out[-200:])
+
+    def test_the_front_sends_every_guide_topic_here(self) -> None:
+        """help_index.json's guides are the topics the Go front leaves to this CLI (`help NAME` is the guide, not the page)."""
+        import frostline_skill as SK
+
+        index = json.loads((HERE.parents[1] / 'go/schema/help_index.json').read_text())
+        self.assertEqual(sorted(index['guides']), sorted(SK.GUIDE_TOPICS))
 
     def test_topics_that_are_not_verbs(self):
         rc, out, _ = cli('help', 'releases', '--json')

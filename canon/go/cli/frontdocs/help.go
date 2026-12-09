@@ -6,83 +6,54 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	"frostline/cli/argparse"
 )
 
-// The texts of a laptop's help through a context. LaptopHeader takes the context's name and URL, LaptopFooter the box's host.
-const (
-	LaptopHeader = `frostline through the context %s (%s): devices run on the box; files you name are uploaded from this machine.
-
-On this machine:
-  login        log in to a box (an invite, or a URL with its pin and a token)
-  context      ls | use NAME | rm NAME: the boxes this machine has logged in to
-  update       replace this front with the build the box pins
-  compare      compare two builds or runs
-  net forward  let the box's device reach a service on this machine (Metro, a backend); net status lists them
-  rn           React Native: run this machine's Metro for a device
-  mcp          the MCP server for the agents on this machine; mcp install adds it to them, mcp skill installs the agent skill
-  version      this front and the box's build
-  help         this list; help VERB shows a verb's flags
-
-On your devices on the box:
-`
-	LaptopFooter = `
-Every other command is box-only for now: run it over ssh (ssh YOU@%s frostline COMMAND).
-help team: setting up a teammate, and what a context does not carry yet.
-`
-	LaptopWidth = 100
-)
-
-// MCPHelp is `frostline mcp --help`, on a box and through a context.
-const MCPHelp = `usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
-       frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]
-       frostline mcp call TOOL [JSON-OBJECT]
-       frostline mcp skill [--install [--dir DIR] | --refresh | --print]
-
-Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
-The server serves this build's agent skill: the skill://frostline/SKILL.md resource, or the frostline prompt.
-The MCP client speaks JSON-RPC on stdin/stdout.
-
-  frostline mcp                    serve the tools on stdio (what the client runs)
-  frostline mcp --connect          on the box: print the command to run on your own machine
-  frostline mcp install            on your own machine, after frostline login: add this server to the agents there
-  frostline mcp skill --install    install the agent skill on this machine (--dir DIR: where it reads skills), or --print it
-  frostline mcp skill --refresh    bring the installed copies to this build's text, keeping edited ones (update and each mcp start do it)
-  frostline mcp --device NAME      every tool call goes to this device unless the call names another
-                                   (the same as FROSTLINE_DEVICE=NAME)
-
-mcp install writes the "frostline" server into the user config of each agent it finds, or of each --client named:
-Claude Code (~/.claude.json, or under CLAUDE_CONFIG_DIR; it also gets the agent skill), Codex (~/.codex/config.toml,
-or under CODEX_HOME) and Cursor (~/.cursor/mcp.json). The entry starts this frostline with the current context (or
---context NAME). It prints what it changes and asks nothing; --dry-run prints that and writes nothing. Running it again
-changes nothing. It changes only this machine's files, never the box's, and does not follow a link out of a config
-folder. Run it as yourself, not with sudo. A file it replaces keeps its owner, group and mode.
-
-It writes every file or none: each new file is written beside the old one before any takes its place. It writes nothing
-when a config cannot be parsed or is read-only, hard-linked or not a regular file (it prints the entry to add by hand),
-or when a file cannot be written. If one cannot be moved into place after others were, it lists which were written and
-which were not. A skill file it cannot safely replace is skipped, with a note.
-
-One connection is one agent session with its own device, a-ID (a-NAME with --name); calls that name no device go to it. When the
-connection ends, the device and its services go down after the grace (--grace SECONDS, 5 to 3600, default 120); with --keep
-the grace is 7 days, and so it is when nothing was watching as the connection ended (the box restarted, or it had been
-connected for more than 24 h). Reconnect with --session ID within the grace and it is the same session. The agent is told
-its ID when it connects. Until the grace ends, the session's devices and the saved app data of every device its runs started
-stay its own: no other agent session can use, save or start them. Then the session ends: its devices go down and the app
-data its runs made is cleared; snapshots it saved (state save) are kept. Its keeper does this; each frostline mcp start
-restarts the keepers a reboot or their one-day lifetime ended, the daily cleanup ends the sessions that are over their grace
-with none, and uninstall leaves sessions in your state folder. A person frees a device a session started, from a shell:
-frostline --device NAME up APP (the data becomes the person's) or frostline --device NAME state clear APP.
-
-A shell call prints one JSON MCP tool result with content blocks and exits 1
-if the tool reports an error. Arguments default to {}.
-
-examples:
-  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'
-  frostline mcp install --client claude --device NAME
-  claude mcp add frostline -- ssh USER@BOX frostline mcp
-The tools are execute (a script against your device) and search (its operations and types), not one tool per CLI verb.
-A server started on a laptop login adds rn and net, which run on the laptop.
-`
+// MCPPage is `frostline mcp --help`, on a box and through a context.
+var MCPPage = argparse.Page{
+	Summary: "The MCP server for agents",
+	Body: "Serves two tools over stdio: execute runs a JavaScript or TypeScript script against your device, and search " +
+		"finds its operations and types (also the frostline://run/fl.d.ts resource). A server started on a laptop " +
+		"login adds rn and net, which run on the laptop.",
+	Usage: []string{
+		"frostline mcp [flags]",
+		"frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]",
+		"frostline mcp call TOOL [JSON-OBJECT]",
+		"frostline mcp skill [--install [--dir DIR] | --refresh | --print]",
+	},
+	Sections: []argparse.Section{
+		{Title: "Commands", Rows: []argparse.Row{
+			{Label: "install", Text: "add this server to your agents (Claude Code, Codex, Cursor)"},
+			{Label: "call", Text: "call one tool from a shell (arguments default to {}); prints its JSON result, exit 1 on a tool error"},
+			{Label: "skill", Text: "install, refresh or print the agent skill"},
+		}},
+		{Title: "Flags", Rows: []argparse.Row{
+			{Label: "--connect", Text: "on the box: print the command to run on your machine"},
+			{Label: "--device NAME", Text: "calls that name no device go here (same as FROSTLINE_DEVICE)"},
+			{Label: "--session ID", Text: "reconnect to this session before its grace ends"},
+			{Label: "--name NAME", Text: "name this session's device a-NAME"},
+			{Label: "--grace SECONDS", Text: "how long the session outlives its connection (5 to 3600, default 120)"},
+			{Label: "--keep", Text: "keep the session for 7 days after the connection ends"},
+			{Label: "--client NAME", Text: "install: only this agent (repeatable)"},
+			{Label: "--dry-run", Text: "install: print the changes and write nothing"},
+		}},
+		{Title: "Sessions", Text: "One connection is one agent session with its own device (a-ID). Until the grace ends, " +
+			"its devices and the app data its runs made are its own. Then its devices go down and that app data is cleared; " +
+			"snapshots it saved stay. A person takes a session's device from a shell with frostline --device NAME up APP."},
+		{Title: "Install", Text: "install writes the frostline server into each agent's user config (~/.claude.json or under " +
+			"CLAUDE_CONFIG_DIR, ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code. " +
+			"It writes every file or none, keeps each file's owner and mode, and changes nothing on the box. A config it cannot " +
+			"parse, or one that is read-only, hard-linked or not a regular file, is left alone and the entry to add by hand is " +
+			"printed. Run it as yourself, not with sudo."},
+	},
+	Examples: []string{
+		"frostline mcp install --client claude --device NAME",
+		`frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'`,
+		"claude mcp add frostline -- ssh USER@BOX frostline mcp   (an agent on another machine)",
+	},
+	SeeAlso: []string{"frostline mcp skill --print", "frostline help team"},
+}
 
 // TeamGuide is `frostline help team`: how a teammate or their agent gets onto a box. The front answers it on the box and on a
 // laptop, where there is no kit to read.
