@@ -106,6 +106,7 @@ class Plan(Tree):
                 (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
                 (['canon/go/.golangci.yml'], {}, f'{resident} {labctl} {abtool}'),
                 (['canon/go/tools/check.py'], {}, f'{resident} {labctl} {abtool}'),
+                (['canon/go/tools/go.sum'], {}, f'{resident} {labctl} {abtool}'),   # a new nilaway checks them again
                 (['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'}, f'{resident} {goru} {labctl} {abtool}'),
                 (None, {'FROSTLINE_GO_LINT_MODULES': ''}, f'{resident} {goru} {labctl} {abtool}')):
             self.assertEqual(self.plan(paths, env)[1]['FROSTLINE_GO_LINT_MODULES'], linted, paths)
@@ -304,7 +305,7 @@ class Gate(unittest.TestCase):
 
         def run(*args, env, capture=False, cwd=None):
             ran.append(' '.join(map(str, args)) + (f' @{cwd}' if cwd else ''))
-            if 'golangci-lint' in ran[-1] and '-modfile=' in env.get('GOFLAGS', ''):
+            if ('golangci-lint' in ran[-1] or 'nilaway' in ran[-1]) and '-modfile=' in env.get('GOFLAGS', ''):
                 ran[-1] += ' GOFLAGS=' + env['GOFLAGS']
             return self.goru_output if 'build.sh' in ran[-1] else ''
         with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
@@ -353,16 +354,34 @@ class Gate(unittest.TestCase):
         for mode, canon_go in (('lint', True), ('all', True), ('modules', False)):
             ran = self.gate({'FROSTLINE_GORU_TESTS': '0'}, mode)
             for module in ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'):
-                lines = [r for r in ran if r.endswith(f'@{self.G.ROOT.parent / module}') or f'@{self.G.ROOT.parent / module} ' in r]
-                self.assertEqual(len(lines), 1, (mode, module, ran))
-                self.assertIn(f'golangci-lint run -c {config} ', lines[0])
-            goru = next(r for r in ran if '/goru-worker' in r and 'golangci-lint' in r)
-            self.assertIn('--modules-download-mode=mod', goru)
-            self.assertIn('-modfile=', goru)
+                folder = self.G.ROOT.parent / module
+                lines = [r for r in ran if r.endswith(f'@{folder}') or f'@{folder} ' in r]
+                nilaway = module in self.G.NILAWAY_MODULES
+                self.assertEqual(len(lines), 2 if nilaway else 1, (mode, module, ran))
+                self.assertIn(f'golangci-lint run -c {config} ', lines[0])   # nilaway after the lint
+                if nilaway:
+                    path = self.G.module_path(folder)
+                    self.assertIn(f'/cache/nilaway -include-pkgs={path} -include-errors-in-files=/ ./... @{folder}', lines[1])
+            goru = [r for r in ran if '/goru-worker' in r and ('golangci-lint' in r or 'nilaway' in r)]
+            self.assertIn('--modules-download-mode=mod', goru[0])
+            self.assertTrue(all('-modfile=' in r for r in goru), goru)   # nilaway resolves goru as the lint does
             self.assertTrue(any(r.startswith('go mod edit -replace=github.com/caffeineduck/goru=/cache/goru-source-x ') for r in ran))
             self.assertEqual(any(r.endswith('golangci-lint run ./...') for r in ran), canon_go, mode)   # canon/go itself
-            self.assertEqual(any('nilaway' in r for r in ran), canon_go, mode)
+            self.assertEqual(any(r.endswith(f'-include-pkgs=frostline -include-errors-in-files=/ ./... @{self.G.ROOT}') for r in ran),
+                             canon_go, mode)
             self.assertEqual(any('go test' in r or 'go vet' in r for r in ran), mode == 'all', mode)
+
+    def test_nilaway_checks_only_modules_the_gate_lints_and_scopes_each_to_the_path_its_go_mod_declares(self):
+        self.assertLessEqual(set(self.G.NILAWAY_MODULES), set(self.G.LINT_MODULES))
+        self.assertEqual(self.G.module_path(self.G.ROOT), 'frostline')
+        for text, path in (('module abtool\n', 'abtool'), ('// x\nmodule "frostline/valtools/abtool" // single package\n\ngo 1.25\n',
+                                                          'frostline/valtools/abtool')):
+            (self.tmp / 'go.mod').write_text(text)
+            self.assertEqual(self.G.module_path(self.tmp), path)
+            self.assertEqual(self.G.nilaway_args('nilaway', self.tmp)[1], f'-include-pkgs={path}')
+        (self.tmp / 'go.mod').write_text('go 1.25\n')
+        with self.assertRaisesRegex(ValueError, 'declares no module'):
+            self.G.module_path(self.tmp)
 
     def test_every_go_module_in_the_tree_is_linted(self):
         repo = self.G.ROOT.parents[1]
@@ -426,7 +445,7 @@ class Gate(unittest.TestCase):
     def test_every_step_of_the_gate_runs_with_the_lanes_at_once_or_not(self):
         for parallel in ('0', '1'):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
-            for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline/ -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
+            for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
                          'go test -race -shuffle=on ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
 
@@ -472,6 +491,41 @@ class Gate(unittest.TestCase):
             self.assertNotEqual(self.G.install_nilaway(cache, 'linux-amd64', {}), second)
         self.assertEqual(len(builds), 3)
         self.assertEqual(sorted(p.name.startswith('nilaway-') for p in cache.iterdir()), [True] * 3)   # no partial builds left
+
+
+@unittest.skipUnless(GATE.is_file(), 'the Go tree is not in this export')
+class Planted(unittest.TestCase):
+    """nilaway itself (the gate's own build, from canon/ci/test_tools.py) over a module with each checked module's path, a nil
+    dereference planted in its root package and one in a package below: the step fails and names both. A slash after the path
+    (`-include-pkgs=frostline/valtools/abtool/`) checked no package of a single-package module and the plant passed (2026-12-08)."""
+    PLANT = 'package {name}\n\n// Planted reads through a nil pointer.\nfunc Planted() int {{\n\tvar p *int\n\treturn *p\n}}\n'
+
+    def nilaway(self, args, tree):
+        env = dict(os.environ, GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=mod', CGO_ENABLED='0',
+                   GOMEMLIMIT='1800MiB')
+        return subprocess.run(args, cwd=tree, env=env, capture_output=True, text=True, errors='replace', timeout=600)
+
+    def test_a_nil_dereference_planted_in_each_checked_module_fails_its_step(self):
+        gate = load('frostline_go_check_planted', GATE)
+        nilaway = os.environ.get('FROSTLINE_TEST_NILAWAY')
+        self.assertTrue(nilaway, 'pr_check provides nilaway (canon/ci/test_tools.py): run python3 canon/ci/pr_check.py --suite canon/ci')
+        for module in ('go',) + gate.NILAWAY_MODULES:
+            path = gate.module_path(gate.ROOT.parent / module)
+            with self.subTest(module=module, path=path), tempfile.TemporaryDirectory(prefix='planted-') as scratch:
+                tree = Path(scratch).resolve()   # nilaway names files by their real path
+                (tree / 'go.mod').write_text(f'module {path}\n\ngo 1.25\n')
+                (tree / 'planted.go').write_text(self.PLANT.format(name='planted'))
+                (tree / 'below').mkdir()
+                (tree / 'below/planted.go').write_text(self.PLANT.format(name='below'))
+                args = gate.nilaway_args(nilaway, tree)
+                caught = self.nilaway(args, tree)
+                self.assertNotEqual(caught.returncode, 0, caught.stdout + caught.stderr)
+                said = caught.stdout + caught.stderr
+                self.assertIn(f'{tree}/planted.go:6', said)
+                self.assertIn(f'{tree}/below/planted.go:6', said)
+                # the trap the step must not fall into: with a slash after the path the root package goes unchecked
+                trap = self.nilaway([a + '/' if a == f'-include-pkgs={path}' else a for a in args], tree)
+                self.assertNotIn(f'{tree}/planted.go:6', trap.stdout + trap.stderr)
 
 
 if __name__ == '__main__':

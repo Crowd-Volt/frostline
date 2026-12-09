@@ -28,8 +28,14 @@ func runGuestWall(t *testing.T, script, lang string, wall time.Duration, answer 
 		t.Fatal(err)
 	}
 	wf, hf := os.NewFile(uintptr(fds[0]), "w"), os.NewFile(uintptr(fds[1]), "h")
-	worker, _ := net.FileConn(wf)
-	host, _ := net.FileConn(hf)
+	worker, err := net.FileConn(wf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := net.FileConn(hf)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = wf.Close()
 	_ = hf.Close()
 	defer func() { _ = host.Close() }()

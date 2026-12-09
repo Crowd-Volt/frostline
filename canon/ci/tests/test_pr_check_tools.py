@@ -3,6 +3,7 @@ canon/ci/expected_skips.json does not list fails the check on a runner."""
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -96,6 +97,13 @@ class Tools(unittest.TestCase):
 
             def toolchain(self, cache):
                 return Path('/go/bin')
+
+            def host_name(self):
+                return 'linux-arm64'
+
+            def install_nilaway(self, cache, host, env):
+                built.append(('nilaway', cache, host, env['PATH'].split(os.pathsep)[0]))
+                return Path('/cache/nilaway-x/nilaway')
         built = []
         with mock.patch.object(TOOLS, 'go_gate', return_value=Gate()), \
                 mock.patch.object(TOOLS, 'node_bin', return_value=Path('/node/bin')), \
@@ -106,14 +114,22 @@ class Tools(unittest.TestCase):
             return TOOLS.provide({'PATH': '/bin'}, suites), built
 
     def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
-        env, built = self.provided(['canon/ci'])
+        env, built = self.provided(['canon/stack/tools'])
         self.assertEqual(built, [])
         self.assertNotIn('FL_METAL_IRTIME', env)
-        env, built = self.provided(['canon/ci', TOOLS.MSL_SUITE])
+        env, built = self.provided(['canon/stack/tools', TOOLS.MSL_SUITE])
         self.assertEqual(built, [Path('/cache')])
         self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FL_METAL_MSLRUN'], env['FLMSL_DIAG_MERGER']),
                          ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/mslrun', '/msl/merge-diagnostics'))
         self.assertEqual(env['VK_ICD_FILENAMES'], str(TOOLS.LAVAPIPE))
+
+    def test_the_go_gates_nilaway_comes_with_a_run_of_the_canon_ci_suite_only(self):
+        env, built = self.provided(['canon/stack/tools'])
+        self.assertNotIn('FROSTLINE_TEST_NILAWAY', env)
+        self.assertEqual(built, [])
+        env, built = self.provided(['canon/stack/tools', TOOLS.CI_SUITE])
+        self.assertEqual(env['FROSTLINE_TEST_NILAWAY'], '/cache/nilaway-x/nilaway')
+        self.assertEqual(built, [('nilaway', Path('/cache'), 'linux-arm64', '/go/bin')])   # the gate's cache, its Go first on PATH
 
     def test_a_box_without_llvm_19_cannot_run_the_msl_suite_and_is_told_what_to_install(self):
         with tempfile.TemporaryDirectory() as cache, mock.patch.object(TOOLS.shutil, 'which', return_value=None), \

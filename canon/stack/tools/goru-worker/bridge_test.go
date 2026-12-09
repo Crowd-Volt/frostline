@@ -61,8 +61,14 @@ func runGuest(t *testing.T, script string, answer func(req map[string]any, conn 
 		t.Fatal(err)
 	}
 	workerFile, hostFile := os.NewFile(uintptr(fds[0]), "worker"), os.NewFile(uintptr(fds[1]), "host")
-	worker, _ := net.FileConn(workerFile)
-	host, _ := net.FileConn(hostFile)
+	worker, err := net.FileConn(workerFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := net.FileConn(hostFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = workerFile.Close()
 	_ = hostFile.Close()
 	defer func() { _ = host.Close() }()

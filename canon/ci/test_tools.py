@@ -1,4 +1,5 @@
-"""The tools the test suites need that a bare Linux runner does not have: Go, node, the Code Mode worker and, for the msl
+"""The tools the test suites need that a bare Linux runner does not have: Go, node, the Code Mode worker, for the canon/ci
+suite the Go gate's nilaway, and, for the msl
 suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime and
 mslrun on a host build of Indium with this tree's patch series).
 
@@ -29,6 +30,7 @@ PROVIDED = 'FROSTLINE_PR_CHECK_TOOLS'   # set once provided: a check that a test
 
 METAL = REPO / 'runtime/indium-metal'
 MSL_SUITE = 'runtime/indium-metal/msl'
+CI_SUITE = 'canon/ci'
 INDIUM_URL = 'https://github.com/darlinghq/indium'
 INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-metal/UPSTREAM.md
 LLVM = '19'
@@ -189,6 +191,10 @@ def provide(env, suites=()):
         node = node_bin(gate, cache)
         out = dict(env, PATH=os.pathsep.join([str(go), str(node), env.get('PATH', os.defpath)]), GOTOOLCHAIN='local')
         out[PROVIDED] = '1'
+        if CI_SUITE in suites:   # the Go gate's own binary, for the test that plants a nil dereference in each module it checks
+            what = 'nilaway'
+            out['FROSTLINE_TEST_NILAWAY'] = str(gate.install_nilaway(cache, gate.host_name(), dict(
+                env, PATH=str(go) + os.pathsep + env.get('PATH', os.defpath), GOTOOLCHAIN='local', GOENV='off', GOWORK='off')))
         if platform.system() == 'Linux':   # the worker's jail is Linux only
             what = 'bubblewrap (bwrap)'
             if not shutil.which('bwrap'):

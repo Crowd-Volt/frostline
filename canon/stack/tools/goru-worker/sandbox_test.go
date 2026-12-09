@@ -75,8 +75,14 @@ func runProbe(t *testing.T, dir string, inspect func(pid int), env ...string) ma
 	if inspect != nil {
 		cmd.Env = append(cmd.Env, "PROBE_HOLD=1")
 	}
-	stdin, _ := cmd.StdinPipe()
-	stdout, _ := cmd.StdoutPipe()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

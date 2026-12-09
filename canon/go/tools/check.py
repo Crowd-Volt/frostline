@@ -237,6 +237,9 @@ def run_lanes(lanes, parallel):
 # The Go modules of their own beside this one, linted with this module's .golangci.yml (its rules scoped to them say why each
 # differs). Their tests run elsewhere: goru-worker's in this gate's goru lane, the others' in canon/ci/unrun_tests.json's runners.
 LINT_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool')
+# Those of them nilaway checks too, after their lint, each over its own module path (module_path). It grows to LINT_MODULES one
+# group at a time, each group's findings fixed first.
+NILAWAY_MODULES = ('stack/tools/goru-worker', 'valtools/abtool')
 GORU = ROOT.parent / 'stack/tools/goru-worker'
 
 
@@ -267,10 +270,35 @@ def goru_source(cache, env):
     return target
 
 
-def lint_modules(lint, cache, env):
+def module_path(folder):
+    """The module path FOLDER's go.mod declares, exactly. nilaway's -include-pkgs is a prefix of package paths: with a slash after
+    it (`frostline/valtools/abtool/`) a module whose only package is its root matches nothing, and a planted nil dereference
+    passed the gate (2026-12-08)."""
+    for line in (folder / 'go.mod').read_text().splitlines():
+        words = line.split('//', 1)[0].split()
+        if len(words) == 2 and words[0] == 'module':
+            return words[1].strip('"`')
+    raise ValueError(f'{folder}/go.mod declares no module')
+
+
+def nilaway_args(nilaway, folder):
+    """nilaway over every package of FOLDER's module. It reports what it could not analyse (a function of more than 500 blocks)
+    at the FIRST file it parsed, whichever that is: with its default, this folder, the gate failed when that file happened to be
+    one of ours and else passed with the whole package unchecked (12-04, domain/locator). Every file's findings are reported, so
+    such a run always fails."""
+    return [nilaway, f'-include-pkgs={module_path(folder)}', '-include-errors-in-files=/', './...']
+
+
+def nilaway_step(nilaway, folder, env):
+    # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
+    # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
+    run(*nilaway_args(nilaway, folder), cwd=folder, env={**env, 'GOMEMLIMIT': '1800MiB'})
+
+
+def lint_modules(lint, cache, host, env):
     """golangci-lint over each of LINT_MODULES in its own folder, or over those FROSTLINE_GO_LINT_MODULES names when it is set
-    (pr_check sets it from the diff). The goru worker resolves goru through a go.mod of this run's (go -modfile) that replaces
-    it with goru_source; the others need no module but their own."""
+    (pr_check sets it from the diff), and nilaway after it over those of NILAWAY_MODULES. The goru worker resolves goru through a
+    go.mod of this run's (go -modfile) that replaces it with goru_source; the others need no module but their own."""
     config = ROOT / '.golangci.yml'
     named = env.get('FROSTLINE_GO_LINT_MODULES')
     chosen = LINT_MODULES if named is None else named.split()
@@ -284,6 +312,8 @@ def lint_modules(lint, cache, env):
         folder = ROOT.parent / module
         if folder != GORU:
             run(lint, 'run', '-c', config, './...', env=env, cwd=folder)
+            if module in NILAWAY_MODULES:
+                nilaway_step(install_nilaway(cache, host, env), folder, env)
             continue
         source = goru_source(cache, env)
         with tempfile.TemporaryDirectory(prefix='goru-lint-') as tmp:
@@ -291,8 +321,10 @@ def lint_modules(lint, cache, env):
             shutil.copy(folder / 'go.mod', modfile)
             shutil.copy(folder / 'go.sum', Path(tmp) / 'go.sum')
             run('go', 'mod', 'edit', f'-replace=github.com/caffeineduck/goru={source}', modfile, env=env)
-            run(lint, 'run', '-c', config, '--modules-download-mode=mod', './...', cwd=folder,
-                env=dict(env, GOFLAGS=f'-mod=mod -modfile={modfile}'))
+            goru_env = dict(env, GOFLAGS=f'-mod=mod -modfile={modfile}')
+            run(lint, 'run', '-c', config, '--modules-download-mode=mod', './...', cwd=folder, env=goru_env)
+            if module in NILAWAY_MODULES:
+                nilaway_step(install_nilaway(cache, host, env), folder, goru_env)
 
 
 # Tests that skip on purpose: each runs only as the child of another test, which carries the assertion.
@@ -324,16 +356,10 @@ def check(mode):
                        lint_sum, release)
         if mode != 'modules':
             run(lint / 'golangci-lint', 'run', './...', env=env)
-        lint_modules(lint / 'golangci-lint', cache, env)
+        lint_modules(lint / 'golangci-lint', cache, host, env)
         if mode == 'modules':
             return
-        nilaway = install_nilaway(cache, host, env)
-        # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
-        # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
-        # nilaway reports what it could not analyse (a function of more than 500 blocks) at the FIRST file it parsed, whichever that
-        # is: with its default, this folder, the gate failed when that file happened to be one of ours and else passed with the
-        # whole package unchecked (12-04, domain/locator). Every file's findings are reported, so such a run always fails.
-        run(nilaway, '-include-pkgs=frostline/', '-include-errors-in-files=/', './...', env={**env, 'GOMEMLIMIT': '1800MiB'})
+        nilaway_step(install_nilaway(cache, host, env), ROOT, env)
 
     def pins_lane():
         # pr_check says 0 when the diff changes nothing a pinned binary is built from; anything else builds them.
