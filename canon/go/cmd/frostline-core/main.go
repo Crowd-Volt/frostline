@@ -284,7 +284,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 		return nil, lv.ErrTakeSession
 	}
 	if _, checkErr := t.b.work().Check(); checkErr != nil { //nolint:contextcheck // no context: ms rereads
-		return nil, errRecordDirectory
+		return nil, checkErr
 	}
 	var d *recordDirectory
 	if fresh {

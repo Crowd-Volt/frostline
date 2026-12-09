@@ -636,6 +636,10 @@ func TestAProcThatCanHideADeviceProcessRefuses(t *testing.T) {
 					!strings.Contains(err.Error(), "/etc/fstab") || strings.Contains(err.Error(), "mount namespace")) {
 				t.Fatalf("refusal %q, want it to start %q and give the fix", err, want)
 			}
+			// and it is the box's refusal, in those words, for the verbs that stage a call's folders
+			if host := (*ports.HostRefusal)(nil); !tc.allow && (!errors.As(err, &host) || host.Message != err.Error()) {
+				t.Fatalf("refusal %q is no ports.HostRefusal in its own words (%v)", err, host)
+			}
 		})
 	}
 }

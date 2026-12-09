@@ -88,7 +88,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		if errors.As(err, &refused) {
 			return h.refuseApp(c, "state push", started, refused, nil)
 		}
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "the source could not be staged")
+		return service.Reply{}, stageFailure(err, "the source could not be staged")
 	}
 	defer func() { _ = staged.Close() }()
 	entries := staged.Entries()

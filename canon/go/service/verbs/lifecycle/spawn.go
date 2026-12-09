@@ -50,7 +50,7 @@ func (h Spawn) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	st, err := h.newStage(ports.ScratchTest)
 	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the folders")
+		return service.Reply{}, stageFailure(err, "could not stage the folders")
 	}
 	defer st.remove()
 	said := st.root // beside the evidence, not in it: what goes back to the caller holds the written files alone

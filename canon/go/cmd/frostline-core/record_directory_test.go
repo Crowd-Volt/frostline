@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"frostline/adapters/workspace"
 	"frostline/api/wire"
 	"frostline/domain/principal"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
@@ -455,5 +457,34 @@ func TestATakeIsChargedWhatItsSizingNoteSays(t *testing.T) {
 	must(t, err)
 	if charges.owner != takeReservation(block) {
 		t.Fatalf("a take with no note is charged %+v, want the cap", charges.owner)
+	}
+}
+
+// A take's folder the box's own setup refuses (a /proc mounted with hidepid) is answered with that refusal, whose words are the cause
+// and the administrator's fix, not the custody's own "unavailable".
+func TestARecordOnAHidepidBoxAnswersTheBoxsRefusal(t *testing.T) {
+	state := t.TempDir()
+	bridge := legacyBridge{procRoot: workspacetest.HidepidProc(t), r: &pyruntime.Runner{State: state},
+		archives: archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+			return archiveUsage{bytes: 128 << 30, inodes: 1_000_000}, 4096, nil
+		}}}
+	writeRecordSessionFixture(t, state)
+	bridge.archives.sessions = sessionsOf(state)
+	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
+	raw, err := json.Marshal(map[string]any{"out": "/caller/take"})
+	must(t, err)
+	args, err := service.SchemaDecoder(catalog(), "record")(raw)
+	must(t, err)
+	req := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "record", Device: "dev", Args: args}
+	for name, take := range map[string]func() (lifecycleverbs.Take, error){
+		"begin": func() (lifecycleverbs.Take, error) { return recordTakes{&bridge}.Begin(t.Context(), req) },
+		"open":  func() (lifecycleverbs.Take, error) { return recordTakes{&bridge}.Open(t.Context(), req) },
+	} {
+		got, err := take()
+		var host *ports.HostRefusal
+		if got != nil || !errors.As(err, &host) || !strings.Contains(host.Message, "is mounted with hidepid; Frostline needs it off") ||
+			!strings.Contains(host.Message, "remount,hidepid=off") {
+			t.Fatalf("%s: take %v, %v", name, got, err)
+		}
 	}
 }

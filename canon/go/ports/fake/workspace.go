@@ -17,6 +17,8 @@ import (
 type Workspace struct {
 	// AddFails is what a Written answers after writing the header of a file it then cannot finish.
 	AddFails error
+	// ScratchFails is what Scratch answers in place of a folder, when set.
+	ScratchFails error
 	// Wrote is what each Written adds (name below the prefix -> content).
 	Wrote map[string]string
 	Dir   string
@@ -34,6 +36,9 @@ var _ ports.Workspace = (*Workspace)(nil)
 
 // Scratch makes a folder of kind under Dir.
 func (w *Workspace) Scratch(kind ports.ScratchKind) (string, error) {
+	if w.ScratchFails != nil {
+		return "", w.ScratchFails
+	}
 	root := w.Dir
 	if kind == ports.ScratchDevice && w.Device != "" {
 		root = w.Device

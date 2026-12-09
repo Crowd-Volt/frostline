@@ -14,6 +14,7 @@ import (
 
 	"frostline/internal/devicecg"
 	"frostline/internal/sampler"
+	"frostline/ports"
 
 	"golang.org/x/sys/unix"
 )
@@ -102,7 +103,8 @@ func CheckNamespaces(proc, target string, uid int) error {
 
 // procHidesRefusal is the refusal of a /proc whose options can hide a device process (procHides says why), in the words of the
 // box's admin: the cause and its fix, and nothing about mount namespaces, which this box may never have had. It is still the
-// private-I/O refusal underneath (errors.Is errUnmaskedCoreIO), answered at once like before.
+// private-I/O refusal underneath (errors.Is errUnmaskedCoreIO), answered at once like before, and a ports.HostRefusal, so the verbs
+// that stage a call's folders (test, device spawn, record) answer these words, not their own.
 type procHidesRefusal struct{ proc, why string }
 
 func (e procHidesRefusal) Error() string {
@@ -113,7 +115,9 @@ func (e procHidesRefusal) Error() string {
 	return fmt.Sprintf("%s has mount options Frostline cannot check (%s); it needs a plain proc mount", e.proc, e.why)
 }
 
-func (procHidesRefusal) Unwrap() error { return errUnmaskedCoreIO }
+func (e procHidesRefusal) Unwrap() []error {
+	return []error{errUnmaskedCoreIO, &ports.HostRefusal{Message: e.Error()}}
+}
 
 // procHides says how the procfs mounted at proc (mounts is the dispatcher's own table) can hide a live process of the dispatcher's
 // account from it, or "" when it shows them all. The check finds every device thread in /proc and passes over one /proc says is

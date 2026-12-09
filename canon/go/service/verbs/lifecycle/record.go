@@ -250,7 +250,10 @@ func (r *recordCall) noSession() service.Reply {
 
 // custodyFailure is a take the custody would not give, as the CLI says it.
 func (r *recordCall) custodyFailure(err error) service.Reply {
+	var host *ports.HostRefusal
 	switch {
+	case errors.As(err, &host): // the box's setup, in words that name only the cause and the administrator's fix
+		return r.refuse(cliFail("publication", host.Message, map[string]any{"next": hostNext}))
 	case errors.Is(err, ErrTakeNone):
 		return r.refuseNoTake()
 	case errors.Is(err, ErrTakeExists):

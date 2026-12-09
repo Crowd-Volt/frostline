@@ -93,6 +93,21 @@ type stage struct {
 	written  int      // how many did
 }
 
+// hostNext is the next step of a refusal of the box's own setup (ports.HostRefusal), whose message names the fix.
+const hostNext = "ask the box's administrator to make the fix the message names, then retry"
+
+// stageFailure is the answer of a call whose folders could not be staged (newStage's err): the box's own refusal in its own words
+// when it is one (ports.HostRefusal: the cause and the administrator's fix), else what.
+func stageFailure(err error, what string) *service.Failure {
+	var host *ports.HostRefusal
+	if !errors.As(err, &host) {
+		return failure(wire.CodeDeviceFailure, what)
+	}
+	f := failure(wire.CodeDeviceFailure, host.Message)
+	f.Next = hostNext
+	return f
+}
+
 func (h *Test) newStage(kind ports.ScratchKind) (*stage, error) {
 	root, err := h.Work.Scratch(kind)
 	if err != nil {
@@ -477,7 +492,7 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	}
 	st, err := h.newStage(ports.ScratchTest)
 	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
+		return service.Reply{}, stageFailure(err, "could not stage the test products")
 	}
 	defer st.remove()
 	named := deref(args.Target)
@@ -858,7 +873,7 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	}
 	st, err := h.newStage(ports.ScratchDevice)
 	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
+		return service.Reply{}, stageFailure(err, "could not stage the test products")
 	}
 	defer st.remove()
 	named := deref(args.Target)

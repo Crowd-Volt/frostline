@@ -49,6 +49,12 @@ type Workspace interface {
 	Stamp(dirs []string) (Written, error)
 }
 
+// HostRefusal is a workspace the box's own setup will not let the core check (a /proc mounted with hidepid, for one). Message names
+// the cause and the administrator's fix, and is what a verb that needed the workspace answers in place of its own words for it.
+type HostRefusal struct{ Message string }
+
+func (e *HostRefusal) Error() string { return e.Message }
+
 // Written is what a run adds to or changes in the folders Stamp recorded. The device writes them: nothing outside them is
 // ever read, and only plain files of one name are.
 type Written interface {
