@@ -40,6 +40,9 @@ B8 = {
     'frl_doobs': dict(offset=0x92204, words=[0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6]),
     'gl_clip_entry': dict(uuid=bytes.fromhex('6c96af096c813cf89de797c14ed310df'), offset=0x12e40, words=[],
                           sha=bytes.fromhex('29af224ce4f2bf745e2cb15fe9166e310878d20a4b7376233c0db80adcc502db'), sha_bytes=16),
+    # metal-batch-13, MEASURED on the 23F77 shared cache: MediaToolbox vmc2AdjustQualityOfService, its first 0x60 bytes
+    'vmc_qos_entry': dict(uuid=bytes.fromhex('e31dc9b0d28231db8289a66feeb61540'), offset=0x9fb28, words=[],
+                          sha=bytes.fromhex('7e086e6e9158dfbf455b5d7f0e252d81f5f4355e34f82f1553303409be765572'), sha_bytes=96),
     # display.c compared these 32 bytes at the export (as unsigned char[32]); as little-endian words:
     'uis_listener_port': dict(offset=0x22e04, words=list(struct.unpack('<8I', bytes([
         0xc1, 0xfe, 0xff, 0x17, 0x71, 0x8d, 0xff, 0x17, 0x08, 0x0c, 0x40, 0xf9, 0x29, 0x0c, 0x40, 0xf9,

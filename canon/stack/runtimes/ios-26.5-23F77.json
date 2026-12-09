@@ -343,6 +343,21 @@
       "symbol_mangled": "___CFRunLoopRun"
     },
     {
+      "id": "mediatoolbox.vmc2-adjust-qos.entry",
+      "library": "MediaToolbox.framework/MediaToolbox",
+      "symbol": "vmc2AdjustQualityOfService",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "e31dc9b0d28231db8289a66feeb61540",
+      "offset_hint": 654120,
+      "offset_hint_hex": "0x9fb28",
+      "pattern_sha256": "7e086e6e9158dfbf455b5d7f0e252d81f5f4355e34f82f1553303409be765572",
+      "pattern_bytes": 96,
+      "c": {
+        "file": "runtime/linux-ui-observer/vmc_qos_guard.m",
+        "name": "vmc_qos_entry"
+      }
+    },
+    {
       "id": "glengine.gle-clip-poly.entry",
       "library": "GLEngine",
       "symbol": "_gleClipPoly",

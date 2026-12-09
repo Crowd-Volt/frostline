@@ -12,6 +12,7 @@
 #import <string.h>
 #import <sys/mman.h>
 #import <unistd.h>
+#include "entry_patch.h"
 
 /*
  * lab 3 v67 (L3-0365): clipped OpenGL ES polygons are no longer dropped when the clipper's edge vertex rounds one ulp
@@ -199,12 +200,7 @@ static void install(const struct mach_header *header) {
     size_t pg = (size_t)getpagesize();
     uintptr_t lo = (uintptr_t)site & ~(pg - 1), hi = ((uintptr_t)site + 16 + pg - 1) & ~(pg - 1);
     if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC)) { say("frostline-gl-clip-edge refused protect\n"); atomic_store(&g_state, 2); return; }
-    uint32_t patch[4] = {0x58000050, 0xd61f0200, 0, 0};   // ldr x16, #8; br x16; .quad clip_poly
-    uint64_t to = (uint64_t)clip_poly; memcpy(patch + 2, &to, 8);
-    // write the literal first, then the branch pair, so a concurrent caller never sees a half-written entry
-    memcpy(site + 2, patch + 2, 8);
-    __atomic_store_n((uint64_t *)site, ((uint64_t)patch[1] << 32) | patch[0], __ATOMIC_RELEASE);
-    sys_icache_invalidate(site, 16);
+    fl_entry_write(site, (uint64_t)clip_poly);   // ldr x16, #8; br x16; .quad clip_poly (entry_patch.h)
     mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC);
     atomic_store(&g_state, 1);
     say(atomic_load(&g_mode) == 1 ? "frostline-gl-clip-edge on version=23F77 site=gleClipPoly\n"

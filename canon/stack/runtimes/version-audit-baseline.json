@@ -1105,8 +1105,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 33,
-    "digest": "2a5e4d79f4ed46286950efa8fbea064f629bf3ebc4c0242b650f02024b20450c"
+    "count": 34,
+    "digest": "fe345045cc705c1dd12b5068a6112566ed635a96cf183eee08c918275e0c05dc"
    }
   },
   "runtime/demoapp-launch/skia_raster_bg.mm": {
@@ -1559,16 +1559,28 @@
     "digest": "e237b1c78b0163a03ea688bee5dc2c840fc839cfd258b4bc67a6962768c0eedf"
    }
   },
+  "runtime/linux-ui-observer/entry_patch.h": {
+   "offset": {
+    "count": 1,
+    "digest": "acb53cd340f3a36e2f056ee17be562045ae17444ccef6e5eb70dda95e5baab09"
+   }
+  },
   "runtime/linux-ui-observer/extension_registry.m": {
    "version": {
     "count": 1,
     "digest": "8191db0ec21b3999de08f930fa506a303686c69c27d16d2a507428a34284f78b"
    }
   },
+  "runtime/linux-ui-observer/fl_vmc_qos_guard.h": {
+   "version": {
+    "count": 1,
+    "digest": "70398bf441c7490b4093e4a30f41406ee6d453f93eeceabcd7e8b09e8cd0682a"
+   }
+  },
   "runtime/linux-ui-observer/gl_clip_edge.m": {
    "offset": {
-    "count": 2,
-    "digest": "f23b8ad2caa35d5e588065bf273900ff08a386b15f82d713d15fd3f2054de116"
+    "count": 1,
+    "digest": "eaaed754406e992c54225dc4f5d16cd810ea611690420993ef5780ef07a0dbd4"
    },
    "version": {
     "count": 4,
@@ -1639,6 +1651,12 @@
    "version": {
     "count": 1,
     "digest": "48a88c3c08cd4f433e468281e9ae08af3d42149c242a0642b2b86a2829ca35a8"
+   }
+  },
+  "runtime/linux-ui-observer/vmc_qos_guard.m": {
+   "version": {
+    "count": 1,
+    "digest": "96a379597cbd717f257f25a0ae9e26540f51ba3a3edd84cd7bc4bb89cac89af1"
    }
   },
   "runtime/linux-webkit-bridge/webkit_bridge.m": {
