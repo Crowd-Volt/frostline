@@ -567,7 +567,7 @@ class FlowArgs:
         "--devices",
         convert=int,
         metavar="N",
-        help="a suite (FILE is a folder): run its flows on N of your devices (1-4, default 1), brought up one at a time, flows in parallel, longest first; writes junit.xml, summary.json and summary.txt to --output. Exit 0 all passed, 11 a flow failed",
+        help="a suite (FILE is a folder): run its flows on N of your devices (1-4, default 1), all brought up at once, each running flows as soon as it is up, in parallel, longest first; writes junit.xml, summary.json and summary.txt to --output. Exit 0 all passed, 11 a flow failed",
     )
     config: str | None = flag(
         None,
@@ -580,7 +580,7 @@ class FlowArgs:
         "--pin",
         action="append",
         metavar="GLOB",
-        help="a suite: flows matching GLOB (a path in the folder) run on the first device, one after another, after its other flows (flows that share fixture state); a pin orders flows the config chooses, and one that matches none of them is refused",
+        help="a suite: flows matching GLOB (a path in the folder) run on the first device to come up, one after another, after its other flows (flows that share fixture state); a pin orders flows the config chooses, and one that matches none of them is refused",
     )
     timings: str | None = flag(
         None,

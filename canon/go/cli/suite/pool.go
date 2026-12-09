@@ -31,8 +31,8 @@ type pool struct {
 	cond    *sync.Cond
 	streak  map[string]int // fast infra first tries in a row, per device
 	queue   []*work        // flows any device may run
-	pins    []*work        // flows that share fixture state: one at a time, in order, on the first healthy device
-	healthy []string       // in the order they joined, which is the devices' order
+	pins    []*work        // flows that share fixture state: one at a time, in order, on the first healthy device to join
+	healthy []string       // in the order they joined (their ups end in any order)
 	mu      sync.Mutex
 	busy    int // flows being run
 	pinBusy bool

@@ -63,7 +63,7 @@ guard in its own `if`.
    them) and `frostline app add` it. If the pull request only changes JavaScript, bundle that into the build here with
    the app's own tooling.
 3. Run `frostline test flow .maestro --app NAME --config FILE --devices N --env-file ... --output OUT`. The devices
-   (`suite-1` .. `suite-N`, all of the runner's own account) come up one at a time, and each runs flows as soon as its
+   (`suite-1` .. `suite-N`, all of the runner's own account) come up at once, and each runs flows as soon as its
    own up is done; the flows run in parallel, the longest first, each on the device that frees first. Flows are chosen
    as Maestro chooses them (`flows:` globs, `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the
    suite folder (`../common/login.yaml`), never outside it. `--pin GLOB` runs flows that share fixture state one after
@@ -75,7 +75,8 @@ guard in its own `if`.
    another device is healthy. The exit code is one flow's: 0 all passed, 11 a flow failed at a step, 2 a flow the engine
    refused, else the infra failure's code. Every device whose up was tried goes down at the end, also after a failed up,
    Ctrl-C, SIGTERM (a cancelled job, `docker stop`) or SIGHUP.
-4. Upload `OUT/junit.xml`, `OUT/summary.json`, `OUT/summary.txt` and `OUT/flows/` (each flow's report and pictures).
+4. Upload `OUT/junit.xml`, `OUT/summary.json`, `OUT/summary.txt`, `OUT/flows/` (each flow's report and pictures) and
+   `OUT/up-suite-N.log` (each device's up progress).
 
 Measure your own suite on your own runner: how long the reset, the app setup and the flows take, how the time splits
 over 1 to 4 devices, and what a job costs at your runner's price. Frostline supports four local devices per machine

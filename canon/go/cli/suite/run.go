@@ -126,7 +126,7 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 	var wg sync.WaitGroup
 	var devices, started []string
 	var flowsStart time.Time
-	// join puts a device whose up is done in the pool at once: it runs flows while the next devices come up.
+	// join puts a device whose up is done in the pool at once: it runs flows while the other devices still come up.
 	join := func(device string) {
 		if len(devices) == 0 {
 			flowsStart = env.Now()
@@ -154,23 +154,42 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 				}
 			}
 		}()
-		for i := 1; i <= o.Devices && ctx.Err() == nil; i++ { // one at a time: the core starts one device at a time
-			name := DevicePrefix + fmt.Sprint(i)
+		// Every up starts at once (the core starts devices in parallel), and each device joins as its own up ends. Only this
+		// goroutine touches started, devices and s.Ups.
+		type upDone struct {
+			up Up
+			i  int
+		}
+		n := o.Devices
+		if ctx.Err() != nil { // interrupted before the first up: no device to start or to take down
+			n = 0
+		}
+		ups := make(chan upDone, n)
+		s.Ups = make([]Up, n)
+		for i := range n {
+			name := DevicePrefix + fmt.Sprint(i+1)
 			started = append(started, name)
-			up := bringUp(ctx, env, name, o.App)
-			s.Ups = append(s.Ups, up)
-			if up.Code == 0 {
-				join(up.Device)
+			go func() { ups <- upDone{bringUp(ctx, env, name, o.App, filepath.Join(o.Output, "up-"+name+".log")), i} }()
+		}
+		for range n {
+			d := <-ups
+			s.Ups[d.i] = d.up
+			if d.up.Code == 0 {
+				join(d.up.Device)
 			}
 		}
-		s.Live = append(s.Live, devices...)
+		for _, up := range s.Ups { // in device order
+			if up.Code == 0 {
+				s.Live = append(s.Live, up.Device)
+			}
+		}
 	}
 	p.allJoined()
 	s.UpS = seconds(env.Now().Sub(start)) // until the last up ended
 	if len(devices) == 0 {
 		s.WallS = seconds(env.Now().Sub(start))
 		code := exitInterrupted
-		if len(s.Ups) != 0 {
+		if len(s.Ups) != 0 && ctx.Err() == nil {
 			code = s.Ups[len(s.Ups)-1].Code
 		}
 		s.Exit, s.Flows = code, rows
@@ -211,10 +230,16 @@ func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Ro
 	}
 }
 
-// bringUp starts one device with the app. A box starts one device at a time: an up refused because another is starting is tried
-// again after a pause.
-func bringUp(ctx context.Context, env Env, device, app string) Up {
+// bringUp starts one device with the app. An up the box refuses as busy (a launch it cannot run beside the others) is tried again
+// after a pause. Its progress goes to log, not the terminal: the ups run at once, and their progress lines do not name the device.
+func bringUp(ctx context.Context, env Env, device, app, log string) Up {
 	up := Up{Device: device}
+	progress := io.Discard
+	file, err := os.Create(log) // #nosec G304 -- a file in the caller's own results folder
+	if err == nil {
+		defer func() { _ = file.Close() }()
+		progress = file
+	}
 	t0 := env.Now()
 	var last []byte
 	pause := env.UpPause
@@ -223,11 +248,11 @@ func bringUp(ctx context.Context, env Env, device, app string) Up {
 	}
 	retry := sampler.Steps(sampler.Retry, pause)
 	for up.Tries = 1; ; up.Tries++ {
-		up.Code, last = env.Call(ctx, device, []string{"up", app, "--minutes", upMinutes}, nil)
+		up.Code, last = env.Call(ctx, device, []string{"up", app, "--minutes", upMinutes}, progress)
 		if up.Code == 0 || up.Tries >= upAttempts || !busy(last) || ctx.Err() != nil {
 			break
 		}
-		env.Say(fmt.Sprintf("up %s: another device is starting on this box; trying again in %s", device, retry.Steps[0]))
+		env.Say(fmt.Sprintf("up %s: the box refused it as busy (%s); trying again in %s", device, clip(message(last), 200), retry.Steps[0]))
 		_ = retry.Wait(ctx)
 	}
 	up.Seconds = seconds(env.Now().Sub(t0))
@@ -381,7 +406,7 @@ func count(s *Summary) {
 	}
 }
 
-// busy is whether a refused up said that another device is starting on the box.
+// busy is whether the box refused an up as busy: a launch it cannot run beside the others (a solo session, a stale launch).
 func busy(last []byte) bool {
 	var answer struct {
 		Error string `json:"error"`
