@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:06:16 +0000
+Subject: [PATCH] fix(libkqueue): kevent returns a changelist error at once
+ instead of waiting for events (D321)
+
+When the changelist wrote error events (a refused change, or EV_RECEIPT) and the eventlist still had room, kevent64
+went on to wait for other events with the caller's timeout. With a NULL timeout and nothing else pending the call never
+returned, although the error was already in the eventlist; with a ready registration it returned the error together
+with that event. XNU scans for events only when the changelist wrote no output (kevent_modern_internal), so the error
+comes back at once and alone.
+Now a changelist that wrote events returns them without waiting. Calls with KEVENT_FLAG_ERROR_EVENTS (the workqueue
+pump) never waited and are unchanged; D296's EINPROGRESS deferred-delete events now also return at once, as in XNU.
+
+Evidence: host test run_libkqueue_changelist_error_test.sh (the tree's libkqueue common/ and Linux filters built for
+the host in DARLING mode, real fds and epoll sets), two runs per arm, MEASURED: before, an EV_DELETE of an unregistered
+ident with two eventlist slots and a NULL timeout waited until alarm() ended it (with one slot the error filled the
+eventlist and it returned); an error next to a ready registration (with or without KEVENT_FLAG_IMMEDIATE) returned 2
+events and an EV_RECEIPT change returned its receipt plus the ready events. After, PASS: each returns its error or
+receipt alone, the ready event comes with the next call, KEVENT_FLAG_ERROR_EVENTS is unchanged, and a changelist
+without output still collects events and waits out its timeout.
+
+Origin: darlinghq/darling-libkqueue 799ee22 (Fervi (IntinteDAO), 2026-10-22), the kevent.c half (the eventlist
+bookkeeping before the return is dropped: nothing reads it). The same upstream commit's user.c half raises the eventfd
+of an EVFILT_USER knote added with NOTE_TRIGGER; D319 fixes that bug independently, in its own form.
+---
+ src/external/libkqueue/src/common/kevent.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index 8868c5c..92721bf 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -589,11 +589,11 @@ kevent64_impl(int kqfd, const struct kevent64_s *changelist, int nchanges,
+         if (rv < 0)
+             goto out;
+         if (rv > 0) {
+-            eventlist += rv;
+-            nevents -= rv;
+             ret += rv;
+ 
+-            // keep going to process more events (if we have room)
++            /* D321: as in XNU, a changelist that wrote error (or EV_RECEIPT) events returns them at once; the
++               caller's timeout is not waited out first (a NULL timeout waited forever with the errors written). */
++            goto out;
+         }
+     }
+ 
+-- 
+2.43.0
+

@@ -357,6 +357,12 @@
    "repository": "darlinghq/darlingserver",
    "commit": "4518bcd4147d10baab5f69642a2c62e8f4efd64c",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D321",
+   "repository": "darlinghq/darling-libkqueue",
+   "commit": "799ee221273d0c4720716f86e042a3ac38174049",
+   "licence": "ISC"
   }
  ]
 }
