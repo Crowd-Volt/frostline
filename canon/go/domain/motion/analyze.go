@@ -420,6 +420,19 @@ func channelSeries(ser []Sample, channel string) ([]float64, []bool, error) {
 	return vs, present, nil
 }
 
+// endValue is a move's from or to as Python's round(v, 4) writes it: a channel the app wrote as an int stays an int (cx and cy
+// are computed, so always floats).
+func endValue(s Sample, channel string, v float64) any {
+	if s.V != nil && channel != "cx" && channel != "cy" {
+		for i, name := range channelNames {
+			if name == channel && !s.V[i].Float && v == math.Trunc(v) && math.Abs(v) < 1e15 {
+				return int64(v)
+			}
+		}
+	}
+	return observe.Round(v, 4)
+}
+
 // Analyze fits every move of an element. channels nil means the default channels.
 func (mo *Export) Analyze(id int64, channels []string) ([]*Object, error) {
 	ser := mo.Series(id)
@@ -484,7 +497,7 @@ func (mo *Export) Analyze(id int64, channels []string) ([]*Object, error) {
 				set("settled_s", observe.Round(settleT-mo.T0, 5)).
 				set("samples", int64(iLast-iRest+1)).
 				set("frame_step_ms", observe.Round(1000*(ts[iLast]-ts[iRest])/float64(max(1, iLast-iRest)), 2))
-			m := NewObject().set("channel", ch).set("from", observe.Round(vFrom, 4)).set("to", observe.Round(vTo, 4)).set("class", cls).
+			m := NewObject().set("channel", ch).set("from", endValue(ser[iRest], ch, vFrom)).set("to", endValue(ser[iLast], ch, vTo)).set("class", cls).
 				set("start_s", observe.Round(f.t0-mo.T0, 5)).set("measured", measured).
 				set("residual_rms", observe.Round(f.rms, 5)).set("overshoot_pct", observe.Round(math.Max(0, (maxP-1)*100), 2))
 			if cls == "spring" {

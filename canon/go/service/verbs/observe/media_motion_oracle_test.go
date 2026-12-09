@@ -184,3 +184,55 @@ func firstMove(t *testing.T, mo *motion.Export) *motion.Object {
 	}
 	return moves[0]
 }
+
+// moveEnds is a move's from and to as written: json.Number keeps the text, so 1 and 1.0 differ as they do in a board result.
+type moveEnds struct {
+	From json.Number `json:"from"`
+	To   json.Number `json:"to"`
+}
+
+// A move's from and to are written as Python writes them: a channel the app wrote as an int (opacity 1) stays 1, not 1.0.
+func TestAnalyzeEndsAreWrittenAsPython(t *testing.T) {
+	mo := loadOracleExport(t)
+	raw, err := os.ReadFile(filepath.Join("testdata", "motion", "oracle.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	for name, element := range map[string]string{"Box": "Box", "Fader": "Fader", "Spring": "Bouncy"} {
+		id, err := mo.Resolve(element)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moves, err := mo.Analyze(id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(moves)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []moveEnds
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		var oracle struct {
+			Moves []moveEnds `json:"moves"`
+		}
+		if err := json.Unmarshal(want["analyze_"+name], &oracle); err != nil {
+			t.Fatal(err)
+		}
+		py := oracle.Moves
+		if len(got) != len(py) {
+			t.Fatalf("%s: %d moves, Python %d", name, len(got), len(py))
+		}
+		for i := range got {
+			if got[i] != py[i] {
+				t.Errorf("%s move %d: from %s to %s, Python wrote from %s to %s", name, i, got[i].From, got[i].To, py[i].From, py[i].To)
+			}
+		}
+	}
+}
