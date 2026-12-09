@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:38:14 +0000
+Subject: [PATCH] fix(xnu-emulation): a Darwin signal handler gets the siginfo
+ fields of each signal's layout (D324)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The Linux siginfo is a union whose members depend on the signal and si_code. handler_linux_to_bsd copied si_pid,
+si_uid, si_addr and si_value whatever the layout was and always set si_status (and si_band) to 0: a SIGCHLD
+SA_SIGINFO handler never saw the child's exit status, a fault's si_pid and si_uid held the two halves of the fault
+address, and a child's si_addr/si_val_ptr held its uid and status words.
+siginfo_linux_to_bsd now reads only the fields of the signal's layout:
+- faults (SIGILL, SIGFPE, SIGSEGV, SIGBUS, SIGTRAP with a fault code): si_addr; si_pid and si_uid stay 0;
+- SIGCHLD: si_pid, si_uid and si_status (the exit status for CLD_EXITED, otherwise the Darwin number of the signal that
+  killed, stopped or continued the child);
+- SIGIO: si_band;
+- signals a process or the kernel sends: the sender's si_pid and si_uid (not for SI_KERNEL or timers), si_value for
+  queued signals, and the signal's own Darwin number in si_status (upstream's macOS observation; 0 for an SI_KERNEL
+  fault without a fault code).
+si_code is passed through as before. The header gains the SIGCHLD si_status member (offset 24, after si_pid/si_uid)
+and the Linux si_code values that choose a layout. Upstream's two x86-only quirks (ud2, int3) are not taken.
+
+Evidence: host test run_siginfo_layout_test.sh (the tree's conversion/signal/sigaction.c against its own headers, fed
+siginfos the host kernel delivered), two runs per arm, MEASURED: before, CLD_EXITED status 3 gave si_status 0 and a
+non-NULL si_addr/si_val_ptr, CLD_KILLED by SIGUSR1 gave si_status 0, the SIGSEGV at 0x5eed0000 gave a non-zero
+si_pid/si_uid, and kill() of SIGUSR1 gave si_status 0; after, PASS (3; 30; si_addr 0x5eed0000 with si_pid 0; 30 and
+the sender; sigqueue's value).
+
+Origin: darlinghq/darling-xnu bfc59827 (Luboš Doležel, 2026-12-06, #237), ported onto our handler_linux_to_bsd
+without upstream's si_code conversion (not in this tree) and without its x86 quirks.
+---
+ .../include/conversion/signal/sigaction.h     |  8 ++
+ .../src/conversion/signal/sigaction.c         | 74 +++++++++++++++----
+ 2 files changed, 67 insertions(+), 15 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/signal/sigaction.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/signal/sigaction.h
+index 6610475..9669fe0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/signal/sigaction.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/signal/sigaction.h
+@@ -62,9 +62,17 @@ struct linux_siginfo
+ 	{
+ 		int _pad[__SI_PAD_SIZE];
+ 		unsigned long si_value;
++		// SIGCHLD: after si_pid and si_uid
++		int si_status;
+ 	};
+ };
+ 
++// si_code values of the Linux kernel (asm-generic/siginfo.h) that choose a siginfo layout (D324)
++#define LINUX_SI_KERNEL     0x80
++#define LINUX_SI_TIMER      (-2)
++#define LINUX_SI_TKILL      (-6)
++#define LINUX_CLD_EXITED    1
++
+ typedef void (bsd_sig_handler)(int, struct bsd_siginfo*, void*);
+ typedef void (linux_sig_handler)(int, struct linux_siginfo*, void*);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
+index 5968200..dfc967b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
+@@ -13,6 +13,63 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo *info, void *ct
+ static void mcontext_bsd_to_linux(const struct bsd_mcontext *bm, struct linux_mcontext *lm);
+ static void ucontext_linux_to_bsd(const struct linux_ucontext *lc, struct bsd_ucontext *bc, struct bsd_mcontext *bm);
+ 
++// D324: whether a signal with this Linux si_code reports a fault: the address of the access or instruction is in
++// si_addr, and there is no sender.
++static int is_fault(int linux_signum, int code)
++{
++	if (code <= 0 || code == LINUX_SI_KERNEL)
++		return 0;
++	return linux_signum == LINUX_SIGILL || linux_signum == LINUX_SIGFPE || linux_signum == LINUX_SIGSEGV
++		|| linux_signum == LINUX_SIGBUS || linux_signum == LINUX_SIGTRAP;
++}
++
++// D324: the siginfo a Darwin handler gets for one the Linux kernel delivered. The Linux siginfo is a union whose layout
++// depends on the signal and si_code (asm-generic/siginfo.h): only the fields of that layout are read. Reading si_pid
++// and si_uid of a fault gave the low and high halves of the address; si_status was always 0.
++static void siginfo_linux_to_bsd(int linux_signum, const struct linux_siginfo* info, struct bsd_siginfo* binfo)
++{
++	const int code = info->si_code;
++
++	memset(binfo, 0, sizeof(*binfo));
++	binfo->si_signo = signum_linux_to_bsd(info->si_signo);
++	binfo->si_errno = errno_linux_to_bsd(info->si_errno);
++	binfo->si_code = code;
++
++	if (is_fault(linux_signum, code))
++	{
++		binfo->si_addr = info->si_addr;
++	}
++	else if (linux_signum == LINUX_SIGCHLD && code > 0 && code != LINUX_SI_KERNEL)
++	{
++		binfo->si_pid = info->si_pid;
++		binfo->si_uid = info->si_uid;
++		// the exit status for CLD_EXITED, otherwise the signal that killed, stopped or continued the child
++		binfo->si_status = (code == LINUX_CLD_EXITED) ? info->si_status : signum_linux_to_bsd(info->si_status);
++	}
++	else if (linux_signum == LINUX_SIGIO && code > 0 && code != LINUX_SI_KERNEL)
++	{
++		// si_band is the first member of this layout, where si_addr is in the others
++		binfo->si_band = (long) info->si_addr;
++	}
++	else
++	{
++		// sent by a process (kill, tgkill, sigqueue) or by the kernel (timers, SI_KERNEL)
++		if (code != LINUX_SI_KERNEL && code != LINUX_SI_TIMER)
++		{
++			binfo->si_pid = info->si_pid;
++			binfo->si_uid = info->si_uid;
++		}
++		if (code < 0 && code != LINUX_SI_TKILL)
++			binfo->si_val_ptr = (void*) info->si_value;
++		// A signal that a process or a timer sends carries its own number in si_status; one the kernel raises for a
++		// fault without a fault code (a privileged instruction) carries 0. Upstream observed this on macOS 10.14.4
++		// and 26.7.3 (si_status 30 for kill() of SIGUSR1, 14 for alarm(), 0 for the SIGSEGV of hlt).
++		if (!(code == LINUX_SI_KERNEL && (linux_signum == LINUX_SIGILL || linux_signum == LINUX_SIGFPE
++				|| linux_signum == LINUX_SIGSEGV || linux_signum == LINUX_SIGBUS || linux_signum == LINUX_SIGTRAP)))
++			binfo->si_status = signum_linux_to_bsd(linux_signum);
++	}
++}
++
+ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ctxt)
+ {
+ 	int bsd_signum;
+@@ -23,21 +80,8 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ct
+ 	bsd_signum = signum_linux_to_bsd(linux_signum);
+ 
+ 	if (info)
+-	{
+-		memset(&binfo, 0, sizeof(binfo));
+-		binfo.si_signo = signum_linux_to_bsd(info->si_signo);
+-		binfo.si_errno = errno_linux_to_bsd(info->si_errno);
+-		binfo.si_code = info->si_code;
+-		binfo.si_pid = info->si_pid;
+-		binfo.si_uid = info->si_uid;
+-		binfo.si_addr = info->si_addr;
+-		binfo.si_val_ptr = (void*) info->si_value;
+-		
+-		// TODO: The following exist on Linux, but it's a mess to extract them
+-		binfo.si_status = 0;
+-		binfo.si_band = 0;
+-	}
+-	
++		siginfo_linux_to_bsd(linux_signum, info, &binfo);
++
+ 	if (lc != NULL)
+ 	{
+ 		ucontext_linux_to_bsd(lc, &bc, (struct bsd_mcontext*) __builtin_alloca(sizeof(struct bsd_mcontext)));
+-- 
+2.43.0
+
