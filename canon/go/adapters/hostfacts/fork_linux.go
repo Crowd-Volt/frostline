@@ -39,7 +39,7 @@ import (
 // whose namespace is read is one of the runner's own (its executable is not mldr), so app code never chooses the view.
 
 // forkFreezeWait bounds how long Hold waits for the kernel to report the unit frozen, and Release for thawed.
-const forkFreezeWait = time.Second
+var forkFreezeWait = time.Second //nolint:gochecknoglobals // raised in tests only, whose fake kernel is a goroutine of the test process
 
 // A hold is written down before the unit is frozen (STATE/fork-holds/UNIT) and the note is removed only once the kernel reports
 // the unit thawed. A core that ends during a hold (a kill, an OOM, a panic, a host crash) leaves the note, and the next core thaws

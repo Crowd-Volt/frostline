@@ -191,7 +191,9 @@ func TestHostedProcessesAndCommands(t *testing.T) {
 	defer observer(t, folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-", pid), func(verb, arg string) string {
 		return `{"status":"ok","nodes":[{"i":0,"p":-1}]}`
 	})()
-	reply, err := mailbox.HostedCommand(context.Background(), pid, "tree", "all", time.Second)
+	// The wait only bounds a hang: the fake observer is a goroutine of this process, so how soon a loaded runner schedules it
+	// decides nothing (12-09: the 1 s it had ran out under -race in a full check).
+	reply, err := mailbox.HostedCommand(context.Background(), pid, "tree", "all", 30*time.Second)
 	if err != nil || !strings.Contains(string(reply), `"nodes"`) {
 		t.Fatalf("%s %v", reply, err)
 	}

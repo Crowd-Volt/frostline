@@ -106,10 +106,21 @@ func (s *fakeServe) Dial(_ context.Context, _ Spec) (*Channel, error) {
 
 func (s *fakeServe) channel(t *testing.T) *fakeChan {
 	t.Helper()
+	return s.channelWithin(t, wait)
+}
+
+// channelWithin is channel with its own bound.
+func (s *fakeServe) channelWithin(t *testing.T, bound time.Duration) *fakeChan {
+	t.Helper()
 	select {
 	case f := <-s.made:
 		return f
-	case <-time.After(wait):
+	case <-time.After(bound):
+	}
+	select { // looked at once more: a stall of this process past wait leaves both ready
+	case f := <-s.made:
+		return f
+	default:
 		t.Fatal("the daemon did not dial")
 		return nil
 	}
@@ -194,9 +205,7 @@ func startDaemonOnClock(t *testing.T, target string, timing Timing, clock func()
 	go func() { h.done <- h.daemon.Run(ctx) }()
 	t.Cleanup(func() {
 		h.cancel()
-		select {
-		case <-h.done:
-		case <-time.After(wait):
+		if _, ended := h.ended(wait); !ended {
 			t.Error("the daemon did not stop")
 		}
 	})
@@ -205,13 +214,36 @@ func startDaemonOnClock(t *testing.T, target string, timing Timing, clock func()
 
 func (h *harness) exit(t *testing.T) int {
 	t.Helper()
+	return h.exitWithin(t, wait)
+}
+
+// exitWithin is exit with its own bound, for a test that proves how the daemon ends some other way (by its dials).
+func (h *harness) exitWithin(t *testing.T, bound time.Duration) int {
+	t.Helper()
+	code, ended := h.ended(bound)
+	if !ended {
+		t.Fatal("the daemon did not stop")
+	}
+	return code
+}
+
+// ended is the daemon's exit code, if it ends within bound; the code stays for the next look. When the bound passes, done is
+// looked at once more: a stall of this whole process past the bound leaves both ready, and a select picks either.
+func (h *harness) ended(bound time.Duration) (int, bool) {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
 	select {
 	case code := <-h.done:
 		h.done <- code
-		return code
-	case <-time.After(wait):
-		t.Fatal("the daemon did not stop")
-		return -1
+		return code, true
+	case <-timer.C:
+	}
+	select {
+	case code := <-h.done:
+		h.done <- code
+		return code, true
+	default:
+		return -1, false
 	}
 }
 
@@ -221,7 +253,13 @@ func (h *harness) exit(t *testing.T) int {
 // only slow, while a bound on the time between dials still fails one that hangs.
 func (h *harness) exitWhileDialing(t *testing.T, dialed <-chan struct{}, most int) int {
 	t.Helper()
-	quiet := time.NewTimer(wait)
+	return h.exitWhileDialingWithin(t, dialed, most, wait)
+}
+
+// exitWhileDialingWithin is exitWhileDialing with its own bound between dials.
+func (h *harness) exitWhileDialingWithin(t *testing.T, dialed <-chan struct{}, most int, bound time.Duration) int {
+	t.Helper()
+	quiet := time.NewTimer(bound)
 	defer quiet.Stop()
 	for n := 0; ; {
 		select {
@@ -232,9 +270,12 @@ func (h *harness) exitWhileDialing(t *testing.T, dialed <-chan struct{}, most in
 			if n++; n > most {
 				t.Fatalf("the daemon dialed more than %d times", most)
 			}
-			quiet.Reset(wait)
+			quiet.Reset(bound)
 		case <-quiet.C:
-			t.Fatalf("the daemon did not stop and made no new dial in %s (%d dials)", wait, n)
+			if code, ended := h.ended(0); ended { // ended while this process was stalled past the quiet bound
+				return code
+			}
+			t.Fatalf("the daemon did not stop and made no new dial in %s (%d dials)", bound, n)
 			return -1
 		}
 	}
@@ -243,18 +284,28 @@ func (h *harness) exitWhileDialing(t *testing.T, dialed <-chan struct{}, most in
 // state waits until the daemon's state file satisfies ok.
 func (h *harness) state(t *testing.T, ok func(*State) bool) State {
 	t.Helper()
-	deadline := time.Now().Add(wait)
-	for time.Now().Before(deadline) {
+	return h.stateWithin(t, wait, ok)
+}
+
+// stateWithin is state with its own bound. The file is looked at once more after the bound passes, so a stall of this process
+// past the bound fails only a state that is still not there.
+func (h *harness) stateWithin(t *testing.T, bound time.Duration, ok func(*State) bool) State {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		past := !time.Now().Before(deadline)
 		live := h.store.List("c", "d")
 		for i := range live {
 			if ok(&live[i]) {
 				return live[i]
 			}
 		}
+		if past {
+			t.Fatalf("the state never matched: %+v", live)
+			return State{}
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("the state never matched: %+v", h.store.List("c", "d"))
-	return State{}
 }
 
 var errNoBox = errors.New("the box is not reachable")

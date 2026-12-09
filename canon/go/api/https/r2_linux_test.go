@@ -68,15 +68,17 @@ func randomBytes(t *testing.T, n int) []byte {
 	return b
 }
 
-// F1: the body deadline is a no-progress limit. A body sent far slower than the whole 300 KB over that limit, but
+// F1: the body deadline is a no-progress limit. A body sent far slower than the whole 512 KB over that limit, but
 // steadily, is accepted in one PUT.
 func TestSlowSteadyBodyIsAccepted(t *testing.T) {
-	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{Body: 300 * time.Millisecond}})
-	data := randomBytes(t, 300<<10)
+	// The idle limit is long next to the 40 ms between writes, so a stall of this whole process (client and serve alike) does not
+	// read as a stalled body (12-09: 300 ms failed at load ~370); the body still takes 2.5 times the limit in all.
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{Body: 2 * time.Second}})
+	data := randomBytes(t, 512<<10)
 	d := Digest(sha256.Sum256(data))
 	pr, pw := io.Pipe()
 	go func() {
-		for b := data; len(b) > 0; b = b[min(len(b), 4096):] { // 100 KB/s: about 3 s, ten times the limit
+		for b := data; len(b) > 0; b = b[min(len(b), 4096):] { // 100 KB/s: about 5 s, 2.5 times the limit
 			if _, err := pw.Write(b[:min(len(b), 4096)]); err != nil {
 				return
 			}
@@ -89,7 +91,7 @@ func TestSlowSteadyBodyIsAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.ContentLength = int64(len(data))
-	req.Header.Set("Content-Range", "bytes 0-307199/307200")
+	req.Header.Set("Content-Range", "bytes 0-524287/524288")
 	if st, err := h.client.blobAnswer(req); err != nil || !st.Committed {
 		t.Fatalf("a slow but steady body was refused: %+v %v", st, err)
 	}

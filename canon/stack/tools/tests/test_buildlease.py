@@ -89,7 +89,19 @@ def service(
                 ARB, "unbounded", return_value=None
             ),  # the team bounds hold
         ):
-            yield d, state
+            before = set(threading.enumerate())
+            try:
+                yield d, state
+            finally:
+                # A worker of this box that outlived its test would act on the next test's paths and fakes, which these patches
+                # name at call time (12-09: a worker whose caller had gone unlinked the next test's lease record on a loaded check).
+                # Its caller has gone, so it ends within a tick: wait for it while this box is still the one it sees.
+                late = [t for t in threading.enumerate() if t not in before]
+                for t in late:
+                    t.join(30)
+                left = sorted(t.name for t in late if t.is_alive())
+                if left and sys.exc_info()[0] is None:
+                    raise AssertionError(f"threads outlived their test's box: {left}")
 
 
 @contextlib.contextmanager
@@ -312,9 +324,12 @@ class Bounds(unittest.TestCase):
             mock.patch.object(BL, "MEMORY_WAIT_S", 0.2),
         ):
             sock, t, _p = ask()
-            seen = [proto.recv_frame(sock)[0] for _ in range(2)]
-            self.assertEqual(seen[0]["state"], "waiting")
-            self.assertEqual((seen[1]["ok"], seen[1]["code"]), (False, "memory"))
+            # waiting, then refused once the bound passes. A stall of this process past the 0.2 s can come before the first
+            # "waiting" (the wait's words have their own test): what is proved here is that the wait ends.
+            seen = [proto.recv_frame(sock)[0]]
+            while seen[-1].get("state") == "waiting" and len(seen) < 10:
+                seen.append(proto.recv_frame(sock)[0])
+            self.assertEqual((seen[-1]["ok"], seen[-1].get("code")), (False, "memory"))
             t.join(5)
             self.assertFalse(os.path.exists(ARB.BUILD_LEASE))
             sock.close()

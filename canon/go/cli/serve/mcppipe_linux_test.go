@@ -551,7 +551,11 @@ func TestMCPPipeLosesNoOutputOfAFrontThatEnded(t *testing.T) {
 // bounded slowdown (a much longer drain) that load does not reach.
 func TestMCPPipeDoesNotWaitForAHolderItDoesNotStop(t *testing.T) {
 	held := filepath.Join(t.TempDir(), "pid")
-	b, pipe := pipeBox(t, "FROSTLINE_SERVE_PIPE=keeper setsid sleep 60 </dev/null 3>&- &\necho \"$!\" > "+held+".new && mv "+held+".new "+held+"\necho said\n")
+	// The keeper names itself once it runs under its own mark, and the front goes on only then, as session.StartKeeper's exec
+	// returns only once the keeper's exec is done. A shell's & returns at the fork: a child still before its exec carries the
+	// pipe's id, and the reap rightly ends it (12-09: "holder alive false" in a full check).
+	b, pipe := pipeBox(t, "FROSTLINE_SERVE_PIPE=keeper setsid sh -c 'echo \"$$\" > "+held+".new && mv "+held+".new "+held+" && exec sleep 60' </dev/null 3>&- &\n"+
+		"i=0; while [ ! -e "+held+" ] && [ $i -lt 6000 ]; do sleep 0.01; i=$((i+1)); done\necho said\n")
 	var stdout syncBuffer
 	begin := time.Now()
 	exit, err := b.token(t, "admin", nil, ScopeAdmin).Call(context.Background(), mcpCall(`{}`, ""), nil,

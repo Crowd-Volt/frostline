@@ -534,6 +534,11 @@ func TestADeviceRunsFlowsWhileTheNextOnesComeUp(t *testing.T) {
 	var mu sync.Mutex
 	var calls []string
 	flowStarted := make(chan struct{})
+	// A suite that waits for every up before any flow would wait for suite-2 and suite-3 forever: they give up just inside
+	// runCall's own 10 s bound, so such a suite fails on the order below.
+	noFlow := make(chan struct{})
+	giveUp := time.AfterFunc(8*time.Second, func() { close(noFlow) })
+	defer giveUp.Stop()
 	var once sync.Once
 	call := func(_ context.Context, device string, args []string, _ io.Writer) (int, []byte) {
 		mu.Lock()
@@ -544,12 +549,16 @@ func TestADeviceRunsFlowsWhileTheNextOnesComeUp(t *testing.T) {
 			switch device {
 			case "suite-1": // takes long enough that a flows' time counted from the start of the suite shows
 				time.Sleep(200 * time.Millisecond)
-			case "suite-2": // ends once a flow started, or 2 s in when none starts before it
+			case "suite-2": // ends once a flow started
 				select {
 				case <-flowStarted:
-				case <-time.After(2 * time.Second):
+				case <-noFlow:
 				}
-			case "suite-3": // a slow up, still going after suite-1 and suite-2 ran every flow
+			case "suite-3": // a slow up: still going 600 ms after the first flow started, however late that start comes
+				select { // ordered by the flow itself, not by sleeps racing on a loaded box (12-09: 600 ms lost to 200 ms + a flow)
+				case <-flowStarted:
+				case <-noFlow:
+				}
 				time.Sleep(600 * time.Millisecond)
 			}
 			mu.Lock()

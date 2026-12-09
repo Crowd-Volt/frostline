@@ -27,13 +27,14 @@ import (
 const (
 	// TextTimeout is how long a command to the app's observer waits for its answer when the caller sets no other limit.
 	TextTimeout = 10 * time.Second
-	// HostedTimeout is how long a hosted process, or a placement or occlusion question, is waited for.
-	HostedTimeout = 4 * time.Second
 
 	maxResult      = 4 << 20
 	maxMarkerBytes = 256
 	probeLimit     = 4096
 )
+
+// HostedTimeout is how long a hosted process, or a placement or occlusion question, is waited for.
+var HostedTimeout = 4 * time.Second //nolint:gochecknoglobals // raised in tests only, whose fake observer is a goroutine of the test process
 
 // Sequence is the device's text command numbering, shared with the other writers of the mailbox.
 type Sequence interface {

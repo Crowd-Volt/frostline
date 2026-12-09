@@ -15,8 +15,19 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/adapters/ax"
 	"frostline/domain/model"
 )
+
+// TestMain gives the fakes of what answers outside the core (the kernel's freezer, fakeUnitAt; the in-app observer, observer)
+// as long as they need. Each is a goroutine of this process, and a loaded runner can stall the whole process past the product's
+// bounds (1 s for a freeze, 4 s for a hosted question), while the real kernel and app answer whatever this process is doing
+// (12-09: "did not report frozen 1" and PlaceFailed in full checks under -race). No test here waits for either bound to run out.
+func TestMain(m *testing.M) {
+	forkFreezeWait = 30 * time.Second
+	ax.HostedTimeout = 30 * time.Second
+	os.Exit(m.Run())
+}
 
 // fakeUnit is a cgroup folder whose cgroup.events follows its cgroup.freeze, as the kernel's does.
 func fakeUnit(t *testing.T, procs string) string {

@@ -153,7 +153,9 @@ func TestABoxThatDropsRightAfterHelloIsGivenUpOn(t *testing.T) {
 // A refused token is told by the front's exit code, whatever words it printed (nit 9); and a port the box end still holds is
 // taken text is still retried (below).
 func TestRevokeIsToldByTheExitCodeNotTheWording(t *testing.T) {
+	dialed := make(chan struct{}, 64)
 	h := startDaemon(t, echoTarget(t), fastTiming(), func(n int) (*fakeChan, error) {
+		dialed <- struct{}{}
 		if n == 1 {
 			return newFakeChan(""), nil
 		}
@@ -161,11 +163,14 @@ func TestRevokeIsToldByTheExitCodeNotTheWording(t *testing.T) {
 		f.hangup()
 		return f, nil
 	})
-	f := h.serve.channel(t)
+	f := h.serve.channelWithin(t, time.Minute) // each wait of this test only bounds a hang
 	f.hello(t, "s1")
-	h.state(t, func(s *State) bool { return s.Address != "" })
+	h.stateWithin(t, time.Minute, func(s *State) bool { return s.Address != "" })
 	f.hangup()
-	if code := h.exit(t); code != 0 {
+	// The refused dial ends the daemon: a third dial fails at once (every later one would be refused the same way, 5 ms apart).
+	// The wait only bounds a hang; how soon a loaded runner gets through the state writes decides nothing (12-09: 7 s on a check
+	// runner).
+	if code := h.exitWhileDialingWithin(t, dialed, 2, time.Minute); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	if recent := h.store.Recent("c", "d"); len(recent) != 1 || !strings.Contains(recent[0].LastError, "no longer accepts") {
