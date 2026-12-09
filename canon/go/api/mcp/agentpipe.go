@@ -11,7 +11,7 @@ import (
 )
 
 // PumpAgent copies the agent's request lines to the box, rewriting the ones that name a file here and answering the ones that
-// run here (rn, forward); answerHere writes this end's own whole lines to the agent.
+// run here (rn, net); answerHere writes this end's own whole lines to the agent.
 func PumpAgent(ctx context.Context, server *Server, in io.Reader, box io.Writer, answerHere func([]byte) error) error {
 	reader := bufio.NewReaderSize(in, 64<<10)
 	for {

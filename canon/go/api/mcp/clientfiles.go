@@ -29,7 +29,8 @@ func ReadClientRequest(reader *bufio.Reader) (line, answer []byte, err error) {
 // ClientRequest is the agent's end of an MCP session piped to a box whose server runs with ClientFiles. It takes one
 // request line and returns the lines to send on (each ends in a newline) and the lines to answer the agent with here.
 // An execute call that names a file is rewritten to the file's text, read on this machine; one whose file cannot be sent
-// is answered here and not sent. Every other line goes on byte for byte. Only s.Surface and s.ReadFile are used.
+// is answered here and not sent. Every other line goes on byte for byte. s.Surface and s.ReadFile are used, and an initialize
+// passing through sets s.protocol (noteInitialize).
 func (s *Server) ClientRequest(ctx context.Context, line []byte) (forward, answer []byte, err error) {
 	msg, whole := decodeLine(line)
 	if !whole {
@@ -38,6 +39,9 @@ func (s *Server) ClientRequest(ctx context.Context, line []byte) (forward, answe
 	items, batch := msg.([]any)
 	if !batch {
 		items = []any{msg}
+	}
+	for _, item := range items {
+		s.noteInitialize(item)
 	}
 	if !anyFileCall(items) && !s.anyMachineCall(items) {
 		return line, nil, nil
@@ -78,7 +82,7 @@ func anyFileCall(items []any) bool {
 	return false
 }
 
-// machineCall returns the parts of a tools/call of a tool that runs here (rn, forward), when this end carries them.
+// machineCall returns the parts of a tools/call of a tool that runs here (rn, net), when this end carries them.
 func (s *Server) machineCall(item any) (msg map[string]any, tool string, args map[string]any, ok bool) {
 	msg, _ = item.(map[string]any)
 	params, _ := msg["params"].(map[string]any)
@@ -108,7 +112,7 @@ func (s *Server) clientItem(ctx context.Context, item any, out, here io.Writer) 
 		if err != nil {
 			return fmt.Errorf("encode the arguments of %s: %w", tool, err)
 		}
-		return write(here, response(msg["id"], resultOf(s.Machine(ctx, tool, raw), nil, false).wire(), nil))
+		return write(here, response(msg["id"], resultOf(s.Machine(ctx, tool, raw), nil, false).versioned(tool).wire(structured(s.protocol)), nil))
 	}
 	msg, params, args, isFile := fileCall(item)
 	if !isFile {
@@ -129,7 +133,19 @@ func (s *Server) clientItem(ctx context.Context, item any, out, here io.Writer) 
 	if msg["id"] == nil {
 		return nil
 	}
-	return write(here, response(msg["id"], result.wire(), nil))
+	return write(here, response(msg["id"], result.versioned(codemode.ToolExecute).wire(structured(s.protocol)), nil))
+}
+
+// noteInitialize keeps the protocol an initialize passing to the box will settle (the box settles it by the same rule), so that the
+// answers this end gives itself carry structuredContent exactly when the box's do.
+func (s *Server) noteInitialize(item any) {
+	msg, ok := item.(map[string]any)
+	if !ok || msg["method"] != "initialize" {
+		return
+	}
+	params, _ := msg["params"].(map[string]any)
+	requested, _ := params["protocolVersion"].(string)
+	s.protocol = negotiated(requested)
 }
 
 func writeLine(out io.Writer, value any) error {

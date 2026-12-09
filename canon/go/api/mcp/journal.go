@@ -115,6 +115,8 @@ func (j *Journal) line(tool any, monotonic float64, started time.Time, wallMS fl
 	} else {
 		entry.SetRecord("device_ms", record.Get("ms"))
 	}
+	// result_bytes is what the model is shown: the record's text (its schema key included) and the images; a structuredContent copy
+	// of the same record is not counted again.
 	resultBytes := len(result.text)
 	for _, image := range result.images {
 		if image.Has("text") {

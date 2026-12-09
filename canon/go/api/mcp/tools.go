@@ -22,7 +22,10 @@ import (
 
 const maxCheckPathBytes = 1024
 
-// toolResult is frostline_mcp.tool_result: one text block with the record, the images, and isError.
+// toolResult is frostline_mcp.tool_result: one text block with the record, the images, and isError. A result with no image also
+// sends the record as structuredContent (MCP 2025-06-18), the same object as the text, so a typed client reads it without parsing
+// text. A result with images does not: a client that prefers structuredContent shows the model that alone and drops the content
+// blocks (Codex, codex-rs protocol models.rs as_function_call_output_payload), so the pictures would be lost.
 type toolResult struct {
 	text    string
 	record  *codemode.Record
@@ -30,12 +33,63 @@ type toolResult struct {
 	isError bool
 }
 
-func (r toolResult) wire() map[string]any {
+// wire is the result as the client reads it; structured says the session's protocol has structuredContent.
+func (r toolResult) wire(structured bool) map[string]any {
 	content := []any{map[string]any{"type": "text", "text": r.text}}
 	for _, image := range r.images {
 		content = append(content, json.RawMessage(image.JSON(codemode.JSONStyle{Compact: true})))
 	}
-	return map[string]any{"content": content, "isError": r.isError}
+	out := map[string]any{"content": content, "isError": r.isError}
+	if structured && len(r.images) == 0 && r.record.IsObject() {
+		out["structuredContent"] = json.RawMessage(r.text)
+	}
+	return out
+}
+
+// structuredSince is the first protocol version with structuredContent.
+const structuredSince = "2025-06-18"
+
+// structured says whether the session's protocol (as initialize settled it; "" before one, read as the newest) has structuredContent.
+// The versions are dates, and protocol is always one negotiated() settled, so comparing them as strings orders them.
+func structured(protocol string) bool { return protocol == "" || protocol >= structuredSince }
+
+// negotiated is the protocol initialize settles for a requested version: that one if this server speaks it, else its newest.
+func negotiated(requested string) string {
+	if slices.Contains(protocols, requested) {
+		return requested
+	}
+	return protocols[0]
+}
+
+// resultVersions is each tool's result record version. One moves when a key a client may read in that tool's record changes meaning
+// or goes away; a new key does not move it.
+var resultVersions = map[string]int{ //nolint:gochecknoglobals // a constant table
+	codemode.ToolExecute: 1, codemode.ToolSearch: 1, "rn": 1, "net": 1,
+}
+
+// resultSchema names the contract of a tool's result record, written into the record as "schema" (the idea is x86sim's
+// https://github.com/x86sim/x86sim/commit/462c0f7f, GPL-3.0-or-later; reimplemented).
+func resultSchema(tool string) string {
+	version, ok := resultVersions[tool]
+	if !ok {
+		version = 1
+	}
+	return "frostline." + tool + "/" + strconv.Itoa(version)
+}
+
+// versioned writes the tool's schema into its result record and renders the text again.
+func (r toolResult) versioned(tool string) toolResult {
+	if !r.record.IsObject() {
+		return r
+	}
+	r.record.SetString("schema", resultSchema(tool))
+	r.text = r.record.JSON(codemode.JSONStyle{Compact: true})
+	return r
+}
+
+// knownTool is a tool this server or a front answers: only their results carry a schema.
+func (s *Server) knownTool(tool string) bool {
+	return slices.Contains(s.Surface.MCPToolNames(), tool) || slices.Contains(codemode.MachineToolNames(), tool)
 }
 
 func resultOf(record *codemode.Record, images []*codemode.Record, success bool) toolResult {
@@ -97,7 +151,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 }
 
-// machineTool is a tool that acts on the machine the agent runs on (rn, forward). The front there answers it before it reaches
+// machineTool is a tool that acts on the machine the agent runs on (rn, net). The front there answers it before it reaches
 // the box; a call that arrives here came through a front that does not carry it.
 func (s *Server) machineTool(ctx context.Context, name string, args map[string]any) toolResult {
 	if s.Machine == nil {

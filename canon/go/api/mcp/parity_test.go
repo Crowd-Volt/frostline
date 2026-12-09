@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -267,6 +268,65 @@ func mask(response map[string]any, kind string) {
 	}
 }
 
+// schemaSuffix is the "schema" key versioned() appends to a result record, rendered compact.
+var schemaSuffix = regexp.MustCompile(`,"schema":"frostline\.([a-z]+)/1"}$`)
+
+// checkStructured checks what the Python server never sent, a tool result's structuredContent and its record's "schema", and takes both
+// out so that the rest of the response is compared with the golden: structuredContent is the text's object, schema included, and
+// the schema names the called tool when it is one this server answers.
+func checkStructured(t *testing.T, name string, requests, responses []string) []string {
+	t.Helper()
+	tools := map[string]string{}
+	for _, line := range requests {
+		var request struct {
+			ID     any `json:"id"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(line), &request) == nil && request.ID != nil {
+			tools[canonical(request.ID)] = request.Params.Name
+		}
+	}
+	known := append([]string{codemode.ToolExecute, codemode.ToolSearch}, codemode.MachineToolNames()...)
+	out := make([]string, 0, len(responses))
+	for i, text := range responses {
+		var response map[string]any
+		_ = json.Unmarshal([]byte(text), &response)
+		result, _ := response["result"].(map[string]any)
+		content, _ := result["content"].([]any)
+		if len(content) == 0 {
+			out = append(out, text)
+			continue
+		}
+		block, _ := content[0].(map[string]any)
+		record, _ := block["text"].(string)
+		var parsed any
+		if len(content) > 1 { // images: no structuredContent, or a client that prefers it loses them
+			if _, sent := result["structuredContent"]; sent {
+				t.Errorf("%s response %d: structuredContent beside %d image blocks", name, i, len(content)-1)
+			}
+		} else if json.Unmarshal([]byte(record), &parsed) != nil || !reflect.DeepEqual(parsed, result["structuredContent"]) {
+			t.Errorf("%s response %d: structuredContent %v is not the text's record %s", name, i, result["structuredContent"], clip(record, 300))
+		}
+		tool, wantSchema := tools[canonical(response["id"])], ""
+		if slices.Contains(known, tool) {
+			wantSchema = tool
+		}
+		gotSchema := ""
+		if match := schemaSuffix.FindStringSubmatch(record); len(match) == 2 {
+			gotSchema = match[1]
+		}
+		if gotSchema != wantSchema {
+			t.Errorf("%s response %d: tool %q, record %s", name, i, tool, clip(record, 300))
+		}
+		block["text"] = schemaSuffix.ReplaceAllString(record, "}")
+		delete(result, "structuredContent")
+		out = append(out, canonical(response))
+	}
+	return out
+}
+
 // normalize masks catalog-dependent results and replaces the session's temp folder.
 func normalize(responses []string, calls []invokeCall, requests []string, dir string) ([]string, []invokeCall) {
 	masked := maskedIDs(requests)
@@ -369,6 +429,7 @@ func TestPythonParity(t *testing.T) {
 			t.Fatalf("golden lacks session %s", s.name)
 		}
 		got, gotCalls := runGo(t, s, want.Version)
+		got = checkStructured(t, s.name, s.requests, got)
 		got, gotCalls = normalize(got, gotCalls, s.requests, dir)
 		if len(got) != len(expected.Responses) {
 			t.Errorf("%s: %d responses, Python %d", s.name, len(got), len(expected.Responses))

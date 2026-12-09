@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"frostline/codemode"
@@ -82,7 +81,9 @@ type Server struct {
 	Version      string
 	// Delegated is the authority this session's tool calls run under (FROSTLINE_MCP_RUN_AUTH), "" for the member's own:
 	// a delegated caller is shown no device names but its pin.
-	Delegated   string
+	Delegated string
+	// protocol is the version this session's initialize settled ("" before one): it says whether results carry structuredContent.
+	protocol    string
 	ClientFiles bool
 }
 
@@ -200,10 +201,9 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 	}
 	switch method {
 	case "initialize":
-		version, _ := params["protocolVersion"].(string)
-		if !slices.Contains(protocols, version) {
-			version = protocols[0]
-		}
+		requested, _ := params["protocolVersion"].(string)
+		version := negotiated(requested)
+		s.protocol = version
 		instructions := s.Instructions
 		if instructions == "" {
 			instructions = Instructions
@@ -267,9 +267,12 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 	monotonic := s.Journal.monotonic()
 	finish := s.report(tool, args, started)
 	result := s.callTool(ctx, tool, args)
+	if s.knownTool(tool) {
+		result = result.versioned(tool)
+	}
 	finish(result)
 	s.Journal.toolCall(params["name"], monotonic, started, time.Since(started), result, s.deviceFor(args))
-	return response(id, result.wire(), nil)
+	return response(id, result.wire(structured(s.protocol)), nil)
 }
 
 // report tells Report that a call began and returns what tells it how the call ended.
