@@ -546,9 +546,6 @@ def render(ui, cmd, o, cfg=None):
     else:
         keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
         lines = [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
-    if cmd == 'look' and o.get('url_schemes'):
-        lines = [*(lines or []), '  URL schemes  ' + ', '.join(o['url_schemes'])]
-        lines.extend('  Fixture  ' + url for url in o.get('fixture_routes', []))
     effect = o.get('effect') or {}
     if effect.get('screen_may_be_stale'):
         lines = [*(lines or []), '  ' + effect['note'], '  Check  ' + effect['check']]
@@ -606,25 +603,6 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
     return {'truncated': True, 'note': note, 'next': nxt}
 
 
-def r_look(ui, o, cfg):
-    lines = [_ok(ui, 'Screen %s' % o.get('verdict', 'ready'))]
-    if o.get('image_b64'):
-        lines.append('  Inline image available with --json' +
-                     (' (%s)' % o['image_reason'] if o.get('image_reason') else ''))
-    for label in o.get('labels', []):
-        lines.append('  %s  (%g,%g)' % (label['label'], label['x'], label['y']))
-    if o.get('rows') is not None:
-        import frostline_look as LK
-        for r in o.get('rows') or []:
-            lines.append(LK.format_row(r))
-    for key in ('labels_note', 'labels_error', 'rows_error', 'tree_note'):
-        if o.get(key):
-            lines.append('  ' + o[key])
-    if o.get('tree_next'):
-        lines.append('  next: ' + o['tree_next'])
-    return lines
-
-
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     gb = lambda b: '%.2f GB' % ((b or 0) / 1e9) if (b or 0) >= 1e7 else '%.1f MB' % ((b or 0) / 1e6)
     cands = o.get('candidates') or []
@@ -658,8 +636,7 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     return lines
 
 
-RENDER = {'screenshot': r_screenshot, 'tap': r_point,
-          'look': r_look, 'gc': r_gc}
+RENDER = {'screenshot': r_screenshot, 'tap': r_point, 'gc': r_gc}
 
 
 # ---------------------------------------------------------------------------------------------------- failures

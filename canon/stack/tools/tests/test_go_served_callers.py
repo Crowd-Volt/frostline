@@ -75,6 +75,57 @@ def verb_literals(node: ast.AST) -> list[str]:
 
 
 class GoServedCallers(unittest.TestCase):
+    def test_look_has_no_python_renderer_left(self) -> None:
+        # the Go core writes look's terminal text; this CLI refuses the verb, so it never has a look reply to render
+        from frostline_commands.interactive_specs import COMMANDS
+
+        handler = COMMANDS["look"].handler
+        self.assertEqual(
+            [getattr(handler, key, None) for key in ("module", "name")],
+            ["observation", "core_only"],
+        )
+        # a checked tap is the one served verb this CLI still runs (it gathers the caller's evidence) and prints
+        self.assertLessEqual(set(F.H.RENDER) & go_verbs(), {"tap"})
+        # whatever a look reply holds, render() has no words of its own for it: only the line of a verb with no renderer
+        reply = {
+            "ok": True,
+            "verdict": "ready",
+            "image_b64": "eA==",
+            "labels": [{"label": "Home", "x": 1, "y": 2}],
+            "rows": [],
+            "labels_note": "note",
+            "tree_note": "cut",
+            "tree_next": "scroll",
+            "url_schemes": ["demo"],
+            "fixture_routes": ["demo://a"],
+        }
+        plain = F.H.render(F.UIO, "unnamed", reply)
+        self.assertEqual(
+            F.H.render(F.UIO, "look", reply),
+            [line.replace("unnamed", "look") for line in plain],
+        )
+
+    def test_no_python_calls_a_look_renderer(self) -> None:
+        bad = []
+        for path in sorted(TOOLS.rglob("*.py")):
+            if path == Path(__file__).resolve():
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                named = [getattr(node, key, None) for key in ("attr", "id", "name")]
+                asks = (
+                    isinstance(node, ast.Call)
+                    and callee(node) == "render"
+                    and any(
+                        isinstance(value, ast.Constant) and value.value == "look"
+                        for value in [*node.args, *(k.value for k in node.keywords)]
+                    )
+                )
+                if asks or "r_look" in named:
+                    bad.append(
+                        f"{path.relative_to(TOOLS)}:{getattr(node, 'lineno', 0)}"
+                    )
+        self.assertEqual(bad, [], "look is rendered in Go (frostline-core) only")
+
     def test_the_set_is_the_manifests_go_verbs(self) -> None:
         self.assertEqual(set(F.GO_SERVED), go_verbs())
 

@@ -2100,7 +2100,7 @@
    "impl": "go",
    "parser": "frostline.parser",
    "json": "global",
-   "human": "frostline_human.RENDER.look.r_look",
+   "human": "frostline_human.render:fallback",
    "guard": {
     "device_gate": "owner",
     "screen": true,

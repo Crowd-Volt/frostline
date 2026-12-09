@@ -76,26 +76,5 @@ class Words(unittest.TestCase):
         self.assertIn("its 0 nodes are here", zero["note"])
 
 
-class Renderers(unittest.TestCase):
-    def test_the_human_look_renderer_prints_the_note(self) -> None:
-        cut = H.tree_cut(CUT)
-        assert cut is not None
-        import frostline_ui as U
-
-        look = H.r_look(
-            U.UI(json_out=True),
-            {
-                "verdict": "ok",
-                "labels": [],
-                "tree_note": cut["note"],
-                "tree_next": cut["next"],
-            },
-            None,
-        )
-        self.assertEqual(
-            (look[1].strip(), look[2].strip()), (cut["note"], "next: " + cut["next"])
-        )
-
-
 if __name__ == "__main__":
     unittest.main()
