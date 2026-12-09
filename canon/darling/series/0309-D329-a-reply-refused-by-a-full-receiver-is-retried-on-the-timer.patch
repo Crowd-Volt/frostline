@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 9 Dec 2026 01:33:57 +0000
+Subject: [PATCH] fix(darlingserver): a reply refused by a full receiver is
+ retried on the 10 ms timer, not on its own EPOLLOUT edge (D329)
+
+A reply to an AF_UNIX datagram receiver that is not connected to the listener, and whose queue is at
+net.unix.max_dgram_qlen, is refused with EAGAIN after the kernel allocated its skb. Freeing that skb runs
+unix_write_space, which raises EPOLLOUT whenever the listener itself has room. D246 arms EPOLLOUT while the outbox is
+blocked, so each refused attempt woke the epoll loop for the next one: darlingserver's epoll thread spun for as long as
+the receiver stayed full, and every reply queued behind it waited. The receiver draining raises no edge on the listener
+(it is not the listener's peer), so those edges never carried news. A guest controls its own sockets, and other sockets
+can fill a receiver's queue, so this needs no small qlen: it reproduces in the host namespace at qlen 512. Pre-existing
+since D317 (security read P3 of D325).
+
+What: on EAGAIN, sendMany asks the kernel once (poll POLLOUT, timeout 0; the kernel's unix_writable test) whether the
+socket itself has room. If it has, the refusal is the receiver's: the head goes under D325's retry gate (_stalled,
+_retryAtMs = now + 10 ms), so sendMany makes no attempt (and raises no edge) before then and retryTimeoutMs() bounds the
+server loop's wait to 10 ms, D325's tick for EAGAIN. A refused attempt logs one d325-send-stall line (errno 11) per
+stalled head. (A kqchan's socketpair is connected both ways, so its EAGAIN is always its own send buffer: not gated.) If
+our own send buffer is full (the mldr case: its RPC sockets are connected to the listener, and the kernel does not apply
+the receiver limit to them), nothing changes: the kernel's EPOLLOUT at three quarters free is real and is honored at
+once, and a refused attempt in that state raises no edge. No new syscall on the success path.
+
+Evidence: host test run_dserver_eagain_gate_test.sh (the real message.cpp with a mirror of server.cpp's D246/D325
+send/wait loop; the receiver is filled to the namespace's own max_dgram_qlen by other sockets: two at qlen 512), two
+runs per arm. Before (D325 head): 89486 and 72811 loop passes and sendmmsg calls in 400 ms, retryTimeoutMs() -1:
+FAILED. After: 62 and 80 passes, 31 and 40 sendmmsg calls, retryTimeoutMs() 10 right after a refused attempt, both
+queued replies delivered on the timer 10.1 ms after the receiver drains; a send-buffer-full EAGAIN keeps
+retryTimeoutMs() -1 (no gate): PASSED. The security reader's loop_probe `unconn` case in a
+fresh network namespace (qlen 10): before 73241 and 76453 passes in 400 ms, 91-93 % of a core; after 80 and 76 passes,
+40 and 38 sendmmsg calls, 0.45-0.47 %. Its `eagain` case (send buffer full) is unchanged: 37-40 passes, 0.3 %.
+
+Origin: ours (security read P3 of D325).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/message.hpp                 | 18 ++++++----
+ src/external/darlingserver/src/message.cpp    | 34 ++++++++++++++++++-
+ src/external/darlingserver/src/server.cpp     |  9 ++---
+ 3 files changed, 49 insertions(+), 12 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/message.hpp b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+index 74598d5..851c300 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/message.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+@@ -169,9 +169,11 @@ namespace DarlingServer {
+ 		// replaced. Before, every call built 16 messages per recvmmsg round (two rounds per wake-up: the data, then EAGAIN),
+ 		// about 32 constructions and 96 allocations for one RPC.
+ 		std::unique_ptr<std::array<Message, 16>> _receiveSlots;
+-		// D325: the last sendMany() stopped with messages left on ENOBUFS, ENOMEM or ETOOMANYREFS (see retryTimeoutMs())
++		// D325: the last sendMany() stopped with messages left on ENOBUFS, ENOMEM or ETOOMANYREFS (see retryTimeoutMs()),
++		// or (D329) on EAGAIN from a full receiver while the socket itself had room
+ 		bool _stalled = false;
+-		// D325: the head message has failed that way since its last send attempt that did not (one log line per episode)
++		// D325: the head message has failed that way (or, D329, was refused by a full receiver) since its last send attempt
++		// that did not (one log line per episode)
+ 		bool _headStalled = false;
+ 		// D325: CLOCK_MONOTONIC ms when the head's current run of ETOOMANYREFS failures began; 0 outside such a run
+ 		uint64_t _tooManyRefsSinceMs = 0;
+@@ -190,8 +192,9 @@ namespace DarlingServer {
+ 
+ 		/**
+ 		 * Sends queued messages from the head until the queue is empty or the socket refuses one. Returns false when it
+-		 * stopped with messages left. After EAGAIN the owner waits for the socket to become writable; after ENOBUFS,
+-		 * ENOMEM or ETOOMANYREFS it must call again on a timer (retryTimeoutMs()). It never sleeps. During such a stall a
++		 * stopped with messages left. After EAGAIN with the socket's own send buffer full the owner waits for the socket
++		 * to become writable; after ENOBUFS, ENOMEM, ETOOMANYREFS or (D329) EAGAIN from a full receiver while the socket
++		 * has room it must call again on a timer (retryTimeoutMs()). It never sleeps. During such a stall a
+ 		 * call made before the retry is due returns false at once without a send attempt, so it is safe to call on any
+ 		 * wake-up.
+ 		 */
+@@ -200,9 +203,10 @@ namespace DarlingServer {
+ 		/**
+ 		 * D325: how soon the owner has to call sendMany() again, as an epoll_wait() timeout: the milliseconds left until
+ 		 * the retry is due (2 ms after the first refusal, doubling up to 16 ms while refusals go on; 0 once due) when the
+-		 * last sendMany() stopped on ENOBUFS, ENOMEM or ETOOMANYREFS and messages are still queued, otherwise -1 (no
+-		 * limit). Those errors are not tied to anything that later makes the socket writable, so no EPOLLOUT edge is
+-		 * promised, and every client waits for its reply with no time limit.
++		 * last sendMany() stopped on ENOBUFS, ENOMEM or ETOOMANYREFS and messages are still queued, or 10 ms after it
++		 * stopped on EAGAIN from a full receiver while the socket had room (D329), otherwise -1 (no limit). Those
++		 * refusals are not tied to anything that later makes the socket writable, so no EPOLLOUT edge is promised (the
++		 * refused attempt can raise one by itself), and every client waits for its reply with no time limit.
+ 		 */
+ 		int retryTimeoutMs() const;
+ 
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 50bd33b..400039a 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -28,6 +28,7 @@
+ #include <system_error>
+ #include <ctime>
+ #include <algorithm>
++#include <poll.h>
+ 
+ DarlingServer::Address::Address() {
+ 	_address.sun_family = AF_UNIX;
+@@ -635,6 +636,20 @@ static uint64_t dserverMonotonicMs() {
+ /* D325: a head that keeps failing with ETOOMANYREFS is dropped after this long (see sendMany) */
+ static constexpr uint64_t dserverTooManyRefsGiveUpMs = 200;
+ 
++/* D329: after EAGAIN from a full receiver, the next attempt waits this long (see sendMany); D325's tick for EAGAIN */
++static constexpr uint64_t dserverReceiverFullRetryMs = 10;
++
++/* D329: whether the socket has send space now, as the kernel sees it for EPOLLOUT (an AF_UNIX socket with at most a
++ * quarter of its send buffer in flight, unix_writable) */
++static bool dserverSocketHasRoom(int socket) {
++	struct pollfd pfd = { socket, POLLOUT, 0 };
++	int ret;
++	do {
++		ret = poll(&pfd, 1, 0);
++	} while (ret < 0 && errno == EINTR);
++	return ret > 0 && (pfd.revents & POLLOUT) != 0;
++}
++
+ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 	bool canSendMore = true;
+ 	bool resetRetried = false;   // D172
+@@ -688,9 +703,26 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 
+ 		if (ret < 0) {
+ 			if (errno == EAGAIN) {
+-				// D325: a full socket ends a run of refusals; a later refusal starts its delay and give-up afresh
++				// D325: EAGAIN (a full socket, or since D329 a full receiver) ends a run of ENOBUFS, ENOMEM or ETOOMANYREFS
++				// refusals; a later one starts its delay and give-up afresh
+ 				_tooManyRefsSinceMs = 0;
+ 				_stallAttempts = 0;
++				if (dserverSocketHasRoom(socket)) {
++					/* D329 (security read P3 of #2438): the socket has room, so the head's receiver refused it: its queue is
++					 * at net.unix.max_dgram_qlen and it is not connected to us (mldr's sockets are, and the kernel does not
++					 * apply that limit to them). Its draining raises no edge here, while the refused attempt raises one by
++					 * itself (the kernel frees the skb it had allocated, and unix_write_space wakes a writer that has
++					 * room), so an owner that tried again on EPOLLOUT spun its thread for as long as the receiver stayed
++					 * full (MEASURED: 71-98k attempts in 400 ms). The next attempt waits for the timer instead. When our own
++					 * send buffer is full there is no gate: the kernel's edge at three quarters free is real, and a
++					 * refused attempt then raises none. */
++					if (!_headStalled) {
++						_headStalled = true;   // one log line per stalled head, as for D325's errors
++						dserverSendStall(EAGAIN);
++					}
++					_stalled = true;
++					_retryAtMs = dserverMonotonicMs() + dserverReceiverFullRetryMs;
++				}
+ 				canSendMore = false;
+ 				break;
+ 			} else if (errno == EINTR) {
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index f215700..dd3afd6 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -993,10 +993,11 @@ void DarlingServer::Server::start() {
+ 		 * due: a refused attempt raises an EPOLLOUT edge by itself, and retrying on it spun this thread (security read
+ 		 * MED-1, MEASURED). After EAGAIN the edge is not promised either: for clients connected to the listener (mldr's)
+ 		 * the kernel charges replies to the listener's send buffer and wakes the writer only once that buffer is three
+-		 * quarters free, and a full receiver not connected to the listener raises an edge on every refused attempt (the
+-		 * kernel frees the skb it allocated) but none when it drains (a pre-existing spin: security read P3). So that
+-		 * wait is bounded too (10 ms; it was up to the 1 s idle tick). While the retry keeps failing _canWrite ends each pass false, as it began, so no
+-		 * epoll_ctl runs. */
++		 * quarters free, so that wait is bounded too (10 ms; it was up to the 1 s idle tick). A full receiver not
++		 * connected to the listener raises an edge on every refused attempt (the kernel frees the skb it allocated) but
++		 * none when it drains; D329 puts that EAGAIN under the same retry gate (retryTimeoutMs(), 10 ms), which ended a
++		 * spin of this thread (security read P3 of #2438). While the retry keeps failing _canWrite ends each pass false,
++		 * as it began, so no epoll_ctl runs. */
+ 		static constexpr int unwritableRetryMs = 10;
+ 		int sendRetryMs = _outbox.retryTimeoutMs();
+ 		if (sendRetryMs < 0 && !_canWrite) {
+-- 
+2.43.0
+
