@@ -38,6 +38,14 @@ type Image struct {
 
 var pngMagic = []byte("\x89PNG\r\n\x1a\n")
 
+// PNGSize is the width and height a PNG's header names, read without decoding it.
+func PNGSize(data []byte) (w, h int, ok bool) {
+	if len(data) < 24 || !bytes.HasPrefix(data, pngMagic) || string(data[12:16]) != "IHDR" {
+		return 0, 0, false
+	}
+	return int(binary.BigEndian.Uint32(data[16:])), int(binary.BigEndian.Uint32(data[20:])), true
+}
+
 // DecodePNG reads an 8-bit RGB or RGBA PNG that is not interlaced. A picture that is anything else, or damaged, gives ErrUnreadable:
 // Frostline writes the pictures it compares, and one from elsewhere may not decode. A picture above MaxPixels gives ErrTooBig.
 func DecodePNG(data []byte) (*Image, error) {

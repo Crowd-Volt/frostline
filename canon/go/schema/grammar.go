@@ -68,6 +68,9 @@ type Argument struct {
 	IOWhen       *IOWhen      `json:"io_when"`
 	ChoiceHelp   []ChoiceHelp `json:"choice_help"`
 	Required     bool
+	// Front marks an argument the front consumes itself (look --compare): the core never acts on it, and the Python parser
+	// builds it from the catalog instead of declaring it.
+	Front bool
 }
 
 // IOWhen changes an argument's IOKind by the value of another argument: motion's folder is the one its readers read and the one

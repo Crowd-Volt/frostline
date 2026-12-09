@@ -19,6 +19,9 @@ func LookUsage(a service.Args) *service.Failure {
 	}
 	usage := func(message string) *service.Failure { return service.FailCode(wire.CodeUsage, message) }
 	switch {
+	case args.Compare != nil || args.Tolerance != nil || args.Threshold != nil || args.Mask != nil || args.MaskLabel != nil || args.DiffOut != nil:
+		// the front compares: a core that read the screen here would exit 0, which reads as a passed compare
+		return usage("look --compare runs in the frostline command on your machine, not on the box: update it and run it again")
 	case args.Labels != nil && *args.Labels < 0:
 		return usage("--labels takes a nonnegative count")
 	case args.Zoom != nil && flag(args.Image):

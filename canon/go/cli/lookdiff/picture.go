@@ -11,17 +11,18 @@ var (
 
 // DiffPicture is the old picture dimmed, every differing pixel red, and the regions boxed in red.
 func DiffPicture(oldPix, newPix []byte, w, h int, boxes []Region) []byte {
-	out := bytes.Clone(oldPix)
+	return MarkPicture(oldPix, w, h, func(i int) bool { return !bytes.Equal(oldPix[i:i+3], newPix[i:i+3]) }, boxes)
+}
+
+// MarkPicture is pix dimmed, every pixel changed names (by its offset in pix) red, and the regions boxed in red.
+func MarkPicture(pix []byte, w, h int, changed func(offset int) bool, boxes []Region) []byte {
+	out := bytes.Clone(pix)
 	dim := func(v byte) byte { return v/3 + 160 }
-	for y := range h {
-		a := y * w * 4
-		for x := range w {
-			i := a + x*4
-			if bytes.Equal(oldPix[i:i+3], newPix[i:i+3]) {
-				out[i], out[i+1], out[i+2] = dim(oldPix[i]), dim(oldPix[i+1]), dim(oldPix[i+2])
-			} else {
-				copy(out[i:i+4], red)
-			}
+	for i := 0; i < w*h*4; i += 4 {
+		if changed(i) {
+			copy(out[i:i+4], red)
+		} else {
+			out[i], out[i+1], out[i+2] = dim(pix[i]), dim(pix[i+1]), dim(pix[i+2])
 		}
 	}
 	paint := func(x, y int) { copy(out[(y*w+x)*4:(y*w+x)*4+4], red) }

@@ -451,6 +451,8 @@ def build_parser(
         sv.add_argument("--resume-sha256", default=None)
         sv.add_argument("overlay_source", nargs="?", help=argparse.SUPPRESS)
         sv.add_argument("--pool-refill", action="store_true", help=argparse.SUPPRESS)
+    # verbs.json `front` arguments are the Go front's (frostline_cliux.front_args): before the global --deadline
+    CU.front_args(sub)
     # tooling lane: every verb takes --timeout. A path verb takes it itself (`device list --deadline 2`), not the word that introduces it.
     parents = {"app", "state", "device", "net", "artifacts"}
     G.add_timeouts(
@@ -466,9 +468,7 @@ def build_parser(
             {f"{parent} {name}": leaf for name, leaf in group.choices.items()}
         )
     public_help(p)
-    CU.fill_examples(
-        p
-    )  # tooling lane r3: every verb has an example (help VERB, help --json)
+    CU.fill_examples(p)  # tooling lane r3: every verb has an example
     return p
 
 

@@ -162,19 +162,91 @@ func Round(v float64, digits int) float64 {
 	return out
 }
 
+// Grid counts the compared and the differing pixels of a w x h picture in cell x cell blocks, and finds the regions that differ.
+type Grid struct {
+	hits, samples             []int
+	w, h, cell, cols, rows    int
+	compared, differingPixels int
+}
+
+// NewGrid is an empty grid.
+func NewGrid(w, h, cell int) *Grid {
+	cols, rows := (w+cell-1)/cell, (h+cell-1)/cell
+	return &Grid{w: w, h: h, cell: cell, cols: cols, rows: rows, hits: make([]int, cols*rows), samples: make([]int, cols*rows)}
+}
+
+// Add counts the compared pixel at x, y.
+func (g *Grid) Add(x, y int, differs bool) {
+	i := (y/g.cell)*g.cols + x/g.cell
+	g.compared++
+	g.samples[i]++
+	if differs {
+		g.differingPixels++
+		g.hits[i]++
+	}
+}
+
+// Counts is how many pixels were compared and how many of them differ.
+func (g *Grid) Counts() (compared, differing int) { return g.compared, g.differingPixels }
+
+// Regions are the 4-connected blocks that hold a different pixel, largest first, at most MaxRegions of them.
+func (g *Grid) Regions() []Region {
+	seen := make([]bool, len(g.hits))
+	type found struct {
+		region Region
+		hit    int
+	}
+	var regions []found
+	for start := range g.hits {
+		if g.hits[start] == 0 || seen[start] {
+			continue
+		}
+		stack := []int{start}
+		seen[start] = true
+		r0, r1, c0, c1, hit := g.rows, -1, g.cols, -1, 0
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			r, c := cur/g.cols, cur%g.cols
+			r0, r1, c0, c1 = min(r0, r), max(r1, r), min(c0, c), max(c1, c)
+			hit += g.hits[cur]
+			for _, next := range [4][2]int{{r + 1, c}, {r - 1, c}, {r, c + 1}, {r, c - 1}} {
+				nr, nc := next[0], next[1]
+				if nr < 0 || nr >= g.rows || nc < 0 || nc >= g.cols {
+					continue
+				}
+				if i := nr*g.cols + nc; g.hits[i] > 0 && !seen[i] {
+					seen[i] = true
+					stack = append(stack, i)
+				}
+			}
+		}
+		area := 0
+		for r := r0; r <= r1; r++ {
+			for c := c0; c <= c1; c++ {
+				area += g.samples[r*g.cols+c]
+			}
+		}
+		area = max(area, 1)
+		regions = append(regions, found{Region{X: c0 * g.cell, Y: r0 * g.cell, W: min(g.w, (c1+1)*g.cell) - c0*g.cell,
+			H: min(g.h, (r1+1)*g.cell) - r0*g.cell, Pct: Round(100*float64(hit)/float64(area), 1)}, hit})
+	}
+	sort.SliceStable(regions, func(i, j int) bool { return regions[i].hit > regions[j].hit })
+	out := []Region{}
+	for i, g := range regions {
+		if i < MaxRegions {
+			out = append(out, g.region)
+		}
+	}
+	return out
+}
+
 // DiffRegions compares two RGBA pictures of the same size except for the masks. Every Step-th pixel in both directions is compared.
 // Regions are 4-connected blocks of Cell x Cell points that hold a different pixel, largest first, at most MaxRegions of them.
 func DiffRegions(oldPix, newPix []byte, w, h int, masks []Mask) RegionDiff {
-	cols, rows := (w+Cell-1)/Cell, (h+Cell-1)/Cell
-	hits := make([][]int, rows)
-	samples := make([][]int, rows)
-	for r := range rows {
-		hits[r], samples[r] = make([]int, cols), make([]int, cols)
-	}
-	total, differing := 0, 0
+	grid := NewGrid(w, h, Cell)
 	for y := 0; y < h; y += Step {
 		ra, rb := oldPix[y*w*4:(y+1)*w*4], newPix[y*w*4:(y+1)*w*4]
-		cy := y / Cell
 		var rowMasks []Mask
 		for _, m := range masks {
 			if m.Y <= y && y < m.Y+m.H {
@@ -186,68 +258,12 @@ func DiffRegions(oldPix, newPix []byte, w, h int, masks []Mask) RegionDiff {
 			if len(rowMasks) > 0 && coveredBy(rowMasks, x, y) {
 				continue
 			}
-			total++
-			samples[cy][x/Cell]++
-			if !equal && !bytes.Equal(ra[x*4:x*4+3], rb[x*4:x*4+3]) {
-				differing++
-				hits[cy][x/Cell]++
-			}
+			grid.Add(x, y, !equal && !bytes.Equal(ra[x*4:x*4+3], rb[x*4:x*4+3]))
 		}
 	}
-	type cell struct{ r, c int }
-	seen := make([][]bool, rows)
-	for r := range seen {
-		seen[r] = make([]bool, cols)
-	}
-	type found struct {
-		region Region
-		hit    int
-	}
-	var regions []found
-	for r := range rows {
-		for c := range cols {
-			if hits[r][c] == 0 || seen[r][c] {
-				continue
-			}
-			stack := []cell{{r, c}}
-			seen[r][c] = true
-			var cells []cell
-			for len(stack) > 0 {
-				cur := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				cells = append(cells, cur)
-				for _, next := range []cell{{cur.r + 1, cur.c}, {cur.r - 1, cur.c}, {cur.r, cur.c + 1}, {cur.r, cur.c - 1}} {
-					if next.r >= 0 && next.r < rows && next.c >= 0 && next.c < cols && hits[next.r][next.c] > 0 && !seen[next.r][next.c] {
-						seen[next.r][next.c] = true
-						stack = append(stack, next)
-					}
-				}
-			}
-			r0, r1, c0, c1, hit := rows, -1, cols, -1, 0
-			for _, k := range cells {
-				r0, r1, c0, c1 = min(r0, k.r), max(r1, k.r), min(c0, k.c), max(c1, k.c)
-				hit += hits[k.r][k.c]
-			}
-			area := 0
-			for rr := r0; rr <= r1; rr++ {
-				for cc := c0; cc <= c1; cc++ {
-					area += samples[rr][cc]
-				}
-			}
-			area = max(area, 1)
-			regions = append(regions, found{Region{X: c0 * Cell, Y: r0 * Cell, W: min(w, (c1+1)*Cell) - c0*Cell, H: min(h, (r1+1)*Cell) - r0*Cell,
-				Pct: Round(100*float64(hit)/float64(area), 1)}, hit})
-		}
-	}
-	sort.SliceStable(regions, func(i, j int) bool { return regions[i].hit > regions[j].hit })
-	out := RegionDiff{Regions: []Region{}}
-	if total > 0 {
+	out := RegionDiff{Regions: grid.Regions()}
+	if total, differing := grid.Counts(); total > 0 {
 		out.ChangedPct = Round(100*float64(differing)/float64(total), 2)
-	}
-	for i, g := range regions {
-		if i < MaxRegions {
-			out.Regions = append(out.Regions, g.region)
-		}
 	}
 	return out
 }

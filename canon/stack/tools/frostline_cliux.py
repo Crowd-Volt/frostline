@@ -59,21 +59,34 @@ def budget_args(p: argparse.ArgumentParser) -> None:
                    help='with --cpus auto: split the host into at least N blocks; with share: size the pools for N devices (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)')
 
 
-def _guesses() -> tuple[dict[str, str], dict[tuple[str, str], str]]:
-    """(verb hints, flag hints) from the operations' `guesses` and `flag_guesses` in verbs.json (the one catalog; the Go front
-    and the script prelude derive their tables from the same lists)."""
+def _catalog() -> tuple[dict[str, str], dict[tuple[str, str], str], list[tuple[str, dict]]]:
+    """(verb hints, flag hints, front arguments) from the operations' `guesses`, `flag_guesses` and `front` arguments in
+    verbs.json (the one catalog; the Go front and the script prelude derive their tables from the same lists)."""
     catalog = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))
     operations = catalog['operations']
     verbs = {word: guess['cli'] for operation in operations.values() for guess in operation.get('guesses', ())
              if 'cli' in guess for word in guess['words']}
     flags = {(verb, flag): text for verb, operation in operations.items() for flag, text in operation.get('flag_guesses', {}).items()}
     flags.update({('*', flag): text for flag, text in catalog['flag_guesses_any'].items()})
-    return verbs, flags
+    front = [(verb, arg) for verb, operation in operations.items() for arg in operation.get('args', ()) if arg.get('front')]
+    return verbs, flags, front
 
 
 # A guessed verb with no one-to-one verb: the line to run instead. (verb or '*', flag) -> what to pass instead, checked before
 # the spelling match.
-VERB_HINTS, FLAG_HINTS = _guesses()
+VERB_HINTS, FLAG_HINTS, FRONT_ARGS = _catalog()
+
+
+def front_args(sub: argparse._SubParsersAction) -> None:
+    """The arguments verbs.json marks `front` are the Go front's: it parses and runs them, and no spec here declares one. This
+    parser builds them from the catalog, so `help VERB` lists them and a line that has them parses. Value flags only (store,
+    append) of a top-level verb; test_verb_grammar fails on any other."""
+    for verb, arg in FRONT_ARGS:
+        if verb in sub.choices:
+            kind = {'int': int, 'float': float}.get(arg['type'])
+            keys = {key: arg[key] for key in ('action', 'choices', 'metavar', 'help')}
+            sub.choices[verb].add_argument(*arg['flags'], type=kind, **keys).front = True
+
 
 MINUTES_MAX = 1440
 MINUTES_WHY = ('--minutes takes a whole number of wall-clock minutes from 1 to %d (24 h); the session ends then. '

@@ -24,6 +24,7 @@ import (
 	"frostline/cli/each"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
+	"frostline/cli/lookcompare"
 	"frostline/cli/refusal"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
@@ -335,6 +336,17 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	grammar := catalog.Parser(parsed.Verb)
 	home, _ := os.UserHomeDir()
+	if verb == "look" && lookcompare.Asked(parsed.Args) {
+		return lookcompare.Run(ctx, parsed.Args, &lookcompare.Front{Stdout: app.stdout, Stderr: app.stderr, Home: home, JSON: parsed.JSON,
+			Look: func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int {
+				sub := *app // the same call, device and context; only what it writes is kept
+				sub.stdout, sub.stderr = stdout, stderr
+				return sub.callCore(ctx, catalog, argparse.Result{Verb: parsed.Verb, Args: args, JSON: true}, target, tty, origin, false)
+			},
+			Refuse: func(kind, message, next string, code int) int {
+				return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientErrorKind(kind), message, next, code)
+			}})
+	}
 	var shot *screenshotReply
 	if verb == "look" && !dispatchOnly {
 		shot = lookOutResult(parsed.Args, home)

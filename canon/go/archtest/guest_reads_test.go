@@ -194,6 +194,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/compare/flow.go:copyTree",                                   // host: the caller's own flow tree
 		"cli/compare/flow.go:publishModes",                               // host: the staged copy of that tree, made by this compare
 		"cli/compare/steps.go:ReadPass",                                  // host: the observations this compare's own flow calls wrote
+		"cli/lookcompare/lookcompare.go:readBounded",                     // host: the caller's own baseline PNG, regular files only, bounded
 		"adapters/pyruntime/hold_linux.go:runnerAlive",                   // host: the runner's time page, opened below a pinned control folder, never followed
 		"adapters/pyruntime/hold_linux.go:readDeviceClockRecord",         // host: the control folder's own record, below a pinned folder
 		"adapters/pyruntime/folder_linux.go:openControlRun",              // host: the control folder, pinned below the state folder, a link never followed

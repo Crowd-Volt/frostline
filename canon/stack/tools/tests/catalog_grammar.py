@@ -326,6 +326,8 @@ NAMELESS_ACTIONS = (
 
 def reach_of(path: str, action: argparse.Action) -> str:
     """the catalog's reach of one argument: REACHES, else none for a flag, a choice or a number"""
+    if getattr(action, "front", False):
+        return "none"  # the Go front consumes it: it never reaches the core
     declared = REACHES.get(path, {}).get(action.dest)
     if declared is not None:
         return declared
@@ -370,6 +372,8 @@ def argument(
     if when:
         result["io_when"] = {"arg": when[0], "kinds": when[1]}
     result["reach"] = reach
+    if getattr(action, "front", False):
+        result["front"] = True
     return result
 
 

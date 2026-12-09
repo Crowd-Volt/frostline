@@ -72,6 +72,34 @@ class VerbGrammar(unittest.TestCase):
         root = {**CATALOG["root"]}
         self.assertEqual(root, live["frostline"])
 
+    def test_front_arguments_are_declared_in_the_catalog_alone(self) -> None:
+        """look --compare: the Go front owns its flags. No Python spec declares one; the Python parser builds them from
+        verbs.json (frostline_cliux.front_args), so it lists them and takes them"""
+        sys.path.insert(0, str(TOOLS))
+        import argparse
+        from dataclasses import fields
+
+        import frostline_cliux
+        from frostline_commands.interactive_specs import LookArgs
+
+        look = CATALOG["operations"]["look"]["args"]
+        front = {arg["name"] for arg in look if arg.get("front")}
+        self.assertEqual(
+            front,
+            {"compare", "tolerance", "threshold", "mask", "mask_label", "diff_out"},
+        )
+        self.assertEqual(front & {field.name for field in fields(LookArgs)}, set())
+        parser = argparse.ArgumentParser()
+        verbs = parser.add_subparsers()
+        verbs.add_parser("look")
+        frostline_cliux.front_args(verbs)
+        parsed = parser.parse_args(
+            ["look", "--mask=a", "--mask=b", "--tolerance=3", "--threshold=0.5"]
+        )
+        self.assertEqual(
+            (parsed.mask, parsed.tolerance, parsed.threshold), (["a", "b"], 3, 0.5)
+        )
+
     def test_a_custom_typed_argument_declares_its_reach(self) -> None:
         """REVIEW-2006b H3: only a flag, a choice or a number names nothing by itself; a custom type may name a device"""
         sys.path.insert(0, str(Path(__file__).resolve().parent))

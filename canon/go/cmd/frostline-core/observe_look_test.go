@@ -67,8 +67,8 @@ func TestLookReadsTheTreeUnlessTheLimitIsZero(t *testing.T) {
 	zero, fifty := 0, 50
 	zoom := "Continue"
 	for name, tc := range map[string]struct {
-		args  schema.LookArgs
 		limit *int
+		args  schema.LookArgs
 		want  bool
 	}{
 		"default limit":        {limit: &fifty, want: true},
