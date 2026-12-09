@@ -17,12 +17,6 @@
     "digest": "e5631143cf60f75e8cffd4450d1f91fb6db8dbaca3cfbe58b692473ab94dc0bb"
    }
   },
-  "canon/stack/harness/drive.py": {
-   "offset": {
-    "count": 2,
-    "digest": "78e1ac5d74ce2b9c23d14f4dd25722054406aac624cf579813b1be9fd00719f7"
-   }
-  },
   "canon/stack/kit/build.sh": {
    "version": {
     "count": 1,
