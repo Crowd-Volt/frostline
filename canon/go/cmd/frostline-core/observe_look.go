@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/render"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/webgl"
@@ -201,45 +201,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	}
 	defer func() { answered.Row = body }() // the call log keeps what the CLI prints, a later failure too
 	if c.Reply == wire.ReplyText && c.Output == wire.OutputHuman {
-		var page strings.Builder
-		fmt.Fprintln(&page, "✓ Screen "+out.Verdict)
-		if out.WebGLNote != "" {
-			fmt.Fprintln(&page, "  "+out.WebGLNote)
-		}
-		if len(out.Image) > 0 || len(out.InlinePNG) > 0 {
-			line := "  Inline image available with --json"
-			if out.ImageReason != "" {
-				line += " (" + out.ImageReason + ")"
-			}
-			fmt.Fprintln(&page, line)
-		}
-		for i := range labels.Labels {
-			row := &labels.Labels[i]
-			fmt.Fprintf(&page, "  %g,%g %s %s\n", row.X, row.Y, row.Role, row.Label)
-		}
-		if out.Rows != nil {
-			for _, row := range *out.Rows {
-				text := row.Description
-				if row.Label != nil {
-					text = strconv.Quote(*row.Label)
-				}
-				fmt.Fprintf(&page, "  %s [%s] %s (%g,%g)\n", row.Ref, row.Role, text, row.Center[0], row.Center[1])
-			}
-		}
-		if out.LabelsNote != "" {
-			fmt.Fprintln(&page, "  "+out.LabelsNote)
-		}
-		if out.TreeNote != "" {
-			fmt.Fprintln(&page, "  "+out.TreeNote)
-			fmt.Fprintln(&page, "  next: "+out.TreeNext)
-		}
-		if len(out.URLSchemes) > 0 {
-			fmt.Fprintln(&page, "  URL schemes  "+strings.Join(out.URLSchemes, ", "))
-			for _, route := range out.FixtureRoutes {
-				fmt.Fprintln(&page, "  Fixture  "+route)
-			}
-		}
-		if _, writeErr := fmt.Fprint(c.Stdout, page.String()); writeErr != nil {
+		if writeErr := render.Look(c.Stdout, body); writeErr != nil {
 			return observeError(wire.CodeDeviceFailure, "could not write look")
 		}
 		return service.Reply{Started: true}

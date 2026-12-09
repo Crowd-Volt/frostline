@@ -50,10 +50,10 @@ func TestJSONMaskComparesStdoutAsJSON(t *testing.T) {
 	if same(`{"a": 1}`, `{"a": 2}`) || same(`{"a": 1}`, `{"a": 1, "b": null}`) || same(`{"a": "x"}`, `{"a": "y"}`) {
 		t.Error("a different value or key must count")
 	}
-	if same("✓ Screen ok\n", "✓ Screen ok") {
+	if same("Screen: 3 labels\n", "Screen: 3 labels") {
 		t.Error("text is compared as bytes")
 	}
-	if !same("✓ Screen ok\n", "✓ Screen ok\n") {
+	if !same("Screen: 3 labels\n", "Screen: 3 labels\n") {
 		t.Error("equal text must match")
 	}
 	if same(`{"a": 1} trailing`, `{"a": 1}`) {

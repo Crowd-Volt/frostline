@@ -43,7 +43,7 @@ func TestPNGFileEquivalenceIsOptIn(t *testing.T) {
 
 func TestInlinePNGMaskLeavesTextOutputToTheByteComparison(t *testing.T) {
 	masks := []Mask{{Stream: "png-json", Pattern: "image_b64", Reason: "encoder bytes"}}
-	for _, text := range []string{"✓ Screen ok\n", "", "  indented text"} {
+	for _, text := range []string{"Screen: 3 labels\n", "", "  indented text"} {
 		if diffs, err := Compare(&Result{Stdout: []byte(text)}, &Result{Stdout: []byte(text)}, masks); err != nil || len(diffs) != 0 {
 			t.Errorf("text %q: %v, %v", text, diffs, err)
 		}

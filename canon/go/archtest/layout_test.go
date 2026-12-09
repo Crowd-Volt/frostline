@@ -85,7 +85,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/enroll_handler.go":      7420,
 	"cmd/frostline-core/main.go":                16585, // +61: the read of a stop's final save, wired into a restart's relaunch; +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
-	"cmd/frostline-core/observe_look.go":        13181, // +226: webgl_note on the labels reply
+	"cmd/frostline-core/observe_look.go":        12005, // +226: webgl_note on the labels reply
 	"cmd/frostline-core/observe_look_early.go":  2027,
 	"cmd/frostline-core/observe_output.go":      1618,  // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
 	"cmd/frostline-core/observe_screenshot.go":  11059, // +138: the import and case that answer a held clock's native refusal
