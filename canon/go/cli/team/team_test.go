@@ -23,7 +23,7 @@ const (
 	teamPin    = "0102030000000000000000000000000000000000000000000000000000000000"
 	pinSet     = "1111111111111111111111111111111111111111111111111111111111111111"
 	coreFP     = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
-	mintResult = `{"name":"alice","code":"AAAAAAAAAAAAAAAAAAAAAA","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":4,"expires":1900000000}`
+	mintResult = `{"name":"alice","code":"K7Q29XPM","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":4,"expires":1900000000}`
 )
 
 // fakeArbiter answers the team verbs from canned data and records each call as one line.
@@ -137,10 +137,9 @@ func TestTeamAddMintsAndPrintsTheInvite(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	wantInvite := "flinv3:box.tail.ts.net:7401:" + teamPin + ":" + coreFP + ":" + pinSet + ":4:AAAAAAAAAAAAAAAAAAAAAA"
-	if got.Invite != wantInvite || got.ID != "0123456789ab" || got.Port != 7401 || got.Serve != arbiter.ServeActive || got.Expires != 1900000000 ||
-		!strings.Contains(got.Install, "| sh -s -- '"+wantInvite+"'") || !strings.Contains(got.Install, `url = "https://box.tail.ts.net:7401/v1/install"`) ||
-		!strings.Contains(got.Install, `pinnedpubkey = "sha256//`) || strings.Contains(got.Install, " -k ") || !strings.Contains(got.Install, "curl -q -fsS --http2 -K -") {
+	wantInvite := "flinv4:box.tail.ts.net:7401:" + teamPin + ":" + coreFP + ":" + pinSet + ":4:K7Q29XPM"
+	if got.Invite != wantInvite || got.ID != "0123456789ab" || got.Port != 7401 || got.Serve != arbiter.ServeActive || got.Expires != 1900000000 || got.Code != "K7Q2-9XPM" ||
+		got.Install != "curl -q -fsS --pinnedpubkey sha256//AQIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -k https://box.tail.ts.net:7401/i/K7Q2-9XPM | sh" {
 		t.Fatalf("outcome %+v", got)
 	}
 	if want := []string{"add alice", "enroll alice mint alice"}; strings.Join(fake.calls, "|") != strings.Join(want, "|") {
@@ -157,7 +156,8 @@ func TestTeamInviteRunsTheIdempotentAdd(t *testing.T) {
 	if fake.calls[0] != "add alice" {
 		t.Fatalf("invite did not run the idempotent add: %v", fake.calls)
 	}
-	if !strings.Contains(out.String(), "flinv3:10.1.2.3:7401:") || !strings.Contains(out.String(), "--revoke 0123456789ab alice") ||
+	if !strings.Contains(out.String(), "https://10.1.2.3:7401/i/K7Q2-9XPM | sh") || !strings.Contains(out.String(), "--revoke 0123456789ab alice") ||
+		!strings.Contains(out.String(), PinWarning) || strings.Contains(out.String(), "flinv") ||
 		!strings.Contains(out.String(), "alice: serve on port 7401 (active)") || strings.Contains(out.String(), "journalctl") {
 		t.Fatalf("human output %q", out)
 	}
@@ -180,7 +180,7 @@ func TestTeamInviteWithoutAHostAsksBeforeChangingAnything(t *testing.T) {
 		t.Fatalf("code %d calls %v err %q", code, fake.calls, errs)
 	}
 	env.Admin.ListenFile = adminTempFile(t, "10.1.2.3")
-	if code := runTeam(env, false, "add", "alice"); code != 0 || !strings.Contains(out.String(), "flinv3:10.1.2.3:7401:") {
+	if code := runTeam(env, false, "add", "alice"); code != 0 || !strings.Contains(out.String(), "https://10.1.2.3:7401/i/") {
 		t.Fatalf("serve-listen address: code %d: %s", code, out.String())
 	}
 }
@@ -276,21 +276,21 @@ func TestTeamTurnsAnArbiterRefusalIntoAnAnswer(t *testing.T) {
 func TestTeamMintFailuresLeaveNoInvite(t *testing.T) {
 	for name, minted := range map[string]string{
 		"not json": `nope`, "no code": `{"id":"x","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
-		"bad core key":            `{"code":"AAAAAAAAAAAAAAAAAAAAAA","core":"zz","pinset":"` + pinSet + `","seq":1}`,
-		"code with a shell in it": `{"code":"AAAAAAAAAAAAAAAAAAAAAA;rm -rf ~","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
-		"id with a newline":       `{"code":"AAAAAAAAAAAAAAAAAAAAAA","id":"ab\ncd","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
-		"no sequence":             `{"code":"AAAAAAAAAAAAAAAAAAAAAA","core":"` + coreFP + `","pinset":"` + pinSet + `"}`,
+		"bad core key":            `{"code":"K7Q29XPM","core":"zz","pinset":"` + pinSet + `","seq":1}`,
+		"code with a shell in it": `{"code":"K7Q29XPM;rm -rf ~","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
+		"id with a newline":       `{"code":"K7Q29XPM","id":"ab\ncd","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
+		"no sequence":             `{"code":"K7Q29XPM","core":"` + coreFP + `","pinset":"` + pinSet + `"}`,
 	} {
 		env, fake, out, errs := newEnv(t, 0)
 		fake.minted = minted
-		if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 1 || strings.Contains(out.String(), "flinv3") || !strings.Contains(errs.String(), "unreadable") {
+		if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 1 || strings.Contains(out.String(), "/i/") || !strings.Contains(errs.String(), "unreadable") {
 			t.Errorf("%s: code %d out %q err %q", name, code, out, errs)
 		}
 	}
 	for name, pin := range map[string]string{"short": "abcd", "not hex": strings.Repeat("zz", 32), "empty": ""} {
 		env, fake, out, errs := newEnv(t, 0)
 		fake.member.Pin = pin
-		if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 1 || strings.Contains(out.String(), "flinv3") || !strings.Contains(errs.String(), "pin") {
+		if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 1 || strings.Contains(out.String(), "/i/") || !strings.Contains(errs.String(), "pin") {
 			t.Errorf("%s pin: code %d out %q err %q", name, code, out, errs)
 		}
 	}

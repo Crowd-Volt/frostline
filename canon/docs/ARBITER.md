@@ -170,7 +170,7 @@ A lease ends when the agent's process ends, when the member leaves the team (che
 `frostline serve invite [--host HOST]` from their own direct shell (never as root, never from an agent, Code Mode, an
 extension, a forced ssh command or serve itself), which enables and starts the three for that account, waits until the
 serve shows the account's TLS key on its port, and mints one invite through the account's own core (`_enroll mint`, the
-same code a member gets from `team invite`: one use, 24 hours). The laptop logs in with `frostline login INVITE`. A team box
+same code a member gets from `team invite`: one use, 24 hours). The laptop runs the install line it prints (`curl ... /i/XXXX-XXXX | sh`), which installs the front and logs in. A team box
 refuses `serve invite`: its invites are the administrator's. `serve invite --revoke ID` withdraws an unused code; a
 login already made is ended with `frostline token revoke NAME`. An upgrade restarts the units that are on.
 

@@ -3,15 +3,12 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"regexp"
 	"time"
 
 	"frostline/adapters/sqlite"
+	"frostline/api/invitecode"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/schema"
@@ -23,7 +20,7 @@ const enrollTTL = 24 * time.Hour
 
 // enrollStore is the part of the state store _enroll uses.
 type enrollStore interface {
-	MintEnrollCode(ctx context.Context, uid uint32, code string, ttl time.Duration) (time.Time, error)
+	MintEnrollCode(ctx context.Context, uid uint32, code string, ttl time.Duration) (string, time.Time, error)
 	RevokeEnrollCode(ctx context.Context, id string) (int, error)
 	CheckEnrollCode(ctx context.Context, uid uint32, code string) error
 	RedeemEnrollCode(ctx context.Context, uid uint32, code string) error
@@ -32,10 +29,7 @@ type enrollStore interface {
 // enrollAccount names who an invite may be minted for: the account's uid, or an error when NAME is not this core's account.
 type enrollAccount func(name string) (uint32, error)
 
-var (
-	errEnrollTarget = errors.New("that is not the account this core runs as")
-	enrollCodeRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
-)
+var errEnrollTarget = errors.New("that is not the account this core runs as")
 
 // ownAccount resolves NAME: only the account the core runs as.
 func ownAccount(account string, uid uint32) enrollAccount {
@@ -47,28 +41,15 @@ func ownAccount(account string, uid uint32) enrollAccount {
 	}
 }
 
-// newEnrollCode is a fresh 128-bit secret, base64url without padding (22 characters), never starting with "-": a code
-// that does is a value some command lines read as an option. The draw is repeated, so the code is still uniform over the
-// codes that do not start with "-".
-func newEnrollCode() (string, error) { return enrollCodeFrom(rand.Reader) }
-
-func enrollCodeFrom(r io.Reader) (string, error) {
-	var b [16]byte
-	for {
-		if _, err := io.ReadFull(r, b[:]); err != nil {
-			return "", fmt.Errorf("enroll code: %w", err)
-		}
-		if code := base64.RawURLEncoding.EncodeToString(b[:]); code[0] != '-' {
-			return code, nil
-		}
-	}
-}
+// enrollDraws is how many codes a mint draws to find one not live already (8 live codes in 2^40: a retry is ~1e-11).
+const enrollDraws = 3
 
 // enrollHandler serves the verb _enroll (design W2-serve §4):
 //
-//	_enroll mint NAME     → {"name","code","id","expires","core"}  core = fingerprint of the key that signs client manifests
+//	_enroll mint NAME     → {"name","code","id","expires","core","pinset","seq"}  core = fingerprint of the key that signs client manifests
 //	_enroll manifest client    → the signed client manifest of the kit this core runs from
-//	_enroll check CODE    → {"account"}                 whether the caller could redeem CODE now; spends nothing
+//	_enroll check CODE    → {"account","core","pinset","seq"}  whether the caller could redeem CODE now, and the anchors of
+//	                        the installer serve answers it with (GET /i/CODE); spends nothing
 //	_enroll redeem CODE   → {"account"}                 the caller redeems a code minted for ITS OWN uid
 //
 // The account's serve calls check and redeem as that account, so a code is useless on any other account's serve. A code minted for
@@ -118,7 +99,7 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 	case "revoke":
 		return enrollRevoke(ctx, store, value)
 	case "check", "redeem":
-		if !enrollCodeRE.MatchString(value) {
+		if !invitecode.Valid(value) {
 			return enrollRefusal(wire.CodeDenied, sqlite.ErrEnrollCode)
 		}
 		use := store.CheckEnrollCode
@@ -131,7 +112,13 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 			}
 			return enrollRefusal(wire.CodeDeviceFailure, err)
 		}
-		return enrollResult(map[string]string{"account": caller.Principal.Account})
+		out := map[string]any{"account": caller.Principal.Account}
+		if action == "check" {
+			if err := enrollAnchors(sign, out); err != nil {
+				return enrollRefusal(wire.CodeDeviceFailure, err)
+			}
+		}
+		return enrollResult(out)
 	default:
 		return enrollRefusal(wire.CodeUsage, errUsageEnroll)
 	}
@@ -146,29 +133,36 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 		return enrollRefusal(wire.CodeDeviceFailure, err)
 	}
 	// The key and the pin set come first: a core that cannot sign mints no code (REVIEW-1690b S2).
-	fingerprint, pinset, seq := "", "", uint64(0)
-	if sign != nil {
-		if fingerprint, err = sign.Fingerprint(); err != nil {
+	out := map[string]any{"name": name}
+	if err = enrollAnchors(sign, out); err != nil {
+		return enrollRefusal(wire.CodeDeviceFailure, err)
+	}
+	var code, id string
+	var expires time.Time
+	for range enrollDraws {
+		if code, err = invitecode.New(rand.Reader); err != nil {
 			return enrollRefusal(wire.CodeDeviceFailure, err)
 		}
-		signed, serr := sign.Signed()
-		if serr != nil {
-			return enrollRefusal(wire.CodeDeviceFailure, serr)
+		if id, expires, err = store.MintEnrollCode(ctx, uid, code, enrollTTL); !errors.Is(err, sqlite.ErrEnrollTaken) {
+			break
 		}
-		pinset, seq = signed.PinSet(), signed.Seq
 	}
-	code, err := newEnrollCode()
-	if err != nil {
-		return enrollRefusal(wire.CodeDeviceFailure, err)
+	if err != nil { // a full cap is the caller's to fix; anything else is the box's
+		refusal := wire.CodeDeviceFailure
+		if errors.Is(err, sqlite.ErrEnrollLimit) {
+			refusal = wire.CodeDenied
+		}
+		return enrollRefusal(refusal, err)
 	}
-	expires, err := store.MintEnrollCode(ctx, uid, code, enrollTTL)
-	if errors.Is(err, sqlite.ErrEnrollLimit) {
-		return enrollRefusal(wire.CodeDenied, err)
-	}
-	if err != nil {
-		return enrollRefusal(wire.CodeDeviceFailure, err)
-	}
-	return enrollResult(map[string]any{"name": name, "code": code, "id": sqlite.EnrollID(code), "expires": expires.Unix(), "core": fingerprint, "pinset": pinset, "seq": seq})
+	out["code"], out["id"], out["expires"] = code, id, expires.Unix()
+	return enrollResult(out)
+}
+
+// enrollAnchors adds signedmanifest.AnchorsOf(sign) to out ("" and 0 when this core signs nothing; serve then answers no installer).
+func enrollAnchors(sign manifestSigner, out map[string]any) error {
+	a, err := signedmanifest.AnchorsOf(sign)
+	out["core"], out["pinset"], out["seq"] = a.Core, a.PinSet, a.Seq
+	return err
 }
 
 // enrollRevoke withdraws an unused code by the id its mint printed: a withdrawn code is one the core no longer knows (redeem says

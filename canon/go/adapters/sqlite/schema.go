@@ -201,6 +201,18 @@ func migrations() []migration {
 				`ALTER TABLE app_records ADD COLUMN warned INTEGER`,
 			},
 		},
+		{
+			// Short invite codes (8 Crockford symbols, p-invite-short): the id an admin withdraws a code by is drawn at random and
+			// kept here, because one derived from a 40-bit code would give the code back. For the same reason the digest is
+			// now an HMAC under EnrollKeyFile beside the database, not a plain sha256 (same 64 hex digits). A core on schema 12
+			// inserts rows without an id and never reads it, so the floor stays 3.
+			version:     13,
+			compatFloor: 3,
+			statements: []string{
+				`ALTER TABLE enroll_codes ADD COLUMN id TEXT`,
+				`CREATE INDEX enroll_codes_id ON enroll_codes (id)`,
+			},
+		},
 	}
 }
 

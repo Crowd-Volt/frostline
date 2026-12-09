@@ -32,9 +32,11 @@ On a team box an admin runs this instead:
 sudo frostline team add NAME
 ```
 
-It prints an invite (`flinv3:...`, one use, valid 24 hours, shown once) and one install line.
+It prints one install line, `curl -q -fsS --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX | sh`. The
+8-character code at its end is the invite: one use, valid 24 hours, shown once. Do not remove the pin; without it anyone on the network path can run code on your laptop.
 
-**2. Install.** Paste that line on your laptop, as yourself (not root). Copy it whole; do not build it by hand. It
+**2. Install.** Paste that line on your laptop, as yourself (not root). Copy it whole; never drop the
+`--pinnedpubkey` part. It
 installs `~/.local/bin/frostline`, checks the download against the box's key and logs you in, so there is no separate
 login step. The login lasts 90 days; then ask for a new invite.
 
@@ -109,10 +111,10 @@ as `not-found`, `expectation` or `scope`.
 
   ```sh
   frostline login URL --pin PIN --core-key FP --name BOX-agent --token-file FILE
-  frostline context ls                     # URL and PIN are the url and pin fields here
+  frostline context ls --json              # URL, PIN and FP are the url, pin and core fields here
   ```
 
-  `FP` is the 64 hex digits after the pin in the invite (`flinv3:HOST:PORT:PIN:FP:...`).
+  `FP` is the `core` field of `frostline context ls --json`.
 - **Turn scripts off.** `execute` (Code Mode) is on by default. A box admin turns it off with `--no-code-mode` at
   install, or `echo off | sudo tee /etc/frostline/run`.
 - **Secrets.** Agents log tool arguments. Do not put a password or token in a script.
@@ -277,9 +279,8 @@ connection to the serve.
   ssh -N -L 7401:127.0.0.1:7401 you@BOX               # on the laptop; use NAME's port; keep it running
   ```
 
-  Then run the install line. For another local port, change the address in the line's `url = ...` part and add
-  `--address 127.0.0.1:PORT` after the invite. A laptop that already has `frostline` runs
-  `frostline login INVITE --address 127.0.0.1:PORT`.
+  Then run the install line. For another local port, change the port in the line's URL; the box writes the address
+  you used into the installer. Keep the pin.
 - **Public internet: not supported in 0.1.** Do not give a serve a public address, forward a public port to it or
   publish it through a public tunnel.
 

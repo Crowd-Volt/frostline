@@ -24,7 +24,9 @@ type rvbEnroller struct {
 	ok    bool
 }
 
-func (e *rvbEnroller) Check(context.Context, string) error { return nil }
+func (e *rvbEnroller) Check(context.Context, string) (InviteAnchors, error) {
+	return InviteAnchors{}, nil
+}
 
 // Enroll stands in for the serve Enroller: the core's redeem takes delay and commits whatever the request's context does.
 func (e *rvbEnroller) Enroll(_ context.Context, _ string) (Enrollment, error) {
@@ -56,7 +58,7 @@ func TestRVBOneSourceCannotCloseEnrollmentForTheBox(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.server.URL+"/v2/enroll", strings.NewReader(`{"code":"nope-nope-nope-nope-nope"}`))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.server.URL+"/v2/enroll", strings.NewReader(`{"code":"NNNNNNNN"}`))
 			if err != nil {
 				return
 			}
@@ -105,7 +107,7 @@ func TestRVBEnrollmentOutlivesThePreAuthDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Enroll(t.Context(), "good-code-good-code-good")
+	got, err := c.Enroll(t.Context(), "K7Q29XPM")
 	if err != nil || got.Token == "" {
 		t.Fatalf("the code was spent (%d redeem) but the laptop got no token: %v", e.count(), err)
 	}

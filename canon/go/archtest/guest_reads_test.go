@@ -92,6 +92,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
+		"adapters/sqlite/enroll.go:createEnrollKey",                      // host: the core's own invite key beside its database, O_EXCL|O_NOFOLLOW, 0600
+		"adapters/sqlite/enroll.go:readEnrollKey",                        // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
 		"adapters/workspace/namespace_linux.go:hold",                     // host: /proc namespaces and root of a device process, by pinned directory

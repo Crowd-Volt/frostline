@@ -1,6 +1,6 @@
 # React Native development on Frostline
 
-`frostline rn` is part of the `frostline` front. For a box you reach over HTTPS, run it on the Mac or Linux machine that runs Metro, and log in there once with the invite your admin made (`frostline login INVITE`). On the box itself it runs where Metro runs. It needs no Python.
+`frostline rn` is part of the `frostline` front. For a box you reach over HTTPS, run it on the Mac or Linux machine that runs Metro, and run the install line your admin gave you there once (it installs `frostline` and logs in). On the box itself it runs where Metro runs. It needs no Python.
 
 Use a simulator development build registered with `frostline app add`. Start Metro, and any backend the app talks to, the way you already do. Frostline never starts them.
 

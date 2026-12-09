@@ -22,9 +22,12 @@ import (
 )
 
 // kitWithPin writes a kit that pins one client build and returns its path and the digest.
+// stubInstaller is the smallest installer serve starts with: one place for the invite.
+const stubInstaller = "#!/bin/sh\ninv='" + InviteMarker + "'\n"
+
 func kitWithPin(t *testing.T) (string, https.Digest) {
 	t.Helper()
-	return kitWith(t, []byte("front"), []byte("front"), []byte("#!/bin/sh\n"))
+	return kitWith(t, []byte("front"), []byte("front"), []byte(stubInstaller))
 }
 
 // kitWith writes a test kit whose pin is the sha256 of pinned, whose linux-arm64 front is the bytes onDisk, and whose
@@ -70,18 +73,21 @@ func kitOf(t *testing.T, fronts map[https.Target][]byte, script []byte) string {
 }
 
 type running struct {
-	addr       net.Addr
-	cores      chan wire.Call
-	stop       context.CancelFunc
-	done       chan error
-	spent      sync.Map
-	dirs       Dirs
-	core       string
-	pinset     string
-	build      https.Build
-	seq        uint64
-	denyEnroll atomic.Bool
-	pin        https.Pin
+	// checkPinSet, when set (a string), is the pin set the fake core's check vouches for instead of the one it signed (a kit
+	// that changed, or a core that says other things than the builds serve offers).
+	checkPinSet atomic.Value
+	addr        net.Addr
+	cores       chan wire.Call
+	stop        context.CancelFunc
+	done        chan error
+	spent       sync.Map
+	dirs        Dirs
+	core        string
+	pinset      string
+	build       https.Build
+	seq         uint64
+	denyEnroll  atomic.Bool
+	pin         https.Pin
 }
 
 // redeemed reports whether the fake core spent code.
@@ -100,6 +106,14 @@ func (r *running) enrollAnswer(call *wire.Call) wire.Exit {
 	}
 	if refused {
 		return wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: "the invite code is not valid for this account"}}
+	}
+	if args.Action == "check" {
+		pinset := r.pinset
+		if other, _ := r.checkPinSet.Load().(string); other != "" {
+			pinset = other
+		}
+		raw, _ := json.Marshal(map[string]any{"account": "member", "core": r.core, "pinset": pinset, "seq": r.seq})
+		return wire.Exit{Code: 0, Result: raw}
 	}
 	return wire.Exit{Code: 0}
 }
@@ -168,12 +182,23 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 			_ = conn.Send(wire.Exit{Code: 0, Result: raw})
 			return
 		}
-		r.cores <- call
+		if call.Verb != "_enroll" {
+			r.cores <- call
+		} else {
+			select { // an install checks its code once per request (the installer, the manifest, each digest, the build)
+			case r.cores <- call:
+			default: // a test that runs several installs reads none of these: never block the fake core on them
+			}
+		}
 		if call.Verb == "_enroll" {
-			if answer := r.enrollAnswer(&call); answer.Code != 0 {
+			answer := r.enrollAnswer(&call)
+			if answer.Code != 0 {
 				_ = conn.Send(answer)
 				return
 			}
+			_ = conn.Send(wire.Accepted{Call: "srv"})
+			_ = conn.Send(answer)
+			return
 		}
 		_ = conn.Send(wire.Accepted{Call: "srv"})
 		_ = conn.Send(wire.Exit{Code: 0})
@@ -353,7 +378,7 @@ func TestRunServesTheMCPPipe(t *testing.T) {
 	served := make(chan struct{})
 	go func() { _ = broker.Serve(ctx, listener); close(served) }()
 	t.Cleanup(func() { stop(); <-served })
-	kit, digest := kitWith(t, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"))
+	kit, digest := kitWith(t, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"), []byte(stubInstaller))
 	r := startRunKit(t, kit, digest, func(o *Options) { o.Runtime = dir })
 	admin := r.client(t, r.build, ScopeAdmin)
 	call := e2eCall("mcp", "")

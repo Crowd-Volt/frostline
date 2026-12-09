@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -16,10 +17,15 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/local"
+	"frostline/cli/remote"
 )
 
 // InstallScript is the installer's name in libexec/frostline-client.
 const InstallScript = "install.sh"
+
+// InviteMarker is what the kit's installer holds where GET /i/CODE writes the invite: the script has it exactly once, inside
+// single quotes (inv='@INVITE_FROM_BOX@'), and serve refuses to start with an installer that does not.
+const InviteMarker = "@INVITE_FROM_BOX@"
 
 const maxScript = 64 << 10
 
@@ -66,8 +72,8 @@ func (k *Kit) Manifest(ctx context.Context) ([]byte, error) {
 	return k.signed, nil
 }
 
-// LoadKit reads the installer script of the kit at kit. A kit without one is an error: serve would otherwise answer
-// /v1/install with nothing.
+// LoadKit reads the installer script of the kit at kit. A kit without one, or with one that has no place for the invite, is an
+// error: serve would otherwise answer GET /i/CODE with nothing, or with an installer that knows no box.
 func LoadKit(kit string) (*Kit, error) {
 	dir := filepath.Join(kit, "libexec", "frostline-client")
 	f, err := os.Open(filepath.Join(dir, InstallScript)) // #nosec G304 -- the kit's own installer
@@ -79,11 +85,23 @@ func LoadKit(kit string) (*Kit, error) {
 	if err != nil || len(script) == 0 || len(script) > maxScript {
 		return nil, fmt.Errorf("%w: %s is unreadable or over %d bytes", ErrBuilds, InstallScript, maxScript)
 	}
+	if bytes.Count(script, []byte("'"+InviteMarker+"'")) != 1 || bytes.Count(script, []byte(InviteMarker)) != 1 {
+		return nil, fmt.Errorf("%w: %s has no single place for the invite ('%s')", ErrBuilds, InstallScript, InviteMarker)
+	}
 	return &Kit{dir: dir, script: script}, nil
 }
 
-// Script implements https.ClientKit.
-func (k *Kit) Script() []byte { return k.script }
+// Installer implements https.ClientKit: the kit's installer with inv written where its marker is. The invite is spelled by
+// remote.Invite and read back by the parser `frostline login` uses, so only an invite that parser takes (and with it the
+// installer's own checks: plain characters only, nothing a quote could end) is ever written into a script.
+func (k *Kit) Installer(inv *https.InstallInvite) ([]byte, error) {
+	invite := remote.Invite{Host: inv.Host, Port: inv.Port, Pin: inv.Pin, Core: inv.Core, PinSet: inv.PinSet, Seq: inv.Seq, Code: inv.Code}
+	line := invite.String()
+	if back, err := remote.ParseInvite(line); err != nil || back != invite {
+		return nil, fmt.Errorf("serve: the invite cannot be written into an installer: %w", err)
+	}
+	return bytes.Replace(k.script, []byte(InviteMarker), []byte(line), 1), nil
+}
 
 // Open implements https.ClientKit. It opens the regular file the kit ships for target and refuses a link or anything else.
 func (k *Kit) Open(target https.Target) (io.ReadSeekCloser, error) {

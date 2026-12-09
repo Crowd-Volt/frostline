@@ -1,9 +1,14 @@
 #!/bin/sh
-# Frostline client installer, served by a box at /v1/install. The one command an admin hands a teammate, printed whole by
-# `frostline team add` (and `team invite`) (never assemble it by hand: the pin and -k are one config blob, so losing the pin loses the URL too):
+# Frostline client installer. A box answers it at GET /i/CODE with that invite written into the `inv=` line below (serve
+# refuses to start with an installer that has no single place for it). The one command an admin hands a teammate, printed
+# whole by `frostline team add` / `team invite` / `serve invite`:
 #
-#   printf 'insecure\npinnedpubkey = "sha256//PIN"\nurl = "https://BOX:PORT/v1/install"\n' |
-#     curl -q -fsS --http2 -K - | sh -s -- 'flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE'
+#   curl -q -fsS --pinnedpubkey sha256//PIN -k https://BOX:PORT/i/XXXX-XXXX | sh
+#
+# Do not remove the pin; without it anyone on the network path can run code on your laptop: it is what makes this script
+# the box's own (-k only skips the certificate chain the box's self-made certificate cannot have; curl checks the pin either
+# way). The box writes into the invite the address this machine dialed (the line's URL), so through an ssh tunnel or another
+# route the line names the address this machine uses: another local port is a change of the port in the URL, nothing else.
 #
 # The client is one binary per system (the kit ships darwin and linux, x86_64 and arm64); uname picks it.
 #
@@ -11,25 +16,22 @@
 # box, downloads, verifies and starts the binary while the invite is still good: any failure up to there leaves it good, and
 # the same command can be run again. `frostline login` then redeems it.
 #
-# Trust: the invite carries the sha256 of the box's TLS key; every request below is pinned to it (curl checks the key, -k
-# only skips the certificate chain a self-made certificate cannot have), so nothing is trusted on first use. The invite also
-# carries the fingerprint of the box core's manifest-signing key; `frostline login` checks the box's signed manifest against
-# it before it redeems the code, and remembers this box as the one this front came from. It carries the digest of the set of
-# builds the admin's own core signed (PINSET): the digests fetched below must hash to it before a byte of a binary is
-# downloaded, so what only the member's serve says is never what this installer trusts, and the one digest the download is
+# Trust: the invite written below carries the sha256 of the box's TLS key, the very pin the line fetched this script with;
+# every request below is pinned to it, so nothing is trusted on first use. It carries the fingerprint of the box core's
+# manifest-signing key; `frostline login` checks the box's signed manifest against it before it redeems the code, and
+# remembers this box as the one this front came from. It carries the digest of the set of builds that core signed (PINSET):
+# the digests fetched below must hash to it before a byte of a binary is downloaded, and the one digest the download is
 # checked against is the one in that set. The code goes to curl through a 0600 config file, never to curl's command line.
-# The whole body is one function called on the last line: a paste that stops early runs nothing.
+# The whole body is one function called on the last line: a paste or a download that stops early runs nothing.
 set -eu
 umask 077
 die() { printf 'frostline install: %s%s\n' "$*" "${unused:-}" >&2; exit 1; }
 unused=" (the invite is still unused: once this is fixed, run the same command again)"
 main() {
-usage="usage: sh -s -- 'flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE' [--address HOST:PORT] (the invite your admin gave you)"
-address=
-case $# in 1) ;; 3) [ "$2" = --address ] && [ -n "$3" ] || die "$usage"; address=$3 ;; *) die "$usage" ;; esac
-inv=$1
-case $inv in flinv3:*) ;; flinv1:* | flinv2:*) die "this is an older invite: ask your admin for a new one" ;; *) die "that is not an invite (it starts with flinv3:)" ;; esac
-rest=${inv#flinv3:}
+inv='@INVITE_FROM_BOX@'
+[ $# -eq 0 ] || die "this installer takes no arguments: run the whole line your admin gave you"
+case $inv in flinv4:*) ;; *) die "this installer carries no invite: run the whole line your admin gave you" ;; esac
+rest=${inv#flinv4:}
 code=${rest##*:}; rest=${rest%:*}
 seq=${rest##*:}; rest=${rest%:*}
 pinset=${rest##*:}; rest=${rest%:*}
@@ -37,24 +39,13 @@ core=${rest##*:}; rest=${rest%:*}
 spki=${rest##*:}; rest=${rest%:*}
 port=${rest##*:}; host=${rest%:*}
 only() { case $2 in '' | *[!$1]*) return 1 ;; esac; }
-only 'A-Za-z0-9_-' "$code" && [ ${#code} -ge 22 ] && [ ${#code} -le 64 ] || die "this invite is damaged; ask your admin for another"
+only '0-9ABCDEFGHJKMNPQRSTVWXYZ' "$code" && [ ${#code} -eq 8 ] || die "this invite is damaged; ask your admin for another"
 only '0-9' "$seq" || die "this invite is damaged; ask your admin for another"
 only '0-9a-f' "$pinset" && [ ${#pinset} -eq 64 ] || die "this invite is damaged; ask your admin for another"
 only '0-9a-f' "$core" && [ ${#core} -eq 64 ] || die "this invite is damaged; ask your admin for another"
 only '0-9a-f' "$spki" && [ ${#spki} -eq 64 ] || die "this invite is damaged; ask your admin for another"
 only '0-9' "$port" && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "this invite is damaged; ask your admin for another"
 only 'A-Za-z0-9.:_-' "$host" || die "this invite is damaged; ask your admin for another"
-if [ -n "$address" ]; then
-	# where this machine reaches the box (an ssh tunnel, another route). Only the address changes: every request is still
-	# pinned to the invite's key.
-	case $address in
-		'['*']':*) port=${address##*:}; host=${address#'['}; host=${host%']':*} ;;
-		*:*:*) die "--address with an IPv6 address is [ADDRESS]:PORT" ;;
-		*:*) port=${address##*:}; host=${address%:*} ;;
-		*) die "--address is HOST:PORT" ;;
-	esac
-	only 'A-Za-z0-9.:_-' "$host" && only '0-9' "$port" && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "--address is HOST:PORT"
-fi
 case $host in *:*) base="https://[$host]:$port" ;; *) base="https://$host:$port" ;; esac
 
 case $(uname -s) in Linux) os=linux ;; Darwin) os=darwin ;; *) die "unsupported system $(uname -s): frostline runs on Linux and macOS" ;; esac
@@ -112,8 +103,8 @@ if [ -f "$dest/frostline" ] && head -c 400 "$dest/frostline" 2>/dev/null | grep 
 fi
 mv -f "$new" "$dest/frostline" || { rm -f "$new"; die "cannot write $dest/frostline"; }
 unused=""   # login redeems the code; it says so when it used the invite and still failed
-"$dest/frostline" login "$inv" --set-origin ${address:+--address "$address"} ||
-	die "installed $dest/frostline, but login failed (the invite is still unused unless the message above says it is used: then ask your admin for a new one; otherwise run: $dest/frostline login INVITE --set-origin${address:+ --address $address})"
+"$dest/frostline" login "$inv" --set-origin ||
+	die "installed $dest/frostline, but login failed (the invite is still unused unless the message above says it is used: then ask your admin for a new one; otherwise run the same command again)"
 fl=frostline
 case ":$PATH:" in *":$dest:"*) ;; *) fl=$dest/frostline; case $fl in *' '*) fl="'$fl'" ;; esac ;; esac
 printf '\nfrostline is installed at %s/frostline. Next:\n' "$dest"

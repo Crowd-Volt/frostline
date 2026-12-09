@@ -83,4 +83,18 @@ func TestEnrollManifest(t *testing.T) {
 	if out = enrollServe(t.Context(), store, member, sign, asCaller(admin, wire.OriginServe), "mint", "alice"); out.Code == 0 {
 		t.Fatal("a serve origin minted")
 	}
+	// check answers serve the same anchors, as the core signs them now (serve writes them into the installer of GET /i/CODE)
+	var code struct{ Code string }
+	must(t, json.Unmarshal(enrollServe(t.Context(), store, member, sign, asCaller(admin, wire.OriginCLI), "mint", "alice").Result, &code))
+	out = enrollServe(t.Context(), store, member, sign, asCaller(alice, wire.OriginServe), "check", code.Code)
+	var checked struct {
+		Account, Core, PinSet string
+		Seq                   uint64
+	}
+	if out.Code != 0 || json.Unmarshal(out.Result, &checked) != nil || checked.Account != "alice" || checked.Core != fp || checked.PinSet != next.PinSet() || checked.Seq != next.Seq {
+		t.Fatalf("check %+v %s", out, out.Result)
+	}
+	if out = enrollServe(t.Context(), store, member, sign, asCaller(alice, wire.OriginServe), "redeem", code.Code); out.Code != 0 || strings.Contains(string(out.Result), "pinset") {
+		t.Fatalf("redeem %+v %s", out, out.Result)
+	}
 }

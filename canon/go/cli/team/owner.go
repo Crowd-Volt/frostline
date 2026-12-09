@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/api/invitecode"
 	"frostline/api/wire"
 	"frostline/cli/arbiter"
 	"frostline/cli/remote"
@@ -162,7 +163,7 @@ func inviteOwn(ctx context.Context, env *Env, owner *Owner, account, host string
 		}
 		host = listen.Addr.Addr().String()
 	}
-	inv := remote.Invite{Host: host, Port: int(listen.Addr.Port()), Code: strings.Repeat("A", 22), Core: strings.Repeat("0", 64), PinSet: strings.Repeat("0", 64), Seq: 1}
+	inv := remote.Invite{Host: host, Port: int(listen.Addr.Port()), Code: strings.Repeat("A", invitecode.Len), Core: strings.Repeat("0", 64), PinSet: strings.Repeat("0", 64), Seq: 1}
 	if _, err = remote.ParseInvite(inv.String()); err != nil {
 		return fail(render.ClientUsage, fmt.Sprintf("--host %q cannot be used in an invite: a name or address only", clipWord(host)), OwnerUsage, 2)
 	}
@@ -189,7 +190,8 @@ func inviteOwn(ctx context.Context, env *Env, owner *Owner, account, host string
 		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
 	}
 	inv.Code, inv.Core, inv.PinSet, inv.Seq, inv.Pin = got.Code, got.Core, got.PinSet, got.Seq, pin
-	out := teamOutcome{Name: account, Port: inv.Port, Serve: arbiter.ServeActive, Invite: inv.String(), ID: got.ID, Expires: got.Expires, Install: installCommand(&inv)}
+	out := teamOutcome{Name: account, Port: inv.Port, Serve: arbiter.ServeActive, Invite: inv.String(), ID: got.ID, Expires: got.Expires, Install: inv.InstallLine(),
+		Code: invitecode.Display(inv.Code)}
 	if jsonMode {
 		_ = json.NewEncoder(env.Out).Encode(out)
 		return 0
@@ -198,8 +200,8 @@ func inviteOwn(ctx context.Context, env *Env, owner *Owner, account, host string
 	if a, perr := netip.ParseAddr(host); perr == nil && a.IsLoopback() {
 		_, _ = fmt.Fprintf(env.Out, "keep a tunnel running on the laptop:  ssh -N -L %d:%s %s@BOX\n", out.Port, listen.Addr, account)
 	}
-	_, _ = fmt.Fprintf(env.Out, "invite (one use, valid 24 h, shown only now; withdraw with: frostline serve invite --revoke %s):\n  %s\n", out.ID, out.Invite)
-	_, _ = fmt.Fprintf(env.Out, "on your laptop (a laptop that already has frostline: frostline login INVITE):\n  %s\n", out.Install)
+	_, _ = fmt.Fprintf(env.Out, "on your laptop (one use, valid 24 h, shown only now; withdraw with: frostline serve invite --revoke %s):\n  %s\n  %s\n",
+		out.ID, out.Install, PinWarning)
 	return 0
 }
 

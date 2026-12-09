@@ -7,21 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"frostline/api/https"
+	"frostline/api/invitecode"
 )
 
-// InvitePrefix starts every invite: flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE, where SPKI is the 64 hex digits of the sha256 of the
+// InvitePrefix starts every invite: flinv4:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE, where SPKI is the 64 hex digits of the sha256 of the
 // box's TLS key (the transport pin), CORE is the 64 hex digits of the sha256 of the box core's manifest-signing key (the
-// anchor for updates, REVIEW-1690 B2), SEQ is the sequence number of the core's signed manifest when the invite was made and
-// CODE is the one-time secret `frostline team invite` printed. HOST may be an IPv6 literal. An older invite (flinv1, flinv2)
-// is refused.
-const InvitePrefix = "flinv3:"
-
-var inviteCode = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
+// anchor for updates, REVIEW-1690 B2), SEQ is the sequence number of the core's signed manifest and CODE is the one-time code
+// of the install line (invitecode: 8 Crockford symbols). A person never handles one: the box writes it into the installer it
+// answers GET /i/CODE with, and the installer hands it to `frostline login`. HOST may be an IPv6 literal; only letters,
+// digits and . : _ - are taken, so an invite is always safe inside single quotes. An older invite (flinv1 to flinv3) is
+// refused.
+const InvitePrefix = "flinv4:"
 
 // Invite is a parsed invite.
 type Invite struct {
@@ -43,6 +43,14 @@ func (i Invite) String() string {
 	return fmt.Sprintf("%s%s:%d:%s:%s:%s:%d:%s", InvitePrefix, i.Host, i.Port, hex.EncodeToString(i.Pin[:]), i.Core, i.PinSet, i.Seq, i.Code)
 }
 
+// InstallLine is the one line an admin hands a teammate: one fetch of GET /i/CODE, pinned to the member serve's key, piped to
+// sh. -q comes first so no ~/.curlrc changes what this curl does. The pin comes before -k, so a line cut short never keeps -k without it; -k only skips the certificate chain the
+// serve's self-made certificate cannot have, and curl checks the pin either way. The code is the only secret in the line
+// (and so in the laptop's shell history); it is spent by the login at the end of the install, or expires in 24 hours.
+func (i Invite) InstallLine() string { //nolint:gocritic // hugeParam: a value type, used by value everywhere
+	return "curl -q -fsS --pinnedpubkey " + i.PinString() + " -k " + i.URL() + "/i/" + invitecode.Display(i.Code) + " | sh"
+}
+
 // URL is the box's address.
 func (i Invite) URL() string { //nolint:gocritic // hugeParam: a value type, used by value everywhere
 	return "https://" + net.JoinHostPort(i.Host, strconv.Itoa(i.Port))
@@ -57,7 +65,7 @@ func (i Invite) PinString() string { //nolint:gocritic // hugeParam: a value typ
 func ParseInvite(s string) (Invite, error) {
 	var inv Invite
 	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "flinv1:") || strings.HasPrefix(trimmed, "flinv2:") {
+	if strings.HasPrefix(trimmed, "flinv1:") || strings.HasPrefix(trimmed, "flinv2:") || strings.HasPrefix(trimmed, "flinv3:") {
 		return inv, fmt.Errorf("%w: this invite is from an older box (%s); ask your admin for a new invite", ErrContext, trimmed[:len("flinv1")])
 	}
 	rest, ok := strings.CutPrefix(trimmed, InvitePrefix)
@@ -66,7 +74,7 @@ func ParseInvite(s string) (Invite, error) {
 	}
 	parts := strings.Split(rest, ":")
 	if len(parts) < 7 {
-		return inv, fmt.Errorf("%w: an invite is flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE", ErrContext)
+		return inv, fmt.Errorf("%w: an invite is flinv4:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE", ErrContext)
 	}
 	n := len(parts)
 	inv.Code = parts[n-1]
@@ -78,12 +86,25 @@ func ParseInvite(s string) (Invite, error) {
 	port, perr := strconv.Atoi(parts[n-6])
 	inv.Host = strings.Join(parts[:n-6], ":")
 	inv.Port = port
-	if serr != nil || seq == 0 || !inviteCode.MatchString(inv.Code) || !ValidCoreKey(inv.Core) || !ValidCoreKey(inv.PinSet) || err != nil || len(pin) != len(inv.Pin) || perr != nil || port < 1 || port > 65535 ||
-		inv.Host == "" || strings.ContainsAny(inv.Host, "/@?#[] \t") {
+	if serr != nil || seq == 0 || !invitecode.Valid(inv.Code) || !ValidCoreKey(inv.Core) || !ValidCoreKey(inv.PinSet) || err != nil || len(pin) != len(inv.Pin) || perr != nil || port < 1 || port > 65535 ||
+		!plainHost(inv.Host) {
 		return Invite{}, fmt.Errorf("%w: this invite is damaged; ask your admin for another", ErrContext)
 	}
 	copy(inv.Pin[:], pin)
 	return inv, nil
+}
+
+// plainHost reports whether h is a name or address of letters, digits and . : _ - only (the installer's own test).
+func plainHost(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, c := range h {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != ':' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // VerifyCore fetches the box's signed client manifest over client's pinned TLS and checks it against the core fingerprint a

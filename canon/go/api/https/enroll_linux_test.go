@@ -15,20 +15,20 @@ type fakeEnroller struct {
 	checks int
 }
 
-func (f *fakeEnroller) Check(_ context.Context, code string) error {
+func (f *fakeEnroller) Check(_ context.Context, code string) (InviteAnchors, error) {
 	f.checks++
 	if f.err != nil {
-		return f.err
+		return InviteAnchors{}, f.err
 	}
-	if code != "good-code-good-code-good" {
-		return ErrEnrollCode
+	if code != "K7Q29XPM" {
+		return InviteAnchors{}, ErrEnrollCode
 	}
-	return nil
+	return InviteAnchors{Core: kitFingerprint(), PinSet: strings.Repeat("12", 32), Seq: 3}, nil
 }
 
 func (f *fakeEnroller) Enroll(_ context.Context, code string) (Enrollment, error) {
 	f.calls++
-	if f.err != nil || code != "good-code-good-code-good" {
+	if f.err != nil || code != "K7Q29XPM" {
 		if f.err != nil {
 			return Enrollment{}, f.err
 		}
@@ -67,11 +67,11 @@ func TestEnrollFailuresLockTheSourceOut(t *testing.T) {
 	h := newHarness(t, &harnessOpts{enroller: e})
 	now := time.Now()
 	h.srv.now = func() time.Time { return now }
-	if code, body := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != 200 || !strings.Contains(body, `"token":"flt_x"`) {
+	if code, body := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != 200 || !strings.Contains(body, `"token":"flt_x"`) {
 		t.Fatalf("a good code: %d %s", code, body)
 	}
 	for i := range 4 {
-		if code, body := postEnroll(t, h, `{"code":"nope-nope-nope-nope-nope"}`); code != http.StatusUnauthorized || strings.Contains(body, "flt_") {
+		if code, body := postEnroll(t, h, `{"code":"NNNNNNNN"}`); code != http.StatusUnauthorized || strings.Contains(body, "flt_") {
 			t.Fatalf("refusal %d: %d %s", i, code, body)
 		}
 	}
@@ -79,11 +79,11 @@ func TestEnrollFailuresLockTheSourceOut(t *testing.T) {
 		t.Fatalf("an unknown member: %d", code)
 	}
 	asked := e.calls
-	if code, _ := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != http.StatusTooManyRequests || e.calls != asked {
+	if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusTooManyRequests || e.calls != asked {
 		t.Fatalf("locked out: %d, enroller asked %d times", code, e.calls-asked)
 	}
 	now = now.Add(enrollWindow + time.Second)
-	if code, _ := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != 200 {
+	if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != 200 {
 		t.Fatalf("after the window: %d", code)
 	}
 }
@@ -93,7 +93,7 @@ func TestEnrollBoxFailureIsNotTheCallersFault(t *testing.T) {
 	e := &fakeEnroller{err: io.ErrUnexpectedEOF}
 	h := newHarness(t, &harnessOpts{enroller: e})
 	for range 8 {
-		if code, _ := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != http.StatusServiceUnavailable {
+		if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusServiceUnavailable {
 			t.Fatalf("status %d", code)
 		}
 	}

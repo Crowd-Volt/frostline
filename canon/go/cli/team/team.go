@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"frostline/api/https"
+	"frostline/api/invitecode"
 	"frostline/api/wire"
 	"frostline/cli/arbiter"
 	"frostline/cli/remote"
@@ -45,8 +46,9 @@ type Asker interface {
 type teamOutcome struct {
 	Name    string `json:"name"`
 	Serve   string `json:"serve"`
-	Invite  string `json:"invite,omitempty"`
+	Invite  string `json:"invite,omitempty"` // flinv4 for `frostline login` in tools; a person gets Install
 	Install string `json:"install,omitempty"`
+	Code    string `json:"code,omitempty"` // the one secret in Install, as printed (XXXX-XXXX)
 	ID      string `json:"id,omitempty"`
 	Port    int    `json:"port"`
 	Expires int64  `json:"expires,omitempty"`
@@ -431,7 +433,8 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 	if _, err = remote.ParseInvite(inv.String()); err != nil {
 		return r.Fail(render.ClientUsage, fmt.Sprintf("--host %q cannot be used in an invite: a name or address only", host), "frostline team "+call.verb+" "+name+" --host HOST", 2)
 	}
-	result := teamOutcome{Name: name, Port: member.Port, Serve: member.Serve, Invite: inv.String(), ID: minted.ID, Expires: minted.Expires, Install: installCommand(&inv)}
+	result := teamOutcome{Name: name, Port: member.Port, Serve: member.Serve, Invite: inv.String(), ID: minted.ID, Expires: minted.Expires, Install: inv.InstallLine(),
+		Code: invitecode.Display(inv.Code)}
 	return r.print(&result, member.UID)
 }
 
@@ -444,8 +447,8 @@ func (r *run) print(o *teamOutcome, uid int) int {
 	if o.Serve != arbiter.ServeActive {
 		_, _ = fmt.Fprintf(r.Out, "  the serve is not running; see: journalctl _SYSTEMD_USER_UNIT=frostline-serve.service _UID=%d\n", uid)
 	}
-	_, _ = fmt.Fprintf(r.Out, "invite (one use, valid 24 h, shown only now; withdraw with: frostline team invite --revoke %s %s):\n  %s\n", o.ID, o.Name, o.Invite)
-	_, _ = fmt.Fprintf(r.Out, "on %s's laptop:\n  %s\n", o.Name, o.Install)
+	_, _ = fmt.Fprintf(r.Out, "on %s's laptop (one use, valid 24 h, shown only now; withdraw with: frostline team invite --revoke %s %s):\n  %s\n  %s\n",
+		o.Name, o.ID, o.Name, o.Install, PinWarning)
 	return 0
 }
 
@@ -459,12 +462,9 @@ type minted struct {
 	Seq     uint64 `json:"seq"`
 }
 
-// The code and the id are printed on the administrator's terminal and put into the laptop's install line: whatever the member's core
-// answers, only plain tokens of the shapes the minting makes may reach either.
-var (
-	codeShape = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
-	idShape   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-)
+// The id is printed on the administrator's terminal and the code is put into the laptop's install line: whatever the member's
+// core answers, only plain tokens of the shapes the minting makes may reach either (the code: invitecode.Valid).
+var idShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // enroller asks a member's own core for an invite: through the arbiter (`team invite`) or directly (`serve invite`).
 type enroller interface {
@@ -477,7 +477,7 @@ func mintedInvite(ctx context.Context, asker enroller, name string) (minted, err
 		return minted{}, fmt.Errorf("ask the member's core for the invite: %w", err)
 	}
 	var m minted
-	if err = json.Unmarshal(raw, &m); err != nil || !codeShape.MatchString(m.Code) || !idShape.MatchString(m.ID) || !remote.ValidCoreKey(m.Core) || !remote.ValidCoreKey(m.PinSet) || m.Seq == 0 {
+	if err = json.Unmarshal(raw, &m); err != nil || !invitecode.Valid(m.Code) || !idShape.MatchString(m.ID) || !remote.ValidCoreKey(m.Core) || !remote.ValidCoreKey(m.PinSet) || m.Seq == 0 {
 		return minted{}, errors.New("the member's core answered the invite request with something unreadable")
 	}
 	return m, nil
@@ -514,10 +514,6 @@ func (r *run) inviteHost(interfaces func() (map[string][]netip.Addr, error)) (st
 	return listen.Addr.Addr().String(), nil
 }
 
-// installCommand is the one line an admin hands a teammate. The pin, the "insecure" switch (the box's certificate is self-made)
-// and the address are one curl config on stdin, so a hand-edited or truncated copy cannot keep -k and lose the pin: without
-// the config curl has no URL and fetches nothing. The script is wrapped in a function, so a cut paste runs nothing either.
-func installCommand(inv *remote.Invite) string {
-	q := string(rune(34))
-	return "printf 'insecure\\npinnedpubkey = " + q + inv.PinString() + q + "\\nurl = " + q + inv.URL() + "/v1/install" + q + "\\n' | curl -q -fsS --http2 -K - | sh -s -- '" + inv.String() + "'"
-}
+// PinWarning is printed under every install line (and in the docs): the line is short enough to edit by hand, and the pin is
+// the one part of it that must never go.
+const PinWarning = "Do not remove the pin; without it anyone on the network path can run code on your laptop."

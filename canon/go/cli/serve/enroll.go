@@ -33,35 +33,49 @@ func NewEnroller(socket string, tokens *Tokens, now func() time.Time) *Enroller 
 	return &Enroller{Core: local.Client{Socket: socket}, Tokens: tokens, Now: now}
 }
 
-// core asks the box service `_enroll ACTION code` as the member: https.ErrEnrollCode when it refuses the code.
-func (e *Enroller) core(ctx context.Context, action, code string) error {
+// core asks the box service `_enroll ACTION code` as the member and answers its result: https.ErrEnrollCode when it refuses
+// the code.
+func (e *Enroller) core(ctx context.Context, action, code string) (json.RawMessage, error) {
 	args, err := json.Marshal(map[string]string{"action": action, "value": code})
 	if err != nil {
-		return fmt.Errorf("serve: encode _enroll arguments: %w", err)
+		return nil, fmt.Errorf("serve: encode _enroll arguments: %w", err)
 	}
 	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "_enroll", Args: args, Reply: wire.ReplyText,
 		Output: wire.OutputJSON, Origin: wire.OriginServe, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}}
 	var stderr strings.Builder
 	exit, err := e.Core.Call(ctx, call, nil, local.Streams{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &limited{w: &stderr, n: 4 << 10}}, nil, nil)
 	if err != nil {
-		return fmt.Errorf("serve: _enroll %s: %w", action, err)
+		return nil, fmt.Errorf("serve: _enroll %s: %w", action, err)
 	}
 	if exit.Error != nil && exit.Error.Code == wire.CodeDenied {
-		return https.ErrEnrollCode
+		return nil, https.ErrEnrollCode
 	}
 	if exit.Error != nil || exit.Code != 0 {
-		return fmt.Errorf("%w: _enroll %s exited %d: %s", ErrCore, action, exit.Code, stderr.String())
+		return nil, fmt.Errorf("%w: _enroll %s exited %d: %s", ErrCore, action, exit.Code, stderr.String())
 	}
-	return nil
+	return json.RawMessage(exit.Result), nil
 }
 
-// Check implements https.Enroller: whether code could be redeemed now. It spends nothing.
-func (e *Enroller) Check(ctx context.Context, code string) error { return e.core(ctx, "check", code) }
+// Check implements https.Enroller: whether code could be redeemed now, and the anchors the core vouches for (a core that
+// signs no manifest answers none, and serve then answers no installer). It spends nothing.
+func (e *Enroller) Check(ctx context.Context, code string) (https.InviteAnchors, error) {
+	var anchors https.InviteAnchors
+	raw, err := e.core(ctx, "check", code)
+	if err != nil {
+		return anchors, err
+	}
+	if len(raw) > 0 {
+		if err = json.Unmarshal(raw, &anchors); err != nil {
+			return https.InviteAnchors{}, fmt.Errorf("%w: _enroll check answered something unreadable", ErrCore)
+		}
+	}
+	return anchors, nil
+}
 
 // Enroll spends code and issues a token. The code is spent before the token exists: a refused code costs the store nothing.
 // If the store then fails, the code is gone and the admin mints another.
 func (e *Enroller) Enroll(ctx context.Context, code string) (https.Enrollment, error) {
-	if err := e.core(ctx, "redeem", code); err != nil {
+	if _, err := e.core(ctx, "redeem", code); err != nil {
 		return https.Enrollment{}, err
 	}
 	var suffix [3]byte

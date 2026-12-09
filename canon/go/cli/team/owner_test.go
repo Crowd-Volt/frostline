@@ -20,7 +20,7 @@ import (
 	"frostline/cli/serve"
 )
 
-const ownerMint = `{"name":"dev","code":"BBBBBBBBBBBBBBBBBBBBBB","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":9,"expires":1900000000}`
+const ownerMint = `{"name":"dev","code":"BBBB9XPM","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":9,"expires":1900000000}`
 
 // ownerBox is a one-person box seen by `serve invite`: it records everything the verb did to it.
 type ownerBox struct {
@@ -86,10 +86,11 @@ func TestOwnerInviteIsTheTeamInviteForTheOwnAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv, err := remote.ParseInvite(got.Invite) // the very parser `frostline login` uses
-	if err != nil || inv.Host != "100.100.1.2" || inv.Port != serve.DefaultPort || inv.Code != "BBBBBBBBBBBBBBBBBBBBBB" || inv.Pin != (https.Pin{1, 2, 3}) || inv.Core != coreFP || inv.Seq != 9 {
+	if err != nil || inv.Host != "100.100.1.2" || inv.Port != serve.DefaultPort || inv.Code != "BBBB9XPM" || inv.Pin != (https.Pin{1, 2, 3}) || inv.Core != coreFP || inv.Seq != 9 {
 		t.Fatalf("invite %+v %v", inv, err)
 	}
-	if got.Name != "dev" || got.ID != "0123456789ab" || !strings.Contains(got.Install, got.Invite) || !strings.Contains(got.Install, "pinnedpubkey") {
+	if got.Name != "dev" || got.ID != "0123456789ab" || got.Code != "BBBB-9XPM" ||
+		got.Install != "curl -q -fsS --pinnedpubkey "+inv.PinString()+" -k https://100.100.1.2:7400/i/BBBB-9XPM | sh" {
 		t.Fatalf("outcome %+v", got)
 	}
 	// identity before the serve starts, the serve answering before a code exists, one code for the own account
@@ -109,7 +110,7 @@ func TestOwnerInviteThroughATunnel(t *testing.T) {
 	if code := invite(env, false, "--host=127.0.0.1"); code != 0 {
 		t.Fatalf("code %d: %s", code, errs())
 	}
-	for _, part := range []string{"ssh -N -L 7400:127.0.0.1:7400 dev@BOX", "flinv3:127.0.0.1:7400:", "frostline serve invite --revoke 0123456789ab", "frostline login INVITE"} {
+	for _, part := range []string{"ssh -N -L 7400:127.0.0.1:7400 dev@BOX", "-k https://127.0.0.1:7400/i/BBBB-9XPM | sh", "frostline serve invite --revoke 0123456789ab", PinWarning} {
 		if !strings.Contains(out(), part) {
 			t.Fatalf("missing %q in:\n%s", part, out())
 		}
@@ -176,7 +177,7 @@ func TestOwnerInviteRefusals(t *testing.T) {
 			c.arrange(t, env, box)
 		}
 		code := invite(env, false, c.args...)
-		if code != c.code || !strings.Contains(strings.ToLower(errs()), strings.ToLower(c.says)) || strings.Contains(out(), "flinv3") {
+		if code != c.code || !strings.Contains(strings.ToLower(errs()), strings.ToLower(c.says)) || strings.Contains(out(), "/i/") {
 			t.Errorf("%s: code %d err %q out %q", name, code, errs(), out())
 		}
 		started := slices.Contains(box.did, startUnits)

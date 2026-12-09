@@ -5,7 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -40,7 +43,14 @@ type memFile struct{ *bytes.Reader }
 
 func (memFile) Close() error { return nil }
 
-func (k *memKit) Script() []byte { return k.script }
+// Installer fills the marker the way cli/serve's kit does, with the invite's fields in a fixed order.
+func (k *memKit) Installer(inv *InstallInvite) ([]byte, error) {
+	if inv.Host == "bad.example" {
+		return nil, errors.New("not a host")
+	}
+	line := fmt.Sprintf("flinv4:%s:%d:%s:%s:%s:%d:%s", inv.Host, inv.Port, hex.EncodeToString(inv.Pin[:]), inv.Core, inv.PinSet, inv.Seq, inv.Code)
+	return bytes.Replace(k.script, []byte("@INVITE_FROM_BOX@"), []byte(line), 1), nil
+}
 
 func (k *memKit) Open(t Target) (io.ReadSeekCloser, error) {
 	b, ok := k.bins[t]
@@ -83,8 +93,8 @@ func getPath(t *testing.T, h *harness, path, token string) (int, []byte, http.He
 func TestClientKitRoutes(t *testing.T) {
 	amd := []byte("amd64 front binary")
 	h := kitHarness(t, map[Target][]byte{"linux-amd64": amd}, map[Target][]byte{"linux-amd64": amd})
-	if code, body, _ := getPath(t, h, "/v1/install", ""); code != 200 || !bytes.HasPrefix(body, []byte("#!/bin/sh")) {
-		t.Fatalf("install: %d %q", code, body)
+	if code, _, _ := getPath(t, h, "/v1/install", ""); code != http.StatusNotFound { // p-invite-short: the line fetches /i/CODE
+		t.Fatalf("the static installer route still answers: %d", code)
 	}
 	for _, path := range []string{"/v1/client/manifest", "/v1/client/linux-amd64", "/v1/client/linux-amd64.sha256"} {
 		if code, body, _ := getPath(t, h, path, ""); code != http.StatusUnauthorized || bytes.Contains(body, amd) {
@@ -146,7 +156,7 @@ func TestClientDownloadsWhatTheBoxPins(t *testing.T) {
 // Without a ClientKit the routes do not exist.
 func TestClientRoutesAbsentWithoutAKit(t *testing.T) {
 	h := newHarness(t, &harnessOpts{})
-	for _, path := range []string{"/v1/install", "/v1/client/manifest"} {
+	for _, path := range []string{"/i/K7Q29XPM", "/v1/client/manifest"} {
 		if code, _, _ := getPath(t, h, path, "secret-token"); code != http.StatusNotFound {
 			t.Fatalf("%s: %d", path, code)
 		}
@@ -218,7 +228,7 @@ func TestAnUnusedInviteOpensOnlyTheClientDownloads(t *testing.T) {
 	kit := &memKit{bins: map[Target][]byte{"linux-arm64": bin}, pins: builds, script: []byte("#!/bin/sh\n")}
 	e := &fakeEnroller{}
 	h := newHarness(t, &harnessOpts{kit: kit, builds: builds, build: Build{Target: "linux-amd64"}, enroller: e})
-	const good, bad = "Invite good-code-good-code-good", "Invite nope-nope-nope-nope-nope"
+	const good, bad = "Invite K7Q29XPM", "Invite NNNNNNNN"
 	for _, path := range []string{"/v1/client/manifest", "/v1/client/linux-arm64.sha256", "/v1/client/linux-arm64"} {
 		if code := getAs(t, h, http.MethodGet, path, good); code != http.StatusOK {
 			t.Fatalf("%s with the invite: %d", path, code)

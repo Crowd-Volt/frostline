@@ -278,7 +278,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	}
 	srv, err := NewServer(&Config{
 		Auth: o.auth, Policy: o.policy, Blobs: blobs, Core: core, Builds: o.builds, Unpinned: o.builds == nil,
-		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit, Journal: o.journal, Enroller: o.enroller, ClientKit: o.kit,
+		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit, Journal: o.journal, Enroller: o.enroller, ClientKit: o.kit, Pin: id.Pin,
 	})
 	if err != nil {
 		t.Fatal(err)

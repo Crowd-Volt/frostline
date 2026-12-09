@@ -131,7 +131,7 @@ class OtherGaps(unittest.TestCase):
         self.assertNotIn("## Teammate setup", SKILL)
         self.assertEqual(SKILL.count("frostline help team"), 1)
         for moved in (
-            "flinv3",
+            "flinv",
             "token create",
             "--core-key",
             "team add",

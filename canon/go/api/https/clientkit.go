@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"frostline/api/invitecode"
 	"frostline/api/signedmanifest"
 )
 
@@ -21,8 +23,9 @@ type Manifest = signedmanifest.Manifest
 // ClientKit is what a box offers a new or stale laptop: the installer script and the kit's front binary for each target.
 // Serve checks every binary against its pin as it opens it, so a kit file that no longer matches its pin is never sent.
 type ClientKit interface {
-	// Script is the installer served at /v1/install (the same bytes for every caller).
-	Script() []byte
+	// Installer is the kit's installer script with inv written into it, answered at GET /i/CODE. An error means inv cannot be
+	// written into a script (a host that is not a plain name or address).
+	Installer(inv *InstallInvite) ([]byte, error)
 	// Manifest is the core-signed manifest for the kit's pins now, as the core sent it (the same bytes are relayed).
 	Manifest(ctx context.Context) ([]byte, error)
 	// Open returns the front binary the kit ships for target, or an error wrapping ErrNoClientBuild.
@@ -32,28 +35,107 @@ type ClientKit interface {
 // ErrNoClientBuild is a target the kit has no build for.
 var ErrNoClientBuild = errors.New("https: the kit has no client build for this target")
 
-// clientRoutes registers the install and client routes. /v1/install needs no token (it is the same static script for every
-// caller, and the pinned TLS it is fetched over is what the installing laptop trusts). The manifest and the binaries need
-// a valid token or an unused invite (guardClient), because the pinned digests fingerprint the box's kit; they skip the
-// client-build check, since a stale client is exactly who downloads them.
+// InstallInvite is what GET /i/CODE writes into the installer: where the laptop reached this box, the key it pinned to get
+// here, the anchors the member's core vouched for and the code. Everything the installer does next is pinned to Pin.
+type InstallInvite struct {
+	Host string
+	Code string
+	InviteAnchors
+	Port int
+	Pin  Pin
+}
+
+// clientRoutes registers the install and client routes. GET /i/{code} is the one fetch of the install line: it shows the code
+// in its path (the line has nothing else to carry it) and answers the installer with this box's invite written into it. The
+// manifest and the binaries need a valid token or an unused invite (guardClient), because the pinned digests fingerprint the
+// box's kit; they skip the client-build check, since a stale client is exactly who downloads them. Without an Enroller there
+// are no codes, so there is no installer either.
 func (s *Server) clientRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /v1/install", s.installScript)
+	if s.cfg.Enroller != nil {
+		mux.HandleFunc("GET /i/{code}", s.invitePage)
+	}
 	mux.Handle("GET /v1/client/manifest", s.guardClient(s.clientManifest))
 	mux.Handle("GET /v1/client/{name}", s.guardClient(s.clientBinary))
 }
 
-func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
+// invitePage is GET /i/{code}. The code is read as a person types it (invitecode.Normalize) and checked under the enroll
+// gate, so a refused one counts against its source exactly as at /v2/enroll; nothing is spent. The host and port written
+// into the installer are the ones the laptop used to get here (the Host header, which the laptop's curl wrote): through an
+// ssh tunnel that is the tunnel's end. The path is never logged or audited: it holds the code.
+func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor != 2 {
+		s.noteRefusal(r, "", KindProtocol)
+		refuse(w, KindProtocol, "HTTP/2 is required")
+		return
+	}
 	if !s.acquireTotal() {
+		s.noteRefusal(r, "", KindLimit)
 		refuse(w, KindLimit, "serve is at its request limit")
 		return
 	}
 	defer s.releaseTotal()
-	s.noteFetch(r)
-	body := s.cfg.ClientKit.Script()
+	host, port, ok := requestHost(r.Host)
+	if !ok {
+		s.noteRefusal(r, "", KindProtocol)
+		refuse(w, KindProtocol, "the request names no host this box can write into an installer")
+		return
+	}
+	code, _ := invitecode.Normalize(r.PathValue("code"))
+	anchors, kind, message := s.checkInvite(r, code)
+	if kind != "" {
+		s.noteRefusal(r, "", kind)
+		refuse(w, kind, message)
+		return
+	}
+	if !hexDigest(anchors.Core) || !hexDigest(anchors.PinSet) || anchors.Seq == 0 {
+		s.cfg.Log.ErrorContext(r.Context(), "the core vouched for no client manifest key; no installer answered")
+		refuse(w, KindUnavailable, "the box signs no client manifest, so it cannot answer an installer")
+		return
+	}
+	body, err := s.cfg.ClientKit.Installer(&InstallInvite{Host: host, Port: port, Pin: s.cfg.Pin, Code: code, InviteAnchors: anchors})
+	if err != nil {
+		s.noteRefusal(r, inviteGrant, KindProtocol)
+		refuse(w, KindProtocol, "the request names no host this box can write into an installer")
+		return
+	}
+	s.auditClient("installer", Grant{Name: inviteGrant})
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
+}
+
+// requestHost splits a Host header into the host and port the client dialed: 443 when it names none, brackets dropped from
+// an IPv6 literal. Only a plain name or address is taken (the installer's own check is stricter still).
+func requestHost(h string) (string, int, bool) {
+	host, portText, err := net.SplitHostPort(h)
+	if err != nil {
+		host, portText = h, "443"
+	}
+	port, perr := strconv.Atoi(portText)
+	if perr != nil || port < 1 || port > 65535 || host == "" || len(host) > 253 {
+		return "", 0, false
+	}
+	for i := range len(host) {
+		c := host[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != ':' && c != '-' && c != '_' {
+			return "", 0, false
+		}
+	}
+	return host, port, true
+}
+
+// hexDigest reports whether s is 64 lowercase hex digits (a key fingerprint or a pin-set digest).
+func hexDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // clientManifest relays the core's signed manifest. Serve cannot sign (its key is the member's, which the member's other

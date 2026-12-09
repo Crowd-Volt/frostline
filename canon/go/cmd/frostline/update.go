@@ -154,7 +154,7 @@ func (app *frontend) updateContext(name string) (remote.Resolved, bool, error) {
 	defer store.Close()
 	rc, chosen, err := store.Resolve(name)
 	if err == nil && !chosen {
-		err = fmt.Errorf("%w: no context to update from: run frostline login INVITE first", remote.ErrContext)
+		err = fmt.Errorf("%w: no context to update from: run your install line first", remote.ErrContext)
 		if all, _, lerr := store.List(); lerr == nil && len(all) > 0 {
 			names := make([]string, 0, len(all))
 			for i := range all {

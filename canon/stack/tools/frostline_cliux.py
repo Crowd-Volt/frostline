@@ -378,7 +378,7 @@ FIRST_HOUR = [{'goal': 'check the machine',
 # Before step 1, on a laptop (Mac or Linux): log in once with the invite your admin made (`sudo frostline team add NAME`
 # on the box prints the install line, which logs in), so every step below runs from there with laptop paths (no ssh, no scp in your hands).
 FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: log in once with the invite your admin made (no ssh, no repo checkout)',
-                     'cli': 'frostline login INVITE',
+                     'cli': 'curl -q -fsS --pinnedpubkey sha256//PIN -k https://BOX:PORT/i/XXXX-XXXX | sh   (the install line your admin gave you)',
                      'then': 'app add and up take a local .app (uploaded). doctor, frame stats and run show are box-only: run those over ssh'}
 FIRST_HOUR_RULES = [
     'Wait on a condition (wait LABEL, tap --wait, wait --still, wait --for ...), never on a clock and never '

@@ -19,7 +19,7 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-fwdhint-"))
 sys.argv = ["frostline"]
 import frostline_core as frostline  # noqa: E402
 
-INSTALL = "frostline login INVITE"
+INSTALL = "run the install line your admin gave you there once"
 
 
 class ForwardClientHint(unittest.TestCase):

@@ -76,7 +76,7 @@ func Run(ctx context.Context, opts *Options) error {
 	defer mcp.Wait()
 	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"_forward-agent": forward, "mcp": mcp},
 		Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
-		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
+		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Pin: identity.Pin, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}

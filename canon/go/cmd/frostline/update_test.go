@@ -50,7 +50,7 @@ func (k oneBuildKit) Manifest(context.Context) ([]byte, error) {
 	return json.Marshal(signedmanifest.SignManifest(k.key, 5, map[string]string{"linux-arm64": https.Digest(sha256.Sum256(k.bin)).String()}))
 }
 
-func (oneBuildKit) Script() []byte { return []byte("#!/bin/sh\n") }
+func (oneBuildKit) Installer(*https.InstallInvite) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 func (k oneBuildKit) Open(https.Target) (io.ReadSeekCloser, error) {
 	return kitFile{bytes.NewReader(k.bin)}, nil
 }
@@ -90,7 +90,7 @@ func aKitBoxServing(t *testing.T, seed byte, front []byte, enroller https.Enroll
 	}
 	want = sha256.Sum256(front)
 	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Builds: map[https.Target]https.Digest{"linux-arm64": want},
-		Enroller: enroller, ClientKit: oneBuildKit{key: boxKey(seed), bin: front}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Enroller: enroller, ClientKit: oneBuildKit{key: boxKey(seed), bin: front}, Pin: id.Pin, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestLoginSetsTheOrigin(t *testing.T) {
 	}
 	pinned := signedmanifest.PinSet(map[string]string{"linux-arm64": https.Digest(sha256.Sum256(boxFront)).String()})
 	invite := func(core, pinSet string) string {
-		return "flinv3:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + pinSet + ":1:good-code-good-code-good"
+		return "flinv4:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + pinSet + ":1:K7Q29XPM"
 	}
 	current := func(r *rig) {
 		r.app.selfBuild = func() (https.Build, error) {

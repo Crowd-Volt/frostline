@@ -85,7 +85,7 @@ func TestOwnersMigrationFromSchema3(t *testing.T) {
 	if o, found, err := store.Owner(ctx, sqlite.OwnerDevice, "bob"); err != nil || !found || o != "bob" {
 		t.Fatalf("owner after migration: %q %v %v", o, found, err)
 	}
-	if sqlite.SchemaVersion() != 12 {
+	if sqlite.SchemaVersion() != 13 {
 		t.Fatalf("schema version %d", sqlite.SchemaVersion())
 	}
 }

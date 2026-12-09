@@ -71,6 +71,10 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
   form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
 - An invite works once and for 24 hours. The login it makes lasts 90 days.
+- **The install line is new in this release:** `curl -q -fsS --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX | sh`.
+  A line from an older box (`printf ... | curl -K - | sh -s -- 'flinv3:...'`) does not work on an upgraded box; it would
+  have expired within 24 hours anyway. Ask your admin for a new one. Do not remove the pin; without it anyone on the
+  network path can run code on your laptop.
 - A command or option can be newer on the box than on the laptop: `frostline update` fetches the box's build.
 - The macOS install line has not been run end to end on a Mac yet.
 - If MCP `execute` is refused, a box admin may have turned Code Mode off (`/etc/frostline/run` contains `off`).

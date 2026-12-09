@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,13 +52,17 @@ type Options struct {
 
 // Store implements ports.StateStore.
 type Store struct {
-	db       *sql.DB
-	load     *sql.Stmt
-	chain    func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
-	changed  map[string]chan struct{} // by session key: closed and replaced when that record changes (SessionsChanged)
-	opts     Options
-	appended atomic.Int64
-	changeMu sync.Mutex
+	db      *sql.DB
+	load    *sql.Stmt
+	chain   func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
+	changed map[string]chan struct{} // by session key: closed and replaced when that record changes (SessionsChanged)
+	// enrollKeyPath is EnrollKeyFile beside the database ("" for a token database: no invites); enrollKey is its key once read.
+	enrollKeyPath string
+	enrollKey     []byte
+	opts          Options
+	appended      atomic.Int64
+	changeMu      sync.Mutex
+	enrollMu      sync.Mutex
 }
 
 const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, time_scale FROM sessions WHERE device = ?`
@@ -68,6 +73,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.enrollKeyPath = filepath.Join(filepath.Dir(path), EnrollKeyFile)
 	if verifyErr := s.verify(ctx); verifyErr != nil {
 		return nil, errors.Join(verifyErr, s.db.Close())
 	}

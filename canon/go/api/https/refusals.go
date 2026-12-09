@@ -24,21 +24,10 @@ type refusalKey struct {
 	token TokenName
 	route string
 	kind  Kind
-	// src is set only for an unauthenticated route that is audited without being refused (the install script): the
-	// request's source address, so one peer's fetches merge into one line and another peer still gets its own.
-	src string
 }
 
-// outcome is the audit outcome a key's lines carry: the source for a merged fetch, "refused:<kind>" for a refusal.
-func (k refusalKey) outcome() string {
-	if k.src != "" {
-		return k.src
-	}
-	return "refused:" + string(k.kind)
-}
-
-// manySources is the src a merged fetch is folded into when refusalKeys keys are already open.
-const manySources = "(many sources)"
+// outcome is the audit outcome a key's lines carry.
+func (k refusalKey) outcome() string { return "refused:" + string(k.kind) }
 
 // refusalWindow is one key's open window: the first line was written at `at`, and `repeats` refusals since were counted.
 type refusalWindow struct {
@@ -59,6 +48,8 @@ func routeLabel(r *http.Request) string {
 		return "blob_put"
 	case strings.HasPrefix(r.URL.Path, "/v2/out/"):
 		return "out"
+	case strings.HasPrefix(r.URL.Path, "/i/"):
+		return "invite" // never the path: it holds the code
 	}
 	return "other"
 }
@@ -74,16 +65,6 @@ func (s *Server) noteRefusal(r *http.Request, token TokenName, kind Kind) {
 	s.noteKey(refusalKey{token: token, route: routeLabel(r), kind: kind})
 }
 
-// noteFetch audits one unauthenticated fetch of the install script. A peer that fetches it in a loop must not rotate the
-// member's real audit history out of the bounded log (REVIEW-1712 S3), so it is merged per source exactly like a
-// refusal: the first fetch writes a line, the rest are counted, and the window's end writes one line with the count.
-func (s *Server) noteFetch(r *http.Request) {
-	if s.cfg.Audit == nil {
-		return
-	}
-	s.noteKey(refusalKey{token: unknownToken, route: "install", kind: "fetch", src: sourceKey(r.RemoteAddr).String()})
-}
-
 func (s *Server) noteKey(key refusalKey) {
 	now := s.now()
 	s.mu.Lock()
@@ -94,9 +75,6 @@ func (s *Server) noteKey(key refusalKey) {
 	}
 	if len(s.refusalWindows) >= refusalKeys {
 		key.token = unknownToken
-		if key.src != "" {
-			key.src = manySources
-		}
 		if w := s.refusalWindows[key]; w != nil {
 			w.repeats++
 			s.mu.Unlock()

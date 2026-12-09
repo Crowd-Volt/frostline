@@ -63,18 +63,18 @@ func (noCore) Dial(context.Context) (*wire.Conn, error) { return nil, os.ErrInva
 // aBox is a serve that knows one token and nothing else; enough for a login.
 func aBox(t *testing.T) (url, pin string) { return aBoxWith(t, nil) }
 
-// oneInvite redeems the one code "good-code-good-code-good" for loginToken.
+// oneInvite redeems the one code "K7Q29XPM" for loginToken.
 type oneInvite struct{}
 
-func (oneInvite) Check(_ context.Context, code string) error {
-	if code != "good-code-good-code-good" {
-		return https.ErrEnrollCode
+func (oneInvite) Check(_ context.Context, code string) (https.InviteAnchors, error) {
+	if code != "K7Q29XPM" {
+		return https.InviteAnchors{}, https.ErrEnrollCode
 	}
-	return nil
+	return https.InviteAnchors{}, nil
 }
 
 func (oneInvite) Enroll(_ context.Context, code string) (https.Enrollment, error) {
-	if code != "good-code-good-code-good" {
+	if code != "K7Q29XPM" {
 		return https.Enrollment{}, https.ErrEnrollCode
 	}
 	return https.Enrollment{Token: loginToken, Name: "laptop-1", Scopes: []string{"drive"}, Expires: time.Now().Add(time.Hour).Unix()}, nil
@@ -85,7 +85,7 @@ type signedKit struct {
 	key ed25519.PrivateKey
 }
 
-func (signedKit) Script() []byte { return []byte("#!/bin/sh\n") }
+func (signedKit) Installer(*https.InstallInvite) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 func (k signedKit) Manifest(context.Context) ([]byte, error) {
 	return json.Marshal(signedmanifest.SignManifest(k.key, 1, map[string]string{"linux-arm64": strings.Repeat("a", 64)}))
 }
@@ -117,7 +117,7 @@ func aBoxWith(t *testing.T, enroller https.Enroller) (url, pin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true, Enroller: enroller, ClientKit: signedKit{key: loginCoreKey}, Builds: map[https.Target]https.Digest{"linux-arm64": loginDigest()},
+	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true, Enroller: enroller, ClientKit: signedKit{key: loginCoreKey}, Pin: id.Pin, Builds: map[https.Target]https.Digest{"linux-arm64": loginDigest()},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -237,13 +237,13 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := "flinv3:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:"
+	invite := "flinv4:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:"
 	r := newRig(t, "")
 	if code := r.run(t, "login", invite+"wrong-code-wrong-code-xx", "--name", "box"); code == 0 {
 		t.Fatalf("a wrong code logged in: %s", r.stdout)
 	}
 	r = newRig(t, "")
-	if code := r.run(t, "login", invite+"good-code-good-code-good", "--name", "box", "--json"); code != 0 {
+	if code := r.run(t, "login", invite+"K7Q29XPM", "--name", "box", "--json"); code != 0 {
 		t.Fatalf("login: %d %s %s", code, r.stdout, r.stderr)
 	}
 	if strings.Contains(r.stdout.String()+r.stderr.String(), loginToken) {
@@ -260,7 +260,7 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	// an invite whose core key is not the box's saves nothing
 	swapped := strings.Replace(invite, loginCore(), strings.Repeat("0", 64), 1)
 	r = newRig(t, "")
-	if code := r.run(t, "login", swapped+"good-code-good-code-good", "--name", "swapped"); code == 0 || !strings.Contains(r.stdout.String()+r.stderr.String(), "does not verify") {
+	if code := r.run(t, "login", swapped+"K7Q29XPM", "--name", "swapped"); code == 0 || !strings.Contains(r.stdout.String()+r.stderr.String(), "does not verify") {
 		t.Fatalf("a swapped core key logged in: %d %s %s", code, r.stdout, r.stderr)
 	}
 	if st, serr := remote.OpenStore(r.conf, false); serr == nil {
@@ -269,7 +269,7 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 		}
 		st.Close()
 	}
-	if code := r.run(t, "login", invite+"good-code-good-code-good", "--pin", pin); code == 0 {
+	if code := r.run(t, "login", invite+"K7Q29XPM", "--pin", pin); code == 0 {
 		t.Fatal("an invite with --pin was accepted")
 	}
 }
@@ -284,7 +284,7 @@ func TestLoginByInviteAtAnotherAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the invite names an address that reaches nothing from here
-	invite := "flinv3:box.invalid:7401:" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:good-code-good-code-good"
+	invite := "flinv4:box.invalid:7401:" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:K7Q29XPM"
 	other := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("a server without the pinned key got %s %s", r.Method, r.URL.Path)
 	}))

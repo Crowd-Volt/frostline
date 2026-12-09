@@ -202,7 +202,7 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	}{"login", c.Name, c.URL, current, true}, remote.LoginLine(c, current)), true
 }
 
-// loginInvite is `frostline login flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE`: the invite carries the box's key pin and a one-time code, so
+// loginInvite is `frostline login flinv4:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE`: the invite carries the box's key pin and a one-time code, so
 // there is no token to paste. --pin, --token-file and a second address are refused (the invite is the whole credential).
 // --address HOST:PORT says where this machine reaches that box when it is not the invite's address (an ssh tunnel, another
 // route). It changes where the front connects and nothing about whom it trusts: only the invite's pinned key is accepted,

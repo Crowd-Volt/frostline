@@ -72,10 +72,13 @@ type Config struct {
 	Audit    Auditor       // optional: records every authenticated /v2/call (serve always sets it)
 	Journal  UploadJournal // optional: keeps each credential's partial uploads across a restart
 	Enroller Enroller      // optional: serves POST /v2/enroll; without one the route does not exist
-	// ClientKit is optional: serves /v1/install and /v1/client/*; without one those routes do not exist.
+	// ClientKit is optional: serves /i/{code} (with an Enroller) and /v1/client/*; without one those routes do not exist.
 	ClientKit ClientKit
-	Limits    Limits
-	Unpinned  bool
+	// Pin is the key of the identity the server is served with (HTTPServer's): /i/{code} writes it into the installer, so
+	// every later request of the install is pinned to the key the install line pinned. Required with a ClientKit.
+	Pin      Pin
+	Limits   Limits
+	Unpinned bool
 }
 
 // Server serves the /v2 routes. It holds per-token and total request counts and the call ids each token sent recently.
@@ -122,6 +125,9 @@ func NewServer(config *Config) (*Server, error) {
 	}
 	if !cfg.Unpinned && len(cfg.Builds) == 0 {
 		return nil, fmt.Errorf("%w: no client builds are pinned", ErrConfig)
+	}
+	if cfg.ClientKit != nil && cfg.Pin == (Pin{}) {
+		return nil, fmt.Errorf("%w: a client kit needs the pin of the identity the server is served with", ErrConfig)
 	}
 	for target, d := range cfg.Builds {
 		if !validTarget(string(target)) || d == (Digest{}) {
@@ -219,7 +225,7 @@ func serverHTTP2() *http.HTTP2Config {
 		PingTimeout: 15 * time.Second, WriteByteTimeout: 30 * time.Second}
 }
 
-// Handler routes /v2/call, /v2/blob/{sha256}, /v2/out/{sha256}, with an Enroller /v2/enroll and with a ClientKit /v1/install and /v1/client/*. Every other path is not_found.
+// Handler routes /v2/call, /v2/blob/{sha256}, /v2/out/{sha256}, with an Enroller /v2/enroll and with a ClientKit /v1/client/* (and /i/{code} when both are set). Every other path is not_found.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /v2/call", s.guard(s.call))

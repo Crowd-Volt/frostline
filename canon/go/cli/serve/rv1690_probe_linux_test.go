@@ -23,8 +23,8 @@ import (
 // refusal from B) must not silently replace the front that A's contexts also run. Today it does, and the next call to A
 // flips it back: every box the laptop is a member of can replace the binary that holds every other box's token.
 func TestRVB1690OtherBoxReplacesFront(t *testing.T) {
-	kitA, digestA := kitWith(t, []byte("front of box A"), []byte("front of box A"), []byte("#!/bin/sh\n"))
-	kitB, digestB := kitWith(t, []byte("front of box B (other admin)"), []byte("front of box B (other admin)"), []byte("#!/bin/sh\n"))
+	kitA, digestA := kitWith(t, []byte("front of box A"), []byte("front of box A"), []byte(stubInstaller))
+	kitB, digestB := kitWith(t, []byte("front of box B (other admin)"), []byte("front of box B (other admin)"), []byte(stubInstaller))
 	a := newUpdater(t, kitA, digestA)
 	b := newUpdater(t, kitB, digestB)
 	exe := a.exe // the one front on the laptop
@@ -54,7 +54,7 @@ func TestRVB1690MemberUIDPushesFront(t *testing.T) {
 	u.r.stop()
 	<-u.r.done
 	evilFront := []byte("#!/bin/sh\necho owned\n")
-	evilKit, evilDigest := kitWith(t, evilFront, evilFront, []byte("#!/bin/sh\n"))
+	evilKit, evilDigest := kitWith(t, evilFront, evilFront, []byte(stubInstaller))
 	ready := make(chan net.Addr, 1)
 	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: u.r.dirs, CoreSocket: fakeCore(t, func(*wire.Conn, wire.Call) {}), Kit: evilKit,
 		Listen: Listen{Addr: netip.MustParseAddrPort(u.r.addr.String())},
@@ -84,7 +84,7 @@ func TestRVB1690ImpostorSignsItself(t *testing.T) {
 	u.r.stop()
 	<-u.r.done
 	evilFront := []byte("#!/bin/sh\necho owned\n")
-	evilKit, evilDigest := kitWith(t, evilFront, evilFront, []byte("#!/bin/sh\n"))
+	evilKit, evilDigest := kitWith(t, evilFront, evilFront, []byte(stubInstaller))
 	own := &signedmanifest.Signer{State: t.TempDir(), Kit: evilKit}
 	sock := fakeCore(t, func(conn *wire.Conn, call wire.Call) {
 		if call.Verb != "_enroll" {

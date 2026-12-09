@@ -272,7 +272,7 @@ func (s *session) metroHint(ctx context.Context, o *Options, why string) string 
 	}
 	if s.env.Context == "" {
 		text += ". This machine is the box that runs the device: to use a Metro on your laptop, run frostline rn up on the laptop " +
-			"(frostline login INVITE once), where the packager runs"
+			"(run the install line your admin gave you there once), where the packager runs"
 	}
 	return text
 }

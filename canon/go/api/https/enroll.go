@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"strings"
 	"time"
+
+	"frostline/api/invitecode"
+	"frostline/api/signedmanifest"
 )
 
 // Enrollment is what a redeemed invite gives the new laptop: a fresh bearer token and what it may do.
@@ -25,11 +27,15 @@ type Enrollment struct {
 // Enroller redeems an invite code on behalf of the member this serve runs as and issues the credential. Only
 // ErrEnrollCode means the code was refused; any other error is the box's failure, not the caller's.
 type Enroller interface {
-	// Check says whether Enroll would accept code now and spends nothing: an unused invite also opens the client
-	// downloads, so a laptop has and has verified its client before the invite is used.
-	Check(ctx context.Context, code string) error
+	// Check says whether Enroll would accept code now and spends nothing: an unused invite also opens the installer and the
+	// client downloads, so a laptop has and has verified its client before the invite is used. A live code's answer carries
+	// the anchors the installer is written with.
+	Check(ctx context.Context, code string) (InviteAnchors, error)
 	Enroll(ctx context.Context, code string) (Enrollment, error)
 }
+
+// InviteAnchors is what the member's core vouches for about this box when it checks a live code (see signedmanifest.Anchors).
+type InviteAnchors = signedmanifest.Anchors
 
 // inviteScheme is the Authorization scheme of a request that shows an unused invite code instead of a token. Only the
 // client routes take it (guardClient).
@@ -37,8 +43,6 @@ const inviteScheme = "Invite "
 
 // inviteGrant names an invite holder in the limits and the audit log. It holds no scope.
 const inviteGrant = TokenName("invite")
-
-var inviteCodeShape = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 
 // ErrEnrollCode is a code that is unknown, expired, used, or minted for another account: one answer for all four.
 var ErrEnrollCode = errors.New("https: the invite is not valid")
@@ -53,8 +57,11 @@ const (
 	enrollSlots      = 4
 	enrollBodyWithin = 2 * time.Second
 	// enrollIPFailures and enrollTotalFailures are the refused codes one source address, and every address together, may
-	// send per enrollWindow before /v2/enroll stops answering them. A code is 128 random bits, so this limit is not what
-	// protects it: it keeps a flood from costing the core a store write per request and from filling the audit log.
+	// send per enrollWindow before /v2/enroll, /i/CODE and the invite downloads stop answering them (one gate for the
+	// three). This limit IS what protects a code: it is 40 bits (invitecode), so the budget matters. One source gets ~720
+	// tries a day; many sources together, through each source's free first try and the enrollTracked table, at most
+	// ~(40+512) per window, ~79k a day per serve: with 8 live codes in 2^40, about 6e-7 a day. Raising any of these
+	// numbers weakens every invite; TestEnrollGateNumbers holds them.
 	enrollIPFailures    = 5
 	enrollTotalFailures = 40
 	enrollWindow        = 10 * time.Minute
@@ -242,7 +249,7 @@ func (s *Server) guardClient(next handler) http.Handler {
 			return
 		}
 		defer s.releaseTotal()
-		if kind, message := s.checkInvite(r, code); kind != "" {
+		if _, kind, message := s.checkInvite(r, code); kind != "" {
 			s.noteRefusal(r, "", kind)
 			refuse(w, kind, message)
 			return
@@ -264,33 +271,34 @@ func (s *Server) guardClient(next handler) http.Handler {
 	})
 }
 
-// checkInvite asks whether code is a live invite, under the limits /v2/enroll puts on codes: a refused one counts against
-// its source, so this route is no cheaper a place to try codes. A "" kind admits.
-func (s *Server) checkInvite(r *http.Request, code string) (Kind, string) {
+// checkInvite asks whether code (in its canonical spelling) is a live invite, under the limits /v2/enroll puts on codes: a
+// refused one counts against its source, so these routes are no cheaper a place to try codes. A "" kind admits.
+func (s *Server) checkInvite(r *http.Request, code string) (InviteAnchors, Kind, string) {
+	var anchors InviteAnchors
 	if !s.enrollSlot() {
-		return KindLimit, "enrollment is busy; try again in a moment"
+		return anchors, KindLimit, "enrollment is busy; try again in a moment"
 	}
 	defer s.enrollSlotDone()
 	ip := sourceKey(r.RemoteAddr)
 	if !s.enrollReserve(ip, s.now()) {
-		return KindLimit, "too many refused invites; try again later"
+		return anchors, KindLimit, "too many refused invites; try again later"
 	}
 	err := ErrEnrollCode
-	if inviteCodeShape.MatchString(code) {
+	if invitecode.Valid(code) {
 		ctx, cancel := context.WithTimeout(r.Context(), enrollTimeout)
 		defer cancel()
-		err = s.cfg.Enroller.Check(ctx, code)
+		anchors, err = s.cfg.Enroller.Check(ctx, code)
 	}
 	switch {
 	case errors.Is(err, ErrEnrollCode):
-		return KindAuth, "this invite is not valid (it may be used, expired or for another account)"
+		return anchors, KindAuth, "this invite is not valid (it may be used, expired or for another account)"
 	case err != nil:
 		s.enrollRefund(ip) // the box's failure, not the caller's
 		s.cfg.Log.ErrorContext(r.Context(), "invite check failed", "err", err)
-		return KindUnavailable, "the box could not check the invite; try again"
+		return anchors, KindUnavailable, "the box could not check the invite; try again"
 	}
 	s.enrollRefund(ip)
-	return "", ""
+	return anchors, "", ""
 }
 
 // Enroll redeems an invite code at the box this client is pinned to. It needs no token; the code is the credential. The

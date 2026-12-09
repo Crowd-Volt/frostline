@@ -16,7 +16,7 @@ import (
 	"frostline/cli/remote"
 )
 
-const testCode = "AAAAAAAAAAAAAAAAAAAAAA" // 22 characters, the shape of a minted code
+const testCode = "K7Q29XPM" // the shape of a minted code (invitecode)
 
 func (r *running) invite() remote.Invite {
 	return remote.Invite{Host: "127.0.0.1", Port: int(netip.MustParseAddrPort(r.addr.String()).Port()), Pin: r.pin, Core: r.core, PinSet: r.pinset, Seq: r.seq, Code: testCode}

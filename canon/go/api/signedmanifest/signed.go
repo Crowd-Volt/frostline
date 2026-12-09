@@ -249,6 +249,34 @@ func readSmall(path string, private bool) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 4096))
 }
 
+// Anchors is what a core vouches for about its box, for an installer to trust: the fingerprint of the key that signs the
+// client manifest, the digest of the build set it signed and that manifest's sequence number. The installer of GET /i/CODE
+// carries them and trusts nothing the box says later unless it matches them.
+type Anchors struct {
+	Core   string `json:"core"`
+	PinSet string `json:"pinset"`
+	Seq    uint64 `json:"seq"`
+}
+
+// AnchorsOf reads the anchors from the core's signing half (the zero value when sign is nil: a core that signs nothing).
+func AnchorsOf(sign interface {
+	Fingerprint() (string, error)
+	Signed() (Manifest, error)
+}) (Anchors, error) {
+	if sign == nil {
+		return Anchors{}, nil
+	}
+	fingerprint, err := sign.Fingerprint()
+	if err != nil {
+		return Anchors{}, err
+	}
+	signed, err := sign.Signed()
+	if err != nil {
+		return Anchors{}, err
+	}
+	return Anchors{Core: fingerprint, PinSet: signed.PinSet(), Seq: signed.Seq}, nil
+}
+
 // Fingerprint is the fingerprint of the core's signing key, made when it does not exist yet.
 func (s *Signer) Fingerprint() (string, error) {
 	s.mu.Lock()

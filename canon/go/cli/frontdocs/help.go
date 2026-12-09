@@ -74,7 +74,8 @@ A laptop can also drive the box with its own frostline, without ssh:
      unused invite). Then go on at step 2.
   1. On a team box your admin runs:  sudo frostline team add NAME
      (team invite NAME makes a fresh invite; team invite --revoke ID NAME withdraws one). It switches on your
-     serve and prints an invite (flinv3:...) and one install line. A personal box becomes a team box first:
+     serve and prints one install line (curl ... /i/XXXX-XXXX | sh; the code is the invite). Keep its pin.
+     A personal box becomes a team box first:
      sudo frostline team box --slots N --admin NAME. team ls shows the members and their devices (--devices);
      team set NAME --slots N sets how many devices one member may run; team remove NAME takes one off.
   2. Run that line on the laptop. It installs frostline, checks it against the box's key and logs in, so

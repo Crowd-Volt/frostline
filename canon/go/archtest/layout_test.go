@@ -82,7 +82,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_park.go":           8157, // +411: what keeps a parked output private (REVIEW-2101 S4)
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
-	"cmd/frostline-core/enroll_handler.go":      7420,
+	"cmd/frostline-core/enroll_handler.go":      7383,
 	"cmd/frostline-core/main.go":                16551, // +61: the read of a stop's final save, wired into a restart's relaunch; +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        12005, // +226: webgl_note on the labels reply
@@ -129,7 +129,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/tty.go":                      2110,
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
-	"cmd/frostline/update.go":                   9353,
+	"cmd/frostline/update.go":                   9348,
 	"cmd/schemagen/main.go":                     3492,
 	"cmd/schemagen/types.go":                    4427,
 	"cmd/treecensus/main.go":                    4720,
@@ -151,7 +151,7 @@ const cmdColumns = 160
 // and a file that is not listed has none: wrap the line, do not list it. frostline-core/main.go, where the lifecycle family
 // was wired on one 1,556-character line, is not listed.
 var cmdLongLines = map[string]int{
-	"cmd/frostline-core/enroll_handler.go":     2,
+	"cmd/frostline-core/enroll_handler.go":     1,
 	"cmd/frostline-core/observe_screenshot.go": 1,
 	"cmd/frostline-core/observe_uitree.go":     1,
 	"cmd/frostline-core/record_session.go":     1,

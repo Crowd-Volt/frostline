@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,7 +120,7 @@ func TestUpdateSmokeFails(t *testing.T) {
 // A kit file that does not match its pin (the box refuses to send it), a manifest that disagrees with the digest the 409
 // named, and a context pinned to another key each leave the front as it was.
 func TestUpdateUnverifiable(t *testing.T) {
-	kit, digest := kitWith(t, []byte("pinned front"), []byte("swapped front"), []byte("#!/bin/sh\n"))
+	kit, digest := kitWith(t, []byte("pinned front"), []byte("swapped front"), []byte(stubInstaller))
 	u := newUpdater(t, kit, digest)
 	if _, err := remote.Update(context.Background(), &u.rc, u.self, u.exe, remote.UpdateOptions{Want: digest, Smoke: smokeOK}); !errors.Is(err, remote.ErrUpdate) {
 		t.Fatalf("a kit file that is not its pin: %v", err)
@@ -148,21 +149,23 @@ func unameShim(t *testing.T, system, machine string) string {
 	return dir
 }
 
-// install runs the installer script with sh against r, as a laptop that uname says is system/machine; it returns the
-// laptop's home and what the script printed.
-func install(t *testing.T, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
+// install runs the install line an admin is given for inv (remote.Invite.InstallLine: curl pinned to the serve's key, piped
+// to shell) as a laptop that uname says is system/machine; it returns the laptop's home and what the line printed. The
+// installer that runs is the one the serve answers GET /i/CODE with, from its kit.
+func install(t *testing.T, shell string, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
 	t.Helper()
-	return installIn(t, t.TempDir(), shell, script, inv, system, machine, more...)
+	return installIn(t, t.TempDir(), shell, inv, system, machine, more...)
 }
 
-// installIn is install on a laptop whose home is already made (it may hold an older client).
-func installIn(t *testing.T, home, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
+// installIn is install on a laptop whose home is already made (it may hold an older client). more is appended to the shell
+// the line pipes into (`| sh -s -- ARGS`).
+func installIn(t *testing.T, home, shell string, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
 	t.Helper()
-	return installAs(t, "/bin/bash", home, shell, script, inv, system, machine, more...)
+	return installAs(t, "/bin/bash", home, shell, inv, system, machine, more...)
 }
 
 // installAs is installIn for a person whose login shell ($SHELL) is loginShell.
-func installAs(t *testing.T, loginShell, home, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
+func installAs(t *testing.T, loginShell, home, shell string, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
 	t.Helper()
 	for _, tool := range []string{"curl", "sh", "base64", "sha256sum", "mktemp"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -172,11 +175,23 @@ func installAs(t *testing.T, loginShell, home, shell string, script []byte, inv 
 	if os.Getuid() == 0 {
 		t.Skip("the installer refuses root")
 	}
-	cmd := exec.CommandContext(t.Context(), shell, append([]string{"-s", "--", inv.String()}, more...)...) // #nosec G204 -- the test runs the installer under sh
-	cmd.Stdin = bytes.NewReader(script)
+	line := strings.TrimSuffix(inv.InstallLine(), "| sh") + "| " + shell
+	if len(more) > 0 {
+		line += " -s -- " + strings.Join(more, " ")
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", line) // #nosec G204 -- the test runs the install line
 	cmd.Env = []string{"HOME=" + home, "SHELL=" + loginShell, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
 	out, err := cmd.CombinedOutput()
 	return home, string(out), err
+}
+
+// withInvite is script as a box answers it for invite (no checks: tests write damaged invites with it).
+func withInvite(t *testing.T, script []byte, invite string) string {
+	t.Helper()
+	if strings.Count(string(script), InviteMarker) != 1 {
+		t.Fatal("the installer has no single place for the invite")
+	}
+	return strings.Replace(string(script), InviteMarker, invite, 1)
 }
 
 func installerScript(t *testing.T) []byte {
@@ -204,7 +219,7 @@ func TestInstallPicks(t *testing.T) {
 			kit := kitOf(t, fronts, script)
 			r := startRunKit(t, kit, https.Digest(sha256.Sum256(fronts["linux-arm64"])))
 			inv := r.invite()
-			home, out, err := install(t, "sh", script, &inv, laptop.system, laptop.machine)
+			home, out, err := install(t, "sh", &inv, laptop.system, laptop.machine)
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -231,7 +246,7 @@ func TestInstallPathNoteForFish(t *testing.T) {
 			fronts := map[https.Target][]byte{"linux-arm64": front, "darwin-arm64": front}
 			r := startRunKit(t, kitOf(t, fronts, script), https.Digest(sha256.Sum256(front)))
 			inv := r.invite()
-			home, out, err := installAs(t, "/usr/bin/fish", t.TempDir(), "sh", script, &inv, system, "arm64")
+			home, out, err := installAs(t, "/usr/bin/fish", t.TempDir(), "sh", &inv, system, "arm64")
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -274,27 +289,28 @@ func relayTo(t *testing.T, addr string) string {
 	return ln.Addr().String()
 }
 
-// The invite names an address this laptop cannot reach; --address sends every request through a forward on another port,
-// still pinned to the invite's key, and hands the same address to `frostline login`.
-func TestInstallAddress(t *testing.T) {
+// Through a forward on another port (`ssh -L`), the line names the forward's end and nothing else changes: the box writes the
+// address the laptop dialed into the installer, every request goes through it still pinned to the serve's key, and the login
+// saves it. The installer takes no arguments (the --address of the old line is gone with it): any is refused, the invite unused.
+func TestInstallThroughATunnel(t *testing.T) {
 	script := installerScript(t)
 	front := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n")
 	kit, digest := kitWith(t, front, front, script)
 	r := startRunKit(t, kit, digest)
+	tunnel := netip.MustParseAddrPort(relayTo(t, r.addr.String()))
 	inv := r.invite()
-	inv.Host, inv.Port = "box.invalid", 7401
-	tunnel := relayTo(t, r.addr.String())
-	home, out, err := install(t, "sh", script, &inv, "Linux", "aarch64", "--address", tunnel)
+	inv.Host, inv.Port = tunnel.Addr().String(), int(tunnel.Port())
+	home, out, err := install(t, "sh", &inv, "Linux", "aarch64")
 	if err != nil || !strings.Contains(out, "/.local/bin/frostline. Next:\n") || !strings.Contains(out, "mcp install --device NAME") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	args, rerr := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
-	if rerr != nil || !strings.Contains(string(args), "--set-origin\n--address\n"+tunnel+"\n") {
+	if rerr != nil || !strings.HasPrefix(string(args), "login\nflinv4:"+tunnel.Addr().String()+":"+strconv.Itoa(int(tunnel.Port()))+":") || !strings.HasSuffix(string(args), "\n--set-origin\n") {
 		t.Fatalf("login got %q: %v", args, rerr)
 	}
-	for _, bad := range [][]string{{"--address"}, {"--address", ""}, {"--address", "127.0.0.1"}, {"--address", "a b:1"}, {"--address", "::1:7401"}, {"--address", "127.0.0.1:0"}, {"--other", tunnel}} {
-		home, out, err = install(t, "sh", script, &inv, "Linux", "aarch64", bad...)
-		if err == nil || !strings.Contains(out, "the invite is still unused") {
+	for _, bad := range [][]string{{"--address", tunnel.String()}, {"extra"}} {
+		home, out, err = install(t, "sh", &inv, "Linux", "aarch64", bad...)
+		if err == nil || !strings.Contains(out, "takes no arguments") || !strings.Contains(out, "the invite is still unused") {
 			t.Fatalf("%q: %v\n%s", bad, err, out)
 		}
 		if _, serr := os.Stat(filepath.Join(home, ".local", "bin", "frostline")); !errors.Is(serr, os.ErrNotExist) {
@@ -322,11 +338,11 @@ func TestInstallKeeps(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			kit, digest := kitWith(t, failure.pinned, failure.onDisk, script)
 			r := startRunKit(t, kit, digest)
-			inv := r.invite()
 			if failure.pinSet != "" {
-				inv.PinSet = failure.pinSet
+				r.checkPinSet.Store(failure.pinSet) // the core vouches for other builds than serve offers
 			}
-			home, out, err := install(t, "sh", script, &inv, failure.system, failure.machine)
+			inv := r.invite()
+			home, out, err := install(t, "sh", &inv, failure.system, failure.machine)
 			if err == nil || !strings.Contains(out, failure.says) || !strings.Contains(out, "the invite is still unused") {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -344,20 +360,27 @@ func TestInstallKeeps(t *testing.T) {
 			if _, lerr := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, false); lerr != nil {
 				t.Fatalf("the invite no longer logs in: %v", lerr)
 			}
+			if !r.redeemed(testCode) {
+				t.Fatal("the login after a failed install did not spend the invite")
+			}
 		})
 	}
 }
 
-// A refused invite is not called unused.
+// A refused invite (used, withdrawn with --revoke, expired: the core says denied) gets no installer: the line's one fetch
+// fails with 401, nothing runs and nothing is written, and the box asked its core once.
 func TestInstallRefused(t *testing.T) {
 	script := installerScript(t)
 	kit, digest := kitWith(t, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"), script)
 	r := startRunKit(t, kit, digest)
 	r.denyEnroll.Store(true)
 	inv := r.invite()
-	_, out, err := install(t, "sh", script, &inv, "Linux", "aarch64")
-	if err == nil || !strings.Contains(out, "did not accept the invite") || strings.Contains(out, "still unused") {
-		t.Fatalf("%v\n%s", err, out)
+	home, out, _ := install(t, "sh", &inv, "Linux", "aarch64")
+	if !strings.Contains(out, "error: 401") || strings.Contains(out, "frostline install:") {
+		t.Fatalf("a refused invite:\n%s", out)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("something was written: %v", entries)
 	}
 }
 
@@ -371,7 +394,7 @@ func TestInstallScript(t *testing.T) {
 		t.Helper()
 		r := startRunKit(t, kit, digest)
 		inv := r.invite()
-		return install(t, shell, script, &inv, "Linux", "aarch64")
+		return install(t, shell, &inv, "Linux", "aarch64")
 	}
 	for _, shell := range []string{"sh", "bash"} {
 		if _, lerr := exec.LookPath(shell); lerr == nil {
@@ -388,10 +411,11 @@ func TestInstallScript(t *testing.T) {
 		}
 	}
 	t.Run("truncated", func(t *testing.T) {
-		// a paste that stops before the last line, or inside the function, runs nothing
-		for _, cut := range []string{strings.TrimSuffix(string(script), "main \"$@\"\n"), string(script[:len(script)/2])} {
+		// a download that stops before the last line, or inside the function, runs nothing
+		rendered := withInvite(t, script, "flinv4:127.0.0.1:1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":1:"+testCode)
+		for _, cut := range []string{strings.TrimSuffix(rendered, "main \"$@\"\n"), rendered[:len(rendered)/2]} {
 			home := t.TempDir()
-			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", "flinv3:127.0.0.1:1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":1:AAAAAAAAAAAAAAAAAAAAAA") // #nosec G204 -- the test runs the installer under sh
+			cmd := exec.CommandContext(t.Context(), "sh", "-s") // #nosec G204 -- the test runs the installer under sh
 			cmd.Stdin = strings.NewReader(cut)
 			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home}
 			out, _ := cmd.CombinedOutput()
@@ -411,7 +435,7 @@ func TestInstallScript(t *testing.T) {
 			t.Fatalf("installed %q: %v", got, err)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
-		if !strings.HasPrefix(string(args), "login\nflinv3:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n--set-origin\n") || strings.Contains(out, "flt_") {
+		if !strings.HasPrefix(string(args), "login\nflinv4:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n--set-origin\n") || strings.Contains(out, "flt_") {
 			t.Fatalf("login args %q, output %q", args, out)
 		}
 		if entries, _ := os.ReadDir(home); len(entries) != 2 { // .local and login.args: the work directory is gone
@@ -429,27 +453,44 @@ func TestInstallScript(t *testing.T) {
 		}
 	})
 	t.Run("pinset", func(t *testing.T) {
-		// the digests the box serves are not the set the invite was made for (a kit switch, or a serve that says other things)
+		// the digests the box serves are not the set the core vouched for (a kit switch, or a serve that says other things)
 		kit, digest := kitWith(t, front, front, script)
-		u := newUpdater(t, kit, digest)
-		inv := u.r.invite()
-		inv.PinSet = strings.Repeat("9", 64)
-		home := t.TempDir()
-		cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", inv.String()) // #nosec G204 -- the test runs the installer under sh
-		cmd.Stdin = bytes.NewReader(script)
-		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home}
-		out, rerr := cmd.CombinedOutput()
-		if rerr == nil || !strings.Contains(string(out), "not the set your invite was made for") {
+		r := startRunKit(t, kit, digest)
+		r.checkPinSet.Store(strings.Repeat("9", 64))
+		inv := r.invite()
+		home, out, rerr := install(t, "sh", &inv, "Linux", "aarch64")
+		if rerr == nil || !strings.Contains(out, "not the set your invite was made for") {
 			t.Fatalf("a wrong pin set installed: %v\n%s", rerr, out)
+		}
+		if _, serr := os.Stat(filepath.Join(home, ".local")); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("something was installed: %v", serr)
+		}
+	})
+	t.Run("wrong pin", func(t *testing.T) {
+		// a line whose pin is not this serve's key fetches nothing, so nothing runs (curl: 90; sh reads an empty script)
+		kit, digest := kitWith(t, front, front, script)
+		r := startRunKit(t, kit, digest)
+		inv := r.invite()
+		inv.Pin[0] ^= 0xff
+		home, out, _ := install(t, "sh", &inv, "Linux", "aarch64")
+		if !strings.Contains(out, "public key does not match") || strings.Contains(out, "frostline install:") || len(r.cores) != 0 {
+			t.Fatalf("a wrong pin:\n%s", out)
 		}
 		if entries, _ := os.ReadDir(home); len(entries) != 0 {
 			t.Fatalf("something was written: %v", entries)
 		}
 	})
 	t.Run("damaged", func(t *testing.T) {
-		for _, bad := range []string{"flinv3:host:70:abc:code", "flinv1:h:70:" + strings.Repeat("a", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv3:ho st:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":1:AAAAAAAAAAAAAAAAAAAAAA", "https://x", "flinv3:h:" + strconv.Itoa(99999) + ":" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":1:AAAAAAAAAAAAAAAAAAAAAA", "flinv3:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":x:AAAAAAAAAAAAAAAAAAAAAA", "flinv2:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv3:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":AAAAAAAAAAAAAAAAAAAAAA"} {
-			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", bad) // #nosec G204 -- the test runs the installer under sh
-			cmd.Stdin = bytes.NewReader(script)
+		// the installer's own checks, should a box ever write an invite its parser would not take
+		a64, c64, d64 := strings.Repeat("a", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
+		for _, bad := range []string{
+			"flinv4:host:70:abc:code", "flinv3:h:70:" + a64 + ":" + c64 + ":" + d64 + ":1:" + testCode, "flinv4:ho st:70:" + a64 + ":" + c64 + ":" + d64 + ":1:" + testCode,
+			"https://x", "flinv4:h:" + strconv.Itoa(99999) + ":" + a64 + ":" + c64 + ":" + d64 + ":1:" + testCode, "flinv4:h:70:" + a64 + ":" + c64 + ":" + d64 + ":x:" + testCode,
+			"flinv4:h:70:" + a64 + ":" + c64 + ":" + d64 + ":1:k7q29xpm", "flinv4:h:70:" + a64 + ":" + c64 + ":" + d64 + ":1:AAAAAAAAAAAAAAAAAAAAAA", "flinv4:h:70:" + a64 + ":" + c64 + ":" + testCode,
+			"@INVITE_FROM_BOX@",
+		} {
+			cmd := exec.CommandContext(t.Context(), "sh", "-s") // #nosec G204 -- the test runs the installer under sh
+			cmd.Stdin = strings.NewReader(withInvite(t, script, bad))
 			if out, rerr := cmd.CombinedOutput(); rerr == nil || !strings.Contains(string(out), "frostline install:") {
 				t.Fatalf("%q: %v %s", bad, rerr, out)
 			}
@@ -540,7 +581,7 @@ func TestInstallReplacesTheOlderSshClient(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "frostline"), []byte(older), 0o755); err != nil { //nolint:gosec // a test laptop
 		t.Fatal(err)
 	}
-	_, out, err := installIn(t, home, "sh", script, &inv, "Linux", "aarch64")
+	_, out, err := installIn(t, home, "sh", &inv, "Linux", "aarch64")
 	if err != nil || !strings.Contains(out, "replacing the older ssh frostline client at "+bin+"/frostline") {
 		t.Fatalf("%v\n%s", err, out)
 	}

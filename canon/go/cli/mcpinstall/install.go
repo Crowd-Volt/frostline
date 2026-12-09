@@ -63,8 +63,8 @@ func NotHere(root bool) Elsewhere {
 		return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline mcp install",
 			Message: "run frostline mcp install as yourself, not with sudo: it writes your own agents' configs for a box you logged in to. Nothing was written"}
 	}
-	return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline login INVITE",
-		Message: "run mcp install on your own machine (after frostline login): it writes that machine's agent configs"}
+	return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline mcp install",
+		Message: "run mcp install on your own machine, after the install line your admin gave you has logged it in: it writes that machine's agent configs"}
 }
 
 // Machine is the caller's own: where the agents and their configs are.
