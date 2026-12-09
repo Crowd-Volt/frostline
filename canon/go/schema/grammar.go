@@ -68,9 +68,22 @@ type Argument struct {
 	IOWhen       *IOWhen      `json:"io_when"`
 	ChoiceHelp   []ChoiceHelp `json:"choice_help"`
 	Required     bool
-	// Front marks an argument the front consumes itself (look --compare): the core never acts on it, and the Python parser
-	// builds it from the catalog instead of declaring it.
+	// Front marks an argument the front consumes itself (look --compare, cli/frontargs): the core refuses a call that names it,
+	// and the Python parser builds it from the catalog instead of declaring it.
 	Front bool
+}
+
+// FrontGiven lists the arguments of g marked Front that args names: a value that is not null and not the one the parser fills
+// in on its own.
+func (g *Grammar) FrontGiven(args RawArgs) []*Argument {
+	var given []*Argument
+	for _, a := range g.Arguments {
+		value := bytes.TrimSpace(args[a.Name])
+		if a.Front && len(value) > 0 && !bytes.Equal(value, []byte("null")) && !bytes.Equal(value, bytes.TrimSpace(a.Default)) {
+			given = append(given, a)
+		}
+	}
+	return given
 }
 
 // IOWhen changes an argument's IOKind by the value of another argument: motion's folder is the one its readers read and the one

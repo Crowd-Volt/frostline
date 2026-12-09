@@ -417,6 +417,8 @@ func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure
 		// a script's caller parses stdout (see deny): the object has the public class, as the pipeline's answer does
 		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code))
 		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
+	case f.Why != "": // a refusal that says why says the way on too
+		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n  " + f.Why + "\n  Next:  " + f.Next + "\n")})
 	default:
 		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n")})
 	}
@@ -727,7 +729,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	args, err := decode(w.Args)
 	if err != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
+		var refused *Failure
+		if !errors.As(err, &refused) {
+			refused = usage(err.Error())
+		}
+		s.refuse(c, string(w.Verb), w.Output, refused)
 		return
 	}
 	if native, registered := s.cfg.Natives.Lookup(verb.Name); registered && verb.Impl == ImplGo && native.Usage != nil {

@@ -5,6 +5,8 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"frostline/api/wire"
 )
 
 // badUsage is, for every verb that declares a usage check (Native.Usage), a call the verb answers as a usage error from its arguments
@@ -88,5 +90,30 @@ func TestUsageRefusalKeepsItsFields(t *testing.T) {
 	text := r.out + r.errText
 	if !strings.Contains(text, `"host_cap_s":1200`) && !strings.Contains(text, `"host_cap_s": 1200`) {
 		t.Errorf("the usage refusal lost its fields: %q", text)
+	}
+}
+
+// A front argument (verbs.json `front`) that reaches the service is refused before the device, and both readers get what, why and
+// the way on: a script from the object, a person from the lines.
+func TestFrontArgumentIsRefusedWithWhyAndNext(t *testing.T) {
+	g := newGateBox(t)
+	args := mergeArguments(t, minimalArguments(t, "look"), `{"compare":"base.png"}`)
+	for mode, want := range map[wire.OutputMode][]string{
+		wire.OutputJSON: {`"error":"usage"`, `"message":"look --compare `, `"why":"Only the frostline command`, `"next":"run frostline look with --compare`},
+		wire.OutputHuman: {"frostline: look --compare does not run in the Frostline service", "\n  Only the frostline command",
+			"\n  Next:  run frostline look with --compare in a shell"},
+	} {
+		before := g.spy.ranCount("look")
+		c := call("look", "a-usage3", args, nil)
+		c.Output = mode
+		r := g.send(t, "look", &c)
+		for _, part := range want {
+			if !strings.Contains(r.out+r.errText, part) {
+				t.Errorf("%v: no %q in %q %q", mode, part, r.out, r.errText)
+			}
+		}
+		if g.spy.ranCount("look") != before {
+			t.Errorf("%v: look ran", mode)
+		}
 	}
 }

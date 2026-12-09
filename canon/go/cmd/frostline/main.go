@@ -22,9 +22,9 @@ import (
 	"frostline/cli/callerio"
 	"frostline/cli/compare"
 	"frostline/cli/each"
+	"frostline/cli/frontargs"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
-	"frostline/cli/lookcompare"
 	"frostline/cli/refusal"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
@@ -336,8 +336,8 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	grammar := catalog.Parser(parsed.Verb)
 	home, _ := os.UserHomeDir()
-	if verb == "look" && lookcompare.Asked(parsed.Args) {
-		return lookcompare.Run(ctx, parsed.Args, &lookcompare.Front{Stdout: app.stdout, Stderr: app.stderr, Home: home, JSON: parsed.JSON,
+	if run := frontargs.For(grammar, verb, parsed.Args); run != nil {
+		return run(ctx, parsed.Args, &frontargs.Front{Stdout: app.stdout, Stderr: app.stderr, Home: home, JSON: parsed.JSON,
 			Look: func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int {
 				sub := *app // the same call, device and context; only what it writes is kept
 				sub.stdout, sub.stderr = stdout, stderr

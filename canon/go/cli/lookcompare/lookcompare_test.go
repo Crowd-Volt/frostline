@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"frostline/cli/argparse"
+	"frostline/cli/frontargs"
 	"frostline/cli/lookcompare"
 	"frostline/cli/lookdiff"
 	"frostline/schema"
@@ -95,7 +96,7 @@ func run(t *testing.T, f *fake, jsonMode bool, argv ...string) *outcome {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !lookcompare.Asked(parsed.Args) {
+	if frontargs.For(catalog.Parser(parsed.Verb), parsed.Verb, parsed.Args) == nil {
 		t.Fatalf("%q is not seen as a compare", argv)
 	}
 	var stdout, stderr bytes.Buffer
@@ -622,29 +623,4 @@ func TestCutTreeIsNamedWhenALabelIsMissing(t *testing.T) {
 	f := showing(points())
 	f.tree = call{stdout: []byte(`{"ok":true,"truncated":true,"nodes":[]}` + "\n")}
 	refused(t, run(t, f, true, "--compare", baseline(t, points()), "--mask-label", "Row 9000"), "cut short")
-}
-
-// The catalog owns look's compare flags (verbs.json `front`): the arguments that start a compare are exactly the ones it marks,
-// so a flag marked there and not handled here (or the other way round) fails.
-func TestAskedFollowsTheCatalogsFrontArguments(t *testing.T) {
-	catalog, err := schema.Commands()
-	if err != nil {
-		t.Fatal(err)
-	}
-	grammar := catalog.Parser("look")
-	if grammar == nil {
-		t.Fatal("look has no grammar")
-	}
-	front := 0
-	for _, argument := range grammar.Arguments {
-		if argument.Front {
-			front++
-		}
-		if got := lookcompare.Asked(schema.RawArgs{argument.Name: json.RawMessage("1")}); got != argument.Front {
-			t.Errorf("%s: Asked %v, the catalog says front %v", argument.Name, got, argument.Front)
-		}
-	}
-	if front == 0 {
-		t.Fatal("look has no front argument")
-	}
 }

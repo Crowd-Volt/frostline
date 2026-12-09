@@ -35,9 +35,6 @@ const (
 	compareNext = "frostline help look"
 )
 
-// options are the names of the arguments that belong to a compare: the ones the catalog marks front on look.
-var options = []string{"compare", "tolerance", "threshold", "mask", "mask_label", "diff_out"}
-
 // Front is what a compare needs from the command that runs it.
 type Front struct {
 	// Look runs one look with args, writing to stdout and stderr, and returns its exit code.
@@ -48,16 +45,6 @@ type Front struct {
 	Stderr io.Writer
 	Home   string
 	JSON   bool
-}
-
-// Asked reports whether a look names a compare or one of its options.
-func Asked(args schema.RawArgs) bool {
-	for _, name := range options {
-		if value, ok := args[name]; ok && string(value) != "null" {
-			return true
-		}
-	}
-	return false
 }
 
 // failure ends a compare that has no result to report.
@@ -187,40 +174,103 @@ func parse(args schema.RawArgs, home string) (asked request, _ *failure) {
 	if given := otherReads(&typed); given != "" {
 		return asked, usage(compareNext, "look --compare compares the pixels and reads nothing else: leave out %s", given)
 	}
-	asked = request{baseline: expand(*typed.Compare, home), labels: typed.MaskLabel}
-	if asked.baseline == "" || asked.baseline == "-" {
-		return asked, usage(saveNext, "--compare needs the path of a baseline PNG")
-	}
-	if typed.DiffOut != nil {
-		if asked.diffOut = expand(*typed.DiffOut, home); asked.diffOut == "" || asked.diffOut == "-" {
-			return asked, usage(compareNext, "--diff-out needs a file path")
-		}
-	}
-	if typed.Tolerance != nil {
-		if *typed.Tolerance < 0 || *typed.Tolerance > 255 {
-			return asked, usage(compareNext, "--tolerance is 0 to 255")
-		}
-		asked.tolerance = int(*typed.Tolerance)
-	}
-	if typed.Threshold != nil {
-		if !(*typed.Threshold >= 0 && *typed.Threshold <= 100) {
-			return asked, usage(compareNext, "--threshold is a percentage, 0 to 100")
-		}
-		asked.threshold = *typed.Threshold
-	}
-	for _, spec := range typed.Mask {
-		mask, problem := parseMask(spec)
-		if problem != nil {
+	for _, own := range options() {
+		if problem := own.read(&asked, &typed, home); problem != nil {
 			return asked, problem
-		}
-		asked.rects = append(asked.rects, mask)
-	}
-	for _, label := range asked.labels {
-		if strings.TrimSpace(label) == "" {
-			return asked, usage(compareNext, "--mask-label needs a label")
 		}
 	}
 	return asked, nil
+}
+
+// option is one argument of look that belongs to a compare, with the code that reads it.
+type option struct {
+	read func(asked *request, typed *schema.LookArgs, home string) *failure
+	name string
+}
+
+// options are the arguments a compare consumes, in the order it refuses them. Which arguments are the front's is the catalog's
+// `front` mark (verbs.json); the test of cli/frontargs holds this table to it.
+func options() []option {
+	return []option{
+		{name: "compare", read: readPath},
+		{name: "diff_out", read: readDiffOut},
+		{name: "tolerance", read: readTolerance},
+		{name: "threshold", read: readThreshold},
+		{name: "mask", read: readMasks},
+		{name: "mask_label", read: readMaskLabels},
+	}
+}
+
+// Handles lists the arguments of look a compare consumes.
+func Handles() []string {
+	var names []string
+	for _, own := range options() {
+		names = append(names, own.name)
+	}
+	return names
+}
+
+func readPath(asked *request, typed *schema.LookArgs, home string) *failure {
+	if typed.Compare != nil {
+		asked.baseline = expand(*typed.Compare, home)
+	}
+	if asked.baseline == "" || asked.baseline == "-" {
+		return usage(saveNext, "--compare needs the path of a baseline PNG")
+	}
+	return nil
+}
+
+func readDiffOut(asked *request, typed *schema.LookArgs, home string) *failure {
+	if typed.DiffOut == nil {
+		return nil
+	}
+	if asked.diffOut = expand(*typed.DiffOut, home); asked.diffOut == "" || asked.diffOut == "-" {
+		return usage(compareNext, "--diff-out needs a file path")
+	}
+	return nil
+}
+
+func readTolerance(asked *request, typed *schema.LookArgs, _ string) *failure {
+	if typed.Tolerance == nil {
+		return nil
+	}
+	if *typed.Tolerance < 0 || *typed.Tolerance > 255 {
+		return usage(compareNext, "--tolerance is 0 to 255")
+	}
+	asked.tolerance = int(*typed.Tolerance)
+	return nil
+}
+
+func readThreshold(asked *request, typed *schema.LookArgs, _ string) *failure {
+	if typed.Threshold == nil {
+		return nil
+	}
+	if !(*typed.Threshold >= 0 && *typed.Threshold <= 100) {
+		return usage(compareNext, "--threshold is a percentage, 0 to 100")
+	}
+	asked.threshold = *typed.Threshold
+	return nil
+}
+
+func readMasks(asked *request, typed *schema.LookArgs, _ string) *failure {
+	for _, spec := range typed.Mask {
+		mask, problem := parseMask(spec)
+		if problem != nil {
+			return problem
+		}
+		asked.rects = append(asked.rects, mask)
+	}
+	return nil
+}
+
+func readMaskLabels(asked *request, typed *schema.LookArgs, _ string) *failure {
+	for _, label := range typed.MaskLabel {
+		if strings.TrimSpace(label) == "" {
+			return usage(compareNext, "--mask-label needs a label")
+		}
+	}
+	asked.labels = typed.MaskLabel
+	return nil
 }
 
 // otherReads names the arguments of a look that ask for something a compare does not give.
@@ -325,8 +375,8 @@ func diffDestination(path, baseline string) *failure {
 // look runs one look of the same call with the compare's options taken out and set put in, and returns what it wrote to stdout.
 func look(ctx context.Context, front *Front, args schema.RawArgs, set map[string]any) ([]byte, *failure) {
 	plain := maps.Clone(args)
-	for _, name := range options {
-		delete(plain, name)
+	for _, own := range options() {
+		delete(plain, own.name)
 	}
 	for name, value := range set {
 		raw, err := json.Marshal(value)

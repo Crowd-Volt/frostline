@@ -184,13 +184,16 @@ func decodeSchema(cat *schema.Catalog, verb string, raw json.RawMessage) (Args, 
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrArgs, err)
 	}
-	path, err := schemaPath(cat, verb, fields)
+	path, front, err := schemaPath(cat, verb, fields)
 	if err != nil {
 		return nil, err
 	}
 	typed, err := schema.DecodeArgs(path, raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrArgs, err)
+	}
+	if len(front) > 0 {
+		return nil, frontRefusal(path, front)
 	}
 	argv, err := CanonicalArgv(cat, verb, fields)
 	if err != nil {
@@ -231,21 +234,37 @@ func FileArgument(args Args, field string) string {
 	return value
 }
 
-// schemaPath selects the generated type for the chosen subcommand. Child
-// types carry the parent fields as well as the child's arguments.
-func schemaPath(cat *schema.Catalog, verb string, fields schema.RawArgs) (string, error) {
-	path := verb
+// frontRefusal refuses a call that names arguments the catalog marks front (verbs.json `front`). The frostline command acts on
+// them; the service never does, and a call it ran without them would answer as if they had been done.
+func frontRefusal(path string, named []*schema.Argument) *Failure {
+	names := make([]string, len(named))
+	for i, a := range named {
+		names[i] = a.DisplayName()
+	}
+	flags := strings.Join(names, " ")
+	f := Fail(ClassUsage, path+" "+flags+" does not run in the Frostline service, so nothing ran")
+	f.Why = "Only the frostline command acts on " + flags + ", on the caller's side."
+	f.SetText("why", f.Why)
+	f.Next = "run frostline " + path + " with " + flags + " in a shell (update frostline if you did), or call " + path + " without " + flags
+	return f
+}
+
+// schemaPath selects the generated type for the chosen subcommand, and lists the front arguments the call names on the way
+// there. Child types carry the parent fields as well as the child's arguments.
+func schemaPath(cat *schema.Catalog, verb string, fields schema.RawArgs) (path string, front []*schema.Argument, _ error) {
+	path = verb
 	for {
 		g := cat.Parser(path)
 		if g == nil {
-			return "", fmt.Errorf("%w: unknown command %q", ErrArgs, path)
+			return "", nil, fmt.Errorf("%w: unknown command %q", ErrArgs, path)
 		}
+		front = append(front, g.FrontGiven(fields)...)
 		child, err := subcommand(g, fields)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if child == "" {
-			return path, nil
+			return path, front, nil
 		}
 		path += " " + child
 	}
