@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:53:08 +0000
+Subject: [PATCH] fix(libkqueue): an EVFILT_USER knote still triggered fires
+ once it is enabled (D327)
+
+In XNU a user event's trigger makes the knote active whether or not it is disabled (filt_usertouch), and an active
+knote is delivered once it is enabled. libkqueue lost the trigger: a disabled knote has no eventfd, so modify ignored
+NOTE_TRIGGER while disabled, and enable created a fresh eventfd at 0. So these never fired after EV_ENABLE: a knote
+added EV_ADD|EV_DISABLE|NOTE_TRIGGER (EV_ONESHOT too), a knote triggered while disabled (an EV_DISPATCH knote
+triggered after its delivery disabled it), and a level (plain) knote delivered before a disable.
+Now modify keeps NOTE_TRIGGER in the knote's fflags while it is disabled (and raises the eventfd only when enabled),
+NOTE_FFAND and NOTE_FFCOPY no longer clear it, and enable creates the eventfd raised when the knote is still
+triggered, like attach (D319). Enable on a knote that already has its eventfd (kevent_copyin_one calls it for every
+EV_ENABLE, also EV_ADD|EV_ENABLE on an existing knote) now keeps it: a second eventfd leaked the first, still in the
+epoll set and pointing at the knote, and with the knote triggered it fired twice. copyout still clears NOTE_TRIGGER
+on delivery for EV_CLEAR and EV_DISPATCH, so their re-enable after a delivery does not fire again; that matches XNU
+for EV_CLEAR, while XNU fires again for EV_DISPATCH without EV_CLEAR. A knote added disabled is still not raised
+before kevent_copyin_one disables it (D319's guard).
+Not covered: the trigger is kept for a change whose flags are 0 or EV_ADD (the modify path). One change with
+EV_ENABLE|NOTE_TRIGGER or EV_DISABLE|NOTE_TRIGGER still drops the trigger, where XNU keeps it.
+
+Evidence: host test run_libkqueue_user_enable_test.sh (the tree's libkqueue common/ and Linux filters built for the
+host in DARLING mode, driven through kevent64), two runs per arm, MEASURED: before (D01..D317 + D319), the five
+"fires on enable" cases returned no event after EV_ENABLE, a trigger set before NOTE_FFCOPY was lost, and an
+EV_ENABLE on an enabled knote leaked an fd; after, PASS: each fires once, an EV_CLEAR knote delivered before the
+disable does not fire again, and a repeated EV_ENABLE gives one event and no new fd.
+
+Origin: darlinghq/darling-libkqueue 799ee22 (Fervi (IntinteDAO)) and 156f936 (Lubos Dolezel): their knote_create
+raises the eventfd of a still-triggered knote, so knote_enable fires it. Upstream still drops a trigger sent while
+disabled; keeping it, the NOTE_FFCOPY fix and the repeated-enable guard are ours.
+---
+ src/external/libkqueue/src/linux/user.c | 43 ++++++++++++++++++-------
+ 1 file changed, 31 insertions(+), 12 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/user.c b/src/external/libkqueue/src/linux/user.c
+index 70b2c2a..46f55f8 100644
+--- a/src/external/libkqueue/src/linux/user.c
++++ b/src/external/libkqueue/src/linux/user.c
+@@ -151,6 +151,8 @@ linux_evfilt_user_knote_modify(struct filter *filt UNUSED, struct knote *kn,
+ {
+     unsigned int ffctrl;
+     unsigned int fflags;
++    /* D327: whether the knote is triggered is state, not a user flag: NOTE_FFAND and NOTE_FFCOPY must not clear it */
++    unsigned int triggered = kn->kev.fflags & NOTE_TRIGGER;
+ 
+     /* Excerpted from sys/kern/kern_event.c in FreeBSD HEAD */
+     ffctrl = kev->fflags & NOTE_FFCTRLMASK;
+@@ -175,10 +177,13 @@ linux_evfilt_user_knote_modify(struct filter *filt UNUSED, struct knote *kn,
+             /* XXX Return error? */
+             break;
+     }
++    kn->kev.fflags |= triggered;
+ 
+-    if ((!(kn->kev.flags & EV_DISABLE)) && kev->fflags & NOTE_TRIGGER) {
++    if (kev->fflags & NOTE_TRIGGER) {
++        /* D327: a trigger sent while the knote is disabled (it has no eventfd then) is kept and fires on enable, as
++           XNU's filt_usertouch makes the knote active whether or not it is disabled. */
+         kn->kev.fflags |= NOTE_TRIGGER;
+-        if (eventfd_raise(kn->kdata.kn_eventfd) < 0)
++        if (!(kn->kev.flags & EV_DISABLE) && eventfd_raise(kn->kdata.kn_eventfd) < 0)
+             return (-1);
+     }
+ 
+@@ -203,19 +208,15 @@ linux_evfilt_user_knote_delete(struct filter *filt, struct knote *kn)
+     return (0);
+ }
+ 
+-/* D319: a knote added with NOTE_TRIGGER is active at once, as XNU's filt_userattach makes it. The eventfd starts at 0, so
+-   without this the trigger of an EV_ADD that creates the knote was lost: only a later NOTE_TRIGGER on the existing knote
+-   raised it. A knote added with EV_DISABLE is not raised: kevent_copyin_one disables it right after this, and a waiter
+-   in epoll_wait (outside the kqueue lock) must not see it readable meanwhile. The enable path (knote_create again after a
+-   disable) is unchanged. */
++/* Creates the knote's eventfd, raised when the knote is triggered: still NOTE_TRIGGER in its fflags. */
+ static int
+-linux_evfilt_user_knote_attach(struct filter *filt, struct knote *kn)
++linux_evfilt_user_knote_create_raised(struct filter *filt, struct knote *kn)
+ {
+     int rv;
+ 
+     if (linux_evfilt_user_knote_create(filt, kn) < 0)
+         return (-1);
+-    if (!(kn->kev.fflags & NOTE_TRIGGER) || (kn->kev.flags & EV_DISABLE))
++    if (!(kn->kev.fflags & NOTE_TRIGGER))
+         return (0);
+     while ((rv = eventfd_raise(kn->kdata.kn_eventfd)) == -EINTR)
+         ;
+@@ -226,12 +227,30 @@ linux_evfilt_user_knote_attach(struct filter *filt, struct knote *kn)
+     return (0);
+ }
+ 
++/* D319: a knote added with NOTE_TRIGGER is active at once, as XNU's filt_userattach makes it. The eventfd starts at 0, so
++   without this the trigger of an EV_ADD that creates the knote was lost: only a later NOTE_TRIGGER on the existing knote
++   raised it. A knote added with EV_DISABLE is not raised: kevent_copyin_one disables it right after this, and a waiter
++   in epoll_wait (outside the kqueue lock) must not see it readable meanwhile; its trigger fires on enable (D327). */
++static int
++linux_evfilt_user_knote_attach(struct filter *filt, struct knote *kn)
++{
++    if (kn->kev.flags & EV_DISABLE)
++        return linux_evfilt_user_knote_create(filt, kn);
++    return linux_evfilt_user_knote_create_raised(filt, kn);
++}
++
++/* D327: a knote that is still triggered fires once enabled, as in XNU: one added disabled with NOTE_TRIGGER, one
++   triggered while disabled, and a level (plain) one that was delivered before the disable. copyout clears NOTE_TRIGGER
++   on delivery for EV_CLEAR and EV_DISPATCH, so their re-enable after a delivery does not fire again. That is XNU's
++   behaviour for EV_CLEAR; XNU fires again for EV_DISPATCH without EV_CLEAR, which this does not do.
++   kevent_copyin_one calls this for every EV_ENABLE, also on a knote that is enabled already: it keeps its eventfd
++   then. A second one would leak the first, still in the epoll set and pointing at this knote, and fire twice. */
+ int
+ linux_evfilt_user_knote_enable(struct filter *filt, struct knote *kn)
+ {
+-    /* FIXME: what happens if NOTE_TRIGGER is in fflags?
+-       should the event fire? */
+-    return linux_evfilt_user_knote_create(filt, kn);
++    if (kn->kdata.kn_eventfd >= 0)
++        return (0);
++    return linux_evfilt_user_knote_create_raised(filt, kn);
+ }
+ 
+ int
+-- 
+2.43.0
+
