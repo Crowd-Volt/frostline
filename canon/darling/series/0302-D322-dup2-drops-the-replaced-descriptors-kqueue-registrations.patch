@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:28:36 +0000
+Subject: [PATCH] fix(xnu-emulation): dup2 drops the replaced descriptor's
+ kqueue registrations, and dup2(fd, fd) checks fd (D322)
+
+dup2() closes fd_to's file and gives the number fd_from's file, but it never told libkqueue. The knotes registered on
+fd_to stayed on the number: they kept watching the old file through their private dup (which kept that file open), the
+old file's data was reported on the number, and a later EV_ADD on fd_to found the stale knote, so the new file was
+never watched. close() already drops a descriptor's knotes (Frostline 0163); dup2 now does the same after a
+successful replacement: kqueue_closed_fd(fd_to), then kqueue_dup. Running after the replacement keeps the
+registrations when dup2 fails; the cost is that an EV_ADD on fd_to racing the dup2 in another thread can be dropped
+(XNU drops the knotes before it installs the new file). Deletes go through the knotes' private dups, so the new file
+is never touched. errno is kept, as in close() (the deletes' refusals store ENOENT). A kqueue descriptor as fd_to is
+still not handled (not before this patch either).
+posix_spawn's child replaces descriptors with dup2_internal (the replacement alone), as it closes them with
+close_internal: libkqueue is not fork-aware (kqueue_atfork is never called), so a delete in the child goes through the
+epoll sets it shares with the parent and would silently end the parent's registration on that number.
+On arm64 dup2 is dup3, which refuses equal descriptors with EINVAL without looking at them; the old fix-up compared
+the negative result with the positive LINUX_EINVAL, so every dup2(fd, fd) failed with EINVAL. dup2(fd, fd) now checks
+fd with F_GETFD: fd when open (FD_CLOEXEC unchanged), EBADF when not, without the guard check (nothing is closed) and
+without the libkqueue calls (kqueue_dup(fd, fd) took a reference on a kqueue it could not store).
+
+Evidence: host test run_dup2_kqueue_test.sh (the tree's dup2.c compiled as for arm64, linux_syscall() making the
+host call), two runs per arm, MEASURED:
+- unit, with counting kqueue_closed_fd/kqueue_dup stand-ins: before, a successful dup2 made 0 kqueue_closed_fd calls,
+  dup2(open, open) and dup2(closed, closed) returned -EINVAL; after, 1 call with fd_to, errno kept, a failed dup2
+  makes none, dup2(open, open) returns the fd with FD_CLOEXEC kept and dup2(closed, closed) returns -EBADF;
+- with the tree's libkqueue built for the host (DARLING mode, real pipes, knote dups and epoll sets): before, the
+  old file's knote dup stayed open, a new EV_ADD on the number reported nothing for the new file's data and the old
+  file's data was reported on the number; after, PASS, and a forked child's dup2_internal onto a number the parent
+  watches leaves the parent's registration working (before: no dup2_internal).
+
+Origin: darlinghq/darling-xnu 61fcde29 (final form; 642d0bcb is the first form) and 4d47b662 (dup2(fd, fd) on
+dup3-only architectures, #205), Cristian Magherusan-Stanciu, 2026-12-04/07; written onto our dup2.c (guard table,
+SO_NOSIGPIPE dup) with close()'s errno handling.
+---
+ .../xnu_syscall/bsd/impl/unistd/dup2.h        |  1 +
+ .../bsd/impl/process/posix_spawn.c            |  5 +-
+ .../src/xnu_syscall/bsd/impl/unistd/dup2.c    | 61 ++++++++++++++++---
+ 3 files changed, 55 insertions(+), 12 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/dup2.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/dup2.h
+index 96fba77..997e036 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/dup2.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/dup2.h
+@@ -2,5 +2,6 @@
+ #define LINUX_DUP2_H
+ 
+ long sys_dup2(int fd_from, int fd_to);
++long dup2_internal(int fd_from, int fd_to);
+ 
+ #endif // LINUX_DUP2_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
+index 138f7b2..b8e8b5a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
+@@ -255,7 +255,8 @@ no_fork:
+ 
+ 					case XNU_PSFA_DUP2:
+ 						//__simple_kprintf("duping %d to %d\n", act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+-						ret = sys_dup2(act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
++						/* D322: not sys_dup2, which would delete the parent's kqueue registrations on this number */
++						ret = dup2_internal(act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+ 						if (ret < 0)
+ 							goto fail;
+ 						break;
+@@ -271,7 +272,7 @@ no_fork:
+ 						if (ret != act->psfaa_filedes)
+ 						{
+ 							int fd = ret;
+-							ret = sys_dup2(ret, act->psfaa_filedes);
++							ret = dup2_internal(ret, act->psfaa_filedes);
+ 
+ 							if (ret < 0)
+ 							{
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+index 4500c28..97b7a07 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+@@ -2,6 +2,7 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/fcntl/fcntl.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/other/mach/lkm.h>
+@@ -9,35 +10,75 @@
+ #include <darling/emulation/common/guarded/table.h>
+ 
+ extern void kqueue_dup(int oldfd, int newfd);
++extern void kqueue_closed_fd(int fd);
++extern int *__error(void);
+ 
+ /* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
+ __attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
+ 
+-long sys_dup2(int fd_from, int fd_to)
++/* D322: the replacement alone, without telling libkqueue. posix_spawn's child uses it (it execs right away): a forked
++ * child shares the parent's epoll sets and knote dups, so kqueue_closed_fd() there would delete the PARENT's
++ * registration on that number (libkqueue is not fork-aware; close_internal avoids it for the same reason). */
++long dup2_internal(int fd_from, int fd_to)
+ {
+ 	int ret;
+ 
+-	if (guard_table_check(fd_to, guard_flag_prevent_close)) {
++	if (fd_from != fd_to && guard_table_check(fd_to, guard_flag_prevent_close)) {
+ 		__simple_kprintf("*** Someone tried to close a guarded FD (%d) via dup2! ***", fd_to);
+ 		__simple_abort();
+ 	}
+ 
+ 	#if defined(__NR_dup2)
+ 		ret = LINUX_SYSCALL2(__NR_dup2, fd_from, fd_to);
+-	#else		
+-		// It's not clear if 0 is offically a valid flag argument.
+-		// But we don't really have a choice.
+-		ret = LINUX_SYSCALL(__NR_dup3, fd_from, fd_to, 0);
+-
+-		if (ret == LINUX_EINVAL && fd_from == fd_to)
+-			ret = fd_to;
++	#else
++		if (fd_from == fd_to) {
++			/* D322: dup3() refuses equal descriptors with EINVAL without looking at them (and the old test compared
++			 * the negative result with the positive LINUX_EINVAL, so it never matched). dup2(fd, fd) returns fd when
++			 * it is open and EBADF when it is not, and changes nothing else (FD_CLOEXEC stays). */
++			#ifdef __NR_fcntl64
++				ret = LINUX_SYSCALL(__NR_fcntl64, fd_from, LINUX_F_GETFD, 0);
++			#else
++				ret = LINUX_SYSCALL(__NR_fcntl, fd_from, LINUX_F_GETFD, 0);
++			#endif
++			if (ret >= 0)
++				ret = fd_to;
++		} else {
++			// It's not clear if 0 is offically a valid flag argument.
++			// But we don't really have a choice.
++			ret = LINUX_SYSCALL(__NR_dup3, fd_from, fd_to, 0);
++		}
+ 	#endif
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+-	else
++
++	return ret;
++}
++
++long sys_dup2(int fd_from, int fd_to)
++{
++	long ret = dup2_internal(fd_from, fd_to);
++
++	if (ret >= 0 && fd_from != fd_to)
+ 	{
++		/* D322: fd_to's old file is closed and the number now names fd_from's file. Drop the old file's kqueue
++		 * registrations, as close() does (Frostline 0163): they stayed on the number, watched the old file through
++		 * their private dup (which kept it open) and made a later EV_ADD on fd_to find the stale knote. This runs
++		 * after the replacement so that a failed dup2 keeps them; the cost is that an EV_ADD on fd_to racing this
++		 * dup2 in another thread can be dropped (XNU drops the knotes before installing the new file). Deletes go
++		 * through the knotes' private dups, so the new file is never touched. errno is preserved: the deletes'
++		 * refusals store ENOENT in it. A kqueue descriptor as fd_to is not handled here (nor before D322). */
++		{
++#ifndef VARIANT_DYLD
++			int *errno_slot = __error();
++			int saved_errno = *errno_slot;
++#endif
++			kqueue_closed_fd(fd_to);
++#ifndef VARIANT_DYLD
++			*errno_slot = saved_errno;
++#endif
++		}
+ 		kqueue_dup(fd_from, fd_to);
+ 		darling_nosigpipe_dup(fd_from, fd_to);
+ 	}
+-- 
+2.43.0
+
