@@ -806,7 +806,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; unavailable to team members, use --secret-env; visible to other local processes)",
+     "help": "one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; unavailable to team members, use --secret-env). The value is in the app's command line, which every account on this machine can read: use --secret-env for anything other accounts must not see",
      "metavar": "NAME",
      "const": null,
      "reach": "none"

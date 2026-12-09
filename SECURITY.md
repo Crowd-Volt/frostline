@@ -45,8 +45,11 @@ canary-lite step), these are open in 0.1:
 
 - **Processes and command lines** (#2134). `/proc` is mounted without `hidepid`, so every account can list every other account's
   processes and read their command lines and status: which apps a member runs, their run folders, and the launcher's arguments,
-  including the `--env NAME=VALUE` settings a launch passes to the app. Launch secrets (`up --secret-env`, `--secret-arg`,
-  `--secrets`) travel in a file the launcher reads and deletes, never on a command line. A `hidepid` mount
+  including the `--env NAME=VALUE` settings a launch passes to the app. `up --secret-env` values travel in a file the launcher
+  reads and deletes and reach the app only as its environment, which other accounts cannot read. `up --secret-arg` values do
+  not stay private: they are launch arguments, so they are in the app's command line (and its launcher's), which every
+  account can read for as long as the app runs (measured on a team box); `up` run on the team box itself warns (a remote call through a member's serve does not
+  yet). Use `--secret-env` for secrets other members must not see. A `hidepid` mount
   for team boxes is planned after 0.1; it needs changes in Frostline first, because the core also finds its own processes in `/proc`.
 - **Resource usage** (#2124). The cgroup counters of every account's devices (CPU time, memory, pressure) and the device unit names
   are readable by every account, so a member can tell when another member's devices run and how hard. No one can change them.

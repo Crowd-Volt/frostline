@@ -357,6 +357,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		if err != nil {
 			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
 		}
+		serve.WarnSecretArg(app.stderr, parsed.Args, app.remote == nil)
 	}
 	var transfer *callerio.Transfer
 	if app.remote != nil {
@@ -421,8 +422,8 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	var lost *https.OutputError
 	if publication != nil {
-		// A parked output is fetched after the call's exit frame: the call ran, so a failing call keeps its own code and only
-		// a successful one is refused. An inline artifact is refused before the exit frame, so there is no code to keep.
+		// A parked output comes after the exit frame: a failing call keeps its code, a successful one is refused (an inline
+		// artifact is refused before the exit frame).
 		code := 125
 		if errors.As(err, &lost) && lost.Exit.Code != 0 {
 			code = lost.Exit.Code
