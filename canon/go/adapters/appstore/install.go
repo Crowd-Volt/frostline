@@ -505,7 +505,7 @@ func treeBytes(root string) int64 {
 	return total
 }
 
-// nativeChanged is frostline_app_blobs.native_changed: whether a resources-only update changes a native file.
+// nativeChanged reports whether a resources-only update changes a native file.
 func nativeChanged(installed, staged string) bool {
 	if !isDir(installed) {
 		return true
@@ -530,7 +530,7 @@ func machoMagic(prefix string) bool {
 	return false
 }
 
-// nativeFiles fingerprints native executables and signing metadata (frostline_app_blobs.native_files).
+// nativeFiles fingerprints native executables and signing metadata.
 func nativeFiles(app string) map[string]string {
 	files := map[string]string{}
 	_ = filepath.WalkDir(app, func(p string, d fs.DirEntry, err error) error {

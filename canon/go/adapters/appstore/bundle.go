@@ -19,7 +19,7 @@ import (
 
 const syscallNoFollow = syscall.O_NOFOLLOW
 
-// bundlePaths is frostline_app_blobs.BundlePaths: one namespace for every path of an archive, so two entries that differ
+// bundlePaths is one namespace for every path of an archive, so two entries that differ
 // only in case, a file with children, a duplicate or a link that leaves the tree is refused.
 type bundlePaths struct {
 	prefixes map[string]string

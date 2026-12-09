@@ -23,7 +23,7 @@ import (
 // Entries are in walk order (each directory's names in byte order, a directory before what it holds, as fs.WalkDir and
 // callerio.Snapshot visit a tree), each path once, and every directory is listed before anything under it, so the
 // manifest is a one-to-one image of the tar it assembles to. Nothing in it is trusted: the path rules are those the core's
-// archive extractor applies (frostline_app_blobs.BundlePaths and validate_link), a file is 0644 or 0755, a directory is
+// archive extractor applies (appstore bundlePaths and validateLink), a file is 0644 or 0755, a directory is
 // 0755, a link is relative and resolves inside the tree, and there are no devices, owners or times to carry.
 const (
 	manifestMaxBytes   = 16 << 20 // one manifest blob
@@ -236,7 +236,7 @@ func walkLess(a, b string) bool {
 	return len(a) < len(b)
 }
 
-// manifestTree checks the namespace as frostline_app_blobs.BundlePaths does, and more strictly: every parent must be an
+// manifestTree checks the namespace as appstore bundlePaths does, and more strictly: every parent must be an
 // explicit directory entry listed before its children. It also keeps a trie of case-folded path components (node 0 is
 // the root) for link resolution.
 type manifestTree struct {

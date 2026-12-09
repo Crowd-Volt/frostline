@@ -78,7 +78,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/archive_budget.go":      9570,
 	"cmd/frostline-core/blob_assemble.go":       15742,
 	"cmd/frostline-core/blob_handler.go":        6324,
-	"cmd/frostline-core/blob_manifest.go":       15808,
+	"cmd/frostline-core/blob_manifest.go":       15785,
 	"cmd/frostline-core/blob_park.go":           8157, // +411: what keeps a parked output private (REVIEW-2101 S4)
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,

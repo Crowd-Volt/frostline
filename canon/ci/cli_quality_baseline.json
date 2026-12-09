@@ -670,26 +670,6 @@
     "ruff:UP031": 7,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/make_additions_xct49.py": {
-    "ruff:E401": 1,
-    "ruff:E701": 1,
-    "ruff:E702": 14,
-    "ruff:E731": 1,
-    "ruff:E741": 1,
-    "ruff:I001": 1,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1,
-    "ty:missing-union-attribute": 2
-  },
-  "canon/stack/tools/mkcar.py": {
-    "ruff:ANN001": 1,
-    "ruff:ANN201": 1,
-    "ruff:E401": 1,
-    "ruff:E702": 1,
-    "ruff:I001": 1,
-    "ruff:unformatted": 1,
-    "ty:missing-union-attribute": 1
-  },
   "canon/stack/tools/monitor.py": {
     "ruff:ANN001": 18,
     "ruff:ANN003": 1,

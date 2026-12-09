@@ -215,12 +215,6 @@
     "digest": "67edec7f7b737f089bb8f0c160b7e5ee01aa87827ae6befd0452395405ffec30"
    }
   },
-  "canon/stack/tools/mkcar.py": {
-   "version": {
-    "count": 2,
-    "digest": "10fb8d5c8505021f3096a5bdcb2df372c2bb388d1f8e1f3b557fc5290cd66105"
-   }
-  },
   "canon/stack/tools/monitor.py": {
    "offset": {
     "count": 1,

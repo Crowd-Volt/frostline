@@ -48,8 +48,8 @@ const (
 
 // extractTree expands the tar a client made of one app folder into dst (frostline_users._extract_input_archive with links
 // allowed): regular files, folders and links only, no sparse or global-header entry, every path inside the tree, at most
-// size bytes and treeCap entries, and nothing but zero padding after the end. Names are checked as frostline_app_blobs.
-// BundlePaths checks them.
+// size bytes and treeCap entries, and nothing but zero padding after the end. Names are checked as
+// bundlePaths checks them.
 func extractTree(r io.ReaderAt, size int64, dst string) error {
 	section := io.NewSectionReader(r, 0, size)
 	counter := &countingReader{r: section}
