@@ -1,7 +1,8 @@
 # Frostline 0.1 preview: known issues and limits
 
 What does not work, and what behaves differently from what you may expect. The quickstart is
-[ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now.
+[ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
+`up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
 ## Compatibility, speed and density
 

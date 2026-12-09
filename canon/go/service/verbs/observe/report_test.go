@@ -141,7 +141,7 @@ const secretToken = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 
 func reportWorld() *oracleWorld {
 	w := reviewWorld(map[string]string{
-		"runs": "/", "runs/r-live": "/", "runs/r-live/run": "/", "runs/r-live/shots": "/", "runs/r-live/doctor": "/", "runs/r-live/sub": "/",
+		"runs": "/", "runs/r-live": "/", "runs/r-live/run": "/", "runs/r-live/shots": "/", "runs/r-live/sub": "/",
 		"runs/r-live/agent-calls.jsonl": `{"t":1,"argv":["up","Hello","--app-arg","pin-4711"],"result":{"ok":true}}` + "\n" +
 			`{"t":2,"argv":["type","my password text"],"result":{"ok":true}}` + "\n" +
 			`{"t":3,"argv":["ui-tree","--all"],"result":{"cmd":"ui-tree","nodes":[{"secure":true,"value":"hunter2"}]}}` + "\n" +
@@ -149,7 +149,6 @@ func reportWorld() *oracleWorld {
 		"runs/r-live/supervisor.log": "line one\ntoken=" + secretToken + "\nmail bob@corp.io from 8.8.8.8\n",
 		"runs/r-live/run-sh.log":     "demoapp-launch started\n",
 		"runs/r-live/run/extra.log":  "extra\n",
-		"runs/r-live/doctor/d.md":    "doctor text\n",
 		"runs/r-live/shots/a.png":    "PNGA", "runs/r-live/shots/b.png": "PNGB", "runs/r-live/shots/c.png": "PNGC",
 		"runs/r-live/flow-1.json":   `{"step":1}`,
 		"runs/r-live/sub/crash.ips": "ips " + secretToken + "\n",
@@ -176,7 +175,7 @@ func TestReportBundlesWhatARunLeftAndHidesWhatItMust(t *testing.T) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	want := []string{"r-live/", "r-live/crash/", "r-live/crash/0-crash.ips", "r-live/crash/autopsy.json", "r-live/doctor/", "r-live/doctor/d.md",
+	want := []string{"r-live/", "r-live/crash/", "r-live/crash/0-crash.ips", "r-live/crash/autopsy.json",
 		"r-live/flow/", "r-live/flow/flow-1.json", "r-live/flow/steps.jsonl", "r-live/logs/", "r-live/logs/app-stderr.txt", "r-live/logs/app-stdout.txt",
 		"r-live/logs/js-console.txt", "r-live/report.json", "r-live/run/", "r-live/run/agent-calls.jsonl", "r-live/run/extra.log",
 		"r-live/run/run-sh.log", "r-live/run/supervisor.log", "r-live/session.json", "r-live/shots/", "r-live/shots/00-c.png", "r-live/shots/01-b.png",

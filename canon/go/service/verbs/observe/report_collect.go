@@ -179,11 +179,6 @@ func (rc *reportCall) collect(ctx context.Context, run string, saved *record, b 
 			b.Text("run/"+name, []byte(text))
 		}
 	}
-	for _, name := range f.regular("doctor") {
-		if text, ok := f.tail(f.path("doctor"), name); ok {
-			b.Text("doctor/"+name, []byte(text))
-		}
-	}
 	if saved != nil {
 		for _, log := range [...]struct{ from, to string }{{"stderr.log", "app-stderr.txt"}, {"stdout.log", "app-stdout.txt"}} {
 			if saved.AppRun.IsZero() {

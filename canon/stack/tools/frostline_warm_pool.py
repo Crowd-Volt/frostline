@@ -59,7 +59,6 @@ STANDBY_REFUSED = (
     ("status_bar_941", "--status-bar-941"),
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
-    ("doctor", "--doctor"),
     ("xct", "--xct"),
     ("dev", "--dev"),
     ("sigtrace", "--sigtrace"),
@@ -809,7 +808,6 @@ WARM_PLAIN_ONLY = (
     "exec_host",
     "idle",
     "xct",
-    "doctor",
     "dev",
     "sigtrace",
     "cpus",
@@ -1361,7 +1359,7 @@ def _pool_refill_eligible(
         or not s.get("ready_at")
     ):
         return None
-    if s.get("xct") or s.get("exec_host") or s.get("doctor") or s.get("time_scale"):
+    if s.get("xct") or s.get("exec_host") or s.get("time_scale"):
         return None
     # lab 3 v198 (REVIEW-1266 P2-7): the session's staged copy (service-owned, content-addressed), not the caller's input path:
     # a member's input is a per-invocation snapshot that is gone once their up returned

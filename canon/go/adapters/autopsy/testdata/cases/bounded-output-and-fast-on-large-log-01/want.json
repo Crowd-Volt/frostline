@@ -677,7 +677,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:30397",

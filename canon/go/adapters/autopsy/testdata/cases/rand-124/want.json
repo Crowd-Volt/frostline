@@ -93,7 +93,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
      "evidence": [
       "server.log:2"
@@ -138,7 +138,7 @@
   "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
   "  UI        nodes=0 alerts=0 focused=none frames=3",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
-  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [server.log:2]",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [server.log:2]",
   "  Next      Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [server.log:2]",
   "  Command   frostline autopsy --json"
  ]

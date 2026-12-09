@@ -46,7 +46,7 @@ func RealClock() Clock {
 type Verbs struct {
 	// Logs is what `logs` reads: the box's records and logs.
 	Logs ports.LogHost
-	// Report is what `report` reads beyond the logs: the kit and host facts, and the doctor's findings.
+	// Report is what `report` reads beyond the logs: the kit and host facts.
 	Report ports.ReportHost
 	// Autopsy reads a retained run and says what killed it (nil: this box has no autopsy tool).
 	Autopsy ports.AutopsyEngine

@@ -69,7 +69,7 @@
    "next_actions": [
     {
      "layer": "timeout",
-     "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
+     "action": "Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads.",
      "command": "frostline autopsy --json",
      "evidence": [
       "sigtrace.txt:1"
@@ -100,7 +100,7 @@
   "  Death     signal=SIGKILL exit_code=137 process=DisplayHost",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
-  "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [sigtrace.txt:1]",
+  "  Next      Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads. [sigtrace.txt:1]",
   "  Command   frostline autopsy --json"
  ]
 }

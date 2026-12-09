@@ -729,7 +729,6 @@ def stage_launch(
         "launch": getattr(a, "_launch", None),  # the agent claim's token (#2089)
         "recipe_sha256": hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         "sigtrace": bool(a.sigtrace),
-        "doctor": bool(getattr(a, "doctor", False)),
         "ui_timeout": float(getattr(a, "ui_timeout", None) or 300),
     }
     if device_type_info:

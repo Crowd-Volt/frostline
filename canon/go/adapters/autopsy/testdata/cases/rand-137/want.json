@@ -586,7 +586,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "action": "Reproduce the crash and read the run's native logs for the faulting frame.",
      "command": "frostline autopsy --json",
      "evidence": [
       "server.log:2",
@@ -666,7 +666,7 @@
   "  Death     signal=SIGSEGV exit_code=139 process=tccd",
   "  Anomalies 31 total (31 shown): mach_xpc_miss=10, enosys_syscall=1, limit_hit=20",
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [server.log:2, x.stacks:18, x.stacks:19, x.stacks:22, x.stacks:27]",
+  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [server.log:2, x.stacks:18, x.stacks:19, x.stacks:22, x.stacks:27]",
   "  Next      Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [x.stacks:9, x.stacks:13, x.stacks:19, x.stacks:27]",
   "  Command   frostline autopsy --json"
  ]

@@ -60,7 +60,6 @@ EFFECTS: dict[str, object] = {
     "_sweep_launch_secrets": lambda: None,
     "killrun": lambda s, sig, **kw: [],
     "shutdown_resources": lambda s, left=None: {"cleanup_verified": True},
-    "run_doctor": lambda s: None,
     "_learn_services_at_down": lambda s, alive: None,
     "_trace_abort": lambda s: None,
     "_cache_reorder_kick": lambda: None,

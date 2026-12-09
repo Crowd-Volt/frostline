@@ -69,7 +69,6 @@ VERBS = {
             "--status-bar-941": "F",
             "--status-bar-time": "W",
             "--auto-allow-alerts": "F",
-            "--doctor": "F",
             "--clear-state": "F",
             "--keychain": "F",
             "--keep-keychain": "F",

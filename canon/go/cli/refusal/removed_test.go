@@ -182,3 +182,21 @@ func TestRenameOfACurrentCallAllocatesNothing(t *testing.T) {
 		}
 	}
 }
+
+// up --doctor is gone with the report it wrote at down: the refusal names the flag itself and says where the run's
+// diagnosis is now (autopsy --run), before the core sees the call.
+func TestUpDoctorIsRefusedWithAutopsy(t *testing.T) {
+	for _, argv := range [][]string{{"up", "Notes", "--doctor"}, {"up", "--doctor", "--name", "a"}} {
+		got := Rename(argv, newPaths("up", "autopsy"))
+		if got == nil || got.Use != "" || got.Old != "up --doctor" ||
+			!strings.HasPrefix(got.Message, "up --doctor was removed") || !strings.Contains(got.Message, "frostline autopsy --run RUN") {
+			t.Errorf("%q: %+v", argv, got)
+		}
+	}
+	// the other removed flags with no successor name the flag the same way
+	for _, key := range []string{"doctor --bisect", "mcp --list-tools", "run --types"} {
+		if got := Rename(strings.Fields(key), nil); got == nil || !strings.HasPrefix(got.Message, key+" was removed") {
+			t.Errorf("%s: %+v", key, got)
+		}
+	}
+}

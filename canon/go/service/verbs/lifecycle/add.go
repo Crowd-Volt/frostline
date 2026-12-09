@@ -318,7 +318,7 @@ func addLines(m status.Marks, o map[string]any) []string {
 		}
 		nameJSON, _ := json.Marshal(name)
 		lines = append(lines, m.Warn+" The warm-up launch did not reach a first screen: "+msg,
-			"  Next:  frostline up "+string(nameJSON)+" --doctor   (then frostline doctor)")
+			"  Next:  frostline up "+string(nameJSON)+"   (then frostline autopsy)")
 	}
 	lines = append(lines, copiesLines(o)...)
 	lines = append(lines, jsLoopLines(o)...)

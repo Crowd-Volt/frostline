@@ -26,7 +26,6 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-frame-clock-"))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
-import frostline_doctor as DOCTOR  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 import frostline_record as REC  # noqa: E402
 from frostline_run import safe_next  # noqa: E402
@@ -142,35 +141,6 @@ class RecordingClock(unittest.TestCase):
         )
         capture = (HERE / "frostline_commands/capture.py").read_text()
         self.assertEqual(capture.count("clock=lambda: host._record_clock(s),"), 2)
-
-
-class DoctorStamps(unittest.TestCase):
-    def test_displayhost_stamps_go_through_the_live_segments(self) -> None:
-        root = Path(scratch_dir(self.addCleanup, prefix="fl-frame-clock-doc-"))
-        run = DOCTOR.Run(str(root))
-        result = root / "result.json"
-        segments = [
-            {"n": 1, "host_mono_ns": 1_000_000, "app_mono_ns": 1_000_000},
-            {"n": 1, "host_mono_ns": 9_000_000, "app_mono_ns": 4_000_000},  # held 5 ms
-        ]
-        result.write_text(
-            json.dumps({"time_scale": {"live": True, "segments": segments}})
-        )
-        DOCTOR.p_launch_result(run, str(result))
-        self.assertEqual(run.host_mono_us(3000), 3000)  # before the freeze
-        self.assertEqual(run.host_mono_us(4500), 9500)  # after it
-        self.assertEqual(run.host_mono_us(500), 500)  # before the first segment
-        phases = {name: phase for name, _, _, phase, _ in DOCTOR.PARSERS}
-        self.assertEqual(phases["launch-result"], 0)  # read before any log line
-        source = Path(DOCTOR.__file__).read_text()
-        self.assertIn("if part.startswith('linux-display '):", source)
-
-    def test_a_static_record_maps_nothing(self) -> None:
-        root = Path(scratch_dir(self.addCleanup, prefix="fl-frame-clock-doc2-"))
-        run = DOCTOR.Run(str(root))
-        (root / "result.json").write_text(json.dumps({"time_scale": {"n": 6}}))
-        DOCTOR.p_launch_result(run, str(root / "result.json"))
-        self.assertEqual(run.host_mono_us(4500), 4500)
 
 
 class OffReasons(Control):

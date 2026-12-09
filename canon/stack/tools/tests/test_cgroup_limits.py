@@ -285,7 +285,7 @@ class Readers(unittest.TestCase):
         self.assertEqual([(e['name'], e['hit'], e['owner']) for e in entries], [('unit-memory', True, 'canon')])
         self.assertIn('LIMIT HIT unit-memory', FRU.limit_text(entries[0]))
 
-    def test_run_limits_and_doctor_read_controller_unit_cgroup_after_runner_sigkill(self):
+    def test_run_limits_read_controller_unit_cgroup_after_runner_sigkill(self):
         # Runner was SIGKILLed before reaching finally: result.json has no cgroup, only controller's unit-cgroup.json does.
         ctl = Path(self.tmp.name, 'controller-runs', 'app-h85-I-1')
         ctl.mkdir(parents=True)
@@ -303,37 +303,6 @@ class Readers(unittest.TestCase):
                          [('unit-memory', True, 2, 'unit-cgroup.json')])
         self.assertEqual(FRU.run_limits(self.run, None)[0]['count'], 2)
 
-        # Doctor discovers controller unit-cgroup.json via launch.stdout and reports limit:unit-memory
-        out = Path(self.tmp.name, 'out-sigkill')
-        p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline_doctor.py'), str(self.run), '-o', str(out)],
-                           capture_output=True, text=True, timeout=120,
-                           env={'OS_ACTIVITY_MODE': 'disable', 'PATH': '/usr/bin:/bin'})
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        top = json.loads(p.stdout.strip().splitlines()[-1])['runs'][0]
-        self.assertTrue(any('unit-memory' in x for x in top['limits_hit']), top)
-        r = json.loads(next(out.rglob('doctor.json')).read_text())
-        r = r['runs'][0] if 'runs' in r else r
-        f = {x['key']: x for x in r['findings']}
-        self.assertEqual((f['limit:unit-memory']['severity'], f['limit:unit-memory']['owner'],
-                          f['limit:unit-memory']['count']), ('hang', 'canon', 2))
-
-    def test_doctor_notes_unit_killed_counters_unavailable(self):
-        ctl = Path(self.tmp.name, 'controller-runs', 'app-h85-I-unavail')
-        ctl.mkdir(parents=True)
-        (ctl / 'unit-cgroup.json').write_text(json.dumps({
-            'service_result': 'oom-kill', 'exit_code': 'killed', 'exit_status': 'KILL',
-            'cgroup_error': 'unit-killed-counters-unavailable',
-            'note': 'unit killed, counters unavailable'}))
-        (self.run / 'run').mkdir(parents=True)
-        (self.run / 'run' / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': 'ios-linux-app-h85-I-unavail'}) + '\n')
-        out = Path(self.tmp.name, 'out-unavail')
-        p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline_doctor.py'), str(self.run), '-o', str(out)],
-                           capture_output=True, text=True, timeout=120,
-                           env={'OS_ACTIVITY_MODE': 'disable', 'PATH': '/usr/bin:/bin'})
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        r = json.loads(next(out.rglob('doctor.json')).read_text())
-        r = r['runs'][0] if 'runs' in r else r
-        self.assertTrue(any('unit killed, counters unavailable' in n for n in r.get('parser_notes', [])), r.get('parser_notes'))
 
     def test_a_run_recorded_before_this_feature_changes_nothing(self):
         (self.app / 'result.json').write_text(json.dumps({'status': 'diagnostic-complete-ui-unpassed'}))
@@ -355,26 +324,6 @@ class Readers(unittest.TestCase):
         (self.run / 'result.json').write_text('not json')
         self.assertEqual(FRU.cgroup_rows_of_files([self.run / 'result.json']), [])
         self.assertEqual(FRU.cgroup_rows({'files': None}), [])
-
-    def test_doctor_puts_a_cgroup_oom_kill_first(self):
-        out = Path(self.tmp.name, 'out')
-        root = Path(self.tmp.name, 'rec')
-        (root / 'app').mkdir(parents=True)
-        (root / 'app' / 'stderr.log').write_text('quiet\n')
-        (root / 'app' / 'result.json').write_text(json.dumps({'cgroup': {
-            'unit': 'ios-linux-app-h85-I-1.service',
-            'files': {'memory.events': 'oom_kill 3\n', 'memory.peak': '9000', 'memory.max': '10000'}}}))
-        p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline_doctor.py'), str(root), '-o', str(out)],
-                           capture_output=True, text=True, timeout=120,
-                           env={'OS_ACTIVITY_MODE': 'disable', 'PATH': '/usr/bin:/bin'})
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        top = json.loads(p.stdout.strip().splitlines()[-1])['runs'][0]
-        self.assertTrue(any('unit-memory' in x for x in top['limits_hit']), top)
-        r = json.loads(next(out.rglob('doctor.json')).read_text())
-        r = r['runs'][0] if 'runs' in r else r
-        f = {x['key']: x for x in r['findings']}
-        self.assertEqual((f['limit:unit-memory']['severity'], f['limit:unit-memory']['owner'],
-                          f['limit:unit-memory']['count']), ('hang', 'canon', 3))
 
     def test_a_result_json_that_is_not_an_object_is_ignored_everywhere(self):
         # review: a list, a string, a number or null parsed fine and then failed on .get('cgroup')

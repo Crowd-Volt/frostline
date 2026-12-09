@@ -80,7 +80,6 @@ type BootSpec struct {
 	Deadline        *float64 `json:"deadline,omitempty"`
 	Dev             *bool    `json:"dev,omitempty"`
 	DeviceType      *string  `json:"device_type,omitempty"`
-	Doctor          *bool    `json:"doctor,omitempty"`
 	Ephemeral       *bool    `json:"ephemeral,omitempty"`
 	ExecHost        *bool    `json:"exec_host,omitempty"`
 	Force           *bool    `json:"force,omitempty"` // the keychain words' own --force (with ClearState)

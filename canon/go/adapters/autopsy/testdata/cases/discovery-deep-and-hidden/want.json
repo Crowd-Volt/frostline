@@ -126,7 +126,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
      "evidence": [
       "a/b/c/d/e/ok.log:1",
@@ -200,7 +200,7 @@
   "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
   "  Anomalies 4 total (4 shown): enosys_syscall=4",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
-  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [a/b/c/d/e/ok.log:1, n.out:1, x.stderr:1, noext:1]",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [a/b/c/d/e/ok.log:1, n.out:1, x.stderr:1, noext:1]",
   "  Next      Review 0 Mach/XPC miss(es) and 4 ENOSYS syscall(s) recorded before failure. [a/b/c/d/e/ok.log:1, n.out:1, x.stderr:1, noext:1]",
   "  Command   frostline autopsy --json"
  ]

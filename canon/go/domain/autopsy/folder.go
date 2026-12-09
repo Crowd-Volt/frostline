@@ -190,7 +190,7 @@ func (r *Root) Walk(visit func(rel string, modTime float64) bool) {
 			if !r.budget.TimeLeft() {
 				return
 			}
-			if e.Name == "__pycache__" || e.Name == "doctor" || e.Name == "doctor-out" {
+			if e.Name == "__pycache__" {
 				continue
 			}
 			rel := e.Name

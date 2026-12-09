@@ -293,7 +293,7 @@
    "next_actions": [
     {
      "layer": "timeout",
-     "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
+     "action": "Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads.",
      "command": "frostline autopsy --json",
      "evidence": [
       "server.log:35",
@@ -374,7 +374,7 @@
   "  Anomalies 6 total (6 shown): mach_xpc_miss=6",
   "  UI        nodes=5 alerts=4 focused=L0 frames=3",
   "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
-  "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [server.log:35, server.log:19, server.log:20, server.log:34, server.log:40]",
+  "  Next      Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads. [server.log:35, server.log:19, server.log:20, server.log:34, server.log:40]",
   "  Next      Review 6 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [server.log:19, server.log:20, server.log:34, server.log:40]",
   "  Command   frostline autopsy --json"
  ]

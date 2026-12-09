@@ -399,8 +399,8 @@ case("logs-5mib-head-only", {"stderr.log": "Unimplemented syscall (451) head\n" 
 case("logs-2mib-exact-boundary", {"stderr.log": ("Unimplemented syscall (451) pad\n" + "z" * 98 + "\n") * 20000})
 case("discovery-deep-and-hidden", {
     "a/b/c/d/e/f/deep.log": "Fatal error: depth six\n", "a/b/c/d/e/ok.log": "Unimplemented syscall (451) depth five\n",
-    ".hidden/x.log": "Fatal error: hidden\n", "__pycache__/x.log": "Fatal error: pycache\n", "doctor/x.log": "Fatal error: doctor\n",
-    "doctor-out/y.log": "Fatal error: doctor-out\n", "link-compile.stderr": "Fatal error: build\n", "app.dylib": b"\x00Fatal error",
+    ".hidden/x.log": "Fatal error: hidden\n", "__pycache__/x.log": "Fatal error: pycache\n",
+    "link-compile.stderr": "Fatal error: build\n", "app.dylib": b"\x00Fatal error",
     "noext": "Unimplemented syscall (451) in a file without extension\n", "n.out": "Unimplemented syscall (451) dot out\n",
     "x.stderr": "Unimplemented syscall (453)\n",
     "sigkill-notes.txt": "plain\n", "result.json": "{}", "memory.events": "oom_kill 3\n", "pids.events": "max 9\n"})

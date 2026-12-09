@@ -189,6 +189,9 @@ func rename(key string, row removedRow, verb string, args, tail []string) *Renam
 		old = verb
 	}
 	if row.Use == nil || *row.Use == "" {
+		if strings.Contains(key, " -") {
+			old = key // a removed flag of a verb that stays: name the flag, not the verb
+		}
 		answer.Next = "frostline help"
 		rest, removedNote := strings.CutPrefix(row.Note, "removed: ")
 		switch {

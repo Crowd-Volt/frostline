@@ -120,7 +120,7 @@
    "next_actions": [
     {
      "layer": "timeout",
-     "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
+     "action": "Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads.",
      "command": "frostline autopsy --json",
      "evidence": [
       "a.lldb:2"
@@ -152,7 +152,7 @@
   "  Anomalies 0 total (0 shown): none",
   "  UI        nodes=2 alerts=1 focused=none frames=2",
   "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
-  "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [a.lldb:2]",
+  "  Next      Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads. [a.lldb:2]",
   "  Command   frostline autopsy --json"
  ]
 }

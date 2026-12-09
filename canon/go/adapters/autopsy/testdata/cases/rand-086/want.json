@@ -130,7 +130,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "action": "Reproduce the crash and read the run's native logs for the faulting frame.",
      "command": "frostline autopsy --json",
      "evidence": [
       "a.lldb:37",
@@ -202,7 +202,7 @@
   "  #1        0x4610274c (raw)",
   "  Anomalies 2 total (2 shown): mach_xpc_miss=1, enosys_syscall=1",
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [a.lldb:37, a.lldb:37, a.lldb:37, a.lldb:4, a.lldb:17]",
+  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [a.lldb:37, a.lldb:37, a.lldb:37, a.lldb:4, a.lldb:17]",
   "  Next      Review 1 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [a.lldb:4, a.lldb:17]",
   "  Command   frostline autopsy --json"
  ]

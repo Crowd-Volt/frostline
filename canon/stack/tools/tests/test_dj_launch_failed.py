@@ -6,16 +6,11 @@ and got ok:false, state:"ready", error:"launch-failed", message
 then `cat` of that path: Permission denied; `doctor {}`: ok:true, outcome "alive at end of logs", findings 0;
 `logs {source: service, service: list}`: services [], "this run kept no service logs". 5.25 minutes and 12 raw ssh calls
 later it found that minutes 60 works. Each test here fails on that code."""
-import contextlib
-import importlib.util
-import io
-import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -24,10 +19,6 @@ import frostline_runs as FRU   # noqa: E402
 import session_store_fake as SSF   # noqa: E402
 
 SSF.install()   # the run copy of a session record is the core's: a fake of its _session verb answers
-
-spec = importlib.util.spec_from_file_location('fl_doctor_djlf', HERE / 'frostline_doctor.py')
-D = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(D)
 
 DENIED = '/var/lib/frostline/arm-dnssd/runs/20261118T162837Z-4f1c/stderr.log'
 TRACE = ("app exited before first UI: runner: RuntimeError('actual private DNS-SD socket startup failed: the daemon did not "
@@ -117,74 +108,6 @@ class KeptLogs(unittest.TestCase):
             for p in app_run.iterdir():
                 p.unlink()   # the app run is collected; the run record still answers
             self.assertEqual(sorted(FRU.services(run, None, None)), ['dns-sd'])
-
-
-class Doctor(unittest.TestCase):
-    def make(self, d, good_minutes=60):
-        runs = Path(d) / 'runs'
-        bad, good = runs / 'dj-cards-4', runs / 'dj-cards-5'
-        for p, s in ((bad, session(bad, 180, False)), (good, session(good, good_minutes, True))):
-            (p / 'run').mkdir(parents=True)
-            SSF.put_run(p, s)   # the core keeps each run's copy of its session record in its store: the good run is the newer
-        (bad / 'frames-logs').mkdir()
-        (bad / 'frames-logs' / 'dns-sd.stderr').write_text(DAEMON_LINE + '\n')
-        return bad, good
-
-    def test_doctor_after_the_failed_launch_says_so_with_a_finding(self):
-        with tempfile.TemporaryDirectory() as d:
-            bad, _ = self.make(d)
-            r = D.analyze(str(bad))
-            self.assertNotEqual(r['outcome'], 'alive at end of logs')   # the trace
-            self.assertTrue(r['outcome'].startswith('launch failed: app exited before first UI'))
-            self.assertGreater(len(r['findings']), 0)   # the trace: findings 0
-            f = r['findings'][0]
-            self.assertEqual((f['key'], f['severity']), ('launch:failed', 'fatal'))
-            self.assertIn('logs --run dj-cards-4 --service dns-sd', f['next_step'])
-
-    def test_doctor_does_not_repeat_the_path_of_the_log_a_member_cannot_open(self):
-        # MEASURED on the test VM 2026-11-18 (kit 4.37.7 + this branch): outcome and top still read "see /var/lib/frostline/arm-dnssd/..."
-        with tempfile.TemporaryDirectory() as d:
-            bad, _ = self.make(d)
-            real = ERR.caller_readable
-            with mock.patch.object(ERR, 'caller_readable', lambda t, **k: real(t, stat_fn=self.denied, root=False)):
-                r = D.analyze(str(bad))
-            self.assertNotIn('/var/lib/frostline/arm-dnssd', json.dumps(r['outcome']) + json.dumps(r['findings'][0]['title']) + json.dumps(r['findings'][0]['examples']))
-            self.assertEqual(r['findings'][0]['details']['admin_only'], [DENIED])
-            self.assertIn('DNS-SD socket startup failed', r['outcome'])
-
-    @staticmethod
-    def denied(p):
-        raise PermissionError(13, 'Permission denied', p)
-
-    def test_doctor_compares_with_the_last_launch_that_worked_180_failed_60_ok(self):
-        with tempfile.TemporaryDirectory() as d:
-            bad, _ = self.make(d)
-            c = D.analyze(str(bad))['findings'][0]['details']['compared']
-            self.assertEqual(c['good_run'], 'dj-cards-5')
-            self.assertEqual(c['differs'], {'minutes': [180, 60]})   # dj-cards-4 and dj-cards-5 differed only in minutes
-            self.assertIn('minutes 180 (ok at 60)', c['sentence'])
-            self.assertIn('--minutes 60', c['try'])
-
-    def test_same_settings_is_said_and_another_kits_launch_is_not_compared(self):
-        with tempfile.TemporaryDirectory() as d:
-            bad, good = self.make(d, good_minutes=180)
-            self.assertIn('not a setting', D.analyze(str(bad))['findings'][0]['details']['compared']['sentence'])
-            SSF.put_run(good, dict(SSF.STORE.runs[good.name], recipe_sha256='k2'))
-            self.assertNotIn('compared', D.analyze(str(bad))['findings'][0]['details'])
-
-    def test_the_one_line_answer_carries_the_failure_and_a_good_run_is_unchanged(self):
-        with tempfile.TemporaryDirectory() as d:
-            bad, good = self.make(d)
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                D.main([str(bad), '-o', str(Path(d) / 'out')])
-            row = json.loads(buf.getvalue().strip().splitlines()[-1])['runs'][0]
-            self.assertTrue(row['launch_failed'])
-            self.assertGreaterEqual(row['findings'], 1)
-            self.assertIn('--minutes 60', row['next'])
-            self.assertTrue(row['top'][0].startswith('the launch failed'))
-            self.assertEqual(D.analyze(str(good))['outcome'], 'alive at end of logs')
-
 
 
 if __name__ == '__main__':

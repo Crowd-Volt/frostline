@@ -924,20 +924,6 @@
      "reach": "none"
     },
     {
-     "name": "doctor",
-     "flags": ["--doctor"],
-     "action": "storetrue",
-     "type": "str",
-     "choices": null,
-     "nargs": 0,
-     "default": false,
-     "required": false,
-     "help": "record extra diagnostics; frostline down writes a report",
-     "metavar": null,
-     "const": true,
-     "reach": "none"
-    },
-    {
      "name": "keychain",
      "flags": ["--keychain"],
      "action": "storetrue",
@@ -1321,8 +1307,7 @@
        42,
        43,
        44,
-       45,
-       46
+       45
       ]
      }
     ],
@@ -1356,7 +1341,6 @@
       "--status-bar-941": "F",
       "--status-bar-time": "W",
       "--auto-allow-alerts": "F",
-      "--doctor": "F",
       "--clear-state": "F",
       "--keychain": "F",
       "--keep-keychain": "F",

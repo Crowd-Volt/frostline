@@ -183,7 +183,6 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
                     out = lifecycle.down_step(_args("finish", sid=sid), host)
                 host.killrun.assert_not_called()
                 host._drop_launch_secrets.assert_not_called()
-                host.run_doctor.assert_not_called()
                 self.assertEqual(
                     (out["already"], out["superseded_by"]), (True, "a-own"), why
                 )

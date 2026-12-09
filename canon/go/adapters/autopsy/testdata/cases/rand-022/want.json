@@ -208,7 +208,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "action": "Reproduce the crash and read the run's native logs for the faulting frame.",
      "command": "frostline autopsy --json",
      "evidence": [
       "server.log:8",
@@ -257,7 +257,7 @@
   "  Anomalies 0 total (0 shown): none",
   "  UI        nodes=4 alerts=2 focused=L3 frames=2",
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [server.log:8, server.log:2, server.log:2, server.log:2]",
+  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [server.log:8, server.log:2, server.log:2, server.log:2]",
   "  Command   frostline autopsy --json"
  ]
 }

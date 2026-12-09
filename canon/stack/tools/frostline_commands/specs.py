@@ -2090,12 +2090,6 @@ class UpArgs:
         action="store_true",
         help="answer permission alerts with Allow at once (CI); default: they appear and wait for a tap, as on the Mac",
     )
-    doctor: bool = flag(
-        False,
-        "--doctor",
-        action="store_true",
-        help="record extra diagnostics; frostline down writes a report",
-    )
     keychain: bool = flag(
         False,
         "--keychain",

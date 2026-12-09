@@ -2,8 +2,6 @@
 `frostline-limit-hit` line of the run's logs first.
 Run: python3 -m unittest canon/stack/tools/tests/test_limit_hits.py"""
 import json
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -117,27 +115,6 @@ class Record(unittest.TestCase):
         o = FRU.show(self.run, s, 'named', {}, 'installed', '/x/frostline')
         self.assertNotIn('limits_hit', o)
         self.assertTrue(o['next'].startswith('frostline logs --run agent-1 --native --tail 40'))
-
-    def test_doctor_reports_it_first(self):
-        out = Path(self.tmp.name, 'out')
-        root = Path(self.tmp.name, 'rec')
-        (root / 'app').mkdir(parents=True)
-        (root / 'app' / 'stderr.log').write_text((self.app / 'stderr.log').read_text())
-        p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline_doctor.py'), str(root), '-o', str(out)], capture_output=True, text=True,
-                           timeout=120, env={'OS_ACTIVITY_MODE': 'disable', 'PATH': '/usr/bin:/bin'})
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        top = json.loads(p.stdout.strip().splitlines()[-1])['runs'][0]
-        self.assertTrue(any('metal-drawable-pool' in x for x in top['limits_hit']), top)
-        self.assertTrue(top['top'][0].startswith('Frostline limit hit:'), top)
-        r = json.loads(next(out.rglob('doctor.json')).read_text())
-        r = r['runs'][0] if 'runs' in r else r
-        self.assertEqual(list(r)[0], 'limits_hit')
-        f = {x['key']: x for x in r['findings']}
-        self.assertEqual((f['limit:scene-layers']['severity'], f['limit:scene-layers']['owner']), ('hang', 'lab 2'))
-        self.assertEqual(f['limit:metal-drawable-pool']['count'], 5)
-        self.assertNotIn('limit:workloop-table', f)   # a high-water mark is not a finding
-        md = next(out.rglob('doctor.md')).read_text()
-        self.assertLess(md.index('Frostline limits this run hit'), md.index('**Perf'))
 
     def test_every_registry_row_renders(self):
         for name in FRU.LIMITS:

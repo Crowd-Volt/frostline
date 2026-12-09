@@ -508,10 +508,6 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
             )
         out["shutdown_resources"] = host.shutdown_resources(s, left)
         out["ok"] = out["ok"] and out["shutdown_resources"]["cleanup_verified"]
-        if s.get("doctor") and not os.path.exists(
-            os.path.join(s["run"], "doctor", "doctor.json")
-        ):
-            out["doctor"] = host.run_doctor(s)
         return _teardown_result(out)
     raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
 
@@ -643,10 +639,6 @@ def _down_finish(
         out["ok"] = out["ok"] and all(r.get("released") for r in stopped_execs)
     if out_audio:
         out["audio"] = out_audio
-    if s.get(
-        "doctor"
-    ):  # lab 2 wave 1 (H11): every --doctor session ends with its report in RUN/doctor/
-        out["doctor"] = host.run_doctor(s)
     try:  # canon4.19 goal 4
         lr = host._learn_services_at_down(s, a.alive_at_down)
         if lr:
@@ -1501,7 +1493,6 @@ def _cmd_test(
                     d: getattr(a, d, None) for _, d in host.DEVICE_SETTING_FLAGS
                 },  # lab 2 C188
                 ui_timeout=60,
-                doctor=False,
                 sigtrace=False,
                 cpus=getattr(a, "cpus", None),
                 slots=getattr(a, "slots", None),

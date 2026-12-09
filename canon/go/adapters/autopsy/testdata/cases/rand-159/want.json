@@ -197,7 +197,7 @@
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
      "evidence": [],
      "evidence_sources": []
@@ -221,7 +221,7 @@
   "  Anomalies 0 total (0 shown): none",
   "  UI        nodes=7 alerts=4 focused=none frames=2",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
-  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
   "  Command   frostline autopsy --json"
  ]
 }

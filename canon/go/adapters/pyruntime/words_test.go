@@ -14,7 +14,7 @@ func text(s string) *string { return &s }
 func TestALaunchIsTheWordsOfItsUp(t *testing.T) {
 	yes, no, ten, slow := true, false, int64(10), 1.5
 	got, err := launchWords(&ports.BootSpec{
-		Target: text("Demo"), Minutes: &ten, NoWait: &yes, Doctor: &no, Timeout: &slow, Location: text("-33.86,151.2"), FromDevice: text("d1"),
+		Target: text("Demo"), Minutes: &ten, NoWait: &yes, Dev: &no, Timeout: &slow, Location: text("-33.86,151.2"), FromDevice: text("d1"),
 		AppArg: []ports.BootArg{{Text: text("-AppleLanguages")}, {Secret: text("tok")}, {Text: text("x")}}, SecretEnv: []string{"A=b"},
 		AppPath: "/never/a/word", Secrets: map[string]string{"b": "never-a-word"},
 	}, "app_path", "secrets")

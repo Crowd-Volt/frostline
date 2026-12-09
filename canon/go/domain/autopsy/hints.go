@@ -103,13 +103,13 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 	case kind == "timeout" || kind == "hang" || sigID == "startup-stall" || sigID == "input-stall" || sigID == "render-watchdog":
 		layer, confidence = "timeout", "medium"
 		rationale = "The app or render loop stopped making progress before the timeout/watchdog bound."
-		next = append(next, action("timeout", "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
+		next = append(next, action("timeout", "Check UI tree/frames at stall time; if the hang reproduces, run frostline autopsy while it hangs for the live threads.",
 			"frostline autopsy --json", citations))
 
 	case (signal.Get("name") == "SIGSEGV" || signal.Get("number") == int64(11)) && !attributable:
 		layer, confidence = "unknown", "low"
 		rationale = "SIGSEGV was recorded without an attributable faulting frame."
-		next = append(next, action("unknown", "Re-run with --doctor enabled to capture symbolizable fault frames.", "frostline autopsy --json", citations))
+		next = append(next, action("unknown", "Reproduce the crash and read the run's native logs for the faulting frame.", "frostline autopsy --json", citations))
 
 	case isRuntimeSignature(sigID) || runtimeImage(topImg) && !isAppException(verdict):
 		layer, confidence = "runtime", "medium"
@@ -144,7 +144,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 	default:
 		layer, confidence = "unknown", "low"
 		rationale = "Insufficient crash or timeout artifacts in the run directory to classify a root cause."
-		next = append(next, action("unknown", "Re-run with --doctor enabled to capture signal traces and stall snapshots.", "frostline autopsy --json", citations))
+		next = append(next, action("unknown", "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.", "frostline autopsy --json", citations))
 	}
 
 	if layer != "runtime" && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] > 0) {

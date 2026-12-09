@@ -260,6 +260,12 @@
     ]
    }
   },
+  "up --doctor": {
+   "pr": 2365,
+   "ruling": "the run report up --doctor wrote at down is gone; autopsy is the one diagnosis of a run",
+   "use": null,
+   "note": "removed: after the run, `frostline autopsy --run RUN` (the last run: `frostline autopsy`) says what went wrong"
+  },
   "doctor RUN": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",

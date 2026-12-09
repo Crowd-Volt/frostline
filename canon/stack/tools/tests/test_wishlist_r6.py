@@ -332,38 +332,6 @@ class AppGone(unittest.TestCase):
                     )
                     self.assertIn("frostline run show", str(st["next"]))
 
-    def test_doctor_does_not_say_alive(self):
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "fl_doctor_t", str(HERE / "frostline_doctor.py")
-        )
-        D = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(D)
-
-        class Run:
-            perf, findings, timeline, harness_stops, pid_tags = {}, {}, {}, [], {}
-            events = [
-                {
-                    "kind": "exit",
-                    "who": "app",
-                    "status": {"signal": 9, "signame": "SIGKILL"},
-                }
-            ]
-
-        self.assertEqual(
-            D.outcome(Run), "alive at end of logs"
-        )  # a pulled copy: the logs are all there is
-        D.LIVE_APP_GONE = {
-            "why": "app-exited",
-            "what": "the app (pid 7) exited while the session stayed up",
-        }
-        self.assertEqual(
-            D.outcome(Run),
-            "app gone: the app (pid 7) exited while the session stayed up (terminated by SIGKILL)",
-        )
-
-
 class mock_session:
     """cmd_status on a hand-made session: the session file reader and the supervisor check are the only things replaced"""
 
