@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 17:00:00 +0000
+Subject: [PATCH] fix(libkqueue): an EVFILT_USER knote added with NOTE_TRIGGER
+ fires at once (D319)
+
+XNU's filt_userattach makes a user event that EV_ADD creates with NOTE_TRIGGER active immediately. libkqueue's Linux
+EVFILT_USER created the knote's eventfd at 0 and ignored NOTE_TRIGGER, so the trigger of an EV_ADD that created the knote
+was lost; only a NOTE_TRIGGER on an existing knote raised the eventfd. mio 1.2's kqueue waker wakes exactly that way: each
+wake is one kevent(EV_ADD | EV_ONESHOT, NOTE_TRIGGER) on a knote that a delivered one-shot wake has deleted, so every
+such wake was dropped. tokio then believes the worker it woke is running, sends no further wakes, and the work queued
+for it waits until something else wakes the I/O driver.
+
+Seen as WKWebView apps built with Tauri (tokio answers the tauri:// asset requests) showing a white page on about 1 first
+launch in 10: the page's index.js and index.css requests reach the app, all tokio workers are parked, and the one wake
+sent for them is the lost EVFILT_USER trigger, so the page stays at readyState "interactive" with an empty body.
+
+The knote's create entry now raises the eventfd when the added kevent carries NOTE_TRIGGER (and deletes the knote if
+that fails), except for a knote added with EV_DISABLE: kevent_copyin_one disables it right after, and a waiter in
+epoll_wait must not see it readable in between. The enable path, which re-creates the eventfd after a disable, is
+unchanged.
+
+Evidence: host test run_libkqueue_user_trigger_test.sh (the real user.c, a minimal knote/filter environment, a real
+eventfd and epoll set): before, a knote added with NOTE_TRIGGER is never readable (EV_ONESHOT, EV_CLEAR, EV_DISPATCH and
+plain); after, PASSED, including a knote added disabled staying quiet and a dispatched trigger not firing again on
+re-enable; run_libkqueue_copyout_test.sh (D306) still passes. In a device on 4.38.33.1, a self-test in the
+app process delivered 0/40 created-and-triggered user events (through the kqueue fd and through a dup of it) and 40/40
+triggers of a registered knote. The app's lab measurements are in the pull request that adds this patch.
+
+Origin: ours.
+---
+ src/external/libkqueue/src/linux/user.c | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/libkqueue/src/linux/user.c b/src/external/libkqueue/src/linux/user.c
+index 4f31939..70b2c2a 100644
+--- a/src/external/libkqueue/src/linux/user.c
++++ b/src/external/libkqueue/src/linux/user.c
+@@ -203,6 +203,29 @@ linux_evfilt_user_knote_delete(struct filter *filt, struct knote *kn)
+     return (0);
+ }
+ 
++/* D319: a knote added with NOTE_TRIGGER is active at once, as XNU's filt_userattach makes it. The eventfd starts at 0, so
++   without this the trigger of an EV_ADD that creates the knote was lost: only a later NOTE_TRIGGER on the existing knote
++   raised it. A knote added with EV_DISABLE is not raised: kevent_copyin_one disables it right after this, and a waiter
++   in epoll_wait (outside the kqueue lock) must not see it readable meanwhile. The enable path (knote_create again after a
++   disable) is unchanged. */
++static int
++linux_evfilt_user_knote_attach(struct filter *filt, struct knote *kn)
++{
++    int rv;
++
++    if (linux_evfilt_user_knote_create(filt, kn) < 0)
++        return (-1);
++    if (!(kn->kev.fflags & NOTE_TRIGGER) || (kn->kev.flags & EV_DISABLE))
++        return (0);
++    while ((rv = eventfd_raise(kn->kdata.kn_eventfd)) == -EINTR)
++        ;
++    if (rv < 0) {
++        (void) linux_evfilt_user_knote_delete(filt, kn);
++        return (-1);
++    }
++    return (0);
++}
++
+ int
+ linux_evfilt_user_knote_enable(struct filter *filt, struct knote *kn)
+ {
+@@ -222,7 +245,7 @@ const struct filter evfilt_user = {
+     NULL,
+     NULL,
+     linux_evfilt_user_copyout,
+-    linux_evfilt_user_knote_create,
++    linux_evfilt_user_knote_attach,
+     linux_evfilt_user_knote_modify,
+     linux_evfilt_user_knote_delete,
+     linux_evfilt_user_knote_enable,
