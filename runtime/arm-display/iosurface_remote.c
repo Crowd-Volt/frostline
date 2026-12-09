@@ -22,7 +22,14 @@
  * 10 copy all values, 11/12 remove value / all, 13 set purgeable, 14 create mach port, 15/16 use count +/-, 17 is in use,
  * 18 copy data value bytes, 19 signal event, 20/21 set/get bulk attachments, 22/23 category use count +/-, 24/25 in use for
  * category / any other, 26 YCbCr matrix. Client struct offsets (both clients share them): +0x18 size, +0x20 base,
- * +0x30 surface state (0x48), +0x78 plane states (0x48 each), +0x54 plane count. Pinned to the framework's sha256 below. */
+ * +0x30 surface state (0x48), +0x78 plane states (0x48 each), +0x54 plane count; +0x10 the use-count word (iosurface_ledger.h).
+ * Pinned to the framework's sha256 below.
+ *
+ * metal-batch-15: use counts are kept per holding process (iosurface_ledger.h): only a holder may change or read them, a
+ * process's counts leave the surface with its last reference, and the surface's creator may map a read-only page that says
+ * whether anything else uses the surface, then send 15/16 without a reply (runtime/linux-ui-observer/iosurface_oneway.m,
+ * opt-in in the app). LINUX_DISPLAY_IOSURFACE_ONEWAY=0 turns all of it off: no pages, no one-way messages, and the counts
+ * change as before this change (no per-process floor, nothing taken off at the last reference). */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <xpc/xpc.h>
@@ -33,7 +40,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "iosurface_ledger.h"   /* metal-batch-15: holders of each surface */
+#include <sys/mman.h>
+#include <unistd.h>
+#include "iosurface_ledger.h"   /* metal-batch-15: holders of each surface, their use counts, the page */
 
 typedef void *IOSClient;
 static IOSClient (*em_create)(CFDictionaryRef);
@@ -75,9 +84,9 @@ enum { ST_OFF = 0x30, ST_LEN = 0x48, PL_OFF = 0x78, PL_LEN = 0x48, PL_MAX = 20 }
 #define IOS_NOT_FOUND 0xe00002f0ULL
 
 struct surf { uint32_t id; IOSClient c; xpc_object_t shmem; mach_port_t port; unsigned refs; struct surf *next;
-              struct iosl_holders holders; };   /* metal-batch-15: per pid, its references (iosurface_ledger.h) */
+              struct iosl_holders holders; int creator; };   /* creator: the pid whose method 2 made it */   /* metal-batch-15: per pid, its references (iosurface_ledger.h) */
 /* a peer connection's context: its references (id -> count) and its peer pid, read once */
-struct conn { CFMutableDictionaryRef refs; int pid; };
+struct conn { CFMutableDictionaryRef refs; int pid; struct iosl_flood flood; };
 static struct surf *surfs;           /* server queue only */
 static uint32_t next_id = 0x51000;   /* server ids: never 0 */
 static dispatch_queue_t q;
@@ -85,6 +94,10 @@ static xpc_connection_t listener;
 static unsigned long long served, created;
 static void lc_drop_if_unshared(uint32_t id);   /* lab 2 C83 */
 static xpc_connection_t self_conn;
+static int oneway_on = 1;   /* LINUX_DISPLAY_IOSURFACE_ONEWAY=0: no pages, no one-way messages (read at start) */
+/* metal-batch-15 counters, one stderr line every 5 s while they move (iosurface_ledger.h; lab A/B and correctness) */
+static struct { unsigned long long sync_use, sync_floor, cat_floor, sync_in_use, ow_applied, ow_floor, ow_refused, ow_flood, ow_dropped, pages, page_refused,
+                others_on, self_on_paged, released_held, mismatch; } st;
 
 #define LOG(...) do { static unsigned n_; if (n_++ < 64) fprintf(stderr, "linux-display iosurface-remote " __VA_ARGS__); } while (0)
 
@@ -101,6 +114,60 @@ static struct surf *by_id(uint32_t id) { for (struct surf *s = surfs; s; s = s->
 static struct surf *by_port(mach_port_t p) { for (struct surf *s = surfs; s; s = s->next) if (s->port && s->port == p) return s; return NULL; }
 static uint32_t client_id(IOSClient c) { return *(uint32_t *)((char *)c + ST_OFF + 4); }
 
+/* metal-batch-15: the use-count word, the holders' pages, and the one way a plain count changes */
+enum { USE_OFF = 0x10 };
+static uint64_t use_word(struct surf *s) { uint64_t w; memcpy(&w, (char *)s->c + USE_OFF, sizeof w); return w; }
+static void pages_sync(struct surf *s) {
+    if (!iosl_pages(&s->holders)) return;
+    uint64_t w = use_word(s);
+    if ((em_in_use(s->c) != 0) != (w != 0)) { st.mismatch++; LOG("page mismatch id=%#x word=%#llx\n", s->id, (unsigned long long)w); }
+    iosl_pages_update(&s->holders, w);
+    for (unsigned i = 0; i < s->holders.n; i++) if (s->holders.row[i].page && iosl_others(w, s->holders.row[i].applied)) st.others_on++;
+}
+static void page_retire(struct iosl_page *p, void *sh) {   /* readers see the row gone before its memory goes */
+    iosl_page_dead(p);
+    if (sh) xpc_release((xpc_object_t)sh);
+    if (p) munmap(p, vm_page_size);
+}
+/* a pid's row went (its last reference): its counts leave the surface, its page dies */
+static void row_gone(struct surf *s, const struct iosl_holder *g) {
+    if (!g->pid) return;
+    if (g->applied || g->cat0 || g->cat) st.released_held++;
+    if (g->pid == s->creator) s->creator = 0;   /* its pid may be reused: no page for anyone from now on */
+    for (uint32_t k = g->applied; k && (uint32_t)use_word(s); k--) em_use_dec(s->c);
+    for (uint32_t k = g->cat0; k && (uint32_t)use_word(s); k--) em_cat_dec(s->c, 0);
+    for (uint32_t k = g->cat; k && (use_word(s) >> 32); k--) em_cat_dec(s->c, 1);   /* any category != 0: the high half */
+    page_retire(g->page, g->shmem);
+    pages_sync(s);
+}
+/* +1/-1 on pid's category count (22/23): the ledger first, then the surface's own count the same way */
+static int cat_change(struct surf *s, int pid, uint32_t category, int delta) {
+    if (oneway_on && !iosl_cat_apply(&s->holders, pid, category, delta)) return 0;
+    if (delta > 0) em_cat_inc(s->c, category); else em_cat_dec(s->c, category);
+    pages_sync(s);
+    return 1;
+}
+/* +1/-1 on pid's plain count, synchronous or one-way: the ledger first, then the surface's own count the same way */
+static int use_change(struct surf *s, int pid, int delta) {
+    if (!oneway_on) { if (delta > 0) em_use_inc(s->c); else em_use_dec(s->c); return 1; }   /* switched off: as before */
+    if (!iosl_apply(&s->holders, pid, delta)) return 0;
+    if (delta > 0) em_use_inc(s->c); else if ((uint32_t)use_word(s)) em_use_dec(s->c);
+    if (pid == getpid() && iosl_pages(&s->holders)) st.self_on_paged++;
+    pages_sync(s);
+    return 1;
+}
+static void stats_tick(int now_too) {   /* now_too: print even within 5 s of the last line (a connection went) */
+    static uint64_t last; static unsigned long long prev;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    unsigned long long sum = st.sync_use + st.sync_floor + st.cat_floor + st.sync_in_use + st.ow_applied + st.ow_floor + st.ow_refused + st.ow_flood + st.pages + st.page_refused + st.released_held + st.mismatch;
+    if ((!now_too && now - last < 5000000000ull) || sum == prev) return;
+    last = now; prev = sum;
+    fprintf(stderr, "linux-display iosurface-remote use-counts oneway=%d sync_use=%llu sync_floor=%llu cat_floor=%llu sync_in_use=%llu ow_applied=%llu ow_floor=%llu "
+            "ow_refused=%llu ow_flood=%llu ow_dropped=%llu pages=%llu page_refused=%llu others_on=%llu self_on_paged=%llu "
+            "released_held=%llu mismatch=%llu\n", oneway_on, st.sync_use, st.sync_floor, st.cat_floor, st.sync_in_use, st.ow_applied, st.ow_floor, st.ow_refused,
+            st.ow_flood, st.ow_dropped, st.pages, st.page_refused, st.others_on, st.self_on_paged, st.released_held, st.mismatch);
+}
+
 static void put_state(xpc_object_t r, struct surf *s) {
     xpc_dictionary_set_data(r, K_SurfaceState, (char *)s->c + ST_OFF, ST_LEN);
 }
@@ -110,7 +177,9 @@ static void conn_ref(xpc_connection_t c, struct surf *s, int delta) {
     struct conn *cx = xpc_connection_get_context(c);
     if (!cx) return;
     CFMutableDictionaryRef refs = cx->refs;
-    iosl_ref(&s->holders, conn_pid(c), delta);
+    struct iosl_holder gone;
+    iosl_ref(&s->holders, conn_pid(c), delta, &gone);
+    row_gone(s, &gone);
     const void *k = (const void *)(uintptr_t)s->id;
     intptr_t n = (intptr_t)CFDictionaryGetValue(refs, k) + delta;
     if (n > 0) CFDictionarySetValue(refs, k, (const void *)n); else CFDictionaryRemoveValue(refs, k);
@@ -124,6 +193,7 @@ static void surf_unref(struct surf *s) {
     for (struct surf **pp = &surfs; *pp; pp = &(*pp)->next) if (*pp == s) { *pp = s->next; break; }
     if (s->port) mach_port_mod_refs(mach_task_self(), s->port, MACH_PORT_RIGHT_RECEIVE, -1);
     if (s->shmem) xpc_release(s->shmem);
+    for (unsigned i = 0; i < s->holders.n; i++) page_retire(s->holders.row[i].page, s->holders.row[i].shmem);
     iosl_free(&s->holders);
     em_release(s->c);
     free(s);
@@ -139,11 +209,12 @@ static void conn_gone(xpc_connection_t c) {
     const void **ks = calloc((size_t)n + 1, sizeof(void *)), **vs = calloc((size_t)n + 1, sizeof(void *));
     if (ks && vs) {
         CFDictionaryGetKeysAndValues(refs, ks, vs);
-        for (CFIndex i = 0; i < n; i++) { struct surf *s = by_id((uint32_t)(uintptr_t)ks[i]); if (s) iosl_ref(&s->holders, pid, -(long)(intptr_t)vs[i]);
+        for (CFIndex i = 0; i < n; i++) { struct surf *s = by_id((uint32_t)(uintptr_t)ks[i]); if (s) { struct iosl_holder gone; iosl_ref(&s->holders, pid, -(long)(intptr_t)vs[i], &gone); row_gone(s, &gone); }
             for (intptr_t k = (intptr_t)vs[i]; s && k > 0; k--) surf_unref(s); }
         if (c != self_conn) for (CFIndex i = 0; i < n; i++) lc_drop_if_unshared((uint32_t)(uintptr_t)ks[i]);   /* lab 2 C83 */
     }
     free(ks); free(vs); CFRelease(refs);
+    stats_tick(1);   /* metal-batch-15: a process that died with counts shows in released_held at once */
 }
 
 /* lab 2 C83: DisplayHost's own lookups, cached. The render server is in this process: every composite of an image-queue frame
@@ -154,7 +225,6 @@ static void conn_gone(xpc_connection_t c) {
  * so the id stays bound to the same surface (surf_new never reuses a live id). An entry is dropped as soon as no other process
  * holds the surface (a release or a connection going away below), and the release is done off the server queue. */
 #include <pthread.h>
-#include <unistd.h>
 typedef void *ocid;
 static ocid (*oc_retain)(ocid); static void (*oc_release)(ocid);
 static ocid (*orig_init_with_id)(ocid, void *, uint32_t);
@@ -231,11 +301,49 @@ static struct surf *surf_new(CFDictionaryRef props) {
     return s;
 }
 
+/* metal-batch-15: the holder's read-only page of s, made on the first ask; NULL (and why) when it cannot have one */
+static xpc_object_t page_for(xpc_connection_t conn, struct surf *s, const char **why) {
+    struct iosl_holder *row = iosl_find(&s->holders, conn_pid(conn));
+    if ((*why = iosl_page_refusal(oneway_on, row, conn_pid(conn), s->creator, iosl_pages(&s->holders)))) return NULL;
+    if (row->page) return (xpc_object_t)row->shmem;
+    static xpc_object_t (*ro)(void *, size_t);   /* libxpc's read-only shmem: the receiver maps it without write */
+    if (!ro) *(void **)&ro = dlsym(RTLD_DEFAULT, "xpc_shmem_create_readonly");
+    if (!ro) { *why = "no read-only shmem"; return NULL; }
+    /* a shared mapping of its own: darlingserver exports a read-only entry as live pages only for a whole mapping or shared
+     * memory (Darling D105); a one-page private allocation can merge with its neighbours and would reach the app as a copy */
+    struct iosl_page *p = mmap(NULL, vm_page_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) { *why = "allocate"; return NULL; }
+    iosl_page_init(p, s->id, iosl_others(use_word(s), row->applied));
+    xpc_object_t sh = ro(p, vm_page_size);
+    if (!sh) { munmap(p, vm_page_size); *why = "shmem"; return NULL; }
+    row->page = p; row->shmem = sh;
+    return sh;
+}
+
+static uint64_t method_of(xpc_object_t m) {
+    uint64_t method = xpc_dictionary_get_uint64(m, K_Method);
+    return method ? method : (uint64_t)xpc_dictionary_get_int64(m, K_Method);   /* the common request builder stores it as int64 */
+}
+
+/* metal-batch-15: a message without a reply. Only 15/16 from a holder are applied; anything else is dropped, as before. */
+static void handle_oneway(xpc_connection_t conn, xpc_object_t m) {
+    uint64_t method = method_of(m);
+    struct conn *cx = xpc_connection_get_context(conn);
+    if (!oneway_on || !iosl_oneway_method(method) || !cx) { st.ow_dropped++; return; }
+    if (!iosl_flood_ok(&cx->flood, clock_gettime_nsec_np(CLOCK_MONOTONIC))) {
+        if (!st.ow_flood++ || !(st.ow_flood & (st.ow_flood - 1))) LOG("one-way flood dropped=%llu pid=%d\n", st.ow_flood, conn_pid(conn));
+        return;
+    }
+    struct surf *s = by_id((uint32_t)xpc_dictionary_get_uint64(m, K_SurfaceID));
+    int pid = conn_pid(conn);
+    if (!s || !iosl_holds(&s->holders, pid)) { st.ow_refused++; return; }
+    if (use_change(s, pid, method == 15 ? 1 : -1)) st.ow_applied++; else st.ow_floor++;
+}
+
 static void handle(xpc_connection_t conn, xpc_object_t m) {
     xpc_object_t r = xpc_dictionary_create_reply(m);
-    if (!r) return;
-    uint64_t method = xpc_dictionary_get_uint64(m, K_Method);
-    if (!method) method = (uint64_t)xpc_dictionary_get_int64(m, K_Method);   /* the common request builder stores it as int64 */
+    if (!r) { handle_oneway(conn, m); stats_tick(0); return; }
+    uint64_t method = method_of(m);
     uint64_t err = 0;
     struct surf *s = method > 2 ? by_id((uint32_t)xpc_dictionary_get_uint64(m, K_SurfaceID)) : NULL;
     served++;
@@ -265,7 +373,7 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
         else if (MACH_PORT_VALID(mp)) s = by_port(mp);
         else {
             CFTypeRef props = de_props(m, K_PropertiesDictionary);
-            if (props && CFGetTypeID(props) == CFDictionaryGetTypeID()) s = surf_new(props);
+            if (props && CFGetTypeID(props) == CFDictionaryGetTypeID()) { s = surf_new(props); if (s) s->creator = conn_pid(conn); }
             else {
                 err = IOS_NOT_FOUND;   /* LookupFromMachPort with a null port: the client sends Method alone */
                 { static unsigned bd; if (bd++ < 4) { char *d = xpc_copy_description(m); fprintf(stderr, "linux-display iosurface-remote create-refused %.600s\n", d ? d : "?"); free(d); } }
@@ -321,14 +429,19 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
         }
         xpc_dictionary_set_mach_send(r, K_MachPort, s->port);
         break;
-    case 15: em_use_inc(s->c); break;
-    case 16: em_use_dec(s->c); break;
-    case 17: xpc_dictionary_set_bool(r, K_IsInUse, em_in_use(s->c) != 0); break;
-    case 22: em_cat_inc(s->c, (uint32_t)xpc_dictionary_get_uint64(m, K_Category)); break;
-    case 23: em_cat_dec(s->c, (uint32_t)xpc_dictionary_get_uint64(m, K_Category)); break;
+    case 15: case 16: st.sync_use++; if (!use_change(s, conn_pid(conn), method == 15 ? 1 : -1)) st.sync_floor++; break;   /* metal-batch-15: the ledger */
+    case 17: st.sync_in_use++; xpc_dictionary_set_bool(r, K_IsInUse, em_in_use(s->c) != 0); break;
+    case 22: case 23:   /* metal-batch-15: the ledger (category 0 is the plain half, any other the high half) */
+        if (!cat_change(s, conn_pid(conn), (uint32_t)xpc_dictionary_get_uint64(m, K_Category), method == 22 ? 1 : -1)) st.cat_floor++;
+        break;
     case 24: xpc_dictionary_set_bool(r, K_IsInUse, em_cat_in_use(s->c, (uint32_t)xpc_dictionary_get_uint64(m, K_Category)) != 0); break;
     case 25: xpc_dictionary_set_bool(r, K_IsInUse, em_cat_other(s->c, (uint32_t)xpc_dictionary_get_uint64(m, K_Category)) != 0); break;
     case 26: xpc_dictionary_set_uint64(r, K_YCbCrMatrixIndex, 0); break;
+    case IOSL_PAGE_METHOD: {   /* metal-batch-15: the holder's read-only page */
+        const char *why = NULL; xpc_object_t page = page_for(conn, s, &why);
+        if (page) { st.pages++; xpc_dictionary_set_value(r, IOSL_PAGE_KEY, page); }
+        else { st.page_refused++; err = !oneway_on ? IOS_UNSUPPORTED : !strcmp(why, "not the creator") ? IOSL_ERR_NOT_CREATOR : IOS_NOT_FOUND; LOG("page refused id=%#x pid=%d (%s)\n", s->id, conn_pid(conn), why); }
+        break; }
     default:   /* 18 data bytes, 19 shared events, 20/21 bulk attachments: not served (the client keeps its own copy) */
         err = IOS_UNSUPPORTED;
         { static unsigned un; if (un++ < 16) LOG("unsupported method=%llu pid=%d\n", (unsigned long long)method, peer_pid(conn)); }
@@ -340,6 +453,7 @@ out:
     if (s && method != 1) put_state(r, s);
     xpc_connection_send_message(conn, r);
     xpc_release(r);
+    stats_tick(0);
 }
 
 static int resolve(void) {
@@ -382,6 +496,7 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
     int rr = resolve();
     if (rr) return 100 - rr;
     em_connect();   /* the in-process client's limits (alignment) for the surfaces made here */
+    { const char *ow = getenv("LINUX_DISPLAY_IOSURFACE_ONEWAY"); oneway_on = !(ow && !strcmp(ow, "0")); LOG("one-way use counts %s\n", oneway_on ? "on" : "off"); }
     lc_install();   /* lab 2 C83 */
     q = dispatch_queue_create("frostline.iosurface-remote", DISPATCH_QUEUE_SERIAL);
     listener = xpc_connection_create(NULL, q);

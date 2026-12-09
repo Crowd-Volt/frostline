@@ -358,6 +358,120 @@
       }
     },
     {
+      "id": "iosurface.client-increment-use-count.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientIncrementUseCount",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 45796,
+      "offset_hint_hex": "0xb2e4",
+      "pattern_sha256": "f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254",
+      "pattern_bytes": 16,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_inc"
+      }
+    },
+    {
+      "id": "iosurface.client-increment-use-count.word",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientIncrementUseCount",
+      "kind": "uuid_sha256_pattern",
+      "site_position": "interior",
+      "symbol_offset": 24,
+      "symbol_offset_hex": "0x18",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 45820,
+      "offset_hint_hex": "0xb2fc",
+      "pattern_sha256": "1fa55dbf507326b8dfb793bd8406d9e659017b23b5bff94dc1d89feeb7865694",
+      "pattern_bytes": 60,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_inc_word"
+      }
+    },
+    {
+      "id": "iosurface.client-decrement-use-count.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientDecrementUseCount",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 45984,
+      "offset_hint_hex": "0xb3a0",
+      "pattern_sha256": "f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254",
+      "pattern_bytes": 16,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_dec"
+      }
+    },
+    {
+      "id": "iosurface.client-decrement-use-count.word",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientDecrementUseCount",
+      "kind": "uuid_sha256_pattern",
+      "site_position": "interior",
+      "symbol_offset": 24,
+      "symbol_offset_hex": "0x18",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 46008,
+      "offset_hint_hex": "0xb3b8",
+      "pattern_sha256": "02f95788f6c5071336c44926f4ca224720ad20bb1050ec999a688b5126ac0a86",
+      "pattern_bytes": 60,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_dec_word"
+      }
+    },
+    {
+      "id": "iosurface.client-is-in-use.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientIsInUse",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 46188,
+      "offset_hint_hex": "0xb46c",
+      "pattern_sha256": "93a76b4f6afeb22f553e1ad2f620b7cfe8b85bbe4b1b83adb5985f07f51e8c05",
+      "pattern_bytes": 16,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_in_use"
+      }
+    },
+    {
+      "id": "iosurface.client-set-bulk-attachments.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientSetBulkAttachments",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 48468,
+      "offset_hint_hex": "0xbd54",
+      "pattern_sha256": "9793e5bb7f221e3b08e9c1072036fee6d8b6757bd0b6574757a5b2ed2397f93e",
+      "pattern_bytes": 16,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_bulk"
+      }
+    },
+    {
+      "id": "iosurface.client-set-bulk-attachments.size-check",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientSetBulkAttachments",
+      "kind": "uuid_sha256_pattern",
+      "site_position": "interior",
+      "symbol_offset": 36,
+      "symbol_offset_hex": "0x24",
+      "uuid": "535ad6ac99aa333693814b6876dd3756",
+      "offset_hint": 48504,
+      "offset_hint_hex": "0xbd78",
+      "pattern_sha256": "4962f7f56e94fe5c47d47d43ef3dda2dcce68e091a507dfe7ddbb697adc1fbbe",
+      "pattern_bytes": 28,
+      "c": {
+        "file": "runtime/linux-ui-observer/iosurface_oneway.m",
+        "name": "iosurface_oneway_bulk_size"
+      }
+    },
+    {
       "id": "glengine.gle-clip-poly.entry",
       "library": "GLEngine",
       "symbol": "_gleClipPoly",

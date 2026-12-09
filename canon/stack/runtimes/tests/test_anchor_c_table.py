@@ -43,6 +43,21 @@ B8 = {
     # metal-batch-13, MEASURED on the 23F77 shared cache: MediaToolbox vmc2AdjustQualityOfService, its first 0x60 bytes
     'vmc_qos_entry': dict(uuid=bytes.fromhex('e31dc9b0d28231db8289a66feeb61540'), offset=0x9fb28, words=[],
                           sha=bytes.fromhex('7e086e6e9158dfbf455b5d7f0e252d81f5f4355e34f82f1553303409be765572'), sha_bytes=96),
+    # metal-batch-15: the one-way IOSurface client's entries and position-independent bodies (resolved by symbol on lab 8)
+    'iosurface_oneway_inc': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xb2e4, words=[],
+                                 sha=bytes.fromhex('f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254'), sha_bytes=16),
+    'iosurface_oneway_inc_word': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xb2fc, words=[],
+                                      sha=bytes.fromhex('1fa55dbf507326b8dfb793bd8406d9e659017b23b5bff94dc1d89feeb7865694'), sha_bytes=60),
+    'iosurface_oneway_dec': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xb3a0, words=[],
+                                 sha=bytes.fromhex('f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254'), sha_bytes=16),
+    'iosurface_oneway_dec_word': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xb3b8, words=[],
+                                      sha=bytes.fromhex('02f95788f6c5071336c44926f4ca224720ad20bb1050ec999a688b5126ac0a86'), sha_bytes=60),
+    'iosurface_oneway_in_use': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xb46c, words=[],
+                                    sha=bytes.fromhex('93a76b4f6afeb22f553e1ad2f620b7cfe8b85bbe4b1b83adb5985f07f51e8c05'), sha_bytes=16),
+    'iosurface_oneway_bulk': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xbd54, words=[],
+                                  sha=bytes.fromhex('9793e5bb7f221e3b08e9c1072036fee6d8b6757bd0b6574757a5b2ed2397f93e'), sha_bytes=16),
+    'iosurface_oneway_bulk_size': dict(uuid=bytes.fromhex('535ad6ac99aa333693814b6876dd3756'), offset=0xbd78, words=[],
+                                       sha=bytes.fromhex('4962f7f56e94fe5c47d47d43ef3dda2dcce68e091a507dfe7ddbb697adc1fbbe'), sha_bytes=28),
     # display.c compared these 32 bytes at the export (as unsigned char[32]); as little-endian words:
     'uis_listener_port': dict(offset=0x22e04, words=list(struct.unpack('<8I', bytes([
         0xc1, 0xfe, 0xff, 0x17, 0x71, 0x8d, 0xff, 0x17, 0x08, 0x0c, 0x40, 0xf9, 0x29, 0x0c, 0x40, 0xf9,

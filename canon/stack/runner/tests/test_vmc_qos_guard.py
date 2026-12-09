@@ -292,7 +292,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("('webkit-bridge-compile', wk_source, wk_obj, ['-O0'])", block)
         self.assertIn("'-fobjc-arc', '-fblocks', *opt, '-g', '-Wall', '-Wextra', '-c', src, '-o', obj]", block)
         link = block[block.index("command('webkit-bridge-link'"):]
-        self.assertIn("wk_obj, run / 'webkit_vmc_qos_guard.o', '-o', wk_dylib", link)
+        self.assertIn("wk_obj, run / 'webkit_vmc_qos_guard.o', run / 'webkit_iosurface_oneway.o', '-o', wk_dylib", link)
         self.assertLess(block.index("'webkit-vmc-qos-guard-compile'"), block.index("command('webkit-bridge-link'"))
         # the observer's copy is built without the define
         obs = run[run.index("vq_source = observer_o2("):].split('\n', 1)[0]
