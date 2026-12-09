@@ -58,8 +58,8 @@ FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the m
 The Go gate (2026-11-26). It runs for a change to the Go tree, a worker built from it or the Code Mode inputs, and for every
 release (FROSTLINE_KIT_RELEASE); a change to labctl or abtool alone (GO_LINT_ONLY) runs only the lint of the Go modules beside
 canon/go (`check.py modules`). The lint lane lints each of those four modules only when its own files or the shared lint config
-changed, goru-worker only when the jail's suite runs, and all four on a release (go_lint_modules); nilaway follows the lint over
-each of them in check.py's NILAWAY_MODULES, scoped to the module path its go.mod declares. go-pins.sh, inside it,
+changed, goru-worker only when the jail's suite runs, and all four on a release (go_lint_modules); nilaway follows each one's
+lint, scoped to the module path its go.mod declares. go-pins.sh, inside it,
 builds the pinned binaries twice when an input of one changed, for a release and when git cannot say what changed. canon/go/tools/check.py runs lint, pins and tests in lanes at once when the
 memory it can reach holds them; pr_check always has it run them one after the other. A full check that runs the gate asks
 for 5500M and runs the gate and the suites in turn; on a runner with 14 GB free it asks for 7 GB (2 GB of scratch) and runs
@@ -1591,7 +1591,7 @@ def budget_default(argv, env):
     full = not any(a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact')
                    for a in argv)
     plan = go_plan(env, do_lint=True, do_tests=True) if full and (REPO / 'canon/go/tools/check.py').is_file() else None
-    if plan is None or plan[0][-1] == 'modules':   # the side modules' lint peaks near 0.4 GiB, nilaway on abtool at 0.53 GiB (12-08)
+    if plan is None or plan[0][-1] == 'modules':   # the side modules' lint peaks near 0.4 GiB, nilaway at 0.85 GiB (labctl, 12-08)
         return MEM_MAX
     if not env.get('FROSTLINE_PR_CHECK_ON_RUNNER'):
         return GATE_MEM_MAX

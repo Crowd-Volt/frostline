@@ -356,12 +356,10 @@ class Gate(unittest.TestCase):
             for module in ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'):
                 folder = self.G.ROOT.parent / module
                 lines = [r for r in ran if r.endswith(f'@{folder}') or f'@{folder} ' in r]
-                nilaway = module in self.G.NILAWAY_MODULES
-                self.assertEqual(len(lines), 2 if nilaway else 1, (mode, module, ran))
+                self.assertEqual(len(lines), 2, (mode, module, ran))
                 self.assertIn(f'golangci-lint run -c {config} ', lines[0])   # nilaway after the lint
-                if nilaway:
-                    path = self.G.module_path(folder)
-                    self.assertIn(f'/cache/nilaway -include-pkgs={path} -include-errors-in-files=/ ./... @{folder}', lines[1])
+                path = self.G.module_path(folder)
+                self.assertIn(f'/cache/nilaway -include-pkgs={path} -include-errors-in-files=/ ./... @{folder}', lines[1])
             goru = [r for r in ran if '/goru-worker' in r and ('golangci-lint' in r or 'nilaway' in r)]
             self.assertIn('--modules-download-mode=mod', goru[0])
             self.assertTrue(all('-modfile=' in r for r in goru), goru)   # nilaway resolves goru as the lint does
@@ -371,8 +369,7 @@ class Gate(unittest.TestCase):
                              canon_go, mode)
             self.assertEqual(any('go test' in r or 'go vet' in r for r in ran), mode == 'all', mode)
 
-    def test_nilaway_checks_only_modules_the_gate_lints_and_scopes_each_to_the_path_its_go_mod_declares(self):
-        self.assertLessEqual(set(self.G.NILAWAY_MODULES), set(self.G.LINT_MODULES))
+    def test_nilaway_scopes_each_module_to_the_path_its_go_mod_declares(self):
         self.assertEqual(self.G.module_path(self.G.ROOT), 'frostline')
         for text, path in (('module abtool\n', 'abtool'), ('// x\nmodule "frostline/valtools/abtool" // single package\n\ngo 1.25\n',
                                                           'frostline/valtools/abtool')):
@@ -509,7 +506,7 @@ class Planted(unittest.TestCase):
         gate = load('frostline_go_check_planted', GATE)
         nilaway = os.environ.get('FROSTLINE_TEST_NILAWAY')
         self.assertTrue(nilaway, 'pr_check provides nilaway (canon/ci/test_tools.py): run python3 canon/ci/pr_check.py --suite canon/ci')
-        for module in ('go',) + gate.NILAWAY_MODULES:
+        for module in ('go',) + gate.LINT_MODULES:
             path = gate.module_path(gate.ROOT.parent / module)
             with self.subTest(module=module, path=path), tempfile.TemporaryDirectory(prefix='planted-') as scratch:
                 tree = Path(scratch).resolve()   # nilaway names files by their real path

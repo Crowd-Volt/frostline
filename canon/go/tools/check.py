@@ -235,11 +235,9 @@ def run_lanes(lanes, parallel):
 
 
 # The Go modules of their own beside this one, linted with this module's .golangci.yml (its rules scoped to them say why each
-# differs). Their tests run elsewhere: goru-worker's in this gate's goru lane, the others' in canon/ci/unrun_tests.json's runners.
+# differs) and checked by nilaway after it, each over its own module path (module_path). Their tests run elsewhere: goru-worker's
+# in this gate's goru lane, the others' in canon/ci/unrun_tests.json's runners.
 LINT_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool')
-# Those of them nilaway checks too, after their lint, each over its own module path (module_path). It grows to LINT_MODULES one
-# group at a time, each group's findings fixed first.
-NILAWAY_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/abtool')
 GORU = ROOT.parent / 'stack/tools/goru-worker'
 
 
@@ -297,8 +295,8 @@ def nilaway_step(nilaway, folder, env):
 
 def lint_modules(lint, cache, host, env):
     """golangci-lint over each of LINT_MODULES in its own folder, or over those FROSTLINE_GO_LINT_MODULES names when it is set
-    (pr_check sets it from the diff), and nilaway after it over those of NILAWAY_MODULES. The goru worker resolves goru through a
-    go.mod of this run's (go -modfile) that replaces it with goru_source; the others need no module but their own."""
+    (pr_check sets it from the diff), each followed by nilaway. The goru worker resolves goru through a go.mod of this run's
+    (go -modfile) that replaces it with goru_source; the others need no module but their own."""
     config = ROOT / '.golangci.yml'
     named = env.get('FROSTLINE_GO_LINT_MODULES')
     chosen = LINT_MODULES if named is None else named.split()
@@ -312,8 +310,7 @@ def lint_modules(lint, cache, host, env):
         folder = ROOT.parent / module
         if folder != GORU:
             run(lint, 'run', '-c', config, './...', env=env, cwd=folder)
-            if module in NILAWAY_MODULES:
-                nilaway_step(install_nilaway(cache, host, env), folder, env)
+            nilaway_step(install_nilaway(cache, host, env), folder, env)
             continue
         source = goru_source(cache, env)
         with tempfile.TemporaryDirectory(prefix='goru-lint-') as tmp:
@@ -323,8 +320,7 @@ def lint_modules(lint, cache, host, env):
             run('go', 'mod', 'edit', f'-replace=github.com/caffeineduck/goru={source}', modfile, env=env)
             goru_env = dict(env, GOFLAGS=f'-mod=mod -modfile={modfile}')
             run(lint, 'run', '-c', config, '--modules-download-mode=mod', './...', cwd=folder, env=goru_env)
-            if module in NILAWAY_MODULES:
-                nilaway_step(install_nilaway(cache, host, env), folder, goru_env)
+            nilaway_step(install_nilaway(cache, host, env), folder, goru_env)
 
 
 # Tests that skip on purpose: each runs only as the child of another test, which carries the assertion.
