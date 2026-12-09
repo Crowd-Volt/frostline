@@ -113,28 +113,6 @@ func TestCheckTypesHaveOneSignaturePerMethod(t *testing.T) {
 	}
 }
 
-// d.motion.analyze({capture: d.motion.stop()}) works at run time (the prelude passes the path on), so both files say it.
-func TestMotionReadersTakeWhatMotionStopReturns(t *testing.T) {
-	surface, err := Load(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, text := range map[string]string{"fl.d.ts": surface.Types(), "fl.check.d.ts": checkTypes(t)} {
-		readers := 0
-		for line := range strings.SplitSeq(text, "\n") {
-			if strings.Contains(line, "capture?:") {
-				readers++
-				if !strings.Contains(line, "capture?: string | { capture: string }") {
-					t.Errorf("%s: %s", name, line)
-				}
-			}
-		}
-		if readers == 0 {
-			t.Errorf("%s declares no capture option", name)
-		}
-	}
-}
-
 func TestMergedOptionsAcceptEveryKeyOfEverySignature(t *testing.T) {
 	declared, params, err := mergeSignatures("M", []string{
 		"a: string, options?: { x?: number; y: string }", "a: string, options: { y: boolean; z: number }",

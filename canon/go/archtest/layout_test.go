@@ -83,7 +83,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
 	"cmd/frostline-core/enroll_handler.go":      7420,
-	"cmd/frostline-core/main.go":                16585, // +61: the read of a stop's final save, wired into a restart's relaunch; +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
+	"cmd/frostline-core/main.go":                16561, // +61: the read of a stop's final save, wired into a restart's relaunch; +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        12005, // +226: webgl_note on the labels reply
 	"cmd/frostline-core/observe_look_early.go":  2027,
@@ -112,7 +112,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4510,
 	"cmd/frostline/forward_context.go":          11327,
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     20182, // +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls)
+	"cmd/frostline/main.go":                     20599, // +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls)
 	"cmd/frostline/mcp.go":                      12554,
 	"cmd/frostline/mcp_remote.go":               3068,
 	"cmd/frostline/mcpbroker_linux.go":          530,

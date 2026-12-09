@@ -786,21 +786,35 @@ def tree_pair(mac_nodes, lin_nodes, frame_pt=FRAME_PT):
     return r
 
 
-def _motion_lib():
-    here = Path(__file__).resolve()
-    for d in (here.parents[2] / 'tools', Path(os.environ.get('FROSTLINE_HOME', '/opt/frostline')) / 'stack' / 'tools'):
-        if (d / 'frostline_motion.py').is_file():
-            import importlib.util
-            spec = importlib.util.spec_from_file_location('frostline_motion_pb', d / 'frostline_motion.py')
-            mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-            return mod
+def _front():
+    """the kit's front: `frostline record analyze` is the one motion analysis (the Go analyzer)"""
+    kit = Path(os.environ.get('FROSTLINE_HOME', '/opt/frostline'))
+    for p in (kit / 'libexec/frostline-client/frostline-linux-arm64', shutil.which('frostline')):
+        if p and os.access(p, os.X_OK):
+            return str(p)
     return None
 
 
-def _main_moves(fm, mo, lid):
+def _record_analyze(front):
+    """analyze(path, *words): the reply of `frostline record analyze PATH WORDS --json`; a refusal raises ValueError with its message"""
+    def analyze(path, *words):
+        done = subprocess.run([front, 'record', 'analyze', str(path), *words, '--json'], capture_output=True, text=True,
+                              timeout=300, check=False)
+        lines = done.stdout.strip().splitlines()
+        try:
+            reply = json.loads(lines[-1]) if lines else {}
+        except ValueError:
+            reply = {}
+        if done.returncode != 0 or reply.get('ok') is not True:
+            raise ValueError(reply.get('message') or done.stderr.strip()[-300:] or 'exit %d' % done.returncode)
+        return reply
+    return analyze
+
+
+def _main_moves(moves):
     """the largest move per channel of one element"""
     best = {}
-    for m in fm.analyze(mo, lid):
+    for m in moves:
         if m.get('truncated'):
             continue
         cur = best.get(m['channel'])
@@ -809,26 +823,29 @@ def _main_moves(fm, mo, lid):
     return best
 
 
-def motion_pair(mac_jsonl, lin_jsonl, top=5, fm=None):
+def motion_pair(mac_jsonl, lin_jsonl, top=5, analyze=None):
     """the elements that moved most on Apple's side, found by label on Frostline's: class, duration, end value, spring ratio"""
-    fm = fm or _motion_lib()
-    if fm is None:
-        return {'ok': None, 'why': 'frostline_motion.py not found'}
+    if analyze is None:
+        front = _front()
+        if front is None:
+            return {'ok': None, 'why': 'the frostline front (record analyze) was not found'}
+        analyze = _record_analyze(front)
     try:
-        ma, mb = fm.Motion(mac_jsonl), fm.Motion(lin_jsonl)
+        moved = analyze(mac_jsonl, '--top', str(top * 3))['moved']
+        analyze(lin_jsonl, '--top', '1')
     except Exception as e:   # noqa: BLE001 (an unreadable export is a row, not a crash)
         return {'ok': None, 'why': 'export not readable: %s' % e}
     rows, ok = [], True
-    for d in fm.moved(ma, top=top * 3):
+    for d in moved:
         label = d.get('label')
         if not label:
             continue
         try:
-            la, lb = d['id'], fm.resolve(mb, label)
+            moves_b = analyze(lin_jsonl, '--element', label)['moves']
         except Exception:   # noqa: BLE001
             rows.append({'element': label, 'ok': False, 'why': 'not found on Frostline'}); ok = False
             continue
-        a, b = _main_moves(fm, ma, la), _main_moves(fm, mb, lb)
+        a, b = _main_moves(analyze(mac_jsonl, '--element', '#%d' % d['id'])['moves']), _main_moves(moves_b)
         for ch, x in a.items():
             y = b.get(ch)
             row = {'element': label, 'channel': ch, 'mac': {k: x.get(k) for k in ('class', 'duration_s', 'to', 'curve')}}
@@ -916,7 +933,7 @@ MAC_BLANK = 'the Mac capture is blank (one colour): nothing to compare against'
 COMPARED = ('agree', 'diverge', 'blank')   # results where both pictures and trees were compared
 
 
-def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rules=(), invalid_steps=None):
+def score_xct_app(app, mac_dir, lin_dir, masks=(), analyze=None, lin_shots=None, rules=(), invalid_steps=None):
     """lin_shots: a dir of <step>.png taken by the host (frostline look) when the harness wrote its own <step>.png;
     used instead of the harness PNG on Frostline (whose XCTest screenshot can be black)"""
     mac_dir, lin_dir = Path(mac_dir), Path(lin_dir)
@@ -993,7 +1010,7 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
                     fails['lines'] += 1
             ja, jb = mac_dir / ('motion-%s.jsonl' % step), lin_dir / ('motion-%s.jsonl' % step)
             if ja.is_file() and jb.is_file():
-                checks['motion'] = motion_pair(ja, jb, fm=fm)
+                checks['motion'] = motion_pair(ja, jb, analyze=analyze)
                 fails['motion'] += checks['motion'].get('ok') is False
             row['checks'] = checks
             bad = [k for k, c in checks.items() if c.get('ok') is False]
@@ -1040,7 +1057,8 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
     ip = Path(store) / index_name(capture_set) if store else None
     index_sha = sha(ip) if ip and ip.exists() else None
     invalid_steps = invalid_mac_references(rules, index_sha)
-    fm = _motion_lib()
+    front = _front()
+    analyze = _record_analyze(front) if front else None
     rows = []
     for d in sorted(Path(mac_root).iterdir()):
         if not d.is_dir() or (apps and d.name not in apps):
@@ -1048,7 +1066,7 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
         if not ((d / 'steps.jsonl').is_file() or (d / 'parity-lines.txt').is_file()):
             continue
         SCALE = app_compare_scale(scale_mode, (Path(lin_shots) / d.name) if lin_shots else Path(lin_root) / d.name)
-        r = score_xct_app(d.name, d, Path(lin_root) / d.name, (masks.get('*') or []) + (masks.get(d.name) or []), fm=fm,
+        r = score_xct_app(d.name, d, Path(lin_root) / d.name, (masks.get('*') or []) + (masks.get(d.name) or []), analyze=analyze,
                           lin_shots=(Path(lin_shots) / d.name) if lin_shots else None, rules=rules, invalid_steps=invalid_steps)
         r['kit_label'] = kit
         r['compare_scale'] = SCALE

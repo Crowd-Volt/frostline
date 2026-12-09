@@ -25,6 +25,7 @@ import (
 	"frostline/cli/frontargs"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
+	"frostline/cli/recordanalyze"
 	"frostline/cli/refusal"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
@@ -206,6 +207,13 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	origin := callOrigin(app.lookupEnv)
 	if !dispatchOnly {
 		if code, handled := app.routeCompare(ctx, tokens, jsonMode, contextName, string(device)); handled {
+			return code
+		}
+		refuse := func(kind render.ClientErrorKind, message, next string, code int) int {
+			return writeCommandError(app.stdout, app.stderr, "record analyze", jsonMode, kind, message, next, code)
+		}
+		failed := func(err error) int { return writeFailure(app.stderr, err) }
+		if code, handled := recordanalyze.Route(tokens, app.stdout, jsonMode, refuse, failed); handled {
 			return code
 		}
 	}

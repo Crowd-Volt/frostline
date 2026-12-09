@@ -3,8 +3,6 @@ package ports
 import (
 	"archive/tar"
 	"context"
-	"io"
-	"os"
 )
 
 // ScratchKind is what a private scratch folder holds. The adapter names a folder for its kind, so the sweep of a stopped core's
@@ -35,10 +33,6 @@ const (
 
 // Kinds are every scratch kind, for the sweep.
 var Kinds = []ScratchKind{ScratchArchive, ScratchPush, ScratchReport, ScratchDevice, ScratchTest, ScratchShot, ScratchGesture, ScratchTake} //nolint:gochecknoglobals // a fixed list
-
-// Sealer holds exactly size bytes of src in an anonymous memory file nothing can change or execute afterwards, ready to be
-// read from its start: how the core hands a caller bytes it made in memory.
-type Sealer func(label string, src io.Reader, size int64) (*os.File, error)
 
 // Workspace is where the core makes the private folders it stages a call's files in: only the core can read or write them, and a
 // stopped core leaves none behind. It is the one maker of such folders; nothing else creates a directory under the private root.

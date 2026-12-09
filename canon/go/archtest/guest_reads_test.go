@@ -188,6 +188,7 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/blob_store.go:scanMember",                    // host: the core-owned member blob store
 		"adapters/workspace/namespace_linux.go:inspectPinnedThread",      // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:fullIdentityMaps",         // host: /proc of the core itself
+		"cli/recordanalyze/recordanalyze.go:load",                        // host: the caller's own take (a file, or fixed names in a folder), read as the caller
 		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
 		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle
 		"cli/compare/flow.go:readFlow",                                   // host: the caller's own flow file

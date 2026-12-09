@@ -138,8 +138,10 @@ class MotionRoute(unittest.TestCase):
                 "/mp_before"
             )
         )
-        analyze = translate("motion", {"pos": ["analyze"], "element": "EaseInOut"})
-        self.assertEqual(analyze, ["motion", "analyze", "--element=EaseInOut"])
+        with self.assertRaises(
+            VERBS.VerbArgsError
+        ):  # the readers are `record analyze`, a command of the front
+            translate("motion", {"pos": ["analyze"]})
         self.assertEqual(
             translate("wait", {"pos": ["Home"], "timeout": 5}),
             ["wait", "--timeout=5", "Home"],

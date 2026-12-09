@@ -14,7 +14,7 @@ var (
 	literalAlias = regexp.MustCompile(`^type (\w+) = (?:"|\d)`)
 )
 
-// MethodPaths lists the documented device methods: tap, motion.analyze, ...
+// MethodPaths lists the documented device methods: tap, motion.stop, ...
 func (s *Surface) MethodPaths() []string {
 	documented := s.documented()
 	paths := make([]string, 0, len(documented))
@@ -85,7 +85,9 @@ func (s *Surface) Meant(namespace, name string) (call, accepted string) {
 	if namespace != "" {
 		prefix = namespace + "."
 	}
-	if now := renamed("code_mode", prefix+name); now != "" {
+	if now := renamed("code_mode", prefix+name); strings.HasPrefix(now, "frostline ") {
+		return now, "" // removed from Code Mode; the CLI command does its job
+	} else if now != "" {
 		return "d." + now, s.signature(now)
 	}
 	wanted := simplified(name)

@@ -4,7 +4,9 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import shutil
+import subprocess
 from bisect import bisect_right
 from collections.abc import Callable
 from itertools import pairwise
@@ -17,6 +19,12 @@ import frostline_record as record
 MAX_STRIP_PIXELS = 1_125_000  # About 1,500 Claude image tokens at pixels / 750.
 MAX_CROP_PIXELS = 4_000_000
 MARGIN = 6
+# The kit's front: `frostline record analyze` is the one motion analysis (the Go analyzer); a region take asks it for its moves.
+FRONT = (
+    Path(__file__).resolve().parents[2]
+    / "libexec/frostline-client/frostline-linux-arm64"
+)
+ANALYZE_TIMEOUT_S = 120
 
 
 class RegionError(ValueError):
@@ -176,11 +184,46 @@ def layer_geometry(
     return positions
 
 
+def analyzed(export: motion.Motion, *words: str) -> dict[str, Any]:
+    """`frostline record analyze` of the take's export, run here as the caller: a missing front or a refusal fails the take"""
+    if not os.access(FRONT, os.X_OK):
+        raise RegionError(
+            "unsupported",
+            f"the kit's front {FRONT} is missing, and record --element reads the region's moves with it (frostline update)",
+        )
+    argv = [str(FRONT), "record", "analyze", str(export.dir), *words, "--json"]
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=ANALYZE_TIMEOUT_S, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RegionError(
+            "tracking", f"record analyze did not answer: {error}"
+        ) from error
+    lines = done.stdout.strip().splitlines()
+    try:
+        reply = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        reply = None
+    if (
+        done.returncode != 0
+        or not isinstance(reply, dict)
+        or reply.get("ok") is not True
+    ):
+        said = reply.get("message") if isinstance(reply, dict) else None
+        said = said or done.stderr.strip()[-400:] or f"exit {done.returncode}"
+        raise RegionError("tracking", f"record analyze {' '.join(words)}: {said}")
+    return reply
+
+
 def region_summary(
     export: motion.Motion, lid: int, positions: list[tuple[float, ...] | None]
 ) -> dict[str, Any]:
-    moves = motion.analyze(export, lid, channels=["cx", "cy", "w", "h", "opacity"])[:12]
-    hitches = motion.stutter(export, lid)
+    element = f"#{lid}"
+    moves = analyzed(export, "--element", element, "--channel", "cx,cy,w,h,opacity")[
+        "moves"
+    ][:12]
+    hitches = analyzed(export, "--stutter", "--element", element)
     held = {frame["t_s"] for frame in hitches.get("element_held_frames", [])}
     return {
         "layer": lid,

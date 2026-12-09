@@ -7,8 +7,10 @@ import io
 import json
 import tarfile
 import tempfile
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('parity_board_t', Path(__file__).resolve().parents[1] / 'parity_board.py')
 P = importlib.util.module_from_spec(spec)
@@ -269,18 +271,33 @@ class BoardV2(unittest.TestCase):
             self.assertIn('## Known divergences', (Path(t) / 'out' / 'SUMMARY.md').read_text())
 
     def test_motion_pair(self):
-        fm = P._motion_lib()
-        if fm is None:
-            self.skipTest('frostline_motion.py not beside the scoreboard')
+        """the board reads both exports with `record analyze` (the Go analyzer), as the front runs it"""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools' / 'tests'))
+        import record_analyze_front
+        front = record_analyze_front.front()
+        if front is None:
+            self.skipTest('no Go toolchain to build record analyze')
+        analyze = P._record_analyze(str(front))
         with tempfile.TemporaryDirectory() as t:
             a, b, c = Path(t) / 'a.jsonl', Path(t) / 'b.jsonl', Path(t) / 'c.jsonl'
             a.write_text(_motion('Card', 900, 470, 0.5)); b.write_text(_motion('Card', 900, 470, 0.5))
             c.write_text(_motion('Card', 900, 470, 0.8))
-            same = P.motion_pair(a, b, fm=fm)
+            same = P.motion_pair(a, b, analyze=analyze)
             self.assertTrue(same['ok'], same)
-            slow = P.motion_pair(a, c, fm=fm)
+            slow = P.motion_pair(a, c, analyze=analyze)
             self.assertFalse(slow['ok'])
             self.assertTrue(any('duration' in (m.get('why') or '') for m in slow['moves']), slow)
+            gone = Path(t) / 'gone.jsonl'
+            gone.write_text(_motion('Other', 900, 470, 0.5))
+            self.assertEqual(P.motion_pair(a, gone, analyze=analyze)['moves'][0]['why'], 'not found on Frostline')
+            broken = P.motion_pair(a, Path(t) / 'missing.jsonl', analyze=analyze)
+            self.assertIsNone(broken['ok'])
+            self.assertIn('no motion export in', broken['why'])
+
+    def test_motion_pair_without_the_front_is_not_scored(self):
+        with mock.patch.object(P, '_front', return_value=None):
+            r = P.motion_pair('a.jsonl', 'b.jsonl')
+        self.assertEqual(r, {'ok': None, 'why': 'the frostline front (record analyze) was not found'})
 
 
 class Scale(unittest.TestCase):

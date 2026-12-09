@@ -7,7 +7,7 @@ import (
 	"frostline/domain/observe"
 )
 
-// Analysis (`motion analyze`): for one element, every channel that changed is cut into moves (a run of changing samples between
+// Analysis (`record analyze`): for one element, every channel that changed is cut into moves (a run of changing samples between
 // two rests). Each move is normalised to progress p = (v - from) / (to - from) and fitted by least squares (Nelder-Mead) with a
 // continuous start time as a linear curve, a cubic bezier (free control points, named when within 0.03 of a standard curve) or a
 // spring (mass 1, zero initial velocity: CASpringAnimation). The class with the lowest residual wins, with a penalty per free

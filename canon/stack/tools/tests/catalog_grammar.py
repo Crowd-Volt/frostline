@@ -27,7 +27,7 @@ IO_KINDS = {
     "_prewarm": {"app": "in-dir", "shot": "out-file"},
     "state push": {"app": "app-or-path", "source": "in-file"},
     "frame": {"out": "out-dir"},
-    "motion": {"dir": "in-dir", "plot": "out-file"},
+    "motion": {"dir": "out-dir"},
     "record": {"out": "deferred-out-dir"},
     "relaunch": {"app": "app-or-path"},
     "report": {"out": "out-dir", "redact": "in-file"},
@@ -58,9 +58,8 @@ IO_KINDS = {
 }
 
 
-# An argument's kind that depends on another argument's value: `motion DIR` is a folder the readers read and the folder `stop` writes.
+# An argument's kind that depends on another argument's value: `gesture multitouch VALUES` is a file.
 IO_WHEN = {
-    "motion": {"dir": ("action", {"stop": "out-dir"})},
     "gesture": {"values": ("kind", {"multitouch": "in-file"})},
 }
 
@@ -155,13 +154,7 @@ REACHES = {
     "logs": {"broker_window": "none", "grep": "none", "run": "run", "service": "none"},
     "look": {"out": "none", "zoom": "none"},
     "mcp": {"device": "device"},
-    "motion": {
-        "channel": "none",
-        "dir": "none",
-        "element": "none",
-        "fields": "none",
-        "plot": "none",
-    },
+    "motion": {"dir": "none"},
     "net forward": {"alias": "none", "port": "none", "to": "none"},
     "net probe": {"contains": "none", "url": "none"},
     "record": {

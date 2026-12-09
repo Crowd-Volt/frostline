@@ -25,7 +25,7 @@ import frostline_region_record as region  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 from test_codemode_failures import MISS, Device, Reply, tree  # noqa: E402
 from test_goru_containment import _worker  # noqa: E402
-from test_region_recording import card_capture  # noqa: E402
+from test_region_recording import card_capture, setUpModule  # noqa: E402,F401 (the built record analyze)
 
 EXAMPLES = HERE.parent / "examples" / "run"
 needs_node = unittest.skipUnless(bridge.NODE, "node runs the guest prelude here")

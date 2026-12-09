@@ -28,18 +28,6 @@ type liveRecord struct {
 	Started float64
 }
 
-// callerKey names whose last stop it is: the account's uid and, for a call made for a member through the service's own front, the member.
-func callerKey(c *service.Request) string {
-	return fmt.Sprintf("%d/%s", c.Principal.UID, c.Principal.Account)
-}
-
-// lastStop is a caller's latest export, which the readers that name no folder read.
-type lastStop struct {
-	files  tarFiles
-	where  string
-	device string // the device it was stopped on: a reader on another device does not read it
-}
-
 func (v *Verbs) setLive(id string, live liveRecord) {
 	v.mediaMu.Lock()
 	defer v.mediaMu.Unlock()
@@ -55,38 +43,6 @@ func (v *Verbs) takeLive(id string) liveRecord {
 	live := v.live[id]
 	delete(v.live, id)
 	return live
-}
-
-// keepLast makes an export the caller's last stop; the one it replaces is closed.
-func (v *Verbs) keepLast(key string, last *lastStop) {
-	v.mediaMu.Lock()
-	defer v.mediaMu.Unlock()
-	if v.last == nil {
-		v.last = map[string]*lastStop{}
-	}
-	if old := v.last[key]; old != nil {
-		old.files.close()
-	}
-	v.last[key] = last
-}
-
-// motionReadLimit is the most of an export a reader loads: what --max-mb allows a stop by default.
-const motionReadLimit = 512 << 20
-
-// motionData is the export a reader reads, with the folder its answer names and where the data must be closed.
-type motionData struct {
-	mo     *motion.Export
-	owned  tarFiles
-	dir    string
-	logs   []ports.LogFile
-	window float64
-}
-
-func (d *motionData) close() {
-	d.owned.close()
-	for _, f := range d.logs {
-		_ = f.Close()
-	}
 }
 
 func section(f *os.File) io.Reader {
@@ -111,85 +67,6 @@ func sourceOf(files tarFiles, prefix string) *motion.Source {
 	}
 	src.TreeStart, src.TreeStop = slurp(files[prefix+"tree-start.json"]), slurp(files[prefix+"tree-stop.json"])
 	return src
-}
-
-// motionSource finds the export a reader reads: the caller's folder, else their last stop, else the live export.
-func (v *Verbs) motionSource(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*motionData, *service.Failure) {
-	given := deref(a.Dir)
-	hint := "frostline motion start ... frostline motion stop /tmp/motion"
-	load := func(src *motion.Source, where string) (*motion.Export, *service.Failure) {
-		mo, err := motion.Load(src, where)
-		if err != nil {
-			return nil, fail("usage", err.Error()).With("next", encode(hint))
-		}
-		return mo, nil
-	}
-	if m.c.InputFile != nil {
-		files, err := readTar(m.c.InputFile, isMotionName, motionReadLimit)
-		if err != nil {
-			return nil, fail("usage", "could not read the folder: "+err.Error())
-		}
-		prefix, dir := "", given
-		if files["motion.jsonl"] == nil && files["motion/motion.jsonl"] != nil {
-			prefix, dir = "motion/", given+"/motion" // a recording's motion folder (record --motion, --slowmo)
-		}
-		mo, f := load(sourceOf(files, prefix), dir)
-		if f != nil {
-			files.close()
-			return nil, f
-		}
-		return &motionData{mo: mo, dir: dir, window: windowOf(slurp(files[prefix+"motion-window.json"])), owned: files}, nil
-	}
-	if _, _, f := m.session(ctx); f != nil { // the session first: nothing is read for a device that has none
-		return nil, f
-	}
-	v.mediaMu.Lock()
-	last := v.last[callerKey(m.c)]
-	v.mediaMu.Unlock()
-	if last != nil && last.device == m.logs.device {
-		mo, f := load(sourceOf(last.files, ""), last.where)
-		if f != nil {
-			return nil, f
-		}
-		return &motionData{mo: mo, dir: last.where, window: windowOf(slurp(last.files["motion-window.json"]))}, nil
-	}
-	rec, _, f := m.session(ctx)
-	if f != nil {
-		return nil, f
-	}
-	if rec != nil && !rec.Frames.IsZero() {
-		data := &motionData{}
-		src := &motion.Source{}
-		for _, name := range []string{"frostline-motion.1.jsonl", "frostline-motion.jsonl"} {
-			file, err := v.Logs.Open(ctx, rec.Frames, name)
-			if err != nil {
-				continue
-			}
-			data.logs = append(data.logs, file)
-			src.Files = append(src.Files, io.NewSectionReader(file, 0, file.Size()))
-		}
-		if len(src.Files) > 0 {
-			dir := v.Logs.Where(rec.Frames, "")
-			mo, f := load(src, dir)
-			if f != nil {
-				data.close()
-				return nil, f
-			}
-			data.mo, data.dir = mo, dir
-			return data, nil
-		}
-	}
-	return nil, fail("usage", "no motion export: name its directory").With("next", encode(hint))
-}
-
-func windowOf(raw []byte) float64 {
-	var doc struct {
-		Window *float64 `json:"window_s"`
-	}
-	if json.Unmarshal(raw, &doc) == nil && doc.Window != nil {
-		return *doc.Window
-	}
-	return 0
 }
 
 func slurp(f *os.File) []byte {
@@ -251,12 +128,7 @@ func (v *Verbs) motionStop(ctx context.Context, m *mediaCall, a *schema.MotionAr
 		return nil, f, nil
 	}
 	export := tarFiles{}
-	keep := false
-	defer func() {
-		if !keep {
-			export.close()
-		}
-	}()
+	defer export.close()
 	jsonl, f := v.collectMotion(ctx, rec, limit, intOr(a.MaxMb, 512))
 	if f != nil {
 		return nil, f, nil
@@ -318,7 +190,7 @@ func (v *Verbs) motionStop(ctx context.Context, m *mediaCall, a *schema.MotionAr
 		if label := moved[0].String("label"); label != "" {
 			element = quotedJSON(label)
 		}
-		summary.set("next", fmt.Sprintf("frostline motion analyze %s --element %s", where, element))
+		summary.set("next", fmt.Sprintf("frostline record analyze %s --element %s", where, element))
 	}
 	if body, merr := json.MarshalIndent(summary, "", " "); merr == nil {
 		put("summary.json", body)
@@ -326,8 +198,6 @@ func (v *Verbs) motionStop(ctx context.Context, m *mediaCall, a *schema.MotionAr
 	if out := m.sendFolder(export); out != nil {
 		return nil, nil, out
 	}
-	keep = true
-	v.keepLast(callerKey(m.c), &lastStop{files: export, where: where, device: m.logs.device})
 	return summary, nil, nil
 }
 

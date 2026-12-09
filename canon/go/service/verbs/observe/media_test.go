@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -92,7 +91,7 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 
 func mediaVerbs(w *oracleWorld, media ports.MediaOpener) *Verbs {
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
-	return &Verbs{Logs: &worldHost{w: w, alive: true, session: "ready"}, Clock: clock, Media: media, Seal: memorySeal}
+	return &Verbs{Logs: &worldHost{w: w, alive: true, session: "ready"}, Clock: clock, Media: media}
 }
 
 func text(t *testing.T, raw json.RawMessage) string {
@@ -100,6 +99,12 @@ func text(t *testing.T, raw json.RawMessage) string {
 	var s string
 	_ = json.Unmarshal(raw, &s)
 	return s
+}
+
+// motionFixture is the export the analyzer's oracle test reads (cli/recordanalyze): one fixture for the stop and the reader.
+func motionFixture(t *testing.T) string {
+	t.Helper()
+	return fixture(t, filepath.Join("..", "..", "..", "..", "cli", "recordanalyze", "testdata", "motion", "motion.jsonl"))
 }
 
 func fixture(t *testing.T, name string) string {
@@ -143,15 +148,6 @@ func untar(t *testing.T, body []byte) map[string]string {
 	}
 }
 
-func decodeValue(t *testing.T, raw json.RawMessage) any {
-	t.Helper()
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
 type fakeMedia struct {
 	reply   string
 	nodes   []ports.MediaNode
@@ -175,77 +171,6 @@ func (f *fakeMedia) opener() ports.MediaOpener {
 	return func(context.Context, model.DeviceID) (ports.Media, error) { return f, nil }
 }
 
-func motionExport(t *testing.T) map[string]string {
-	t.Helper()
-	return map[string]string{"motion.jsonl": fixture(t, "motion/motion.jsonl"), "tree-start.json": fixture(t, "motion/tree-start.json")}
-}
-
-// The readers answer from the folder the caller names, as the Python verb did.
-func TestMotionReadersAnswerFromTheCallersFolder(t *testing.T) {
-	t.Parallel()
-	var want map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(fixture(t, "motion/oracle.json")), &want); err != nil {
-		t.Fatal(err)
-	}
-	m := &mediaCase{input: tarOf(t, motionExport(t))}
-	verbs := mediaVerbs(reviewWorld(nil), nil)
-	_, got, _ := m.serve(t, verbs, "motion", `{"action":"stutter","dir":"/home/a/take"}`)
-	raw, _ := json.Marshal(got)
-	for _, k := range []string{"ok", "cmd", "ms", "dir"} {
-		if _, has := got[k]; !has {
-			t.Errorf("answer lacks %s: %s", k, raw)
-		}
-	}
-	_, got, artifacts := m.serve(t, verbs, "motion", `{"action":"analyze","dir":"/home/a/take","element":"Fader","plot":"/home/a/curve.png"}`)
-	var moves any
-	_ = json.Unmarshal(got["moves"], &moves)
-	var expected map[string]any
-	_ = json.Unmarshal(want["analyze_Fader"], &expected)
-	sameValues(t, "analyze_Fader", expected["moves"], moves, 1e-9)
-	if len(artifacts) != 1 || artifacts[0].name != "plot" || !bytes.HasPrefix(artifacts[0].body, []byte("\x89PNG")) || text(t, got["plot"]) != "/home/a/curve.png" {
-		t.Errorf("plot: %+v %s", artifacts, got["plot"])
-	}
-	_, got, _ = m.serve(t, verbs, "motion", `{"action":"timeline","dir":"/home/a/take","element":"Box","every":7,"fields":"x"}`)
-	rows, _ := decodeValue(t, got["timeline"]).([]any)
-	for _, row := range rows {
-		if fields, _ := row.(map[string]any); len(fields) > 2 {
-			t.Fatalf("fields x kept more than t and x: %v", row)
-		}
-	}
-	_, got, _ = m.serve(t, verbs, "motion", `{"action":"stutter","dir":"/home/a/take"}`)
-	var stutter map[string]any
-	_ = json.Unmarshal(want["stutter_60"], &stutter)
-	hitches, _ := stutter["hitches"].([]any)
-	if decodeValue(t, got["hitch_count"]) != float64(len(hitches)) {
-		t.Errorf("hitch_count %s, want %d", got["hitch_count"], len(hitches))
-	}
-	_, got, _ = m.serve(t, verbs, "motion", `{"action":"analyze","dir":"/home/a/take","element":"Nothing"}`)
-	if text(t, got["error"]) != "usage" || !strings.HasPrefix(text(t, got["message"]), "no element labelled 'Nothing'") {
-		t.Errorf("unknown element: %v", got)
-	}
-}
-
-// A recording folder keeps its export in motion/, and a folder with none says where to look.
-func TestMotionReadsARecordingsFolderAndRefusesAnEmptyOne(t *testing.T) {
-	t.Parallel()
-	nested := map[string]string{"motion/motion.jsonl": fixture(t, "motion/motion.jsonl")}
-	m := &mediaCase{input: tarOf(t, nested)}
-	_, got, _ := m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"stutter","dir":"/home/a/rec"}`)
-	if text(t, got["dir"]) != "/home/a/rec/motion" || string(got["ok"]) != "true" {
-		t.Errorf("recording: %v", got)
-	}
-	m = &mediaCase{input: tarOf(t, map[string]string{"other.txt": "x"})}
-	reply, got, _ := m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"stutter","dir":"/home/a/empty"}`)
-	if text(t, got["error"]) != "usage" || text(t, got["message"]) != "no motion export in /home/a/empty (frostline motion start, then stop DIR)" || reply.Code != 2 {
-		t.Errorf("empty: %v", got)
-	}
-	m = &mediaCase{}
-	_, got, _ = m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"stutter"}`)
-	if text(t, got["message"]) != "no motion export: name its directory" {
-		t.Errorf("no folder: %v", got)
-	}
-}
-
 func TestMotionStartAnswersAndSaysWhenTheObserverCannot(t *testing.T) {
 	t.Parallel()
 	w := reviewWorld(nil)
@@ -267,10 +192,10 @@ func TestMotionStartAnswersAndSaysWhenTheObserverCannot(t *testing.T) {
 	}
 }
 
-// stop merges the ring, keeps the labels, gives the caller the folder, and the readers that name none read it.
-func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
+// stop merges the ring, keeps the labels and gives the caller the folder, which `record analyze` reads.
+func TestMotionStopDeliversTheExport(t *testing.T) {
 	t.Parallel()
-	w := reviewWorld(map[string]string{"frames-live": "/", "frames-live/frostline-motion.jsonl": fixture(t, "motion/motion.jsonl")})
+	w := reviewWorld(map[string]string{"frames-live": "/", "frames-live/frostline-motion.jsonl": motionFixture(t)})
 	media := &fakeMedia{reply: `{"status":"ok","verb":"motion","frames":240,"bytes":22429,"segments":1,"layers":4,"stop_reason":"stop"}`, scale: 1,
 		nodes: []ports.MediaNode{{Label: "Box", Frame: []float64{10, 100, 50, 40}}}}
 	verbs := mediaVerbs(w, media.opener())
@@ -280,7 +205,7 @@ func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
 	if reply.Code != 0 || string(got["ok"]) != "true" || string(got["frames_kept"]) != "240" || string(got["frames"]) != "240" || text(t, got["out"]) != "/home/a/out" {
 		t.Fatalf("stop: %v (exit %d)", got, reply.Code)
 	}
-	if !strings.HasPrefix(text(t, got["next"]), "frostline motion analyze /home/a/out --element ") || string(got["time_base"]) != `"device"` {
+	if !strings.HasPrefix(text(t, got["next"]), "frostline record analyze /home/a/out --element ") || string(got["time_base"]) != `"device"` {
 		t.Errorf("next/time_base: %v", got)
 	}
 	if len(artifacts) != 1 || artifacts[0].name != "dir" || artifacts[0].kind != wire.ArtifactDir {
@@ -292,7 +217,7 @@ func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
 			t.Errorf("the folder lacks %s: %v", name, files)
 		}
 	}
-	if files["motion.jsonl"] != fixture(t, "motion/motion.jsonl") {
+	if files["motion.jsonl"] != motionFixture(t) {
 		t.Errorf("motion.jsonl is not the ring's bytes")
 	}
 	if !strings.Contains(files["summary.json"], `"frames_kept": 240`) {
@@ -301,16 +226,11 @@ func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
 	if strings.Join(media.removed, ",") != "frostline-motion.1.jsonl,frostline-motion.jsonl" {
 		t.Errorf("the ring was not removed: %v", media.removed)
 	}
-	// the readers that name no folder read the caller's last stop
-	_, got, _ = m.serve(t, verbs, "motion", `{"action":"stutter"}`)
-	if text(t, got["dir"]) != "/home/a/out" || string(got["frames"]) != "240" {
-		t.Errorf("last stop: %v", got)
-	}
 }
 
 func TestMotionStopRefusesBadLimitsAndAMissingFolder(t *testing.T) {
 	t.Parallel()
-	big := fixture(t, "motion/motion.jsonl") + strings.Repeat(`{"k":"meta"}`+"\n", 100_000)
+	big := motionFixture(t) + strings.Repeat(`{"k":"meta"}`+"\n", 100_000)
 	w := reviewWorld(map[string]string{"frames-live": "/", "frames-live/frostline-motion.jsonl": big})
 	media := &fakeMedia{reply: `{"status":"ok","verb":"motion"}`}
 	verbs := mediaVerbs(w, media.opener())
@@ -329,48 +249,12 @@ func TestMotionStopRefusesBadLimitsAndAMissingFolder(t *testing.T) {
 	}
 }
 
-// What one member stopped is not read by another who comes through the same front.
-func TestLastStopIsNotSharedAcrossDelegatedCallers(t *testing.T) {
-	t.Parallel()
-	w := reviewWorld(map[string]string{"frames-live": "/", "frames-live/frostline-motion.jsonl": fixture(t, "motion/motion.jsonl")})
-	media := &fakeMedia{reply: `{"status":"ok","verb":"motion"}`}
-	verbs := mediaVerbs(w, media.opener())
-	(&mediaCase{}).serve(t, verbs, "motion", `{"action":"stop","dir":"/home/a/out"}`)
-	stopper := &mediaCase{}
-	_, got, _ := stopper.serve(t, verbs, "motion", `{"action":"stutter"}`)
-	if string(got["ok"]) != "true" {
-		t.Fatalf("the stopper reads their own: %v", got)
-	}
-	a := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 7, Account: "alice"}}}
-	b := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 7, Account: "bob"}}}
-	if callerKey(a) == callerKey(b) {
-		t.Error("two members behind one uid share a last stop")
-	}
-}
-
 func TestMotionStartRefusesAnUnboundedRing(t *testing.T) {
 	t.Parallel()
 	media := &fakeMedia{reply: `{"status":"ok","verb":"motion","on":true}`}
 	_, got, _ := (&mediaCase{}).serve(t, mediaVerbs(reviewWorld(nil), media.opener()), "motion", `{"action":"start","mb":100000}`)
 	if text(t, got["error"]) != "usage" || len(media.sent) != 0 {
 		t.Errorf("%v", got)
-	}
-}
-
-// What a stop kept is read back on the device it was stopped on, and on no other the caller reads.
-func TestLastStopIsReadOnlyOnItsDevice(t *testing.T) {
-	t.Parallel()
-	w := reviewWorld(map[string]string{"frames-live": "/", "frames-live/frostline-motion.jsonl": fixture(t, "motion/motion.jsonl")})
-	media := &fakeMedia{reply: `{"status":"ok","verb":"motion"}`}
-	verbs := mediaVerbs(w, media.opener())
-	(&mediaCase{}).serve(t, verbs, "motion", `{"action":"stop","dir":"/home/a/out"}`)
-	_, got, _ := (&mediaCase{}).serve(t, verbs, "motion", `{"action":"stutter"}`)
-	if text(t, got["dir"]) != "/home/a/out" {
-		t.Fatalf("on its own device the last stop is read: %v", got)
-	}
-	_, got, _ = (&mediaCase{device: "elsewhere"}).serve(t, verbs, "motion", `{"action":"stutter"}`)
-	if text(t, got["dir"]) == "/home/a/out" {
-		t.Errorf("another device read the last stop: %v", got)
 	}
 }
 
@@ -413,35 +297,4 @@ func TestFolderEntriesAreCountedInAllAndGivenBack(t *testing.T) {
 	if got := tarOpen.Load(); got != before {
 		t.Errorf("closed twice, %d files still counted", got-before)
 	}
-}
-
-// The core keeps of a handed-over folder what the front sends of it (domain/capturefolder): one rule, so a file the front sends is never
-// one the reader drops, and a folder the front leaves out is never one the reader waits for.
-func TestTheReadersKeepWhatTheFrontSends(t *testing.T) {
-	for _, name := range []string{"motion.jsonl", "tree-start.json", "tree-stop.json", "motion-window.json", "frostline-motion.jsonl", "frostline-motion.1.jsonl", "motion/motion.jsonl"} {
-		if !isMotionName(name) {
-			t.Errorf("%s is sent and not kept", name)
-		}
-	}
-	for _, name := range []string{"summary.json", "frames.raw", "motion/summary.json", "other/motion.jsonl", "../motion.jsonl"} {
-		if isMotionName(name) {
-			t.Errorf("%s is kept", name)
-		}
-	}
-}
-
-// memorySeal stands in for the core's sealed memory file: an unlinked file holding body, read from its start.
-func memorySeal(_ string, src io.Reader, size int64) (*os.File, error) {
-	file, err := os.CreateTemp("", "frostline-sealed-*")
-	if err != nil {
-		return nil, fmt.Errorf("make: %w", err)
-	}
-	_ = os.Remove(file.Name())
-	if _, err := io.CopyN(file, src, size); err != nil {
-		return nil, fmt.Errorf("fill: %w", err)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("rewind: %w", err)
-	}
-	return file, nil
 }

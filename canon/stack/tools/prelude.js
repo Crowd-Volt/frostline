@@ -75,7 +75,7 @@ function alias(path, args, from, to) {
 // can come first instead: d.key("return"), d.device.openUrl("app://x"), d.net.probe(url, {timeout: 5}). (d.tap takes its target
 // first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms.)
 const LEADING = Object.freeze({
-    up: "app", type: "text", key: "name", wait: "label", "motion.analyze": "element", "motion.timeline": "element",
+    up: "app", type: "text", key: "name", wait: "label",
     "net.probe": "url", "state.restore": "name", "state.rm": "name",
     "state.clear": "app", "device.rotate": "orientation", "device.appearance": "style", "device.openUrl": "url",
     "test.xctest": "project", "test.flow": "file", "artifacts.read": "id",
@@ -121,8 +121,6 @@ function shaped(path, given) {
         alias(path, args, "value", "text");
     }
     if (path === "logs") alias(path, args, "since_last", "sinceLast");
-    // d.motion.stop() answers a capture handle; the readers take its path or the reply itself
-    if (path.startsWith("motion.") && plainObject(args.capture) && typeof args.capture.capture === "string") args.capture = args.capture.capture;
     return args;
 }
 
@@ -547,6 +545,7 @@ function deviceObject(fields, namespace = "") {
             if (Object.hasOwn(RENAMED, prefix + name)) {
                 const now = RENAMED[prefix + name];
                 if (now === null) throw usage(prefix + name, "was removed", null);
+                if (now.startsWith("frostline ")) throw usage(prefix + name, "was removed; from a shell: " + now, null);
                 throw usage(prefix + name, "is now d." + now, DECLARATIONS[now]);
             }
             const found = meant(namespace, name);

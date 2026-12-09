@@ -179,7 +179,7 @@
      },
      {
       "name": "motion",
-      "help": "per-element motion: what moved, timelines, curve fits, stutter (the app's per-frame layer export)",
+      "help": "start and stop the app's per-frame layer export (frostline record analyze DIR reads it)",
       "metavar": "motion"
      },
      {
@@ -306,25 +306,6 @@
      "\"face-up\"",
      "\"face-down\""
     ],
-    "MotionChannel": ["\"cx\"", "\"cy\"", "\"w\"", "\"h\"", "\"opacity\"", "\"eff_opacity\"", "\"sx\"", "\"sy\"", "\"rot\""],
-    "MotionField": [
-     "\"t\"",
-     "\"x\"",
-     "\"y\"",
-     "\"w\"",
-     "\"h\"",
-     "\"cx\"",
-     "\"cy\"",
-     "\"opacity\"",
-     "\"eff_opacity\"",
-     "\"sx\"",
-     "\"sy\"",
-     "\"rot\"",
-     "\"tx\"",
-     "\"ty\"",
-     "\"hidden\"",
-     "\"gone\""
-    ],
     "Point": {"x": "number", "y": "number"},
     "GesturePlan": [
      {"fingers": "GestureFingers", "frame_ms?": "integer", "semantics?": ["\"frames\"", "\"xctest\""]},
@@ -356,7 +337,7 @@
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
     "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }",
     "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }",
-    "interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }",
+    "interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moved?: { id: number; label?: string; activity: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }",
     "interface FrostlineMotionCapture extends FrostlineMotion { capture: string }",
     "interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }",
     "interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }",
@@ -5624,7 +5605,8 @@
    "not_in_skill": "Reference surface outside the agent quickstart.",
    "agent": {
     "path": "motion.stop",
-    "doc": "Stop the capture and retain its evidence. The reply’s capture can be passed to a motion reader.",
+    "doc": "Stop the capture and retain its evidence: moved lists the elements that moved most. The capture folder is read from a shell with frostline record analyze CAPTURE (curve fits with --element LABEL, --stutter, --timeline).",
+    "keywords": "animation analyze curve fit stutter timeline moved",
     "args": {"output?": "string", "maxMiB?": "integer"},
     "reply": "FrostlineMotionCapture",
     "optional": true,
@@ -5636,144 +5618,6 @@
      {},
      {"output": "out/tap-motion", "maxMiB": 128}
     ]
-   }
-  },
-  "motion analyze": {
-   "exposure": "namespace",
-   "site": "box",
-   "impl": "python",
-   "inherits": "motion",
-   "parser": "frostline.parser",
-   "json": "global",
-   "human": "frostline_human.render:fallback",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 300,
-    "serve_scope": ["drive"]
-   },
-   "kit": [
-    "frostline.py",
-    "frostline_commands/host.py",
-    "frostline_commands/observation.py",
-    "frostline_commands/schema.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
-   "policy": ["motion", "free"],
-   "skill": false,
-   "cli_only": "Use code mode for typed device operations.",
-   "not_in_skill": "Reference surface outside the agent quickstart.",
-   "agent": {
-    "path": "motion.analyze",
-    "doc": "Fit animation curves for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Channel selects one curve, such as cx for horizontal center.",
-    "args": {"element": "string", "capture?": ["string", {"capture": "string"}], "channel?": "MotionChannel", "plot?": "string"},
-    "reply": "FrostlineMotion",
-    "route": "motion",
-    "selector": "analyze",
-    "positionals": ["capture"],
-    "options": {"element": "element", "channel": "channel", "plot": "plot"},
-    "examples": [
-     {"element": "EaseInOut"},
-     {"element": "EaseInOut", "capture": "out/tap-motion", "channel": "cx", "plot": "out/curve.png"}
-    ],
-    "overloads": ["element: string, options?: { capture?: string | { capture: string }; channel?: MotionChannel; plot?: string }"]
-   }
-  },
-  "motion stutter": {
-   "exposure": "namespace",
-   "site": "box",
-   "impl": "python",
-   "inherits": "motion",
-   "parser": "frostline.parser",
-   "json": "global",
-   "human": "frostline_human.render:fallback",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 300,
-    "serve_scope": ["drive"]
-   },
-   "kit": [
-    "frostline.py",
-    "frostline_commands/host.py",
-    "frostline_commands/observation.py",
-    "frostline_commands/schema.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
-   "policy": ["motion", "free"],
-   "skill": false,
-   "cli_only": "Use code mode for typed device operations.",
-   "not_in_skill": "Reference surface outside the agent quickstart.",
-   "agent": {
-    "path": "motion.stutter",
-    "doc": "Measure missed frames. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned.",
-    "args": {"capture?": ["string", {"capture": "string"}], "element?": "string"},
-    "reply": "FrostlineMotion",
-    "optional": true,
-    "route": "motion",
-    "selector": "stutter",
-    "positionals": ["capture"],
-    "options": {"element": "element"},
-    "examples": [
-     {},
-     {"capture": "out/tap-motion", "element": "Badge"}
-    ]
-   }
-  },
-  "motion timeline": {
-   "exposure": "namespace",
-   "site": "box",
-   "impl": "python",
-   "inherits": "motion",
-   "parser": "frostline.parser",
-   "json": "global",
-   "human": "frostline_human.render:fallback",
-   "guard": {
-    "device_gate": "owner",
-    "screen": true,
-    "shared_box": "member",
-    "stdin": false,
-    "default_deadline_s": 300,
-    "serve_scope": ["drive"]
-   },
-   "kit": [
-    "frostline.py",
-    "frostline_commands/host.py",
-    "frostline_commands/observation.py",
-    "frostline_commands/schema.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
-   "policy": ["motion", "free"],
-   "skill": false,
-   "cli_only": "Use code mode for typed device operations.",
-   "not_in_skill": "Reference surface outside the agent quickstart.",
-   "agent": {
-    "path": "motion.timeline",
-    "doc": "Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Every selects every Nth sample and t is always returned.",
-    "args": {"element": "string", "capture?": ["string", {"capture": "string"}], "every?": "integer", "fields?": "MotionField[]"},
-    "reply": "FrostlineMotion",
-    "route": "motion",
-    "selector": "timeline",
-    "positionals": ["capture"],
-    "options": {"element": "element", "every": "every", "fields": "fields"},
-    "examples": [
-     {"element": "Badge", "every": 1, "fields": ["t", "x"]},
-     {"element": "Badge", "capture": "out/tap-motion"}
-    ],
-    "overloads": ["element: string, options?: { capture?: string | { capture: string }; every?: number; fields?: MotionField[] }"]
    }
   },
   "net probe": {
@@ -12766,28 +12610,13 @@
     "default_deadline_s": 300,
     "serve_scope": ["drive"]
    },
-   "kit": [
-    "frostline.py",
-    "frostline_commands/host.py",
-    "frostline_commands/observation.py",
-    "frostline_commands/schema.py",
-    "frostline_core.py",
-    "frostline_guard.py",
-    "frostline_human.py",
-    "frostline_parser.py"
-   ],
+   "kit": ["frostline.py", "frostline_commands/host.py", "frostline_commands/observation.py", "frostline_commands/schema.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
    "policy": ["motion", "free"],
    "skill": false,
    "not_in_skill": "See the CLI help for this command.",
    "cli_only": "Use code mode for typed device operations.",
    "core_route": "public",
-   "examples": [
-    "frostline motion start",
-    "frostline motion stop /tmp/motion",
-    "frostline motion analyze /tmp/motion --element \"Card\" --plot /tmp/curve.png",
-    "frostline motion timeline /tmp/motion --element \"Card\" --fields cx,cy,opacity",
-    "frostline motion stutter /tmp/motion"
-   ],
+   "examples": ["frostline motion start", "frostline motion stop /tmp/motion", "frostline record analyze /tmp/motion --element \"Card\""],
    "args": [
     {
      "name": "help",
@@ -12808,11 +12637,11 @@
      "flags": [],
      "action": "store",
      "type": "str",
-     "choices": ["start", "stop", "timeline", "analyze", "stutter"],
+     "choices": ["start", "stop"],
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "start or stop the export, or read it: timeline, analyze, stutter",
+     "help": "start or stop the export",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -12826,82 +12655,10 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": "the export directory (stop writes it; the others read it; default: the last stop)",
+     "help": "stop: where to write the export (frostline record analyze DIR reads it)",
      "metavar": null,
      "const": null,
-     "io_kind": "in-dir",
-     "io_when": {"arg": "action", "kinds": {"stop": "out-dir"}},
-     "reach": "none"
-    },
-    {
-     "name": "element",
-     "flags": ["--element"],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "a label (accessibility label, text or identifier) or a layer id from motion analyze",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "channel",
-     "flags": ["--channel"],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "analyze: only these, comma separated: cx,cy,w,h,opacity,eff_opacity,sx,sy,rot",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "plot",
-     "flags": ["--plot"],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "analyze: write the largest move (samples and fitted curve) as a PNG here",
-     "metavar": null,
-     "const": null,
-     "io_kind": "out-file",
-     "reach": "none"
-    },
-    {
-     "name": "every",
-     "flags": ["--every"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": 1,
-     "required": false,
-     "help": "timeline: every Kth sample",
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
-     "name": "fields",
-     "flags": ["--fields"],
-     "action": "store",
-     "type": "str",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": "timeline: only these fields (comma separated)",
-     "metavar": null,
-     "const": null,
+     "io_kind": "out-dir",
      "reach": "none"
     },
     {
@@ -12978,14 +12735,22 @@
    "cli": {
     "prog": "frostline motion",
     "description": null,
-    "epilog": "examples:\n  frostline motion start\n  frostline motion stop /tmp/motion\n  frostline motion analyze /tmp/motion --element \"Card\" --plot /tmp/curve.png\n  frostline motion timeline /tmp/motion --element \"Card\" --fields cx,cy,opacity\n  frostline motion stutter /tmp/motion",
+    "epilog": "examples:\n  frostline motion start\n  frostline motion stop /tmp/motion\n  frostline record analyze /tmp/motion --element \"Card\"",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
-     {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1, 2]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 3, 4, 5, 6, 7]
+     }
     ],
     "mutex": []
    },
@@ -12995,11 +12760,6 @@
      "scope": "drive",
      "pos": ["W", "PI"],
      "flags": {
-      "--element": "T",
-      "--channel": "W",
-      "--plot": "PO",
-      "--every": "N",
-      "--fields": "W",
       "--layers": "N:2000",
       "--frames": "N:36000",
       "--mb": "N:128",
@@ -13007,12 +12767,18 @@
      },
      "writes": true,
      "min_pos": 1,
-     "choices": [["start", "stop", "timeline", "analyze", "stutter"]],
-     "outputs_on": {"stop": 1},
+     "choices": [
+      ["start", "stop"]
+     ],
+     "outputs_on": {
+      "stop": 1
+     },
      "pos_first": true
     }
    },
-   "flag_guesses": {"--out": "frostline motion stop DIR   (the folder is positional)"}
+   "flag_guesses": {
+    "--out": "frostline motion stop DIR   (the folder is positional)"
+   }
   },
   "_ocr": {
    "exposure": "cli-only",
@@ -15711,6 +15477,12 @@
    "site": "caller",
    "impl": "front",
    "doc": "Run one flow against a base and a head build and compare the two runs."
+  },
+  "record analyze": {
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Read a take's motion export on this machine: what moved, an element's moves (curve fits), its sampled values, or the missed frames."
   },
   "team": {
    "exposure": "cli-only",

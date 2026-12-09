@@ -87,7 +87,7 @@ const found = d.wait(() => d.look().labels, {every: 0.5}); d.wait("a", {timeout:
 d.on("buyer").tap("y"); d.on({name: "buyer"}).look();
 d.on("new", {create: true}).up("App"); d.on("new").tap("x"); d.on({name: "other", create: true}).down(); d.on("other").status();
 const copy = d.fork({name: "copy", url: "x", ends: "session"}); copy.look(); d.on("copy").tap("x"); d.fork(); d.on("buyer").fork({wait: 0});
-const cap = d.motion.stop(); d.motion.analyze({element: "E", capture: cap, channel: "cx"}); d.motion.analyze("E", {capture: cap.capture});
+const cap = d.motion.stop({output: "out/m"}); const named = cap.capture.length;
 d.watch({target: "x", during: () => { d.tap("y"); }});
 d.net.probe("http://x", {timeout: 2}); d.state.list(); d.state.clear("a"); d.device.list(); d.device.list({all: true});
 d.device.openUrl("a://b", {wait: 3}); d.device.rotate("portrait"); d.test.flow("a.yaml"); d.artifacts.read("x", {range: {offset: 0}});
@@ -123,6 +123,7 @@ func TestWrongCallsRunNothing(t *testing.T) {
 		{name: "unknown method with a near name", script: "d.lok()", code: "TS2551", meant: "d.look", accepted: "d.look(", line: 1},
 		{name: "unknown namespace", script: "const s = d.forward.status()", code: "TS2339", line: 1},
 		{name: "renamed method", script: "d.tapLabel(\"x\")", code: "TS2339", meant: "d.tap", accepted: "d.tap(", line: 1},
+		{name: "a removed reader names its command", script: "d.motion.analyze({element: \"x\"})", code: "TS2339", meant: "frostline record analyze CAPTURE --element LABEL", line: 1},
 		{name: "unknown namespace method", script: "d.net.prob(\"x\")", code: "TS2551", meant: "d.net.probe", accepted: "d.net.probe(", line: 1},
 		{name: "unknown helper", script: "fl.assert_cleen()", code: "TS2551", meant: "fl.assert_clean", line: 1},
 		{name: "option of another method", script: "d.tap(\"x\", {timeout: 3})", code: "TS2353", line: 1},

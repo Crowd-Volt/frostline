@@ -1,4 +1,6 @@
-"""frostline_motion.py (lab 4 L4-0196, L4-0197): `frostline motion` and the contact strip of `record --strip`. Pure Python (no numpy), so it runs wherever the CLI runs.
+"""frostline_motion.py (lab 4 L4-0196, L4-0197): the capture side of the motion export and the contact strip of `record --strip`.
+Pure Python (no numpy), so it runs wherever the CLI runs. The analysis (what moved, curve fits, stutter, timelines) is the Go
+analyzer's: `frostline record analyze TAKE` (canon/go/domain/motion); record --element asks it for the region's moves.
 
 Source: the app's per-frame layer export (text_input.m verb "motion", L4-0196). Every display-link tick of the app, the observer
 writes the layers whose presentation values changed (frame in screen points, opacity, effective opacity, transform scale /
@@ -10,36 +12,13 @@ A motion directory (what `motion stop DIR` writes):
   motion.jsonl     the export (older segment first), every line as the app wrote it
   tree-start.json  ui-tree at `motion start`; tree-stop.json at stop (labels for elements the layer records cannot name)
   summary.json     counts, walk cost, and `moved`: the elements that moved most
-
-Analysis (`motion analyze`): for one element, every channel (cx, cy, w, h, opacity, scale, rotation) that changed is cut into
-moves (a run of changing samples between two rests). Each move is normalised to progress p = (v - from) / (to - from) and fitted
-by least squares (Nelder-Mead) with a continuous start time:
-  linear        p = u,             u = (t - t0) / D clamped to [0, 1]
-  cubic-bezier  p = B(u)           free control points; named when within 0.03 of a standard curve
-                                   (linear, ease-in, ease-out, ease-in-out, iOS default ease (0.25,0.1,0.25,1))
-  spring        p = 1 - e^(-z w t) (cos(wd t) + z w / wd sin(wd t))   (mass 1, zero initial velocity; CASpringAnimation)
-                reported as response 2 pi / w, damping ratio z, bounce 1 - z (iOS 17 terms), stiffness w^2, damping 2 z w
-The class with the lowest residual wins, with a penalty per free parameter (a spring must beat the bezier clearly, or show an
-overshoot past 0.5 %). Duration = D for a curve; for a spring, the settle time (last sample more than 0.5 pt / 0.002 opacity / 0.002
-scale from its final value). residual_rms is in progress units (0.01 = 1 % of the move).
 """
 import json
 import math
 import os
 import struct
-import tempfile
 import zlib
 from pathlib import Path
-
-CH = ('x', 'y', 'w', 'h', 'opacity', 'eff_opacity', 'sx', 'sy', 'rot', 'tx', 'ty', 'hidden')
-CHANNELS = ('cx', 'cy', 'w', 'h', 'opacity', 'sx', 'sy', 'rot')   # what analyze looks at (eff_opacity via --channel)
-EPS = {'cx': 0.25, 'cy': 0.25, 'w': 0.25, 'h': 0.25, 'x': 0.25, 'y': 0.25, 'opacity': 0.002, 'eff_opacity': 0.002,
-       'sx': 0.001, 'sy': 0.001, 'rot': 0.001, 'tx': 0.25, 'ty': 0.25}
-SETTLE = {'cx': 0.5, 'cy': 0.5, 'w': 0.5, 'h': 0.5, 'x': 0.5, 'y': 0.5, 'opacity': 0.002, 'eff_opacity': 0.002,
-          'sx': 0.002, 'sy': 0.002, 'rot': 0.002, 'tx': 0.5, 'ty': 0.5}
-NAMED = {'linear': (0.0, 0.0, 1.0, 1.0), 'ease-in': (0.42, 0.0, 1.0, 1.0), 'ease-out': (0.0, 0.0, 0.58, 1.0),
-         'ease-in-out': (0.42, 0.0, 0.58, 1.0), 'ease (iOS default)': (0.25, 0.1, 0.25, 1.0)}
-REST_S = 0.05   # a move ends when the value has not changed for this long (app seconds)
 
 
 class MotionError(Exception):
@@ -153,34 +132,6 @@ def fold(x):
     return str(x).casefold().strip()
 
 
-def resolve(mo, element):
-    """layer id for --element: an id (number or #id), else a label (layer ax/text/identifier/name, exact then contains; the
-    outermost matching layer wins), else a ui-tree node with that label matched to the layer whose frame fits it best"""
-    if element is None:
-        raise MotionError('--element LABEL|ID is required (frostline motion analyze shows what moved)')
-    e = str(element).lstrip('#')
-    if e.isdigit():
-        if int(e) not in mo.layers:
-            raise MotionError('no layer %s in this export' % e)
-        return int(e)
-    want = fold(element)
-    for exact in (True, False):
-        hits = [lid for lid, L in mo.layers.items() if lid in mo.changes and any(
-            (fold(L[k]) == want if exact else want in fold(L[k])) for k in ('ax', 'tx', 'ai', 'n') if L.get(k))]
-        if hits:
-            hs = set(hits)
-            outer = [h for h in hits if not _has_ancestor_in(mo, h, hs)]
-            outer.sort(key=lambda h: (-mo.activity(h), mo.depth(h)))
-            return outer[0]
-    for tree in (mo.tree_start, mo.tree_stop):
-        node = _tree_node(tree, want)
-        if node:
-            lid = _match_frame(mo, node['f'], mo.frames[0][1] if tree is mo.tree_start else mo.frames[-1][1])
-            if lid:
-                return lid
-    raise MotionError('no element labelled %r in this export (frostline motion analyze DIR shows what moved)' % element)
-
-
 def _has_ancestor_in(mo, lid, ids):
     p, seen = mo.layers.get(lid, {}).get('p'), set()
     while p and p not in seen:
@@ -189,28 +140,6 @@ def _has_ancestor_in(mo, lid, ids):
         seen.add(p)
         p = mo.layers.get(p, {}).get('p')
     return False
-
-
-def _tree_node(tree, want):
-    nodes = (tree or {}).get('nodes') or []
-    for exact in (True, False):
-        for n in nodes:
-            for k in ('label', 'text', 'id'):
-                if n.get(k) and n.get('f') and (fold(n[k]) == want if exact else want in fold(n[k])):
-                    return n
-    return None
-
-
-def _match_frame(mo, f, t):
-    best, score = None, 0.0
-    for lid in mo.changes:
-        v = value_at(mo, lid, t)
-        if not v:
-            continue
-        s = iou(f, v[:4])
-        if s > score:
-            best, score = lid, s
-    return best if score >= 0.5 else None
 
 
 def iou(a, b):
@@ -231,31 +160,6 @@ def value_at(mo, lid, t):
     return v
 
 
-# --------------------------------------------------------------------------------------------------------------- timeline
-def channel_of(v, ch):
-    if v is None:
-        return None
-    if ch == 'cx':
-        return v[0] + v[2] / 2
-    if ch == 'cy':
-        return v[1] + v[3] / 2
-    return v[CH.index(ch)]
-
-
-def timeline(mo, lid, every=1):
-    rows = []
-    for k, (t, v) in enumerate(mo.series(lid)):
-        if k % every:
-            continue
-        if v is None:
-            rows.append({'t': round(t - mo.t0, 6), 'gone': True})
-            continue
-        rows.append({'t': round(t - mo.t0, 6), 'x': v[0], 'y': v[1], 'w': v[2], 'h': v[3], 'cx': round(v[0] + v[2] / 2, 3),
-                     'cy': round(v[1] + v[3] / 2, 3), 'opacity': v[4], 'eff_opacity': v[5], 'sx': v[6], 'sy': v[7],
-                     'rot': v[8], 'tx': v[9], 'ty': v[10], 'hidden': bool(v[11])})
-    return rows
-
-
 def moved(mo, top=15):
     """elements that moved, most first, one per labelled subtree (a label's own text layer folds into its view)"""
     scored = [(mo.activity(lid), lid) for lid in mo.changes]
@@ -274,290 +178,6 @@ def moved(mo, top=15):
         out.append(d)
         if len(out) >= top:
             break
-    return out
-
-
-# ---------------------------------------------------------------------------------------------------------------- fitting
-def bezier(u, x1, y1, x2, y2):
-    """y of the cubic bezier (0,0)(x1,y1)(x2,y2)(1,1) at x = u (Newton, then bisection)"""
-    if u <= 0:
-        return 0.0
-    if u >= 1:
-        return 1.0
-    cx, bx = 3 * x1, 3 * (x2 - x1) - 3 * x1
-    ax = 1 - cx - bx
-    cy, by = 3 * y1, 3 * (y2 - y1) - 3 * y1
-    ay = 1 - cy - by
-    s = u
-    for _ in range(8):
-        x = ((ax * s + bx) * s + cx) * s - u
-        d = (3 * ax * s + 2 * bx) * s + cx
-        if abs(x) < 1e-7:
-            break
-        if abs(d) < 1e-6:
-            break
-        s -= x / d
-    if not (0 <= s <= 1) or abs(((ax * s + bx) * s + cx) * s - u) > 1e-5:
-        lo, hi = 0.0, 1.0
-        s = u
-        for _ in range(40):
-            x = ((ax * s + bx) * s + cx) * s
-            if abs(x - u) < 1e-7:
-                break
-            if x < u:
-                lo = s
-            else:
-                hi = s
-            s = (lo + hi) / 2
-    return ((ay * s + by) * s + cy) * s
-
-
-def spring(t, w, z):
-    if t <= 0:
-        return 0.0
-    if z < 1:
-        wd = w * math.sqrt(1 - z * z)
-        return 1 - math.exp(-z * w * t) * (math.cos(wd * t) + z * w / wd * math.sin(wd * t))
-    if z == 1:
-        return 1 - math.exp(-w * t) * (1 + w * t)
-    r = math.sqrt(z * z - 1)
-    a, b = -w * (z - r), -w * (z + r)
-    return 1 - (b * math.exp(a * t) - a * math.exp(b * t)) / (b - a)
-
-
-def nelder_mead(f, x0, steps, iters=600, tol=1e-12):
-    n = len(x0)
-    pts = [list(x0)] + [[x0[j] + (steps[j] if j == i else 0) for j in range(n)] for i in range(n)]
-    vals = [f(p) for p in pts]
-    for _ in range(iters):
-        order = sorted(range(n + 1), key=lambda i: vals[i])
-        pts, vals = [pts[i] for i in order], [vals[i] for i in order]
-        if abs(vals[-1] - vals[0]) < tol:
-            break
-        c = [sum(p[j] for p in pts[:-1]) / n for j in range(n)]
-        xr = [c[j] + (c[j] - pts[-1][j]) for j in range(n)]
-        fr = f(xr)
-        if fr < vals[0]:
-            xe = [c[j] + 2 * (c[j] - pts[-1][j]) for j in range(n)]
-            fe = f(xe)
-            pts[-1], vals[-1] = (xe, fe) if fe < fr else (xr, fr)
-        elif fr < vals[-2]:
-            pts[-1], vals[-1] = xr, fr
-        else:
-            xc = [c[j] + 0.5 * (pts[-1][j] - c[j]) for j in range(n)]
-            fc = f(xc)
-            if fc < vals[-1]:
-                pts[-1], vals[-1] = xc, fc
-            else:
-                for i in range(1, n + 1):
-                    pts[i] = [pts[0][j] + 0.5 * (pts[i][j] - pts[0][j]) for j in range(n)]
-                    vals[i] = f(pts[i])
-    i = min(range(n + 1), key=lambda k: vals[k])
-    return pts[i], vals[i]
-
-
-def _clamp01(v):
-    return 0.0 if v < 0 else 1.0 if v > 1 else v
-
-
-def fit_move(ts, ps, t_rest, t_first, t_last):
-    """fits for one normalised move: ts app seconds, ps progress. t_rest = last sample at rest before it, t_first = first moved
-    sample, t_last = first sample of the final rest. Returns {class: fit}"""
-    n = len(ts)
-    fits = {}
-    t0g = (t_rest + t_first) / 2
-    Dg = max(1e-3, t_last - t0g)
-
-    def sse_curve(fn):
-        return lambda q: sum((fn(_clamp01((t - q[0]) / q[1]) if q[1] > 1e-4 else 1.0, q) - p) ** 2 for t, p in zip(ts, ps)) + \
-            (1e3 if q[1] <= 1e-4 else 0.0)
-    # linear
-    lin_fn = sse_curve(lambda u, q: u)
-    q, e = nelder_mead(lin_fn, [t0g, Dg], [Dg / 10, Dg / 10])
-    fits['linear'] = {'t0': q[0], 'duration': q[1], 'sse': e, 'k': 2}
-    # bezier, from a few named starts
-    best = None
-    for name, (x1, y1, x2, y2) in NAMED.items():
-        fn = lambda q: sum((bezier(_clamp01((t - q[0]) / q[1]) if q[1] > 1e-4 else 1.0, _clamp01(q[2]), q[3], _clamp01(q[4]), q[5]) - p) ** 2
-                           for t, p in zip(ts, ps)) + (1e3 if q[1] <= 1e-4 else 0.0)
-        q, e = nelder_mead(fn, [t0g, Dg, x1, y1, x2, y2], [Dg / 10, Dg / 10, 0.1, 0.1, 0.1, 0.1], iters=900)
-        if best is None or e < best[1]:
-            best = (q, e)
-    q, e = best
-    fits['cubic-bezier'] = {'t0': q[0], 'duration': q[1], 'control_points': [round(_clamp01(q[2]), 3), round(q[3], 3),
-                                                                             round(_clamp01(q[4]), 3), round(q[5], 3)], 'sse': e, 'k': 6}
-    # spring: start at the rest/first midpoint; omega from the time to first reach the target
-    over = max(ps) > 1.0
-    reach = next((t for t, p in zip(ts, ps) if p >= 0.98), t_last)
-    best = None
-    for z0 in (0.3, 0.5, 0.7, 0.9, 1.0):
-        w0 = max(1.0, 2.5 / max(1e-3, reach - t0g))
-        fn = lambda q: sum((spring(t - q[0], q[1], q[2]) - p) ** 2 for t, p in zip(ts, ps)) + \
-            (1e3 if q[1] <= 0 or q[2] <= 0.01 or q[2] > 3 else 0.0)
-        q, e = nelder_mead(fn, [t0g, w0, z0], [Dg / 10, w0 / 4, 0.1], iters=700)
-        if best is None or e < best[1]:
-            best = (q, e)
-    q, e = best
-    fits['spring'] = {'t0': q[0], 'omega': q[1], 'zeta': q[2], 'sse': e, 'k': 3, 'overshoot_seen': over}
-    for f in fits.values():
-        f['rms'] = math.sqrt(f['sse'] / max(1, n))
-    return fits
-
-
-def classify(fits, n, max_p):
-    """pick the class: least residual with a penalty per parameter; a spring needs a real overshoot or a clear win"""
-    def score(f):
-        return n * math.log(max(f['sse'], 1e-12) / max(n, 1)) + f['k'] * math.log(max(n, 2)) * 1.5
-    lin, bez, spr = fits['linear'], fits['cubic-bezier'], fits['spring']
-    if max_p > 1.005 and spr['zeta'] < 1:
-        return 'spring'
-    cands = [('linear', lin), ('cubic-bezier', bez)]
-    if spr['rms'] < 0.6 * min(lin['rms'], bez['rms']):
-        cands.append(('spring', spr))
-    return min(cands, key=lambda c: score(c[1]))[0]
-
-
-def name_bezier(cp):
-    best, dist = None, 9.0
-    for name, ref in NAMED.items():
-        d = max(abs(bezier(u / 40.0, *cp) - bezier(u / 40.0, *ref)) for u in range(41))
-        if d < dist:
-            best, dist = name, d
-    return (best if dist <= 0.03 else None), round(dist, 4)
-
-
-def find_moves(ts, vs, ch):
-    """[(i_rest, i_first, i_last)]: i_rest = last sample at the old value, i_first = first changed sample, i_last = first
-    sample of the new rest (the value then holds for REST_S)"""
-    eps = EPS.get(ch, 0.25)
-    moves, i, n = [], 1, len(vs)
-    while i < n:
-        if vs[i] is None or vs[i - 1] is None or abs(vs[i] - vs[i - 1]) <= eps * 0.2:
-            i += 1
-            continue
-        i_rest, i_first = i - 1, i
-        j, last_change = i, i
-        while j < n and vs[j] is not None:
-            if abs(vs[j] - vs[j - 1]) > eps * 0.2:
-                last_change = j
-            elif ts[j] - ts[last_change] >= REST_S:
-                break
-            j += 1
-        if abs(vs[last_change] - vs[i_rest]) > eps or max(abs(v - vs[i_rest]) for v in vs[i_first:last_change + 1]) > eps * 4:
-            moves.append((i_rest, i_first, last_change))
-        i = max(j, last_change + 1)
-    # a spring's late swings are smaller than the rest threshold for a moment at each turn: a small move soon after a big one is
-    # the same motion's tail, not a new move (MEASURED lab 4 t74: CASpringAnimation zeta 0.5 split at 1.1 s, 1.2 pt left)
-    merged = []
-    for m in moves:
-        if merged:
-            p = merged[-1]
-            amp_p = abs(vs[p[2]] - vs[p[0]]) + max(abs(v - vs[p[0]]) for v in vs[p[1]:p[2] + 1])
-            amp_m = max(abs(v - vs[m[0]]) for v in vs[m[1]:m[2] + 1])
-            if ts[m[0]] - ts[p[2]] < 0.3 and amp_m < 0.1 * amp_p:
-                merged[-1] = (p[0], p[1], m[2])
-                continue
-        merged.append(m)
-    return merged
-
-
-def analyze(mo, lid, channels=None, min_move=None):
-    ser = [(t, v) for t, v in mo.series(lid)]
-    if not ser:
-        raise MotionError('element %s never appeared in the export' % lid)
-    ts = [t for t, _ in ser]
-    out = []
-    for ch in channels or CHANNELS:
-        vs = [channel_of(v, ch) for _, v in ser]
-        for i_rest, i_first, i_last in find_moves(ts, vs, ch):
-            v_from, v_to = vs[i_rest], vs[i_last]
-            if abs(v_to - v_from) < (min_move if min_move is not None else EPS.get(ch, 0.25) * 4):
-                continue
-            # fit window: from the rest sample to REST_S after the end (the settle tail matters for a spring)
-            j = i_last
-            while j + 1 < len(ts) and ts[j + 1] - ts[i_last] <= max(REST_S, 0.1) and vs[j + 1] is not None:
-                j += 1
-            k0 = max(0, i_rest - 2)
-            ks = [k for k in range(k0, j + 1) if vs[k] is not None]   # a layer can be absent just before it moves in
-            wt = [ts[k] for k in ks]
-            wp = [(vs[k] - v_from) / (v_to - v_from) for k in ks]
-            fits = fit_move(wt, wp, ts[i_rest], ts[i_first], ts[i_last])
-            max_p = max(wp)
-            cls = classify(fits, len(wt), max_p)
-            f = fits[cls]
-            settle_tol = SETTLE.get(ch, 0.5)
-            last_off = max((k for k in range(i_first, i_last + 1) if vs[k] is not None and abs(vs[k] - v_to) > settle_tol), default=i_first)
-            settle_t = ts[min(last_off + 1, len(ts) - 1)]
-            m = {'channel': ch, 'from': round(v_from, 4), 'to': round(v_to, 4), 'class': cls,
-                 'start_s': round(f['t0'] - mo.t0, 5), 'measured': {
-                     'first_moved_s': round(ts[i_first] - mo.t0, 5), 'last_rest_before_s': round(ts[i_rest] - mo.t0, 5),
-                     'settled_s': round(settle_t - mo.t0, 5), 'samples': i_last - i_rest + 1,
-                     'frame_step_ms': round(1000 * (ts[i_last] - ts[i_rest]) / max(1, i_last - i_rest), 2)},
-                 'residual_rms': round(f['rms'], 5), 'overshoot_pct': round(max(0.0, (max_p - 1) * 100), 2)}
-            if cls == 'spring':
-                w, z = f['omega'], f['zeta']
-                m['spring'] = {'response_s': round(2 * math.pi / w, 4), 'damping_ratio': round(z, 4), 'bounce': round(1 - z, 4),
-                               'stiffness': round(w * w, 3), 'damping': round(2 * z * w, 3), 'mass': 1,
-                               'overshoot_pct_model': round(100 * math.exp(-math.pi * z / math.sqrt(1 - z * z)), 2) if z < 1 else 0.0}
-                m['duration_s'] = round(settle_t - f['t0'], 4)
-                m['settle_s'] = m['duration_s']
-            else:
-                m['duration_s'] = round(f['duration'], 4)
-                m['settle_s'] = round(settle_t - f['t0'], 4)
-                if cls == 'cubic-bezier':
-                    m['cubic_bezier'] = f['control_points']
-                    nm, dist = name_bezier(f['control_points'])
-                    m['curve'] = nm or 'custom'
-                    m['nearest_named_distance'] = dist
-                else:
-                    m['curve'] = 'linear'
-            m['alternatives'] = {k: round(v['rms'], 5) for k, v in fits.items()}
-            if ts[i_last] - ts[-1] > -REST_S or ser[i_last][1] is None:   # still moving when the export ended
-                m['truncated'] = True
-                m['note'] = 'the export ended before this move settled: duration and class are of the part seen (record longer)'
-            sp = fits['spring']
-            if cls != 'spring' and sp['rms'] <= 1.25 * f['rms'] and sp['zeta'] > 0:
-                # a critically damped spring and an ease curve can look alike over one move (MEASURED: NetNewsWire's sheet,
-                # bezier rms 0.0069, spring zeta 1.02 rms 0.0079): give the agent both readings
-                w, z = sp['omega'], sp['zeta']
-                m['also_fits'] = {'class': 'spring', 'residual_rms': round(sp['rms'], 5), 'response_s': round(2 * math.pi / w, 4),
-                                  'damping_ratio': round(z, 4), 'stiffness': round(w * w, 3), 'damping': round(2 * z * w, 3)}
-            out.append(m)
-    out.sort(key=lambda m: m['start_s'])
-    return out
-
-
-# ---------------------------------------------------------------------------------------------------------------- stutter
-def stutter(mo, lid=None, period_s=None):
-    """display-link ticks the app missed (main thread busy: no tick, so no app frame) on its own clock; with an element, also
-    ticks where it held still in the middle of a move"""
-    ts = [f[1] for f in mo.frames]
-    d = sorted(b - a for a, b in zip(ts, ts[1:]))
-    if not d:
-        return {'frames': len(ts), 'hitches': []}
-    P = period_s or d[len(d) // 2]
-    hitches = []
-    for a, b in zip(mo.frames, mo.frames[1:]):
-        dt = b[1] - a[1]
-        if dt > 1.5 * P:
-            hitches.append({'t_s': round(a[1] - mo.t0, 4), 'gap_ms': round(dt * 1000, 2), 'missed': int(round(dt / P)) - 1})
-    span = ts[-1] - ts[0]
-    out = {'frames': len(ts), 'span_s': round(span, 4), 'period_ms': round(P * 1000, 3), 'target_fps': round(1 / P, 2),
-           'app_fps': round((len(ts) - 1) / span, 2) if span > 0 else None, 'missed_total': sum(h['missed'] for h in hitches),
-           'hitches': hitches, 'source': 'the app\'s display-link ticks (its own frame clock, app time)'}
-    if lid is not None:
-        ser = mo.series(lid)
-        held = []
-        for ch in ('cx', 'cy', 'opacity', 'sx'):
-            vs = [channel_of(v, ch) for _, v in ser]
-            st = [t for t, _ in ser]
-            for i_rest, i_first, i_last in find_moves(st, vs, ch):
-                for k in range(i_first + 1, i_last):
-                    if vs[k] is not None and vs[k - 1] is not None and abs(vs[k] - vs[k - 1]) <= EPS[ch] * 0.2 and \
-                            abs(vs[k + 1] - vs[k]) > EPS[ch] * 0.2:
-                        held.append({'t_s': round(st[k] - mo.t0, 4), 'channel': ch})
-        out['element'] = mo.describe(lid)
-        out['element_held_frames'] = held
     return out
 
 
@@ -643,12 +263,6 @@ class Canvas:
                     o = ((y + yy) * self.w + x0) * 4
                     self.px[o:o + (x1 - x0) * 4] = rgba[(yy * w + (x0 - x)) * 4:(yy * w + (x1 - x)) * 4]
 
-    def line(self, x0, y0, x1, y1, c, wid=1):
-        n = int(max(abs(x1 - x0), abs(y1 - y0))) + 1
-        for i in range(n + 1):
-            x, y = x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n
-            self.rect(int(round(x)) - wid // 2, int(round(y)) - wid // 2, wid, wid, c)
-
     def text(self, x, y, s, c=(0, 0, 0, 255), scale=2):
         for ch in str(s):
             g = FONT.get(ch.lower(), FONT['?'])
@@ -702,10 +316,9 @@ def record_frames(rec_dir):
     return fj, rows
 
 
-def strip(rec_dir, out_png, every_ms=None, count=12, start_ms=None, end_ms=None, cols=None, crop=None, tile_w=None,
-          motion=None, element=None, times=None):
+def strip(rec_dir, out_png, every_ms=None, count=12, start_ms=None, end_ms=None, cols=None, crop=None, tile_w=None, times=None):
     """a contact sheet: the frame on screen at fixed app-time steps, labelled with the time (ms from start_ms). crop = x,y,w,h in
-    points, or an element of a motion export (its bounds over the window, padded). Returns a summary dict."""
+    points. Returns a summary dict."""
     if cols is not None and (not isinstance(cols, int) or isinstance(cols, bool) or not 1 <= cols <= 64):
         raise MotionError('--cols must be an integer from 1 to 64')
     if every_ms is not None and (not math.isfinite(every_ms) or every_ms <= 0):
@@ -716,20 +329,9 @@ def strip(rec_dir, out_png, every_ms=None, count=12, start_ms=None, end_ms=None,
     t_first, t_last = rows[0]['t_ms'], rows[-1]['t_ms']
     if t_last <= t_first and isinstance(fj, dict) and fj.get('window_ms'):
         t_last = t_first + float(fj['window_ms'])   # L4-0231: a still screen (one kept frame) spans the whole recording
-    mo, lid = None, None
-    if motion is not None and element is not None:
-        mo = motion if isinstance(motion, Motion) else Motion(motion)
-        lid = resolve(mo, element)
-    # default window: the element's moves (with --element), else from just before the first changed frame to the last one
+    # default window: from just before the first changed frame to the last one
     a0, b0 = t_first, t_last
-    epoch = _rec_epoch_s(fj, rows)
-    if lid is not None and epoch is not None and start_ms is None and end_ms is None:
-        ms = analyze(mo, lid)
-        if ms:
-            s0 = min(m['start_s'] for m in ms) + mo.t0
-            s1 = max(m['start_s'] + max(m['duration_s'], m.get('settle_s') or 0) for m in ms) + mo.t0
-            a0, b0 = max(t_first, (s0 - epoch) * 1000 - 50), min(t_last, (s1 - epoch) * 1000 + 100)
-    elif len(rows) > 2:
+    if len(rows) > 2:
         a0 = max(t_first, rows[1]['t_ms'] - 17)
     a = a0 if start_ms is None else start_ms
     b = b0 if end_ms is None else end_ms
@@ -757,18 +359,6 @@ def strip(rec_dir, out_png, every_ms=None, count=12, start_ms=None, end_ms=None,
         picks.append((t, rows[j]))
     W, H, _ = png_read(Path(rec_dir) / 'frames' / ('%06d.png' % picks[0][1]['i']))
     scale = int((fj.get('scale') if isinstance(fj, dict) else 1) or 1)
-    if lid is not None:
-        boxes = []
-        for t, _ in picks:
-            v = value_at(mo, lid, epoch + t / 1000.0) if epoch is not None else None
-            if v:
-                boxes.append(v[:4])
-        if boxes:
-            x0 = min(bx[0] for bx in boxes) - 12
-            y0 = min(bx[1] for bx in boxes) - 12
-            x1 = max(bx[0] + bx[2] for bx in boxes) + 12
-            y1 = max(bx[1] + bx[3] for bx in boxes) + 12
-            crop = (x0, y0, x1 - x0, y1 - y0)
     if crop:
         cx, cy, cw, ch = [int(round(v * scale)) for v in crop]
         cx, cy = max(0, cx), max(0, cy)
@@ -823,61 +413,6 @@ def _rec_epoch_s(fj, rows):
     if r.get('present_ns') is None:
         return None
     return r['present_ns'] / 1e9 - r['t_ms'] / 1000.0
-
-
-# ------------------------------------------------------------------------------------------------------------------- plot
-def plot(mo, lid, move, out_png, w=640, h=360):
-    """one move: the samples (dots) and the fitted curve (line), progress against app time"""
-    ser = mo.series(lid)
-    ch = move['channel']
-    t0 = move['start_s'] + mo.t0
-    D = max(move['duration_s'], move.get('settle_s') or 0, 0.05)
-    lo, hi = t0 - 0.1 * D, t0 + 1.25 * D
-    pts = [(t, channel_of(v, ch)) for t, v in ser if v and lo <= t <= hi]
-    a, b = move['from'], move['to']
-    prog = [(t, (v - a) / (b - a)) for t, v in pts]
-    pmin = min([0.0] + [p for _, p in prog]) - 0.05
-    pmax = max([1.0] + [p for _, p in prog]) + 0.08
-    cv = Canvas(w, h)
-    L, R, T, B = 56, 16, 34, 40
-    X = lambda t: L + (t - lo) / (hi - lo) * (w - L - R)
-    Y = lambda p: h - B - (p - pmin) / (pmax - pmin) * (h - T - B)
-    for p in (0.0, 1.0):
-        cv.line(L, Y(p), w - R, Y(p), (210, 210, 210, 255))
-    cv.line(L, h - B, w - R, h - B, (120, 120, 120, 255))
-    cv.line(L, T, L, h - B, (120, 120, 120, 255))
-    cv.text(4, int(Y(1.0)) - 7, '1.0', (90, 90, 90, 255))
-    cv.text(4, int(Y(0.0)) - 7, '0.0', (90, 90, 90, 255))
-    prev = None
-    for i in range(201):
-        t = lo + (hi - lo) * i / 200
-        p = _model(move, t - t0)
-        q = (X(t), Y(p))
-        if prev:
-            cv.line(prev[0], prev[1], q[0], q[1], (230, 80, 40, 255), 2)
-        prev = q
-    for t, p in prog:
-        cv.rect(int(X(t)) - 2, int(Y(p)) - 2, 5, 5, (30, 90, 220, 255))
-    title = '%s %s %s' % (mo.name(lid) or ('#%d' % lid), ch, move['class'])
-    if move.get('curve'):
-        title += ' ' + move['curve']
-    if move.get('spring'):
-        title += ' zeta=%.2f resp=%.3fs' % (move['spring']['damping_ratio'], move['spring']['response_s'])
-    cv.text(8, 8, title[:50], (20, 20, 20, 255))
-    cv.text(L, h - B + 10, 'dur %.0f ms  overshoot %.1f%%  rms %.3f' % (move['duration_s'] * 1000, move['overshoot_pct'],
-                                                                         move['residual_rms']), (20, 20, 20, 255))
-    cv.save(out_png)
-    return str(out_png)
-
-
-def _model(move, dt):
-    if move['class'] == 'spring':
-        s = move['spring']
-        return spring(dt, 2 * math.pi / s['response_s'], s['damping_ratio'])
-    u = _clamp01(dt / move['duration_s']) if move['duration_s'] > 0 else 1.0
-    if move['class'] == 'linear':
-        return u
-    return bezier(u, *move['cubic_bezier'])
 
 
 # ------------------------------------------------------------------------------------------------------------ export copy

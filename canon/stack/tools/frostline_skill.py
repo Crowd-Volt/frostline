@@ -34,15 +34,16 @@ _7. Motion: what moved, how, and whether it stuttered_
 ```sh
 frostline motion start                           # or record --motion / --slowmo
 frostline tap "Show card"; frostline wait --still
-frostline motion stop /tmp/m                     # moved[] labels and ids; next: analyze
-frostline motion analyze /tmp/m --element "Card" --plot /tmp/card.png
-frostline motion timeline /tmp/m --element "Card" --fields cx,cy,opacity
-frostline motion stutter /tmp/m                  # app-clock gaps during main-thread hitches
+frostline motion stop /tmp/m                     # moved[] labels and ids; next: record analyze
+frostline record analyze /tmp/m                  # what moved, most first (a take of record --motion works too)
+frostline record analyze /tmp/m --element "Card" --plot /tmp/card.png
+frostline record analyze /tmp/m --element "Card" --timeline --fields cx,cy,opacity
+frostline record analyze /tmp/m --stutter        # app-clock gaps during main-thread hitches
 ```
 
 - `--element` takes an accessibility label, text or identifier, or a layer id from `motion stop`. Unlabelled layers (script-driven UIs, SwiftUI) show `within`: the nearest labelled ancestor.
-- `analyze` cuts each changing channel (cx, cy, w, h, opacity, sx, sy, rot) into moves and fits each: `linear`, `cubic-bezier` (control points, named when close to a standard curve) or `spring` (damping_ratio, response_s, overshoot_pct), with `duration_s`, `settle_s`, `residual_rms`; `truncated` when the export ended mid-move.
-- Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `stutter` reports. Layers per frame are capped at 2000 (`motion start --layers N`).
+- `record analyze --element` cuts each changing channel (cx, cy, w, h, opacity, sx, sy, rot) into moves and fits each: `linear`, `cubic-bezier` (control points, named when close to a standard curve) or `spring` (damping_ratio, response_s, overshoot_pct), with `duration_s`, `settle_s`, `residual_rms`; `truncated` when the export ended mid-move.
+- Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `--stutter` reports. Layers per frame are capped at 2000 (`motion start --layers N`).
 
 ## guide: test
 

@@ -103,9 +103,6 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 		return result, nil
 	}
 	result.push = grammar.Prog == "frostline state push"
-	if readers := readersOf(grammar.Prog); readers != nil {
-		ctx = withFolderReaders(ctx, readers) // the folder a motion or audio reader is given goes by what that reader opens
-	}
 	if result.add = grammar.Prog == "frostline app add"; result.add {
 		if err := refuseName(args); err != nil {
 			return nil, err

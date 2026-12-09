@@ -99,7 +99,7 @@ class Measure(Box):
         self.assertIn('NOT the app', o['display']['note'])
         self.assertNotIn('fps', ' '.join(o['display']))
         self.assertIn('no Metal layer', o['app_fps']['why'])
-        self.assertIn('motion stutter', o['app_fps']['how'])
+        self.assertIn('record analyze DIR --stutter', o['app_fps']['how'])
 
     def test_why_there_is_no_app_fps(self):
         self.log.write_bytes(b'FLIndiumMetal: device llvmpipe\n')
@@ -111,7 +111,7 @@ class Measure(Box):
         self.log.write_bytes(b'boot line\n')   # statistics on, a SwiftUI app: not "a slow scene"
         o = self.measure(enabled=True)
         self.assertIn('has not drawn with Metal', o['app_fps']['why'])
-        self.assertIn('motion stutter', o['app_fps']['how'])
+        self.assertIn('record analyze DIR --stutter', o['app_fps']['how'])
 
     def test_memory_cpu_and_main_thread(self):
         o = self.measure()

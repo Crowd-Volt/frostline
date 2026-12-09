@@ -17,11 +17,14 @@ import frostline_run_verbs as verbs
 
 
 class Captures:
-    """a fake client: motion stop writes the capture it is given (its content names the session that wrote it), stutter reads
-    it back, analyze writes nothing; a missing capture fails with the host path, as the core's lstat error does"""
+    """a fake client: motion stop writes the capture it is given (its content names the session that wrote it), a multitouch plan
+    or a flow beside it reads it back and writes nothing; a missing capture fails with the host path, as the core's lstat error does"""
 
     def __call__(self, argv: list[str], run_id: str, **_: object) -> dict[str, Any]:
-        verb, action, path = argv[3], argv[4], Path(argv[5])
+        verb, action = argv[3], argv[4]
+        path = Path(next(word for word in argv[5:] if not word.startswith("-")))
+        if path.suffix == ".yaml":
+            path = path.parent  # a flow file in the capture's folder
         if (verb, action) == ("motion", "stop"):
             path.mkdir(parents=True, exist_ok=True)
             (path / "tree-stop.json").write_text(
@@ -70,7 +73,9 @@ class OutputSessions(unittest.TestCase):
         self.assertTrue(
             self.call("sessb", "motion.stop", output="out/tap-motion")["ok"]
         )
-        read = self.call("sessa", "motion.stutter", capture="out/tap-motion")
+        read = self.call(
+            "sessa", "gesture", kind="multitouch", planFile="out/tap-motion"
+        )
         self.assertEqual(
             read["error"], "not-found"
         )  # B's capture is not at A's out/tap-motion
@@ -78,7 +83,9 @@ class OutputSessions(unittest.TestCase):
             self.call("sessa", "motion.stop", output="out/tap-motion")["ok"]
         )
         self.assertTrue(
-            self.call("sessb", "motion.stutter", capture="out/tap-motion")["ok"]
+            self.call("sessb", "gesture", kind="multitouch", planFile="out/tap-motion")[
+                "ok"
+            ]
         )
         for session in (
             "sessa",
@@ -105,7 +112,7 @@ class OutputSessions(unittest.TestCase):
             name = f"legacy{int(planted_after)}"
             (area / name / "cap8b").mkdir(parents=True)
             (area / name / "cap8b" / "tree-stop.json").write_text("sessb")
-            read = self.call(name, "motion.stutter", capture="out/cap8b")
+            read = self.call(name, "gesture", kind="multitouch", planFile="out/cap8b")
             self.assertEqual(read["error"], "not-found")
             (moved,) = (area / "_legacy").glob(name + ".*")
             self.assertEqual(
@@ -122,22 +129,24 @@ class OutputSessions(unittest.TestCase):
     def test_a_call_publishes_only_what_it_wrote(self) -> None:
         saved = self.call("sessa", "motion.stop", output="out/acap")
         self.assertEqual(len(saved["artifacts"]), 1)
-        plotted = self.call(
-            "sessa",
-            "motion.analyze",
-            element="General",
-            capture="out/acap",
-            plot="out/acap",
+        with mock.patch.dict(os.environ, {"FROSTLINE_SESSION": "sessa"}):
+            (verbs.workspace(self.root) / "acap" / "flow.yaml").write_text(
+                "appId: x\n---\n- launchApp\n"
+            )
+        flowed = self.call(
+            "sessa", "test.flow", file="out/acap/flow.yaml", output="out/acap"
         )
-        self.assertTrue(plotted["ok"])
+        self.assertTrue(flowed["ok"])
         self.assertNotIn(
-            "artifacts", plotted
-        )  # analyze wrote no plot: the folder it named is not published again
+            "artifacts", flowed
+        )  # the flow wrote nothing: the folder it named is not published again
         listed = art.list_artifacts(self.root, session="sessa")["artifacts"]
         self.assertEqual(len(listed), 1)
 
     def test_a_failure_names_the_caller_s_files_not_the_host_path(self) -> None:
-        reply = self.call("sessa", "motion.stutter", capture="out/tap-motion/nothing")
+        reply = self.call(
+            "sessa", "gesture", kind="multitouch", planFile="out/tap-motion/nothing"
+        )
         self.assertEqual(reply["error"], "not-found")
         self.assertNotIn(str(self.root), json.dumps(reply))
         self.assertIn("out/tap-motion/nothing/tree-stop.json", reply["message"])

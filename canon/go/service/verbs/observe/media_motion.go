@@ -4,31 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"frostline/api/wire"
-	"frostline/domain/capturefolder"
-	"frostline/domain/motion"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
 
-// motion serves `frostline motion`: start and stop the app's per-frame layer export, and read an export (list, timeline, analyze,
-// stutter). The readers' folder is the tar of the caller's own snapshot; with none they read the caller's last stop, or the live
-// export in the device's frames folder.
+// motion serves `frostline motion`: start and stop the app's per-frame layer export. `frostline record analyze DIR` reads the
+// folder stop writes, on the caller's machine (cli/recordanalyze).
 
 const (
-	motionTextWait   = 15 * time.Second
-	motionLastFolder = "motion-last"
-	motionNext       = "frostline motion start, then the interaction, then frostline motion stop DIR"
+	motionTextWait = 15 * time.Second
+	motionNext     = "frostline motion start, then the interaction, then frostline motion stop DIR"
 )
-
-func isMotionName(name string) bool { return capturefolder.MotionFile(name, false) }
 
 func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Reply, error) {
 	m := v.mediaBegin(c, "motion")
@@ -46,7 +38,7 @@ func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Re
 	case "stop":
 		reply, failed, out = v.motionStop(ctx, m, args)
 	default:
-		reply, failed = v.motionRead(ctx, m, args, action)
+		failed = fail("usage", "motion "+action+" is not an action").With("next", encode("frostline motion --help"))
 	}
 	if out != nil {
 		return *out, nil
@@ -212,117 +204,6 @@ func orderedKeys(raw []byte) []string {
 		}
 	}
 	return keys
-}
-
-// motionRead answers timeline, analyze and stutter from an export.
-func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionArgs, action string) (*object, *service.Failure) {
-	src, f := v.motionSource(ctx, m, a)
-	if f != nil || src == nil {
-		return nil, orNoSession(f)
-	}
-	defer src.close()
-	if err := m.c.Commit(); err != nil {
-		return nil, fail("permission", "motion authorization changed")
-	}
-	mo, dir := src.mo, src.dir
-	if action == "stutter" {
-		var id int64
-		element := deref(a.Element)
-		if element != "" {
-			var err error
-			if id, err = mo.Resolve(element); err != nil {
-				return nil, motionFailure(err)
-			}
-		}
-		period := 0.0
-		out, err := mo.Stutter(id, element != "", period)
-		if err != nil {
-			return nil, motionFailure(err)
-		}
-		reply := newObject()
-		for _, key := range out.Keys() {
-			reply.set(key, out.Raw(key))
-		}
-		return reply.set("ok", true).set("dir", dir).set("hitch_count", out.Count("hitches")), nil
-	}
-	id, err := mo.Resolve(deref(a.Element))
-	if err != nil {
-		return nil, motionFailure(err)
-	}
-	switch action {
-	case "timeline":
-		rows := mo.Timeline(id, int(max(1, intOr(a.Every, 1))))
-		if fields := deref(a.Fields); fields != "" {
-			keep := map[string]bool{}
-			for _, k := range strings.Split(fields, ",") {
-				keep[k] = true
-			}
-			for i, row := range rows {
-				kept := motion.NewObject()
-				for _, key := range row.Keys() {
-					if keep[key] || key == "t" {
-						kept.SetRaw(key, row.Raw(key))
-					}
-				}
-				rows[i] = kept
-			}
-		}
-		return newObject().set("ok", true).set("dir", dir).set("element", mo.Describe(id)).set("time_base", "s from motion start (app clock)").
-			set("samples", len(rows)).set("timeline", rows), nil
-	case "analyze":
-		var channels []string
-		if ch := deref(a.Channel); ch != "" {
-			channels = strings.Split(ch, ",")
-		}
-		moves, err := mo.Analyze(id, channels)
-		if err != nil {
-			return nil, motionFailure(err)
-		}
-		reply := newObject().set("ok", true).set("dir", dir).set("element", mo.Describe(id)).set("moves", moves)
-		if len(moves) == 0 {
-			reply.set("note", "this element did not move in the export").set("next", "frostline look   (the label of an element that moves), then frostline motion analyze LABEL "+dir)
-		}
-		if plot := deref(a.Plot); plot != "" && len(moves) > 0 {
-			png, err := mo.Plot(id, motion.PlotPick(moves))
-			if err != nil {
-				return nil, motionFailure(err)
-			}
-			if f := m.sendBytes("plot", png); f != nil {
-				return nil, f
-			}
-			reply.set("plot", plot)
-		}
-		return reply, nil
-	}
-	return nil, fail("usage", "motion "+action+" is not an action").With("next", encode("frostline motion --help"))
-}
-
-func motionFailure(err error) *service.Failure {
-	var bad *motion.Error
-	var none *motion.ErrNoExport
-	switch {
-	case errors.As(err, &none):
-		return fail("usage", err.Error())
-	case errors.As(err, &bad):
-		return fail("usage", err.Error()).With("next", encode("frostline look   (the labels to name)"))
-	}
-	return fail("device-failed", err.Error())
-}
-
-// sendBytes gives the caller a file under the argument's name.
-func (m *mediaCall) sendBytes(name string, body []byte) *service.Failure {
-	if m.c.Artifact == nil || m.logs.Seal == nil {
-		return fail("device-failed", "this call cannot deliver a file")
-	}
-	file, err := m.logs.Seal("frostline-media", bytes.NewReader(body), int64(len(body)))
-	if err != nil {
-		return fail("device-failed", "could not make the file")
-	}
-	defer func() { _ = file.Close() }()
-	if err := m.c.Artifact(wire.Artifact{Name: wire.SlotName(name), Kind: wire.ArtifactFile, Size: int64(len(body)), Mode: 0o644}, file); err != nil {
-		return fail("device-failed", "could not deliver the file")
-	}
-	return nil
 }
 
 // motionNative is the motion verb: one handler serves the action its first argument names. The readers read; start, stop and

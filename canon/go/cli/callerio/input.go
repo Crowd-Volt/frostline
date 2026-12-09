@@ -157,13 +157,6 @@ func archiveTree(ctx context.Context, root *os.Root, writer *tar.Writer, strict 
 		if count > maxTreeEntries || strings.Count(name, "/")+1 > maxTreeDepth {
 			return errInputLimit
 		}
-		if readers := readersFrom(ctx); readers != nil && !readers.opens(name, entry.IsDir()) {
-			count--
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil // a capture folder goes by what its readers open
-		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			target, err := root.Readlink(name)
 			if err != nil {
@@ -202,7 +195,7 @@ func archiveFile(ctx context.Context, root *os.Root, writer *tar.Writer, name st
 	if err != nil {
 		return err
 	}
-	if strict && info.Mode().Perm() == 0o600 && readersFrom(ctx) == nil {
+	if strict && info.Mode().Perm() == 0o600 {
 		return privateRefusal(ctx, name)
 	}
 	header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: int64(info.Mode().Perm()), Size: info.Size(), Format: tar.FormatPAX}

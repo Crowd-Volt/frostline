@@ -130,7 +130,9 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   native-scale picture (`--scale`, `--zoom`) needs a running clock; commands that read the screen to act (`tap LABEL`,
   `type`, `key back`) are refused. The box's own copies of
   stepped frames are temporary: pass `--out DIR` to keep them. `record`, `d.watch` and `d.motion` capture animations
-  without freezing (real time; frames can drop). The first freeze, step or time-scale change after a few seconds of
+  without freezing (real time; frames can drop). `frostline record analyze DIR` reads a capture's layer export on your
+  own machine (what moved, `--element LABEL` curve fits, `--stutter`, `--timeline`); `motion analyze|stutter|timeline`
+  and `d.motion.analyze|stutter|timeline` were removed and answer with it. The first freeze, step or time-scale change after a few seconds of
   untouched time answers about 1 s later: the device's waits first leave their 1 s idle slices. The frozen moment
   is the same.
 - **Profiles.** `up --profile warm` (default) starts the keyboard service after the first screen; `lean` leaves it until

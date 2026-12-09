@@ -4,8 +4,6 @@ type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
-type MotionChannel = "cx" | "cy" | "w" | "h" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot";
-type MotionField = "t" | "x" | "y" | "w" | "h" | "cx" | "cy" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot" | "tx" | "ty" | "hidden" | "gone";
 type Point = { x: number; y: number };
 type GesturePlan = { fingers: GestureFingers; frame_ms?: number; semantics?: "frames" | "xctest" } | GestureFingers;
 type GestureSample = { t: number; x: number; y: number } | [number, number, number];
@@ -65,7 +63,7 @@ interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
 interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
-interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moved?: { id: number; label?: string; activity: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 interface FrostlineMotionCapture extends FrostlineMotion { capture: string }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
 interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
@@ -96,11 +94,6 @@ type FrameFreezeOptions = { hz?: number };
 type FrameStepOptions = { count?: number; hz?: number; output?: string };
 type MotionStartOptions = { layers?: number; frames?: number; maxMiB?: number };
 type MotionStopOptions = { output?: string; maxMiB?: number };
-type MotionAnalyzeArguments = { element: string; capture?: string | { capture: string }; channel?: MotionChannel; plot?: string };
-type MotionAnalyzeOptions = { capture?: string | { capture: string }; channel?: MotionChannel; plot?: string };
-type MotionStutterOptions = { capture?: string | { capture: string }; element?: string };
-type MotionTimelineArguments = { element: string; capture?: string | { capture: string }; every?: number; fields?: MotionField[] };
-type MotionTimelineOptions = { capture?: string | { capture: string }; every?: number; fields?: MotionField[] };
 type NetProbeArguments = { url: string; timeout?: number };
 type NetProbeOptions = { timeout?: number };
 type NetForwardOptions = { port: number; to?: string; end?: boolean };
@@ -191,9 +184,6 @@ interface FrostlineFrameNamespace {
 interface FrostlineMotionNamespace {
   start(options?: MotionStartOptions): FrostlineMotion;
   stop(options?: MotionStopOptions): FrostlineMotionCapture;
-  analyze(element: MotionAnalyzeArguments | string, options?: MotionAnalyzeOptions): FrostlineMotion;
-  stutter(options?: MotionStutterOptions): FrostlineMotion;
-  timeline(element: MotionTimelineArguments | string, options?: MotionTimelineOptions): FrostlineMotion;
 }
 
 interface FrostlineNetNamespace {

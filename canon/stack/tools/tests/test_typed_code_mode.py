@@ -239,39 +239,6 @@ class TypedBroker(unittest.TestCase):
                 ["motion", "stop", str(self.root / "out/.code/_none/typed-1-motion")],
             ),
             (
-                "motion.analyze",
-                "drive",
-                {"element": "Card", "capture": "input/motion"},
-                [
-                    "motion",
-                    "analyze",
-                    str(self.root / "input/motion"),
-                    "--element=Card",
-                ],
-            ),
-            (
-                "motion.stutter",
-                "drive",
-                {"capture": "input/motion"},
-                [
-                    "motion",
-                    "stutter",
-                    str(self.root / "input/motion"),
-                ],
-            ),
-            (
-                "motion.timeline",
-                "drive",
-                {"element": "Card", "every": 2, "capture": "input/motion"},
-                [
-                    "motion",
-                    "timeline",
-                    str(self.root / "input/motion"),
-                    "--element=Card",
-                    "--every=2",
-                ],
-            ),
-            (
                 "net.probe",
                 "drive",
                 {"url": "https://example.test"},

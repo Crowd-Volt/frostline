@@ -156,6 +156,10 @@ func TestTheBrokerReadsOneOfTwoAnswers(t *testing.T) {
 		{report: Report{Verdict: Refused, Diagnostics: []Diagnostic{{Line: 1, Column: 3, Code: "TS2", Message: "no lok.", Accepted: "d.look()"}}},
 			want: `{"refused":{"error":"type","message":"1 type error, so nothing ran: script.ts(1,3): no lok. Accepted: d.look()","next":"` + skipHint +
 				`","accepted":"d.look()","typecheck":"refused","diagnostics":[{"code":"TS2","message":"no lok.","accepted":"d.look()","line":1,"column":3}]}}`},
+		{report: Report{Verdict: Refused, Diagnostics: []Diagnostic{{Line: 1, Column: 10, Code: "TS2339", Message: "no analyze.", DidYouMean: "frostline record analyze CAPTURE"}}},
+			want: `{"refused":{"error":"type","message":"1 type error, so nothing ran: script.ts(1,10): no analyze. It was removed from Code Mode: ` +
+				"run `frostline record analyze CAPTURE` in a shell" + `","next":"` + skipHint +
+				`","typecheck":"refused","diagnostics":[{"code":"TS2339","message":"no analyze.","did_you_mean":"frostline record analyze CAPTURE","line":1,"column":10}]}}`},
 	} {
 		got, err := tc.report.Broker("ts")
 		if err != nil || string(got) != tc.want {

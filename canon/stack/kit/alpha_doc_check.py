@@ -71,13 +71,18 @@ RN_VERBS = {
     'down': (set(), set()), 'status': (set(), set()), '_rn-adapter': (set(), set()),
 }
 RN_VERBS['_rn-push'] = RN_VERBS.pop('push')
+# `frostline record analyze PATH` is Go too (go/cli/recordanalyze, a take read on the caller's machine): the same two sets
+RECORD_ANALYZE = ({'--element', '--channel', '--plot', '--fields', '--every', '--top'}, {'--stutter', '--timeline'})
 
 
 def _rn(args):
     if not args or args[0] not in RN_VERBS:
         return 'rn takes one of: %s' % ', '.join(RN_VERBS)
-    valued, switches = RN_VERBS[args[0]]
-    rest = iter(args[1:])
+    return _options('rn ' + args[0], args[1:], *RN_VERBS[args[0]])
+
+
+def _options(verb, args, valued, switches):
+    rest = iter(args)
     for word in rest:
         name, has_value = word.split('=', 1)[0], '=' in word
         if not word.startswith('--'):
@@ -86,7 +91,7 @@ def _rn(args):
             if not has_value and next(rest, None) is None:
                 return '%s needs a value' % name
         elif name not in switches:
-            return 'rn %s has no option %s' % (args[0], name)
+            return '%s has no option %s' % (verb, name)
     return None
 
 
@@ -218,6 +223,8 @@ class CLI:
         if not toks or toks[0] in ('--version', 'version', '--help', '-h', '--help-all'):
             return None
         cmd = toks[0]
+        if toks[:2] == ['record', 'analyze']:   # the Go front reads a take itself: its words are go/cli/recordanalyze's
+            return _options('record analyze', toks[2:], *RECORD_ANALYZE)
         if cmd in FRONT_ONLY:   # the Go front answers these itself: the Python parser has no grammar for them
             return FRONT_ONLY[cmd](toks[1:])
         if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line

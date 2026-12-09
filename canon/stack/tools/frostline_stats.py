@@ -147,7 +147,7 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
         return dict(base, fps=None, why='frame statistics are on, but this app has not drawn with Metal (no Metal layer line in its '
                     'log): a UIKit / SwiftUI app has no frame counter here. display.screen_changes_per_s below is what the screen '
                     'showed, not the app\'s frame rate',
-                    how='frostline record --motion DIR, then frostline motion stutter DIR   (the app\'s display-link rate)')
+                    how='frostline record DIR --motion, then frostline record analyze DIR --stutter   (the app\'s display-link rate)')
     if enabled or earlier.get('lines'):
         return dict(base, fps=None, why='frame statistics are on, but the app presented fewer than %d Metal frames in these %g s '
                     '(under %.1f a second): a still or very slow scene' % (FRAMESTATS_WINDOW, seconds, FRAMESTATS_WINDOW / max(seconds, 0.001)),
@@ -157,7 +157,7 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
                     'FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_FRAMESTATS=0)', how=how)
     return dict(base, fps=None, why='no Metal layer in this app\'s log: a UIKit / SwiftUI app has no frame counter here. '
                 'display.screen_changes_per_s below is what the screen showed, not the app\'s frame rate',
-                how='frostline record --motion DIR, then frostline motion stutter DIR   (the app\'s display-link rate)')
+                how='frostline record DIR --motion, then frostline record analyze DIR --stutter   (the app\'s display-link rate)')
 
 
 def rates(a, b, seconds):

@@ -205,33 +205,14 @@ class MotionArgs:
     action: str | None = flag(
         None,
         "action",
-        choices=("start", "stop", "timeline", "analyze", "stutter"),
-        help="start or stop the export, or read it: timeline, analyze, stutter",
+        choices=("start", "stop"),
+        help="start or stop the export",
     )
     dir: str | None = flag(
         None,
         "dir",
         nargs="?",
-        help="the export directory (stop writes it; the others read it; default: the last stop)",
-    )
-    element: str | None = flag(
-        None,
-        "--element",
-        help="a label (accessibility label, text or identifier) or a layer id from motion analyze",
-    )
-    channel: str | None = flag(
-        None,
-        "--channel",
-        help="analyze: only these, comma separated: cx,cy,w,h,opacity,eff_opacity,sx,sy,rot",
-    )
-    plot: str | None = flag(
-        None,
-        "--plot",
-        help="analyze: write the largest move (samples and fitted curve) as a PNG here",
-    )
-    every: int = flag(1, "--every", convert=int, help="timeline: every Kth sample")
-    fields: str | None = flag(
-        None, "--fields", help="timeline: only these fields (comma separated)"
+        help="stop: where to write the export (frostline record analyze DIR reads it)",
     )
     layers: int = flag(
         2000,
@@ -259,13 +240,11 @@ MOTION = Command[MotionArgs, Host, Result](
     args_type=MotionArgs,
     handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="per-element motion: what moved, timelines, curve fits, stutter (the app's per-frame layer export)",
+    summary="start and stop the app's per-frame layer export (frostline record analyze DIR reads it)",
     examples=(
         "frostline motion start",
         "frostline motion stop /tmp/motion",
-        'frostline motion analyze /tmp/motion --element "Card" --plot /tmp/curve.png',
-        'frostline motion timeline /tmp/motion --element "Card" --fields cx,cy,opacity',
-        "frostline motion stutter /tmp/motion",
+        'frostline record analyze /tmp/motion --element "Card"',
     ),
 )
 

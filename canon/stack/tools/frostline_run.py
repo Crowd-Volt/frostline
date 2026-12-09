@@ -1151,14 +1151,6 @@ class Broker:
             raise MalformedCall('artifacts takes the action list or read')
         raise ValueError('expected artifacts.list options or artifacts.read ID and range')
 
-    def _motion_reference(self, root: Path) -> Path:
-        # This index is private to the caller area and the selected device.
-        key = hashlib.sha256((SESSION.run_session() + '/' + (self.device or '')).encode()).hexdigest()
-        workspace = root / ART.WORKSPACE
-        if workspace.resolve() != workspace:
-            raise ValueError('motion workspace cannot use symlinks')
-        return workspace / f'.motion-last-{key}'
-
     @staticmethod
     def _expect_timeout(met: object, given: object) -> None:
         """a met expectation says which timeout it had (the default is not in the script) and, past half of it, that it was slow"""
@@ -1185,15 +1177,6 @@ class Broker:
         options = VERBS.normalized(name, args.get('args', {}), admin=rec is None or AUTH.is_admin(rec))
         root = artifact_root(rec, state_dir())
         motion = options['pos'][0] if name == 'motion' and options['pos'] else None
-        if motion in ('analyze', 'stutter', 'timeline') and len(options['pos']) == 1:
-            reference = self._motion_reference(root)
-            try:
-                with os.fdopen(os.open(reference, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8') as saved:
-                    capture = saved.read(241)
-            except FileNotFoundError:
-                return self._reject(name, seq, started, 'No motion capture on this device yet. Call d.motion.stop() first.',
-                                    error='not-found', terminal=False)
-            options['pos'].append(capture)
         route, argv = translate(name, options, root, rec, self.device)
         flags = options.get('flags', {})
         screen = route.get('screen')
@@ -1279,24 +1262,8 @@ class Broker:
                     # Some verbs write only when they have new evidence, e.g. optional plots: publish only what this call wrote
                     if name in ('screenshot', 'record', 'report') or source.exists() and written_stamp(source) != before[source]:
                         handles.append(ART.publish(root, source, kind, self.run_id, session=SESSION.run_session(), limit=publish_limit))
-                if motion == 'stop' and handles:
-                    reference = self._motion_reference(root)
-                    reference.parent.mkdir(mode=0o700, exist_ok=True)
-                    fd, staged_name = tempfile.mkstemp(dir=reference.parent)
-                    staged_path = Path(staged_name)
-                    try:
-                        with os.fdopen(fd, 'w', encoding='utf-8') as staged:
-                            staged.write(options['pos'][1])
-                        staged_path.replace(reference)
-                    finally:
-                        staged_path.unlink(missing_ok=True)
         kept = {'artifact': handles[0], 'artifacts': handles} if handles else {}
         self._expect_image(reply)
-        if 'no motion export in' in str(reply.get('message')):   # say where it looked, by the capture's name, and what is there
-            capture = options['pos'][1]
-            held = sorted(Path(artifact_path(root, capture)).glob('*'))[:6] if Path(artifact_path(root, capture)).is_dir() else []
-            reply.update(error='not-found', message=f'no motion export in {capture} ' + ('holds ' + ', '.join(p.name for p in held)
-                         if held else 'is missing or empty') + '. d.motion.stop() writes one; the readers take its capture, or the last stop')
         if not reply.get('ok'):
             error = reply.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):

@@ -190,11 +190,6 @@ VERBS = {
         "drive",
         ["W", "PO"],
         {
-            "--element": "W",
-            "--channel": "W",
-            "--plot": "PO",
-            "--every": "N",
-            "--fields": "W",
             "--layers": "W",
             "--frames": "W",
             "--mb": "N:2048",

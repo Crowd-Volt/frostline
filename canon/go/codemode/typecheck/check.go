@@ -73,7 +73,7 @@ type Surface struct {
 	// signature, each "" when there is none.
 	Meant        func(namespace, name string) (call, accepted string)
 	Declarations string   // fl.check.d.ts
-	Methods      []string // tap, motion.analyze, ...
+	Methods      []string // tap, motion.stop, ...
 	Helpers      []string // the fl members
 	LiteralTypes []string // the named unions of literals
 }
@@ -200,6 +200,9 @@ func (r *Report) Broker(lang string) ([]byte, error) {
 			message += fmt.Sprintf(": script.%s(%d,%d): %s", extension(lang), first.Line, first.Column, first.Message)
 			if accepted = first.Accepted; accepted != "" {
 				message = strings.TrimSuffix(message, ".") + ". Accepted: " + accepted
+			}
+			if strings.HasPrefix(first.DidYouMean, "frostline ") { // a method removed from Code Mode whose job a command does
+				message = strings.TrimSuffix(message, ".") + ". It was removed from Code Mode: run `" + first.DidYouMean + "` in a shell"
 			}
 		}
 		answer.Refused = &refusal{Error: "type", Message: message, Next: skipHint, Accepted: accepted, Typecheck: Refused,

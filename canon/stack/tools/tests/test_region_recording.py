@@ -17,8 +17,21 @@ import frostline_motion as motion
 import frostline_record as record
 import frostline_region_record as region
 import frostline_run as run
+import record_analyze_front
 from test_flow_maestro import F
 from test_goru_containment import _worker
+
+
+def setUpModule() -> None:
+    """record --element reads the region's moves with `record analyze`: the Go analyzer, built for this test process"""
+    built = record_analyze_front.front()
+    if built is None:
+        raise unittest.SkipTest(
+            "no Go toolchain to build record analyze (the region's moves)"
+        )
+    patcher = mock.patch.object(region, "FRONT", built)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def card_capture(folder: Path, scale: int = 1, first_frame: int = 0) -> motion.Motion:
@@ -140,17 +153,14 @@ class Regions(unittest.TestCase):
     def test_rect_tracks_a_layer_first_seen_after_the_take_starts(self) -> None:
         export = card_capture(self.raw, first_frame=3)
         rect = (12, 9, 82, 32)
-        with mock.patch.object(motion, "analyze", wraps=motion.analyze) as analyze:
-            take = region.crop_take(self.raw, self.crop, rect=rect, export=export)
-            export_ = motion.Motion(self.raw)
-            explicit = {
-                "moves": motion.analyze(
-                    export_,
-                    motion.resolve(export_, "#42"),
-                    ["cx", "cy", "w", "h", "opacity"],
-                )
-            }
-        self.assertEqual(analyze.call_count, 2)
+        take = region.crop_take(self.raw, self.crop, rect=rect, export=export)
+        explicit = region.analyzed(
+            motion.Motion(self.raw),
+            "--element",
+            "#42",
+            "--channel",
+            "cx,cy,w,h,opacity",
+        )
         track = take["region"]
         self.assertEqual(track["layer"], 42)
         self.assertNotIn("no_track_reason", track)
@@ -205,14 +215,54 @@ class Regions(unittest.TestCase):
         )
 
     def test_rect_reports_when_a_track_has_no_measurable_move(self) -> None:
-        export = card_capture(self.raw)
+        card_capture(self.raw)
+        events = [
+            json.loads(line)
+            for line in (self.raw / "motion.jsonl").read_text().splitlines()
+        ]
+        for event in events:  # the card moves 0.1 pt once and rests
+            if event["k"] == "F" and event["n"] >= 1:
+                event["ch"] = (
+                    [[42, 10.1, 16, 8, 8, 1, 1, 1, 1, 0, 0, 0, 0]]
+                    if event["n"] == 1
+                    else []
+                )
+        (self.raw / "motion.jsonl").write_text(
+            "\n".join(json.dumps(event) for event in events)
+        )
         _, rows = motion.record_frames(self.raw)
-        first = export.changes[42][0][1]
-        export.changes[42] = [(0, first), (1, (first[0] + 0.1, *first[1:]))]
-        track = region.rect_motion(export, (0, 0, 128, 64), 10.0, rows)
+        track = region.rect_motion(motion.Motion(self.raw), (0, 0, 128, 64), 10.0, rows)
         self.assertEqual(track["moves"], [])
         self.assertEqual(track["tracking_gaps"], 0)
         self.assertIn("no measurable move", track["no_track_reason"])
+
+    def test_a_missing_front_fails_the_take_and_names_it(self) -> None:
+        """root 12-08: record --element never drops its moves silently: no analyzer is a refusal that names the missing front"""
+        export = card_capture(self.raw)
+        missing = self.path / "no-front"
+        with mock.patch.object(region, "FRONT", missing):
+            with self.assertRaises(region.RegionError) as caught:
+                region.crop_take(
+                    self.raw, self.crop, element="fixture.card", export=export
+                )
+        self.assertEqual(caught.exception.code, "unsupported")
+        self.assertIn(str(missing), str(caught.exception))
+        self.assertIn("frostline update", str(caught.exception))
+
+    def test_a_refusing_front_fails_the_take_with_its_message(self) -> None:
+        export = card_capture(self.raw)
+        refusing = self.path / "refusing-front"
+        refusing.write_text(
+            '#!/bin/sh\necho \'{"ok": false, "message": "the export broke"}\'\nexit 2\n'
+        )
+        refusing.chmod(0o755)
+        with mock.patch.object(region, "FRONT", refusing):
+            with self.assertRaises(region.RegionError) as caught:
+                region.crop_take(
+                    self.raw, self.crop, element="fixture.card", export=export
+                )
+        self.assertEqual(caught.exception.code, "tracking")
+        self.assertIn("the export broke", str(caught.exception))
 
     def test_native_strip_budget_is_checked_before_decoding_and_fixed_region_validates(
         self,

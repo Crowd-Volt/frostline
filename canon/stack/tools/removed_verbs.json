@@ -661,6 +661,61 @@
    "use": "status",
    "note": "`frostline status` reports the capture"
   },
+  "motion analyze": {
+   "pr": 2377,
+   "ruling": "one animation API; the Go analyzer reads a take on the caller's machine as `record analyze`, the Python analyzer is gone",
+   "use": "record analyze",
+   "rewrite": {
+    "valued": ["--channel", "--deadline", "--element", "--every", "--fields", "--frames", "--layers", "--max-mb", "--mb", "--plot"],
+    "flags": {
+     "--deadline": null,
+     "--every": "",
+     "--fields": "",
+     "--frames": null,
+     "--layers": null,
+     "--max-mb": null,
+     "--mb": null
+    }
+   }
+  },
+  "motion stutter": {
+   "pr": 2377,
+   "ruling": "one animation API; the Go analyzer reads a take on the caller's machine as `record analyze`, the Python analyzer is gone",
+   "use": "record analyze",
+   "rewrite": {
+    "add": ["--stutter"],
+    "valued": ["--channel", "--deadline", "--element", "--every", "--fields", "--frames", "--layers", "--max-mb", "--mb", "--plot"],
+    "flags": {
+     "--channel": "",
+     "--deadline": null,
+     "--every": "",
+     "--fields": "",
+     "--frames": null,
+     "--layers": null,
+     "--max-mb": null,
+     "--mb": null,
+     "--plot": ""
+    }
+   }
+  },
+  "motion timeline": {
+   "pr": 2377,
+   "ruling": "one animation API; the Go analyzer reads a take on the caller's machine as `record analyze`, the Python analyzer is gone",
+   "use": "record analyze",
+   "rewrite": {
+    "add": ["--timeline"],
+    "valued": ["--channel", "--deadline", "--element", "--every", "--fields", "--frames", "--layers", "--max-mb", "--mb", "--plot"],
+    "flags": {
+     "--channel": "",
+     "--deadline": null,
+     "--frames": null,
+     "--layers": null,
+     "--max-mb": null,
+     "--mb": null,
+     "--plot": ""
+    }
+   }
+  },
   "motion status": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
@@ -1900,7 +1955,10 @@
   "device.posture": null,
   "net.record": null,
   "net.replay": null,
-  "test.artifacts": "artifacts.list"
+  "test.artifacts": "artifacts.list",
+  "motion.analyze": "frostline record analyze CAPTURE --element LABEL",
+  "motion.stutter": "frostline record analyze CAPTURE --stutter",
+  "motion.timeline": "frostline record analyze CAPTURE --element LABEL --timeline"
  },
  "fl": {
   "wait_until": "d.wait(predicate, {timeout})",
