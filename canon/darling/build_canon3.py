@@ -85,7 +85,10 @@ SERVER_HEADERS = {f for f in HEADERS if f.startswith(SERVER)}
 # canon4.7 (D37/D38): a private libsystem_kernel header that the canon tree's own sources include by relative path
 # ("../common/frostline_diag.h"). It is not on any plan -I path, so only the changed units that include it see it.
 LOCAL_HEADERS = {KERNEL + 'emulation/src/common/frostline_diag.h',
-                 KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h'}   # lab 3 v32 0212 (quoted include beside the xattr units)
+                 KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h',   # lab 3 v32 0212 (quoted include beside the xattr units)
+                 # D328 (0308): struct kqueue gains fields at its end. Only units the series changes (so rebuilt) read past the
+                 # old end (kqueue.c allocates it; kqueue.c and knote.c use the new fields). Units kept from the plan use it by pointer.
+                 LIBKQ + 'src/common/private.h'}
 
 
 def same_as_plan(rel):

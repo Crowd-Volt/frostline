@@ -1,0 +1,290 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 9 Dec 2026 00:11:53 +0000
+Subject: [PATCH] fix(libkqueue): a deleted knote stays allocated while a
+ waiting thread may still copy it out (D328)
+
+kevent_wait() fills a per-thread array of epoll events whose data are knote pointers, without the kqueue lock. A
+thread that deletes one of those knotes meanwhile queues it on kq_tofree, and the next thread to pass kqueue_cleanup()
+frees it, so the waiter that took it from epoll_wait() then read freed memory in copyout (and could deliver a stale
+udata). One changelist that adds a ready registration and deletes it, with other threads waiting on the kqueue, is
+enough: the add makes the waiters' epoll_wait return the knote before the delete runs.
+Now a knote is freed only once every thread that was waiting when it was deleted has left. The waiting threads are
+counted by generation, under the kqueue lock (kqueue_wait_enter/leave): knotes deleted in the current generation wait
+on kq_tofree, those of the previous one on kq_tofree_old. When no thread of the previous generation is left,
+kqueue_cleanup() frees kq_tofree_old, moves kq_tofree there and starts a new generation; with no thread waiting at
+all it frees both. kqueue_cleanup() also runs right after each changelist, under the same lock: before, a call that
+never waits (KEVENT_FLAG_ERROR_EVENTS, as libdispatch registers, or no eventlist) left its deleted knotes queued until
+some later call waited, which on a kqueue only driven that way was never. Copyout skips a knote deleted or disabled
+after epoll_wait() returned it. kqueue_atfork() resets the counts, as upstream does; nothing in Darling calls
+kqueue_atfork() today (libkqueue is not fork-aware), so that line is upstream's shape kept for when it is wired.
+kqueue_free() frees both lists unconditionally (no reference, so no waiter), after filter_unregister_all(), which
+queues knotes there too (they leaked before).
+This lands after D327: on its own, a single thread that sends EV_ENABLE to an enabled EVFILT_USER knote and then
+deletes it leaves the knote's first eventfd in the epoll set, and copyout reads the freed knote; no waiter count can
+cover that, and D327 closes it.
+A thread blocked in kevent_wait() on a quiet kqueue still keeps every knote deleted after it entered (about 16 KB
+each): no count can tell which of them it holds. That is reported on stderr (d328-kqueue-pending, from 4096 knotes,
+at each doubling per kqueue, and process-wide the first 8 times, then at powers of two).
+
+Evidence: host test run_libkqueue_deleted_knote_test.sh (the tree's libkqueue common/ and Linux filters built for the
+host in DARLING mode; 4 threads waiting in kevent64 while the main thread sends add-then-delete changelists for a
+readable pipe, then for an EVFILT_USER knote with its trigger), two runs per arm, MEASURED:
+- before (D01..D317 + D319, and also D01..D317 alone), the AddressSanitizer build reported heap-use-after-free in
+  linux_kevent_copyout (platform.c), the knote freed by another waiter's kqueue_cleanup;
+- upstream's form (free only when no thread waits): no use after free, but the build without AddressSanitizer
+  peaked at 466-979 MB over 300000 EVFILT_USER changelists (7 runs), against 26-87 MB now (7 runs, the higher
+  ones on a loaded host); the test's bound is 256 MB;
+- KEVENT_FLAG_ERROR_EVENTS add-then-delete with no waiter: 302-303 MB after 20000 changelists before the
+  post-changelist cleanup, 1 MB after (bound 64 MB);
+- the single-thread re-enable sequence: heap-use-after-free on D328 without D327, clean on D327 + D328;
+- after: PASS in all modes, under the bounds, and one thread blocked on a quiet kqueue is reported.
+
+Origin: darlinghq/darling-libkqueue b0533c3 (Lubos Dolezel, 2026-11-06): the waiter count, the copyout skip and the
+fork reset. Freeing by generation instead of when no thread waits, the post-changelist cleanup, the stderr report
+and the kqueue_free() changes are ours (D328 review and security read). Found by the D319 review (code reading),
+reproduced here before porting.
+---
+ src/external/libkqueue/src/common/kevent.c  | 14 ++++
+ src/external/libkqueue/src/common/knote.c   |  1 +
+ src/external/libkqueue/src/common/kqueue.c  | 77 +++++++++++++++++++--
+ src/external/libkqueue/src/common/private.h | 14 ++++
+ src/external/libkqueue/src/linux/platform.c |  8 +++
+ 5 files changed, 110 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index 92721bf..82e6291 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -550,6 +550,7 @@ kevent64_impl(int kqfd, const struct kevent64_s *changelist, int nchanges,
+     struct timespec timeout_zero = { 0, 0 };
+     int rv = 0;
+     int ret = 0;
++    unsigned int wait_gen; /* D328 */
+ #ifndef NDEBUG
+     static unsigned int _kevent_counter = 0;
+     unsigned int myid = 0;
+@@ -584,6 +585,9 @@ kevent64_impl(int kqfd, const struct kevent64_s *changelist, int nchanges,
+     if (nchanges > 0) {
+         kqueue_lock(kq);
+         rv = kevent_copyin(kq, changelist, nchanges, eventlist, nevents);
++        /* D328: reclaim here too, not only after a wait: a call that never waits (KEVENT_FLAG_ERROR_EVENTS, no
++           eventlist, or an error event) left its deleted knotes queued for good when no other call waited. */
++        kqueue_cleanup(kq);
+         kqueue_unlock(kq);
+         dbg_printf("(%u) changelist: rv=%d", myid, rv);
+         if (rv < 0)
+@@ -607,10 +611,20 @@ kevent64_impl(int kqfd, const struct kevent64_s *changelist, int nchanges,
+     if ((flags & KEVENT_FLAG_ERROR_EVENTS) == 0 && nevents > 0) {
+         const struct timespec* ts = (flags & KEVENT_FLAG_IMMEDIATE) ? (&timeout_zero) : timeout;
+ again:
++        /*
++         * D328: the events kevent_wait() returns point at knotes, and it runs without the kqueue lock. Another thread
++         * may delete one of them before we copy it out, so a knote queued for freeing is reclaimed only once every
++         * thread that was waiting when it was deleted has left (kqueue_cleanup).
++         */
++        kqueue_lock(kq);
++        wait_gen = kqueue_wait_enter(kq);
++        kqueue_unlock(kq);
++
+         rv = kqops.kevent_wait(kq, nevents, ts);
+         dbg_printf("kqops.kevent_wait returned %d", rv);
+ 
+         kqueue_lock(kq);
++        kqueue_wait_leave(kq, wait_gen);
+         if (fastpath(rv > 0)) {
+             rv = kqops.kevent_copyout(kq, rv, eventlist, nevents);
+             ret += rv;
+diff --git a/src/external/libkqueue/src/common/knote.c b/src/external/libkqueue/src/common/knote.c
+index a328f80..3f46333 100644
+--- a/src/external/libkqueue/src/common/knote.c
++++ b/src/external/libkqueue/src/common/knote.c
+@@ -62,6 +62,7 @@ knote_release(struct knote *kn)
+         if (/*kn->kn_flags & KNFL_KNOTE_DELETED*/ 1) {
+             dbg_printf("freeing knote at %p (delayed)", kn);
+             LIST_INSERT_HEAD(&kn->kn_kq->kq_tofree, kn, kn_entries2free);
++            kn->kn_kq->kq_tofree_n++; /* D328 */
+             kn->kev.filter = EVFILT_DROP;
+         } else {
+             dbg_puts("this should never happen");
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index d0526c1..3a27e4d 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -21,6 +21,7 @@
+ #include <stdio.h>
+ #include <sys/types.h>
+ #include <string.h>
++#include <limits.h>
+ 
+ #include "private.h"
+ 
+@@ -110,15 +111,77 @@ kqueue_cmp(struct kqueue *a, struct kqueue *b)
+ }
+ #endif
+ 
+-void kqueue_cleanup(struct kqueue* kq)
++static unsigned int kqueue_free_list(struct knt2free* list)
+ {
+     struct knote *next, *tmp;
+-    for (next = kq->kq_tofree.lh_first; next != NULL; next = tmp)
++    unsigned int n = 0;
++
++    for (next = list->lh_first; next != NULL; next = tmp)
+     {
+         tmp = next->kn_entries2free.le_next;
+         free(next);
++        n++;
++    }
++    LIST_INIT(list);
++    return n;
++}
++
++/* D328: called with the kqueue locked, before kevent_wait(); returns the generation to hand to kqueue_wait_leave() */
++unsigned int kqueue_wait_enter(struct kqueue* kq)
++{
++    unsigned int gen = kq->kq_gen & 1;
++
++    kq->kq_waiters[gen]++;
++    return gen;
++}
++
++void kqueue_wait_leave(struct kqueue* kq, unsigned int gen)
++{
++    kq->kq_waiters[gen]--;
++}
++
++/*
++ * D328: called with the kqueue locked. A knote on kq_tofree_old was deleted before the last generation change, when
++ * only threads of the previous generation could be waiting; once none is left, nothing can hold a pointer to it.
++ */
++void kqueue_cleanup(struct kqueue* kq)
++{
++    unsigned int cur = kq->kq_gen & 1;
++
++    if (kq->kq_waiters[cur] == 0 && kq->kq_waiters[cur ^ 1] == 0)
++    {
++        kq->kq_tofree_n -= kqueue_free_list(&kq->kq_tofree_old);
++        kq->kq_tofree_n -= kqueue_free_list(&kq->kq_tofree);
++    }
++    else if (kq->kq_waiters[cur ^ 1] == 0)
++    {
++        struct knote* first = kq->kq_tofree.lh_first;
++
++        kq->kq_tofree_n -= kqueue_free_list(&kq->kq_tofree_old);
++        kq->kq_tofree_old.lh_first = first;
++        if (first != NULL)
++            first->kn_entries2free.le_prev = &kq->kq_tofree_old.lh_first;
++        LIST_INIT(&kq->kq_tofree);
++        kq->kq_gen++;
++    }
++
++    /*
++     * A thread blocked in kevent_wait() keeps every knote deleted after it entered, so this list has no bound while
++     * one is. Report it at each doubling per kqueue, and process-wide only the first 8 times, then at powers of two.
++     */
++    if (kq->kq_tofree_n >= kq->kq_tofree_report)
++    {
++        static unsigned d328k;
++        unsigned n = __sync_add_and_fetch(&d328k, 1);
++
++        if (n <= 8 || !(n & (n - 1)))
++            fprintf(stderr, "darling: d328-kqueue-pending knotes=%u waiters=%u+%u n=%u\n",
++                    kq->kq_tofree_n, kq->kq_waiters[0], kq->kq_waiters[1], n);
++        if (kq->kq_tofree_report <= UINT_MAX / 2)
++            kq->kq_tofree_report *= 2;
++        else
++            kq->kq_tofree_report = UINT_MAX;
+     }
+-    LIST_INIT(&kq->kq_tofree);
+ }
+ 
+ static void kqueue_free_cb(int kqfd, void* kqptr, void* private) {
+@@ -131,11 +194,13 @@ static void kqueue_free_cb(int kqfd, void* kqptr, void* private) {
+ void
+ kqueue_free(struct kqueue *kq)
+ {
+-	kqueue_cleanup(kq);
+ 	// XXX: we should be doing this more efficiently (i.e. without walking through all open kqueues)
+ 	map_foreach(kqmap, kqueue_free_cb, kq);
+     filter_unregister_all(kq);
+     kqops.kqueue_free(kq);
++    /* D328: no reference is left, so no thread is waiting; filter_unregister_all() queued its knotes here too */
++    kqueue_free_list(&kq->kq_tofree_old);
++    kqueue_free_list(&kq->kq_tofree);
+     free(kq);
+ }
+ 
+@@ -352,6 +417,8 @@ static void _kqueue_close_atfork_cb(int kqfd, void* kqptr, void* private)
+ 
+     // Mutexes are not valid after a fork, reset it to unlocked state
+     tracing_mutex_init(&kq->kq_mtx, NULL);
++    // D328: the threads that were waiting on it do not exist in the child
++    kq->kq_waiters[0] = kq->kq_waiters[1] = 0;
+ 
+     kqueue_delref(kq);
+ }
+@@ -405,6 +472,8 @@ kqueue_impl(void)
+     kq->kq_ref = 1;
+ 	tracing_mutex_init(&kq->kq_mtx, NULL);
+     LIST_INIT(&kq->kq_tofree);
++    LIST_INIT(&kq->kq_tofree_old);
++    kq->kq_tofree_report = D328_PENDING_REPORT;
+ 
+     if (kqops.kqueue_init(kq) < 0) {
+         free(kq);
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index 5c0718e..de3b4c7 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -161,6 +161,16 @@ struct kqueue {
+ #endif
+     RB_ENTRY(kqueue) entries;
+     LIST_HEAD(knt2free, knote) kq_tofree;
++    /*
++     * D328, all protected by kq_mtx: a thread in kevent_wait() may hold a pointer to any knote deleted after it
++     * entered. Knotes deleted in the current generation wait on kq_tofree, those of the previous one on
++     * kq_tofree_old, and kq_waiters counts the waiting threads by the generation (kq_gen & 1) they entered in.
++     */
++    struct knt2free kq_tofree_old;
++    unsigned int    kq_gen;
++    unsigned int    kq_waiters[2];
++    unsigned int    kq_tofree_n;      /* knotes on both lists */
++    unsigned int    kq_tofree_report; /* next kq_tofree_n to report on stderr */
+ };
+ 
+ struct kqueue_vtable {
+@@ -222,7 +232,11 @@ int         kqueue_validate(struct kqueue *);
+ void        kqueue_addref(struct kqueue *);
+ void        kqueue_delref(struct kqueue *);
+ // execute pending free() operations
++/* D328: knotes waiting to be freed before the first stderr report (16 KB each), then each doubling */
++#define D328_PENDING_REPORT 4096
+ void kqueue_cleanup(struct kqueue* kq);
++unsigned int kqueue_wait_enter(struct kqueue* kq);
++void kqueue_wait_leave(struct kqueue* kq, unsigned int gen);
+ 
+ struct map *map_new(size_t);
+ int         map_insert(struct map *, int, void *);
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index ecb91c6..d50cc57 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -299,6 +299,14 @@ linux_kevent_copyout(struct kqueue *kq, int nready,
+         ev = &epevt_get()[i];
+         kn = (struct knote *) ev->data.ptr;
+         event = eventlist;
++        /*
++         * D328: the knote may have been deleted or disabled by another thread after epoll_wait() returned it. Such a
++         * knote must not be delivered (the caller may already have freed its udata).
++         */
++        if ((kn->kn_flags & KNFL_KNOTE_DELETED) || (kn->kev.flags & EV_DISABLE)) {
++            nret--;
++            continue;
++        }
+         if (kn->kev.filter == 0) {
+             dbg_puts("kevent copyout for zero filter, discarding!");
+             nret--;
+-- 
+2.43.0
+

@@ -375,6 +375,12 @@
    "repository": "darlinghq/darling-libkqueue",
    "commit": "156f9363a315d40caf16d781b96b5aa2dc0af269",
    "licence": "ISC"
+  },
+  {
+   "patch": "D328",
+   "repository": "darlinghq/darling-libkqueue",
+   "commit": "b0533c32d3833827d84420c53258e2ba1a09ee9a",
+   "licence": "ISC"
   }
  ]
 }
