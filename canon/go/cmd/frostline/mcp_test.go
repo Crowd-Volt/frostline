@@ -69,9 +69,18 @@ func TestServeMCPIsOneAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a connection that ran no tool ended its session itself: nothing of it was up, so no keeper waits out a grace
+	if store.Has("agent1") {
+		t.Fatalf("an unused session outlived its connection: %+v", store.Read("agent1"))
+	}
+	execute := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 1"}}}` + "\n"
+	app, _, stderr = mcpApp(t, state, "/bin/true", requests+execute)
+	if code := app.run(t.Context(), []string{"mcp", "--name", "agent1", "--grace", "30"}); code != 0 {
+		t.Fatalf("serve %d %s", code, stderr.String())
+	}
 	record := store.Read("agent1")
 	if record == nil || record.Kind != session.KindMCP || record.PID != os.Getpid() || record.LeftPID != os.Getpid() ||
-		record.LeftAt == nil || record.GraceS == nil || *record.GraceS != 30 {
+		record.LeftAt == nil || record.GraceS == nil || *record.GraceS != 30 || record.Unused {
 		t.Fatalf("session record %+v", record)
 	}
 	app, _, stderr = mcpApp(t, state, "/bin/true", "")

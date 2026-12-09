@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// connected starts a session in store over a process of its own, which the returned func ends.
+// connected starts a used session (one that ran a tool: used) in store over a process of its own, which the returned func ends.
 func connected(t *testing.T, store *Store, id ID, options StartOptions) func() {
 	t.Helper()
 	child := exec.CommandContext(t.Context(), "sleep", "60")
@@ -29,7 +29,16 @@ func connected(t *testing.T, store *Store, id ID, options StartOptions) func() {
 	if _, err := store.Start(id, options); err != nil {
 		t.Fatal(err)
 	}
+	used(t, store, id)
 	return stop
+}
+
+// used marks session id as one that ran a tool, without the keeper Use starts.
+func used(t *testing.T, store *Store, id ID) {
+	t.Helper()
+	if _, err := store.Update(id, func(r *Record) { r.Unused = false }); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func after(store *Store, d time.Duration) { store.now = func() time.Time { return time.Now().Add(d) } }

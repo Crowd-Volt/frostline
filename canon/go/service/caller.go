@@ -15,6 +15,7 @@ type Caller struct {
 	holding func(device, caller string) (role, ends string, mine bool)
 	// claim records a device an agent's call starts in its session's record (Server.claim), set by serveCall.
 	claim func(caller string, started *session.Started) error
+	used  func(device, caller string) error
 	// launched settles that claim with the run the launch made, or drops it for a failed launch (Server.launched).
 	launched func(device, caller, run string) error
 	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
@@ -73,6 +74,38 @@ func (c *Caller) SetCustody(holding func(device, caller string) (role, ends stri
 	c.holding, c.claim, c.launched, c.release = holding, claim, launched, release
 }
 
+// SetUse gives c the marking of the sessions a launch starts something of (serveCall gives Server.markUsed; a handler's test its own).
+func (c *Caller) SetUse(used func(device, caller string) error) { c.used = used }
+
+// MarkUsed marks used, before a launch of device, every agent session it starts something of (session.Store.MarkUsed): an unused
+// session is ended without a teardown, so it must not be one once a device of it may be up. A launch of an a-ID whose session
+// ended unused a moment ago is refused, whoever asks: nothing would ever stop it. Otherwise an agent's call that cannot mark
+// fails, and a person's goes on (a session record it cannot write is no reason to refuse a person's own launch).
+func (c *Caller) MarkUsed(device string) *Failure { return c.markUsed(device, c.Session) }
+
+// MarkLaunched is MarkUsed for a launch the runtime publishes itself (a flow's cold launch: the _session put of a new run), which
+// names no caller session.
+func (c *Caller) MarkLaunched(device string) *Failure { return c.markUsed(device, "") }
+
+func (c *Caller) markUsed(device, caller string) *Failure {
+	if c.used == nil {
+		return nil
+	}
+	err := c.used(device, caller)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, session.ErrSessionEnded):
+		f := Fail(ClassSession, err.Error())
+		named, _ := session.NamedOwner(device)
+		f.Next = "frostline mcp --session " + string(named) + " resumes that session, and then this up works; or use a device of another name"
+		return f
+	case c.RunOwnerOnly && caller != "":
+		return Fail(ClassSession, "agent session "+caller+" could not be marked used before device "+device+" starts: "+err.Error())
+	}
+	return nil
+}
+
 // CallShare is the account's call share as this call sees it (limit "calls"): how many calls the account may hold at once and how
 // many it holds, this one among them. False for a call the server did not make (tests) and for root, whom no share holds.
 func (c *Caller) CallShare() (Limit, bool) {
@@ -128,6 +161,9 @@ func (c *Caller) ClaimStarted(device string, found bool) (string, *Failure) {
 // script run it ends with (session.Store.ClaimStarted, which sets started.Launch).
 func (c *Caller) Claim(started *session.Started) *Failure {
 	device := started.Name
+	if f := c.MarkUsed(device); f != nil {
+		return f
+	}
 	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil || device == "" {
 		return nil
 	}

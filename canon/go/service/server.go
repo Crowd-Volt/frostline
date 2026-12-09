@@ -686,6 +686,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Session) // the caller of this call, made once, here
 	made.SetCustody(s.holding, s.claim, s.launched, s.release)
+	made.SetUse(s.markUsed)
 	made.SetShare(func() Limit { return s.callShare(p.UID) })
 	w.RunOwnerOnly = made.RunOwnerOnly
 	if d := s.custodyRefusal(&made, w, &verb); d != nil {

@@ -237,6 +237,9 @@ func hostReadHelper(file, function string) bool {
 		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files
 		"session/keeper.go:keeperLock",                                   // host: the caller's own session lock
 		"session/keeper.go:watchable",                                    // host: lists the caller's own session store (names only; Read opens each)
+		"session/keeper.go:openMark",                                     // host: a mark in the caller's own session store
+		"session/keeper.go:markEnded",                                    // host: a mark in the caller's own session store, written whole and renamed into place
+		"session/keeper.go:dropEndedMarks",                               // host: lists the caller's own session store (names only)
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
 		"session/proc_linux.go:pidNamespace",                             // host: a numeric /proc path of the caller's own process
 		"session/store.go:readIn",                                        // host: the account's own session store

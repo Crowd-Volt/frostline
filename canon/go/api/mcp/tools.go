@@ -168,6 +168,11 @@ func (s *Server) execute(ctx context.Context, args map[string]any) (toolResult, 
 	if device != "" {
 		command = append(command, "--device", device)
 	}
+	if s.BeforeRun != nil {
+		if refused := s.BeforeRun(ctx); refused != nil {
+			return toolError("session", clip(refused.Error(), 250)), nil
+		}
+	}
 	stdout, code, err := s.Invoker.Invoke(ctx, append(command, argv...), script)
 	if err != nil {
 		return toolResult{}, err

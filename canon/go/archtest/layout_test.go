@@ -113,7 +113,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/forward_context.go":          11327,
 	"cmd/frostline/keeper.go":                   1072,
 	"cmd/frostline/main.go":                     20182, // +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls)
-	"cmd/frostline/mcp.go":                      12845,
+	"cmd/frostline/mcp.go":                      12554,
 	"cmd/frostline/mcp_remote.go":               3068,
 	"cmd/frostline/mcpbroker_linux.go":          530,
 	"cmd/frostline/mcpbroker_other.go":          143,

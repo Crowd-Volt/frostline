@@ -73,8 +73,11 @@ type Server struct {
 	Report   func(agentsession.ToolReport)
 	// Custody says whether another agent session owns a device this session's execute names (session.Store.ForeignTo):
 	// execute refuses it before anything runs or locks the device (REVIEW-2006 G1, G3). Nil checks nothing.
-	Custody      func(device string) bool
-	Machine      func(ctx context.Context, tool string, arguments json.RawMessage) *codemode.Record // the tools that run on the agent's machine; nil on the box
+	Custody func(device string) bool
+	Machine func(ctx context.Context, tool string, arguments json.RawMessage) *codemode.Record // the tools that run on the agent's machine; nil on the box
+	// BeforeRun runs before each execute reaches the box (after its own checks): the session's first one marks it used and
+	// starts its keeper (session.Store.Use). An error refuses the execute.
+	BeforeRun    func(ctx context.Context) error
 	Instructions string
 	Version      string
 	// Delegated is the authority this session's tool calls run under (FROSTLINE_MCP_RUN_AUTH), "" for the member's own:

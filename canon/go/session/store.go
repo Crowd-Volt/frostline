@@ -135,6 +135,9 @@ type Record struct {
 	Keep    bool      `json:"keep,omitempty"`
 	// Unseen says the connection went while no keeper watched it (markUnseen): the session is held as long as a kept one.
 	Unseen bool `json:"unseen,omitempty"`
+	// Unused says no connection of the session has run a tool yet (Use): nothing of it can be up and no data of it saved, so it
+	// has no keeper and its end stops nothing: an idle agent costs no process and no teardown (settleUnused).
+	Unused bool `json:"unused,omitempty"`
 }
 
 // Started is one device a session's run started (DESIGN-multidev 4a.1). Ends says what ends it: "session", the session's end
@@ -1077,7 +1080,7 @@ func (s *Store) start(id ID, named bool, options StartOptions) (*Record, error) 
 		return nil, refuse("session %s is another scope's session of this account: start this one with another --session", id)
 	}
 	if record == nil {
-		record = &Record{ID: id, Created: roundSeconds(s.now()), Device: DeviceOf(id), Kind: options.Kind}
+		record = &Record{ID: id, Created: roundSeconds(s.now()), Device: DeviceOf(id), Kind: options.Kind, Unused: true}
 	}
 	if !named {
 		record.Anon = true
@@ -1116,6 +1119,91 @@ func (s *Store) MarkLeft(id ID, pid int) error {
 	record.LeftAt, record.LeftPID = &left, pid
 	_, err = s.write(record)
 	return err
+}
+
+// ErrSessionEnded is a launch of an a-ID whose agent session ended unused a moment ago (endedHold), maybe as the launch started:
+// nothing would ever stop the device. The launch is refused, whoever asks.
+var ErrSessionEnded = errors.New("agent session ended")
+
+// MarkUsed marks used (Record.Unused) the sessions a launch of device starts something of: caller, the call's own session ("" for
+// none), the a-ID's session and a session whose device it is (up --device auto). The core runs it before every launch, a person's,
+// a laptop's and the runtime's own (a flow's cold launch) included, so a session is never ended unused with a device of it up. A
+// device a session only names (Named) is not stopped by its end and marks nothing.
+//
+// An unused record is marked under its record lock, which LeaveUnused and the revive and expire passes take to end it, and an
+// unused end leaves its mark (markEnded) before the record goes: a launch either marks the session first (and no unused end
+// follows) or finds it ended (ErrSessionEnded for an a-ID), never both. An a-ID with no record and no fresh mark (a session that
+// ended otherwise or long ago, or never had one: a script's FROSTLINE_SESSION) launches as a person's device.
+func (s *Store) MarkUsed(device string, caller ID) error {
+	if s == nil {
+		return nil // no state folder: no record to mark
+	}
+	var ids []ID
+	var failed []error
+	var ended error // the one answer for a launch of a session that just ended
+	switch {
+	case caller == "":
+	case s.anyHas(caller):
+		ids = append(ids, caller)
+	default:
+		// an agent's launch for a session with no record (it ended, maybe a moment ago as it left unused) starts a device
+		// nothing would stop: said, and the device's sessions are still marked (a person's call may carry a stale id)
+		failed = append(failed, refuse("agent session %s has no record (it ended): reconnect with frostline mcp --session %s", caller, caller))
+	}
+	named, isSessionDevice := NamedOwner(device)
+	if isSessionDevice {
+		ids = append(ids, named)
+	} else {
+		for _, o := range s.owners(device) {
+			if !o.named {
+				ids = append(ids, o.id)
+			}
+		}
+	}
+	for _, id := range ids {
+		found := false // a record of id was there: used, marked now, or one that cannot be read (kept as it is)
+		for _, dir := range s.folders() {
+			folder := s.in(dir)
+			record := folder.Read(id)
+			switch {
+			case record == nil:
+				found = found || folder.Has(id)
+				continue
+			case !record.Unused: // a used session (every one with a keeper): a read only
+				found = true
+				continue
+			}
+			marked, err := folder.Update(id, func(r *Record) { r.Unused = false })
+			if err != nil {
+				failed = append(failed, fmt.Errorf("session %s: %w", id, err))
+			}
+			found = found || marked != nil
+		}
+		if !found && isSessionDevice && id == named {
+			if ago, fresh := s.endedLately(id); fresh {
+				ended = fmt.Errorf("%w: agent session %s ended %ds ago without running anything, and device %s is its own: nothing would stop that device", ErrSessionEnded, named, int(ago.Seconds()), device)
+			}
+		}
+	}
+	if ended != nil {
+		return ended
+	}
+	return errors.Join(failed...)
+}
+
+// endedLately is endedAgo of session id in whichever folder of the account ended it within endedHold.
+func (s *Store) endedLately(id ID) (time.Duration, bool) {
+	for _, dir := range s.folders() {
+		if ago, fresh := s.in(dir).endedAgo(id); fresh {
+			return ago, true
+		}
+	}
+	return 0, false
+}
+
+// anyHas reports whether a record of id is in any folder of the account.
+func (s *Store) anyHas(id ID) bool {
+	return slices.ContainsFunc(s.folders(), func(dir string) bool { return s.in(dir).Has(id) })
 }
 
 // End removes a session's record.

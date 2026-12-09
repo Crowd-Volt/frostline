@@ -2,10 +2,12 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -307,14 +309,196 @@ func (s *Store) startKeeper(ctx context.Context, id ID, client string, first fun
 }
 
 // StartKeepers starts session id's keeper (StartKeeper) and puts back the keepers of the store's other sessions (ReviveKeepers):
-// what a connection's start runs. The error is id's own keeper's.
+// what a connection's start runs. An unused session (Record.Unused) gets no keeper until its first tool call (Use). The error
+// is id's own keeper's.
 func (s *Store) StartKeepers(ctx context.Context, id ID, client string) error {
+	var err error
+	if record := s.Read(id); record == nil || !record.Unused {
+		err = s.startOwnKeeper(ctx, id, client)
+	}
+	s.ReviveKeepers(ctx, client, id)
+	return err
+}
+
+// startOwnKeeper starts the keeper of the caller's own session, and tries once more later if the lock was taken.
+func (s *Store) startOwnKeeper(ctx context.Context, id ID, client string) error {
 	started, err := s.StartKeeper(ctx, id, client)
 	if err == nil && !started {
 		go s.retryKeeper(ctx, id, client)
 	}
-	s.ReviveKeepers(ctx, client, id)
 	return err
+}
+
+// Use is what an MCP connection runs before its execute reaches the box (the core marks the rest at each launch: MarkUsed). An
+// unused session (Record.Unused) becomes a used
+// one and, if it has a connection to watch, gets its keeper, which starts before the call runs so a device it starts is stopped
+// when the connection goes. A used session, or one with no record, is left as it is. first says it was unused; err is a record
+// that could not be marked used (the call must not run: an unused record is ended without a teardown); keeperErr is a keeper
+// that could not start (the call runs, as it does when a keeper cannot start with the session).
+func (s *Store) Use(ctx context.Context, id ID, client string) (first bool, keeperErr, err error) {
+	if record := s.Read(id); record == nil || !record.Unused { // every call of a used session: a read, no lock, no write
+		return false, nil, nil
+	}
+	unlock, err := s.Lock(id)
+	if err != nil {
+		return false, nil, err
+	}
+	record := s.Read(id)
+	if record == nil || !record.Unused {
+		unlock()
+		return false, nil, nil
+	}
+	record.Unused = false
+	_, err = s.write(record)
+	unlock()
+	if err != nil {
+		return false, nil, err
+	}
+	if record.PID > 0 {
+		keeperErr = s.startOwnKeeper(ctx, id, client)
+	}
+	return true, keeperErr, nil
+}
+
+// Resume writes session id's record again for the live connection that started it, when it is gone: another connection of a
+// named session that left unused ended it (LeaveUnused) while this one still served.
+func (s *Store) Resume(id ID, anonymous bool, options StartOptions) (*Record, error) {
+	return s.start(id, !anonymous, options)
+}
+
+// LeaveUnused ends session id as its connection PID leaves, when no connection of it ran a tool: nothing of it is up and no
+// data of it saved, so it needs no keeper and no teardown. A session a keeper watches, a used one, or one a newer connection
+// took over is left to its keeper. It reports whether it ended the session.
+func (s *Store) LeaveUnused(id ID, pid int) (bool, error) {
+	lock, err := s.keeperLock(id)
+	if err != nil || lock == nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	return s.endUnused(id, func(record *Record) bool { return record.PID == pid })
+}
+
+// settleUnused looks at session id under its keeper lock, which the caller holds: an unused session needs no keeper, and one
+// whose connection is gone is ended. It reports whether the session was unused (then no keeper is started for it) and whether
+// it ended it.
+func (s *Store) settleUnused(id ID) (unused, ended bool, err error) {
+	ended, err = s.endUnused(id, func(record *Record) bool { // asked only of an unused record
+		unused = true
+		live, watched := Connected(record)
+		return watched && !live
+	})
+	return unused, ended, err
+}
+
+// endUnused ends session id if it is unused and gone says its connection is gone. The caller holds the keeper lock.
+func (s *Store) endUnused(id ID, gone func(*Record) bool) (bool, error) {
+	unlock, err := s.Lock(id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	record := s.Read(id)
+	// A claimed device or a device of another name (up --device auto) says something ran, whatever the mark says.
+	if record == nil || !record.Unused || len(record.Devices) > 0 || record.DeviceName() != DeviceOf(id) || !gone(record) {
+		return false, nil
+	}
+	if !record.Anon { // an anonymous id is one no person can name in an up
+		s.markEnded(id) // before the record goes: a launch that finds no record finds the mark (MarkUsed)
+	}
+	if !s.End(id) {
+		return false, nil
+	}
+	if record.Anon {
+		s.Unbind(id) // nothing keyed by the anonymous id was ever made
+	}
+	return true, nil
+}
+
+// endedHold is how long an unused end refuses a launch of its session's a-ID (ErrSessionEnded): a launch racing the end (the
+// connection leaving as a person's up starts) would start a device nothing stops. Later, an a-ID with no record launches as any
+// device of a person's does (a racing up and a deliberate one cannot be told apart; a minute covers the race).
+const endedHold = time.Minute
+
+func (s *Store) endedPath(id ID) string { return filepath.Join(s.root, "."+string(id)+".ended") }
+
+// markEnded notes that session id ended unused, now. The mark is written whole to a file of its own (O_EXCL, never one that was
+// there: a hard link at the mark is not written through) and renamed into place, so no reader (a launch, the expire pass) ever
+// sees one half written.
+func (s *Store) markEnded(id ID) {
+	temp := s.endedPath(id) + "." + strconv.Itoa(os.Getpid()) + ".tmp"
+	_ = os.Remove(temp)                                                                                           // one a killed end of this pid left
+	file, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600) // #nosec G304 -- a valid id in the account's own session folder
+	if err != nil {
+		return // no mark: the end goes on, and only a launch racing it is not refused
+	}
+	_, err = file.WriteString(strconv.FormatInt(s.now().Unix(), 10))
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil || os.Rename(temp, s.endedPath(id)) != nil {
+		_ = os.Remove(temp)
+	}
+}
+
+// openMark opens session id's mark to read, never blocking (a FIFO in its place) and only as a regular file of the account's own.
+func (s *Store) openMark(id ID) (*os.File, error) {
+	file, err := os.OpenFile(s.endedPath(id), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller only asks whether there is one
+	}
+	if info, statErr := file.Stat(); statErr == nil && info.Mode().IsRegular() {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) == s.uid {
+			return file, nil
+		}
+	}
+	_ = file.Close()
+	return nil, os.ErrInvalid
+}
+
+// endedAgo says how long ago session id ended unused, and whether that is within endedHold.
+func (s *Store) endedAgo(id ID) (time.Duration, bool) {
+	file, err := s.openMark(id)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, 32))
+	if err != nil {
+		return 0, false
+	}
+	at, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	ago := s.now().Sub(time.Unix(at, 0))
+	return ago, ago >= 0 && ago < endedHold
+}
+
+// dropEndedMarks removes the marks older than endedHold.
+func (s *Store) dropEndedMarks() {
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(entry.Name(), ".tmp") && strings.Contains(entry.Name(), ".ended.") {
+			if info, infoErr := entry.Info(); infoErr == nil && s.now().Sub(info.ModTime()) > endedHold {
+				_ = os.Remove(filepath.Join(s.root, entry.Name())) // a mark an end killed mid-write left
+			}
+			continue
+		}
+		name, ok := strings.CutSuffix(entry.Name(), ".ended")
+		id := ID(strings.TrimPrefix(name, "."))
+		if !ok || !strings.HasPrefix(name, ".") || !Valid(string(id)) {
+			continue
+		}
+		if _, fresh := s.endedAgo(id); !fresh {
+			_ = os.Remove(s.endedPath(id))
+		}
+	}
 }
 
 // keeperRetry is how long after a start that found the keeper lock taken it is tried once more.
@@ -336,18 +520,28 @@ func (s *Store) retryKeeper(ctx context.Context, id ID, client string) {
 	}
 }
 
+// errNoKeeper is a session that needs no keeper: an unused one (settleUnused).
+var errNoKeeper = errors.New("an unused session has no keeper")
+
 // ReviveKeepers starts the keeper of every session in this store's folder that has a connection to watch and no keeper
 // running (its keeper lock is free), but id's, which the caller starts itself: a keeper ends after a day (the front's
 // lifetime for it) and with the box, while a kept session's hold lasts KeepHoldSeconds, so every `frostline mcp` start of
-// the account puts each session's keeper back and a session that left is still ended when its grace or hold is over. It
-// says how many it started; a keeper that cannot start is left for the next start.
+// the account puts each session's keeper back and a session that left is still ended when its grace or hold is over. An unused
+// session gets none: it is ended at once if its connection is gone (settleUnused). It says how many it started; a keeper that
+// cannot start is left for the next start.
 func (s *Store) ReviveKeepers(ctx context.Context, client string, id ID) int {
 	started := 0
 	for _, other := range s.watchable() {
 		if other == id {
 			continue
 		}
-		if ok, startErr := s.startKeeper(ctx, other, client, func() error { return s.markUnseen(other) }); ok && startErr == nil {
+		ok, startErr := s.startKeeper(ctx, other, client, func() error {
+			if unused, _, err := s.settleUnused(other); err != nil || unused {
+				return cmp.Or(err, errNoKeeper)
+			}
+			return s.markUnseen(other)
+		})
+		if ok && startErr == nil {
 			started++
 		}
 	}
@@ -409,6 +603,7 @@ func (s *Store) Expire(ctx context.Context, teardown Teardown) (ended int, err e
 		if dir != s.base {
 			down.Scope = filepath.Base(dir)
 		}
+		folder.dropEndedMarks()
 		for _, id := range folder.watchable() {
 			if ctx.Err() != nil {
 				return ended, ctx.Err()
@@ -437,6 +632,9 @@ func (s *Store) expire(ctx context.Context, id ID, teardown Teardown) (bool, err
 		return false, err
 	}
 	defer func() { _ = lock.Close() }()
+	if unused, ended, err := s.settleUnused(id); err != nil || unused {
+		return ended, err
+	}
 	if err := s.markUnseen(id); err != nil {
 		return false, err
 	}

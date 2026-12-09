@@ -183,6 +183,9 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 // call only reaches it (custody said it may), and its session's end does not stop it. `auto` is the launch's to resolve, and the
 // device it takes is the session's own (its record's). LAUNCH is the claim's launch token, for the launch's run record (#2089).
 func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string) (claimed bool, launch string, f *service.Failure) {
+	if failed := c.MarkUsed(device); failed != nil { // every launch, a person's too: a session whose device starts is not unused
+		return false, "", failed
+	}
 	if device == "" || device == "auto" || !c.RunOwnerOnly || c.Session == "" {
 		return false, "", nil
 	}

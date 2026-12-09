@@ -99,6 +99,11 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 		return refusal(wire.CodeUsage, errSessionUsage), nil
 	}
 	key := deref(args.Device)
+	if *args.Action == "put" && h.newRun(ctx, key, deref(args.Doc)) {
+		if f := c.MarkLaunched(key); f != nil { // a launch the runtime publishes (a flow's cold launch) marks as up does
+			return f.Outcome(), nil
+		}
+	}
 	own := []lifecycle.BoxState{lifecycle.BoxState(h.State)}
 	result, err := h.run(ctx, *args.Action, key, args, own)
 	if h.Store.IsRecordError(err) || errors.Is(err, errSessionUsage) {
@@ -116,6 +121,19 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 		return refusal(wire.CodeDeviceFailure, err), nil
 	}
 	return service.Reply{Code: 0, Started: true, Result: body}, nil
+}
+
+// newRun says a put publishes a new run of device key (a launch): the stored record names another run, or there is none. The
+// solo session's key is no device.
+func (h *Session) newRun(ctx context.Context, key, doc string) bool {
+	var next, stored struct {
+		ID string `json:"id"`
+	}
+	if key == "" || key == soloKey || json.Unmarshal([]byte(doc), &next) != nil || next.ID == "" {
+		return false
+	}
+	got, _, found, err := h.Store.Session(ctx, key)
+	return err == nil && (!found || json.Unmarshal(got, &stored) != nil || stored.ID != next.ID)
 }
 
 func deref(s *string) string {

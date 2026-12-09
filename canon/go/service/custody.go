@@ -20,6 +20,8 @@ type AgentSessions interface {
 	// ClaimStarted records a device session id's run started (session.Store.ClaimStarted): session.ErrOwned when another session
 	// owns it.
 	ClaimStarted(id session.ID, started *session.Started) error
+	// MarkUsed marks used the sessions a launch of device starts something of (session.Store.MarkUsed).
+	MarkUsed(device string, caller session.ID) error
 	// Launched settles that claim with the run the launch made, "" for a failed launch (session.Store.Launched).
 	Launched(id session.ID, device, run string) error
 	// Release ends every session's ended claim of device after a person wrote its saved data (session.Store.Release).
@@ -148,6 +150,14 @@ func (s *Server) claim(caller string, started *session.Started) error {
 		return nil
 	}
 	return s.cfg.AgentSessions.ClaimStarted(session.ID(caller), started) //nolint:wrapcheck // the store's words are the refusal's
+}
+
+// markUsed marks used the sessions a launch of device starts something of (AgentSessions.MarkUsed); nil without a book.
+func (s *Server) markUsed(device, caller string) error {
+	if s.cfg.AgentSessions == nil {
+		return nil
+	}
+	return s.cfg.AgentSessions.MarkUsed(device, session.ID(caller)) //nolint:wrapcheck // the store's own words
 }
 
 // launched settles caller's claim of device with the run its launch made (AgentSessions.Launched).

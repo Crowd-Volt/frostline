@@ -333,3 +333,57 @@ func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
 		t.Fatalf("limits = %+v", reply.Limits) // the account's call share, as the server holds calls to it
 	}
 }
+
+// Every launch marks used the sessions it starts something of, before the launch and whoever calls: a person's up of an a-ID
+// too, which an agent session that ran no tool would otherwise end without a teardown (session.Store.MarkUsed). An agent's
+// launch whose session cannot be marked does not launch; a person's goes on.
+func TestEveryUpMarksItsSessionsUsedBeforeTheLaunch(t *testing.T) {
+	t.Parallel()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := func(device string, agent bool, mark error) (marks []string, booted bool) {
+		t.Helper()
+		reply := ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
+		boot := &countedBoot{launcherStub: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: reply}}}
+		h := &Up{Runtime: boot, Sessions: runningSessions{}, Saved: &fakeSaved{}}
+		args, derr := service.NativeDecoders(&cat)["up"](json.RawMessage(`{"target":"Demo"}`))
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: args, Device: wire.DeviceID(device)}
+		if agent {
+			c.RunOwnerOnly, c.Session = true, "sessa"
+		}
+		c.SetCustody(holdingA, func(string, *agentsession.Started) error { return nil }, nil, nil)
+		c.SetUse(func(device, caller string) error {
+			if boot.boots > 0 {
+				t.Errorf("the mark of %s came after the launch", device)
+			}
+			marks = append(marks, caller+":"+device)
+			return mark
+		})
+		if _, herr := h.Handle(t.Context(), c); herr != nil {
+			t.Fatal(herr)
+		}
+		return marks, boot.boots > 0
+	}
+	readOnly := errors.New("read-only")
+	if marks, booted := launch("a-idle1", false, nil); !booted || len(marks) == 0 || marks[0] != ":a-idle1" {
+		t.Errorf("a person's up of a-idle1: marks %v, booted %v", marks, booted)
+	}
+	if marks, booted := launch("b", true, nil); !booted || len(marks) == 0 || marks[0] != "sessa:b" {
+		t.Errorf("an agent's up of b: marks %v, booted %v", marks, booted)
+	}
+	if _, booted := launch("b", true, readOnly); booted {
+		t.Error("an agent's up launched although its session could not be marked used")
+	}
+	if _, booted := launch("a-idle1", false, readOnly); !booted {
+		t.Error("a person's up was refused for a session record it could not write")
+	}
+	// a person's up of a-ID whose session ended (it left unused a moment before) would start a device nothing stops
+	if _, booted := launch("a-idle1", false, fmt.Errorf("%w: a-idle1", agentsession.ErrSessionEnded)); booted {
+		t.Error("a person's up of an ended session's a-idle1 launched")
+	}
+}

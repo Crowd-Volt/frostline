@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -217,11 +216,6 @@ func replaceEnvAll(env []string, values map[string]string) []string {
 func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, options mcpOptions, device wire.DeviceID, kit string) int {
 	var report func(session.ToolReport)
 	if app.getenv(session.PipeEnv) != "" {
-		// serve cuts a session with SIGTERM after closing its input: stop the running tool call, whose process group
-		// would otherwise outlive this one. A client's own MCP server keeps the default and dies at once.
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
-		defer stop()
 		var closeReport func()
 		report, closeReport = session.PipeReport(app.getenv(session.PipeAuditEnv))
 		defer closeReport() // before anything is started: the descriptor must reach no child
@@ -258,10 +252,8 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		_, _ = fmt.Fprintf(app.stderr, "frostline mcp: %s\n", err)
 		return 2
 	}
-	if keeperErr := store.StartKeepers(ctx, record.ID, app.self()); keeperErr != nil {
-		_, _ = fmt.Fprintf(app.stderr, "frostline mcp: no keeper for session %s (%s): its device stays up after a disconnect; frostline --device %s down stops it\n",
-			record.ID, keeperErr, record.DeviceName())
-	}
+	connection := &session.Connection{Store: store, Record: record, Client: app.self(), Start: start, Stderr: app.stderr}
+	connection.Open(ctx)
 	currentDevice := func() string {
 		if explicit != "" {
 			return explicit
@@ -277,11 +269,11 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		Report: report, Custody: store.ForeignTo(record.ID),
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
 		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.clientFile,
-		Delegated:    app.getenv("FROSTLINE_MCP_RUN_AUTH"),
+		Delegated: app.getenv("FROSTLINE_MCP_RUN_AUTH"), BeforeRun: connection.BeforeRun,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}
-	serveErr := server.Serve(ctx, app.stdin, app.stdout)
-	_ = store.MarkLeft(record.ID, os.Getpid())
+	// a stop (serve's SIGTERM, a client's own) ends the running tool call, whose process group would otherwise outlive this one
+	serveErr := connection.Run(ctx, os.Getpid(), func(ctx context.Context) error { return server.Serve(ctx, app.stdin, app.stdout) })
 	if serveErr != nil {
 		return writeFailure(app.stderr, serveErr)
 	}

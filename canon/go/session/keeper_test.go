@@ -188,7 +188,7 @@ func goneRecord(t *testing.T, store *Store, anonymous bool, goneAt float64) *Rec
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Update(record.ID, func(r *Record) { r.GoneAt = &goneAt }); err != nil {
+	if _, err = store.Update(record.ID, func(r *Record) { r.GoneAt, r.Unused = &goneAt, false }); err != nil {
 		t.Fatal(err)
 	}
 	return record
@@ -705,6 +705,7 @@ func TestReviveKeepersStartsTheMissingOnes(t *testing.T) {
 		if _, err := store.Start(id, StartOptions{Kind: KindMCP, Keep: true, PID: os.Getpid()}); err != nil {
 			t.Fatal(err)
 		}
+		used(t, store, id)
 	}
 	if _, err := store.Start("cli1", StartOptions{Kind: KindMCP}); err != nil {
 		t.Fatal(err)
