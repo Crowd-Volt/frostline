@@ -3,6 +3,7 @@ package inputverbs
 // --into, --clear and --submit.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"frostline/service"
@@ -14,6 +15,7 @@ import (
 	"frostline/domain/locator"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/domain/typing"
 	"frostline/ports"
 	"frostline/schema"
 )
@@ -50,6 +52,12 @@ type target struct { //nolint:govet // read order
 	center            []float64 // interface points
 	// secure is the tree's word, known whether the tree had one.
 	secure, known, tapped bool
+	// view is the observer's number for the tapped input's view; zero when its read names none.
+	view int64
+	// listed is the screen the tap was aimed in.
+	listed []observe.Node
+	// movedTo names the field the tap brought up and gave the focus, when that is where the text goes.
+	movedTo string
 }
 
 type intoReply struct { //nolint:govet // wire key order
@@ -60,6 +68,8 @@ type intoReply struct { //nolint:govet // wire key order
 	Ref    string     `json:"ref,omitempty"`
 	Tapped bool       `json:"tapped"`
 	Tap    *tappedAim `json:"tap,omitempty"`
+	// Moved is the field the text went to instead, one the app showed on this tap.
+	Moved string `json:"focus_moved_to,omitempty"`
 }
 
 type tappedAim struct {
@@ -67,7 +77,8 @@ type tappedAim struct {
 }
 
 func (t *target) info() intoReply {
-	out := intoReply{Label: t.label, Secure: t.secure, Class: t.class, Center: t.center, Ref: t.ref, Tapped: t.tapped}
+	out := intoReply{Label: t.label, Secure: t.secure, Class: t.class, Center: t.center, Ref: t.ref, Tapped: t.tapped,
+		Moved: t.movedTo}
 	if t.tapped {
 		out.Tap = &tappedAim{OK: true}
 	}
@@ -89,7 +100,8 @@ func held(n *observe.Node) (string, bool) {
 	return "", false
 }
 
-// focusField finds the field --into names, taps it unless it is the field that has focus now, and waits for the focus.
+// focusField finds the field --into names, taps it unless it is the field that has focus now, and waits for the focus to be on
+// it.
 func (t *typed) focusField(ctx context.Context, before *seen) (target, error) {
 	var out target
 	var node observe.Node
@@ -120,29 +132,92 @@ func (t *typed) focusField(ctx context.Context, before *seen) (target, error) {
 		return out, err
 	}
 	if found.focused() && !out.secure && focusedIsTarget(current.upright, index, found.value()) {
-		return out, nil
+		// The text proves it only among the fields listed: a focus mark on another input means a tap.
+		if place, _ := t.focusPlace(ctx, typing.TargetView(current.upright, index)); place != typing.FocusElsewhere {
+			return out, nil
+		}
 	}
 	out.tapped = true
 	if err := t.tapField(ctx, current, index, &out); err != nil {
 		return out, err
 	}
-	end := t.now().Add(intoFocusWait)
+	unfocused := t.awaitFocus(ctx, &out) // out first: the wait writes to it
+	return out, unfocused
+}
+
+// awaitFocus waits, after the tap, until the tapped input has focus. The keyboard and the focus come late, and another input
+// can hold the focus until they do, so nothing is judged before intoFocusWait is over. Then no first responder types nothing,
+// and so does a focus mark on another input that was on the screen tapped. An input the tap brought up (a search or a
+// composer in a sheet over the field) takes the text, and the reply names it. A read that proves neither (an older observer,
+// a web or hosted field, no input marked, a tapped field no longer listed) is accepted as any focus is.
+func (t *typed) awaitFocus(ctx context.Context, out *target) error {
+	end := t.now().Add(intoFocusWait * time.Duration(t.scale))
 	for {
+		late := !t.now().Before(end) // the read that refuses is one begun after the wait
 		answer, err := t.query(ctx)
 		if err != nil {
-			return out, err
+			return err
 		}
 		if answer.focused() {
-			return out, nil
+			place, other := t.focusPlace(ctx, out.view)
+			switch {
+			case place == typing.FocusOnTarget, place == typing.FocusUnproved:
+				return nil
+			case !late:
+			case other == nil: // no input is marked
+				return nil
+			default:
+				return t.focusedElsewhere(out, other)
+			}
 		}
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return err
 		}
-		if !t.now().Before(end) {
-			return out, notTyped("no-effect", service.ClassNoEffect, nextLook, "tapped %s but no text input has focus", quoted(t.call.into))
+		if late {
+			return notTyped("no-effect", service.ClassNoEffect, nextLook, "tapped %s but no text input has focus", quoted(t.call.into))
 		}
 		t.poll(ctx, intoFocusPoll)
 	}
+}
+
+// focusPlace reads the observer's focus marks, as to the input of view. A tree that cannot be read, or an observer without
+// them, proves nothing.
+func (t *typed) focusPlace(ctx context.Context, view int64) (typing.FocusPlace, *observe.Node) {
+	if view == 0 {
+		return typing.FocusUnproved, nil
+	}
+	tree, err := t.typist.Tree(ctx, "noax noweb", 0, true)
+	if err != nil || !slices.Contains(tree.Caps, "focus") {
+		return typing.FocusUnproved, nil
+	}
+	return typing.FocusAt(tree.Nodes, view)
+}
+
+// focusedElsewhere is the end of a wait that left the focus on other: a refusal when the screen tapped listed it, else the
+// field the tap brought up.
+func (t *typed) focusedElsewhere(out *target, other *observe.Node) error {
+	view := typing.ViewOf(other)
+	for i := range out.listed {
+		if typing.ViewOf(&out.listed[i]) != view {
+			continue
+		}
+		went := quoted(fieldName(&out.listed[i]))
+		if strings.EqualFold(went, quoted(t.call.into)) {
+			went = "another field of that name"
+		}
+		return notTyped("no-effect", service.ClassNoEffect, "frostline look --only fields   (type without --into types into the field that has focus)",
+			"tapped %s but the focus went to %s", quoted(t.call.into), went)
+	}
+	out.movedTo, out.known = fieldName(other), false // what the tapped field is says nothing about this one
+	return nil
+}
+
+// fieldName names an input by what it is called, never by what it holds.
+func fieldName(node *observe.Node) string {
+	if node.Secure || node.IsSecure {
+		return secureFieldLabel
+	}
+	return cmp.Or(node.Label, node.Identifier, typing.PlaceholderOf(node), node.Class)
 }
 
 func quoted(label string) string { return "'" + label + "'" }
@@ -426,6 +501,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 	}
 	node := &current.upright[index]
 	out.class, out.center = node.Class, node.Center
+	out.view, out.listed = typing.TargetView(current.upright, index), current.upright
 	if len(node.Center) != 2 {
 		return notTyped("not-found", service.ClassNotFound, nextLook, "%s has no place on the screen to tap", quoted(t.call.into))
 	}

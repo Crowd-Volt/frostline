@@ -87,6 +87,15 @@ type testField struct { //nolint:govet // read order
 	backspacing    int
 	// animating is how many more times the display says an animation runs.
 	animating int
+	// holder, when set, is the view that has focus now (0: no first responder; below 0: a first responder that no input's
+	// focus mark names). touched says a plan with a touch was played, queries counts the queries since.
+	holder  func(f *testField) int
+	touched bool
+	queries int
+	// gone: after a touch the tree reads no longer list the field (the app showed another screen); treeFails: they fail.
+	gone, treeFails bool
+	// noFocusCap: the observer does not say it marks focus; brought: the extra nodes show only once a touch was played.
+	noFocusCap, brought bool
 
 	plans, typedPlans, backspaces int
 	forgot                        []model.PlanID
@@ -177,7 +186,7 @@ func (f *testField) apply(steps []byte) {
 		kind, usage := gesture.Kind(steps[at]), binary.LittleEndian.Uint32(steps[at+28:])
 		switch {
 		case kind == gesture.Down || kind == gesture.Up:
-			f.unfocusedUntilTap = false
+			f.unfocusedUntilTap, f.touched = false, true
 		case usage == 225:
 			shift = kind == gesture.KeyDown
 		case usage == 227:
@@ -291,11 +300,15 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 	reply := map[string]any{"status": "ok"}
 	switch verb {
 	case "query":
+		if f.touched {
+			f.queries++
+		}
+		none := f.unfocused || f.unfocusedUntilTap || f.holder != nil && f.holder(f) == 0
 		reply["still_first_responder"] = 0 // the observer writes this one as 1 or 0
-		if !f.unfocused && !f.unfocusedUntilTap {
+		if !none {
 			reply["still_first_responder"] = 1
 		}
-		if f.unfocused || f.unfocusedUntilTap {
+		if none {
 			reply["status"] = "no-first-responder"
 			break
 		}
@@ -333,6 +346,12 @@ func (f *testField) Tree(_ context.Context, argument string, _ int, _ bool) (por
 	if f.noCaret {
 		caps = []string{"empty"}
 	}
+	if !f.noFocus && !f.noFocusCap {
+		caps = append(caps, "focus")
+	}
+	if f.treeFails && f.touched {
+		return ports.TypingTree{}, &ports.ReadError{Cause: fmt.Errorf("no tree"), Kind: ports.ReadFailed}
+	}
 	f.dripOne()
 	node := f.node(hash)
 	nodes := []observe.Node{node}
@@ -365,7 +384,29 @@ func (f *testField) Tree(_ context.Context, argument string, _ int, _ bool) (por
 		node.ID += 6
 		nodes = []observe.Node{indicator, node}
 	}
-	return ports.TypingTree{Nodes: append(nodes, f.extra...), Caps: caps}, nil
+	nodes = append(nodes, f.extra...)
+	if f.gone && f.touched {
+		nodes = nodes[1:]
+	}
+	if f.holder != nil && !f.noFocus {
+		nodes = marked(nodes, f.holder(f))
+	}
+	return ports.TypingTree{Nodes: nodes, Caps: caps}, nil
+}
+
+// marked is nodes with the focus mark on the input of view, and on no other.
+func marked(nodes []observe.Node, view int) []observe.Node {
+	out := slices.Clone(nodes)
+	for i := range out {
+		members := map[string]any{}
+		_ = json.Unmarshal(out[i].Raw, &members)
+		delete(members, "focus")
+		if fid, ok := members["fid"].(float64); ok && int(fid) == view {
+			members["focus"] = true
+		}
+		out[i].Raw, _ = json.Marshal(members)
+	}
+	return out
 }
 
 func (f *testField) ForgetPlan(_ context.Context, plan model.PlanID) {
@@ -382,7 +423,11 @@ type fieldScreen struct {
 }
 
 func (s *fieldScreen) Read(context.Context, bool) (ports.Screen, error) {
-	return ports.Screen{Nodes: append([]observe.Node{s.field.node("")}, s.field.extra...), Locator: []locator.Node{}, Orientation: model.Portrait,
+	nodes := []observe.Node{s.field.node("")}
+	if !s.field.brought || s.field.touched {
+		nodes = append(nodes, s.field.extra...)
+	}
+	return ports.Screen{Nodes: nodes, Locator: []locator.Node{}, Orientation: model.Portrait,
 		Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}, nil
 }
 func (s *fieldScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
