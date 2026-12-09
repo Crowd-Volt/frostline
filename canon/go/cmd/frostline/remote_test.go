@@ -420,7 +420,7 @@ func TestLoginWithTheWrongTokenOrPinSavesNothing(t *testing.T) {
 
 func TestContextVerbs(t *testing.T) {
 	r := newRig(t, "")
-	if code := r.run(t, "context", "ls"); code != 0 || !strings.Contains(r.stdout.String(), "no contexts") {
+	if code := r.run(t, "context", "ls"); code != 0 || !strings.Contains(r.stdout.String(), "No boxes") {
 		t.Fatalf("empty ls: %d %s", code, r.stdout)
 	}
 	r.save(t, "one", "")

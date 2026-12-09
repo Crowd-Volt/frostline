@@ -200,7 +200,7 @@ func TestDeviceListAndDoctorNameTheBackgroundWork(t *testing.T) {
 		t.Fatalf("row %v", row)
 	}
 	lines := strings.Join(deviceLines(map[string]any{"devices": []map[string]any{}, "background": []map[string]any{row}}), "\n")
-	if !strings.Contains(lines, "No live devices") || !strings.Contains(lines, "Background  shared-cache work (bgcache), up 1m 40s") {
+	if !strings.HasPrefix(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)\n") || !strings.Contains(lines, "Background  shared-cache work (bgcache), up 1m 40s") {
 		t.Fatalf("human: %q", lines)
 	}
 	res := map[string]any{"status": "ok"}

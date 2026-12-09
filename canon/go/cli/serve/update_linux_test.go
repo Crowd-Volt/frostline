@@ -251,7 +251,7 @@ func TestInstallAddress(t *testing.T) {
 	inv.Host, inv.Port = "box.invalid", 7401
 	tunnel := relayTo(t, r.addr.String())
 	home, out, err := install(t, "sh", script, &inv, "Linux", "aarch64", "--address", tunnel)
-	if err != nil || !strings.Contains(out, "logged in to https://"+tunnel) {
+	if err != nil || !strings.Contains(out, "/.local/bin/frostline. Next:\n") || !strings.Contains(out, "mcp install --device NAME") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	args, rerr := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home

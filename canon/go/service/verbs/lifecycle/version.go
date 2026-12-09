@@ -9,6 +9,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/render"
+	"frostline/schema"
 	"frostline/service"
 )
 
@@ -18,11 +19,14 @@ type Version struct {
 	Kit render.KitFiles
 }
 
-// Handle answers one version call: the JSON object, or its human lines.
+// Handle answers one version call: the JSON object, or its short terminal lines, or with --licence the source offer.
 func (h *Version) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
-	asJSON := c.Output == wire.OutputJSON || c.Reply == wire.ReplyTyped
+	view := render.VersionView{JSON: c.Output == wire.OutputJSON || c.Reply == wire.ReplyTyped}
+	if args, ok := typedArgs[schema.VersionArgs](c.Args); ok && args.Licence != nil {
+		view.Licence = *args.Licence
+	}
 	var body bytes.Buffer
-	if err := render.Version(ctx, &body, h.Kit, asJSON); err != nil {
+	if err := render.Version(ctx, &body, h.Kit, view); err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the kit's version could not be read")
 	}
 	if c.Reply == wire.ReplyTyped {

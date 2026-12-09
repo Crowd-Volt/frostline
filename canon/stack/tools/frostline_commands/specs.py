@@ -705,7 +705,12 @@ APPS = Command[AppsArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class VersionArgs:
-    """This command has no command-specific options."""
+    licence: bool = flag(
+        False,
+        "--licence",
+        action="store_true",
+        help="the source offer for the kit's GPL-licensed parts and where its licences are",
+    )
 
 
 VERSION = Command[VersionArgs, Host, Result](
@@ -713,8 +718,8 @@ VERSION = Command[VersionArgs, Host, Result](
     args_type=VersionArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="the kit's release, its pins, and where the source of its GPL-licensed parts is",
-    examples=("frostline version --json",),
+    summary="the kit's release; --licence: where the source of its GPL-licensed parts is",
+    examples=("frostline version --json", "frostline version --licence"),
 )
 
 

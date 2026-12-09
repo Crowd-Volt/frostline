@@ -39,7 +39,7 @@ func asksForRNHelp(tokens []string) bool {
 
 // routeContextInfo answers `version` and `help` when a context is chosen: a laptop has no kit, so version shows this front
 // and asks the box for its build, and help lists what a context carries. It reports false for every other command or none.
-func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, contextName string, jsonMode bool, opts argparse.Options) (int, bool) {
+func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, contextName string, view render.VersionView, opts argparse.Options) (int, bool) {
 	command := ""
 	if len(tokens) > 0 {
 		command = tokens[0]
@@ -51,13 +51,13 @@ func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, cont
 	}
 	caller, rc, err := app.resolveRemote(contextName)
 	if err != nil {
-		return app.remoteFailure(command, jsonMode, err), true
+		return app.remoteFailure(command, view.JSON, err), true
 	}
 	if caller == nil {
 		return 0, false
 	}
 	if command == "version" || command == "--version" {
-		return app.contextVersion(ctx, caller, &rc, jsonMode), true
+		return app.contextVersion(ctx, caller, &rc, view), true
 	}
 	var words []string
 	if command == "help" && len(tokens) > 1 {
@@ -67,20 +67,17 @@ func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, cont
 			}
 		}
 	}
-	return app.contextHelp(&rc, words, jsonMode, opts), true
+	return app.contextHelp(&rc, words, view.JSON, opts), true
 }
 
-// contextVersion prints this front's build, then the box's own `version`; a box that does not answer fails after that line.
-func (app *frontend) contextVersion(ctx context.Context, caller remoteCaller, rc *remote.Resolved, jsonMode bool) int {
+// contextVersion prints the box's `version` and this front's build; a box that does not answer fails after the front's line.
+func (app *frontend) contextVersion(ctx context.Context, caller remoteCaller, rc *remote.Resolved, view render.VersionView) int {
 	build, err := app.build()
 	if err != nil {
 		return writeFailure(app.stderr, err)
 	}
-	if !jsonMode {
-		if _, err = fmt.Fprintf(app.stdout, "this machine: frostline front %s %.12s (context %s, %s)\n", build.Target, build.Digest.String(), rc.Name, rc.URL); err != nil {
-			return writeFailure(app.stderr, err)
-		}
-	}
+	box := remote.DisplayNameSoon(ctx, &rc.Context, view.JSON)
+	front := render.Front{Target: string(build.Target), SHA256: build.Digest.String()}
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "version", Args: json.RawMessage("{}"),
 		Reply: wire.ReplyText, Output: wire.OutputJSON, TTY: app.tty, Cwd: "/", Origin: callOrigin(app.originLookup),
@@ -95,14 +92,16 @@ func (app *frontend) contextVersion(ctx context.Context, caller remoteCaller, rc
 		return 130
 	}
 	if err != nil {
-		return app.remoteFailure("version", jsonMode, err)
+		if !view.JSON {
+			_ = render.FrontLine(app.stdout, front, <-box)
+		}
+		return app.remoteFailure("version", view.JSON, err)
 	}
 	if reply.Code != 0 {
 		_, _ = app.stdout.Write(out.Bytes())
 		return reply.Code
 	}
-	front := render.Front{Target: string(build.Target), SHA256: build.Digest.String()}
-	if err = render.ContextVersion(app.stdout, rc.Name, front, out.Bytes(), jsonMode); err != nil {
+	if err = render.ContextVersion(app.stdout, &render.ContextView{Context: rc.Name, Box: <-box, Front: front, VersionView: view}, out.Bytes()); err != nil {
 		return writeFailure(app.stderr, err)
 	}
 	return 0

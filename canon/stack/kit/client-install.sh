@@ -114,7 +114,13 @@ mv -f "$new" "$dest/frostline" || { rm -f "$new"; die "cannot write $dest/frostl
 unused=""   # login redeems the code; it says so when it used the invite and still failed
 "$dest/frostline" login "$inv" --set-origin ${address:+--address "$address"} ||
 	die "installed $dest/frostline, but login failed (the invite is still unused unless the message above says it is used: then ask your admin for a new one; otherwise run: $dest/frostline login INVITE --set-origin${address:+ --address $address})"
-case ":$PATH:" in *":$dest:"*) ;; *) printf 'note: add %s to your PATH\n' "$dest" >&2 ;; esac
-printf 'frostline is installed at %s/frostline and logged in to %s\n' "$dest" "$base"
+fl=frostline
+case ":$PATH:" in *":$dest:"*) ;; *) fl=$dest/frostline; case $fl in *' '*) fl="'$fl'" ;; esac ;; esac
+printf '\nfrostline is installed at %s/frostline. Next:\n' "$dest"
+printf '  %s mcp install --device NAME   give the agents on this machine a device named NAME (then restart them)\n' "$fl"
+printf '  %s up settings                 a first device, with no build of your own\n' "$fl"
+printf '  %s help                        what runs from this machine\n' "$fl"
+case ${SHELL:-} in */zsh) rc="$HOME/.zshrc" ;; */bash) rc="$HOME/.bashrc" ;; *) rc="your shell's startup file" ;; esac
+[ "$fl" = frostline ] || printf 'note: %s is not on your PATH; add it in %s: export PATH="%s:$PATH"\n' "$dest" "$rc" "$dest" >&2
 }
 main "$@"

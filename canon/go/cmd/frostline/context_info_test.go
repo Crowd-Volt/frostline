@@ -39,27 +39,34 @@ func TestVersionThroughAContextShowsThisFrontAndTheBox(t *testing.T) {
 		if code := r.run(t, argv...); code != 0 {
 			t.Fatalf("%v: %d %s", argv, code, r.stderr)
 		}
-		for _, want := range []string{"this machine: frostline front linux-arm64 000000000000 (context one, https://box.example:7401)", "box: frostline canon 4.38.5 (kit 2e30dcf97a79"} {
-			if !strings.Contains(r.stdout.String(), want) {
-				t.Errorf("%v: no %q in %s", argv, want, r.stdout)
-			}
+		want := "frostline 4.38.5 (box one, kit 2e30dcf97a79)\nthis machine: client 0000000 · connected\nSource and licences: frostline version --licence\n"
+		if r.stdout.String() != want {
+			t.Errorf("%v:\n%s\nwant:\n%s", argv, r.stdout, want)
 		}
 		if r.got.n != 1 || r.got.call.Verb != "version" || string(r.got.call.Args) != "{}" || r.got.call.Cwd != "/" || *r.local != 0 {
 			t.Errorf("%v: sent %+v (%d local)", argv, r.got.call, *r.local)
 		}
-		if code := r.run(t, "version", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"front":{"target":"linux-arm64"`) || !strings.Contains(r.stdout.String(), `"box":{"ok":true,"cmd":"version","release":"canon 4.38.5"`) {
-			t.Errorf("json: %d %s %s", code, r.stdout, r.stderr)
+		for _, asked := range [][]string{{"version", "--json"}, {"version", "--licence", "--json"}} {
+			if code := r.run(t, asked...); code != 0 || !strings.Contains(r.stdout.String(), `"front":{"target":"linux-arm64"`) || !strings.Contains(r.stdout.String(), `"box":{"ok":true,"cmd":"version","release":"canon 4.38.5"`) {
+				t.Errorf("%v: %d %s %s", asked, code, r.stdout, r.stderr)
+			}
+		}
+		if code := r.run(t, "version", "--licence"); code != 0 || !strings.Contains(r.stdout.String(), "this kit carries no source offer") || strings.Contains(r.stdout.String(), "client") {
+			t.Errorf("--licence: %d %s %s", code, r.stdout, r.stderr)
+		}
+		if code := r.run(t, "version", "--license"); code != 2 || !strings.Contains(r.stderr.String(), "--licence") {
+			t.Errorf("--license: %d %s %s", code, r.stdout, r.stderr)
 		}
 	}
 }
 
-// A box that does not answer fails the command, after this machine's half.
+// A box that does not answer fails the command, after this machine's half, which names the box.
 func TestVersionThroughAContextKeepsThisFrontWhenTheBoxFails(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
 	box := &versionRemote{fakeRemote: fakeRemote{got: r.got, err: os.ErrDeadlineExceeded}}
 	r.app.dial = func(remote.Resolved) (remoteCaller, error) { return box, nil }
-	if code := r.run(t, "version"); code == 0 || !strings.Contains(r.stdout.String(), "this machine: frostline front") {
+	if code := r.run(t, "version"); code == 0 || r.stdout.String() != "this machine: client 0000000 · box one did not answer\n" {
 		t.Fatalf("%d: %s %s", code, r.stdout, r.stderr)
 	}
 	box.err, box.reply = nil, "not json"

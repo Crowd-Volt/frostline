@@ -174,11 +174,6 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	if problem != "" {
 		return fail(render.ClientUsage, problem, loginUsage)
 	}
-	if opts.name == "" {
-		if opts.name = remote.HostName(opts.url); opts.name == "" {
-			return fail(render.ClientUsage, "name this context with --name", loginUsage)
-		}
-	}
 	token, err := app.readToken(ctx, opts.tokenFile)
 	if err != nil {
 		return fail(render.ClientUsage, err.Error(), loginUsage)
@@ -192,6 +187,11 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 		return fail(render.ClientUsage, err.Error(), loginUsage)
 	}
 	defer store.Close()
+	if opts.name == "" {
+		if opts.name = store.DefaultName(ctx, opts.url); opts.name == "" {
+			return fail(render.ClientUsage, "name this context with --name", loginUsage)
+		}
+	}
 	c := &remote.Context{Name: opts.name, URL: opts.url, Pin: opts.pin, Device: opts.device, Core: opts.core}
 	if err = remote.Login(ctx, store, c, token, build); err != nil {
 		return app.remoteFailure("login", jsonMode, err), true
@@ -203,7 +203,7 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 		URL     string `json:"url"`
 		Current string `json:"current"`
 		OK      bool   `json:"ok"`
-	}{"login", c.Name, c.URL, current, true}, fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)), true
+	}{"login", c.Name, c.URL, current, true}, remote.LoginLine(c, current)), true
 }
 
 // loginInvite is `frostline login flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE`: the invite carries the box's key pin and a one-time code, so
@@ -247,11 +247,6 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 	if problem != "" {
 		return fail(render.ClientUsage, only, loginUsage)
 	}
-	if opts.name == "" {
-		if opts.name = remote.HostName(inv.URL()); opts.name == "" {
-			return fail(render.ClientUsage, "name this context with --name", loginUsage)
-		}
-	}
 	build, err := app.build()
 	if err != nil {
 		return fail(render.ClientUsage, err.Error(), loginUsage)
@@ -261,6 +256,11 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 		return fail(render.ClientUsage, err.Error(), loginUsage)
 	}
 	defer store.Close()
+	if opts.name == "" {
+		if opts.name = store.DefaultName(ctx, inv.URL()); opts.name == "" {
+			return fail(render.ClientUsage, "name this context with --name", loginUsage)
+		}
+	}
 	c := &remote.Context{Name: opts.name, Device: opts.device}
 	done, err := remote.LoginInvite(ctx, store, c, inv, build, setOrigin)
 	if err == nil && setOrigin {
@@ -276,7 +276,7 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 		return app.remoteFailure("login", jsonMode, err), true
 	}
 	current, _ := store.Current()
-	human := fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)
+	human := remote.LoginLine(c, current)
 	if done.Stale {
 		human += "\nthis client is older than the box's kit: run `frostline update` before the first call"
 	}
@@ -392,7 +392,7 @@ func (app *frontend) contextVerb(args []string, jsonMode bool, fail failFn) (int
 			fmt.Fprintf(&human, "%s%s  %s\n", mark, r.Name, r.URL)
 		}
 		if len(rows) == 0 {
-			human.WriteString("no contexts: calls go to this machine's own core (frostline login URL --pin PIN adds a box)\n")
+			human.WriteString("No boxes: calls go to this machine's own Frostline (frostline login INVITE adds one)\n")
 		}
 		return app.printResult(jsonMode, struct {
 			Command  string       `json:"cmd"`

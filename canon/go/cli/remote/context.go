@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"frostline/api/https"
 	"frostline/internal/strictjson"
@@ -397,6 +398,87 @@ func HostName(rawURL string) string {
 		return "" // an IPv6 literal is not a name
 	}
 	return host
+}
+
+// lookupAddr is reverse DNS; a test replaces it.
+var lookupAddr = net.DefaultResolver.LookupAddr
+
+// BoxName is what to call the box at rawURL: its host when that is a name; for an address, the first label of the name
+// reverse DNS gives it (a tailnet's MagicDNS answers 100.x addresses with the machine's name) within half a second; else the
+// address itself, or "" for an IPv6 literal, as HostName. A loopback address (an ssh tunnel) keeps its address.
+func BoxName(ctx context.Context, rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	host := HostName(rawURL)
+	ip := net.ParseIP(u.Hostname())
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return host
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	names, err := lookupAddr(ctx, ip.String())
+	if err != nil || len(names) == 0 {
+		return host
+	}
+	label, _, _ := strings.Cut(strings.TrimSuffix(names[0], "."), ".")
+	if !nameRE.MatchString(label) || net.ParseIP(label) != nil {
+		return host
+	}
+	return label
+}
+
+// DisplayName is what the terminal lines call a context's box: the context's name, unless that is only the box's address
+// (an invite names a box by its address), then the name BoxName finds for it; without one, the context's name.
+func DisplayName(ctx context.Context, c *Context) string {
+	if net.ParseIP(c.Name) == nil {
+		return c.Name
+	}
+	if name := BoxName(ctx, c.URL); name != "" && net.ParseIP(name) == nil {
+		return name
+	}
+	return c.Name
+}
+
+// DisplayNameSoon starts DisplayName and hands its answer over the channel, so the lookup runs beside a call to the box. With
+// skip (a JSON answer, which shows no name) there is no lookup and the answer is the context's name.
+func DisplayNameSoon(ctx context.Context, c *Context, skip bool) <-chan string {
+	name := make(chan string, 1)
+	if skip {
+		name <- c.Name
+		return name
+	}
+	go func() { name <- DisplayName(ctx, c) }()
+	return name
+}
+
+// DefaultName is the name a login gives a context it was not told to name: BoxName's, unless that name came from reverse DNS
+// and another box's context already has it (two tailnets can both have a "box"); then the address, as HostName.
+func (s *Store) DefaultName(ctx context.Context, rawURL string) string {
+	name, host := BoxName(ctx, rawURL), HostName(rawURL)
+	if name == host {
+		return name
+	}
+	list, _, err := s.List()
+	for _, c := range list {
+		if c.Name == name && c.URL != rawURL {
+			return host
+		}
+	}
+	if err != nil {
+		return host
+	}
+	return name
+}
+
+// LoginLine is what a login prints in a terminal: the box's name and address, and which box calls go to when it is not this one.
+func LoginLine(c *Context, current string) string {
+	line := fmt.Sprintf("Logged in to %s (%s).", c.Name, c.URL)
+	if current != "" && current != c.Name {
+		line += fmt.Sprintf(" Calls still go to %s: frostline context use %s switches.", current, c.Name)
+	}
+	return line
 }
 
 // Login proves a box's pinned key, the token and this build with one authenticated request, and only then saves the

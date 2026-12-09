@@ -230,4 +230,4 @@ Each Python start adds roughly a quarter of a second to the command that needs i
 ## Report a bug
 
 On the box, `frostline report --out /tmp` writes one scrubbed `.tar.gz` and never uploads it. Review it, then send it.
-`frostline --version` names your release.
+`frostline --version` names your release; `frostline version --licence` shows where the source of its GPL-licensed parts is.

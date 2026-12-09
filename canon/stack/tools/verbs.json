@@ -138,7 +138,7 @@
      },
      {
       "name": "version",
-      "help": "the kit's release, its pins, and where the source of its GPL-licensed parts is",
+      "help": "the kit's release; --licence: where the source of its GPL-licensed parts is",
       "metavar": "version"
      },
      {
@@ -15572,7 +15572,7 @@
    "not_in_skill": "Reference surface outside the agent quickstart.",
    "cli_only": "This route has no dedicated tool in the current MCP surface.",
    "core_route": "public",
-   "examples": ["frostline version --json"],
+   "examples": ["frostline version --json", "frostline version --licence"],
    "args": [
     {
      "name": "help",
@@ -15586,6 +15586,20 @@
      "help": "show this help message and exit",
      "metavar": null,
      "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "licence",
+     "flags": ["--licence"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "the source offer for the kit's GPL-licensed parts and where its licences are",
+     "metavar": null,
+     "const": true,
      "reach": "none"
     },
     {
@@ -15606,18 +15620,19 @@
    "cli": {
     "prog": "frostline version",
     "description": null,
-    "epilog": "examples:\n  frostline version --json",
+    "epilog": "examples:\n  frostline version --json\n  frostline version --licence",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1]}
+     {"title": "options", "description": null, "members": [0, 1, 2]}
     ],
     "mutex": []
    },
-   "routes": {"version": {"cli": ["version"], "scope": ["drive", "install"], "pos": [], "flags": {}}}
+   "routes": {"version": {"cli": ["version"], "scope": ["drive", "install"], "pos": [], "flags": {"--licence": "F"}}},
+   "flag_guesses": {"--license": "it is spelled --licence: frostline version --licence", "--source": "the source offer is frostline version --licence"}
   },
   "login": {
    "exposure": "cli-only",

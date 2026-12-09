@@ -144,17 +144,18 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if err != nil {
 		return writeFailure(app.stderr, err)
 	}
-	if command == "version" {
-		if code, handled := argparse.Answer(&catalog, argv, opts, app.stdout, app.stderr, tty.Stderr && app.getenv("NO_COLOR") == ""); handled {
-			return code
-		}
+	color := tty.Stderr && app.getenv("NO_COLOR") == ""
+	licence, code, handled := argparse.AnswerVersion(&catalog, command, argv, opts, app.stdout, app.stderr, color)
+	if handled {
+		return code
 	}
+	view := render.VersionView{JSON: jsonMode, Licence: licence}
 	if !dispatchOnly {
 		if slices.Equal(tokens, []string{"help", "team"}) {
 			return app.answered("help", jsonMode, frontdocs.HelpTeam(app.stdout, jsonMode))
 		}
 		// version and help describe this machine and the box when a context is chosen.
-		if code, handled := app.routeContextInfo(ctx, tokens, contextName, jsonMode, opts); handled {
+		if code, handled := app.routeContextInfo(ctx, tokens, contextName, view, opts); handled {
 			return code
 		}
 	}
@@ -162,7 +163,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if problem := deviceProblem(device, command); problem != "" {
 			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
 		}
-		if err = render.Version(ctx, app.stdout, local.InstalledKit(kit), jsonMode); err != nil {
+		if err = render.Version(ctx, app.stdout, local.InstalledKit(kit), view); err != nil {
 			return writeFailure(app.stderr, err)
 		}
 		return 0
@@ -176,7 +177,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 	}
 	if help, asked := team.StrangerHelp(&app.admin, app.uid, command, tokens); asked && !dispatchOnly && app.remote == nil {
-		code, _ := argparse.Answer(&catalog, help, opts, app.stdout, app.stderr, tty.Stderr && app.getenv("NO_COLOR") == "")
+		code, _ := argparse.Answer(&catalog, help, opts, app.stdout, app.stderr, color)
 		return code
 	}
 	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
@@ -304,7 +305,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if err != nil {
 		var usage *argparse.UsageError
 		if errors.As(err, &usage) {
-			return usage.Print(app.stdout, app.stderr, parsed.JSON, tty.Stderr && app.getenv("NO_COLOR") == "")
+			return usage.Print(app.stdout, app.stderr, parsed.JSON, color)
 		}
 		return writeFailure(app.stderr, err)
 	}

@@ -349,7 +349,7 @@ func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
 	var lines []string
 	if len(devs) == 0 {
-		lines = append(lines, "No live devices.  Start one: frostline up NAME   (types: frostline device types)")
+		lines = append(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)")
 	}
 	for _, d := range devs {
 		name := "solo"

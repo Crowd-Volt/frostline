@@ -47,7 +47,7 @@ draft for legal review.
 
    Frostline's changes to it are the series in canon/darling/series:
      @SERIES@.
-   The complete corresponding source of the seven binaries is one archive; `frostline --version` prints its name,
+   The complete corresponding source of the seven binaries is one archive; `frostline version --licence` prints its name,
    sha256 and where to get it (stack/SOURCE-OFFER.json in the kit).
 
    Where it is offered: TODO(founder).

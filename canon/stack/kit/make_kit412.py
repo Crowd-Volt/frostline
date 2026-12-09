@@ -382,7 +382,7 @@ put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE
     '  exec python3 -P -c \'import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline; frostline.main()\' "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n'
     'fi\n'
     'exec python3 -B -P -c \'import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline_pyc; frostline_pyc.use(sys.argv[0]); import frostline; frostline.main()\' "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n', mode=0o755)
-# canon4.34: the licences and the GPL source offer for the Darling fork (stack/legal; `frostline --version` prints the offer)
+# canon4.34: the licences and the GPL source offer for the Darling fork (stack/legal; `frostline version --licence` prints the offer)
 LEGAL = S / 'legal'
 for name, dest in (('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-NOTICES'), ('SOURCE-OFFER.json', 'stack/SOURCE-OFFER.json')):
     if not (LEGAL / name).is_file():

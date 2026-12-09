@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -207,5 +208,93 @@ func TestConfigDirAndHostName(t *testing.T) {
 		if got := HostName(in); got != want {
 			t.Errorf("HostName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// 0.1 first laptop install: an invite names the box by its tailnet address, so version said "context 100.64.7.51". The
+// name reverse DNS gives the address is used instead; a tunnel's loopback address and an unanswered lookup keep the address.
+func TestBoxNameAndDisplayName(t *testing.T) {
+	saved := lookupAddr
+	t.Cleanup(func() { lookupAddr = saved })
+	asked := 0
+	lookupAddr = func(_ context.Context, addr string) ([]string, error) {
+		asked++
+		switch addr {
+		case "100.64.7.51":
+			return []string{"team-box.tail1234.ts.net."}, nil
+		case "100.64.0.9":
+			return []string{"-bad-.ts.net."}, nil
+		}
+		return nil, errors.New("no PTR")
+	}
+	for in, want := range map[string]string{
+		"https://100.64.7.51:7401": "team-box",
+		"https://100.64.0.9:7401":    "100.64.0.9",
+		"https://192.0.2.5:7401":      "192.0.2.5",
+		"https://127.0.0.1:7401":     "127.0.0.1",
+		"https://box.example:7401":   "box.example",
+		"https://[fd7a::1]:7401":     "",
+	} {
+		if got := BoxName(t.Context(), in); got != want {
+			t.Errorf("BoxName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	asked = 0
+	if got := DisplayName(t.Context(), &Context{Name: "one", URL: "https://100.64.7.51:7401"}); got != "one" || asked != 0 {
+		t.Errorf("a named context: %q (%d lookups)", got, asked)
+	}
+	if got := DisplayName(t.Context(), &Context{Name: "100.64.7.51", URL: "https://100.64.7.51:7401"}); got != "team-box" {
+		t.Errorf("an address-named context: %q", got)
+	}
+	if got := DisplayName(t.Context(), &Context{Name: "192.0.2.5", URL: "https://192.0.2.5:7401"}); got != "192.0.2.5" {
+		t.Errorf("no name: %q", got)
+	}
+}
+
+// REV-2429 S1: two tailnets can both have a machine named "box". A login that names its context by reverse DNS must not
+// replace another box's context of that name: it falls back to the address. A tunnelled address-named context whose lookup
+// fails keeps its own name, and a JSON version call does no lookup.
+func TestDefaultNameNeverTakesAnotherBoxsContext(t *testing.T) {
+	saved := lookupAddr
+	t.Cleanup(func() { lookupAddr = saved })
+	asked := 0
+	lookupAddr = func(_ context.Context, addr string) ([]string, error) {
+		asked++
+		if addr == "100.64.0.1" || addr == "100.64.0.2" {
+			return []string{"box.tailnet-" + addr + ".ts.net."}, nil
+		}
+		return nil, errors.New("no PTR")
+	}
+	s, _ := newStore(t)
+	first, second := "https://100.64.0.1:7401", "https://100.64.0.2:7401"
+	if got := s.DefaultName(t.Context(), first); got != "box" {
+		t.Fatalf("first: %q", got)
+	}
+	if err := s.Save(&Context{Name: "box", URL: first, Pin: pin}, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DefaultName(t.Context(), first); got != "box" {
+		t.Errorf("the same box again: %q", got)
+	}
+	if got := s.DefaultName(t.Context(), second); got != "100.64.0.2" {
+		t.Errorf("another box named box: %q", got)
+	}
+	if got := s.DefaultName(t.Context(), "https://box.example:7401"); got != "box.example" {
+		t.Errorf("a named host: %q", got)
+	}
+	if got := DisplayName(t.Context(), &Context{Name: "100.64.7.51", URL: "https://127.0.0.1:7401"}); got != "100.64.7.51" {
+		t.Errorf("a tunnelled context: %q", got)
+	}
+	asked = 0
+	if got := <-DisplayNameSoon(t.Context(), &Context{Name: "100.64.0.1", URL: first}, true); got != "100.64.0.1" || asked != 0 {
+		t.Errorf("skip: %q after %d lookups", got, asked)
+	}
+	if got := <-DisplayNameSoon(t.Context(), &Context{Name: "100.64.0.1", URL: first}, false); got != "box" {
+		t.Errorf("soon: %q", got)
+	}
+	c := &Context{Name: "box", URL: first}
+	if LoginLine(c, "") != "Logged in to box (https://100.64.0.1:7401)." || LoginLine(c, "box") != LoginLine(c, "") ||
+		LoginLine(c, "other") != "Logged in to box (https://100.64.0.1:7401). Calls still go to other: frostline context use box switches." {
+		t.Errorf("login lines: %q %q", LoginLine(c, ""), LoginLine(c, "other"))
 	}
 }

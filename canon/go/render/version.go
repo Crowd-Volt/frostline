@@ -38,8 +38,18 @@ type KitFiles interface {
 	ReadKitFile(context.Context, string) ([]byte, error)
 }
 
+// VersionView is what a version call shows: the JSON object (every field, with or without Licence), or the short terminal
+// lines, or with Licence the source offer of the kit's GPL-licensed parts.
+type VersionView struct {
+	JSON    bool
+	Licence bool
+}
+
+// LicencePointer is the line that names where the source offer is, under the short terminal lines.
+const LicencePointer = "Source and licences: frostline version --licence\n"
+
 // Version renders the release and source offer from the installed kit.
-func Version(ctx context.Context, out io.Writer, kit KitFiles, jsonOutput bool) error {
+func Version(ctx context.Context, out io.Writer, kit KitFiles, view VersionView) error {
 	info := versionInfo{OK: true, Command: "version", SourceOffer: json.RawMessage("null")}
 	record, err := readKitVersion(ctx, kit)
 	if err != nil {
@@ -55,12 +65,16 @@ func Version(ctx context.Context, out io.Writer, kit KitFiles, jsonOutput bool) 
 	info.Recipe = rawString(pinPrefix(record.Content, 12))
 	info.KitContent = info.Recipe
 	info.SourceOffer = sourceOffer(ctx, kit)
-	if jsonOutput {
+	if view.JSON {
 		encoder := json.NewEncoder(out)
 		encoder.SetEscapeHTML(false)
 		return encoder.Encode(&info)
 	}
-	return humanVersion(out, &info)
+	if view.Licence {
+		return licence(out, &info)
+	}
+	_, err = fmt.Fprintf(out, "frostline %s (kit %s)\n%s", release(&info), pin(info.KitContent, "-"), LicencePointer)
+	return err
 }
 
 func readKitVersion(ctx context.Context, kit KitFiles) (kitVersion, error) {
@@ -134,25 +148,44 @@ func pin(raw *json.RawMessage, fallback string) string {
 	return jsonString(*raw, fallback)
 }
 
-func humanVersion(out io.Writer, info *versionInfo) error {
-	release := "?"
-	if info.Release != nil {
-		release = *info.Release
-	} else if info.Version != nil {
-		release = *info.Version
+// release is the release number people compare with the download: 4.38.33.1, without the release train's name.
+func release(info *versionInfo) string {
+	switch {
+	case info.Version != nil:
+		return *info.Version
+	case info.Release != nil:
+		return *info.Release
 	}
-	if _, err := fmt.Fprintf(out, "frostline %s (kit %s, recipe %s, format %s)\n", release,
-		pin(info.KitContent, "-"), pin(info.Recipe, "-"), pin(info.Format, "?")); err != nil {
-		return err
-	}
+	return "?"
+}
+
+// licence prints the source offer of the kit's Darling fork in full: the archive, its whole sha256, what it is built from,
+// where it is offered and the licences. This is the text GPL-3.0 section 6 asks to go with the binaries, beside the kit's LICENSE.
+func licence(out io.Writer, info *versionInfo) error {
 	var offer map[string]json.RawMessage
 	_ = json.Unmarshal(info.SourceOffer, &offer) // Non-object source offers have no text fields.
+	var text strings.Builder
 	if len(offer) == 0 {
-		return nil
+		fmt.Fprintf(&text, "frostline %s: this kit carries no source offer (stack/SOURCE-OFFER.json): ask whoever gave you this kit for the\n"+
+			"source of its GPL-licensed parts.\n", release(info))
+	} else {
+		base := jsonString(offer["darling_base"], "")
+		fmt.Fprintf(&text, "frostline %s runs a modified Darling (GPL-3.0, with APSL-2.0 parts). Its complete corresponding source:\n"+
+			"  %s", release(info), jsonString(offer["tarball"], "?"))
+		var size float64
+		if json.Unmarshal(offer["bytes"], &size) == nil && size > 0 {
+			fmt.Fprintf(&text, " (%.1f MB)", size/1e6)
+		}
+		fmt.Fprintf(&text, "\n  sha256 %s\n", jsonString(offer["sha256"], "?"))
+		if base != "" {
+			fmt.Fprintf(&text, "  Darling %s + series %s\n", base[:min(12, len(base))], jsonString(offer["series"], "?"))
+		}
+		fmt.Fprintf(&text, "  Where: %s\n", strings.TrimPrefix(jsonString(offer["where"], sourceOfferFallback), "source offer: "))
+		if licences := jsonString(offer["licences"], ""); licences != "" {
+			fmt.Fprintf(&text, "Licences: %s.\n", strings.TrimSuffix(licences, "."))
+		}
 	}
-	sha := jsonString(offer["sha256"], "?")
-	base := jsonString(offer["darling_base"], "?")
-	_, err := fmt.Fprintf(out, "Source: this kit runs a modified Darling (GPL-3.0, with APSL-2.0 parts). Its complete corresponding source:\n  %s\n  %s, sha256 %s (Darling %s + series %s)\n  Licences: LICENSE and THIRD-PARTY-NOTICES in this kit.\n",
-		jsonString(offer["where"], "None"), jsonString(offer["tarball"], "None"), sha[:min(16, len(sha))], base[:min(12, len(base))], jsonString(offer["series"], "None"))
+	text.WriteString("Licence texts: LICENSE and THIRD-PARTY-NOTICES in the kit.\n")
+	_, err := io.WriteString(out, text.String())
 	return err
 }

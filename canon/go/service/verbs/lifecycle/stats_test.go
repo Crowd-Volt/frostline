@@ -130,8 +130,21 @@ func TestVersionAnswersFromTheKitsFiles(t *testing.T) {
 	}
 	out.Reset()
 	if o, _ := h.Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputHuman}); o.Err != nil ||
-		!strings.HasPrefix(out.String(), "frostline canon 4.38.7 (kit abababababab, recipe abababababab, format 4.12.0)") {
+		out.String() != "frostline 4.38.7 (kit abababababab)\nSource and licences: frostline version --licence\n" {
 		t.Fatalf("%+v %q", o, out.String())
+	}
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	licence, err := service.NativeDecoders(&cat)["version"](json.RawMessage(`{"licence":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if o, _ := h.Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputHuman, Args: licence}); o.Err != nil ||
+		!strings.Contains(out.String(), "  darling.tar\n  sha256 0123456789abcdef0123\n  Darling abcdefabcdef + series s1\n") {
+		t.Fatalf("--licence: %+v %q", o, out.String())
 	}
 	if _, err := (&Version{Kit: dirKit(t.TempDir())}).Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputJSON}); err == nil {
 		t.Fatal("a kit with no version file answered")

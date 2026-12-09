@@ -1,6 +1,7 @@
 package argparse
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,4 +32,20 @@ func Answer(catalog *schema.Catalog, argv []string, options Options, stdout, std
 		return 0, true
 	}
 	return 0, false
+}
+
+// AnswerVersion is Answer for `version`, which the front answers whole: it also says whether --licence was asked. Another
+// command is not judged here.
+func AnswerVersion(catalog *schema.Catalog, command string, argv []string, options Options, stdout, stderr io.Writer, color bool) (licence bool, code int, handled bool) {
+	if command != "version" {
+		return false, 0, false
+	}
+	if code, handled = Answer(catalog, argv, options, stdout, stderr, color); handled {
+		return false, code, true
+	}
+	parsed, err := Parse(catalog, argv, options)
+	if err == nil {
+		_ = json.Unmarshal(parsed.Args["licence"], &licence) // absent or null: not asked
+	}
+	return licence, 0, false
 }
