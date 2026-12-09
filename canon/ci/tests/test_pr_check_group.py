@@ -26,7 +26,7 @@ time.sleep(60)
 def gone(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] in 'ZX'   # a zombie waits for its reaper
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):   # reaped before the open, or between the open and the read (ESRCH)
         return True
 
 
