@@ -100,7 +100,8 @@ func Lines(s *Summary) []string {
 		}
 	}
 	lines := []string{head + ": " + strings.Join(totals, ", "),
-		fmt.Sprintf("wall %.1f s (devices up %.1f s, flows %.1f s); %d retried", s.WallS, s.UpS, s.FlowsS, s.Retried)}
+		fmt.Sprintf("wall %.1f s (devices up %.1f s; flows %.1f s from the first device up, so the two overlap); %d retried",
+			s.WallS, s.UpS, s.FlowsS, s.Retried)}
 	for _, up := range s.Ups {
 		if up.Code != 0 {
 			lines = append(lines, fmt.Sprintf("  device %s did not come up (exit %d): %s", up.Device, up.Code, up.Error))

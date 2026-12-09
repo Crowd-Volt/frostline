@@ -63,11 +63,12 @@ guard in its own `if`.
    them) and `frostline app add` it. If the pull request only changes JavaScript, bundle that into the build here with
    the app's own tooling.
 3. Run `frostline test flow .maestro --app NAME --config FILE --devices N --env-file ... --output OUT`. The devices
-   (`suite-1` .. `suite-N`, all of the runner's own account) come up one at a time; flows then run in parallel, the
-   longest first, each on the device that frees first. Flows are chosen as Maestro chooses them (`flows:` globs,
-   `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the suite folder (`../common/login.yaml`), never
-   outside it. `--pin GLOB` runs flows that share fixture state one after another on the first healthy device (a pin's retry runs on another; it orders flows the config
-   chooses; a pin that matches none of them is refused). The order uses
+   (`suite-1` .. `suite-N`, all of the runner's own account) come up one at a time, and each runs flows as soon as its
+   own up is done; the flows run in parallel, the longest first, each on the device that frees first. Flows are chosen
+   as Maestro chooses them (`flows:` globs, `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the
+   suite folder (`../common/login.yaml`), never outside it. `--pin GLOB` runs flows that share fixture state one after
+   another on the first healthy device (a pin's retry runs on another; it orders flows the config chooses; a pin that
+   matches none of them is refused). The order uses
    `--timings` (a previous run's `summary.json`), else 60 s per flow. A flow that ends for a reason other than a step
    (the device, a timeout) runs once more, on another device when one is healthy, and counts as infra if that try fails too.
    A device whose flows end that way within a minute on their first try, twice in a row, takes no more flows while

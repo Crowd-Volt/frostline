@@ -1,8 +1,8 @@
 // Package suite runs a folder of Maestro flows on several of the caller's devices: `frostline test flow DIR --devices N`. It is a
 // workflow of the front, built from the ordinary verbs (up, test flow FILE, down) run as the caller, so it works the same through a
-// context as on the box. Devices come up one at a time (the core starts one device at a time); flows then run in parallel, the
-// longest first, each on the device that frees first. It writes one JUnit file, summary.json and summary.txt, and exits as one flow
-// does: 0 all passed, 11 a flow failed.
+// context as on the box. Devices come up one at a time (the core starts one device at a time), and each runs flows as soon as its own
+// up is done, while the next ones come up; the flows run in parallel, the longest first, each on the device that frees first. It
+// writes one JUnit file, summary.json and summary.txt, and exits as one flow does: 0 all passed, 11 a flow failed.
 package suite
 
 import (

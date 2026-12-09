@@ -91,7 +91,7 @@ type Summary struct {
 	Live    []string       `json:"live"`
 	Devices int            `json:"devices"`
 	UpS     float64        `json:"up_s"`
-	FlowsS  float64        `json:"flows_s"`
+	FlowsS  float64        `json:"flows_s"` // from the first device up: it overlaps UpS, so UpS + FlowsS can exceed WallS
 	WallS   float64        `json:"wall_s"`
 	Retried int            `json:"retried"`
 	Exit    int            `json:"exit"`
@@ -114,13 +114,38 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 	for i, f := range flows {
 		rows[i] = Row{File: f.Rel, Name: f.Name, Status: "not-run"}
 	}
+	p := newPool()
+	for i, f := range flows {
+		if f.Pin && !o.DryRun {
+			p.pins = append(p.pins, &work{i: i})
+		} else {
+			p.queue = append(p.queue, &work{i: i})
+		}
+	}
+	defer context.AfterFunc(ctx, p.wake)()
+	var wg sync.WaitGroup
 	var devices, started []string
+	var flowsStart time.Time
+	// join puts a device whose up is done in the pool at once: it runs flows while the next devices come up.
+	join := func(device string) {
+		if len(devices) == 0 {
+			flowsStart = env.Now()
+		}
+		devices = append(devices, device)
+		p.join(env, device)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runDevice(ctx, env, o, flows, rows, p, device)
+		}()
+	}
 	if o.DryRun {
-		devices = []string{""}
+		join("")
 	} else {
 		defer func() {
 			// Every device whose up was tried goes down, even when the call was interrupted or the up failed half way: a CI job
 			// leaves nothing running. A down of a device that never came up is harmless, and only a live device's failed down is told.
+			// The flows are over by now: Run waits for every device before it returns.
 			downCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 			defer cancel()
 			for _, d := range started {
@@ -135,13 +160,13 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 			up := bringUp(ctx, env, name, o.App)
 			s.Ups = append(s.Ups, up)
 			if up.Code == 0 {
-				devices = append(devices, up.Device)
+				join(up.Device)
 			}
 		}
 		s.Live = append(s.Live, devices...)
 	}
-	s.UpS = seconds(env.Now().Sub(start))
-	flowsStart := env.Now()
+	p.allJoined()
+	s.UpS = seconds(env.Now().Sub(start)) // until the last up ended
 	if len(devices) == 0 {
 		s.WallS = seconds(env.Now().Sub(start))
 		code := exitInterrupted
@@ -152,50 +177,38 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 		count(s)
 		return code, s, write(s)
 	}
-	p := newPool(devices)
-	for i, f := range flows {
-		if f.Pin && !o.DryRun {
-			p.pins = append(p.pins, &work{i: i})
-		} else {
-			p.queue = append(p.queue, &work{i: i})
-		}
-	}
-	defer context.AfterFunc(ctx, p.wake)()
-	var wg sync.WaitGroup
-	for _, d := range devices {
-		wg.Add(1)
-		go func(device string) {
-			defer wg.Done()
-			for {
-				w, pin := p.next(ctx, device)
-				if w == nil {
-					return
-				}
-				w.tries = append(w.tries, runTry(ctx, env, o, flows[w.i], device, len(w.tries)+1))
-				a := w.tries[len(w.tries)-1]
-				infra := !o.DryRun && ctx.Err() == nil && isInfra(a.Code)
-				retry := infra && len(w.tries) < 2
-				if !retry {
-					rows[w.i] = finishRow(env, o, flows[w.i], w.tries)
-				} else {
-					env.Say(fmt.Sprintf("RETRY   %s  %s exit %d %s; it runs once more, on another device if one is healthy", flows[w.i].Rel, device, a.Code,
-						clip(a.Message, 300)))
-				}
-				p.settle(env, device, w, pin, retry)
-			}
-		}(d)
-	}
 	wg.Wait()
 	for _, w := range p.left() { // interrupted before a retry: the flow's row is its last try
 		rows[w.i] = finishRow(env, o, flows[w.i], w.tries)
 	}
-	s.FlowsS = seconds(env.Now().Sub(flowsStart))
+	s.FlowsS = seconds(env.Now().Sub(flowsStart)) // from the first device's join, so it overlaps the ups of the devices after it
 	s.WallS = seconds(env.Now().Sub(start))
 	s.Flows = rows
 	count(s)
 	s.Exit = exitCode(ctx, rows)
 	s.OK = s.Exit == exitPassed
 	return s.Exit, s, write(s)
+}
+
+// runDevice runs flows on device until the pool has none left for it.
+func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Row, p *pool, device string) {
+	for {
+		w, pin := p.next(ctx, device)
+		if w == nil {
+			return
+		}
+		w.tries = append(w.tries, runTry(ctx, env, o, flows[w.i], device, len(w.tries)+1))
+		a := w.tries[len(w.tries)-1]
+		infra := !o.DryRun && ctx.Err() == nil && isInfra(a.Code)
+		retry := infra && len(w.tries) < 2
+		if !retry {
+			rows[w.i] = finishRow(env, o, flows[w.i], w.tries)
+		} else {
+			env.Say(fmt.Sprintf("RETRY   %s  %s exit %d %s; it runs once more, on another device if one is healthy", flows[w.i].Rel, device, a.Code,
+				clip(a.Message, 300)))
+		}
+		p.settle(env, device, w, pin, retry)
+	}
 }
 
 // bringUp starts one device with the app. A box starts one device at a time: an up refused because another is starting is tried

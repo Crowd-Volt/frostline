@@ -119,6 +119,7 @@ type fakeBox struct {
 	broken  map[string]int   // device -> the exit code of every flow call on it, at once
 	upCodes map[string]int   // device -> the exit code of its up
 	onUp    func(device string)
+	upDelay map[string]time.Duration // device -> how long its up takes, outside the lock so other devices' calls go on
 	running map[string]bool
 	calls   [][]string
 	mu      sync.Mutex
@@ -137,6 +138,7 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 	defer func() { b.mu.Lock(); b.running[device] = false; b.mu.Unlock() }()
 	switch args[0] {
 	case "up":
+		time.Sleep(b.upDelay[device])
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.busyUps > 0 {
@@ -176,15 +178,7 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 func runSuite(t *testing.T, b *fakeBox, o *suite.Options) (int, *suite.Summary) {
 	t.Helper()
 	b.running = map[string]bool{}
-	flows, err := suite.Select(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, summary, err := suite.Run(t.Context(), o, flows, suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code, summary
+	return runCall(t.Context(), t, o, b.call)
 }
 
 func TestRunSpreadsFlowsOverDevicesAndWritesOneJUnit(t *testing.T) {
@@ -388,15 +382,25 @@ func TestEveryDeviceWhoseUpWasTriedGoesDown(t *testing.T) {
 			cancel() // Ctrl-C during the second up
 		}
 	}}
-	o := &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
-	flows, err := suite.Select(o)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// suite-1 runs flows during suite-2's up: enough of them that the interrupt finds some not run.
+	o := &suite.Options{Dir: flatTree(t, 20), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
 	b.upCodes = map[string]int{"suite-2": 130}
-	code, _, err = suite.Run(ctx, o, flows, suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond})
-	if err != nil || code != 130 || !slices.Equal(b.downs(), []string{"suite-1", "suite-2"}) {
-		t.Errorf("interrupted up: exit %d %v downs %v", code, err, b.downs())
+	code, _ = runCall(ctx, t, o, b.call)
+	if code != 130 || !slices.Equal(b.downs(), []string{"suite-1", "suite-2"}) {
+		t.Errorf("interrupted up: exit %d downs %v", code, b.downs())
+	}
+}
+
+// REVIEW #2431 finding 1: a broken first device holds its retries for the next device; when that device's up fails, the end of the
+// ups must wake it, or the suite never ends.
+func TestABrokenFirstDeviceIsWokenWhenTheLastUpFails(t *testing.T) {
+	// suite-1 burns its first tries during suite-2's slow up, then waits for it; that up fails.
+	b := &fakeBox{running: map[string]bool{}, broken: map[string]int{"suite-1": 1}, upCodes: map[string]int{"suite-2": 5},
+		upDelay: map[string]time.Duration{"suite-2": 300 * time.Millisecond}}
+	code, s := runCall(t.Context(), t, &suite.Options{Dir: flatTree(t, 3), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2},
+		b.call)
+	if code != 1 || s.Totals["infra"] != 3 || b.flowCalls()["suite-1"] != 6 {
+		t.Fatalf("exit %d totals %v flow calls %v", code, s.Totals, b.flowCalls())
 	}
 }
 
@@ -406,9 +410,14 @@ func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
 	var mu sync.Mutex
 	var downs []string
 	var once sync.Once
+	// suite-1 runs flows while suite-2 comes up: the signal waits for suite-2's up, so both devices have one to undo.
+	bothUp := make(chan struct{})
 	call := func(ctx context.Context, device string, args []string, _ io.Writer) (int, []byte) {
 		switch args[0] {
 		case "up":
+			if device == "suite-2" {
+				close(bothUp)
+			}
 			return 0, []byte(`{"ok":true}`)
 		case "down":
 			mu.Lock()
@@ -416,6 +425,7 @@ func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
 			mu.Unlock()
 			return 0, []byte(`{"ok":true}`)
 		}
+		<-bothUp
 		once.Do(func() { _ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM) })
 		select {
 		case <-ctx.Done():
@@ -515,5 +525,70 @@ func TestAnInterruptWithARetryWaitingKeepsTheTryAndExits130(t *testing.T) {
 	code, s := runCall(ctx, t, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}, call)
 	if code != 130 || s.Flows[0].Status != "infra" || len(s.Flows[0].Attempts) != 1 {
 		t.Fatalf("exit %d row %+v", code, s.Flows[0])
+	}
+}
+
+// A device runs flows as soon as its own up is done: suite-1 takes the first flow while suite-2 and suite-3 are still coming up,
+// instead of sitting idle until every up has finished.
+func TestADeviceRunsFlowsWhileTheNextOnesComeUp(t *testing.T) {
+	dir := flatTree(t, 6)
+	var mu sync.Mutex
+	var calls []string
+	flowStarted := make(chan struct{})
+	var once sync.Once
+	call := func(_ context.Context, device string, args []string, _ io.Writer) (int, []byte) {
+		mu.Lock()
+		calls = append(calls, device+" "+args[0])
+		mu.Unlock()
+		switch args[0] {
+		case "up":
+			switch device {
+			case "suite-1": // takes long enough that a flows' time counted from the start of the suite shows
+				time.Sleep(200 * time.Millisecond)
+			case "suite-2": // ends once a flow started, or 2 s in when none starts before it
+				select {
+				case <-flowStarted:
+				case <-time.After(2 * time.Second):
+				}
+			case "suite-3": // a slow up
+				time.Sleep(300 * time.Millisecond)
+			}
+			mu.Lock()
+			calls = append(calls, device+" up-done")
+			mu.Unlock()
+			return 0, []byte(`{"ok":true}`)
+		case "down":
+			return 0, []byte(`{"ok":true}`)
+		}
+		once.Do(func() { close(flowStarted) })
+		time.Sleep(5 * time.Millisecond)
+		return 0, []byte(`{"ok":true}`)
+	}
+	code, s := runCall(t.Context(), t, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}, call)
+	firstFlow := slices.IndexFunc(calls, func(c string) bool { return strings.HasSuffix(c, " test") })
+	up3 := slices.Index(calls, "suite-3 up-done")
+	if firstFlow < 0 || up3 < 0 || firstFlow > up3 || firstFlow != slices.Index(calls, "suite-1 test") {
+		t.Fatalf("the first flow started at call %d, suite-3 was up at call %d: %v", firstFlow, up3, calls)
+	}
+	var ups, downs []string
+	for _, u := range s.Ups {
+		ups = append(ups, u.Device)
+	}
+	for _, c := range calls {
+		if strings.HasSuffix(c, " down") {
+			downs = append(downs, strings.TrimSuffix(c, " down"))
+		}
+	}
+	slices.Sort(downs)
+	all := []string{"suite-1", "suite-2", "suite-3"}
+	if code != 0 || s.Totals["passed"] != 6 || !slices.Equal(ups, all) || !slices.Equal(s.Live, all) || !slices.Equal(downs, all) {
+		t.Errorf("exit %d totals %v ups %v live %v downs %v", code, s.Totals, ups, s.Live, downs)
+	}
+	// The flows' time began with suite-1's join, so it overlaps the ups' time by at least suite-3's slow up.
+	if s.FlowsS+s.UpS < s.WallS+0.2 {
+		t.Errorf("up %.1f s + flows %.1f s, wall %.1f s: the flows did not overlap the ups", s.UpS, s.FlowsS, s.WallS)
+	}
+	if s.FlowsS > s.WallS-s.Ups[0].Seconds+0.15 { // the summary's seconds are rounded to 0.1: allow that, plus float error
+		t.Errorf("flows %.1f s, wall %.1f s, suite-1's up %.1f s: the flows' time began before suite-1 was up", s.FlowsS, s.WallS, s.Ups[0].Seconds)
 	}
 }
