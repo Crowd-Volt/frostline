@@ -157,6 +157,11 @@ func Analyze(src *Source, opt Options) *Obj {
 			if strings.HasPrefix(disp, "controller/") {
 				return true
 			}
+			// A device's environment files (the daemons' <job>-spawn-env.txt dumps, a launch's 0600 .fl-child-* files) hold
+			// variables verbatim, and this answer leaves the box (serve, report): never read.
+			if r.Label() == "frames" && (strings.HasPrefix(low, ".") || strings.HasSuffix(low, "-spawn-env.txt")) {
+				return true
+			}
 			kind := frameExts[e]
 			if kind == "" && low == "display.rgba" {
 				kind = "rgba"
