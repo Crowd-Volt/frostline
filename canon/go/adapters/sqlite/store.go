@@ -74,6 +74,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	if bootErr := s.reconcileBoot(ctx); bootErr != nil {
 		return nil, errors.Join(bootErr, s.db.Close())
 	}
+	s.keepLaunchesSince(ctx)
 	load, err := s.db.PrepareContext(ctx, selectSnapshot)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), s.db.Close())

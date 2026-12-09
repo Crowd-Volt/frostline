@@ -12,30 +12,40 @@ import (
 	"frostline/ports"
 )
 
-// unusedAfter is how long an account's app goes with no `up` (or since it was filed) before app list, doctor and add call it
-// unused. noticeFor is how long after its owner is first told that an `app add` removes it. Team members filed a new name for
-// each change of one app and left the old ones (43 copies, 8.5 GB): this takes the ones nobody launches away, never silently.
+// unusedAfter is how long an account's app goes with no `up` or `test flow --app` (or since it was filed) before app list, doctor
+// and add call it unused. noticeFor is how long after its owner is first told that an `app add` removes it. Team members filed a
+// new name for each change of one app and left the old ones (43 copies, 8.5 GB): this takes the ones nobody launches away, never
+// silently.
 const (
 	unusedAfter = 14 * 24 * time.Hour
 	noticeFor   = 7 * 24 * time.Hour
 )
 
-// unusedSince is when the app was filed or last launched, the later; ok is false for an app that is never expired. Only an app
-// this core's own add or upload filed is: one at the top of the registry with no recorded adder (the core runs as the installing
-// account, and its add records none). An app filed for another account (apps/OWNER/, an older layout), one with a recorded adder
-// (a team box's shared app) and one whose filing time could not be read are left alone.
+// unusedSince is when the app was filed or last launched, or when the store began keeping launches, the latest; ok is false for an
+// app that is never expired. Only an app this core's own add or upload filed is: one at the top of the registry with no recorded
+// adder (the core runs as the installing account, and its add records none). An app filed for another account (apps/OWNER/, an
+// older layout), one with a recorded adder (a team box's shared app) and one whose filing time could not be read are left alone,
+// and so is every app while the store cannot say since when it keeps launches. A launch before that start (an older core's, after
+// the upgrade from one) left no record: the app counts as launched then, never as unused for 14 days it may have been used every day.
 func unusedSince(a *lifecycle.App) (time.Time, bool) {
-	if !a.Shared || a.Owner != nil || a.Clock == nil || a.Clock.Filed.IsZero() {
+	if !expirable(a) || a.Clock.Recorded.IsZero() {
 		return time.Time{}, false
 	}
 	since := a.Clock.Filed
-	if a.Clock.Launched.After(since) {
-		since = a.Clock.Launched
+	for _, t := range []time.Time{a.Clock.Launched, a.Clock.Recorded} {
+		if t.After(since) {
+			since = t
+		}
 	}
 	return since, true
 }
 
-// markUnused sets Unused on every app no `up` started for unusedAfter. When warn is set (a person reads the answer: human output,
+// expirable is an app this core's own add or upload filed, with a filing time (unusedSince).
+func expirable(a *lifecycle.App) bool {
+	return a.Shared && a.Owner == nil && a.Clock != nil && !a.Clock.Filed.IsZero()
+}
+
+// markUnused sets Unused on every app no launch started for unusedAfter. When warn is set (a person reads the answer: human output,
 // not JSON, which agents and scripts read), it also records the warning of those shown so for the first time: an add removes
 // them noticeFor after that. A warning counts only when it was given unusedAfter or more after the app's last filing or launch,
 // so one recorded by a list that raced an up or a new add of the app counts for nothing. A warning that could not be recorded is
@@ -106,7 +116,7 @@ func (r *Reads) stampLaunch(ctx context.Context, store ports.AppStore, key, targ
 	}
 }
 
-// appsNamedLike is every expirable registry app (unusedSince) the Python `up` could pick for target
+// appsNamedLike is every expirable registry app (expirable) the Python `up` could pick for target
 // (frostline_human.resolve_registry_app): one whose name, display name or bundle id folds (looseName) to target's fold, or whose
 // folded name holds it. The runtime's own apps (Settings, Safari) and OWNER/NAME are not looked up.
 func (r *Reads) appsNamedLike(target string) []string {
@@ -125,7 +135,7 @@ func (r *Reads) appsNamedLike(target string) []string {
 	var out []string
 	for i := range apps {
 		a := &apps[i]
-		if _, expirable := unusedSince(a); !expirable {
+		if !expirable(a) {
 			continue
 		}
 		same := func(field string) bool { return field != "" && looseName(field) == want }
@@ -172,7 +182,7 @@ func (e *expired) into(res map[string]any) {
 		"notice": notice}
 }
 
-// expireUnused removes the apps of the added app's registry folder (the caller's own) that no `up` started for unusedAfter and
+// expireUnused removes the apps of the added app's registry folder (the caller's own) that no launch started for unusedAfter and
 // whose owner was told so at least noticeFor ago, by app list, doctor or an earlier add; it tells the owner of the others now
 // (warn: a human-output call, see markUnused).
 // keepAll (--keep all) removes none. The removal is the one retireCopies makes: under the install lock, only the folder listed,

@@ -2,6 +2,7 @@ package hostfacts
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,11 @@ import (
 type clockBook struct {
 	ports.AppBook
 	records map[string]ports.AppRecord
+	since   time.Time
+	err     error
 }
+
+func (b clockBook) AppLaunchesSince(context.Context) (time.Time, error) { return b.since, b.err }
 
 func (b clockBook) AppRecords(context.Context) (map[string]ports.AppRecord, error) {
 	return b.records, nil
@@ -37,12 +42,19 @@ func TestReadAppsCarriesEachAppsClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	launched, warned := filed.Add(48*time.Hour), filed.Add(400*time.Hour)
-	book := clockBook{records: map[string]ports.AppRecord{"cv": {Entry: "cv", Launched: launched, Warned: warned}}}
+	since := filed.Add(-24 * time.Hour)
+	book := clockBook{records: map[string]ports.AppRecord{"cv": {Entry: "cv", Launched: launched, Warned: warned}}, since: since}
 	apps, err := ReadApps(t.Context(), book, state)
 	if err != nil || len(apps) != 1 || apps[0].Clock == nil {
 		t.Fatalf("%+v %v", apps, err)
 	}
-	if c := apps[0].Clock; !c.Filed.Equal(filed) || !c.Launched.Equal(launched) || !c.Warned.Equal(warned) {
+	if c := apps[0].Clock; !c.Filed.Equal(filed) || !c.Launched.Equal(launched) || !c.Warned.Equal(warned) || !c.Recorded.Equal(since) {
 		t.Fatalf("%+v", c)
+	}
+	// a store that cannot say since when it keeps launches: the apps are still listed, with no start (never called unused)
+	book.err = errors.New("locked")
+	apps, err = ReadApps(t.Context(), book, state)
+	if err != nil || len(apps) != 1 || !apps[0].Clock.Recorded.IsZero() {
+		t.Fatalf("%+v %v", apps, err)
 	}
 }

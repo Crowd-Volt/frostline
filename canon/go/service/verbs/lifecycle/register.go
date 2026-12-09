@@ -122,7 +122,7 @@ func (d *Deps) Family() service.Family {
 	}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
-	test := &Test{Flow: d.Flow, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
+	test := &Test{Flow: d.Flow, Store: store, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
 	devices := &Devices{Reads: reads}
 	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), Spawn{test}.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
 		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),

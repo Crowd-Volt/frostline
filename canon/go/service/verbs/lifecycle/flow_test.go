@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
@@ -225,4 +227,34 @@ func addArgs0(t *testing.T, verb, raw string) service.Args {
 		t.Fatal(err)
 	}
 	return args
+}
+
+// A flow that launches an added app (--app NAME) keeps it as an up does: the app is stamped before the engine runs, so an add never
+// removes an app that only flow suites launch as unused. A flow with no --app stamps nothing.
+func TestAFlowWithAnAddedAppStampsItBeforeTheEngineRuns(t *testing.T) {
+	stamps := &seen{}
+	store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"Demo": {}}}
+	h := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Code: 0, Started: true}}}
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{`{"file":"/home/mia/f/login.yaml","flow_root":"/home/mia/f","app":"Demo"}`, []string{"Demo"}},
+		{`{"file":"/home/mia/f/login.yaml","flow_root":"/home/mia/f"}`, nil},
+	} {
+		stamps.launched = nil
+		input := tempFile(t, "tar bytes")
+		test := &Test{Flow: &Flow{Runs: h.runs, Budget: Budget{
+			Reserve: func(context.Context, string, uint32, int64, int) (uint64, error) { return 1, nil },
+			Release: func(uint64) {}}}, Store: store, Reads: Reads{AppSeen: stamps, Now: unusedNow}}
+		var out bytes.Buffer
+		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001}},
+			Args: flowArgs(t, tc.raw), InputFile: input, InputKind: wire.FDInDir, Stdout: &out, Stderr: &out, Output: wire.OutputJSON}
+		if _, err := test.Handle(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Sorted(maps.Keys(stamps.launched)); !slices.Equal(got, tc.want) || len(got) > 0 && !stamps.launched["Demo"].Equal(unusedNow()) {
+			t.Fatalf("%s: stamped %v", tc.raw, stamps.launched)
+		}
+	}
 }

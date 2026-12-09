@@ -44,6 +44,8 @@ type Test struct {
 	Work ports.Workspace
 	// Flow answers `test flow`: the same verb, the same gate.
 	Flow *Flow
+	// Store is the app registry: a flow's --app names one of its apps, which the flow launches (unused.go); nil: none is stamped.
+	Store ports.AppStore
 	Reads
 }
 
@@ -68,6 +70,9 @@ func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		}
 	case *schema.TestFlowArgs:
 		if args != nil && h.Flow != nil {
+			if args.App != nil && c.InputApp == nil { // an added app the flow launches: kept as an up keeps it, before the engine runs
+				h.stampLaunch(ctx, h.Store, "", *args.App, "")
+			}
 			return h.Flow.Handle(ctx, c)
 		}
 	}

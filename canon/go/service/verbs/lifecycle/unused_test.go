@@ -48,10 +48,11 @@ func unusedNow() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC
 const day = 24 * time.Hour
 
 // owned is one of the caller's apps (filed at the top of the registry by its own add): filed, launched and warned that long
-// before unusedNow (0: never launched or warned).
+// before unusedNow (0: never launched or warned). recorded is how long before unusedNow the store began keeping launches (0: a
+// year, a store that always kept them; -1: not known).
 type owned struct {
-	name                    string
-	filed, launched, warned time.Duration
+	name                              string
+	filed, launched, warned, recorded time.Duration
 }
 
 // newOwned files the caller's apps in a registry folder on disk, with two it never expires, both filed 60 days ago: a shared
@@ -68,7 +69,7 @@ func newOwned(t *testing.T, apps ...owned) (*copiesStore, *seen) {
 		if err := os.Chtimes(path, when, when); err != nil {
 			t.Fatal(err)
 		}
-		return path, lifecycle.AppClock{Filed: when}
+		return path, lifecycle.AppClock{Filed: when, Recorded: unusedNow().Add(-365 * day)}
 	}
 	for _, a := range apps {
 		bid := "com.example." + a.name
@@ -78,6 +79,12 @@ func newOwned(t *testing.T, apps ...owned) (*copiesStore, *seen) {
 		}
 		if a.warned > 0 {
 			clock.Warned = unusedNow().Add(-a.warned)
+		}
+		switch {
+		case a.recorded > 0:
+			clock.Recorded = unusedNow().Add(-a.recorded)
+		case a.recorded < 0:
+			clock.Recorded = time.Time{}
 		}
 		s.apps = append(s.apps, lifecycle.App{Name: a.name, Path: path, BundleID: &bid, Shared: true, Clock: &clock})
 	}
@@ -353,5 +360,35 @@ func TestAnUpByALooseNameStampsTheAppsItCouldMean(t *testing.T) {
 		if got := slices.Sorted(maps.Keys(stamps.launched)); !slices.Equal(got, want) {
 			t.Fatalf("%s: %v", target, got)
 		}
+	}
+}
+
+// The upgrade from a core that kept no launches (alpha-4.38.33.1, or a flow run): an app filed long before the store began keeping
+// them has no launch record because none could be made, not because nobody launched it. It is not unused, warned or removed until
+// 14 days after that start, and its days count from then; an app whose store cannot say when launches began to be kept never is.
+func TestAnUpgradeDoesNotMakeAnOldAppUnused(t *testing.T) {
+	s, stamps := newOwned(t,
+		owned{name: "daily", filed: 60 * day, recorded: 2 * day},    // used every day under the older core
+		owned{name: "unknown", filed: 60 * day, recorded: -1},       // the store could not say
+		owned{name: "dropped", filed: 60 * day, recorded: 20 * day}, // the upgrade was 20 days ago: unused since then
+		owned{name: "added", filed: 0, recorded: 2 * day})
+	h := s.unusedHandler(t, nil, stamps)
+	got := h.expireUnused(t.Context(), s.addedOwn("added"), keepCopiesDefault, true)
+	if len(got.Removed) != 0 || len(s.removed) != 0 {
+		t.Fatalf("removed %v, store removed %v", got.Removed, s.removed)
+	}
+	if len(got.Notice) != 1 || got.Notice[0]["name"] != "dropped" || got.Notice[0]["days"] != 20 {
+		t.Fatalf("notice %v", got.Notice)
+	}
+	if !slices.Equal(stamps.warned, []string{"dropped"}) {
+		t.Fatalf("warned %v", stamps.warned)
+	}
+	// 15 days after the upgrade and a week after its warning, the app nobody launched since then is unused; the unknown one never
+	h.Now = func() time.Time { return unusedNow().Add(13 * day) }
+	stamps.warned = nil
+	apps, _ := h.Apps()
+	h.markUnused(t.Context(), apps, true)
+	if got := unusedOf(apps); !slices.Equal(got, []string{"daily", "dropped"}) || apps[0].Unused.Days != 15 {
+		t.Fatalf("marked %v %+v", got, apps[0].Unused)
 	}
 }

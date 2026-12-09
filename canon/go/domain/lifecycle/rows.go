@@ -32,8 +32,11 @@ type App struct {
 }
 
 // AppClock is when a registry app was filed (its folder's time), last started by an `up` and last shown as unused; zero for never.
+// Recorded is when the core's store began keeping launches (the first start of a core that keeps them, the upgrade from one that
+// did not): a launch before then left no record, so the app's time without one counts from then. Zero: not known, and the app is
+// then never called unused.
 type AppClock struct {
-	Filed, Launched, Warned time.Time
+	Filed, Launched, Warned, Recorded time.Time
 }
 
 // UnusedApp is the `unused` of an app row: days since it was filed or last launched, the time from which an `app add` removes it,

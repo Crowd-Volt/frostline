@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
@@ -30,6 +31,10 @@ func ReadApps(ctx context.Context, book ports.AppBook, state string) ([]lifecycl
 	if err != nil {
 		return nil, fmt.Errorf("read the app records: %w", err)
 	}
+	kept, err := book.AppLaunchesSince(ctx)
+	if err != nil {
+		kept = time.Time{} // not known: no app is called unused (lifecycleverbs/unused.go)
+	}
 	root := filepath.Join(state, "apps")
 	top, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -40,7 +45,7 @@ func ReadApps(ctx context.Context, book ports.AppBook, state string) ([]lifecycl
 	}
 	out := []lifecycle.App{}
 	add := func(owner, dir string) {
-		if app, ok := readApp(owner, dir, records); ok {
+		if app, ok := readApp(owner, dir, records, kept); ok {
 			out = append(out, app)
 		}
 	}
@@ -64,7 +69,7 @@ func ReadApps(ctx context.Context, book ports.AppBook, state string) ([]lifecycl
 	return out, nil
 }
 
-func readApp(owner, dir string, records map[string]ports.AppRecord) (lifecycle.App, bool) {
+func readApp(owner, dir string, records map[string]ports.AppRecord, kept time.Time) (lifecycle.App, bool) {
 	info, ok := readRegistryPlist(dir)
 	if !ok {
 		return lifecycle.App{}, false
@@ -86,7 +91,7 @@ func readApp(owner, dir string, records map[string]ports.AppRecord) (lifecycle.A
 		app.Shared = true
 	}
 	app.Launch = launchSettings(records[entry].Launch)
-	app.Clock = &lifecycle.AppClock{Launched: records[entry].Launched, Warned: records[entry].Warned}
+	app.Clock = &lifecycle.AppClock{Launched: records[entry].Launched, Warned: records[entry].Warned, Recorded: kept}
 	if st, err := os.Lstat(dir); err == nil {
 		app.Clock.Filed = st.ModTime() // what an add's rename filed: nothing writes at the top of a registry app after that
 	}

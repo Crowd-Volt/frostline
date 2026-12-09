@@ -275,6 +275,8 @@ func devicesArgs(t *testing.T, verb, raw string) service.Args {
 // (They were Wikipedia.added.json and Wikipedia.launch.json beside the app, before the records were rows of the store.)
 type fixtureApps struct{ ports.AppBook }
 
+func (fixtureApps) AppLaunchesSince(context.Context) (time.Time, error) { return time.Time{}, nil }
+
 func (fixtureApps) AppRecords(context.Context) (map[string]ports.AppRecord, error) {
 	by := "amelia"
 	return map[string]ports.AppRecord{"Wikipedia": {Entry: "Wikipedia", AddedBy: &by,

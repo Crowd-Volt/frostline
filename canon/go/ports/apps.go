@@ -164,6 +164,9 @@ type AppBook interface {
 	PutAppSource(ctx context.Context, entry string, source []byte) error
 	PutAppLaunch(ctx context.Context, entry string, launch []byte) error
 	DeleteApp(ctx context.Context, entry string) error
+	// AppLaunchesSince is when the store began keeping launches (the first start of a core that keeps them): a launch before then
+	// left no record. Zero when it does not say.
+	AppLaunchesSince(ctx context.Context) (time.Time, error)
 	// LegacyAppsImported says whether an older kit's sidecar files were already taken in: after that a file is never read again (a
 	// device that can write the registry's folder could plant one).
 	LegacyAppsImported(ctx context.Context) (bool, error)

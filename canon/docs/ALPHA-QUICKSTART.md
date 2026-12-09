@@ -53,7 +53,8 @@ TestFlight and App Store builds do not run. Adding a build of an app you already
 changes of a React Native or Expo app, use one dev build and `frostline rn up` instead of a new add per change.
 Your apps that no `frostline up` started for 14 days are marked unused in `frostline app list` and `frostline doctor`; an
 `app add` removes them a week after you were first shown so (JSON answers do not count), and says which. An `up` keeps an
-app; `--keep all` removes none.
+app, and so does `frostline test flow FLOW.yaml --app NAME`; `--keep all` removes none. After an update from a kit that
+kept no launches (alpha-4.38.33.1 and older), the 14 days count from the update.
 
 ```sh
 frostline app add MyApp.app                  # .app, .zip or .tar.gz; uploaded from the laptop

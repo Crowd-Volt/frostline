@@ -292,3 +292,37 @@ func ptr(s *string) any {
 	}
 	return *s
 }
+
+// appLaunchesSince is the meta key that holds when this store began keeping app launches (ms): the first open by a core that keeps
+// them. A core before alpha-4.38.34 kept none, so an app's missing launch record says nothing about the time before then.
+const appLaunchesSince = "app_launches_since"
+
+// keepLaunchesSince records, once, that launches are kept from now on (appLaunchesSince). A store that cannot record it still
+// opens: AppLaunchesSince then answers zero, and no app is called unused.
+func (s *Store) keepLaunchesSince(ctx context.Context) {
+	if since, err := s.AppLaunchesSince(ctx); err != nil || !since.IsZero() {
+		return
+	}
+	_ = whileBusy(ctx, func(ctx context.Context) error { //nolint:errcheck // not recorded: see above
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`,
+			appLaunchesSince, s.opts.Now().UnixMilli()); err != nil {
+			return fmt.Errorf("sqlite: record %s: %w", appLaunchesSince, err)
+		}
+		return nil
+	})
+}
+
+// AppLaunchesSince is when this store began keeping app launches (ports.AppBook); zero when it does not say.
+func (s *Store) AppLaunchesSince(ctx context.Context) (time.Time, error) {
+	var ms int64
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, appLaunchesSince).Scan(&ms)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return time.Time{}, nil
+	case err != nil:
+		return time.Time{}, fmt.Errorf("sqlite: read %s: %w", appLaunchesSince, err)
+	case ms <= 0:
+		return time.Time{}, nil
+	}
+	return time.UnixMilli(ms), nil
+}
