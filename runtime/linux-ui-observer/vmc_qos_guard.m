@@ -11,6 +11,9 @@
 #import <unistd.h>
 #include "entry_patch.h"
 #include "fl_vmc_qos_guard.h"
+#ifndef FL_VMC_QOS_HELPER_ONLY   // 1 in FrostlineWebKitBridge's copy (run.py webkit-vmc-qos-guard-compile): WebKit helpers only
+#define FL_VMC_QOS_HELPER_ONLY 0
+#endif
 
 /*
  * metal-batch-13: AVPlayer video that falls behind real time no longer freezes for good. Opt-in: FROSTLINE_VIDEO_QOS_GUARD=1.
@@ -140,6 +143,6 @@ static void added(const struct mach_header *header, intptr_t slide) {
 __attribute__((constructor))
 static void frostline_vmc_qos_guard_init(void) {
     g_floor = fl_vmc_qos_floor(getenv("FROSTLINE_VIDEO_QOS_GUARD"));   // opt-in while measured (root, metal-batch-13)
-    if (g_floor < 0) return;
+    if (g_floor < 0 || !fl_vmc_qos_role_ok(FL_VMC_QOS_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;
     _dyld_register_func_for_add_image(added);
 }

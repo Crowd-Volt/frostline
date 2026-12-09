@@ -28,6 +28,14 @@ static inline int fl_vmc_qos_refuse(int floor, int level, int dir) {
     return floor >= 0 && dir >= 0 && level >= floor;
 }
 
+/* 1 = this process may install the guard. LinuxUIObserver's copy (helper_only 0) installs in the app. FrostlineWebKitBridge's
+ * copy (built with FL_VMC_QOS_HELPER_ONLY=1) installs only in WebKit's helpers (FROSTLINE_WK_SERVICE set): WebContent plays
+ * <video> and loads no observer (MEASURED, metal-batch-13), while the app, which loads both dylibs, keeps the observer's copy, so
+ * no process patches the entry twice. */
+static inline int fl_vmc_qos_role_ok(int helper_only, const char *wk_service) {
+    return !helper_only || (wk_service && wk_service[0]);
+}
+
 /* 1 = write the refusal count after refusal n: the first, then at powers of two (a few lines per process at most). */
 static inline int fl_vmc_qos_log_at(unsigned long n) {
     return n && !(n & (n - 1));

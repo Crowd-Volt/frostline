@@ -53,6 +53,11 @@ int main(void) {
     EXPECT(fl_vmc_qos_log_at(64), 1);
     EXPECT(fl_vmc_qos_log_at(65), 0);
     EXPECT(FL_VMC_QOS_LEVEL_OFFSET, 608);
+    EXPECT(fl_vmc_qos_role_ok(0, 0), 1);                     /* LinuxUIObserver's copy: the app */
+    EXPECT(fl_vmc_qos_role_ok(0, "com.apple.WebKit.WebContent"), 1);
+    EXPECT(fl_vmc_qos_role_ok(1, "com.apple.WebKit.WebContent"), 1);   /* the bridge's copy in a WebKit helper */
+    EXPECT(fl_vmc_qos_role_ok(1, 0), 0);                     /* the bridge's copy in the app: the observer's copy owns it */
+    EXPECT(fl_vmc_qos_role_ok(1, ""), 0);
     if (!failed) printf("decision ok\n");
     return failed;
 }
@@ -146,6 +151,9 @@ HEADER_MUTATIONS = [
     ("return sw && sw[0] == '1' && !sw[1] ? FL_VMC_QOS_FLOOR : -1;", "return sw && sw[0] == '1' ? FL_VMC_QOS_FLOOR : -1;"),
     ('FL_VMC_QOS_FLOOR = 1 }', 'FL_VMC_QOS_FLOOR = 2 }'),
     ('return n && !(n & (n - 1));', 'return n != 0;'),
+    ('return !helper_only || (wk_service && wk_service[0]);', 'return 1;'),                     # bridge copy in the app too
+    ('return !helper_only || (wk_service && wk_service[0]);', 'return !helper_only || wk_service;'),   # empty service counted
+    ('return !helper_only || (wk_service && wk_service[0]);', 'return wk_service && wk_service[0];'),  # observer copy needs a service
 ]
 
 HOOK_MUTATIONS = [
@@ -251,7 +259,11 @@ class Wiring(unittest.TestCase):
         self.assertIn('#include "entry_patch.h"', src)
         init = src[src.index('static void frostline_vmc_qos_guard_init(void) {'):]
         self.assertIn('g_floor = fl_vmc_qos_floor(getenv("FROSTLINE_VIDEO_QOS_GUARD"));', init)   # opt-in, read once
-        self.assertLess(init.index('if (g_floor < 0) return;'), init.index('_dyld_register_func_for_add_image(added);'))
+        self.assertLess(init.index('if (g_floor < 0 || !fl_vmc_qos_role_ok(FL_VMC_QOS_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;'),
+                        init.index('_dyld_register_func_for_add_image(added);'))
+        # the observer's copy (no define) installs in the app; only the bridge's compile sets the define
+        self.assertIn('#ifndef FL_VMC_QOS_HELPER_ONLY', src)
+        self.assertIn('#define FL_VMC_QOS_HELPER_ONLY 0', src)
         install = src[src.index('static void install('):src.index('static void added(')]
         self.assertIn('FL_ANCHOR(vmc_qos_entry, header)', install)
         # the whole 0x60 bytes the anchor pins are hashed before anything is written
@@ -270,6 +282,21 @@ class Wiring(unittest.TestCase):
             self.assertNotIn(call, install, call)
         added = src[src.index('static void added('):src.index('__attribute__((constructor))')]
         self.assertIn('"/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox"', added)
+
+    def test_webkit_bridge_links_the_helper_copy(self):
+        # metal-batch-14: WebContent plays <video> and loads FrostlineWebKitBridge, not LinuxUIObserver
+        run = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+        block = run[run.index("if args.webkit_bridge:   # lab 4 L4-0003"):run.index("record['webkit_bridge'] = {")]
+        self.assertIn("('webkit-vmc-qos-guard-compile', SRC / 'linux-ui-observer/vmc_qos_guard.m', run / 'webkit_vmc_qos_guard.o', ['-O2', '-DFL_VMC_QOS_HELPER_ONLY=1'])", block)
+        # the bridge's own compile keeps its recorded argv (-O0, no define)
+        self.assertIn("('webkit-bridge-compile', wk_source, wk_obj, ['-O0'])", block)
+        self.assertIn("'-fobjc-arc', '-fblocks', *opt, '-g', '-Wall', '-Wextra', '-c', src, '-o', obj]", block)
+        link = block[block.index("command('webkit-bridge-link'"):]
+        self.assertIn("wk_obj, run / 'webkit_vmc_qos_guard.o', '-o', wk_dylib", link)
+        self.assertLess(block.index("'webkit-vmc-qos-guard-compile'"), block.index("command('webkit-bridge-link'"))
+        # the observer's copy is built without the define
+        obs = run[run.index("vq_source = observer_o2("):].split('\n', 1)[0]
+        self.assertNotIn('FL_VMC_QOS_HELPER_ONLY', obs)
 
     def test_anchor_row_pins_96_bytes(self):
         src = APP.read_text()
