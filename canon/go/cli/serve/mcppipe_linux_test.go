@@ -544,7 +544,11 @@ func TestMCPPipeLosesNoOutputOfAFrontThatEnded(t *testing.T) {
 	}
 }
 
-// A process serve does not stop (a session keeper) that holds the front's streams open does not hold the session open.
+// A process serve does not stop (a session keeper) that holds the front's streams open does not hold the session open. The
+// holder's own life is the measure: a session that waited for the streams to close would end only when the holder does, 60 s
+// on, so the session must end while the holder still runs. The end scans every process (reap) and drains the streams for
+// pipeDrain, and a loaded check runner took 9.65 s against the 5 s bound this test had (12-08); the 30 s left is a net for a
+// bounded slowdown (a much longer drain) that load does not reach.
 func TestMCPPipeDoesNotWaitForAHolderItDoesNotStop(t *testing.T) {
 	held := filepath.Join(t.TempDir(), "pid")
 	b, pipe := pipeBox(t, "FROSTLINE_SERVE_PIPE=keeper setsid sleep 60 </dev/null 3>&- &\necho \"$!\" > "+held+".new && mv "+held+".new "+held+"\necho said\n")
@@ -557,8 +561,9 @@ func TestMCPPipeDoesNotWaitForAHolderItDoesNotStop(t *testing.T) {
 		t.Fatalf("holders %v", pids)
 	}
 	holder := pids[0]
+	t.Cleanup(func() { _ = syscall.Kill(holder, syscall.SIGKILL) })
 	pipe.Wait()
-	if err != nil || exit.Code != 0 || stdout.String() != "said\n" || time.Since(begin) > 5*time.Second || !processAlive(holder) {
+	if err != nil || exit.Code != 0 || stdout.String() != "said\n" || time.Since(begin) > 30*time.Second || !processAlive(holder) {
 		t.Fatalf("after %s: %v %+v %q, holder alive %v", time.Since(begin), err, exit, stdout.String(), processAlive(holder))
 	}
 }

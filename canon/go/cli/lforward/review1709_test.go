@@ -118,19 +118,26 @@ func TestNamesCannotLeaveTheForwardFolder(t *testing.T) {
 // A box that accepts HELLO and drops at once is one long outage, not a new one each time: it backs off and gives up (nit 8).
 // The outage is timed on a clock that moves 100 ms with each dial and not otherwise, so the daemon gives up on the fifth dial
 // (400 ms after the first drop, over the 300 ms budget) however slowly a loaded box runs it. On the wall clock a stalled first
-// drop used the whole budget ("1 dials", 12-07) and a starved run did not end within the harness wait.
+// drop used the whole budget ("1 dials", 12-07). The hang check is the time between dials, not the whole run: the five
+// sessions write the state file about ten times in line, and a loaded check runner stalled them past the harness's 5 s wait
+// ("the daemon did not stop", 12-08).
 func TestABoxThatDropsRightAfterHelloIsGivenUpOn(t *testing.T) {
 	timing := fastTiming()
 	timing.ReconnectMax, timing.Stable = 300*time.Millisecond, time.Hour
 	var dials atomic.Int32
+	dialed := make(chan struct{}, 16)
 	clock := func() time.Time { return time.Unix(0, 0).Add(time.Duration(dials.Load()) * 100 * time.Millisecond) }
 	h := startDaemonOnClock(t, echoTarget(t), timing, clock, func(int) (*fakeChan, error) {
 		dials.Add(1)
+		select {
+		case dialed <- struct{}{}:
+		default: // more dials than the buffer: the counts fail the test
+		}
 		f := newFakeChan("")
 		go func() { f.hello(t, "s1"); f.hangup() }()
 		return f, nil
 	})
-	if code := h.exit(t); code != 0 {
+	if code := h.exitWhileDialing(t, dialed, 5); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	// dial 1 drops at 100 ms and starts the outage; dials 2-4 are within 300 ms of it; dial 5 is 400 ms on: it gives up

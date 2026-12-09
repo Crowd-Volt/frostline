@@ -215,6 +215,31 @@ func (h *harness) exit(t *testing.T) int {
 	}
 }
 
+// exitWhileDialing waits for the daemon's exit code for as long as it keeps dialing: it fails when no new dial came for wait,
+// or when more than most dials came. It is the hang check of a test whose daemon goes through many steps (dials, state
+// writes, goroutine hand-offs), each of which a loaded box can stall: a bound on the whole run's wall time fails a daemon that is
+// only slow, while a bound on the time between dials still fails one that hangs.
+func (h *harness) exitWhileDialing(t *testing.T, dialed <-chan struct{}, most int) int {
+	t.Helper()
+	quiet := time.NewTimer(wait)
+	defer quiet.Stop()
+	for n := 0; ; {
+		select {
+		case code := <-h.done:
+			h.done <- code
+			return code
+		case <-dialed:
+			if n++; n > most {
+				t.Fatalf("the daemon dialed more than %d times", most)
+			}
+			quiet.Reset(wait)
+		case <-quiet.C:
+			t.Fatalf("the daemon did not stop and made no new dial in %s (%d dials)", wait, n)
+			return -1
+		}
+	}
+}
+
 // state waits until the daemon's state file satisfies ok.
 func (h *harness) state(t *testing.T, ok func(*State) bool) State {
 	t.Helper()
