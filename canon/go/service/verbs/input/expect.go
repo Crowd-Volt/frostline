@@ -20,8 +20,7 @@ import (
 )
 
 func expectFlags() []string {
-	return []string{"--expect-visible", "--expect-gone", "--expect-pixel", "--expect-change", "--expect-navigated",
-		"--expect-contains", "--expect-timeout", "--step"}
+	return []string{"--expect-visible", "--expect-gone", "--expect-change", "--expect-contains", "--expect-timeout", "--step"}
 }
 
 // pending is an armed expectation, and the time scale its reply is written in.

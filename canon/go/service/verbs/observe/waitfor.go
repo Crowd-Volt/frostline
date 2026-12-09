@@ -395,7 +395,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 		return out.With("next", encode(next))
 	}
 	if echoOnly && line == "" {
-		line, next = typedFailure(w.label, w.contains)
+		line, next = typedFailure()
 		more.set("typed_echo_only", true)
 		suffix = "; " + line
 	}
@@ -442,12 +442,9 @@ func copyFields(f *service.Failure, from *object) {
 	}
 }
 
-func typedFailure(label string, contains bool) (line, next string) {
-	next = "frostline wait " + quote(label)
-	if contains {
-		next += " --contains"
-	}
-	return "the only match is the text just typed into the input field; use --include-typed to accept it", next + " --include-typed"
+func typedFailure() (line, next string) {
+	return "the only match is the text just typed into the input field, which a wait does not count",
+		"frostline look   (what the app shows in answer), then wait for one of those labels"
 }
 
 // stallReply is the sentence and next step of a wait that ended with its read still unanswered: the wait did not see the screen, so

@@ -200,6 +200,7 @@ func TestTapLabelUnderTheStatusBarTapsBelowIt(t *testing.T) {
 	l2.bar = 54
 	got = b2.run("b", "tap", "Gone")
 	has(t, got, `"error":"occluded","message":"'Gone' lies under the status bar, where a tap goes to the system"`)
+	has(t, got, `"next":"frostline swipe X1 Y1 X2 Y2   (from below the status bar, drag the content down until it clears the bar), then repeat"`)
 }
 
 func TestTapLabelWaitsForTheScreenToSettleAndTapsTheNodeWhereItWentToRest(t *testing.T) {

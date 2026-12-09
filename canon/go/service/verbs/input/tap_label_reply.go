@@ -83,7 +83,7 @@ func (r *labelRun) underBar(node *observe.Node, y, band float64) (float64, strin
 	}
 	top, bottom := f[1], f[1]+f[3]
 	if bottom-band < pointsBelow && (node.Hit == nil || !*node.Hit) {
-		failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+		failed := notTyped("occluded", service.ClassFailed, "frostline swipe X1 Y1 X2 Y2   (from below the status bar, drag the content down until it clears the bar), then repeat",
 			"%s lies under the status bar, where a tap goes to the system", observe.PyRepr(r.label))
 		failed.extra = []member{{"blocked_by", "system-overlay"}, {"frames", [][]float64{f}}}
 		return 0, "", failed

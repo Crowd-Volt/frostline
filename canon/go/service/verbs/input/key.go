@@ -41,7 +41,7 @@ func parseKey(call *service.Request) (keyCall, error) {
 	if !ok {
 		return keyCall{}, &model.InvalidValue{Field: "key arguments"}
 	}
-	if err := supported("key", call.Args.Flags(), "--count", "--hold-ms", "--gap", "--down", "--up", "--timeline"); err != nil {
+	if err := supported("key", call.Args.Flags(), "--count", "--hold-ms", "--down", "--up", "--timeline"); err != nil {
 		return keyCall{}, err
 	}
 	out := keyCall{args: args, count: 1, down: set(args.Down), up: set(args.Up), options: common{

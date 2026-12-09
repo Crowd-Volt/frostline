@@ -342,7 +342,7 @@ func supported(verb string, flags []string, own ...string) error {
 	for _, flag := range flags {
 		flag, _, _ = strings.Cut(flag, "=")
 		if !strings.HasPrefix(flag, "--") || flag == "--" || slices.Contains(own, flag) || slices.Contains(expectFlags(), flag) ||
-			slices.Contains([]string{"--no-settle", "--settle-timeout", "--strict", "--deadline", "--timeout"}, flag) {
+			slices.Contains([]string{"--no-settle", "--strict", "--deadline", "--timeout"}, flag) {
 			continue
 		}
 		next := refused(verb, flag)
