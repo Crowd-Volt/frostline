@@ -177,7 +177,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 			}
 			return captureFailure(zoomErr)
 		}
-		if !lookFlag(args.BrokerFrame) && !lookFlag(args.PerceptionWire) {
+		if !lookFlag(args.BrokerFrame) {
 			out.Image, out.InlinePNG = out.InlinePNG, nil
 		}
 	}
@@ -317,7 +317,7 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 	if current != orient {
 		return ctrl.ErrStale
 	}
-	broker := lookFlag(args.PerceptionWire) || lookFlag(args.BrokerFrame)
+	broker := lookFlag(args.BrokerFrame)
 	if broker && lookFlag(args.RememberFrame) {
 		if orient != model.Portrait {
 			upright, copyErr := guest.CopyUprightPixels(&capture.Pixels, orient)

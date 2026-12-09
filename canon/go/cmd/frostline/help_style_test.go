@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -86,7 +87,8 @@ func TestHelpPagesKeepTheStyle(t *testing.T) {
 }
 
 // TestTheFrontRendersTheBoxHelp: `--help`, `help`, `help --all`, `help VERB` and `VERB --help` of a verb the CLI behind the front
-// runs are answered by the front in the one style; a guide topic and every JSON form go to that CLI.
+// runs are answered by the front in the one style; a guide topic and the JSON form of a catalog page (and of help mcp) go to
+// that CLI, while the front's own pages (login, context, compare, rn) have no JSON form and stay pages.
 func TestTheFrontRendersTheBoxHelp(t *testing.T) {
 	cases := []struct {
 		line, want string
@@ -112,6 +114,8 @@ func TestTheFrontRendersTheBoxHelp(t *testing.T) {
 		{"help login foo", "Log in to a box", false, false},
 		{"help rn --json", "React Native Metro for a device", false, false},
 		{"help compare --json", "Compare two builds of your app", false, false},
+		{"help login --json", "Log in to a box", false, false},
+		{"help context --json", "The boxes this machine uses", false, false},
 		{"compare --help --json", "Compare two builds of your app", false, false},
 		{"help record", "", true, false},
 		{"help mcp --json", "", true, false},
@@ -137,6 +141,41 @@ func TestTheFrontRendersTheBoxHelp(t *testing.T) {
 				t.Fatalf("legacy %v status %d: %s%s", legacy, status, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// TestLookPerceptionWireIsGoneAndExpectPixelStays: the dead `look --perception-wire` is refused as an unknown flag (exit 2,
+// the usual usage error naming it), while `expect --pixel` stays: it parses, repeats, and its help page shows it with text.
+func TestLookPerceptionWireIsGoneAndExpectPixelStays(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	env := map[string]string{"FROSTLINE_OUTPUT": "json"}
+	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(key string) string { return env[key] },
+		lookupEnv: func(key string) (string, bool) { value, ok := env[key]; return value, ok }, uid: func() int { return 1000 },
+		exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
+		legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+		client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+	var reply struct{ Error, Message string }
+	status := app.run(t.Context(), []string{"look", "--perception-wire"})
+	if status != 2 || json.Unmarshal(stdout.Bytes(), &reply) != nil || reply.Error != "usage" ||
+		!strings.Contains(reply.Message, "unrecognized arguments: --perception-wire") {
+		t.Fatalf("look --perception-wire: status %d: %s%s", status, stdout.String(), stderr.String())
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := argparse.Parse(&catalog, []string{"expect", "--pixel", "200,300=ff3b30", "--pixel", "0,400,402,200=ff3b30~40@2"},
+		argparse.Options{JSON: true})
+	var pixels []string
+	if err != nil || json.Unmarshal(parsed.Args["pixel"], &pixels) != nil || len(pixels) != 2 {
+		t.Fatalf("expect --pixel: %v %s", err, parsed.Args["pixel"])
+	}
+	grammar := catalog.Parser("expect")
+	if grammar == nil {
+		t.Fatal("no expect in the catalog")
+	}
+	if page := argparse.Help(grammar, 80, false, false); !strings.Contains(page, "--pixel COND       a colour check") {
+		t.Fatalf("expect's page lost --pixel:\n%s", page)
 	}
 }
 

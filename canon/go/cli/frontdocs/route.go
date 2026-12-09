@@ -48,8 +48,19 @@ var (
 
 // Front is the page the front writes by hand for login, context, compare, rn and mcp; nil for any other name.
 func Front(name string) *argparse.Page {
-	return map[string]*argparse.Page{"login": &LoginPage, "context": &ContextPage, "compare": &compare.HelpPage, "rn": &rn.UsagePage,
-		"mcp": &MCPPage}[name]
+	switch name {
+	case "login":
+		return &LoginPage
+	case "context":
+		return &ContextPage
+	case "compare":
+		return &compare.HelpPage
+	case "rn":
+		return &rn.UsagePage
+	case "mcp":
+		return &MCPPage
+	}
+	return nil
 }
 
 // JSONAsked is --json on the line (before --): help is text otherwise, piped or not, as the CLI behind the front has it.
@@ -95,9 +106,9 @@ func help(catalog *schema.Catalog, tokens []string, device string, jsonAsked boo
 	if name == "help" && len(words) > 0 {
 		name = words[0]
 	}
-	// help NAME (rn and compare even with --json: the CLI behind the front has no such verb), rn help, and NAME --help, but
-	// not mcp skill --help, which is the skill's own usage.
-	asked := tokens[0] == "help" && len(words) > 0 && (!jsonAsked || name == "rn" || name == "compare") ||
+	// help NAME (even with --json, but for mcp: the CLI behind the front has no other of these verbs), rn help, and NAME
+	// --help, but not mcp skill --help, which is the skill's own usage.
+	asked := tokens[0] == "help" && len(words) > 0 && (!jsonAsked || name != "mcp") ||
 		name == "rn" && slices.Contains(tokens[1:2], "help") ||
 		HelpRequested(tokens[1:]) && !slices.Equal(tokens[:min(2, len(tokens))], []string{"mcp", "skill"})
 	if page := Front(name); page != nil && asked {

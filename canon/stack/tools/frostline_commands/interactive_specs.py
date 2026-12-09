@@ -76,9 +76,6 @@ class LookArgs:
     broker_frame: bool = flag(
         False, "--broker-frame", action="store_true", visibility=Visibility.HIDDEN
     )
-    perception_wire: bool = flag(
-        False, "--perception-wire", action="store_true", visibility=Visibility.HIDDEN
-    )
     remember_frame: bool = flag(
         False, "--remember-frame", action="store_true", visibility=Visibility.HIDDEN
     )
