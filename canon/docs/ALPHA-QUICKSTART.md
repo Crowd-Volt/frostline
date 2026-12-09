@@ -48,7 +48,8 @@ It adds the `frostline` MCP server to Claude Code (with the agent skill), Codex 
 It prints one line per file, and `--diff` shows the changed lines. `--dry-run` writes nothing, and
 `--client claude|codex|cursor` picks one. Restart the agent.
 
-**4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`). Device,
+**4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`) with an iOS Deployment
+Target no newer than the runtime (26.5); `app add` refuses a newer one. Device,
 TestFlight and App Store builds do not run. Adding a build of an app you already added (the same bundle id) under another
 `--name` replaces the older copies and keeps the 2 newest for rollback (`--keep N` or `--keep all` keeps more). A copy
 launched in the last 14 days stays. A React Native or Expo dev build is never a copy of a release build with its JS baked

@@ -249,6 +249,9 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	if err != nil {
 		return nil, err
 	}
+	if targetErr := s.checkTarget(st.app, info); targetErr != nil {
+		return nil, targetErr
+	}
 	if sigErr := checkSignatures(st.app); sigErr != nil {
 		return nil, sigErr
 	}

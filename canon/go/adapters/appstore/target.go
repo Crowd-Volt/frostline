@@ -1,0 +1,208 @@
+//go:build linux
+
+package appstore
+
+// The app's deployment target against the runtime's iOS version. The idea, answering an app's {platform, minos, sdk} at install,
+// is x86sim's (https://github.com/x86sim/x86sim/commit/881103dd, GPL-3.0-or-later); this is a reimplementation.
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"frostline/domain/lifecycle"
+	"frostline/ports"
+)
+
+// Mach-O constants (mach-o/loader.h, mach-o/fat.h).
+const (
+	machMagic64     = 0xfeedfacf // MH_MAGIC_64, read little-endian
+	fatMagic        = 0xcafebabe // FAT_MAGIC, read big-endian
+	fatMagic64      = 0xcafebabf // FAT_MAGIC_64
+	cpuARM64        = 0x0100000c // CPU_TYPE_ARM64
+	lcBuildVersion  = 0x32       // LC_BUILD_VERSION
+	platformIOS     = 2          // PLATFORM_IOS
+	platformIOSSim  = 7          // PLATFORM_IOSSIMULATOR
+	machHeader64    = 32
+	maxLoadCommands = 4 << 20 // a header that says more is not one a linker wrote
+	maxFatArchs     = 64
+)
+
+// buildVersion is the LC_BUILD_VERSION of one Mach-O image: versions are packed xxxx.yy.zz as the linker writes them.
+type buildVersion struct {
+	platform, minos, sdk uint32
+}
+
+// readBuildVersion reads the LC_BUILD_VERSION of the arm64 image in exe (thin, or the arm64 slice of a fat file). ok is false when
+// the file is no arm64 Mach-O or carries no such command: nothing is then known, and nothing is refused.
+func readBuildVersion(exe string) (buildVersion, bool) {
+	f, err := os.OpenFile(exe, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) //nolint:gosec // a staged bundle's executable
+	if err != nil {
+		return buildVersion{}, false
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return buildVersion{}, false
+	}
+	var magic [4]byte
+	if _, err = f.ReadAt(magic[:], 0); err != nil {
+		return buildVersion{}, false
+	}
+	switch binary.BigEndian.Uint32(magic[:]) {
+	case fatMagic, fatMagic64:
+		off, found := arm64Slice(f, binary.BigEndian.Uint32(magic[:]) == fatMagic64, st.Size())
+		if !found {
+			return buildVersion{}, false
+		}
+		return imageBuildVersion(f, off, st.Size())
+	}
+	return imageBuildVersion(f, 0, st.Size())
+}
+
+// arm64Slice is the offset of a fat file's arm64 image.
+func arm64Slice(f io.ReaderAt, wide bool, size int64) (int64, bool) {
+	var head [8]byte
+	if _, err := f.ReadAt(head[:], 0); err != nil {
+		return 0, false
+	}
+	n := binary.BigEndian.Uint32(head[4:])
+	if n > maxFatArchs {
+		return 0, false
+	}
+	entry := int64(20) // fat_arch: cputype, cpusubtype, offset, size, align
+	if wide {
+		entry = 32 // fat_arch_64: cputype, cpusubtype, offset (8), size (8), align, reserved
+	}
+	for i := range int64(n) {
+		arch := make([]byte, entry)
+		if _, err := f.ReadAt(arch, 8+i*entry); err != nil {
+			return 0, false
+		}
+		if binary.BigEndian.Uint32(arch) != cpuARM64 {
+			continue
+		}
+		off := int64(binary.BigEndian.Uint32(arch[8:]))
+		if wide {
+			off = int64(binary.BigEndian.Uint64(arch[8:])) //nolint:gosec // bounded by the file size below
+		}
+		return off, off > 0 && off < size
+	}
+	return 0, false
+}
+
+// imageBuildVersion reads the load commands of the thin arm64 image at off.
+func imageBuildVersion(f io.ReaderAt, off, size int64) (buildVersion, bool) {
+	var head [machHeader64]byte
+	if _, err := f.ReadAt(head[:], off); err != nil {
+		return buildVersion{}, false
+	}
+	le := binary.LittleEndian
+	if le.Uint32(head[0:]) != machMagic64 || le.Uint32(head[4:]) != cpuARM64 {
+		return buildVersion{}, false
+	}
+	ncmds, sizeofcmds := le.Uint32(head[16:]), le.Uint32(head[20:])
+	if sizeofcmds > maxLoadCommands || off+machHeader64+int64(sizeofcmds) > size {
+		return buildVersion{}, false
+	}
+	cmds := make([]byte, sizeofcmds)
+	if _, err := f.ReadAt(cmds, off+machHeader64); err != nil {
+		return buildVersion{}, false
+	}
+	for at := uint32(0); ncmds > 0 && at+8 <= sizeofcmds; ncmds-- {
+		cmd, cmdsize := le.Uint32(cmds[at:]), le.Uint32(cmds[at+4:])
+		if cmdsize < 8 || cmdsize > sizeofcmds-at {
+			return buildVersion{}, false
+		}
+		if cmd == lcBuildVersion && cmdsize >= 24 { // cmd, cmdsize, platform, minos, sdk, ntools
+			return buildVersion{platform: le.Uint32(cmds[at+8:]), minos: le.Uint32(cmds[at+12:]), sdk: le.Uint32(cmds[at+16:])}, true
+		}
+		at += cmdsize
+	}
+	return buildVersion{}, false
+}
+
+// packedVersion is a dotted version ("26.5", "26.5.1") packed as LC_BUILD_VERSION packs it; ok is false for anything else.
+func packedVersion(dotted string) (uint32, bool) {
+	parts := strings.Split(strings.TrimSpace(dotted), ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	limits := []uint64{0xffff, 0xff, 0xff}
+	shifts := []uint{16, 8, 0}
+	var out uint32
+	for i, p := range parts {
+		v, err := strconv.ParseUint(p, 10, 32)
+		if err != nil || v > limits[i] {
+			return 0, false
+		}
+		out |= uint32(v) << shifts[i] //nolint:gosec // bounded by limits
+	}
+	return out, true
+}
+
+// dotted is a packed version as people write it: 27.0, 26.5.1.
+func dotted(v uint32) string {
+	s := fmt.Sprintf("%d.%d", v>>16, (v>>8)&0xff)
+	if v&0xff != 0 {
+		s += fmt.Sprintf(".%d", v&0xff)
+	}
+	return s
+}
+
+// runtimeVersion is the iOS version of the runtime this state was derived for (machine.json generation.runtime_version, written
+// by frostline_derive); "" when the state says none, as before the first derive.
+func runtimeVersion(state string) string {
+	data, err := os.ReadFile(filepath.Join(state, "machine.json")) //nolint:gosec // the state folder's own record
+	if err != nil {
+		return ""
+	}
+	var machine struct {
+		Generation struct {
+			Version string `json:"runtime_version"`
+		} `json:"generation"`
+	}
+	if json.Unmarshal(data, &machine) != nil {
+		return ""
+	}
+	return machine.Generation.Version
+}
+
+// executablePath is the bundle's executable as checkBuild found it; false when it cannot be found.
+func executablePath(app, executable string) (string, bool) {
+	root, err := filepath.EvalSymlinks(app)
+	if err != nil {
+		return "", false
+	}
+	exe, err := bundlePath(root, executable)
+	return exe, err == nil
+}
+
+// checkTarget refuses an app whose executable needs a newer iOS than the runtime: dyld would refuse to load it, and the run would
+// end in an autopsy instead of this line. An executable without LC_BUILD_VERSION, a platform other than iOS, or a state that does
+// not name its runtime refuses nothing.
+func (s Store) checkTarget(app string, info *lifecycle.AppInfo) *ports.AppError {
+	runtime, ok := packedVersion(runtimeVersion(s.State))
+	if !ok || info == nil || info.Executable == nil {
+		return nil
+	}
+	exe, ok := executablePath(app, *info.Executable)
+	if !ok {
+		return nil
+	}
+	build, ok := readBuildVersion(exe)
+	if !ok || (build.platform != platformIOSSim && build.platform != platformIOS) || build.minos <= runtime {
+		return nil
+	}
+	return usage(fmt.Sprintf("%s is built for iOS %s or later; this Frostline runs iOS %s.", filepath.Base(app), dotted(build.minos), dotted(runtime)),
+		fmt.Sprintf("Its executable's minimum iOS (LC_BUILD_VERSION minos %s, SDK %s) is newer than the runtime, so iOS would not load it.",
+			dotted(build.minos), dotted(build.sdk)),
+		fmt.Sprintf("set the target's iOS Deployment Target (IPHONEOS_DEPLOYMENT_TARGET) to %s or lower, rebuild for the simulator, then frostline app add the .app",
+			dotted(runtime)))
+}

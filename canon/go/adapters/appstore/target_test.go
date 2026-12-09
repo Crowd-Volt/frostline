@@ -1,0 +1,197 @@
+//go:build linux
+
+package appstore
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"frostline/ports"
+)
+
+// thinImage is an arm64 MH_EXECUTE header with one LC_BUILD_VERSION (or none when platform is 0), packed versions as given.
+func thinImage(cpu, platform, minos, sdk uint32) []byte {
+	le := binary.LittleEndian
+	var cmds []byte
+	ncmds := uint32(0)
+	if platform != 0 {
+		cmd := make([]byte, 24)
+		le.PutUint32(cmd[0:], lcBuildVersion)
+		le.PutUint32(cmd[4:], 24)
+		le.PutUint32(cmd[8:], platform)
+		le.PutUint32(cmd[12:], minos)
+		le.PutUint32(cmd[16:], sdk)
+		cmds, ncmds = append(cmds, cmd...), 1
+	}
+	head := make([]byte, machHeader64)
+	le.PutUint32(head[0:], machMagic64)
+	le.PutUint32(head[4:], cpu)
+	le.PutUint32(head[12:], 2) // MH_EXECUTE
+	le.PutUint32(head[16:], ncmds)
+	le.PutUint32(head[20:], uint32(len(cmds))) //nolint:gosec // a test image
+	return append(append(head, cmds...), make([]byte, 64)...)
+}
+
+// fatImage is a fat file of an x86_64 stand-in and the given arm64 image.
+func fatImage(arm64 []byte) []byte {
+	be := binary.BigEndian
+	const off = 256
+	out := make([]byte, off)
+	be.PutUint32(out[0:], fatMagic)
+	be.PutUint32(out[4:], 2)
+	be.PutUint32(out[8:], 0x01000007) // CPU_TYPE_X86_64, pointing at nothing useful
+	be.PutUint32(out[16:], off)
+	be.PutUint32(out[28:], cpuARM64)
+	be.PutUint32(out[36:], off)
+	be.PutUint32(out[40:], uint32(len(arm64))) //nolint:gosec // a test image
+	return append(out, arm64...)
+}
+
+func v(major, minor uint32) uint32 { return major<<16 | minor<<8 }
+
+func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
+	const runtime = `{"kind": "frostline-machine", "generation": {"runtime_version": "26.5", "runtime_build": "23F77"}}`
+	for name, c := range map[string]struct { //nolint:govet // a test table
+		exe     []byte
+		machine string
+		refused string
+	}{
+		"built for iOS 27": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), runtime,
+			"Demo.app is built for iOS 27.0 or later; this Frostline runs iOS 26.5."},
+		"fat, the arm64 slice built for iOS 26.6": {fatImage(thinImage(cpuARM64, platformIOSSim, v(26, 6), v(26, 6))), runtime,
+			"Demo.app is built for iOS 26.6 or later; this Frostline runs iOS 26.5."},
+		"a patch release above the runtime": {thinImage(cpuARM64, platformIOSSim, v(26, 5)|1, v(26, 5)), runtime,
+			"Demo.app is built for iOS 26.5.1 or later; this Frostline runs iOS 26.5."},
+		"built for exactly the runtime":         {thinImage(cpuARM64, platformIOSSim, v(26, 5), v(26, 5)), runtime, ""},
+		"a newer SDK, an older target":          {thinImage(cpuARM64, platformIOSSim, v(17, 0), v(27, 2)), runtime, ""},
+		"no LC_BUILD_VERSION":                   {thinImage(cpuARM64, 0, 0, 0), runtime, ""},
+		"another platform (macOS)":              {thinImage(cpuARM64, 1, v(27, 0), v(27, 0)), runtime, ""},
+		"no arm64 image":                        {thinImage(0x01000007, platformIOSSim, v(27, 0), v(27, 0)), runtime, ""},
+		"not a Mach-O":                          {[]byte("binary"), runtime, ""},
+		"a state that names no runtime":         {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), "", ""},
+		"a machine record without a generation": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), `{"kind": "frostline-machine"}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			if c.machine != "" {
+				write(t, filepath.Join(s.State, "machine.json"), c.machine)
+			}
+			st, err := stage(t, s, tarOf(t, []entry{{name: "Info.plist", body: plistXML}, {name: "Demo", body: string(c.exe), mode: 0o755}}), "Demo.app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			_, err = s.Install(st, &ports.AppPlan{})
+			if c.refused == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			e := refusal(t, err)
+			if e.Class != "usage" || e.What != c.refused {
+				t.Fatalf("got %+v, want %q", e, c.refused)
+			}
+			if !strings.Contains(e.Next, "IPHONEOS_DEPLOYMENT_TARGET") || !strings.Contains(e.Next, "26.5 or lower") {
+				t.Fatalf("next %q names no build setting", e.Next)
+			}
+			if !strings.Contains(e.Why, "LC_BUILD_VERSION minos") {
+				t.Fatalf("why %q", e.Why)
+			}
+			if _, ok := s.Existing("Demo"); ok {
+				t.Fatal("a refused bundle was filed")
+			}
+		})
+	}
+}
+
+func TestPackedVersions(t *testing.T) {
+	for in, want := range map[string]uint32{"26.5": v(26, 5), "26.5.1": v(26, 5) | 1, "27.0": v(27, 0), "18.4": v(18, 4)} {
+		if got, ok := packedVersion(in); !ok || got != want {
+			t.Fatalf("%q = %#x %v, want %#x", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "26", "26.x", "26.5.1.2", "26.256", "-1.0"} {
+		if _, ok := packedVersion(bad); ok {
+			t.Fatalf("%q read as a version", bad)
+		}
+	}
+	if dotted(v(27, 0)) != "27.0" || dotted(v(26, 5)|3) != "26.5.3" {
+		t.Fatal("dotted")
+	}
+}
+
+func TestAnExecutableThatIsNoFileIsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := readBuildVersion(filepath.Join(dir, "missing")); ok {
+		t.Fatal("a missing file read")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readBuildVersion(filepath.Join(dir, "d")); ok {
+		t.Fatal("a folder read")
+	}
+}
+
+// Malformed executables are unknown, never a refusal and never a panic.
+func TestMalformedExecutablesAreUnknown(t *testing.T) {
+	be, le := binary.BigEndian, binary.LittleEndian
+	good := thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 0))
+	fat64 := func(off uint64) []byte {
+		out := make([]byte, 8+32)
+		be.PutUint32(out[0:], fatMagic64)
+		be.PutUint32(out[4:], 1)
+		be.PutUint32(out[8:], cpuARM64)
+		be.PutUint64(out[16:], off)
+		return out
+	}
+	withCmd := func(cmdsize uint32, ncmds uint32) []byte {
+		img := append([]byte(nil), good...)
+		le.PutUint32(img[16:], ncmds)
+		le.PutUint32(img[machHeader64+4:], cmdsize)
+		return img
+	}
+	hugeCmds := append([]byte(nil), good...)
+	le.PutUint32(hugeCmds[20:], maxLoadCommands+1)
+	pastEnd := append([]byte(nil), good...)
+	le.PutUint32(pastEnd[20:], uint32(len(good))) //nolint:gosec // a test image
+	manyArchs := make([]byte, 8)
+	be.PutUint32(manyArchs[0:], fatMagic)
+	be.PutUint32(manyArchs[4:], maxFatArchs+1)
+	for name, data := range map[string][]byte{
+		"empty":                             {},
+		"three bytes":                       {0xcf, 0xfa, 0xed},
+		"a header cut short":                good[:20],
+		"fat without an arm64 slice":        fatImage(thinImage(0x01000007, platformIOSSim, v(27, 0), v(27, 0)))[:256],
+		"fat64, the slice past the end":     fat64(1 << 40),
+		"fat64, a negative offset":          fat64(1 << 63),
+		"fat, more archs than allowed":      manyArchs,
+		"load commands over the cap":        hugeCmds,
+		"load commands past the end":        pastEnd,
+		"a zero cmdsize":                    withCmd(0, 1),
+		"a cmdsize past the commands":       withCmd(1<<20, 1),
+		"a build version command too short": withCmd(16, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "Demo")
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if bv, ok := readBuildVersion(path); ok {
+				t.Fatalf("read %+v from a malformed file", bv)
+			}
+		})
+	}
+	// A count of commands above what the bytes hold ends the walk at the bytes; the command that is there still reads.
+	path := filepath.Join(t.TempDir(), "Demo")
+	if err := os.WriteFile(path, withCmd(24, 1000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if bv, ok := readBuildVersion(path); !ok || bv.minos != v(27, 0) {
+		t.Fatalf("got %+v %v", bv, ok)
+	}
+}
