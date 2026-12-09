@@ -158,6 +158,12 @@ func install(t *testing.T, shell string, script []byte, inv *remote.Invite, syst
 // installIn is install on a laptop whose home is already made (it may hold an older client).
 func installIn(t *testing.T, home, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
 	t.Helper()
+	return installAs(t, "/bin/bash", home, shell, script, inv, system, machine, more...)
+}
+
+// installAs is installIn for a person whose login shell ($SHELL) is loginShell.
+func installAs(t *testing.T, loginShell, home, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
+	t.Helper()
 	for _, tool := range []string{"curl", "sh", "base64", "sha256sum", "mktemp"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
@@ -168,7 +174,7 @@ func installIn(t *testing.T, home, shell string, script []byte, inv *remote.Invi
 	}
 	cmd := exec.CommandContext(t.Context(), shell, append([]string{"-s", "--", inv.String()}, more...)...) // #nosec G204 -- the test runs the installer under sh
 	cmd.Stdin = bytes.NewReader(script)
-	cmd.Env = []string{"HOME=" + home, "SHELL=/bin/bash", "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
+	cmd.Env = []string{"HOME=" + home, "SHELL=" + loginShell, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
 	out, err := cmd.CombinedOutput()
 	return home, string(out), err
 }
@@ -206,8 +212,32 @@ func TestInstallPicks(t *testing.T) {
 				t.Fatalf("installed %q: %v", got, gerr)
 			}
 			// REV-2429 nit 3: bash on a Mac starts as a login shell, which reads ~/.bash_profile, not ~/.bashrc
-			if rc := map[string]string{"Linux": "/.bashrc:", "Darwin": "/.bash_profile:"}[laptop.system]; !strings.Contains(out, rc) {
-				t.Errorf("the PATH note names the wrong file (want %s):\n%s", rc, out)
+			bin := filepath.Join(home, ".local", "bin")
+			rc := map[string]string{"Linux": "/.bashrc", "Darwin": "/.bash_profile"}[laptop.system]
+			if want := "add it in " + home + rc + `: export PATH="` + bin + `:$PATH"`; !strings.Contains(out, want) {
+				t.Errorf("the PATH note should say %s:\n%s", want, out)
+			}
+		})
+	}
+}
+
+// fish reads no `export PATH=` line: its PATH note gives the command that adds the folder for good (fish_add_path), on Linux and
+// on a Mac, and names no startup file.
+func TestInstallPathNoteForFish(t *testing.T) {
+	script := installerScript(t)
+	front := []byte("#!/bin/sh\n# front\n")
+	for _, system := range []string{"Linux", "Darwin"} {
+		t.Run(system, func(t *testing.T) {
+			fronts := map[https.Target][]byte{"linux-arm64": front, "darwin-arm64": front}
+			r := startRunKit(t, kitOf(t, fronts, script), https.Digest(sha256.Sum256(front)))
+			inv := r.invite()
+			home, out, err := installAs(t, "/usr/bin/fish", t.TempDir(), "sh", script, &inv, system, "arm64")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			want := "fish_add_path \"" + filepath.Join(home, ".local", "bin") + "\""
+			if !strings.Contains(out, want) || strings.Contains(out, "export PATH=") || strings.Contains(out, "startup file") {
+				t.Fatalf("the PATH note for fish should say %s:\n%s", want, out)
 			}
 		})
 	}

@@ -125,6 +125,9 @@ case ${SHELL:-}/$os in
 */zsh/*) rc="$HOME/.zshrc" ;; */bash/darwin) rc="$HOME/.bash_profile" ;; */bash/*) rc="$HOME/.bashrc" ;;
 *) rc="your shell's startup file" ;;
 esac
-[ "$fl" = frostline ] || printf 'note: %s is not on your PATH; add it in %s: export PATH="%s:$PATH"\n' "$dest" "$rc" "$dest" >&2
+add="add it in $rc: export PATH=\"$dest:\$PATH\""
+# fish reads no export line; fish_add_path keeps the folder in its PATH for good
+case ${SHELL:-} in */fish) add="run: fish_add_path \"$dest\"" ;; esac
+[ "$fl" = frostline ] || printf 'note: %s is not on your PATH; %s\n' "$dest" "$add" >&2
 }
 main "$@"
