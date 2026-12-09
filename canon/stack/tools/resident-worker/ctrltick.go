@@ -13,11 +13,13 @@ import (
 // reader acts on its content). No watcher costs the guest nothing beyond the write.
 const (
 	tickName = "display.tick"
-	// tickSafety bounds a wait without a wake: a lost event (an inotify queue overflow, a DisplayHost that never wrote the
-	// file) costs at most this much, and the wait is then a plain sample like the old 10 ms poll.
-	tickSafety = 250 * time.Millisecond
-	tickMask   = syscall.IN_MODIFY | syscall.IN_DONT_FOLLOW // a symlink in the guest's directory is not followed
+	tickMask = syscall.IN_MODIFY | syscall.IN_DONT_FOLLOW // a symlink in the guest's directory is not followed
 )
+
+// tickSafety bounds a wait without a wake: a lost event (an inotify queue overflow, a DisplayHost that never wrote the
+// file) costs at most this much, and the wait is then a plain sample like the old 10 ms poll. A variable only so that a
+// test can stretch it until a wait no write woke ends only at its timeout.
+var tickSafety = 250 * time.Millisecond
 
 // tickWatch is an inotify watch on display.tick of the pinned frames directory. A nil *tickWatch is no watch (the file
 // is not there, or inotify is not available): the caller samples every 10 ms as before.

@@ -316,18 +316,26 @@ func TestWorkBeyondTheCapIsBusyBeforeAnythingRan(t *testing.T) {
 	f := newFixtureWait(t, 6) // the observer calls hold their work slots past WORK_WAIT
 	f.start(t)
 	var wg sync.WaitGroup
+	var ended atomic.Int32
 	for i := range ctrlMaxWork { // two observer calls wait on replies that never come
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer ended.Add(1)
 			call(t, f.dial(t), i+1, "tree", map[string]any{"all_nodes": false, "hit": false})
 		}()
 	}
-	time.Sleep(200 * time.Millisecond)
-	start := time.Now()
+	// The tap goes once both slots are held. After a fixed 200 ms, a starved check sent it first: it took a slot and ran.
+	for deadline := time.Now().Add(10 * time.Second); len(f.srv.work) < ctrlMaxWork; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the observer calls never held both work slots")
+		}
+	}
 	r := call(t, f.dial(t), 9, "tap", map[string]any{"x": 1, "y": 1, "hold_ms": 0})
-	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "busy" || time.Since(start) > ctrlWorkWait+time.Second {
-		t.Fatalf("%v", r)
+	// Busy while the observers still hold their slots (6 s, twice ctrlWorkWait): refused at the wait, not queued until a slot
+	// freed. A wall-clock bound (ctrlWorkWait + 1 s from before the dial) stood in for this; a starved check took 4.58 s.
+	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "busy" || ended.Load() != 0 {
+		t.Fatalf("%v (observer calls ended: %d)", r, ended.Load())
 	}
 	if _, err := os.Stat(filepath.Join(f.frames, "frostline-input-plan-1.bin")); err == nil {
 		t.Fatal("a refused call wrote a plan")
@@ -717,34 +725,50 @@ func tickFixture(t *testing.T) (*fixture, *atomic.Int64, func(count uint64)) {
 	return f, &calls, bump
 }
 
+// The wait ends on the tick's write, not on a sample. tickSafety is an hour here, so a wait no write woke samples once and
+// then only at its 1000 ms timeout: an answer the client has within 1000 ms of sending the call can only be a wake. (The
+// test bounded the answer at 150 ms after the tick with the 250 ms safety sample in place, and sent the tick 600 ms into
+// the 1000 ms wait; starved checks overran both, at 258 ms, and with a tick sent after the wait had ended.) A starved
+// attempt is repeated; a wait that is never woken fails every attempt.
 func TestPresentWaitEndsOnTheTickWriteNotOnAPoll(t *testing.T) {
+	old := tickSafety
+	t.Cleanup(func() { tickSafety = old }) // runs after the fixture's server has stopped
+	tickSafety = time.Hour
 	f, calls, bump := tickFixture(t)
-	got := make(chan any, 1)
-	go func() {
-		r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 1000})
-		if r["result"] == nil {
-			t.Errorf("%v", r)
-			got <- nil
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		count := uint64(9 + attempt) // the page holds 10, then each attempt's bump
+		before := calls.Load()
+		got := make(chan any, 1)
+		sent := time.Now()
+		go func() {
+			r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": count, "timeout_ms": 1000})
+			if r["result"] == nil {
+				t.Errorf("%v", r)
+				got <- nil
+				return
+			}
+			got <- r["result"].(map[string]any)["count"]
+		}()
+		for deadline := time.Now().Add(10 * time.Second); calls.Load() == before; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the wait never sampled the page")
+			}
+		}
+		time.Sleep(300 * time.Millisecond) // the watch was armed before that first sample; a 10 ms poll samples ~30 times
+		if n := calls.Load() - before; n > 1 {
+			t.Fatalf("%d samples with no change: the wait polls", n)
+		}
+		bump(count + 1)
+		c := <-got
+		took := time.Since(sent)
+		if c == float64(count+1) && took < time.Second {
 			return
 		}
-		got <- r["result"].(map[string]any)["count"]
-	}()
-	time.Sleep(600 * time.Millisecond) // a 10 ms poll would have sampled ~60 times by now; the watch samples at most every tickSafety
-	if n := calls.Load(); n > 6 {
-		t.Fatalf("%d samples in 600 ms with no change: the wait polls", n)
-	}
-	start := time.Now()
-	bump(11)
-	select {
-	case c := <-got:
-		if c != 11.0 {
-			t.Fatalf("count %v", c)
+		if attempt == attempts {
+			t.Fatalf("count %v %v after the call was sent, %d times: the tick did not wake the wait", c, took, attempts)
 		}
-		if d := time.Since(start); d > 150*time.Millisecond {
-			t.Fatalf("the wait ended %v after the tick: it was not woken", d)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the wait did not end on the tick")
+		t.Logf("attempt %d: count %v %v after the call was sent (starved?)", attempt, c, took)
 	}
 }
 
