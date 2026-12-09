@@ -61,26 +61,55 @@ func traceWorkload(t *testing.T, inject string) (out []byte, counted, everything
 	}
 	trace := filepath.Join(dir, "syscalls")
 	workload := []string{binary, "-test.run=^TestResourceWorkload$"}
-	run := func(command string, args []string) []byte {
+	run := func(command string, args []string) ([]byte, error) {
 		cmd := exec.CommandContext(t.Context(), command, args...) //nolint:gosec // own fixture and strace
 		cmd.Env = append(os.Environ(), workloadDirEnv+"="+dir, "GOMAXPROCS=2")
 		if inject != "" {
 			cmd.Env = append(cmd.Env, injectEnv+"="+inject)
 		}
-		combined, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("workload: %v\n%s", err, combined)
-		}
-		return combined
+		return cmd.CombinedOutput()
 	}
-	out = run(binary, workload[1:])
+	out, err = run(binary, workload[1:])
+	if err != nil {
+		t.Fatalf("workload: %v\n%s", err, out)
+	}
 	tracer, traceErr := exec.LookPath("strace")
 	if traceErr != nil {
 		t.Fatalf("the Linux dispatch resource gate requires strace: %v", traceErr)
 	}
-	run(tracer, append([]string{"-f", "-y", "-qq", "-s", "100", "-o", trace, "--"}, workload...))
+	traced, err := traceTries(func() ([]byte, error) {
+		// --kill-on-exit: when strace ends (also on its own failure) every tracee ends with it, so a try leaves no fake core
+		// running untraced behind it.
+		return run(tracer, append([]string{"-f", "--kill-on-exit", "-y", "-qq", "-s", "100", "-o", trace, "--"}, workload...))
+	}, func(line string) { t.Log(line) })
+	if err != nil {
+		t.Fatalf("workload: %v\n%s", err, traced)
+	}
 	counted, everything = readTrace(t, trace)
 	return out, counted, everything
+}
+
+// straceAttempts bounds the traced run. Only strace's own loss of a dying thread (straceListenRace) is traced again.
+const straceAttempts = 3
+
+// straceListenRace is strace ending itself, not the workload failing. For any signal-delivery-stop strace asks
+// PTRACE_GETSIGINFO and takes a failure for a group-stop (strace 6.8 src/strace.c, "We can get ESRCH instead, you know").
+// A thread of a Go process stopped for a signal (SIGURG preemption, SIGUSR1, SIGCHLD) fails it when a sibling's exit_group
+// kills it, and strace then sends PTRACE_LISTEN. With PTRACE_O_TRACEEXIT the thread is by then in its PTRACE_EVENT_EXIT stop,
+// where PTRACE_LISTEN is EIO (MEASURED on the check runner, kernel 7.0), and strace treats EIO as fatal: it exits 1 with the
+// trace cut short. It needs a preemption inside that window, so it shows only on a loaded runner (12-08, load ~50).
+var straceListenRace = regexp.MustCompile(`strace: ptrace\(PTRACE_LISTEN,pid:\d+,sig:0\): Input/output error`)
+
+// traceTries runs the traced workload, again (up to straceAttempts) only when strace lost track of a dying thread. strace -o
+// truncates its file, so the trace read afterwards is the last run's, and that run's every call window is complete.
+func traceTries(run func() ([]byte, error), logf func(string)) ([]byte, error) {
+	for try := 1; ; try++ {
+		out, err := run()
+		if err == nil || try == straceAttempts || !straceListenRace.Match(out) {
+			return out, err
+		}
+		logf(fmt.Sprintf("strace lost a dying thread (try %d of %d), tracing again: %s", try, straceAttempts, straceListenRace.Find(out)))
+	}
 }
 
 func TestDispatchResources(t *testing.T) {
