@@ -112,13 +112,22 @@ func TestBodyReaderStopJoinsReads(t *testing.T) {
 
 // pumpingBlobs answers each write at once (range) and leaves a goroutine reading the body, as the core client's
 // unjoined stdin pump does; it records whether that goroutine was ever told the request had ended.
+//
+// The goroutine reads only once answered is closed, after the client has the handler's answer: a read is "left over"
+// only then. Reading at once raced the handler two ways, each reported as "never stopped" for a handler that did stop:
+// a read still waiting for the body when stop came is woken by stop's deadline with "i/o timeout", which the gzip
+// decoder keeps as its error for every later read, so the loop spun to its 3 s end (the failure seen in pr_check, at
+// 3.07 s); or the goroutine decoded the whole body (the 1 MiB of one byte gzips to about a kilobyte) to EOF before stop.
+// The blocked read stop wakes is TestBodyReaderStopJoinsReads' case.
 type pumpingBlobs struct {
 	*memBlobs
-	stopped chan bool
+	stopped  chan bool
+	answered chan struct{}
 }
 
 func (p pumpingBlobs) Write(_ context.Context, _ Digest, _, _ int64, body io.Reader) (BlobState, error) {
 	go func() {
+		<-p.answered
 		buf := make([]byte, 4096)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
@@ -137,10 +146,11 @@ func (p pumpingBlobs) Write(_ context.Context, _ Digest, _, _ int64, body io.Rea
 // blobPut stops the body before it answers: the store's leftover reader is told the request ended instead of reading a
 // request whose handler returned.
 func TestPutStopsTheStoreReadsBeforeAnswering(t *testing.T) {
-	store := pumpingBlobs{memBlobs: newMemBlobs(t), stopped: make(chan bool, 64)}
+	store := pumpingBlobs{memBlobs: newMemBlobs(t), stopped: make(chan bool, 64), answered: make(chan struct{})}
 	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, store: store})
 	h.client.retry = nil // one PUT
 	_, _ = h.client.Upload(context.Background(), tempFile(t, bytes.Repeat([]byte("x"), 1<<20)))
+	close(store.answered)
 	if !<-store.stopped {
 		t.Fatal("the store's reader was never stopped by the handler")
 	}
