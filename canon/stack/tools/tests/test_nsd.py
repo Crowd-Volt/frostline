@@ -20,6 +20,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TOOLS))
+import frostline_arbiter as ARB  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
 
@@ -689,6 +690,33 @@ class OneNamespaceAnAccount(unittest.TestCase):
                 ensure.assert_not_called()
                 down.assert_not_called()
                 spawn.assert_not_called()
+
+    def test_a_device_supervisor_gets_the_oom_score_of_its_members_share(self) -> None:
+        """DESIGN-mem-borrow: when memory runs out the kernel ends a device before a core or a box service, and a device that runs past
+        its member's share (borrowed) before one inside it. The supervisor's score is what its trees copy."""
+        for borrowed, over, want in (
+            (False, False, ARB.OOM_DEVICE),
+            (True, False, ARB.OOM_BORROWED),
+            (False, True, ARB.OOM_BORROWED),
+        ):
+            with (
+                self.account(),
+                mock.patch.object(N, "check_kit"),
+                mock.patch.object(N, "ns_alive", return_value=True),
+                mock.patch.object(N, "Spawn") as spawn,
+                mock.patch.object(N, "register_standin", return_value=None),
+                mock.patch.object(ARB, "take_slot", return_value=("/x", borrowed)),
+                mock.patch.object(ARB, "release_slot"),
+                mock.patch.object(ARB, "over_share", return_value=over),
+                mock.patch.object(
+                    N.os, "pipe2", side_effect=RuntimeError("no fork in a test")
+                ),
+            ):
+                with self.assertRaises(RuntimeError):
+                    N.op_spawn(
+                        unused(), peer(), {"kind": "supervise", "device": "d1"}, []
+                    )
+                self.assertEqual(spawn.return_value.oom, str(want))
 
     def test_up_builds_for_the_accounts_own_folder_named_or_not(self) -> None:
         for req in ({}, {"state": self.OWN}):

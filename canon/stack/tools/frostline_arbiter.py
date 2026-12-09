@@ -209,12 +209,17 @@ def save_team(doc: dict[str, Any], path: str | None = None) -> None:
 
 
 @contextlib.contextmanager
-def locked(path: str) -> Generator[None]:
+def locked(path: str, wait: bool = True) -> Generator[bool]:
+    """hold PATH's lock for the block; WAIT False: do not wait for it, the block gets False when another holds it"""
     os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
     finally:
         os.close(fd)
 
@@ -299,6 +304,33 @@ def _alive(pid: object, start: object) -> bool:
     return type(pid) is int and type(start) is int and N.start_time(pid) == start
 
 
+def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
+    """Every live slot, read without the slot lock: removes nothing (a slot being written is skipped; _entries, under the lock, tidies)."""
+    out: list[dict[str, Any]] = []
+    dirpath = dirpath or SLOTS_DIR
+    try:
+        uids = os.listdir(dirpath)
+    except OSError:
+        return out
+    for u in uids:
+        try:
+            names = os.listdir(os.path.join(dirpath, u))
+        except OSError:
+            continue
+        for n in names:
+            try:
+                with open(os.path.join(dirpath, u, n)) as f:
+                    e = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(e, dict) and (
+                _alive(e.get("pid"), e.get("start"))
+                or _alive(e.get("child"), e.get("child_start"))
+            ):
+                out.append(e)
+    return out
+
+
 def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
     """Every live slot (a slot whose worker and supervisor are both gone is removed on the way)."""
     out: list[dict[str, Any]] = []
@@ -365,15 +397,18 @@ SHARE_DEVICE_GIB = 1.0
 
 
 def share_of(team: dict[str, Any], entry: dict[str, Any]) -> dict[str, int]:
-    """A member's memory share and what it comes from: the MemoryHigh its slice gets (slice_limits), the member count, the slot
-    total, the box's memory and the most devices a slot is given for, an upper bound for light apps (never less than one: a lone
-    device in a small share is slowed, not refused). Sums only: no other member is named."""
+    """A member's memory share and what it comes from: the MemoryLow its slice gets (slice_limits: memory the kernel keeps for the member
+    under contention), the box-wide ceiling it may borrow up to, the member count, the slot total, the box's memory and the most devices
+    the share is given for, an upper bound for light apps (never less than one: a lone device in a small share is slowed, not refused).
+    Past that count a device runs on borrowed memory (check_room). Sums only: no other member is named."""
     total = sum(m["slots"] for m in team["members"].values())
     box = memory_total()
-    high = slice_limits(entry["slots"], total, box)[1]
-    fits = max(1, int((high / GIB - SHARE_SHARED_GIB) // SHARE_DEVICE_GIB))
+    cap, low, _ = slice_limits(entry["slots"], total, box)
+    fits = max(1, int((low * 9 // 10 / GIB - SHARE_SHARED_GIB) // SHARE_DEVICE_GIB))
     return {
-        "memory_high": high,
+        "memory_share": low,
+        "memory_cap": cap,
+        "memory_ceiling": slice_ceiling(entry["uid"]) or cap,
         "memory_devices": fits,
         "members": len(team["members"]),
         "total_slots": total,
@@ -387,7 +422,8 @@ def check_room(
     name: str,
     entry: dict[str, Any],
     dirpath: str | None = None,
-) -> None:
+) -> bool:
+    """Refuse a device the member or the box has no room for; True when it runs past the member's share, on borrowed memory."""
     held, box = counts(peer.uid, dirpath)
     if entry["slots"] == 0:
         raise refused(
@@ -411,17 +447,53 @@ def check_room(
             "slots",
         )
     share = share_of(team, entry)
-    if held >= share["memory_devices"]:
-        fits, members = share["memory_devices"], share["members"]
+    if held < share["memory_devices"]:
+        return False
+    why = unbounded(team, peer.uid)
+    if why:
         raise refused(
-            f"{name}'s memory share ({share['memory_high'] / GIB:.1f} GiB: {entry['slots']} of {share['total_slots']} device slots"
-            f" among {members} member{'s' if members != 1 else ''} of the box's {share['box_memory'] / GIB:.1f} GiB) holds"
-            f" at most {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up: more would thrash. That"
-            " bound is for light apps; a large app with live content can need about 4.5 GiB a device. An"
-            " administrator gives it more: sudo frostline team remove NAME for a member that runs no devices, or team set"
-            f" {name} --slots N (frostline limits)",
+            f"{name}'s memory share holds at most {share['memory_devices']} devices and {held} are up. This box lends no memory past"
+            f" a share until what an account can leave behind in shared memory is bounded ({why}): an administrator runs"
+            " install.sh --team again (frostline limits)",
             "slots",
         )
+    room = borrow_room(share["box_memory"], share["memory_cap"], peer.uid)
+    if room >= BORROW_NEED:
+        return True  # past its share, on memory nobody uses now: the kernel takes it back first when its owners need it
+    fits, members = share["memory_devices"], share["members"]
+    raise refused(
+        f"{name}'s memory share ({share['memory_share'] / GIB:.1f} GiB: {entry['slots']} of {share['total_slots']} device slots"
+        f" among {members} member{'s' if members != 1 else ''} of the box's {share['box_memory'] / GIB:.1f} GiB) holds"
+        f" at most {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up, and the box is short:"
+        f" {max(room, 0) / GIB:.1f} GiB free to borrow, {BORROW_NEED / GIB:.0f} GiB needed. More would thrash. That bound is for"
+        " light apps; a large app with live content can need about 4.5 GiB a device. Retry when the box has room, or an"
+        " administrator gives it more: sudo frostline team remove NAME for a member that runs no devices, or team set"
+        f" {name} --slots N (frostline limits)",
+        "slots",
+    )
+
+
+# A device past its member's share borrows memory nobody uses now: what the box has available (/proc/meminfo MemAvailable, cached
+# files included: the kernel drops them), less the part kept for the box's own services (the box less the members' cap), and no more
+# than the room under user.slice's ceiling. A device is given 2 GiB of it: the share's 1 GiB a device and as much again for slack.
+BORROW_NEED = 2 << 30
+
+
+def mem_available() -> int:
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    return 0
+
+
+def borrow_room(box: int, cap: int, uid: int, root: str | None = None) -> int:
+    """the memory a device past its member's share may borrow now (bytes, may be negative): free on the box less the box's own part, no
+    more than the room under user.slice's ceiling, and no more than the room under the member's own ceiling (member_ceilings: its share
+    and what the others leave idle)"""
+    users = root or CGROUP_USERS
+    own = (slice_ceiling(uid, users) or cap) - (slice_usage(uid, users) or 0)
+    return min(mem_available() - (box - cap), cap - (slice_usage_at(users) or 0), own)
 
 
 def take_slot(
@@ -429,10 +501,10 @@ def take_slot(
     device: str | None,
     dirpath: str | None = None,
     lock: str | None = None,
-) -> str:
+) -> tuple[str, bool]:
     """Reserve a slot for the `supervise` that this worker is about to start (a personal box: recorded, never refused). The reservation is the worker's
     (pid + start time); `slot_child` adds the supervisor once it exists, so a service restart that leaves the supervisor running
-    still counts it."""
+    still counts it. The flag: the device runs past the member's share, on borrowed memory (recorded in the slot too)."""
     team, found = require_member(peer)
     name = (
         found[0] if found else pwd.getpwuid(peer.uid).pw_name
@@ -440,6 +512,7 @@ def take_slot(
     if device is not None and not DEVICE_RE.match(device):
         raise refused("a device label is a plain name")
     dirpath = dirpath or SLOTS_DIR
+    borrowed = False
     with locked(lock or SLOT_LOCK):
         if team is not None and found is not None:
             if device in INTERNAL_DEVICES:
@@ -450,7 +523,7 @@ def take_slot(
                         "slots",
                     )
             else:
-                check_room(peer, team, found[0], found[1], dirpath)
+                borrowed = check_room(peer, team, found[0], found[1], dirpath)
         d = os.path.join(dirpath, str(peer.uid))
         os.makedirs(d, mode=0o700, exist_ok=True)
         path = os.path.join(d, str(os.getpid()))
@@ -464,9 +537,15 @@ def take_slot(
                 "unit": _unit_of(peer.cgroup),
                 "device": device,
                 "since": int(time.time()),
+                "borrowed": borrowed,
             },
         )
-        return path
+    if team is not None and found is not None and device not in INTERNAL_DEVICES:
+        with contextlib.suppress(
+            N.Refused, OSError
+        ):  # the tick makes them within 30 s anyway
+            reapply_slices()  # the slot just written counts as used (starting): a borrower's ceiling falls before this device needs the room
+    return path, borrowed
 
 
 def _unit_of(cgroup: str) -> str:
@@ -541,14 +620,45 @@ def op_slot_status(
         "free": True,
         **share_of(team, entry),
     }
+    lending_off = unbounded(team, peer.uid)
+    if lending_off:  # the member sees why its ceiling is its share (root 12-09)
+        out["lending_off"] = lending_off
     pressure = pressure_of(peer.uid, time.time())
+    borrowed = borrow_line(peer.uid, out["memory_share"])
+    if borrowed:
+        out["borrowed"] = borrowed
     if pressure is not None:
+        if borrowed and not pressure.get("warn"):
+            pressure["warn"] = (
+                borrowed  # `up` shows this line (memory_pressure) once its device runs
+            )
         out["pressure"] = pressure
     try:
         check_room(peer, team, name, entry)
     except N.Refused as e:
         out.update(free=False, code=e.code, why=str(e))
     return out
+
+
+def borrow_line(uid: int, share: int, dirpath: str | None = None) -> str:
+    """one plain line when the account runs on borrowed memory: its slice holds more than its share, or devices were started past it; ""
+    otherwise"""
+    started = sum(
+        1
+        for e in _entries(dirpath)
+        if e.get("uid") == uid and e.get("borrowed") is True
+    )
+    if not over_share(uid) and not started:
+        return ""
+    what = (
+        f"{started} of your devices started past your {share / GIB:.1f} GiB memory share"
+        if started
+        else f"your account holds more than its {share / GIB:.1f} GiB memory share"
+    )
+    return (
+        f"{what}: they run on borrowed memory, other members' idle memory, which the kernel takes back from you first when they"
+        " need it (ending one of your apps if it cannot)"
+    )
 
 
 def op_devices_list(
@@ -626,12 +736,16 @@ def op_team_ls(
         except (KeyError, OSError, subprocess.SubprocessError, N.Refused):
             state = "unknown"  # a member that stopped its own manager does not stop the listing
         rows.append(describe(name, e) | {"held": counts(e["uid"])[0], "serve": state})
-    return {
+    out = {
         "ok": True,
         "box_slots": team["box_slots"],
         "box_held": counts(-1)[1],
         "members": rows,
     }
+    lending_off = unbounded(team)
+    if lending_off:
+        out["lending_off"] = lending_off
+    return out
 
 
 # ---- running things as a member -------------------------------------------------------------------------------------------------
@@ -846,19 +960,26 @@ def memory_total() -> int:
         return int(f.readline().split()[1]) * 1024
 
 
+def members_cap(mem_total: int) -> int:
+    """what all accounts together may hold (user.slice's MemoryMax, and each member's): 90% of the box, the rest is the box's own"""
+    return int(0.9 * mem_total)
+
+
 def slice_limits(
     slots: int, total_slots: int, mem_total: int | None = None
 ) -> tuple[int, int, int]:
-    """(MemoryMax, MemoryHigh, TasksMax) of a member's user slice: its share of the box's memory by its slots among all members' slots, never
-    more than 90% of the box, with MemoryHigh a tenth under it so reclaim starts before the kill. Everything the member runs counts, apps and
-    ssh included. This is the hard bound; the slots only count the devices a member's launcher asked for."""
+    """(MemoryMax, MemoryLow, TasksMax) of a member's user slice. MemoryLow is its share: 90% of the box by its slots among all members'
+    slots, which the kernel reclaims from last (the shares add up to the cap; a member with 0 slots has none). MemoryMax is the cap itself,
+    whoever else is a member: a member borrows what the others leave idle, and when they need it back the reclaim at user.slice's own
+    ceiling (the same cap) takes it from whoever is over their share. No MemoryHigh: with no swap, memory.high over memory reclaim cannot
+    drop only throttles, every process of the slice, the member's core among them (12-08: a core's 30 s watchdog ended all its devices);
+    at the ceiling the kernel reclaims and then ends the process oom_score_adj names (OOM_*). Everything the member runs counts, apps and
+    ssh included. The slots only count the devices a member's launcher asked for."""
     if mem_total is None:
         mem_total = memory_total()
-    share = max(1, slots) / max(1, total_slots, slots)
-    cap = int(
-        0.9 * share * mem_total
-    )  # the members' shares add up to at most 90% of the box
-    return cap, cap * 9 // 10, (max(1, slots) + 1) * TASKS_PER_SLOT
+    cap = members_cap(mem_total)
+    low = int(cap * slots / max(1, total_slots, slots)) if slots > 0 else 0
+    return cap, low, (max(1, slots) + 1) * TASKS_PER_SLOT
 
 
 GIB = 1 << 30
@@ -870,10 +991,6 @@ BUILD_LOCK = os.path.join(proto.RUN_DIR, "build.lock")
 SLICES_LOCK = os.path.join(
     proto.RUN_DIR, "slices.lock"
 )  # one worker at a time makes ceilings (a team operation, the tick, a lease's start or end)
-LEASE_GRACE_S = 600  # after a build lease the member's ceiling goes back to its share even if its use is over it, once this long has passed
-DEFERRED = os.path.join(
-    proto.RUN_DIR, "slices.deferred"
-)  # present while a ceiling waits for the member's use to fall under it
 BUILD_CEILING = (
     22 * GIB
 )  # a build's slice ceiling: its launch unit gets 20 GiB (the cap of unit_memory_max), 2 GiB are for the rest of the slice
@@ -894,7 +1011,11 @@ def _read_int(path: str) -> int | None:
 def slice_usage(uid: int, root: str | None = None) -> int | None:
     """What the member's slice holds that reclaim cannot hand back at once (anonymous memory, shared memory, the kernel's own): the number
     a lowered ceiling must stay over. Cached file pages are not counted: the kernel drops them when the ceiling falls."""
-    base = os.path.join(root or CGROUP_USERS, f"user-{uid}.slice")
+    return slice_usage_at(os.path.join(root or CGROUP_USERS, f"user-{uid}.slice"))
+
+
+def slice_usage_at(base: str) -> int | None:
+    """slice_usage of any cgroup directory (user.slice itself: every account's)"""
     try:
         with open(os.path.join(base, "memory.stat")) as f:
             stat_ = {k: int(v) for k, v in (line.split() for line in f if line.strip())}
@@ -927,6 +1048,28 @@ PRESSURE_WARN_PCT = 25.0
 PRESSURE_FIELDS = ("mem10", "mem60", "io10", "io60")
 
 
+# ---- which process the kernel ends first (DESIGN-mem-borrow) ---------------------------------------------------------------------
+# The member's ceiling (member_ceilings) keeps a borrower's memory in its own slice: when owners take theirs back, the kernel ends one
+# of the borrower's own processes. Inside a slice, and in the rare case the whole box runs out between two ticks, the kernel picks the
+# largest by rss plus oom_score_adj * (the ceiling) / 1000. A device's supervisor gets OOM_DEVICE when it starts (nsd; its processes
+# copy it), OOM_BORROWED when it starts past its member's share or the member already holds more than it: an app goes before its own
+# core, the user manager (whose units start at 100 or 200) or a box service, a borrower's app before one inside its share. A member
+# can raise its own processes' scores, never lower a device's under what nsd gave it.
+OOM_DEVICE = 500
+OOM_BORROWED = 900
+
+
+def over_share(uid: int, root: str | None = None) -> bool:
+    """the member's slice holds more than its share (what reclaim cannot hand back, over its MemoryLow); False without a share"""
+    base = os.path.join(root or CGROUP_USERS, f"user-{uid}.slice")
+    low, used = _read_int(os.path.join(base, "memory.low")), slice_usage_at(base)
+    return bool(low) and used is not None and used > low
+
+
+def device_oom_score(uid: int, borrowed: bool, root: str | None = None) -> int:
+    return OOM_BORROWED if borrowed or over_share(uid, root) else OOM_DEVICE
+
+
 def _psi_some(path: str) -> tuple[float, float] | None:
     """(avg10, avg60) of the `some` line of a PSI file; None when the file is missing or has no PSI (kernel without psi=1)"""
     try:
@@ -942,15 +1085,18 @@ def _psi_some(path: str) -> tuple[float, float] | None:
 
 
 def _events_high(path: str) -> int | None:
+    """the times the slice sat at its limit: `high` and `max` of memory.events together (a member slice has only a MemoryMax since
+    DESIGN-mem-borrow; a box that sets a MemoryHigh by hand counts its hits too)"""
+    got = None
     try:
         with open(path) as f:
             for line in f:
                 words = line.split()
-                if len(words) == 2 and words[0] == "high":
-                    return int(words[1])
+                if len(words) == 2 and words[0] in ("high", "max"):
+                    got = (got or 0) + int(words[1])
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+    return got
 
 
 def pressure_sample(
@@ -1128,8 +1274,27 @@ def build_lease_of(uid: int) -> int | None:
         and type(rec.get("ceiling")) is int
         and _alive(rec.get("pid"), rec.get("start"))
     ):
-        return int(rec["ceiling"])
+        return int(rec["ceiling"]) or None
     return None
+
+
+def build_wait_of(uid: int) -> int:
+    """What the member's build lease waits for (0 when it has none or it is granted): counted as used while it waits, so borrowers fall
+    to their share for it. It gives the waiter no ceiling: that comes with the grant."""
+    try:
+        with open(BUILD_LEASE) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return 0
+    if (
+        isinstance(rec, dict)
+        and rec.get("uid") == uid
+        and rec.get("ceiling") == 0
+        and type(rec.get("need")) is int
+        and _alive(rec.get("pid"), rec.get("start"))
+    ):
+        return int(rec["need"])
+    return 0
 
 
 def devices_of(uid: int, dirpath: str | None = None) -> list[str]:
@@ -1142,96 +1307,390 @@ def devices_of(uid: int, dirpath: str | None = None) -> list[str]:
     )
 
 
-def fits(uid: int, wanted_max: int, wanted_high: int) -> bool:
-    """A ceiling may be put on the member's slice when it does not lower the one in force under what the member holds now: the kernel ends a
-    process of a slice that is over its ceiling and cannot reclaim, so a lowered ceiling must never land under the running work."""
-    used, now = slice_usage(uid), slice_ceiling(uid)
-    return used is None or now is None or wanted_max >= now or used <= wanted_high
+def return_buffer(cap: int) -> int:
+    """the room under the members' cap that is never lent: what owners can take back at once, before the next tick lowers a borrower's
+    ceiling (an eighth of the cap, 1 to 4 GiB: two devices starting)"""
+    return max(GIB, min(4 * GIB, cap // 8))
 
 
-def apply_slice(
-    uid: int,
-    name: str,
-    slots: int,
-    total_slots: int,
-    only_if_fits: bool = True,
-) -> dict[str, Any] | None:
-    """Put the member's ceiling in force. A ceiling that would fall under what the member runs is not applied (None is returned for an applied
-    one, else what waited): it is made again by the next team operation, the service's tick, or the end of a build lease."""
-    mem, high, tasks = slice_limits(slots, total_slots)
-    lease = build_lease_of(uid)
-    if lease is not None and lease > mem:  # the box's build runs in this slice now
-        mem, high = lease, lease * 9 // 10
-    if only_if_fits and not fits(uid, mem, high):
+def working_set(uid: int, root: str | None = None) -> int:
+    """what the member's slice holds that the member is using: all of it but the cached files the kernel would drop first (inactive_file).
+    Its runtime and app code pages count, so they are never lent to another member."""
+    return working_set_at(os.path.join(root or CGROUP_USERS, f"user-{uid}.slice"))
+
+
+def working_set_at(base: str) -> int:
+    """a cgroup's memory.current less its inactive_file"""
+    cur = _read_int(os.path.join(base, "memory.current")) or 0
+    try:
+        with open(os.path.join(base, "memory.stat")) as f:
+            inactive = next(
+                (
+                    int(line.split()[1])
+                    for line in f
+                    if line.startswith("inactive_file ")
+                ),
+                0,
+            )
+    except (OSError, ValueError, IndexError):
+        inactive = 0
+    return max(0, cur - inactive)
+
+
+START_WINDOW_S = 120  # a device this young is still growing into what it needs
+
+
+def starting(dirpath: str | None = None, now: float | None = None) -> dict[int, int]:
+    """Memory each account is about to use: BORROW_NEED for every device it started in the last START_WINDOW_S (from the slot table, so
+    every computation of the ceilings counts it, not only the one at the device's start)."""
+    now = time.time() if now is None else now
+    out: dict[int, int] = {}
+    for e in _entries_read(dirpath):
+        since, uid = e.get("since"), e.get("uid")
+        if (
+            e.get("device") in INTERNAL_DEVICES
+            or type(since) is not int
+            or type(uid) is not int
+        ):
+            continue
+        if now - since < START_WINDOW_S:
+            out[uid] = out.get(uid, 0) + BORROW_NEED
+    return out
+
+
+# What an account leaves in shared memory (a tmpfs, SysV segments, semaphores, message queues) stays charged to it after its processes
+# end, and with no swap nothing takes it back: memory a member borrowed and turned into that would never return to the others
+# install.sh bounds it on a team box (team_tmpfs, the same values); a device has its own SysV namespace.
+PROC_KERNEL = "/proc/sys/kernel"
+PROC_MOUNTS = "/proc/self/mounts"
+RUN_USER = "/run/user"
+TEAM_TMPFS_WANTS = (
+    "/etc/systemd/system/sysinit.target.wants/frostline-team-tmpfs.service"
+)
+TEAM_SEM = (
+    32000,
+    65536,
+    500,
+    1024,
+)  # kernel.sem: 65,536 semaphores in 1,024 arrays box-wide (64 B each: about 4 MiB)
+TEAM_MSGMNI = 64  # message queues box-wide
+TEAM_MSGMNB = 16384  # bytes a queue holds, and so messages (each about 64 B of kernel memory): about 1 MiB a queue, 70 MiB for all
+SHARED_TMPFS = (
+    GIB,
+    65536,
+)  # what every tmpfs anyone may write in holds at most (bytes, files)
+RUNTIME_TMPFS = (512 << 20, 16384)  # each member's /run/user/UID
+
+
+def _tmpfs_over(path: str, bound: tuple[int, int]) -> bool:
+    """over BOUND (bytes, files), or with no limit at all: size=0 / nr_inodes=0 (and a ramfs) report 0"""
+    st = os.statvfs(path)
+    return (
+        st.f_blocks == 0
+        or st.f_files == 0
+        or st.f_blocks * st.f_frsize > bound[0]
+        or st.f_files > bound[1]
+    )
+
+
+def unbounded(team: dict[str, Any], viewer: int | None = None) -> str | None:
+    """What install.sh's team bounds leave open now, or None when they all hold: SysV segments end with their last process, few
+    semaphores and message queues, the boot unit, and every tmpfs anyone may write in and each member's runtime folder within
+    its bound in force now (a remount the kernel refused because the tmpfs held more is the box's to fix). A box made a team box
+    without the installer (`team box`), or whose bounds were taken away, lends nothing past a share.
+    VIEWER: the member the text is for; another member's runtime folder is not named to it."""
+    try:
+        values = {}
+        for name in ("shm_rmid_forced", "sem", "msgmni", "msgmnb"):
+            with open(os.path.join(PROC_KERNEL, name)) as f:
+                values[name] = [int(x) for x in f.read().split()]
+        if values["shm_rmid_forced"] != [1]:
+            return "kernel.shm_rmid_forced is not 1"
+        sem = values["sem"]
+        if len(sem) != 4 or sem[1] > TEAM_SEM[1] or sem[3] > TEAM_SEM[3]:
+            return f"kernel.sem is {' '.join(map(str, sem))}"
+        if values["msgmni"][0] > TEAM_MSGMNI or values["msgmnb"][0] > TEAM_MSGMNB:
+            return "kernel.msgmni or kernel.msgmnb is over its bound"
+        if not os.path.exists(TEAM_TMPFS_WANTS):
+            return "frostline-team-tmpfs.service is not enabled"
+        with open(PROC_MOUNTS) as f:
+            mounts = [line.split() for line in f]
+        for fields in mounts:
+            if len(fields) < 3 or fields[2] not in ("tmpfs", "ramfs"):
+                continue
+            path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[1])
+            if path.startswith(RUN_USER + "/"):
+                continue
+            try:  # a mount that went away since the list was read (a unit's credentials) is no tmpfs to bound
+                if not os.stat(path).st_mode & 0o002 or not _tmpfs_over(
+                    path, SHARED_TMPFS
+                ):
+                    continue
+            except FileNotFoundError:
+                continue
+            return f"{path} has no bound or holds more than 1 GiB or 65,536 files"
+        for m in team.get("members", {}).values():
+            path = os.path.join(RUN_USER, str(m["uid"]))
+            try:  # a member's folder goes when its manager ends (`team remove`)
+                if not os.path.ismount(path) or not _tmpfs_over(path, RUNTIME_TMPFS):
+                    continue
+                problem = "has no bound or holds more than 512 MiB or 16,384 files"
+            except FileNotFoundError:
+                continue
+            except (
+                OSError
+            ) as e:  # its own words: an OSError names the path (SEC-2425-r3 nit-1)
+                problem = f"could not be read ({e.strerror})"
+            who = (
+                path
+                if viewer in (None, m["uid"])
+                else "another member's runtime folder"
+            )
+            return f"{who} {problem}"
+    except (OSError, ValueError, IndexError) as e:
+        return f"the bounds could not be read ({e})"
+    return None
+
+
+def member_ceilings(
+    team: dict[str, Any],
+    mem_total: int | None = None,
+    reserve: dict[int, int] | None = None,
+) -> dict[str, tuple[int, int, int]]:
+    """Every member's (MemoryMax, MemoryLow, TasksMax) now. MemoryLow is its share (slice_limits). The memory lent is what is free under the
+    members' cap now (the cap less the return buffer less every member's working set), split once among the members that use memory (a
+    working set over half their share; all when none does) by their slots: a member's ceiling is the larger of its share and its working set plus its part. When owners use more, the free part goes negative and
+    the shortfall is taken from the members over their share, in proportion to how far over they are: their ceilings fall under what they
+    hold, and the kernel reclaims, then ends one of THEIR processes, in their own slice (no swap: anonymous memory past a ceiling ends a
+    process). Nothing a member does to its own processes' scores moves that. A ceiling is never lower than the share: what runs inside its
+    share is never ended by a ceiling. RESERVE (default: starting()): memory a member is about to use, counted as used. A build lease's
+    ceiling is its holder's while it lives: counted as used and never cut. What accounts that are not members hold under user.slice
+    is not free either. No ceiling is under 1 GiB (a paused member's manager and ssh session stay). Nothing is lent while the team
+    bounds are not in force (unbounded): every ceiling is then its share, as fair_shares makes them."""
+    if mem_total is None:
+        mem_total = memory_total()
+    cap = members_cap(mem_total)
+    members = team["members"]
+    total = sum(m["slots"] for m in members.values())
+    limits = {
+        name: slice_limits(m["slots"], total, mem_total) for name, m in members.items()
+    }
+    if unbounded(team):  # not even a build lease lends then (SEC-2425-r3 MED-1)
         return {
-            "name": name,
-            "wanted": mem,
-            "in_force": slice_ceiling(uid),
-            "in_use": slice_usage(uid),
+            name: (max(low, GIB), low, tasks)
+            for name, (_, low, tasks) in limits.items()
         }
+    if reserve is None:
+        reserve = starting()
+    held = {name: working_set(m["uid"]) for name, m in members.items()}
+    ws = {name: held[name] + reserve.get(m["uid"], 0) for name, m in members.items()}
+    # a build lease's room is its holder's while it lives: counted as used, never cut
+    lease = {name: build_lease_of(m["uid"]) or 0 for name, m in members.items()}
+    used = {name: max(ws[name], lease[name]) for name in members}
+    # a build that waits for its memory: what it needs is not free for anyone else (its holder's ceiling is not raised for it)
+    waiting = {
+        name: max(0, build_wait_of(m["uid"]) - used[name])
+        for name, m in members.items()
+    }
+    # what other accounts hold under user.slice (an administrator, root's ssh sessions) is not free either
+    others = max(0, working_set_at(CGROUP_USERS) - sum(held.values()))
+    free = (
+        cap - return_buffer(cap) - others - sum(used.values()) - sum(waiting.values())
+    )
+    over = {
+        name: 0
+        if lease[name] or ws[name] <= GIB
+        else max(0, ws[name] - limits[name][1])
+        for name in members
+    }
+    # the free part goes to the members that are using memory (over half their share), by slots; a quiet member has its share
+    pressing = {n for n in members if ws[n] > limits[n][1] // 2} or set(members)
+    weight = {n: max(1, members[n]["slots"]) if n in pressing else 0 for n in members}
+    out = {}
+    for name in members:
+        _, low, tasks = limits[name]
+        if free >= 0:
+            mem = used[name] + free * weight[name] // sum(weight.values())
+        elif over[name]:
+            mem = ws[name] + free * over[name] // sum(
+                over.values()
+            )  # rounds the cut up: never more than is there
+        else:
+            mem = low
+        out[name] = (
+            max(min(max(mem, low, GIB), cap), lease[name]),
+            low,
+            tasks,
+        )
+    return out
+
+
+APPLY_SLACK = (
+    64 << 20
+)  # a ceiling or share within this of the one in force is left (the kernel rounds them to a page)
+
+
+def _close(now: int | None, want: int) -> bool:
+    return now is not None and abs(now - want) < APPLY_SLACK
+
+
+def apply_slice(uid: int, name: str, mem: int, low: int, tasks: int) -> bool:
+    """Put the member's ceiling and share in force (systemd keeps them over a reboot; a team box's boot unit runs fair-shares before any
+    account starts, SEC-2425-r4 LOW-2), unless the slice already has them: the tick asks every 30 s. True when it changed them."""
+    base = os.path.join(CGROUP_USERS, f"user-{uid}.slice")
+    if (
+        _close(_read_int(os.path.join(base, "memory.max")), mem)
+        and _close(_read_int(os.path.join(base, "memory.low")), low)
+        and _read_int(os.path.join(base, "pids.max")) == tasks
+        and os.path.exists(os.path.join(base, "memory.high"))
+        and _read_int(os.path.join(base, "memory.high")) is None
+    ):
+        return False
     done = root_run(
         [
             "/usr/bin/systemctl",
             "set-property",
             f"user-{uid}.slice",
             f"MemoryMax={mem}",
-            f"MemoryHigh={high}",
+            "MemoryHigh=infinity",
+            f"MemoryLow={low}",
             f"TasksMax={tasks}",
         ],
         60,
     )
     if done.returncode:
         raise refused(f"limiting {name}'s slice failed: {_last(done)}", "slice")
-    return None
+    return True
 
 
-def read_deferred() -> dict[str, dict[str, Any]]:
-    try:
-        with open(DEFERRED) as f:
-            return {w["name"]: w for w in json.load(f)}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+def apply_users_slice(team: dict[str, Any] | None) -> None:
+    """user.slice, every account's: MemoryMax the members' cap (a build lease's ceiling while one runs past it), so the box's own services
+    keep the rest whatever the accounts do; MemoryLow the members' shares together, so a reclaim of the whole box (its services grew)
+    honours them. No MemoryHigh: its throttling stalls everything under it, the members' cores among them. A box with no member has
+    neither. Left alone when it already has them."""
+    members = list(team["members"].values()) if team else []
+    if team and members:
+        box = memory_total()
+        total = sum(m["slots"] for m in members)
+        leases = (
+            [] if unbounded(team) else [build_lease_of(m["uid"]) or 0 for m in members]
+        )
+        mem = max([members_cap(box), *leases])
+        low = sum(slice_limits(m["slots"], total, box)[1] for m in members)
+        now_max, now_low = (
+            _read_int(os.path.join(CGROUP_USERS, "memory.max")),
+            _read_int(os.path.join(CGROUP_USERS, "memory.low")),
+        )
+        if _close(now_max, mem) and _close(now_low, low):
+            return
+        props = [f"MemoryMax={mem}", f"MemoryLow={low}"]
+    else:
+        props = ["MemoryMax=infinity", "MemoryLow=0"]
+    done = root_run(["/usr/bin/systemctl", "set-property", "user.slice", *props], 60)
+    if done.returncode:
+        raise refused(f"limiting user.slice failed: {_last(done)}", "slice")
 
 
-def reapply_slices(grace: float | None = None) -> list[dict[str, Any]]:
-    """Every member's ceiling again: a share depends on everyone's slots, so it is made again whenever a member joins, leaves or changes.
-    A ceiling that would fall under a member's running work waits (returned, and DEFERRED says so until it is applied). GRACE: a ceiling
-    that was raised for a build and does not fit yet is held back this long at most, then it is the share, whatever runs (the build's
-    allowance is not a place to keep a member's other work)."""
+RUNTIME_DIR_OPTS = "size=512M,nr_inodes=16384"  # a member's /run/user/UID (install.sh writes the same into logind.conf.d)
+
+
+def cap_runtime_dir(uid: int) -> None:
+    """A new member's runtime folder holds at most 512 MiB and 16k files (SEC-2425-r2 HIGH-1: what a tmpfs holds stays charged to its
+    account after its processes end). logind sizes the folders it makes after it read install.sh's setting at its start; a member
+    added before that gets it here, once (a remount that does not fit what the folder holds is refused by the kernel and logged)."""
+    path = f"/run/user/{uid}"
+    if os.path.ismount(path):
+        done = root_run(
+            ["/usr/bin/mount", "-o", f"remount,{RUNTIME_DIR_OPTS}", path], 30
+        )
+        if done.returncode:
+            print(f"frostline-nsd: {path}: {_last(done)}", file=sys.stderr, flush=True)
+
+
+def fair_shares() -> None:
+    """Every member's ceiling back to its share (at least 1 GiB) and user.slice without a cap or protection: what a kit that does not lend
+    memory expects to find. The installer runs it before it activates such a kit, and the service's unit when the service ends by a
+    failure (a stalled service missed its watchdog), and a team box's boot unit before any account starts (SEC-2425-r4 LOW-2: a raised
+    ceiling is a persistent systemd property); a service stopped cleanly is followed by one that makes the ceilings again.
+    Borrowed work past a share is ended by the kernel, in its member's own slice. A granted build lease keeps its ceiling, unless the
+    team bounds do not hold."""
     with locked(SLICES_LOCK):
         team = load_team()
-        waiting: list[dict[str, Any]] = []
-        before = read_deferred()
-        now = time.time()
-        if team is not None:
-            total = sum(m["slots"] for m in team["members"].values())
-            for name, m in sorted(team["members"].items()):
-                with contextlib.suppress(N.Refused):
-                    late = apply_slice(m["uid"], name, m["slots"], total)
-                    if late is None:
-                        continue
-                    old = before.get(name, {})
-                    late["since"] = old.get("since", now)
-                    late["grace"] = grace if grace is not None else old.get("grace")
-                    if (
-                        late["grace"] is not None
-                        and now - late["since"] >= late["grace"]
-                    ):
-                        late = apply_slice(
-                            m["uid"], name, m["slots"], total, only_if_fits=False
-                        )
-                    if late is not None:
-                        waiting.append(late)
+        if not team or not team.get("members"):
+            return
+        honoured = unbounded(team) is None
+        box = memory_total()
+        total = sum(m["slots"] for m in team["members"].values())
+        for name, m in team["members"].items():
+            _, low, tasks = slice_limits(m["slots"], total, box)
+            try:
+                apply_slice(
+                    m["uid"],
+                    name,
+                    max(low, GIB, (build_lease_of(m["uid"]) or 0) if honoured else 0),
+                    low,
+                    tasks,
+                )
+            except N.Refused as e:
+                print(f"frostline-nsd: fair shares: {e}", file=sys.stderr, flush=True)
+        root_run(
+            [
+                "/usr/bin/systemctl",
+                "set-property",
+                "user.slice",
+                "MemoryMax=infinity",
+                "MemoryLow=0",
+            ],
+            60,
+        )
+
+
+def apply_slices(team: dict[str, Any] | None) -> None:
+    """every member's ceiling and share, then user.slice's (the caller holds SLICES_LOCK); a failure is logged and the next tick tries
+    again. Ceilings that fall go first, so a member's raised one never meets another's not yet lowered."""
+    if team is None:
+        return
+    # a worker whose service has ended (a restart: KillMode=process keeps it, a rollback among them) only lowers: the service that runs
+    # now makes the ceilings, and it may be a kit that does not lend
+    retired = N.orphaned()
+    order = sorted(
+        member_ceilings(team).items(),
+        key=lambda kv: kv[1][0] - (slice_ceiling(team["members"][kv[0]]["uid"]) or 0),
+    )
+    changed = False
+    for name, (mem, low, tasks) in order:
+        uid = team["members"][name]["uid"]
+        if retired:
+            now = slice_ceiling(uid)
+            mem = mem if now is None else min(mem, now)
         try:
-            if waiting:
-                os.makedirs(os.path.dirname(DEFERRED), mode=0o755, exist_ok=True)
-                with open(DEFERRED, "w") as f:
-                    json.dump(waiting, f)
-            else:
-                os.unlink(DEFERRED)
-        except OSError:
-            pass
-        return waiting
+            changed = apply_slice(uid, name, mem, low, tasks) or changed
+        except N.Refused as e:
+            print(f"frostline-nsd: slices: {e}", file=sys.stderr, flush=True)
+    why = unbounded(team) if changed else None
+    if why:  # the journal says why the ceilings are shares (REV-2425-r8 LOW-2)
+        print(
+            f"frostline-nsd: slices: nothing is lent: {why}",
+            file=sys.stderr,
+            flush=True,
+        )
+    if retired:
+        return
+    try:
+        apply_users_slice(team)
+    except N.Refused as e:
+        print(f"frostline-nsd: slices: {e}", file=sys.stderr, flush=True)
+
+
+def reapply_slices(wait: bool = True) -> bool:
+    """Every member's ceiling again: a share depends on everyone's slots, and a ceiling on what everyone holds now, so it is made again
+    whenever a member joins, leaves or changes, a build lease starts or ends, a device is about to start (its slot, just written, counts
+    as used: a borrower's ceiling falls before the device needs the memory) and at every tick of the service. WAIT False:
+    when another worker is making them now, return False at once (a tick does not queue behind one that is slow)."""
+    with locked(SLICES_LOCK, wait) as got:
+        if got:
+            apply_slices(load_team())
+        return got
 
 
 def drop_stale_lease() -> bool:
@@ -1258,44 +1717,51 @@ def drop_stale_lease() -> bool:
 
 
 def reconcile(force: bool = False) -> None:
-    """The service's tick: ceilings that waited for a member's work to end, and a build lease whose holder died without giving it back."""
+    """The service's tick: a build lease whose holder died without giving it back, and on a team box every ceiling again (they follow
+    what the members hold)."""
     stale = drop_stale_lease()
-    if force or stale or os.path.exists(DEFERRED):
-        reapply_slices()
+    if force or stale or limits_due():
+        reapply_slices(wait=False)
 
 
-def check_ceiling_fits(team: dict[str, Any], name: str) -> None:
-    """`team set NAME --slots N` on a member whose running work would not fit the new ceiling is refused, naming what runs: the ceiling is the
-    kernel's bound and it ends what is over it, so a cap is never lowered under a running device (a lowered cap on a box with room is
-    the administrator's to ask again once the devices are down)."""
-    m = team["members"][name]
-    total = sum(x["slots"] for x in team["members"].values())
-    mem, high, _ = slice_limits(m["slots"], total)
-    if fits(m["uid"], mem, high):
-        return
-    used = slice_usage(m["uid"]) or 0
-    running = devices_of(m["uid"])
-    best = next(
-        (
-            n
-            for n in range(m["slots"] + 1, 4 * max(total, 1) + 1)
-            if fits(
-                m["uid"],
-                *slice_limits(n, total - m["slots"] + n)[:2],
-            )
-        ),
-        None,
-    )
-    raise refused(
-        f"{name} runs {', '.join(running) or 'work'} ({used / GIB:.1f} GiB in use): {m['slots']} slot"
-        f"{'s' if m['slots'] != 1 else ''} would give {name} a {mem / GIB:.1f} GiB ceiling and the kernel would end it. "
-        + (
-            f"`frostline down` {name}'s devices first, or keep at least {best} slots"
-            if best
-            else f"`frostline down` {name}'s devices first"
-        ),
-        "slots-in-use",
-    )
+GROW_ROOM = (
+    2 << 30
+)  # a member this close to its ceiling has the ceilings made again at once (FAST_S), when there is more to lend
+
+
+def ceiling_short(mem_total: int | None = None) -> bool:
+    """Whether a member is within GROW_ROOM of its ceiling while the ceilings now would give it more, or user.slice is within the return
+    buffer of its cap while a ceiling should fall: the service then makes them again at once instead of at its next tick. A ceiling follows use only at a tick, and an app that grows fast (lab 8, 12-08: an anonymous
+    allocation of 512 MiB/s) reached the ceiling set at the last one and was ended with two thirds of the box idle. Reads only."""
+    try:
+        team = load_team()
+    except N.Refused:
+        return False
+    if not team or not team.get("members"):
+        return False
+    want = member_ceilings(team, mem_total)
+    cap = members_cap(mem_total if mem_total is not None else memory_total())
+    # owners taking their memory back while user.slice nears its cap: a borrower's ceiling falls now, not at the next tick (at the cap
+    # the kernel would pick one process across all accounts)
+    near_cap = working_set_at(CGROUP_USERS) > cap - return_buffer(cap)
+    for name, m in team["members"].items():
+        base = os.path.join(CGROUP_USERS, f"user-{m['uid']}.slice")
+        now = _read_int(os.path.join(base, "memory.max"))
+        if now is None:
+            continue
+        # the working set: a slice full of cold cache is not about to be ended, the kernel drops that cache first
+        if now - working_set_at(base) < GROW_ROOM and want[name][0] > now + APPLY_SLACK:
+            return True
+        if near_cap and want[name][0] < now - APPLY_SLACK:
+            return True
+    return False
+
+
+def limits_due() -> bool:
+    try:
+        return is_team_box()
+    except N.Refused:  # a registry that cannot be trusted stops everything but hello
+        return False
 
 
 def start_first_setup(pw: pwd.struct_passwd) -> None:
@@ -1343,6 +1809,7 @@ def prepare_member(pw: pwd.struct_passwd) -> str:
         )
     root_run(["/usr/bin/loginctl", "enable-linger", pw.pw_name], 30)
     wait_manager(pw)
+    cap_runtime_dir(pw.pw_uid)
     state = os.path.join(pw.pw_dir, ".local", "state", "frostline")
     done = as_member(pw, ["/usr/bin/mkdir", "-p", "-m", "0700", state])
     if done.returncode:
@@ -1569,22 +2036,15 @@ def op_team_set(
             if "slots" in req:
                 team["members"][name]["slots"] = req["slots"]
                 slice_of = (name, req["slots"])
-                check_ceiling_fits(team, name)  # before anything is saved or applied
             if "admin" in req:
                 team["members"][name]["admin"] = req["admin"]
         try:
             save_team(team)
         except ValueError as e:
             raise refused(str(e), "bad-request") from e
-    waiting: list[dict[str, Any]] = []
     if slice_of is not None or type(box) is int:
-        waiting = reapply_slices()
+        reapply_slices()
     out: dict[str, Any] = {"ok": True, "box_slots": team["box_slots"]}
-    if waiting:  # other members whose share fell under what they run: applied when their work ends (the service's tick)
-        out["waiting"] = [
-            f"{w['name']}: ceiling {w['wanted'] / GIB:.1f} GiB, in use {(w['in_use'] or 0) / GIB:.1f} GiB, applied when it fits"
-            for w in waiting
-        ]
     if created is not None:
         out["member"] = describe(created.pw_name, team["members"][created.pw_name]) | {
             "pin": prepare_member(created)

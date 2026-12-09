@@ -171,3 +171,35 @@ class PtraceScopeCheck(unittest.TestCase):
         self.ports.write_text('{"alice": 7401}')
         self.scope.unlink()
         self.assertIsNone(self.check())
+
+
+class LendingCheck(unittest.TestCase):
+    """root 12-09: doctor names the shared-memory bound that keeps a team box from lending (its shared cache builds within a share)."""
+
+    def test_doctor_warns_with_the_bound_that_does_not_hold(self) -> None:
+        from unittest import mock
+
+        import frostline_memshare as MS
+
+        why = "/dev/shm has no bound or holds more than 1 GiB or 65,536 files"
+        with mock.patch.object(
+            MS, "slot_status", return_value={"ok": True, "lending_off": why}
+        ):
+            row = HC.lending_check()
+        assert row is not None
+        self.assertEqual((row["name"], row["status"]), ("memory lending", "warn"))
+        self.assertIn(why, row["saw"])
+        self.assertIn("shared cache builds within it", row["saw"])
+        self.assertIn("install.sh --team", row["fix"])
+        import inspect
+
+        self.assertIn(
+            "lending_check()", inspect.getsource(HC.run)
+        )  # an installed doctor asks for it
+        for reply in (
+            {"ok": True, "lending_off": None},
+            {"ok": True},
+            None,
+        ):  # lends, a personal box, no arbiter
+            with mock.patch.object(MS, "slot_status", return_value=reply):
+                self.assertIsNone(HC.lending_check())

@@ -23,6 +23,9 @@ WatchdogSec=30
 TimeoutStopSec=15
 # Includes the legacy process groups launched by the core.
 MemoryMax=3G
+# On a team box the member's slice borrows memory others leave idle and gives it back under reclaim: the core's own pages go last,
+# so its watchdog keeps answering while the member's apps are reclaimed (memory_recursiveprot hands it part of the slice's MemoryLow).
+MemoryLow=256M
 TasksMax=512
 KillMode=process
 

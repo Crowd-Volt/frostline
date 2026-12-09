@@ -50,6 +50,13 @@ from typing import Any, NoReturn
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.path.dirname(os.path.dirname(HERE))  # <kit>/stack/tools/frostline_nsd.py
+SERVE_PID: int | None = None  # the serving process; its workers are its children
+
+
+def orphaned() -> bool:
+    """True in a worker whose serving process has ended: the unit's KillMode=process keeps workers over a restart (a kit switch or a
+    rollback among them), and the service that runs now may be another kit's."""
+    return SERVE_PID is not None and os.getppid() != SERVE_PID
 
 
 def _root_chain(path: str) -> None:
@@ -1887,11 +1894,14 @@ def op_spawn(
     spawn.grouplist = os.getgrouplist(name, gid)
     device = req.get("device")
     # a team box: the supervisor of a device is a slot, counted for the member and the box under one lock before the fork (ARBITER.md)
-    slot = (
-        ARB.take_slot(peer, device if isinstance(device, str) else None)
-        if kind == "supervise"
-        else None
-    )
+    slot = None
+    if kind == "supervise":
+        slot, borrowed = ARB.take_slot(
+            peer, device if isinstance(device, str) else None
+        )
+        # the device's processes are ended before a core, a user manager or a box service when memory runs out, and a borrower's first
+        # (ARB.OOM_*): its trees copy the supervisor's score
+        spawn.oom = str(ARB.device_oom_score(peer.uid, borrowed))
     # the core may be told this stand-in is ours, so it does not look for masks in it: a unit's first process (supervise), an
     # ExecStopPost (enter), and the child of a supervisor this service started (tree). Not an app that asks for a sandbox.
     ppid = parent_pid(peer.pid)
@@ -2132,14 +2142,15 @@ def listening_sockets(
     return out
 
 
-TICK_S = 30  # how often the service looks after what waits on time: ceilings held back by a member's running work (ARB.reconcile)
+TICK_S = 30  # how often the service looks after what waits on time: the members' ceilings (ARB.reconcile)
+FAST_S = 2  # how often a team box checks that no member is about to reach a ceiling the box could raise (ARB.ceiling_short)
 
 
 def tick_due(force: bool = False, now: Callable[[], float] = time.time) -> bool:
-    """whether this tick has work: a fresh start, a held-back ceiling, a build lease, or a team box's minute of pressure samples"""
+    """whether this tick has work: a fresh start, a team box (its ceilings follow what the members hold), a build lease, or pressure samples"""
     return (
         force
-        or os.path.exists(ARB.DEFERRED)
+        or ARB.limits_due()
         or os.path.exists(ARB.BUILD_LEASE)
         or ARB.pressure_due(now())
     )
@@ -2162,9 +2173,33 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
             )
 
 
+WATCHDOG_S = 10  # how often the main loop tells systemd it is alive (the unit's WatchdogSec ends a loop that stalls)
+
+
+def notify(state: bytes) -> None:
+    """sd_notify: a datagram to $NOTIFY_SOCKET (nothing when systemd did not give one)."""
+    addr = os.environ.get("NOTIFY_SOCKET", "")
+    if not addr.startswith(("/", "@")):
+        return
+    with (
+        contextlib.suppress(OSError),
+        socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as s,
+    ):
+        s.sendto(state, "\0" + addr[1:] if addr[0] == "@" else addr)
+
+
+def short_due() -> bool:
+    """A member close to a ceiling that could be higher: the tick runs now (its worker makes every ceiling again). Reads only; a check
+    that fails waits for the next tick."""
+    try:
+        return ARB.limits_due() and ARB.ceiling_short()
+    except Exception:  # noqa: BLE001  (the tick makes them all again in at most TICK_S)
+        return False
+
+
 def tick(workers: dict[int, int], force: bool = False) -> None:
     """The arbiter's periodic work, in a worker of its own like every request (root's subprocess calls must not meet reap()). FORCE: the
-    service has just started, so every ceiling is made again (a build lease's raised one survives a reboot, its record does not)."""
+    service has just started, so every ceiling is made again (a team box's boot unit already put them back to the shares)."""
     if not tick_due(force):
         return
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
@@ -2192,6 +2227,8 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
     )  # the kit this service runs from is root's, and so is every folder above it (the imports above were its)
     if os.geteuid() != 0:
         raise Refused("the namespace service runs as root")
+    global SERVE_PID
+    SERVE_PID = os.getpid()
     listeners = listening_sockets(path, root_path)
     workers: dict[int, int] = {}  # worker pid -> uid
 
@@ -2209,14 +2246,22 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
     next_tick = time.monotonic()  # the first tick is at once
+    next_short = next_tick + FAST_S
+    next_alive = 0.0
+    short_runs = 0  # checks in a row that ran the tick: a raise that keeps failing is tried less often, up to every TICK_S
     first = True
     while True:
+        if (
+            time.monotonic() >= next_alive
+        ):  # the loop wakes at least every TICK_S (30 s), well inside WatchdogSec
+            next_alive = time.monotonic() + WATCHDOG_S
+            notify(b"WATCHDOG=1")
         try:
             ready = select.select(
                 [s for s, _ in listeners],
                 [],
                 [],
-                max(0.0, next_tick - time.monotonic()),
+                max(0.0, min(next_tick, next_short) - time.monotonic()),
             )[0]
         except InterruptedError:
             continue
@@ -2229,6 +2274,15 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
             next_tick = time.monotonic() + TICK_S
             tick(workers, first)
             first = False
+        elif time.monotonic() >= next_short:
+            if short_due():
+                tick(workers)
+                short_runs += 1
+            else:
+                short_runs = 0
+            next_short = time.monotonic() + min(
+                TICK_S, FAST_S << max(0, short_runs - 1)
+            )
         if not ready:
             continue
         # root's socket first: a member who keeps the shared one busy cannot keep root's operations from being served
@@ -2297,8 +2351,15 @@ def main(argv: list[str]) -> int:
                 argv[4] if argv[3:4] == ["--root-socket"] and len(argv) > 4 else None
             )
             return serve(path, root_path)
+        if (
+            argv == ["fair-shares"]
+        ):  # the installer before a kit without borrowing; the unit when the service failed
+            if os.geteuid() != 0:
+                raise Refused("fair-shares runs as root")
+            ARB.fair_shares()
+            return 0
         print(
-            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]]",
+            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]] | fair-shares",
             file=sys.stderr,
         )
         return 2

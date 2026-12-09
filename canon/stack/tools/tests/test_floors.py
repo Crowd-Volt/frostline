@@ -12,6 +12,7 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+import frostline_arbiter as ARB  # noqa: E402
 import frostline_hostcheck as H  # noqa: E402
 
 INSTALL = (TOOLS.parent / 'kit/install.sh').read_text()
@@ -226,6 +227,183 @@ class SelfTestGate(unittest.TestCase):
         for (keep, failed), done in cases.items():
             self.assertIn(f'PRUNE keep_prev={int(keep or failed)}\n', done.stdout, (keep, failed, done.stderr))
             self.assertEqual(done.returncode, 1 if failed else 0, (keep, failed, done.stderr))
+
+
+def install_function(name: str) -> str:
+    start = INSTALL.index(f'\n{name}() {{\n') + 1
+    return INSTALL[start : INSTALL.index('\n}\n', start) + 3]
+
+
+class TeamBounds(unittest.TestCase):
+    """SEC-2425-r2 HIGH-1 / REV-2425-r7: on a team box install.sh bounds what an account can leave behind in shared memory, with the values
+    the arbiter checks before it lends (frostline_arbiter.bounds_in_force)."""
+
+    def run_team(self, top: Path, call: str, mount_rc: int = 0) -> subprocess.CompletedProcess:
+        consts = ''.join(f'{line}\n' for line in INSTALL.splitlines()
+                         if line.startswith(('TEAM_TMPFS_UNIT=', 'TEAM_SYSCTL=', 'TEAM_LOGIND=', 'TEAM_SEM=')))
+        consts += f'TEAM_LEFT={top}/left\nPREFIX=/opt/frostline\n'
+        body = (consts + install_function('writable_inside') + install_function('team_tmpfs')
+                + install_function('team_left') + install_function('team_tmpfs_off')).replace('/etc/', f'{top}/etc/')
+        body = body.replace('/run/user/*', f'{top}/run/user/*')
+        m = top / 'm'
+        stubs = (
+            'warn(){ echo "WARN $1: ${2:-}"; }\n'
+            f'sysctl(){{ echo "sysctl $*" >> {top}/calls; }}\n'
+            f'systemctl(){{ echo "systemctl $*" >> {top}/calls; }}\n'
+            # the kernel refuses to give a limit to a tmpfs mounted without one (EINVAL; MEASURED in SEC-2425-r4), as mount(8) says it
+            f'mount(){{ echo "mount $*" >> {top}/calls; case "${{@: -1}}" in *zero|*nofiles) echo "mount: ${{@: -1}}: wrong fs type,'
+            f' bad option, bad superblock on tmpfs, missing codepage or helper program, or other error." >&2; return 32;; esac;'
+            f' return {mount_rc}; }}\n'
+            f'mountpoint(){{ case "${{@: -1}}" in {m}/shm|{m}/lock|{m}/run|{m}/run/lock|{m}/priv|{m}/root|"{m}/p%x"|{m}/zero|{m}/nofiles|{m}/ram|{top}/run/user/1001) true;; *) false;; esac; }}\n'
+            f'findmnt(){{ case "$*" in *ramfs*) echo {m}/ram;; *) printf "%s\\n" {m}/shm {m}/lock {m}/run {m}/run/lock {m}/priv {m}/root "{m}/p%x" {m}/zero {m}/nofiles {top}/run/user/1001;; esac; }}\n'
+            'df(){ echo "1B-blocks Inodes"; case "${@: -1}" in *lock) echo " 5242880 1000";; *zero) echo " 0 0";;'
+            ' *nofiles) echo " 4294967296 0";; *) echo " 16642998272 4063232";; esac; }\n'
+        )
+        return subprocess.run(['bash', '-c', stubs + body + call], capture_output=True, text=True)
+
+    def test_every_shared_tmpfs_and_sysv_ipc_is_bounded_at_boot_and_now(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            for name, mode in (('shm', 0o1777), ('lock', 0o1777), ('run', 0o755), ('run/lock', 0o1777), ('priv', 0o755),
+                               ('root', 0o755), ('p%x', 0o1777), ('zero', 0o1777), ('nofiles', 0o1777),
+                               ('ram', 0o1777)):
+                (top / 'm' / name).mkdir(parents=True)
+                (top / 'm' / name).chmod(mode)
+            (top / 'm/priv/screen').mkdir()
+            (top / 'm/priv/screen').chmod(0o1777)   # REV-2425-r7 LOW-3: a 0755 tmpfs that holds a folder anyone may write in
+            (top / 'run/user/1001').mkdir(parents=True)
+            (top / 'etc/systemd/system').mkdir(parents=True)
+            (top / 'etc/sysctl.d').mkdir(parents=True)
+            done = self.run_team(top, 'team_tmpfs; echo rc=$?; team_left\n')
+            self.assertIn('rc=0', done.stdout, done.stderr)
+            calls = (top / 'calls').read_text()
+            first_left = (top / 'left').read_text().splitlines()
+            said = done.stdout.replace(f'{top}/etc/', '/etc/')   # the harness moved every /etc/ path, the message's too
+            sysctl = (top / 'etc/sysctl.d/60-frostline-team.conf').read_text()
+            unit = (top / 'etc/systemd/system/frostline-team-tmpfs.service').read_text()
+            logind = (top / 'etc/systemd/logind.conf.d/60-frostline-team.conf').read_text()
+            (top / 'left').write_text('')
+            failed = self.run_team(top, 'team_tmpfs; team_left\n', mount_rc=32)
+            left = dict(line.split('\t') for line in (top / 'left').read_text().splitlines())
+        sem = ' '.join(map(str, ARB.TEAM_SEM))
+        for row in ('kernel.shm_rmid_forced = 1', f'kernel.sem = {sem}', f'kernel.msgmni = {ARB.TEAM_MSGMNI}',
+                    f'kernel.msgmnb = {ARB.TEAM_MSGMNB}'):
+            self.assertIn(row, sysctl.splitlines())
+        self.assertIn(f'sysctl -q -w kernel.shm_rmid_forced=1 kernel.sem={sem} kernel.msgmni={ARB.TEAM_MSGMNI}'
+                      f' kernel.msgmnb={ARB.TEAM_MSGMNB}', calls)
+        gib = 1 << 30
+        self.assertIn(f'mount -o remount,size={gib},nr_inodes=65536 -- {top}/m/shm', calls)
+        self.assertIn(f'mount -o remount,size=5242880,nr_inodes=65536 -- {top}/m/lock', calls)   # never grown
+        # SEC-2425-r4 LOW-1: a tmpfs mounted with no limit is tried once; the kernel refuses, and the terminal names what does bound it
+        self.assertIn(f'mount -o remount,size={gib},nr_inodes=65536 -- {top}/m/zero', calls)
+        self.assertNotIn(f'{top}/m/ram', calls)   # a ramfs takes no bound: it is said, and the arbiter lends nothing
+        self.assertEqual(first_left, [f'{top}/m/zero\tunlimited', f'{top}/m/nofiles\tunlimited', f'{top}/m/ram\tramfs'])
+        for t in ('zero', 'nofiles'):
+            self.assertIn(f'WARN team tmpfs: {top}/m/{t} was mounted with no size or file limit, and the kernel adds none to a mounted'
+                          ' tmpfs: give its mount size=1G,nr_inodes=65536 where it is made (its /etc/fstab line, its .mount unit, or'
+                          ' tmp.mount for /tmp), then reboot', said)
+        self.assertIn(f'WARN team tmpfs: {top}/m/ram is a ramfs anyone may write in, and a ramfs takes no bound: unmount it, and stop'
+                      ' what mounts it at boot', said)
+        self.assertIn('WARN team tmpfs: until then the box lends no memory past a share and each shared-cache build stays within its'
+                      " member's share (frostline doctor, limits and team ls say why)", said)
+        self.assertNotIn('emptied', said + failed.stdout)
+        self.assertNotIn('again', said + failed.stdout)
+        self.assertIn(f'-- {top}/m/priv\n', calls)
+        self.assertNotIn(f'-- {top}/m/run\n', calls)   # REV-2425-r8 LOW-1: /run/lock is a mount of its own, not a folder of /run
+        self.assertNotIn(f'{top}/m/root', calls)
+        self.assertNotIn(f'{top}/run/user/1001\n', [c for c in calls.splitlines() if 'nr_inodes=65536' in c])
+        self.assertIn(f'mount -o remount,size=512M,nr_inodes=16384 -- {top}/run/user/1001', calls)
+        self.assertIn('systemctl enable -q frostline-team-tmpfs.service', calls)
+        # SEC-2425-r4 r2: before anything that runs an account's jobs (a lingering manager, a session, cron, at)
+        self.assertIn('Before=systemd-logind.service systemd-user-sessions.service cron.service atd.service', unit.splitlines())
+        self.assertIn('WantedBy=sysinit.target', unit.splitlines())
+        self.assertIn(f'ExecStart=-/usr/bin/mount -o remount,size={gib},nr_inodes=65536 {top}/m/shm', unit.splitlines())
+        self.assertIn(f'{top}/m/p%%x', unit)   # REV-2425-r7 LOW-6: a % in a path is no systemd specifier
+        # SEC-2425-r4 LOW-2: a raised ceiling is a persistent systemd property; the boot puts every one back to its share first
+        self.assertEqual(unit.splitlines()[unit.splitlines().index('[Install]') - 1],
+                         'ExecStart=/usr/bin/python3 -IB /opt/frostline/stack/tools/frostline_nsd.py fair-shares')   # a failure shows
+        self.assertEqual(logind.splitlines()[1:], ['[Login]', 'RuntimeDirectorySize=512M', 'RuntimeDirectoryInodesMax=16384'])
+        self.assertIn(f'WARN team tmpfs: {top}/m/shm holds more than its bound (1 GiB, 65,536 files) now: the boot unit bounds it at the'
+                      ' next boot, before anyone writes in it', failed.stdout)   # said on the terminal after the step (REV-2425-r8 M1)
+        self.assertEqual((left[f'{top}/m/shm'], left[f'{top}/m/zero']), ('full', 'unlimited'))
+        self.assertEqual(left[f'{top}/run/user/1001'], 'runtime')
+        self.assertIn(f'WARN team tmpfs: {top}/run/user/1001 holds more than 512 MiB or 16,384 files now: it gets its bound at the next'
+                      ' boot', failed.stdout)
+        self.assertEqual((ARB.SHARED_TMPFS, ARB.RUNTIME_TMPFS), ((1 << 30, 65536), (512 << 20, 16384)))
+        self.assertEqual(ARB.TEAM_TMPFS_WANTS, '/etc/systemd/system/sysinit.target.wants/frostline-team-tmpfs.service')
+
+    def test_a_box_that_is_no_longer_a_team_box_loses_the_files(self) -> None:
+        start = INSTALL.index('if [ "$PHASE" = apply ] && { [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; }; then\n  TEAM_LEFT=')
+        block = INSTALL[start : INSTALL.index('\nfi\n', start) + 4]
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / 'etc/systemd/system').mkdir(parents=True)
+            (top / 'etc/sysctl.d').mkdir(parents=True)
+            (top / 'etc/systemd/logind.conf.d').mkdir(parents=True)
+            files = [top / 'etc/systemd/system/frostline-team-tmpfs.service', top / 'etc/sysctl.d/60-frostline-team.conf',
+                     top / 'etc/systemd/logind.conf.d/60-frostline-team.conf']
+            for f in files:
+                f.write_text('x\n')
+            run = 'doit(){ echo "DOIT $1"; shift; "$@"; }\nPHASE=apply TEAM=0\n' + block.replace('/etc/', f'{top}/etc/')
+            gone = self.run_team(top, run)
+            left = [f for f in files if f.exists()]
+            calls = (top / 'calls').read_text()
+            (top / 'etc/frostline').mkdir()
+            (top / 'etc/frostline/team.json').write_text('{}')
+            team = self.run_team(top, run.replace('"$@"; }', 'echo /dev/shm >> "$TEAM_LEFT"; }'))
+            (top / 'etc/frostline/team.json').unlink()
+            fresh = self.run_team(top, run.replace('"$@"; }', 'echo; }').replace('TEAM=0', 'TEAM=1'))
+        self.assertIn('DOIT Not a team box: its shared memory bounds removed', gone.stdout, gone.stderr)
+        self.assertEqual(left, [])
+        self.assertIn('systemctl disable -q frostline-team-tmpfs.service', calls)
+        self.assertIn('DOIT Team box: shared memory an account can leave behind is bounded', team.stdout, team.stderr)
+        self.assertIn('WARN team tmpfs: /dev/shm holds more than its bound (1 GiB, 65,536 files) now', team.stdout)
+        self.assertIn('WARN team tmpfs: until then the box lends no memory past a share', team.stdout)
+        # an install that makes the team box (--team) bounds it before its setup too
+        self.assertIn('DOIT Team box: shared memory an account can leave behind is bounded', fresh.stdout, fresh.stderr)
+
+    def test_the_bounds_hold_before_setup_builds_the_shared_cache(self) -> None:
+        """lab 8 (12-09): setup's shared-cache build is a lease, refused while the bounds do not hold, so a team
+        box's first install of this kit failed its Self-test when the bounds came after it."""
+        bounds = INSTALL.index('doit "Team box: shared memory an account can leave behind is bounded" team_tmpfs')
+        self.assertLess(bounds, INSTALL.index('log "RUN frostline setup"'))
+        self.assertLess(bounds, INSTALL.index('doit_soft "Self-test"'))
+
+    def test_a_rollback_puts_the_shares_back_after_the_restart_even_on_a_resumed_install(self) -> None:
+        """REV-2425-r7 LOW-1: the rerun after the namespace service restarts is decided from the kits, not from a variable that only the
+        install that switched kits had."""
+        fn = install_function('fair_shares_from')
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            lends, plain = top / 'lends/stack/tools', top / 'plain/stack/tools'
+            for t in (lends, plain):
+                t.mkdir(parents=True)
+            (lends / 'frostline_nsd.py').write_text('if argv == ["fair-shares"]:\n')
+            (lends / 'frostline_arbiter.py').write_text('def member_ceilings(\n')
+            (plain / 'frostline_nsd.py').write_text('')
+            (plain / 'frostline_arbiter.py').write_text('')
+            (top / 'team.json').write_text('{}')
+            run = fn.replace('/etc/frostline/team.json', f'{top}/team.json')
+
+            def answer(target: str, outgoing: str) -> str:
+                return subprocess.run(['bash', '-c', run + f'fair_shares_from "{target}" "{outgoing}" || echo none'],
+                                      capture_output=True, text=True).stdout.strip()
+
+            back = answer(f'{top}/plain', f'{top}/lends')
+            forward = answer(f'{top}/lends', f'{top}/plain')
+            both = answer(f'{top}/lends', f'{top}/lends')
+            first = answer(f'{top}/plain', '')
+            (top / 'team.json').unlink()
+            personal = answer(f'{top}/plain', f'{top}/lends')
+        self.assertEqual(back, f'{top}/lends')
+        self.assertEqual([forward, both, first, personal], ['none'] * 4)
+        userns = INSTALL.index('doit "The account\'s device namespace" bash "$PREFIX/install/userns-setup.sh"')
+        rerun = INSTALL.index('if from=$(fair_shares_from "$(readlink -f -- "$PREFIX")" "$(readlink -f -- "$KITS/prev" 2>/dev/null)"); then')
+        self.assertLess(userns, rerun)
+        self.assertNotIn('RESUME', INSTALL[userns:rerun])   # every apply, a resumed one included
+        self.assertNotIn('FAIR_SHARES_FROM', INSTALL)
+        calls = re.findall(r'^ *if from=\$\(fair_shares_from .*\n *(.*)$', INSTALL, re.M)   # REV-2425-r8 LOW-4 (M21, M24)
+        self.assertEqual(calls, ['/usr/bin/python3 -IB "$from/stack/tools/frostline_nsd.py" fair-shares \\'] * 2)
 
 
 if __name__ == '__main__':

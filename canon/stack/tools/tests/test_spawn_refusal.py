@@ -42,7 +42,8 @@ def arbiter_says(
     entry = {"slots": slots}
     share = {
         "memory_devices": fits,
-        "memory_high": 5 << 30,
+        "memory_share": 5 << 30,
+        "memory_cap": 27 << 30,
         "members": 5,
         "total_slots": 30,
         "box_memory": 31 << 30,
@@ -50,6 +51,10 @@ def arbiter_says(
     with (
         mock.patch.object(ARB, "counts", return_value=(held, box)),
         mock.patch.object(ARB, "share_of", return_value=share),
+        mock.patch.object(ARB, "unbounded", return_value=None),  # the team bounds hold
+        mock.patch.object(
+            ARB, "borrow_room", return_value=1 << 30
+        ),  # the box is short too
     ):
         try:
             ARB.check_room(N.Peer(os.getpid(), 1001, 1001, -1), team, "rowan", entry)

@@ -295,11 +295,12 @@ func (r *run) list(ctx context.Context, call *teamCall) int {
 	}
 	if r.json {
 		reply := struct {
-			Members  []arbiter.Member `json:"members"`
-			Devices  []arbiter.Device `json:"devices,omitempty"`
-			BoxSlots int              `json:"box_slots"`
-			BoxHeld  int              `json:"box_held"`
-		}{listing.Members, devices, listing.BoxSlots, listing.BoxHeld}
+			LendingOff string           `json:"lending_off,omitempty"`
+			Members    []arbiter.Member `json:"members"`
+			Devices    []arbiter.Device `json:"devices,omitempty"`
+			BoxSlots   int              `json:"box_slots"`
+			BoxHeld    int              `json:"box_held"`
+		}{listing.LendingOff, listing.Members, devices, listing.BoxSlots, listing.BoxHeld}
 		if reply.Members == nil {
 			reply.Members = []arbiter.Member{}
 		}
@@ -323,6 +324,9 @@ func (r *run) list(ctx context.Context, call *teamCall) int {
 				_, _ = fmt.Fprintf(r.Out, "  %s  pid %d  %s  %s\n", d.Device, d.PID, sinceText(d.Since), d.Kind)
 			}
 		}
+	}
+	if listing.LendingOff != "" {
+		_, _ = fmt.Fprintf(r.Out, "memory  lending off (%s): every member's ceiling is its share; run install.sh --team again\n", listing.LendingOff)
 	}
 	return 0
 }

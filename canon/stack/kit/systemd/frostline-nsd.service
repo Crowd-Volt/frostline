@@ -15,6 +15,12 @@ Sockets=frostline-nsd.socket frostline-nsd-root.socket
 ExecStart=/usr/bin/python3 -IB @PREFIX@/stack/tools/frostline_nsd.py serve
 KillMode=process
 Restart=on-failure
+# The main loop tells systemd it is alive every 10 s; a loop that stalls is ended and restarted. A service that ends by any failure first
+# puts every member's memory ceiling back to its share (frostline_nsd.py fair-shares): a borrower's raised ceiling is never left with
+# nobody to lower it. The restart makes the ceilings again.
+WatchdogSec=120
+NotifyAccess=main
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec /usr/bin/python3 -IB @PREFIX@/stack/tools/frostline_nsd.py fair-shares'
 TasksMax=8192
 LimitNOFILE=65536
 # No CapabilityBoundingSet, RestrictAddressFamilies, SystemCallFilter, LockPersonality or RestrictRealtime: they would be inherited by the

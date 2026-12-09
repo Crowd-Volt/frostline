@@ -210,11 +210,13 @@ func (c *Client) Devices(ctx context.Context, all bool) ([]Device, error) {
 	return out.Devices, err
 }
 
-// Listing is the answer to `team.ls`.
+// Listing is the answer to `team.ls`. LendingOff names the shared-memory bound that does not hold while the box lends no memory past
+// a member's share ("" when it lends).
 type Listing struct {
-	Members  []Member `json:"members"`
-	BoxSlots int      `json:"box_slots"`
-	BoxHeld  int      `json:"box_held"`
+	LendingOff string   `json:"lending_off,omitempty"`
+	Members    []Member `json:"members"`
+	BoxSlots   int      `json:"box_slots"`
+	BoxHeld    int      `json:"box_held"`
 }
 
 // TeamLs lists the members (root and administrators).

@@ -45,7 +45,9 @@ MEMORY_RAISE = (
 )
 # The device count of the share is the one `up` refuses past, worked out for light apps (frostline_arbiter.SHARE_DEVICE_GIB).
 MEMORY_NOTE = (
-    "an upper bound for light apps; a large app with live content can need about 4.5 GiB a device",
+    "an upper bound for light apps; a large app with live content can need about 4.5 GiB a device;",
+    "past it a device runs on memory other members leave idle (`up` says so); when they need it back the kernel reclaims yours first",
+    "and, since anonymous memory cannot be reclaimed without swap, ends one of your apps (a borrower's apps are ranked first);",
     "check: frostline usage --since 24h --by app (mem peak); the pressure line below is your own slice's, sampled once a minute while",
     "devices are up: held at memory.high and stalled (the WARNING) means run fewer devices or raise the share",
 )
@@ -142,7 +144,10 @@ def limits(executable: str) -> list[dict[str, Any]]:
             {
                 "name": "memory",
                 "scope": "account",
-                "value": round(share["memory_high"] / (1 << 30), 1),
+                "value": round(share["memory_share"] / (1 << 30), 1),
+                "cap": round(
+                    share.get("memory_ceiling", share["memory_cap"]) / (1 << 30), 1
+                ),
                 "fits": share["memory_devices"],
                 "note": " ".join(MEMORY_NOTE),
                 "used": share["held"],
@@ -150,6 +155,7 @@ def limits(executable: str) -> list[dict[str, Any]]:
                 f" of the box's {share['box_memory'] / (1 << 30):.1f} GiB",
                 "raise": MEMORY_RAISE,
                 "pressure": share.get("pressure"),
+                "lending_off": share.get("lending_off"),
             }
         )
     for limit in devices.get("limits") or []:
@@ -180,7 +186,8 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
             f"{r['value']} devices {DEVICE_WHERE.get(r['scope'], 'on this box')} ({r['source']})"
         ),
         "memory": lambda r: (
-            f"{r['value']} GiB for your account, at most {r['fits']} device{'' if r['fits'] == 1 else 's'} ({r['source']})"
+            f"{r['value']} GiB share for your account, at most {r['fits']} device{'' if r['fits'] == 1 else 's'} in it ({r['source']});"
+            f" your ceiling now {r['cap']} GiB: past the share you borrow what other members leave idle"
         ),
         "calls": lambda r: (
             f"{r['value']} calls at once for your account ({r['source']})"
@@ -202,6 +209,12 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
                 for i, line in enumerate(MEMORY_NOTE)
             )
             out.extend(f"{'':<8} {line}" for line in pressure_lines(r.get("pressure")))
+            if r.get(
+                "lending_off"
+            ):  # the box does not bound what an account can strand in shared memory (ARBITER.md)
+                out.append(
+                    f"{'':<8} lending: off ({r['lending_off']}): your ceiling is your share; an administrator runs install.sh --team again"
+                )
         out.append(f"{'':<8} raise: {r['raise']}")
     if not rows:
         out.append(

@@ -116,6 +116,15 @@ class Pressure(unittest.TestCase):
             )
             self.assertTrue(got["psi"])
 
+    def test_a_hit_of_the_slices_max_counts_like_one_of_its_high(self) -> None:
+        """DESIGN-mem-borrow: a member slice has no MemoryHigh any more; a member alone at the cap hits `max`."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "memory.events")
+            with open(path, "w") as f:
+                f.write("low 0\nhigh 3\nmax 4\noom 0\noom_kill 0\n")
+            self.assertEqual(ARB._events_high(path), 7)
+            self.assertIsNone(ARB._events_high(os.path.join(d, "none")))
+
     def test_the_rule_needs_both_memory_high_hits_and_stall_over_the_line(self) -> None:
         # hits without stall, and stall without hits, are numbers and no warning
         for hits, level, warns in (
@@ -251,18 +260,18 @@ class NsdTick(unittest.TestCase):
     def paths(self, cg: str, hist: str, slots: str) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
         for name, value in (
-            ("DEFERRED", self.none),
             ("BUILD_LEASE", self.none),
             ("CGROUP_USERS", cg),
             ("PRESSURE_DIR", hist),
             ("SLOTS_DIR", slots),
         ):
             stack.enter_context(mock.patch.object(ARB, name, value))
+        stack.enter_context(mock.patch.object(ARB, "limits_due", return_value=False))
         return stack
 
     def test_a_tick_is_due_for_the_pressure_minute_alone(self) -> None:
         with (
-            mock.patch.object(ARB, "DEFERRED", self.none),
+            mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "BUILD_LEASE", self.none),
         ):
             with mock.patch.object(ARB, "pressure_due", return_value=True):
@@ -270,6 +279,59 @@ class NsdTick(unittest.TestCase):
             with mock.patch.object(ARB, "pressure_due", return_value=False):
                 self.assertFalse(self.N.tick_due())
                 self.assertTrue(self.N.tick_due(force=True))
+
+    def test_a_team_box_ticks_every_time_its_ceilings_follow_what_members_hold(
+        self,
+    ) -> None:
+        with (
+            mock.patch.object(ARB, "limits_due", return_value=True),
+            mock.patch.object(ARB, "BUILD_LEASE", self.none),
+            mock.patch.object(ARB, "pressure_due", return_value=False),
+        ):
+            self.assertTrue(self.N.tick_due())
+
+    def test_the_fast_check_runs_the_tick_only_for_a_member_close_to_a_ceiling(
+        self,
+    ) -> None:
+        with mock.patch.object(ARB, "limits_due", return_value=True):
+            with mock.patch.object(ARB, "ceiling_short", return_value=True):
+                self.assertTrue(self.N.short_due())
+            with mock.patch.object(ARB, "ceiling_short", return_value=False):
+                self.assertFalse(self.N.short_due())
+            with mock.patch.object(ARB, "ceiling_short", side_effect=OSError("cgroup")):
+                self.assertFalse(
+                    self.N.short_due()
+                )  # the 30 s tick makes them all again
+        with (
+            mock.patch.object(ARB, "limits_due", return_value=False),
+            mock.patch.object(ARB, "ceiling_short") as short,
+        ):
+            self.assertFalse(self.N.short_due())  # a personal box reads nothing
+            short.assert_not_called()
+
+    def test_the_main_loop_tells_systemd_it_is_alive_and_fair_shares_is_roots(
+        self,
+    ) -> None:
+        """SEC-2425-r2 MEDIUM-1: the unit's watchdog ends a stalled loop; a service that ends by a failure puts the shares back."""
+        import socket
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "notify")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.bind(path)
+                with mock.patch.dict(os.environ, {"NOTIFY_SOCKET": path}):
+                    self.N.notify(b"WATCHDOG=1")
+                self.assertEqual(s.recv(64), b"WATCHDOG=1")
+        with mock.patch.dict(os.environ, {"NOTIFY_SOCKET": ""}):
+            self.N.notify(b"WATCHDOG=1")  # not started by systemd: nothing to tell
+        with mock.patch.object(ARB, "fair_shares") as fair:
+            with mock.patch.object(self.N.os, "geteuid", return_value=1000):
+                self.assertEqual(self.N.main(["fair-shares"]), 2)
+            fair.assert_not_called()
+            with mock.patch.object(self.N.os, "geteuid", return_value=0):
+                self.assertEqual(self.N.main(["fair-shares"]), 0)
+            fair.assert_called_once_with()
 
     def test_a_failing_reconcile_does_not_stop_the_sampling(self) -> None:
         with (
@@ -290,7 +352,7 @@ class NsdTick(unittest.TestCase):
             raise Exited(code)
 
         with (
-            mock.patch.object(ARB, "DEFERRED", self.none),
+            mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "BUILD_LEASE", self.none),
             mock.patch.object(ARB, "pressure_due", return_value=True),
             mock.patch.object(self.N, "tick_work") as work,
@@ -305,7 +367,7 @@ class NsdTick(unittest.TestCase):
         work.assert_called_once_with(False)
         workers: dict[int, int] = {}
         with (
-            mock.patch.object(ARB, "DEFERRED", self.none),
+            mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "BUILD_LEASE", self.none),
             mock.patch.object(ARB, "pressure_due", return_value=True),
             mock.patch.object(self.N.os, "fork", return_value=4242),

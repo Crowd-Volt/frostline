@@ -346,6 +346,16 @@ func TestTeamLs(t *testing.T) {
 		t.Fatalf("ls:\n%s\nwant:\n%s", out, want)
 	}
 	out.Reset()
+	fake.listing.LendingOff = "kernel.shm_rmid_forced is not 1"
+	if code := runTeam(env, false, "ls"); code != 0 || !strings.HasPrefix(out.String(), want+"memory  lending off (kernel.shm_rmid_forced is not 1): every member's ceiling is its share; run install.sh --team again\n") {
+		t.Fatalf("ls with lending off:\n%s", out)
+	}
+	out.Reset()
+	if code := runTeam(env, true, "ls"); code != 0 || !strings.Contains(out.String(), `"lending_off":"kernel.shm_rmid_forced is not 1"`) {
+		t.Fatalf("json ls with lending off: %s", out)
+	}
+	fake.listing.LendingOff = ""
+	out.Reset()
 	fake.calls = nil
 	if code := runTeam(env, false, "ls", "--devices"); code != 0 || strings.Join(fake.calls, "|") != "ls|devices all=true" {
 		t.Fatalf("code %d calls %v", code, fake.calls)

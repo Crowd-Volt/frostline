@@ -35,6 +35,30 @@ CHECK_S = 15.0  # how often a holder's membership is looked at
 GIB = 1 << 30
 
 
+RESTARTED = "no shared-cache build for {name}: the namespace service restarted while it waited (a kit update): `frostline setup` again"
+
+
+def unbound(name: str, uid: int, cache: bool) -> str | None:
+    """no lease past a share on a box whose team bounds do not hold: its 22 GiB would be memory a member can strand in shared memory
+    The shared-cache build (CACHE: setup's and the background pass's, frostline_bgbuild) still gets its turn, within
+    its member's own share and borrowing nothing (root 12-09): the reason is returned; any other lease is refused. Asked while it waits
+    and again at the grant, under the slices lock."""
+    why = ARB.unbounded(ARB.load_team() or {}, uid)
+    if why and not cache:
+        raise ARB.refused(
+            f"no shared-cache build for {name}: this box lends no memory past a share until what an account can leave behind in"
+            f" shared memory is bounded ({why}): an administrator runs install.sh --team again",
+            "bounds",
+        )
+    return why
+
+
+def own_share(team: dict[str, Any], slots: int) -> int:
+    """a member's share of the box (its slice's MemoryLow), at least 1 GiB: what a build that borrows nothing has"""
+    total = sum(m["slots"] for m in team["members"].values())
+    return max(ARB.slice_limits(slots, total, ARB.memory_total())[1], GIB)
+
+
 def meminfo(key: str, path: str = "/proc/meminfo") -> int:
     with open(path) as f:
         for line in f:
@@ -97,6 +121,7 @@ def op_build_lease(
     me = os.getpid()
     start = ARB.N.start_time(me)
     need, ceiling = sizes(meminfo("MemTotal"))
+    cache = req.get("purpose") == "cache"
     queue = os.path.join(os.path.dirname(ARB.BUILD_LOCK), "build.q")
     os.makedirs(queue, mode=0o700, exist_ok=True)
     mine = os.open(
@@ -145,20 +170,28 @@ def op_build_lease(
             "pid": me,
             "start": start,
             "ceiling": 0,
+            "need": need,
             "since": int(time.time()),
         }
         held = True
-        write_lease(record)  # the holder of the lock; no ceiling yet
+        with ARB.locked(ARB.SLICES_LOCK):
+            write_lease(record)  # the holder of the lock; no ceiling yet
+            # what it waits for counts as its own already: a borrower's ceiling falls to its share now
+            ARB.apply_slices(ARB.load_team())
         waited = time.monotonic()
         while (
             True
         ):  # the memory it needs must be free: devices of the members come first
+            if ARB.N.orphaned():  # REV-2425-r7 MED-2: the service restarted (a kit switch, a rollback); this worker's kit may lend
+                raise ARB.refused(RESTARTED.format(name=name), "restarted")
+            lean = unbound(name, peer.uid, cache)
+            wanted = min(need, own_share(team, entry["slots"])) if lean else need
             free = meminfo("MemAvailable")
-            if free >= need:
+            if free >= wanted:
                 break
             if time.monotonic() - waited > MEMORY_WAIT_S:
                 raise ARB.refused(
-                    f"no shared-cache build for {name}: the box has {free // GIB} GiB free and a build needs {need // GIB} GiB "
+                    f"no shared-cache build for {name}: the box has {free // GIB} GiB free and a build needs {wanted // GIB} GiB "
                     f"({MEMORY_WAIT_S // 60} minutes of waiting): stop devices, then `frostline setup`",
                     "memory",
                 )
@@ -173,7 +206,7 @@ def op_build_lease(
             say(
                 {
                     "state": "waiting",
-                    "why": f"a shared-cache build needs {need / GIB:.0f} GiB free and the box has {free // GIB} GiB"
+                    "why": f"a shared-cache build needs {wanted / GIB:.0f} GiB free and the box has {free // GIB} GiB"
                     + (f" (running: {running})" if running else "")
                     + ": it starts when devices end",
                 }
@@ -188,19 +221,29 @@ def op_build_lease(
                 f"{name} may not build the shared cache now (paused or removed)",
                 "slots",
             )
-        entry = found[1]
-        record["ceiling"] = ceiling
-        total = sum(m["slots"] for m in team["members"].values())
+        share = own_share(team, found[1]["slots"])
         with ARB.locked(
             ARB.SLICES_LOCK
         ):  # the record and the slice change together, never beside a reapply
+            if ARB.N.orphaned():  # a restart between the wait's check and here (the service's fair-shares holds this lock)
+                raise ARB.refused(RESTARTED.format(name=name), "restarted")
+            # a lease that waited lean is granted lean: the bounds coming back meanwhile do not give it the room it never waited for
+            lean = unbound(name, peer.uid, cache) or lean  # SEC-2425-delta LOW-1
+            record["ceiling"] = (
+                share if lean else ceiling
+            )  # borrowing nothing: the member's own share, whatever the gate does next
             write_lease(record)
-            ARB.apply_slice(peer.uid, name, entry["slots"], total, only_if_fits=False)
+            ARB.apply_slices(
+                team
+            )  # the holder's ceiling is the lease's now; user.slice follows
+        granted = record["ceiling"]
         say(
             {
                 "state": "granted",
-                "memory_max": ceiling,
-                "unit_max": min(20 * GIB, ceiling - 2 * GIB),
+                "memory_max": granted,
+                "unit_max": min(20 * GIB, max(granted - 2 * GIB, granted // 2)),
+                "borrow": max(0, granted - share),
+                **({"lending_off": lean} if lean else {}),
             }
         )
         checked = began = time.monotonic()
@@ -219,8 +262,6 @@ def op_build_lease(
         if held:
             with contextlib.suppress(OSError):
                 os.unlink(ARB.BUILD_LEASE)
-            ARB.reapply_slices(
-                grace=ARB.LEASE_GRACE_S
-            )  # back to the share where it fits; else the tick, and after the grace whatever runs
+            ARB.reapply_slices()  # back to its share and what the others leave idle
         os.close(lock)
         os.close(mine)

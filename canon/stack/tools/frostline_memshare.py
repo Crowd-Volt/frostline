@@ -31,7 +31,8 @@ def team_share(reply: dict[str, Any] | None) -> dict[str, Any] | None:
     if reply is None:
         return None
     wanted = (
-        "memory_high",
+        "memory_share",
+        "memory_cap",
         "memory_devices",
         "members",
         "total_slots",

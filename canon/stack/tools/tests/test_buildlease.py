@@ -52,9 +52,19 @@ def service(
             return total if key == "MemTotal" else state["available"]
 
         def apply_slice(*a: object, **k: object) -> None:
-            state["applied"] += 1
             with open(ARB.BUILD_LEASE) as f:
-                state["ceiling"] = json.load(f)["ceiling"]
+                rec = json.load(f)
+            if not rec[
+                "ceiling"
+            ]:  # the lease waits: what it needs counts as its own, the ceilings made again
+                state["waiting_applied"] = state.get("waiting_applied", 0) + 1
+                return
+            state["applied"] += 1
+            state["ceiling"] = rec["ceiling"]
+
+        def users_slice(team: object, floor: int = 0) -> None:
+            with open(ARB.BUILD_LEASE) as f:
+                state["users_ceiling"] = json.load(f)["ceiling"]
 
         def reapply(grace: float | None = None) -> list[Any]:
             state["reapplied"] += 1
@@ -72,8 +82,12 @@ def service(
             mock.patch.object(BL, "meminfo", meminfo),
             mock.patch.object(BL, "TICK_S", 0.05),
             mock.patch.object(ARB, "apply_slice", apply_slice),
+            mock.patch.object(ARB, "apply_users_slice", users_slice),
             mock.patch.object(ARB, "reapply_slices", reapply),
             mock.patch.object(ARB, "N", N),
+            mock.patch.object(
+                ARB, "unbounded", return_value=None
+            ),  # the team bounds hold
         ):
             yield d, state
 
@@ -101,6 +115,7 @@ def second_member() -> Generator[None]:
 def ask(
     wait: float = 5.0,
     uid: int = ME,
+    req: dict[str, Any] | None = None,
 ) -> tuple[socket.socket, threading.Thread, N.Peer]:
     """The service's side of one connection on its own thread; returns the caller's end."""
     mine, theirs = socket.socketpair()
@@ -109,7 +124,7 @@ def ask(
 
     def run() -> None:
         try:
-            BL.op_build_lease(theirs, p, {}, [])
+            BL.op_build_lease(theirs, p, req or {}, [])
         except N.Refused as e:
             proto.send_frame(theirs, {"ok": False, "err": str(e), "code": e.code})
         finally:
@@ -123,9 +138,9 @@ def ask(
 
 def serve(conn: socket.socket, p: N.Peer) -> None:
     """what the service's `handle` does before it calls the operation: the request is read, and a refusal is an answer"""
-    proto.recv_frame(conn)
+    req, _ = proto.recv_frame(conn)
     try:
-        BL.op_build_lease(conn, p, {}, [])
+        BL.op_build_lease(conn, p, req, [])
     except (N.Refused, OSError, EOFError):
         pass
     finally:
@@ -148,6 +163,9 @@ class Lease(unittest.TestCase):
             self.assertEqual(
                 state["ceiling"], 22 * GIB
             )  # the record said so when the slice was set
+            self.assertEqual(
+                state["users_ceiling"], 22 * GIB
+            )  # and user.slice was set after it, so the lease's ceiling is not held under the members' cap
             self.assertTrue(os.path.exists(ARB.BUILD_LEASE))
             sock.close()  # the build ends: the lease goes back
             t.join(5)
@@ -195,6 +213,9 @@ class Lease(unittest.TestCase):
             self.assertEqual(
                 state["applied"], 0
             )  # no ceiling is raised for a build that cannot start
+            self.assertGreaterEqual(
+                state.get("waiting_applied", 0), 1
+            )  # but the ceilings are made again at once: what it waits for is not lent (SEC-2425-r2 M2)
             state["available"] = 25 * GIB  # a member's device ended
             self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
             sock.close()
@@ -326,8 +347,198 @@ class Bounds(unittest.TestCase):
             self.assertEqual(state["applied"], 0)
             sock.close()
 
+    def test_a_build_whose_service_restarted_while_it_waited_gets_no_ceiling(
+        self,
+    ) -> None:
+        """REV-2425-r7 MED-2: a waiting worker outlives a restart of the service (a rollback among them): it gives up, and raises nothing."""
+        with service(available=1 * GIB) as (d, state):
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "waiting")
+            with mock.patch.object(N, "orphaned", return_value=True):
+                state["available"] = 30 * GIB
+                reply, _ = proto.recv_frame(sock)
+                t.join(5)
+            self.assertEqual((reply["ok"], reply["code"]), (False, "restarted"))
+            self.assertIn("frostline setup", reply["err"])
+            self.assertEqual(state["applied"], 0)
+            sock.close()
+
+    def test_a_restart_between_the_wait_and_the_grant_gets_no_ceiling(
+        self,
+    ) -> None:
+        """REV-2425-r9 (root 12-09): the grant checks again, under the slices lock, that its service still runs."""
+        real = ARB.require_member
+        calls = {"n": 0}
+
+        def require(
+            peer: N.Peer,
+        ) -> tuple[dict[str, Any] | None, tuple[str, dict[str, Any]] | None]:
+            calls["n"] += (
+                1  # the second call is after the memory wait, just before the grant: the service restarts here
+            )
+            return real(peer)
+
+        with (
+            service(available=30 * GIB) as (d, state),
+            mock.patch.object(ARB, "require_member", require),
+            mock.patch.object(N, "orphaned", side_effect=lambda: calls["n"] >= 2),
+        ):
+            sock, t, _ = ask()
+            reply, _ = proto.recv_frame(sock)
+            t.join(5)
+            self.assertEqual((reply["ok"], reply["code"]), (False, "restarted"))
+            self.assertEqual(state["applied"], 0)
+            self.assertFalse(os.path.exists(ARB.BUILD_LEASE))
+            sock.close()
+
+    def test_no_lease_on_a_box_whose_team_bounds_do_not_hold(self) -> None:
+        """SEC-2425-r3 MED-1: a lease is 22 GiB a member could strand in an unbounded /dev/shm or SysV: refused while it waits, and at
+        the grant if the bounds went away meanwhile."""
+        why = "kernel.shm_rmid_forced is not 1"
+        for at_grant in (False, True):
+            with service(available=30 * GIB) as (d, state):
+                calls = {"n": 0}
+
+                def unbounded(
+                    team: object,
+                    viewer: int | None = None,
+                    calls: dict[str, int] = calls,
+                    at_grant: bool = at_grant,
+                ) -> str | None:
+                    # viewer None: the ceilings' own question (apply_slices), not the lease's
+                    if viewer is None:
+                        return None
+                    calls["n"] += 1  # 1: the wait's check, 2: the grant's
+                    return why if not at_grant or calls["n"] >= 2 else None
+
+                with mock.patch.object(ARB, "unbounded", unbounded):
+                    sock, t, _ = ask()
+                    reply, _ = proto.recv_frame(sock)
+                    t.join(5)
+                self.assertEqual(
+                    (reply["ok"], reply["code"]), (False, "bounds"), at_grant
+                )
+                self.assertIn(why, reply["err"])
+                self.assertIn("install.sh --team", reply["err"])
+                self.assertEqual(state["applied"], 0)
+                self.assertFalse(os.path.exists(ARB.BUILD_LEASE))
+                sock.close()
+
 
 class Client(unittest.TestCase):
+    def test_the_shared_cache_build_borrows_nothing_while_the_team_bounds_do_not_hold(
+        self,
+    ) -> None:
+        """root 12-09 (the SEC-2425-r3 MED-1 residual): while the gate is off the shared-cache build (setup's and the background pass's,
+        purpose "cache") still gets its turn, at its member's own share and borrowing nothing; any other lease stays refused (`bounds`);
+        with the bounds in force the lease is as before."""
+        why = "/dev/shm has no bound or holds more than 1 GiB or 65,536 files"
+        cache = {"op": "build.lease", "purpose": "cache"}
+        two = {
+            MYNAME: {"uid": ME, "port": 7401, "net": 0, "slots": 6, "admin": True},
+            "other": {
+                "uid": ME + 1,
+                "port": 7402,
+                "net": 1,
+                "slots": 6,
+                "admin": False,
+            },
+        }  # each a half of the box: a share (14.4 GiB) under the build's 22 GiB
+        for gate, req in ((why, cache), (why, {}), (None, cache)):
+            with (
+                service(members=two, available=30 * GIB) as (d, state),
+                mock.patch.object(ARB, "unbounded", return_value=gate),
+                mock.patch.object(ARB, "memory_total", return_value=32 * GIB),
+            ):
+                share = BL.own_share(ARB.load_team() or {}, 6)
+                sock, t, _ = ask(req=req)
+                reply, _ = proto.recv_frame(sock)
+                held = (
+                    json.load(open(ARB.BUILD_LEASE))
+                    if reply.get("state") == "granted"
+                    else None
+                )
+                sock.close()
+                t.join(5)
+            if gate and req:
+                self.assertEqual(
+                    (reply["state"], reply["memory_max"], reply["borrow"]),
+                    ("granted", share, 0),
+                    reply,
+                )
+                self.assertEqual(reply["lending_off"], why)
+                assert held is not None
+                self.assertEqual(
+                    held["ceiling"], share
+                )  # the record every ceiling reads: the share, so nothing is raised later either
+                self.assertLessEqual(reply["unit_max"], share)
+            elif gate:
+                self.assertEqual((reply["ok"], reply["code"]), (False, "bounds"), reply)
+                self.assertIn(why, reply["err"])
+            else:
+                ceiling = BL.sizes(32 * GIB)[1]
+                self.assertGreater(ceiling, share)
+                self.assertEqual(
+                    (reply["state"], reply["memory_max"], reply["borrow"]),
+                    ("granted", ceiling, ceiling - share),
+                )
+                self.assertNotIn("lending_off", reply)
+
+    def test_a_cache_lease_that_waited_lean_is_granted_lean_when_the_bounds_come_back(
+        self,
+    ) -> None:
+        """SEC-2425-delta LOW-1: the gate off while the cache lease waits (it waits only for its share) and on at its grant (an
+        administrator fixed the bounds meanwhile): it is granted its share, not the 22 GiB it never waited for."""
+        why = "/dev/shm has no bound or holds more than 1 GiB or 65,536 files"
+        two = {
+            MYNAME: {"uid": ME, "port": 7401, "net": 0, "slots": 6, "admin": True},
+            "other": {
+                "uid": ME + 1,
+                "port": 7402,
+                "net": 1,
+                "slots": 6,
+                "admin": False,
+            },
+        }
+        gate: list[str | None] = [why]
+        real = BL.unbound
+
+        def flip(name: str, uid: int, cache: bool) -> str | None:
+            found = real(name, uid, cache)
+            gate[0] = None  # the wait saw the gate off; from here on the bounds hold
+            return found
+
+        with (
+            service(members=two, available=15 * GIB) as (
+                d,
+                state,
+            ),  # between the share (14.4 GiB) and the 20 GiB a build waits for
+            mock.patch.object(ARB, "unbounded", side_effect=lambda *a, **k: gate[0]),
+            mock.patch.object(ARB, "memory_total", return_value=32 * GIB),
+            mock.patch.object(BL, "unbound", side_effect=flip) as asked,
+        ):
+            share = BL.own_share(ARB.load_team() or {}, 6)
+            sock, t, _ = ask(req={"op": "build.lease", "purpose": "cache"})
+            reply, _ = proto.recv_frame(sock)
+            held = (
+                json.load(open(ARB.BUILD_LEASE))
+                if reply.get("state") == "granted"
+                else None
+            )
+            sock.close()
+            t.join(5)
+        self.assertEqual(
+            [c.args[2] for c in asked.call_args_list], [True, True]
+        )  # once at the wait, once at the grant
+        self.assertEqual(
+            (reply["state"], reply["memory_max"], reply["borrow"]),
+            ("granted", share, 0),
+            reply,
+        )
+        self.assertEqual(reply["lending_off"], why)
+        assert held is not None
+        self.assertEqual(held["ceiling"], share)
+
     def test_acquire_returns_when_granted_and_reports_the_wait(self) -> None:
         with service(available=6 * GIB) as (_, state):
             told: list[str] = []
@@ -353,6 +564,7 @@ class Client(unittest.TestCase):
             ):
                 got = lease.acquire(30, told.append)
                 self.assertEqual(sent.call_args_list[0].args[1]["op"], "build.lease")
+                self.assertEqual(sent.call_args_list[0].args[1]["purpose"], "cache")
             assert got is not None
             self.assertEqual(got["state"], "granted")
             self.assertTrue(any("needs 20 GiB free" in w for w in told))

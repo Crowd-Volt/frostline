@@ -39,7 +39,11 @@ class Lease:
     ) -> dict[str, Any] | None:
         try:
             self.sock = proto.connect(self.path, 10)
-            proto.send_frame(self.sock, {"v": proto.PROTOCOL, "op": "build.lease"})
+            # the shared-cache build: on a team box whose bounds do not hold it still gets its turn, within its member's share (root 12-09)
+            proto.send_frame(
+                self.sock,
+                {"v": proto.PROTOCOL, "op": "build.lease", "purpose": "cache"},
+            )
         except (proto.ProtocolError, OSError):
             self.release()
             return None

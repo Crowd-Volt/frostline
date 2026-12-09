@@ -97,7 +97,8 @@ class MemoryShare(Extension):
         "free": True,
         "held": 2,
         "slots": 6,
-        "memory_high": 5437943808,
+        "memory_share": 5437943808,
+        "memory_cap": 30210801664,
         "memory_devices": 3,
         "members": 5,
         "total_slots": 30,
@@ -131,7 +132,7 @@ class MemoryShare(Extension):
         )
         self.assertIn("sudo frostline team remove NAME", row["raise"])
         text = "\n".join(L.lines(rows))
-        self.assertIn("5.1 GiB for your account, at most 3 devices (", text)
+        self.assertIn("5.1 GiB share for your account, at most 3 devices in it (", text)
         for said in (
             "upper bound for light apps",
             "about 4.5 GiB a device",
@@ -171,7 +172,9 @@ class MemoryShare(Extension):
                 timeout=60,
             )
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertIn("5.1 GiB for your account, at most 3 devices", done.stdout)
+        self.assertIn(
+            "5.1 GiB share for your account, at most 3 devices in it", done.stdout
+        )
 
     PRESSURE = {
         "psi": True,
@@ -210,10 +213,19 @@ class MemoryShare(Extension):
         self.assertNotIn("pressure:", "\n".join(L.lines(self.rows(self.REPLY))))
         self.assertEqual(L.pressure_lines(None), [])
 
+    def test_a_box_that_lends_nothing_says_so_and_why(self) -> None:
+        """root 12-09: a member sees that the box lends no memory past a share, and the bound that does not hold."""
+        why = "kernel.shm_rmid_forced is not 1"
+        rows = self.rows(dict(self.REPLY, lending_off=why))
+        self.assertEqual(rows[0]["lending_off"], why)
+        text = "\n".join(L.lines(rows))
+        self.assertIn(f"lending: off ({why}): your ceiling is your share", text)
+        self.assertNotIn("lending:", "\n".join(L.lines(self.rows(self.REPLY))))
+
     def test_a_personal_box_or_no_arbiter_has_no_memory_row(self) -> None:
         self.assertEqual(self.rows({"ok": True, "free": True}), [])
         self.assertEqual(self.rows(error=ConnectionRefusedError()), [])
-        self.assertEqual(self.rows(dict(self.REPLY, memory_high=True)), [])
+        self.assertEqual(self.rows(dict(self.REPLY, memory_share=True)), [])
 
 
 class TeamSlots(Extension):

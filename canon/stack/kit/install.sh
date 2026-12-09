@@ -1597,6 +1597,12 @@ if [ "$UPGRADE" = 1 ]; then
     doit "Start the user manager again" systemctl start "user@$RUN_UID.service"
   fi
 fi
+# fair_shares_from TARGET OUTGOING: prints OUTGOING when a team box goes from a kit that lends memory to one that does not (a rollback);
+# decided from the kits, so an install that resumes after the switch does it too
+fair_shares_from() {
+  [ -f /etc/frostline/team.json ] && [ -n "$2" ] && grep -q '"fair-shares"' "$2/stack/tools/frostline_nsd.py" 2>/dev/null \
+    && ! grep -q '^def member_ceilings' "$1/stack/tools/frostline_arbiter.py" 2>/dev/null && printf '%s\n' "$2"
+}
 # The old service-user layout (4.38 and older) is moved after the new kit is in place (see move_old_layout).
 if [ "$PHASE" != apply ]; then
   :
@@ -1604,6 +1610,13 @@ elif [ "$RESUME" = 0 ]; then
   if [ -L "$PREFIX" ] || [ ! -e "$PREFIX" ]; then   # versioned: unpack beside the active kit, then flip PREFIX
     stage_kit
     if [ -L "$PREFIX" ]; then apps_for_old_kit "$(readlink -f -- "$PREFIX")" "$KITS/$KIT_ID"; fi
+    # SEC-2425-r2 M1: a kit that does not lend memory (a rollback) would never lower a borrower's raised ceiling; the active kit puts
+    # every member's ceiling back to its share first (borrowed work past a share ends), and again after the namespace service restarts
+    if from=$(fair_shares_from "$KITS/$KIT_ID" "$old_kit"); then
+      /usr/bin/python3 -IB "$from/stack/tools/frostline_nsd.py" fair-shares \
+        && ok "memory ceilings" "every member back to its share (the kit being activated does not lend memory)" \
+        || warn "memory ceilings" "could not put the members' ceilings back to their shares"
+    fi
     doit "Active kit: $PREFIX -> $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID"
   else bad "prefix" "$PREFIX is still a directory: the switch to versioned kits did not happen"; exit 1; fi
 fi
@@ -1718,6 +1731,11 @@ if [ "$PHASE" = apply ]; then
   [ -f "$PREFIX/install/userns-setup.sh" ] && [ -f "$PREFIX/stack/tools/frostline_launch.py" ] \
     || { bad "kit" "this kit has no device namespace launcher: install a current kit"; exit 1; }
   doit "The account's device namespace" bash "$PREFIX/install/userns-setup.sh" --account "$ACCOUNT" --kits "$KITS" --kit "$(readlink -f -- "$PREFIX")" $([ "$LOWPORTS" = 1 ] || echo --no-low-ports)
+  # the outgoing kit's workers outlive that restart (KillMode=process): they only lower ceilings from here on (frostline_nsd.orphaned)
+  if from=$(fair_shares_from "$(readlink -f -- "$PREFIX")" "$(readlink -f -- "$KITS/prev" 2>/dev/null)"); then
+    /usr/bin/python3 -IB "$from/stack/tools/frostline_nsd.py" fair-shares \
+      || warn "memory ceilings" "could not put the members' ceilings back to their shares after the switch"
+  fi
   # The runtime, its derived inputs and the machine record are built ONCE, by root, into the shared store the account's namespace
   # mounts read-only (frostline_store.py build); the account's view of it must exist before its namespace (and so its core) starts.
   # what the store's machine record binds a namespace to: the kit, the runtime and the derived trees (empty before a first build)
@@ -1803,6 +1821,87 @@ if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-core.serv
 else
   doit "Release the Frostline core switch lock" rm -f /etc/frostline/core-switch.lock
   warn "systemd" "the kit has no frostline-core units: the core is not installed"
+fi
+# SEC-2425-r2 HIGH-1 (a team box): what an account leaves in a tmpfs or in SysV IPC stays charged to it after its processes end, and
+# with no swap nothing takes it back, so a member's borrowed memory turned into that would never return to the others. Bounded at
+# every boot before logind starts any account's manager, and now: SysV segments end with their last process; 65,536 semaphores and
+# 64 message queues of 16 KiB box-wide (about 75 MiB; frostline_arbiter.TEAM_SEM, TEAM_MSGMNI, TEAM_MSGMNB: a device has its own SysV
+# namespace with the kernel's defaults, and nothing of the stack uses the host's); every tmpfs anyone may write in (/dev/shm,
+# /run/lock, /tmp when it is one, or one that holds a folder anyone may write in that is not a mount of its own) at most 1 GiB and
+# 64k files (an empty file pins about 1.25 KiB of kernel memory); each member's /run/user/UID 512 MiB and 16k files (logind). The
+# arbiter lends nothing while any of these does not hold (frostline_arbiter.unbounded), so a tmpfs the kernel will not bound now is
+# said on the terminal, with what does bound it (team_left). The boot unit also puts every member's ceiling back to its share before
+# any account starts: a lease's or a borrower's raised one is a persistent systemd property. Security, so not
+# gated on the Self-test, and before setup: its shared-cache build is a lease, which the arbiter refuses while these do not hold, so
+# setup and the Self-test would fail on the first install of a team box (lab 8, 12-09). A box that is no longer a team box loses the
+# files (the values in force stay until its next boot).
+TEAM_TMPFS_UNIT=/etc/systemd/system/frostline-team-tmpfs.service
+TEAM_SYSCTL=/etc/sysctl.d/60-frostline-team.conf
+TEAM_LOGIND=/etc/systemd/logind.conf.d/60-frostline-team.conf
+TEAM_SEM="32000 65536 500 1024"; TEAM_MSGMNI=64; TEAM_MSGMNB=16384
+TEAM_LEFT=""   # team_tmpfs writes here "PATH<tab>WHY" for each tmpfs it could not bound now; team_left says them on the terminal
+# writable_inside TMPFS: it holds a folder anyone may write in, one or two levels down, that is not a mount of its own (/run/lock)
+writable_inside() {
+  local d
+  while IFS= read -r d; do mountpoint -q -- "$d" || return 0; done < <(find "$1" -xdev -mindepth 1 -maxdepth 2 -type d -perm -0002 2>/dev/null)
+  return 1
+}
+team_tmpfs() {
+  local t size files why opts lines=""
+  printf '%s\n' "# Frostline (install.sh): a team box: SysV segments end with their last process, few semaphores and message queues" \
+    "kernel.shm_rmid_forced = 1" "kernel.sem = $TEAM_SEM" "kernel.msgmni = $TEAM_MSGMNI" "kernel.msgmnb = $TEAM_MSGMNB" > "$TEAM_SYSCTL" \
+    && sysctl -q -w kernel.shm_rmid_forced=1 "kernel.sem=$TEAM_SEM" "kernel.msgmni=$TEAM_MSGMNI" "kernel.msgmnb=$TEAM_MSGMNB" || return 1
+  mkdir -p "${TEAM_LOGIND%/*}" && printf '# Frostline (install.sh): a team box\n[Login]\nRuntimeDirectorySize=512M\nRuntimeDirectoryInodesMax=16384\n' \
+    > "$TEAM_LOGIND" || return 1
+  while IFS= read -r t; do
+    [ -d "$t" ] || continue
+    [ $(( 8#$(stat -c %a -- "$t") & 8#002 )) -ne 0 ] || writable_inside "$t" || continue
+    read -r size files < <(df -B1 --output=size,itotal -- "$t" | tail -1)
+    # 0: mounted with no size or file limit, which the kernel will not add to a mounted tmpfs (EINVAL, SEC-2425-r4 LOW-1)
+    why=full; { [ "$size" = 0 ] || [ "$files" = 0 ]; } && why=unlimited
+    [ "$size" -gt 0 ] && [ "$size" -lt $((1 << 30)) ] || size=$((1 << 30))
+    opts="remount,size=$size,nr_inodes=65536"
+    lines+="${lines:+$'\n'}ExecStart=-/usr/bin/mount -o $opts ${t//%/%%}"
+    mount -o "$opts" -- "$t" || printf '%s\t%s\n' "$t" "$why" >> "$TEAM_LEFT"
+  done < <(findmnt -rn -t tmpfs -o TARGET | grep -v '^/run/user/')
+  while IFS= read -r t; do   # a ramfs has no size limit to set: the arbiter lends nothing while one anyone may write in is mounted
+    [ -d "$t" ] && [ $(( 8#$(stat -c %a -- "$t") & 8#002 )) -ne 0 ] && printf '%s\tramfs\n' "$t" >> "$TEAM_LEFT"
+  done < <(findmnt -rn -t ramfs -o TARGET)
+  for t in /run/user/*; do
+    mountpoint -q -- "$t" && { mount -o remount,size=512M,nr_inodes=16384 -- "$t" || printf '%s\truntime\n' "$t" >> "$TEAM_LEFT"; }
+  done
+  # last, without "-": its failure shows in the unit's state, and neither logind nor user sessions require the unit (they only wait)
+  lines+="${lines:+$'\n'}ExecStart=/usr/bin/python3 -IB ${PREFIX//%/%%}/stack/tools/frostline_nsd.py fair-shares"
+  printf '%s\n' "# Frostline (install.sh): a team box's shared tmpfs bounded before any account's manager starts" "[Unit]" \
+    "Description=Frostline team box: bounded shared tmpfs" "DefaultDependencies=no" "After=local-fs.target" \
+    "Before=systemd-logind.service systemd-user-sessions.service cron.service atd.service" "[Service]" "Type=oneshot" "RemainAfterExit=yes" \
+    "$lines" "[Install]" "WantedBy=sysinit.target" > "$TEAM_TMPFS_UNIT" || return 1
+  systemctl daemon-reload && systemctl enable -q frostline-team-tmpfs.service
+}
+# team_left: what team_tmpfs could not bound, on the terminal, with what does bound it
+team_left() {
+  local t why
+  while IFS=$'\t' read -r t why; do
+    case "$why" in
+      unlimited) warn "team tmpfs" "$t was mounted with no size or file limit, and the kernel adds none to a mounted tmpfs: give its mount size=1G,nr_inodes=65536 where it is made (its /etc/fstab line, its .mount unit, or tmp.mount for /tmp), then reboot" ;;
+      ramfs) warn "team tmpfs" "$t is a ramfs anyone may write in, and a ramfs takes no bound: unmount it, and stop what mounts it at boot" ;;
+      runtime) warn "team tmpfs" "$t holds more than 512 MiB or 16,384 files now: it gets its bound at the next boot" ;;
+      *) warn "team tmpfs" "$t holds more than its bound (1 GiB, 65,536 files) now: the boot unit bounds it at the next boot, before anyone writes in it" ;;
+    esac
+  done < "$TEAM_LEFT"
+  [ ! -s "$TEAM_LEFT" ] || warn "team tmpfs" "until then the box lends no memory past a share and each shared-cache build stays within its member's share (frostline doctor, limits and team ls say why)"
+}
+team_tmpfs_off() {
+  systemctl disable -q frostline-team-tmpfs.service 2>/dev/null
+  rm -f -- "$TEAM_TMPFS_UNIT" "$TEAM_SYSCTL" "$TEAM_LOGIND" && systemctl daemon-reload
+}
+if [ "$PHASE" = apply ] && { [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; }; then
+  TEAM_LEFT=$(mktemp) || TEAM_LEFT=/dev/null
+  doit "Team box: shared memory an account can leave behind is bounded" team_tmpfs
+  team_left
+  [ "$TEAM_LEFT" = /dev/null ] || rm -f -- "$TEAM_LEFT"
+elif [ "$PHASE" = apply ] && { [ -e "$TEAM_TMPFS_UNIT" ] || [ -e "$TEAM_SYSCTL" ] || [ -e "$TEAM_LOGIND" ]; }; then
+  doit "Not a team box: its shared memory bounds removed (in force until the next boot)" team_tmpfs_off
 fi
 # ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
 if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then

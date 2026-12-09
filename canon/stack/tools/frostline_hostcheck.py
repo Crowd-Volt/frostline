@@ -306,6 +306,18 @@ def stop_old_python_serves(proc: str = '/proc', kill: Callable[[int, int], None]
     return stopped
 
 
+def lending_check() -> dict[str, Any] | None:
+    """root 12-09: a team box whose shared-memory bounds do not hold (frostline_arbiter.unbounded) lends nothing past a share, and its
+    shared cache builds within the member's share: one warning that names the bound that does not hold (`slot.status` lending_off;
+    another member's runtime folder is not named). None where it lends, on a personal box, or with no arbiter to ask."""
+    import frostline_memshare as MS
+    why = (MS.slot_status() or {}).get('lending_off')
+    if not why:
+        return None
+    return _check('memory lending', 'warn', 'off: %s: nothing is lent past your share, and the shared cache builds within it' % why,
+                  'an administrator runs install.sh --team again: its terminal says what bounds each shared tmpfs')
+
+
 def old_serve_check(proc: str = '/proc') -> dict[str, Any] | None:
     """`frostline doctor`: warn about a Python serve still running from an older kit; None when there is none."""
     found = old_python_serves(proc)
@@ -494,6 +506,12 @@ def run(cfg, read_session=None):
             old = old_serve_check()
             if old:
                 out.append(old)
+        except Exception:   # noqa: BLE001 - advisory
+            pass
+        try:
+            lending = lending_check()
+            if lending:
+                out.append(lending)
         except Exception:   # noqa: BLE001 - advisory
             pass
         try:
