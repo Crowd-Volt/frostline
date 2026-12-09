@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"frostline/cli/argparse"
 	"frostline/cli/frontargs"
 	"frostline/schema"
 )
@@ -52,21 +54,32 @@ func TestEveryFrontArgumentHasAHandler(t *testing.T) {
 	if !maps.EqualFunc(want, got, slices.Equal) {
 		t.Fatalf("the catalog marks front %v; the frostline command handles %v", want, got)
 	}
-	for verb, names := range got {
-		// the command reaches a handler only on a verb it parses and calls itself, with all of that verb's arguments
-		if status, _ := schema.CoreRoute(verb); status != schema.RoutePublic {
-			t.Errorf("%s is not a verb the Go command calls (route %q): its handler never runs", verb, status)
+	for parser, names := range got {
+		// the command reaches a handler only on a verb it parses and calls itself (a subcommand through its verb), with the
+		// parser's arguments: a parser with subcommands of its own gets them, never the front arguments
+		if status, _ := schema.CoreRoute(routeOf(&catalog, parser)); status != schema.RoutePublic {
+			t.Errorf("%s is not called by the Go command (route %q): its handler never runs", parser, status)
 		}
-		grammar := catalog.Parser(verb)
+		grammar := catalog.Parser(parser)
 		if grammar == nil || slices.ContainsFunc(grammar.Arguments, func(a *schema.Argument) bool { return a.Action == "subparsers" }) {
-			t.Fatalf("%s has no grammar of its own without subcommands", verb)
+			t.Fatalf("%s has no grammar of its own without subcommands", parser)
 		}
 		for _, name := range names {
-			if frontargs.For(grammar, verb, schema.RawArgs{name: json.RawMessage(`"x"`)}) == nil {
-				t.Errorf("%s %s is not sent to its handler", verb, name)
+			if frontargs.For(&catalog, argparse.Result{Verb: parser, Args: schema.RawArgs{name: json.RawMessage(`"x"`)}}) == nil {
+				t.Errorf("%s %s is not sent to its handler", parser, name)
 			}
 		}
 	}
+}
+
+// routeOf is the verb that carries a call of parser to the core, as cmd/frostline callCore routes it: the parser itself when a
+// caller can name it (a verb or a path verb), else its first word (`net` for `net probe`).
+func routeOf(catalog *schema.Catalog, parser string) string {
+	if catalog.Callable(parser) {
+		return parser
+	}
+	route, _, _ := strings.Cut(parser, " ")
+	return route
 }
 
 func TestACallWithoutAFrontArgumentIsTheServices(t *testing.T) {
@@ -74,13 +87,12 @@ func TestACallWithoutAFrontArgumentIsTheServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	look := catalog.Parser("look")
 	for _, args := range []string{`{}`, `{"compare":null,"mask":null,"labels":50,"image":false}`, `{"raw":true}`} {
 		var raw schema.RawArgs
 		if err := json.Unmarshal([]byte(args), &raw); err != nil {
 			t.Fatal(err)
 		}
-		if frontargs.For(look, "look", raw) != nil {
+		if frontargs.For(&catalog, argparse.Result{Verb: "look", Args: raw}) != nil {
 			t.Errorf("look %s was taken from the service", args)
 		}
 	}

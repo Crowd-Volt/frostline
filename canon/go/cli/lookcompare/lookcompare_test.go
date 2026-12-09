@@ -96,7 +96,7 @@ func run(t *testing.T, f *fake, jsonMode bool, argv ...string) *outcome {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frontargs.For(catalog.Parser(parsed.Verb), parsed.Verb, parsed.Args) == nil {
+	if frontargs.For(&catalog, parsed) == nil {
 		t.Fatalf("%q is not seen as a compare", argv)
 	}
 	var stdout, stderr bytes.Buffer

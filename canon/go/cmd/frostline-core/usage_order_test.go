@@ -99,9 +99,9 @@ func TestFrontArgumentIsRefusedWithWhyAndNext(t *testing.T) {
 	g := newGateBox(t)
 	args := mergeArguments(t, minimalArguments(t, "look"), `{"compare":"base.png"}`)
 	for mode, want := range map[wire.OutputMode][]string{
-		wire.OutputJSON: {`"error":"usage"`, `"message":"look --compare `, `"why":"Only the frostline command`, `"next":"run frostline look with --compare`},
+		wire.OutputJSON: {`"error":"usage"`, `"message":"look --compare `, `"why":"Only the frostline command`, `"next":"call look without --compare, or run frostline look with --compare in a shell (if you just did, update frostline`},
 		wire.OutputHuman: {"frostline: look --compare does not run in the Frostline service", "\n  Only the frostline command",
-			"\n  Next:  run frostline look with --compare in a shell"},
+			"\n  Next:  call look without --compare, or run frostline look with --compare in a shell"},
 	} {
 		before := g.spy.ranCount("look")
 		c := call("look", "a-usage3", args, nil)

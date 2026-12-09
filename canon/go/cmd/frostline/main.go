@@ -344,7 +344,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	grammar := catalog.Parser(parsed.Verb)
 	home, _ := os.UserHomeDir()
-	if run := frontargs.For(grammar, verb, parsed.Args); run != nil {
+	if run := frontargs.For(catalog, parsed); run != nil {
 		return run(ctx, parsed.Args, &frontargs.Front{Stdout: app.stdout, Stderr: app.stderr, Home: home, JSON: parsed.JSON,
 			Look: func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int {
 				sub := *app // the same call, device and context; only what it writes is kept

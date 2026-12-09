@@ -405,6 +405,15 @@ func (w frameWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// whyText is a refusal that says why, as a person reads it: what, why, and the way on when it has one.
+func whyText(message string, f *Failure) string {
+	text := "frostline: " + message + "\n  " + f.Why + "\n"
+	if f.Next != "" {
+		text += "  Next:  " + f.Next + "\n"
+	}
+	return text
+}
+
 func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure) {
 	e := f.Wire()
 	switch {
@@ -418,7 +427,7 @@ func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure
 		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code))
 		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
 	case f.Why != "": // a refusal that says why says the way on too
-		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n  " + f.Why + "\n  Next:  " + f.Next + "\n")})
+		_ = c.send(wire.Err{B64: []byte(whyText(e.Message, f))})
 	default:
 		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n")})
 	}
