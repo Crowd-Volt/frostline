@@ -2,12 +2,20 @@
 """canon4.34: LICENSE and THIRD-PARTY-NOTICES for a Frostline kit, from components.json, checked against the kit itself.
 
   gen_legal.py --kit KIT.tar --darling DARLING_TREE --indium INDIUM_TREE --out DIR
+  gen_legal.py --check | --refresh
 
 Every component's required kit paths must match the kit listing; every native binary (ELF or Mach-O) and every archive in the kit
 must belong to a component or to Frostline's own (ours_native); otherwise it refuses (exit 3), so a new vendored file
 cannot ship without its notice. Licence texts are read from where they live (the host's common-licenses, the Darling tree,
-Indium's LICENSE, the kit's own files)."""
+Indium's LICENSE, the kit's own files).
+
+--check and --refresh need no kit: they render both kit routes' notices from the repository's components.json and
+SOURCE-OFFER.json and compare them with (--check, exit 1 on a difference) or write them over (--refresh) the checked-in
+files and the top-level copy. The licence texts (section D) cannot be read without the host, Darling and Indium trees, so
+these two modes take them from the checked-in notices' own section D (MIT and the BSD texts are inline here); a licence
+that neither checked-in notice holds yet needs a run with --kit."""
 import argparse
+import difflib
 import fnmatch
 import json
 import sys
@@ -15,6 +23,7 @@ import tarfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
 # each kit route's notice: the download kit's, and the import-only kit's (kit_variant.py puts it in that kit)
 ROUTES = {'download': 'THIRD-PARTY-NOTICES', 'import-only': 'THIRD-PARTY-NOTICES.import-only'}
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
@@ -155,14 +164,100 @@ def notices(d, offer, texts, route):
     return '\n'.join(n) + '\n'
 
 
+SEP = '=' * 100
+INLINE = {'MIT': MIT, 'BSD-2-Clause': BSD2, 'BSD-3-Clause': BSD3}
+
+
+def section_d_texts(notice):
+    """The licence texts of a rendered notice's section D, keyed as in components.json (the inverse of notices())."""
+    _, found, tail = notice.partition('\nD. Licence texts\n----------------\n\n')
+    if not found:
+        raise ValueError('no section D')
+    lines = tail.rstrip('\n').split('\n')
+    heads = [i for i in range(len(lines) - 2) if lines[i] == SEP and lines[i + 2] == SEP]
+    texts = {}
+    for n, i in enumerate(heads):
+        end = heads[n + 1] if n + 1 < len(heads) else len(lines)
+        body = '\n'.join(lines[i + 4:end]).rstrip()
+        k = lines[i + 1]
+        if k == 'Apache-2.0':
+            exceptions = '\n\n' + LLVM_EXC.rstrip() + '\n\n' + RLE.rstrip()
+            if not body.endswith(exceptions):
+                raise ValueError('Apache-2.0 in section D lacks the LLVM and runtime library exceptions')
+            body = body[:-len(exceptions)]
+        texts[k] = body
+    return texts
+
+
+def repo_notices():
+    """{path: (checked-in text or None, rendered text)} for both routes' notices and the top-level copy, from repository
+    inputs alone (see the module doc)."""
+    offer = json.loads((HERE / 'SOURCE-OFFER.json').read_text())
+    d = json.loads((HERE / 'components.json').read_text())
+    current = {name: (HERE / name).read_text() if (HERE / name).is_file() else None for name in ROUTES.values()}
+    inline = {k: body for k, body in INLINE.items() if d['texts'].get(k, 'INLINE') == 'INLINE'}
+    texts = dict(inline)
+    for name, notice in current.items():
+        if notice is None:
+            continue
+        for k, body in section_d_texts(notice).items():
+            if k in inline:
+                continue
+            if texts.setdefault(k, body) != body:
+                raise ValueError('the %s text differs between the checked-in notices: run gen_legal.py with --kit' % k)
+    out = {}
+    for route, name in ROUTES.items():
+        try:
+            out[HERE / name] = (current[name], notices(d, offer, texts, route))
+        except KeyError as e:
+            raise ValueError('no checked-in notice holds the %s text yet: run gen_legal.py with --kit' % e) from None
+    top = REPO / ROUTES['download']
+    out[top] = (top.read_text() if top.is_file() else None, out[HERE / ROUTES['download']][1])
+    return out
+
+
+def check_or_refresh(refresh):
+    try:
+        rendered = repo_notices()
+    except ValueError as e:
+        print('gen_legal: %s' % e, file=sys.stderr)
+        return 3
+    stale = []
+    for path, (now, want) in rendered.items():
+        if now == want:
+            continue
+        rel = str(path.relative_to(REPO))
+        if refresh:
+            path.write_text(want)
+            print('gen_legal: rewrote %s' % rel)
+            continue
+        stale.append(rel)
+        sys.stderr.writelines(difflib.unified_diff((now or '').splitlines(True), want.splitlines(True), rel, rel + ' (generated)'))
+    if stale:
+        print('gen_legal: stale against components.json and SOURCE-OFFER.json: %s. Run canon/stack/legal/gen_legal.py --refresh'
+              % ', '.join(stale), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--kit', required=True)
-    ap.add_argument('--darling', required=True)
-    ap.add_argument('--indium', required=True)
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--kit')
+    ap.add_argument('--darling')
+    ap.add_argument('--indium')
+    ap.add_argument('--out')
     ap.add_argument('--no-check', action='store_true', help='write the files without checking the kit (bootstrap only)')
+    repo = ap.add_mutually_exclusive_group()
+    repo.add_argument('--check', action='store_true', help='exit 1 if a checked-in notice differs from what the repository generates')
+    repo.add_argument('--refresh', action='store_true', help='rewrite the checked-in notices from the repository')
     a = ap.parse_args()
+    kit_args = (a.kit, a.darling, a.indium, a.out)
+    if a.check or a.refresh:
+        if any(kit_args) or a.no_check:
+            ap.error('--check and --refresh take no kit arguments')
+        return check_or_refresh(a.refresh)
+    if not all(kit_args):
+        ap.error('--kit, --darling, --indium and --out are required (or --check / --refresh)')
     # The Darling series is written once, in SOURCE-OFFER.json (regenerated with every core): the notices take it from
     # there. Written by hand it stayed at "D01-D172" from canon4.34 to 4.37.8.2 while the kits shipped up to D248.
     offer = json.loads((HERE / 'SOURCE-OFFER.json').read_text())
@@ -191,9 +286,8 @@ def main():
         print('\n'.join(problems), file=sys.stderr)
         return 3
     texts = {k: text(v, a, tar) for k, v in d['texts'].items()}
-    texts['MIT'] = texts.get('MIT') or MIT
-    texts['BSD-2-Clause'] = texts.get('BSD-2-Clause') or BSD2
-    texts['BSD-3-Clause'] = texts.get('BSD-3-Clause') or BSD3
+    for k, body in INLINE.items():
+        texts[k] = texts.get(k) or body
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     lic = (HERE / 'LICENSE.head').read_text().replace('@SERIES@', series)
