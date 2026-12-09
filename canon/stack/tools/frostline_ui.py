@@ -9,13 +9,60 @@ Rules (COPY.md has the words):
     path is printed when something goes wrong.
   * NO_COLOR, TERM=dumb and a non-UTF-8 locale are respected (ASCII marks, no colour).
 """
+import contextlib
+import io
 import json
 import os
+import re
+import stat
 import sys
 import threading
 import time
 
 SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+
+# Setup's log can sit in the shared store, readable by every member of a team box: no token-shaped values, no /home/NAME.
+_SCRUB = [(re.compile(r'(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)'), '<redacted key>'),
+          (re.compile(r'\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-)[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[\w-]{1,512}\.[\w-]{1,8192}\.[\w-]{1,8192}'), '<redacted>'),
+          (re.compile(r'(?i)(\b(?:bearer|basic)\s+(?=[A-Za-z0-9._~+/=-]{12,}|[A-Za-z0-9._~+/=-]*[0-9+/=_-])|(?:\b|(?<=_))(?:sig|token|password|passwd|secret|api[_-]?key|accountkey|x-amz-signature)"?\s*[=:]\s*"?)[^\s&"\';,]+'), r'\1<redacted>'),
+          (re.compile(r'://[^/\s:@]+:[^/\s@]+@'), '://<redacted>@'), (re.compile(r'/home/[^/\s"\']+'), '/home/<user>')]
+
+
+def _open_log(path: str) -> 'io.TextIOWrapper':
+    """0644 in a 0755 directory whatever the umask (root's 002 gave 0664), never through a link. In a directory of ours that
+    is neither sticky nor world-writable, older setup-*.log files of ours lose group and other write (through a no-follow fd)."""
+    d = os.path.dirname(path) or '.'
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    dfd = os.open(d, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        names = []
+        with contextlib.suppress(OSError):   # an unreadable directory: no sweep, the log is still written
+            st = os.stat(dfd)
+            if st.st_uid == os.geteuid() and st.st_mode & 0o020 and not st.st_mode & 0o1002:
+                os.chmod(f'/proc/self/fd/{dfd}', st.st_mode & 0o7757)
+            if not os.stat(dfd).st_mode & 0o1022:
+                names = [n for n in os.listdir(f'/proc/self/fd/{dfd}') if n.startswith('setup-') and n.endswith('.log')]
+        for name in names:
+            with contextlib.suppress(OSError):
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+                try:
+                    st = os.fstat(fd)
+                    if st.st_uid == os.geteuid() and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_mode & 0o022:
+                        os.fchmod(fd, st.st_mode & 0o7755)
+                finally:
+                    os.close(fd)
+        fd = os.open(os.path.basename(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    return os.fdopen(fd, 'a', buffering=1)
+
+
+def _scrub(text: str) -> str:
+    for pattern, repl in _SCRUB:
+        text = pattern.sub(repl, text)
+    return text
+
+
 SPIN_ASCII = '-\\|/'
 
 
@@ -108,8 +155,7 @@ class UI:
         self.log_path = log_path
         self._log = None
         if log_path:
-            os.makedirs(os.path.dirname(log_path), exist_ok=True)
-            self._log = open(log_path, 'a', buffering=1)
+            self._log = _open_log(log_path)
         self.t0 = time.monotonic()
         self.stage_open = None
         self.lock = threading.RLock()
@@ -126,7 +172,7 @@ class UI:
 
     def log(self, msg):
         if self._log:
-            self._log.write('%s %7.1f %s\n' % (time.strftime('%H:%M:%S'), time.monotonic() - self.t0, msg))
+            self._log.write('%s %7.1f %s\n' % (time.strftime('%H:%M:%S'), time.monotonic() - self.t0, _scrub(str(msg))))
 
     def _line(self, text, stream=None):
         stream = stream or self.err
