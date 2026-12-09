@@ -150,8 +150,8 @@ func TestFlowAnswersWhatItCouldNotDo(t *testing.T) {
 	reply, out, err := notStarted.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
 	// canary-r22: the reason went to stderr only, and the answer said "test ended with exit 22 and no answer".
 	if err != nil || reply.Code != 22 || reply.Started || reply.Err == nil || reply.Err.Effect != wire.EffectNone ||
-		reply.Err.Message != "could not start the command: the host's part failed (the detail is in your core's log: "+flowCoreLog+")" ||
-		!strings.Contains(string(reply.Err.Data), `"next":"nothing ran: try again`) {
+		reply.Err.Message != "could not start the command: the host's part failed" ||
+		!strings.Contains(string(reply.Err.Data), `"next":"nothing ran: try again`) || !strings.Contains(string(reply.Err.Data), service.InCoreLog) {
 		t.Errorf("not started: %+v %v %q", reply, err, out)
 	}
 	refused := &flowHarness{runs: &fakeFlows{err: ports.ErrFlowNotCommitted}}
@@ -278,14 +278,13 @@ func TestFlowAnswersNameNoPrivateFolder(t *testing.T) {
 		send         error
 	}{
 		"not started": {err: leak("the flow's folder could not be made"),
-			message: "could not start the command: the flow's folder could not be made (the detail is in your core's log: " + flowCoreLog + ")",
-			next:    "nothing ran: try again"},
+			message: "could not start the command: the flow's folder could not be made", next: "nothing ran: try again"},
 		"the box's refusal": {err: host, message: "could not start the command: " + hostWords, next: hostNext},
-		"cut off":           {ran: ports.FlowRan{Started: true}, err: leak("the flow's output could not be taken"), message: "the command's output was cut off: the flow's output could not be taken"},
+		"cut off":           {ran: ports.FlowRan{Started: true}, err: leak("the flow's output could not be taken"), message: "the command's output was cut off: the flow's output could not be taken", next: service.InCoreLog},
 		"a failed flow's evidence": {ran: ports.FlowRan{Started: true, Code: 1}, err: leak("the failure picture could not be taken"),
 			stderr: "frostline: the flow's output could not be handed over: the failure picture could not be taken"},
 		"the transfer": {ran: ports.FlowRan{Started: true, Picture: pictureFile(t), PictureSize: 3}, send: errors.New("write " + private + "/failure.png: broken pipe"),
-			message: "the flow ran but its output could not be handed over: the transfer failed"},
+			message: "the flow ran but its output could not be handed over: the transfer failed", next: service.InCoreLog},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &flowHarness{runs: &fakeFlows{ran: tc.ran, err: tc.err}}

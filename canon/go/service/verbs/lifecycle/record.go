@@ -177,15 +177,18 @@ func (r *recordCall) key() string {
 }
 
 // load reads the device's session record and its time scale.
+// errRecordMalformed is a session record that is not a JSON object: its words name no folder.
+var errRecordMalformed = errors.New("the device's session record is malformed")
+
 func (r *recordCall) load(ctx context.Context) error {
 	raw, found, err := r.Sessions.Get(ctx, r.key())
 	if err != nil {
-		return fmt.Errorf("read the device's session record: %w", err)
+		return &ports.PrivateError{What: "the device's session record could not be read", Err: err}
 	}
 	r.session, r.raw = nil, nil
 	if found {
 		if json.Unmarshal(raw, &r.session) != nil || r.session == nil {
-			return errors.New("the device's session record is malformed")
+			return errRecordMalformed
 		}
 		r.raw = raw
 		if n, ok := r.session["time_scale"].(float64); ok && n >= 1 {
@@ -346,7 +349,9 @@ func number(v any) float64 {
 // take runs to its end in this call and its folder is then the call's artifact.
 func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 	if err := r.load(ctx); err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, err.Error())
+		f := failure(wire.CodeDeviceFailure, service.Cause("record", err, err.Error()))
+		f.Next = service.InCoreLog
+		return service.Reply{}, f
 	}
 	if f := checkRecord(r.args, r.echo); f != nil {
 		return r.refuse(f), nil

@@ -776,7 +776,7 @@ func (h *Test) hand(ctx context.Context, c *service.Request, junit, dest *string
 	}
 	err := sendTree(ctx, c, "evidence_dir", st.evidence, func(w *tar.Writer) error { return st.addWritten(ctx, w) })
 	if errors.Is(err, errWritten) { // the summary, JUnit file and log still go back, and the answer says what did not
-		st.written, st.skipped = 0, []string{err.Error()}
+		st.written, st.skipped = 0, []string{errWritten.Error() + ": " + service.Cause("test", err, "a written file could not be read")}
 		err = sendTree(ctx, c, "evidence_dir", st.evidence)
 	}
 	if err != nil {
@@ -811,7 +811,10 @@ var errNoTree = errors.New("the evidence folder is not a plain folder of files")
 
 // sendTree announces dir as the out-dir artifact slot: a tar of its regular files, which the front writes below the caller's
 // folder. also writes what else goes into the same archive, none of it over the evidence's bound.
-func sendTree(ctx context.Context, c *service.Request, slot string, dir string, also ...func(*tar.Writer) error) error {
+// Its every failure is a *ports.PrivateError (privateTree): the detail names the stage's private folders, so an answer says only
+// what failed.
+func sendTree(ctx context.Context, c *service.Request, slot string, dir string, also ...func(*tar.Writer) error) (err error) {
+	defer func() { err = privateTree(err) }()
 	file, err := os.CreateTemp(filepath.Dir(dir), ".out-*.tar")
 	if err != nil {
 		return fmt.Errorf("make the archive: %w", err)
@@ -862,6 +865,21 @@ func sendTree(ctx context.Context, c *service.Request, slot string, dir string, 
 		return fmt.Errorf("rewind the archive: %w", err)
 	}
 	return c.Artifact(wire.Artifact{Name: wire.SlotName(slot), Kind: wire.ArtifactDir, Size: info.Size()}, file)
+}
+
+// privateTree is sendTree's failure in the caller's words (What) over its detail (nil for nil).
+func privateTree(err error) error {
+	if err == nil {
+		return nil
+	}
+	what := "the evidence could not be packed and handed over"
+	switch {
+	case errors.Is(err, errWritten):
+		what = "a written file could not be read"
+	case errors.Is(err, errNoTree):
+		what = errNoTree.Error()
+	}
+	return &ports.PrivateError{What: what, Err: err}
 }
 
 // headless answers `test xctest --headless`: the logic bundle runs with the device's XCTest agent, the device chosen or started by
@@ -927,7 +945,8 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 }
 
 func lostOutput(err error) *service.Failure {
-	return cliFail("internal", "the headless run's output could not be handed back: "+err.Error(), map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"})
+	return cliFail("internal", "the headless run's output could not be handed back: "+service.Cause("test", err, "it could not be read"),
+		map[string]any{"next": service.InCoreLog + "; frostline report --out /tmp   (a bundle to attach)"})
 }
 
 // maxSaidBytes bounds one stream of a headless run: the runner already keeps only the end of each.
@@ -937,7 +956,7 @@ const maxSaidBytes = 64 << 20
 func (s *stage) say(dir, name string, to io.Writer) error {
 	file, _, err := openPlain(filepath.Join(dir, name))
 	if err != nil {
-		return err
+		return &ports.PrivateError{What: "the run's " + name + " could not be read", Err: err}
 	}
 	defer func() { _ = file.Close() }()
 	if to == nil {
@@ -945,10 +964,10 @@ func (s *stage) say(dir, name string, to io.Writer) error {
 	}
 	text, err := io.ReadAll(io.LimitReader(file, maxSaidBytes))
 	if err != nil {
-		return fmt.Errorf("read %s: %w", name, err)
+		return &ports.PrivateError{What: "the run's " + name + " could not be read", Err: err}
 	}
 	if _, err := io.WriteString(to, s.view(string(text))); err != nil {
-		return fmt.Errorf("copy %s: %w", name, err)
+		return &ports.PrivateError{What: "the run's " + name + " could not be copied to you", Err: err}
 	}
 	return nil
 }

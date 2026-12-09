@@ -20,6 +20,7 @@ var hintFlag = regexp.MustCompile(`(?:^|[^\w-])(--[a-z](?:[a-z0-9-]*[a-z0-9])?)`
 // coreOwnFlags are flags the core's code names that no caller types, each with why.
 var coreOwnFlags = map[string]string{
 	"--said-dir": "the core's own argument to the test step (lifecycle/test.go, spawn.go): where the step writes what it said",
+	"--user":     "journalctl's flag, not frostline's: a private error's hint names journalctl --user -u frostline-core (service/failure.go)",
 	"--connect":  "frostline mcp --connect: the front reads it before the catalog's mcp grammar (cmd/frostline/mcp.go), so no op lists it",
 }
 

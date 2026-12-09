@@ -2,13 +2,16 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/domain/status"
+	"frostline/ports"
 	"frostline/service/authz"
 )
 
@@ -420,12 +423,30 @@ func (f *Failure) Outcome() Reply {
 	return Reply{Code: ExitFor(f.Class), Started: f.Started, Err: f.Wire()}
 }
 
-// NotStarted is the answer of a call whose command could not be started: nothing ran, and the answer says why and what to do, not
-// only stderr (canary-r22: `test flow` answered "test ended with exit 22 and no answer" under 8 devices).
+// CoreLog is where an account reads the full detail of a failure its answer only names: its own core's log, in its journal.
+const CoreLog = "journalctl --user -u frostline-core -n 50"
+
+// InCoreLog is the next-step clause that says where the detail of such a failure is.
+const InCoreLog = "the detail is in your core's log: " + CoreLog
+
+// Cause is what failed in verb's call, in words that name no private folder: a *ports.PrivateError's What, else fallback. The full
+// error, whose detail can name the core's private folders, goes to the core's own log (CoreLog) only.
+func Cause(verb string, err error, fallback string) string {
+	slog.Warn(verb+": the host's part failed", "err", err)
+	var named *ports.PrivateError
+	if errors.As(err, &named) {
+		return named.What
+	}
+	return fallback
+}
+
+// NotStarted is the answer of a call whose command could not be started: nothing ran, and the answer says why (a
+// *ports.PrivateError's What, else the error's text) and what to do, not only stderr (canary-r22: `test flow` answered "test ended
+// with exit 22 and no answer" under 8 devices). The full error is the core's log's, and the next step says where that is.
 func NotStarted(err error) Reply {
-	f := Fail(ClassInternal, "could not start the command: "+err.Error())
+	f := Fail(ClassInternal, "could not start the command: "+Cause("command", err, err.Error()))
 	f.Effect = wire.EffectNone
-	f.Next = "nothing ran: try again (frostline status shows what is running); frostline doctor if it repeats"
+	f.Next = "nothing ran: try again (frostline status shows what is running); frostline doctor if it repeats; " + InCoreLog
 	return f.Outcome()
 }
 

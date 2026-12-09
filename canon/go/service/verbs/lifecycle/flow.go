@@ -116,26 +116,18 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	return service.Reply{Code: ran.Code, Started: ran.Started}, nil
 }
 
-// flowCoreLog is where a flow failure's full detail is: the core's own log, in the account's journal.
-const flowCoreLog = "journalctl --user -u frostline-core -n 50"
-
-// flowCause is what failed in a flow call, in words that name no private folder: a *ports.PrivateError's What, else fallback. The
-// full error, which can name the call's private run folder, goes to the core's own log only.
-func flowCause(err error, fallback string) string {
-	slog.Warn("flow: the host's part failed", "err", err)
-	var named *ports.PrivateError
-	if errors.As(err, &named) {
-		return named.What
-	}
-	return fallback
-}
+// flowCause is what failed in a flow call, in words that name no private folder (service.Cause).
+func flowCause(err error, fallback string) string { return service.Cause("flow", err, fallback) }
 
 // flowNotStarted is the answer of a flow whose engine never started: the box's own refusal in its words, with the administrator's
-// step (ports.HostRefusal), else what failed and where its detail is.
+// step (ports.HostRefusal), else what failed (a flow error the adapter did not name says only that the host's part failed).
 func flowNotStarted(err error) service.Reply {
 	var host *ports.HostRefusal
 	if !errors.As(err, &host) {
-		return service.NotStarted(errors.New(flowCause(err, "the host's part failed") + " (the detail is in your core's log: " + flowCoreLog + ")"))
+		if named := (*ports.PrivateError)(nil); !errors.As(err, &named) {
+			err = &ports.PrivateError{What: "the host's part failed", Err: err}
+		}
+		return service.NotStarted(err)
 	}
 	slog.Warn("flow: the host's part failed", "err", err)
 	f := service.Fail(service.ClassInternal, "could not start the command: "+host.Message)
@@ -146,7 +138,7 @@ func flowNotStarted(err error) service.Reply {
 // handedOver is the reply of a flow whose output did not all arrive: the engine ran, so what it did is unknown.
 func handedOver(message string) service.Reply {
 	f := service.Fail(service.ClassInternal, message)
-	f.Effect, f.Started = wire.EffectUnknown, true
+	f.Effect, f.Started, f.Next = wire.EffectUnknown, true, service.InCoreLog
 	return f.Outcome()
 }
 
