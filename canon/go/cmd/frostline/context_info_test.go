@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -233,6 +235,41 @@ func TestAFrontPageIsTheSameThroughAContext(t *testing.T) {
 		}
 		if box.stdout.String() != here.stdout.String() || !strings.Contains(here.stdout.String(), "\nUsage\n") {
 			t.Errorf("%v: through a context %q, here %q", argv, box.stdout.String(), here.stdout.String())
+		}
+	}
+}
+
+// canary r24: `help` with an option it does not take is a usage error (exit 2), here and through a context, as any verb's
+// unknown flag is; it was the top page (here) and the catalog with ok (the CLI behind the front).
+func TestHelpRefusesAnOptionItDoesNotTake(t *testing.T) {
+	for _, context := range []bool{false, true} {
+		for _, argv := range [][]string{{"--json", "help", "--no-such-option-fl"}, {"--json", "help", "up", "--zz"}, {"--json", "help", "loop", "--zz"}, {"help", "--no-such-option-fl"}} {
+			r := newRig(t, "")
+			if context {
+				r.save(t, "one", "")
+			}
+			code := r.run(t, argv...)
+			if code != 2 || *r.local != 0 || r.got.n != 0 {
+				t.Fatalf("context %v %v: exit %d, %d local, %d remote: %s %s", context, argv, code, *r.local, r.got.n, r.stdout, r.stderr)
+			}
+			if argv[0] == "--json" {
+				var reply map[string]any
+				if err := json.Unmarshal(r.stdout.Bytes(), &reply); err != nil || reply["ok"] != false || reply["error"] != "usage" || reply["cmd"] != "help" ||
+					!strings.Contains(fmt.Sprint(reply["message"]), "unrecognized arguments: --") {
+					t.Fatalf("context %v %v: %s %v", context, argv, r.stdout, err)
+				}
+			} else if !strings.Contains(r.stderr.String(), "nrecognized arguments: --no-such-option-fl") {
+				t.Fatalf("context %v %v: %s %s", context, argv, r.stdout, r.stderr)
+			}
+		}
+		for _, argv := range [][]string{{"help", "--all"}, {"help", "--json"}, {"help", "up", "--deadline", "5"}, {"help", "--help-all"}} {
+			r := newRig(t, "")
+			if context {
+				r.save(t, "one", "")
+			}
+			if code := r.run(t, argv...); code != 0 && *r.local == 0 {
+				t.Errorf("context %v %v: a help line it takes exited %d: %s", context, argv, code, r.stderr)
+			}
 		}
 	}
 }

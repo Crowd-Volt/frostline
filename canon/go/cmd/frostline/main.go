@@ -152,6 +152,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return code
 	}
 	view, helpJSON := render.VersionView{JSON: jsonMode, Licence: licence}, frontdocs.JSONAsked(argv)
+	if refused := frontdocs.HelpRefusal(&catalog, tokens, opts); refused != nil && !dispatchOnly {
+		return refused.Print(app.stdout, app.stderr, jsonMode, color)
+	}
 	if !dispatchOnly {
 		if slices.Equal(tokens, []string{"help", "team"}) {
 			return app.answered("help", helpJSON, frontdocs.HelpTeam(app.stdout, helpJSON))

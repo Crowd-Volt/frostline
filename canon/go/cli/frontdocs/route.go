@@ -1,6 +1,7 @@
 package frontdocs
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -148,6 +149,35 @@ func VerbHelp(catalog *schema.Catalog, tokens []string, opts argparse.Options) s
 		return ""
 	}
 	return strings.TrimSuffix(parsed.Help, "\n")
+}
+
+// HelpRefusal is the usage error for `help` with an option it does not take (anything but --all, --help-all, --json, -h,
+// --help and the value options --deadline and --timeout), the same error the catalog's parser gives any verb's unknown flag;
+// nil for every other line. canary r24: the line was answered with the top page here and the catalog (ok) behind the front.
+// The CLI behind the front refuses the same options (frostline_core.py, the help branch): keep the two lists equal.
+func HelpRefusal(catalog *schema.Catalog, tokens []string, opts argparse.Options) *argparse.UsageError {
+	if len(tokens) == 0 || tokens[0] != "help" {
+		return nil
+	}
+	var bad []string
+	for i, arg := range tokens[1:] {
+		if arg == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		taken := slices.Contains([]string{"-h", "--help", "--all", "--help-all", "--json", "--deadline", "--timeout"}, name)
+		if strings.HasPrefix(arg, "-") && !taken && (i == 0 || tokens[i] != "--deadline" && tokens[i] != "--timeout") {
+			bad = append(bad, arg)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	var usage *argparse.UsageError
+	if _, err := argparse.Parse(catalog, append([]string{"help"}, bad...), opts); errors.As(err, &usage) {
+		return usage
+	}
+	return nil
 }
 
 // helpWords are the words of `help WORDS`: not a flag, nor the value of the help verb's own --deadline or --timeout.

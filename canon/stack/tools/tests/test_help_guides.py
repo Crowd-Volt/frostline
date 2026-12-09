@@ -16,8 +16,9 @@ import frostline_skill as SK   # noqa: E402
 SKILL_BYTES_MAX = 12000   # was 22,907 (4.37.8.2)
 
 
-def cli(*argv):
+def cli(*argv, output: str | None = None):
     env = dict(os.environ, FROSTLINE_HOME=str(HERE.parent), FROSTLINE_STATE=scratch_dir(prefix='fl-guides-'))
+    env.update({'FROSTLINE_OUTPUT': output} if output else {})
     p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py'), *argv], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
     return p.returncode, p.stdout, p.stderr
 
@@ -109,6 +110,22 @@ class MediaTopic(unittest.TestCase):
         import frostline_cliux as CU
         for word in ('photos', 'videos', 'contacts', 'media'):
             self.assertIn('state push', CU.VERB_HINTS[word], word)
+
+
+    def test_help_refuses_an_option_it_does_not_take(self) -> None:
+        """canary r24: `help --no-such-option-fl` answered the catalog (ok, rc 0), so the preflight's wrong-call check went red"""
+        for argv in (('help', '--no-such-option-fl'), ('help', 'up', '--no-such-option-fl'), ('help', '--json', '--zz'), ('help', 'loop', '--zz')):
+            rc, out, _ = cli(*argv, output='json')
+            doc = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual((rc, doc['ok'], doc['error'], doc['cmd']), (2, False, 'usage', 'help'), argv)
+            self.assertIn('unrecognized arguments: --', doc['message'], argv)
+        rc, out, err = cli('help', '--no-such-option-fl', output='human')
+        self.assertEqual(rc, 2)
+        self.assertIn('Unrecognized arguments: --no-such-option-fl', err)
+        for argv in (('help', '--json'), ('help', '--all'), ('help', 'up', '--deadline', '5'), ('help', '--timeout', '9')):
+            rc, out, _ = cli(*argv, output='json')
+            self.assertEqual(rc, 0, argv)
+            self.assertNotIn('"ok": false', out, argv)
 
 
 if __name__ == '__main__':
