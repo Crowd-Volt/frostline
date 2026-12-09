@@ -226,6 +226,13 @@ class Runner(unittest.TestCase):
             self.assertIn('use --local', say.call_args.args[0])
 
     def test_pool_runs_on_first_reachable_runner_with_a_free_worktree(self):
+        # The fake host's three worktrees stay locked, so a check sent there waits for ever. It is sent there when the second host's
+        # load probe is left out: a loaded check runner took past the probe's 20 s (the test then hung to its 180 s timeout, 12-08).
+        # Which host is reachable and free is what this test is about, not how fast the box runs the probe: it gets all the time.
+        source = self.repo / 'canon/ci/pr_check.py'
+        text = source.read_text()
+        self.assertIn('RUNNER_PROBE_S = 20 ', text)
+        source.write_text(text.replace('RUNNER_PROBE_S = 20 ', 'RUNNER_PROBE_S = 900 '))
         second = self.root / 'second'
         (second / 'wt').mkdir(parents=True)
         (second / 'wt/count').write_text('6\n')

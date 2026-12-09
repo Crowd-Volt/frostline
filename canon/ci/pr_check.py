@@ -2463,6 +2463,7 @@ RUNNER_MARK = 'PR-CHECK runner '
 RUNNER_HEARTBEAT = RUNNER_MARK + 'heartbeat'
 RUNNER_ADMITTED = RUNNER_MARK + 'admitted'
 RUNNER_SILENCE_S = 100
+RUNNER_PROBE_S = 20                  # a pool member whose load probe takes longer is left out of this choice
 # A runner may be powered only while checks need it. The operator's wake hook, an executable outside the repository, gets the
 # hosts as arguments before one is chosen and starts what is needed; whatever it does, the check goes on as it would without.
 RUNNER_WAKE_ENV = 'FROSTLINE_PR_CHECK_RUNNER_WAKE'      # the hook's path; empty: none (default: ~/.config/frostline/runner-wake if there)
@@ -2521,7 +2522,7 @@ def runner_hosts(value):
 def runner_load(host):
     remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD)
     try:
-        result = subprocess.run([*RUNNER_SSH, host, remote], capture_output=True, text=True, timeout=20)
+        result = subprocess.run([*RUNNER_SSH, host, remote], capture_output=True, text=True, timeout=RUNNER_PROBE_S)
         loads = tuple(map(int, result.stdout.split())) if result.returncode == 0 else ()
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return ()
