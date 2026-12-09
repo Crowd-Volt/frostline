@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -145,8 +146,14 @@ func TestShutdownEndsAWorkerBlockedOnASlowReader(t *testing.T) {
 	}, nil)
 	c := f.dial(t)
 	b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
-	_, _ = c.Write(b) // and never read the multi-megabyte reply
-	time.Sleep(300 * time.Millisecond)
+	_, _ = c.Write(b) // and read only the first bytes of the multi-megabyte reply: the worker is then writing, and blocks
+	// The shutdown starts once the worker is writing. A fixed 300 ms wait was not enough on a starved box: the worker was still
+	// building the reply, and finished it after the drain and the conns' close ("a worker outlived the shutdown", 12-08).
+	var head [4]byte
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	if _, err := io.ReadFull(c, head[:]); err != nil {
+		t.Fatalf("the reply never started: %v", err)
+	}
 	srv.close()
 	done := make(chan struct{})
 	go func() { srv.wg.Wait(); close(done) }()

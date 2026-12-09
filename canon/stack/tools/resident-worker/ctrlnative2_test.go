@@ -22,6 +22,10 @@ func okAnswer(w, h int) func(n, s int) (map[string]any, []byte, int) {
 }
 
 // F1: w and h are strict whole numbers within points x the REQUESTED scale; anything else is native-size.
+// The fake host answers these with no pixel file: the worker refuses on the answer's numbers before it opens the pixels, and a
+// worker that stopped refusing still fails here (it finds no frame, which is not native-size). The fake used to write 12.6 MB of
+// pixels per case between taking the request and answering, inside the capture's 2 s, and a starved check runner did not
+// answer "3x for a 1" in time (a timeout instead of native-size, 12-07).
 func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 	bad := map[string]map[string]any{
 		"missing w":  {"ok": true, "h": 874},
@@ -39,7 +43,7 @@ func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 			f := newFixture(t)
 			f.start(t)
 			nh := startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
-				return js, bytes.Repeat([]byte{1}, 1206*2622*4), n
+				return js, nil, n
 			})
 			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
 			capErr(t, r, fd, "device-failed", "native-size")
