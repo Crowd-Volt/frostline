@@ -107,8 +107,13 @@ class Launch:
         return wait_for(lambda: self.has(lambda r: r['event'] == 'first-ui-frame'))
 
     def tracked(self):
-        code = 'import ctypes, time; ctypes.CDLL(None).prctl(15, b"mldr", 0, 0, 0); time.sleep(30)'
-        k = subprocess.Popen([sys.executable, '-c', code, str(self.prefix) + '/bin/DisplayHost'])
+        """a process named mldr from its exec on, as a real one is. Named later (prctl after the interpreter started), a scan
+        that landed in between read python3, and the scanner looks at a wrong name again only while the process is younger than
+        3 s: an idle monitor scans every 5 s, so that one look decided it, and it was never tracked (no cpu row,
+        test_rows_are_python_json_byte_for_byte, 12-08). A loaded box widened the gap."""
+        mldr = self.d / 'mldr'
+        mldr.symlink_to(sys.executable)
+        k = subprocess.Popen([str(mldr), '-c', 'import time; time.sleep(30)', str(self.prefix) + '/bin/DisplayHost'])
         self.kids.append(k)
         return k
 
