@@ -372,8 +372,10 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		key = begun.Device
 	}
 	running, transient := h.follow(ctx, key, &begun, h.progress(c, args))
-	spec.Secrets = nil                          // the launch has read them
-	if tgt.Device == "auto" && key != soloKey { // `auto` was the launch's to resolve: the answer is read on the device it took (REVIEW-1799 N1)
+	spec.Secrets = nil // the launch has read them
+	// `auto`, or a plain up whose launch moved to a free device (reserve_launch, L4-0232 c), was the launch's to resolve:
+	// the answer is read on the device it took (REVIEW-1799 N1, REV-2495)
+	if (tgt.Device == "auto" || tgt.Device == "") && key != soloKey {
 		tgt.Device = key
 	}
 	finished, err := h.Runtime.Settle(context.WithoutCancel(ctx), tgt, &spec, &begun, ports.Observed{Running: running, Transient: transient})
