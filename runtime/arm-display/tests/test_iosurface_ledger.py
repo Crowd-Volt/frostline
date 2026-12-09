@@ -1,18 +1,24 @@
 """Host tests (ASan/UBSan, with mutation checks) for iosurface_ledger.h and its two users: the IOSurface server
-(iosurface_remote.c, DisplayHost) and the app's one-way client (linux-ui-observer/iosurface_oneway.m), metal-batch-15.
+(iosurface_remote.c, DisplayHost) and the app's one-way client (linux-ui-observer/iosurface_oneway.m), metal-batch-15, and who
+may name a surface (metal-16: DESIGN-iosurface-boundary.md).
 
 1. Holders: a create or lookup adds a reference for the caller's pid, a release or a closed connection takes them back; a
-   pid with no reference is not a holder; pid <= 0 never is. Only the use-count methods (15/16/17, 22-25, 100) need one;
-   only 15/16 are ever applied without a reply.
-2. The guard cut verbatim from handle(): a non-holder gets the unknown-id error and no surface state.
+   pid with no reference is not a holder; pid <= 0 never is. Every method that names a surface, except create/lookup (2)
+   and release (3), needs one (use counts and the page 100 included); only 15/16 are ever applied without a reply.
+2. The guard cut verbatim from handle(): a non-holder gets the unknown-id error and no surface state. Two apps: the
+   lookup-by-id gate cut verbatim from handle()'s method 2: app B cannot look up app A's surface by its id; B can once A
+   gave it a port (B then holds it); anyone can for a global surface; DisplayHost (the compositor) can.
 3. The ledger, cut verbatim from the server (use_change, row_gone, pages_sync, handle_oneway) over a fake client word with
    the emulated client's rules: per-pid floor and cap, a process's count leaves with its last reference, every page follows
    the word, a late one-way decrement after the release is refused, one-way only for 15/16, the flood cap, the switch.
 4. The client table cut verbatim from iosurface_oneway.m over a fake server: one ask per surface, the mode fixed at first
    touch, own counts and their order, IsInUse = own > 0 || others, a retired page asks again, refusals and the full table.
 5. Mutation: removing each guard (header, server cut or client cut) makes a test program fail.
-6. Wiring: all four anchors or none, the aligned entry writer, the opt-in switch and role, run.py's two compiles.
-On a lab only: the page is read-only in the app, answers equal the server's, sync calls per frame (DESIGN-iosurface-oneway-use.md)."""
+6. Wiring: all four anchors or none, the aligned entry writer, the opt-in switch and role, run.py's two compiles; the server
+   marks global surfaces at create, refuses a lookup on a connection with no context or at the reference ceiling, and drops
+   a connection's references only when it is gone.
+On a lab only: the page is read-only in the app, answers equal the server's, sync calls per frame (DESIGN-iosurface-oneway-use.md);
+a second app's IOSurfaceLookup of the first app's surface id returns NULL."""
 import re
 import shutil
 import subprocess
@@ -37,12 +43,15 @@ static int failed;
 '''
 
 LEDGER = PRELUDE + r'''
-/* the server's guard, cut from handle() (GUARD) */
+/* the server's guards, cut from handle() (GUARD and LOOKUP) */
 #define LOG(...) ((void)0)
+#define LOG_REFUSAL(n, pid, ...) ((void)(n), (void)(pid))
 #define IOS_NOT_FOUND 0xe00002f0ULL
-struct surf { uint32_t id; struct iosl_holders holders; };
-static int fake_pid;
+struct surf { uint32_t id; struct iosl_holders holders; int global; };
+static int fake_pid, server_pid = 1;
+static unsigned long long refused_lookups, refused_calls;
 static int conn_pid(void *c) { (void)c; return fake_pid; }
+#define getpid() server_pid
 static uint64_t guard(uint64_t method, struct surf *s, int *kept) {
     void *conn = NULL; uint64_t err = 0;
     (void)conn;
@@ -50,6 +59,13 @@ GUARD
     *kept = s != NULL; return err;
 out:
     *kept = s != NULL; return err;
+}
+/* method 2 by id: the surface the caller gets back (NULL = the unknown-id answer) */
+static struct surf *lookup(struct surf *found) {
+    void *conn = NULL; struct surf *s = found;
+    (void)conn;
+LOOKUP
+    return s;
 }
 
 int main(void) {
@@ -161,10 +177,10 @@ int main(void) {
 
     /* methods */
     for (uint64_t m = 0; m < 130; m++) {
-        EXPECT(iosl_holder_method(m), m == 15 || m == 16 || m == 17 || (m >= 22 && m <= 25) || m == 100);
+        EXPECT(iosl_holder_method(m), m >= 4);   /* connect (0/1), create/lookup (2) and release (3) have their own rules */
         EXPECT(iosl_oneway_method(m), m == 15 || m == 16);
     }
-    EXPECT(iosl_holder_method(15 + (1ull << 32)), 0); EXPECT(iosl_oneway_method(15 + (1ull << 32)), 0);
+    EXPECT(iosl_holder_method(4 + (1ull << 32)), 1); EXPECT(iosl_oneway_method(15 + (1ull << 32)), 0);
     EXPECT(IOSL_BULK_UNSUPPORTED, 0xe00002c7u);
     EXPECT(iosl_bulk_answer(0), 0xe00002c7u); EXPECT(iosl_bulk_answer(0x84), 0xe00002c7u); EXPECT(iosl_bulk_answer(0x85), 0xe00002bcu);
     /* the client object's word, as the genuine Inc/Dec keep it */
@@ -190,19 +206,43 @@ int main(void) {
     EXPECT(iosl_role_ok(1, "com.apple.WebKit.WebContent"), 1);
 
     /* the guard from handle() */
-    struct surf s = {0x51000, {0}};
+    struct surf s = {0x51000, {0}, 0};
     iosl_ref(&s.holders, 100, 1, NULL);
     int kept;
     fake_pid = 200;
-    for (uint64_t m = 15; m <= 100; m++) {
-        if (!iosl_holder_method(m)) continue;
-        EXPECT(guard(m, &s, &kept), IOS_NOT_FOUND); EXPECT(kept, 0);   /* no state for a non-holder either */
+    for (uint64_t m = 4; m <= 100; m++) {   /* lock, plane state, values, purgeable, port, use counts, the page: no state either */
+        EXPECT(guard(m, &s, &kept), IOS_NOT_FOUND); EXPECT(kept, 0);
     }
-    EXPECT(guard(4, &s, &kept), 0); EXPECT(kept, 1);   /* lock: unchanged by this guard */
+    EXPECT(refused_calls, 97);
+    EXPECT(guard(2, &s, &kept), 0); EXPECT(kept, 1);   /* create/lookup and release: their own rules, below and in case 3 */
+    EXPECT(guard(3, &s, &kept), 0); EXPECT(kept, 1);
     fake_pid = 100;
-    for (uint64_t m = 15; m <= 100; m++) { EXPECT(guard(m, &s, &kept), 0); EXPECT(kept, 1); }
+    for (uint64_t m = 4; m <= 100; m++) { EXPECT(guard(m, &s, &kept), 0); EXPECT(kept, 1); }
     EXPECT(guard(17, NULL, &kept), 0);                 /* no surface: handled before (unknown id) */
     iosl_free(&s.holders);
+
+    /* two apps: A (pid 100) creates a surface; B (pid 200) names its id */
+    struct surf a = {0x51000, {0}, 0};
+    iosl_ref(&a.holders, 100, 1, NULL);                /* A's create */
+    fake_pid = 200; EXPECT(lookup(&a) == NULL, 1);     /* B by id: the unknown-id answer, so no memory object to map */
+    EXPECT(refused_lookups, 1);
+    EXPECT(iosl_holds(&a.holders, 200), 0);            /* and B holds nothing, so every other method is refused too */
+    EXPECT(guard(4, &a, &kept), IOS_NOT_FOUND); EXPECT(guard(10, &a, &kept), IOS_NOT_FOUND); EXPECT(guard(14, &a, &kept), IOS_NOT_FOUND);
+    EXPECT(guard(15, &a, &kept), IOS_NOT_FOUND); EXPECT(guard(100, &a, &kept), IOS_NOT_FOUND);   /* use counts, the page */
+    fake_pid = 100; EXPECT(lookup(&a) == &a, 1);       /* A by id (it holds the surface) */
+    fake_pid = 1; EXPECT(lookup(&a) == &a, 1);         /* DisplayHost, the compositor (image queues hand it ids) */
+    fake_pid = 0; EXPECT(lookup(&a) == NULL, 1);       /* no pid: never */
+    fake_pid = -1; EXPECT(lookup(&a) == NULL, 1);
+    iosl_ref(&a.holders, 200, 1, NULL);                /* B looked it up by a port A gave it: now B holds it */
+    fake_pid = 200; EXPECT(lookup(&a) == &a, 1); EXPECT(guard(4, &a, &kept), 0);
+    iosl_ref(&a.holders, 200, -1, NULL);               /* B released it: by id is closed again */
+    EXPECT(lookup(&a) == NULL, 1);
+    a.global = 1; EXPECT(lookup(&a) == &a, 1);         /* kIOSurfaceIsGlobal: anyone by id */
+    fake_pid = 300; EXPECT(lookup(&a) == &a, 1);
+    a.global = 0; EXPECT(lookup(&a) == NULL, 1);
+    EXPECT(lookup(NULL) == NULL, 1);                   /* unknown id: unchanged */
+    EXPECT(refused_lookups, 5);
+    iosl_free(&a.holders);
     if (!failed) printf("ledger ok\n");
     return failed;
 }
@@ -435,7 +475,11 @@ def cut(pattern, text, what):
 
 
 def guard_cut(src):
-    return cut(r'\n(    /\* metal-batch-15: use counts only for a process that holds the surface.*?\n    \}\n)', src, 'holder guard')
+    return cut(r'\n(    /\* metal-16: every method that names a surface.*?\n    \}\n)', src, 'holder guard')
+
+
+def lookup_cut(src):
+    return cut(r'\n(            /\* metal-16: by id only for a holder.*? s = NULL; \}\n)', src, 'lookup-by-id gate in method 2')
 
 
 def server_state(src):
@@ -467,7 +511,7 @@ def build_run(program, header_text):
         d = Path(d)
         (d / 'iosurface_ledger.h').write_text(header_text)
         (d / 't.c').write_text(program)
-        b = subprocess.run([compiler, '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-label', '-Wno-unused-function',
+        b = subprocess.run([compiler, '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-label', '-Wno-unused-function', '-Wno-unused-variable',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(d), str(d / 't.c'), '-o', str(d / 't'),
                             '-lpthread'], capture_output=True, text=True, timeout=120)
         if b.returncode:
@@ -478,7 +522,7 @@ def build_run(program, header_text):
 
 def programs(header, server, client):
     return {
-        'ledger': (LEDGER.replace('GUARD\n', guard_cut(server)), header),
+        'ledger': (LEDGER.replace('GUARD\n', guard_cut(server)).replace('LOOKUP\n', lookup_cut(server)), header),
         'server': (SERVER_PROGRAM.replace('STATE\n', server_state(server)).replace('CUT\n', server_cut(server)), header),
         'client': (CLIENT_PROGRAM.replace('CUT\n', client_cut(client)), header),
     }
@@ -503,8 +547,17 @@ class LedgerTest(unittest.TestCase):
             'refs > 0 in holds': ('ledger', H('return r && r->refs > 0;', 'return r != NULL;')),
             'row removed at 0': ('ledger', H('*r = h->row[--h->n];\n        return 0;', 'return 0;')),
             'gone handed back': ('server', H('if (gone) *gone = *r;', '')),
-            'method set': ('ledger', H('(m >= 22 && m <= 25)', '(m >= 22 && m <= 24)')),
-            'method 100 holders': ('ledger', H(' || m == IOSL_PAGE_METHOD;', ';')),
+            'holder methods from 4': ('ledger', H('return m >= 4;', 'return m >= 15;')),
+            'holder methods not 3': ('ledger', H('return m >= 4;', 'return m >= 3;')),
+            'lookup: holder': ('ledger', H('return compositor || global || iosl_holds(h, pid);', 'return compositor || global || pid > 0;')),
+            'lookup: global': ('ledger', H('return compositor || global || iosl_holds(h, pid);', 'return compositor || iosl_holds(h, pid);')),
+            'lookup: compositor': ('ledger', H('return compositor || global || iosl_holds(h, pid);', 'return global || iosl_holds(h, pid);')),
+            'lookup gate drops the surface': ('ledger', S('refused_lookups); s = NULL; }', 'refused_lookups); if (0) s = NULL; }')),
+            'lookup gate pid': ('ledger', S('&s->holders, conn_pid(conn), s->global', '&s->holders, 100, s->global')),
+            'lookup gate compositor': ('ledger', S('s->global, conn_pid(conn) == getpid())', 's->global, 1)')),
+            'lookup gate global': ('ledger', S('s->global, conn_pid(conn) ==', '1, conn_pid(conn) ==')),
+            'lookup gate counted': ('ledger', S('refused_lookups++; LOG_REFUSAL', 'LOG_REFUSAL')),
+            'guard counted': ('ledger', S('refused_calls++; LOG_REFUSAL', 'LOG_REFUSAL')),
             'one-way 15/16 only': ('server', H('static inline int iosl_oneway_method(uint64_t m) { return m == 15 || m == 16; }',
                                                'static inline int iosl_oneway_method(uint64_t m) { return m >= 15 && m <= 17; }')),
             'apply holder': ('ledger', H('if (!r || !r->refs || (delta', 'if (!r || (delta')),
@@ -519,8 +572,9 @@ class LedgerTest(unittest.TestCase):
             'flood cap': ('ledger', H('if (f->n >= IOSL_ONEWAY_PER_SEC) return 0;', '')),
             'flood window': ('ledger', H('f->start_ns = now_ns; f->n = 0;', 'f->start_ns = now_ns;')),
             'role': ('ledger', H('return !helper_only || (wk_service && wk_service[0]);', 'return 1;')),
-            'guard holds': ('ledger', S('!iosl_holds(&s->holders, conn_pid(conn))) {\n        LOG("use-count', '0) {\n        LOG("use-count')),
+            'guard holds': ('ledger', S('!iosl_holds(&s->holders, conn_pid(conn))) {\n        refused_calls++;', '0) {\n        refused_calls++;')),
             'guard drops state': ('ledger', S('err = IOS_NOT_FOUND; s = NULL; goto out;', 'err = IOS_NOT_FOUND; goto out;')),
+            'guard error': ('ledger', S('err = IOS_NOT_FOUND; s = NULL; goto out;', 's = NULL; goto out;')),
             'one-way holder': ('server', S('if (!s || !iosl_holds(&s->holders, pid)) { st.ow_refused++; return; }', 'if (!s) { st.ow_refused++; return; }')),
             'one-way switch': ('server', S('if (!oneway_on || !iosl_oneway_method(method) || !cx)', 'if (!iosl_oneway_method(method) || !cx)')),
             'one-way flood': ('server', S('if (!iosl_flood_ok(&cx->flood, clock_gettime_nsec_np(CLOCK_MONOTONIC))) {', 'if (0) {')),
@@ -597,7 +651,7 @@ class LedgerTest(unittest.TestCase):
         # its own shared mapping (Darling D105 exports a read-only entry live only for a whole mapping or shared memory)
         self.assertIn('MAP_SHARED | MAP_ANON', page_for)
         self.assertIn('iosl_page_refusal(oneway_on, row, conn_pid(conn), s->creator, iosl_pages(&s->holders))', page_for)
-        self.assertIn('{ s = surf_new(props); if (s) s->creator = conn_pid(conn); }', handle)
+        self.assertIn('s = surf_new(props);\n                if (s) s->creator = conn_pid(conn);\n', handle)
         self.assertNotIn('xpc_shmem_create(', page_for)
         self.assertIn('err = !oneway_on ? IOS_UNSUPPORTED : !strcmp(why, "not the creator") ? IOSL_ERR_NOT_CREATOR : IOS_NOT_FOUND;', handle)
         self.assertIn('getenv("LINUX_DISPLAY_IOSURFACE_ONEWAY")', src)
@@ -657,6 +711,33 @@ class LedgerTest(unittest.TestCase):
         self.assertIn("('webkit-iosurface-oneway-compile', SRC / 'linux-ui-observer/iosurface_oneway.m', run / 'webkit_iosurface_oneway.o', ['-O2', '-DFL_IOSOW_HELPER_ONLY=1'])", run)
         link = cut(r"(command\('webkit-bridge-link', .*?\]\))", run, 'bridge link')
         self.assertIn("run / 'webkit_iosurface_oneway.o'", link)
+
+
+    def test_server_lookup_rules(self):
+        src = SERVER.read_text()
+        handle = re.search(r'static void handle\(.*?\nout:', src, re.S).group(0)
+        case2 = handle[handle.index('case 2:'):handle.index('case 3:')]
+        # no reference for a connection without its context: checked before anything is looked up or created
+        self.assertLess(case2.index('if (!xpc_connection_get_context(conn)) { err = IOS_NOT_FOUND; break; }'), case2.index('by_id('))
+        # the by-id gate sits right after the id lookup, and before the reference is taken
+        self.assertLess(case2.index('s = by_id((uint32_t)lid);'), case2.index('iosl_may_lookup_id('))
+        self.assertLess(case2.index('iosl_may_lookup_id('), case2.index('s->refs++; conn_ref(conn, s, 1);'))
+        self.assertLess(case2.index('if (s && s->refs == UINT_MAX) s = NULL;'), case2.index('s->refs++; conn_ref(conn, s, 1);'))
+        # one id lookup and one port lookup, and nothing hands s a surface again between the gate and the reference
+        self.assertEqual(case2.count('by_id('), 1)
+        self.assertEqual(case2.count('by_port('), 1)
+        for a, b in (('iosl_may_lookup_id(', 'else if (MACH_PORT_VALID(mp)) s = by_port(mp);'),   # the rest of the id branch
+                     ('if (MACH_PORT_VALID(mp)) mach_port_deallocate', 's->refs++; conn_ref(conn, s, 1);')):   # after every branch
+            part = case2[case2.index(a):case2.index(b)]
+            self.assertEqual(re.findall(r'\bs = (?!NULL\b)', part), [], 'only s = NULL may follow the gate: ' + a)
+        # a port lookup has no gate: the send right is the capability, and only a holder can make one (method 14 >= 4)
+        self.assertIn('else if (MACH_PORT_VALID(mp)) s = by_port(mp);', case2)
+        # global only when the creator asked for it
+        self.assertIn('if (s && CFDictionaryGetValue(props, CFSTR("IOSurfaceIsGlobal")) == kCFBooleanTrue) { s->global = 1; globals++; }', case2)
+        self.assertEqual(src.count('s->global = 1'), 1)
+        # a connection's references go only when it is gone
+        self.assertIn('if (ev == XPC_ERROR_CONNECTION_INVALID) conn_gone(c);', src)
+        self.assertEqual(src.count('conn_gone(c);'), 1)
 
 
 if __name__ == '__main__':

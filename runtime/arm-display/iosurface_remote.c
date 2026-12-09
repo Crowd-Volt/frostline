@@ -11,9 +11,10 @@
  * exported in-process ("emulated") functions, so their layout (bytes per row, planes, alignment, the 0x48-byte surface
  * state and plane states the client copies) is exactly what the framework computes. Their memory (page-aligned
  * mach_vm_allocate) goes to each client as an xpc_shmem, so every process maps the same pages: the app's decoder writes a
- * frame, DisplayHost's render server reads it. A surface's identity across processes is its server id (Lookup) or a
- * server-owned receive right (CreateMachPort / LookupFromMachPort). References are counted per connection and dropped
- * when the connection goes away.
+ * frame, DisplayHost's render server reads it. A surface's identity across processes is a server-owned receive right
+ * (CreateMachPort / LookupFromMachPort, and the XPC objects made from it); its server id finds it only for a process that
+ * already holds it, for a global one (kIOSurfaceIsGlobal), or for DisplayHost itself (metal-16, iosurface_ledger.h).
+ * References are counted per connection and dropped when the connection goes away.
  *
  * Protocol facts (MEASURED from the 23F77 framework's client, not copied code): request = dictionary with Method (uint64)
  * and usually SurfaceID; reply = ErrorCode (0 = ok) + SurfaceState (0x48 bytes) + method keys. Methods: 1 connect (reply
@@ -36,6 +37,7 @@
 #include <mach/mach.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,14 +86,16 @@ enum { ST_OFF = 0x30, ST_LEN = 0x48, PL_OFF = 0x78, PL_LEN = 0x48, PL_MAX = 20 }
 #define IOS_NOT_FOUND 0xe00002f0ULL
 
 struct surf { uint32_t id; IOSClient c; xpc_object_t shmem; mach_port_t port; unsigned refs; struct surf *next;
-              struct iosl_holders holders; int creator; };   /* creator: the pid whose method 2 made it */   /* metal-batch-15: per pid, its references (iosurface_ledger.h) */
+              struct iosl_holders holders;   /* metal-batch-15: per pid, its references (iosurface_ledger.h) */
+              int creator;                   /* metal-batch-15: the pid whose method 2 made it (the page's owner) */
+              int global; };                 /* metal-16: made with kIOSurfaceIsGlobal, so any process may look it up by id */
 /* a peer connection's context: its references (id -> count) and its peer pid, read once */
 struct conn { CFMutableDictionaryRef refs; int pid; struct iosl_flood flood; };
 static struct surf *surfs;           /* server queue only */
 static uint32_t next_id = 0x51000;   /* server ids: never 0 */
 static dispatch_queue_t q;
 static xpc_connection_t listener;
-static unsigned long long served, created;
+static unsigned long long served, created, refused_lookups, refused_calls, globals;   /* metal-16: access refusals */
 static void lc_drop_if_unshared(uint32_t id);   /* lab 2 C83 */
 static xpc_connection_t self_conn;
 static int oneway_on = 1;   /* LINUX_DISPLAY_IOSURFACE_ONEWAY=0: no pages, no one-way messages (read at start) */
@@ -100,6 +104,18 @@ static struct { unsigned long long sync_use, sync_floor, cat_floor, sync_in_use,
                 others_on, self_on_paged, released_held, mismatch; } st;
 
 #define LOG(...) do { static unsigned n_; if (n_++ < 64) fprintf(stderr, "linux-display iosurface-remote " __VA_ARGS__); } while (0)
+/* refusals (metal-16): the first 16, each power of two of the count, and the first from a pid other than the last one
+ * named, so one process's flood cannot hide another's; at most 64 lines a second and 4096 in all, then powers of two only */
+static int refusal_log_ok(unsigned long long n, int pid) {
+    static int last_pid; static uint64_t sec, lines, total;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000000ull;
+    int pow2 = n <= 16 || !(n & (n - 1));
+    if (now != sec) { sec = now; lines = 0; }
+    if (!(pow2 || (pid != last_pid && total < 4096)) || lines >= 64) return 0;
+    last_pid = pid; lines++; total++;
+    return 1;
+}
+#define LOG_REFUSAL(n, pid, ...) do { if (refusal_log_ok((n), (pid))) fprintf(stderr, "linux-display iosurface-remote " __VA_ARGS__); } while (0)
 
 static int peer_pid(xpc_connection_t c) {   /* marked unavailable in the iOS SDK headers; present in libxpc */
     static int (*f)(xpc_connection_t); if (!f) *(void **)&f = dlsym(RTLD_DEFAULT, "xpc_connection_get_pid");
@@ -348,9 +364,10 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
     struct surf *s = method > 2 ? by_id((uint32_t)xpc_dictionary_get_uint64(m, K_SurfaceID)) : NULL;
     served++;
     if (method > 2 && !s && method != 3) { err = IOS_NOT_FOUND; goto out; }
-    /* metal-batch-15: use counts only for a process that holds the surface; anyone else gets the unknown-id answer */
+    /* metal-16: every method that names a surface (4 and up) only for a process that holds it; anyone else gets the
+     * unknown-id answer and no state (metal-batch-15 did this for the use counts only) */
     if (s && iosl_holder_method(method) && !iosl_holds(&s->holders, conn_pid(conn))) {
-        LOG("use-count refused method=%llu id=%#x pid=%d (not a holder)\n", (unsigned long long)method, s->id, conn_pid(conn));
+        refused_calls++; LOG_REFUSAL(refused_calls, conn_pid(conn), "call refused method=%llu id=%#x pid=%d n=%llu (not a holder)\n", (unsigned long long)method, s->id, conn_pid(conn), refused_calls);
         err = IOS_NOT_FOUND; s = NULL; goto out;
     }
     switch (method) {
@@ -363,17 +380,29 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
         xpc_dictionary_set_data(r, K_Limits, lim, sizeof(lim));
         break; }
     case 2: {   /* create, or look up by id / mach port */
+        /* a connection without its context (accept ran out of memory) could never give a reference back: it gets none
+         * */
+        if (!xpc_connection_get_context(conn)) { err = IOS_NOT_FOUND; break; }
         uint64_t lid = xpc_dictionary_get_uint64(m, K_LookupID);
         if (!lid) lid = (uint64_t)xpc_dictionary_get_int64(m, K_LookupID);
         mach_port_t mp = xpc_dictionary_copy_mach_send(m, K_MachPort);
         if (lid) { s = by_id((uint32_t)lid);   /* lab 2 C83 (diagnostic): lookup counts by own/other process, every 5 s */
             static uint64_t own, other, last; uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
-            if (peer_pid(conn) == getpid()) own++; else other++;
-            if (now - last > 5000000000ull) { last = now; fprintf(stderr, "linux-display iosurface-remote lookups own=%llu other=%llu\n", (unsigned long long)own, (unsigned long long)other); } }
+            if (peer_pid(conn) == getpid()) own++; else other++;   /* refused lookups included */
+            /* metal-16: by id only for a holder, a global surface, or DisplayHost itself (iosurface_ledger.h); anyone else
+             * gets the unknown-id answer, so ids are no longer a way into another process's surfaces */
+            if (s && !iosl_may_lookup_id(&s->holders, conn_pid(conn), s->global, conn_pid(conn) == getpid())) {
+                refused_lookups++; LOG_REFUSAL(refused_lookups, conn_pid(conn), "lookup refused id=%#x pid=%d n=%llu (not a holder, not global)\n", s->id, conn_pid(conn), refused_lookups); s = NULL; }
+            if (now - last > 5000000000ull) { last = now; fprintf(stderr, "linux-display iosurface-remote lookups own=%llu other=%llu refused=%llu calls-refused=%llu global=%llu\n",
+                (unsigned long long)own, (unsigned long long)other, (unsigned long long)refused_lookups, (unsigned long long)refused_calls, (unsigned long long)globals); } }
         else if (MACH_PORT_VALID(mp)) s = by_port(mp);
         else {
             CFTypeRef props = de_props(m, K_PropertiesDictionary);
-            if (props && CFGetTypeID(props) == CFDictionaryGetTypeID()) { s = surf_new(props); if (s) s->creator = conn_pid(conn); }
+            if (props && CFGetTypeID(props) == CFDictionaryGetTypeID()) {
+                s = surf_new(props);
+                if (s) s->creator = conn_pid(conn);
+                if (s && CFDictionaryGetValue(props, CFSTR("IOSurfaceIsGlobal")) == kCFBooleanTrue) { s->global = 1; globals++; }
+            }
             else {
                 err = IOS_NOT_FOUND;   /* LookupFromMachPort with a null port: the client sends Method alone */
                 { static unsigned bd; if (bd++ < 4) { char *d = xpc_copy_description(m); fprintf(stderr, "linux-display iosurface-remote create-refused %.600s\n", d ? d : "?"); free(d); } }
@@ -383,6 +412,7 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
                        *(uint32_t *)((char *)s->c + 0x54), peer_pid(conn));
         }
         if (MACH_PORT_VALID(mp)) mach_port_deallocate(mach_task_self(), mp);
+        if (s && s->refs == UINT_MAX) s = NULL;   /* the count would wrap */
         if (!s || !s->shmem) { if (!err) err = IOS_NOT_FOUND; s = NULL; break; }
         s->refs++; conn_ref(conn, s, 1);
         xpc_dictionary_set_value(r, K_MemoryObject, s->shmem);
@@ -517,7 +547,7 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
             if (xpc_get_type(ev) == XPC_TYPE_DICTIONARY) handle(c, ev);
             else if (xpc_get_type(ev) == XPC_TYPE_ERROR) {
                 { static unsigned ce; if (ce++ < 16) fprintf(stderr, "linux-display iosurface-remote peer-error %s\n", xpc_dictionary_get_string(ev, XPC_ERROR_KEY_DESCRIPTION) ?: "?"); }
-                conn_gone(c);
+                if (ev == XPC_ERROR_CONNECTION_INVALID) conn_gone(c);   /* only a connection that is really gone */
             }
         });
         xpc_retain(c);

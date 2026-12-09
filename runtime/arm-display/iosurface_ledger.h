@@ -1,10 +1,21 @@
 /* iosurface_ledger.h: which processes hold an IOSurface on com.apple.IOSurface.Remote (iosurface_remote.c, DisplayHost),
- * the plain use count each of them has applied, and the read-only page that tells a holder whether anything else uses it.
+ * who may name a surface at all, the plain use count each holder has applied, and the read-only page that tells a holder
+ * whether anything else uses it.
  *
  * Holders (metal-batch-15): every surface keeps one row per process that holds it: the process's pid and how many server
  * references its connections have on the surface (a create or lookup adds one, a release or the connection going away takes
- * them back). The calls that read or change use counts (15/16 use count +/-, 17 in use, 22/23 category use count +/-, 24/25
- * in use for a category / for any other category, 100 the page) are answered only for a process with a row.
+ * them back).
+ *
+ * Who may name a surface (metal-16, DESIGN-iosurface-boundary.md). Apple's rule: a surface is found by its global id only
+ * when it was made with kIOSurfaceIsGlobal; otherwise it reaches another process only as a mach port (IOSurfaceCreateMachPort
+ * then IOSurfaceLookupFromMachPort, or an XPC object made from that port). Here:
+ *  - lookup by id (method 2 with a LookupID): a process that already holds the surface, any process for a global surface,
+ *    and DisplayHost itself, the compositor (CAShmemImageQueue hands its render server surface ids, as on iOS);
+ *  - lookup by port (method 2 with a MachPort): whoever has the send right, which only a holder can make (method 14);
+ *  - every other method that names a surface (4 and up: lock, state, values, port, use counts 15/16/17/22-25, the page
+ *    IOSL_PAGE_METHOD, ...): holders only;
+ *  - release (3) keeps its own rule in the server: a reference held on the releasing connection.
+ * Before (metal-batch-15) only the use-count methods needed a holder, and any process could become one by looking up any id.
  *
  * Ledger: a row also keeps `applied`, the net plain use count its process has applied (15/16, synchronous or one-way), and
  * its category counts (22/23: category 0 moves the plain half like 15/16, any other category the shared high half). None
@@ -40,10 +51,9 @@
 #define IOSL_APPLIED_MAX 65536u            /* a process's plain count on one surface */
 #define IOSL_ONEWAY_PER_SEC 10000u         /* one-way messages per connection per second; the rest are dropped */
 
-/* the methods that touch use counts: holders only */
-static inline int iosl_holder_method(uint64_t m) {
-    return m == 15 || m == 16 || m == 17 || (m >= 22 && m <= 25) || m == IOSL_PAGE_METHOD;
-}
+/* the methods that name a surface and are not create/lookup (2) or release (3): holders only */
+static inline int iosl_holder_method(uint64_t m) { return m >= 4; }
+
 /* the only methods the server applies without a reply */
 static inline int iosl_oneway_method(uint64_t m) { return m == 15 || m == 16; }
 
@@ -95,6 +105,10 @@ static inline long iosl_ref(struct iosl_holders *h, int pid, long delta, struct 
     }
     r->refs = (uint32_t)refs;
     return refs;
+}
+/* lookup by id: a holder, anyone for a global surface, or DisplayHost (compositor: the caller's pid is the server's own) */
+static inline int iosl_may_lookup_id(const struct iosl_holders *h, int pid, int global, int compositor) {
+    return compositor || global || iosl_holds(h, pid);
 }
 static inline void iosl_free(struct iosl_holders *h) { if (h) { free(h->row); h->row = NULL; h->n = h->cap = 0; } }
 
