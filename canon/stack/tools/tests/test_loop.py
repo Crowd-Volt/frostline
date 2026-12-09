@@ -5,14 +5,11 @@ name them through the installed client without changing the command's own answer
 Run: python3 -m unittest canon/stack/tools/tests/test_loop.py"""
 from _scratch import scratch_dir
 import importlib.util
-import io
 import json
 import os
 import subprocess
 import sys
-import textwrap
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -29,9 +26,6 @@ sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
 import frostline_project as P  # noqa: E402
 sys.argv = _argv
-_cspec = importlib.util.spec_from_file_location('frostline_client_loop', TOOLS_DIR / 'frostline_client_main.py')
-FCL = importlib.util.module_from_spec(_cspec)
-_cspec.loader.exec_module(FCL)
 
 
 def recipe(folder, name, text):
@@ -212,69 +206,6 @@ class Recipes(unittest.TestCase):
         recipe(self.rec, 'ok.yaml', '# fine\n')
         sm = P.summary(self.repo, home=self.home)
         self.assertEqual([r['name'] for r in sm['recipes']], ['ok'])
-
-
-class ClientNote(unittest.TestCase):
-    """`up` and `status` through the installed client: the service's answer is kept, the recipes are added to it"""
-
-    FAKE = textwrap.dedent('''
-        import json, os, sys
-        a = sys.argv[1:]
-        sys.stderr.write('progress on stderr\\n')
-        if os.environ.get('FAKE_HUMAN'):
-            print('+ session ready')
-        else:
-            print('{"ok": true, "note": "an earlier line"}')
-            print(json.dumps({'ok': a[0] != 'up' or 'bad' not in a, 'cmd': a[0], 'state': 'ready'}))
-        sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
-    ''')
-
-    def setUp(self):
-        self.d = Path(scratch_dir(prefix='fl-loop-c-')).resolve()
-        self.fake = self.d / 'fake.py'
-        self.fake.write_text(self.FAKE)
-        self.repo = self.d / 'repo'
-        self.rec = self.repo / '.frostline' / 'recipes'
-        recipe(self.rec, 'open-dj.yaml', '# open the DJ chat\n')
-        self.home = self.d / 'home'
-        self.home.mkdir()
-        self.patches = [
-            mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive, device=None: [sys.executable, '-B', str(self.fake)] + list(args)),
-            mock.patch.dict(os.environ, {'HOME': str(self.home)}),
-        ]
-        for p in self.patches:
-            p.start()
-        self.addCleanup(lambda: [p.stop() for p in reversed(self.patches)])
-
-    def run_note(self, argv, json_out, **env):
-        buf = io.StringIO()
-        with mock.patch.dict(os.environ, env), redirect_stdout(buf):
-            code = FCL.status_as_caller(argv, json_out, False)
-        return code, buf.getvalue()
-
-    def test_json_adds_default_device_to_the_last_line_and_keeps_the_rest(self):
-        code, out = self.run_note(['status'], True)
-        lines = out.splitlines()
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(lines[0]), {'ok': True, 'note': 'an earlier line'})
-        last = json.loads(lines[-1])
-        self.assertEqual((last['ok'], last['state'], last['default_device']), (True, 'ready', None))
-        self.assertNotIn('project', last)
-        self.assertNotIn('recipes', last)
-
-    def test_the_exit_status_and_a_failed_answer_are_the_services(self):
-        code, out = self.run_note(['up', 'bad'], True, FAKE_EXIT='3')
-        self.assertEqual(code, 3)
-        self.assertFalse(json.loads(out.splitlines()[-1])['ok'])
-
-    def test_text_gets_one_line_after_the_answer(self):
-        code, out = self.run_note(['status'], False, FAKE_HUMAN='1')
-        self.assertEqual(out.splitlines()[0], '+ session ready')
-        self.assertEqual(out.splitlines()[-1].strip(), 'Default device  none')
-
-    def test_an_answer_that_is_not_json_is_printed_untouched(self):
-        code, out = self.run_note(['status'], True, FAKE_HUMAN='1')
-        self.assertEqual(out, '+ session ready\n')
 
 
 if __name__ == '__main__':

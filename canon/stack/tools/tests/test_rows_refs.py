@@ -289,15 +289,5 @@ class ResolveAndVerbs(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, 'usage')
 
 
-class ClientAndMcp(unittest.TestCase):
-    def test_client_look_only_does_not_steal_only_value_as_dest(self):
-        C = _load('frostline_client_main')
-        look_val_opts = {'--only', '--labels', '--scale'}
-        for argv, want in ((['look', '--only', 'buttons'], None), (['look', '--only', 'buttons', '/tmp/shot.png'], '/tmp/shot.png')):
-            dest = next((val for _i, opt, val in C._parse_rest(argv[1:], look_val_opts) if opt is None and not val.isdigit()), None)
-            self.assertEqual(dest, want)
-
-
-
 if __name__ == '__main__':
     unittest.main()

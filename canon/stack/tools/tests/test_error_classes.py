@@ -163,14 +163,6 @@ class TheGate(unittest.TestCase):
         with self.assertRaises(ERR.BadErrorResult):
             F.emit({'ok': False, 'cmd': 'x', 'error': 'error', 'message': 'bad'})
 
-    def test_the_service_failed_text_carries_the_services_own_error(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('frostline_client_gate', HERE / 'frostline_client_main.py')
-        client = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(client)
-        self.assertEqual(client.service_reason(b'{"ok":false,"error":"disk","message":"less than 6 GB free"}\n', 9), 'disk less than 6 GB free')
-        self.assertEqual(client.service_reason(b'garbage', 4), 'exit status 4 with no message')
-
 
 class FormerlyGeneric(unittest.TestCase):
     """the sites that said only `error` now say what failed, with the number or name that matters, and what to run"""

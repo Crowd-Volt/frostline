@@ -153,7 +153,7 @@ type products struct {
 }
 
 // resolveProducts finds what the archive is a copy of. The front archives the directory the caller named when it holds an
-// .xctestrun, else the directory beside the file or bundle it named (frostline_client_main.staged_paths): the archive then
+// .xctestrun, else the directory beside the file or bundle it named: the archive then
 // has the named entry at its top, else the archive is the named directory itself.
 func resolveProducts(tree, named string) products {
 	entry := filepath.Join(tree, filepath.Base(named))

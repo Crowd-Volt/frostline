@@ -7,7 +7,6 @@ Run: python3 -m unittest canon/stack/tools/tests/test_r25_typed_errors.py"""
 import contextlib
 import importlib.util
 import io
-import json
 import os
 import sys
 import tempfile
@@ -40,35 +39,6 @@ def run_client(args):
         except SystemExit as e:
             code = e.code
     return code, out.getvalue(), err.getvalue()
-
-
-class Screenshot(unittest.TestCase):
-    def completed(self, rc, out=b'', err=b''):
-        return mock.Mock(returncode=rc, stdout=out, stderr=err)
-
-    def test_the_services_typed_answer_is_kept(self):
-        answer = {'ok': False, 'cmd': 'screenshot', 'error': 'no-session', 'message': 'no app is running', 'next': 'frostline up APP'}
-        with mock.patch.object(FCL.subprocess, 'run', return_value=self.completed(3, json.dumps(answer).encode())):
-            path, err = FCL.fetch_png(False, '/nonexistent/x.png')
-        self.assertIsNone(path)
-        self.assertEqual((err['error'], err['next'], err['exit']), ('no-session', 'frostline up APP', 3))
-
-    def test_a_service_that_printed_no_json_is_tool_failed(self):
-        with mock.patch.object(FCL.subprocess, 'run', return_value=self.completed(1, b'', b'boom\n')):
-            path, err = FCL.fetch_png(False, '/nonexistent/x.png')
-        self.assertEqual((err['error'], err['message'], err['exit']), ('tool-failed', 'boom', 1))
-
-class PushFile(unittest.TestCase):
-    def test_a_missing_source_is_json_when_stdout_is_not_a_terminal(self):
-        flags = {'json': False, 'quiet': False, 'verbose': False}
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {'FROSTLINE_OUTPUT': ''}):
-            rc = FCL.stream_sources(['push-file', 'MyApp', '-'], ['/no/such/seed.json'], flags, False)
-        row = json.loads(out.getvalue().strip().splitlines()[-1])
-        self.assertEqual(rc, 2)
-        self.assertEqual((row['ok'], row['cmd'], row['error']), (False, 'push-file', 'usage'))
-        self.assertIn('/no/such/seed.json', row['message'])
-        self.assertIn('machine frostline runs on', row['next'])
 
 
 class OcrText(unittest.TestCase):

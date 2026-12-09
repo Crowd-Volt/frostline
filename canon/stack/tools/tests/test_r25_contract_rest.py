@@ -16,7 +16,6 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.dont_write_bytecode = True
-import frostline_client as FCL  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
@@ -31,22 +30,6 @@ sys.argv = _argv
 class Stage(unittest.TestCase):
     def test_exit_status_125_is_documented(self):
         self.assertEqual(F.EXIT['stage'], 125)
-
-    def test_staging_failures_have_the_right_class(self):
-        self.assertEqual(FCL.stage_failure(FileNotFoundError(2, 'No such file or directory')), ('usage', 2))
-        self.assertEqual(FCL.stage_failure(FCL.StageBusy('another app input is being staged')), ('busy', 4))
-        self.assertEqual(FCL.stage_failure(OSError('boom')), ('stage', 125))
-
-    def test_a_second_staged_call_at_once_is_busy(self):
-        import fcntl
-        root = Path(tempfile.mkdtemp(dir=_kit.name))
-        holder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        fcntl.flock(holder, fcntl.LOCK_EX)
-        try:
-            with self.assertRaises(FCL.StageBusy):
-                FCL.claim_app_input_slot(root)
-        finally:
-            os.close(holder)
 
 
 class HelpOfHelp(unittest.TestCase):

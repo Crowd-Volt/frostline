@@ -6,13 +6,11 @@ import importlib.util
 import io
 import json
 import os
-import stat
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent.parent
@@ -79,54 +77,39 @@ class DefaultDevice(Base):
 
     def test_there_is_no_default_device_without_a_session(self):
         self.assertIsNone(C.read_default_device())
-        self.assertFalse(C.write_default_device('d2'))
 
-    def test_with_a_session_the_default_is_its_device_until_up_picks_another(self):
+    def test_with_a_session_the_default_is_its_device(self):
         record('abc12345')
         os.environ[SES.ENV] = 'abc12345'
         self.assertEqual(C.read_default_device(), 'a-abc12345')
-        self.assertTrue(C.write_default_device('bob-2'))
-        self.assertEqual(C.read_default_device(), 'bob-2')
-        for bad in ('auto', '../x'):
-            self.assertFalse(C.write_default_device(bad), bad)
-        self.assertEqual(C.read_default_device(), 'bob-2')
 
     def test_two_sessions_of_one_account_never_share_a_default(self):
         record('one')
         record('two')
         os.environ[SES.ENV] = 'one'
-        C.write_default_device('bob-2')
+        self.assertEqual(C.read_default_device(), 'a-one')
         os.environ[SES.ENV] = 'two'
         self.assertEqual(C.read_default_device(), 'a-two')
-        os.environ[SES.ENV] = 'one'
-        self.assertEqual(C.read_default_device(), 'bob-2')
-
-    def test_status_shows_the_sessions_device(self):
-        fake = SimpleNamespace(returncode=0, stdout=b'{"ok":true,"state":"ready","device":"a-x"}\n')
-        buf = io.StringIO()
-        with mock.patch.object(C.subprocess, 'run', return_value=fake), redirect_stdout(buf):
-            C.status_as_caller(['status', '--json'], True, False, default_device='a-x')
-        self.assertEqual(json.loads(buf.getvalue())['default_device'], 'a-x')
 
     def test_precedence_flag_over_env_over_the_sessions_device(self):
+        # gc still runs through this client (no public core route): its hand-over names the device flag > env > session
         seen = []
 
-        def fake_run(argv, **kw):
+        def fake_execve(path, argv, env):
             seen.append(argv)
-            return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"state":"idle"}\n')
+            raise SystemExit(0)
 
         for cli_argv, env_val, want in (
-            (['frostline', 'status', '--json'], None, 'a-sess1'),
-            (['frostline', 'status', '--json'], 'fromenv', 'fromenv'),
-            (['frostline', '--device', 'fromflag', 'status', '--json'], 'fromenv', 'fromflag'),
+            (['frostline', 'gc', '--dry-run', '--json'], None, 'a-sess1'),
+            (['frostline', 'gc', '--dry-run', '--json'], 'fromenv', 'fromenv'),
+            (['frostline', '--device', 'fromflag', 'gc', '--dry-run', '--json'], 'fromenv', 'fromflag'),
         ):
             seen.clear()
             env = {SES.ENV: 'sess1'}
             if env_val is not None:
                 env['FROSTLINE_DEVICE'] = env_val
             with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(sys, 'argv', cli_argv), \
-                 mock.patch.object(C.subprocess, 'run', side_effect=fake_run), \
-                 redirect_stdout(io.StringIO()):
+                 mock.patch.object(C.os, 'execve', side_effect=fake_execve), redirect_stdout(io.StringIO()):
                 if env_val is None:
                     os.environ.pop('FROSTLINE_DEVICE', None)
                 with self.assertRaises(SystemExit) as ex:

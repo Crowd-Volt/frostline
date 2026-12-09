@@ -16,7 +16,6 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import codemode_bridge as bridge  # noqa: E402
-import frostline_client_main as client  # noqa: E402
 from test_codemode_failures import Device  # noqa: E402
 
 
@@ -110,37 +109,6 @@ class MotionHandoff(unittest.TestCase):
         )
         self.assertIn("d.motion.stop()", said["text"])
         self.assertNotIn(os.environ["XDG_STATE_HOME"], said["text"])
-
-
-class StagedExport(unittest.TestCase):
-    def test_an_owner_only_export_is_staged_for_the_reader(self) -> None:
-        """`motion stop` writes with the caller's umask; under 077 every file is owner-only, and the generic staging rule left
-        all of them out ("no motion export in ...")"""
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="fl-export-")))
-        export = root / "before-motion"
-        export.mkdir()
-        old = os.umask(0o077)
-        try:
-            (export / "motion.jsonl").write_text("{}\n")
-            (export / "tree-start.json").write_text("{}")
-            (export / "notes.txt").write_text("private")
-        finally:
-            os.umask(old)
-        stage = root / "stages"
-        stage.mkdir()
-        with (
-            mock.patch.object(client, "team_member", return_value=True),
-            mock.patch.object(client, "stage_root", return_value=stage),
-            mock.patch.object(client, "share_tree"),
-            mock.patch.object(client, "share"),
-            mock.patch.object(client, "snapshot_archive"),
-        ):
-            staged, _ = client.stage_copy(export, motion_export=True)
-        self.assertEqual(
-            sorted(p.name for p in staged.iterdir()),
-            ["motion.jsonl", "tree-start.json"],
-        )
-        self.assertTrue((staged / "motion.jsonl").stat().st_mode & 0o044)
 
 
 if __name__ == "__main__":

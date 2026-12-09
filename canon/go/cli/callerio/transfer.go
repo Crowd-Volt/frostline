@@ -430,7 +430,7 @@ func checkRecordingPath(path string) error {
 	return dir.Close()
 }
 
-// testBase is the folder a test's products are archived from (frostline_client_main.staged_paths): the folder the caller named
+// testBase is the folder a test's products are archived from: the folder the caller named
 // when it holds the .xctestrun, else the folder beside the file or bundle it named.
 func testBase(path string) string {
 	if info, err := os.Stat(path); err == nil && info.IsDir() {

@@ -1413,17 +1413,6 @@
     "ty:index-out-of-bounds": 1,
     "ty:invalid-argument-type": 1
   },
-  "canon/stack/tools/tests/test_flow_staging_security.py": {
-    "ruff:ANN001": 2,
-    "ruff:ANN002": 1,
-    "ruff:ANN003": 1,
-    "ruff:ANN201": 3,
-    "ruff:ANN202": 1,
-    "ruff:E701": 3,
-    "ruff:E702": 18,
-    "ruff:I001": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/tests/test_flow_tap_ready.py": {
     "ruff:ANN001": 9,
     "ruff:ANN201": 6,

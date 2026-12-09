@@ -1,16 +1,8 @@
-"""lab 4 L4-0189 (dogfood 4.34 #1/#2/#3): `frostline report` and `record` through the installed client write the caller's own
-files. The CLI (as the service user) writes into a private stage; the client copies it into the named directory as the caller
-and removes the stage. A directory the caller cannot write is refused up front, naming it, with a next step.
-The sudo hand-over is replaced by a stand-in CLI (no sudo, no service user); the ownership itself follows from the copy being
-made by this process. Run: python3 -m unittest canon/stack/tools/tests/test_client_outputs.py"""
+"""stage_copy: an input the installed client copies as the caller for the service user (`device trust PATH`).
+Run: python3 -m unittest canon/stack/tools/tests/test_client_outputs.py"""
 import importlib.util
-import io
-import json
-import os
 import sys
-import textwrap
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -22,75 +14,18 @@ FCL = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(FCL)
 
-# a stand-in for `sudo -u frostline frostline ...`: motion stop writes frames/ into DIR
-FAKE = textwrap.dedent('''
-    import json, os, sys, time
-    from pathlib import Path
-    a = sys.argv[1:]
-    seen = Path(os.environ['FAKE_SEEN']); seen.write_text(json.dumps(a))
-    os.umask(0)
-    if a[0] == 'flow':
-        flow = Path(a[1])
-        assert (flow.parent / '../visual/_common/launch.yaml').is_file()
-        assert not (flow.parent.parent / 'private.env').exists()
-        assert not (flow.parent.parent / 'app-source.ts').exists()
-        print(json.dumps({'ok': True}))
-    elif a[0] == 'motion' and a[1] == 'stop':
-        d = Path(a[2])
-        (d / 'frames').mkdir(exist_ok=True)
-        (d / 'frames' / '000000.png').write_bytes(b'png')
-        (d / 'take.json').write_text('{}')
-        print(json.dumps({'ok': True, 'cmd': 'motion', 'out': str(d), 'frames': 1}))
-''')
-
-
 class ClientOutputs(unittest.TestCase):
     def setUp(self):
         self.t = Path(scratch_dir(self.addCleanup))
-        self.fake = self.t / 'fake_cli.py'
-        self.fake.write_text(FAKE)
-        self.seen = self.t / 'seen.json'
         self.stages = self.t / 'stages'
         self.stages.mkdir(mode=0o711)
-        os.environ['FAKE_SEEN'] = str(self.seen)
-        self.p = [mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
-                  mock.patch.object(FCL, 'stage_root', lambda: self.stages)]
+        self.p = [mock.patch.object(FCL, 'stage_root', lambda: self.stages)]
         for x in self.p:
             x.start()
 
     def tearDown(self):
         for x in self.p:
             x.stop()
-
-    def run_client(self, raw, cmd):
-        out, err = io.StringIO(), io.StringIO()
-        buf = io.BytesIO()
-        out.buffer = buf
-        with redirect_stdout(out), redirect_stderr(err):
-            rc = FCL.outputs_as_caller(raw, cmd, True, False)
-        return rc, buf.getvalue().decode() + out.getvalue(), err.getvalue()
-
-
-
-    def test_maestro_readable_files_stage_under_restrictive_umask(self):
-        root = self.t / 'flows'
-        root.mkdir()
-        flow = root / 'test.yaml'
-        flow.write_text('appId: example.app\n---\n- launchApp\n')
-        flow.chmod(0o644)
-        private = root / 'private.env'
-        private.write_text('fixture')
-        private.chmod(0o600)
-        old = os.umask(0o077)
-        try:
-            with mock.patch.object(FCL, 'team_member', return_value=True):
-                staged, _ = FCL.stage_copy(root, skip_private=True)
-        finally:
-            os.umask(old)
-        import tarfile
-        with tarfile.open(staged.with_name('flows.fl-input.tar')) as archive:
-            self.assertIn('flows/test.yaml', archive.getnames())
-            self.assertNotIn('flows/private.env', archive.getnames())
 
     def test_an_admin_on_a_box_without_the_users_group_stages_a_snapshot(self) -> None:
         root = self.t / 'products'
@@ -114,43 +49,6 @@ class ClientOutputs(unittest.TestCase):
             staged, _ = FCL.stage_copy(root)
         self.assertTrue((staged / 'id_key').exists())
         self.assertFalse(staged.with_name('products.fl-input.tar').exists())
-
-    def test_a_bare_app_name_survives_an_unsearchable_cwd(self):
-        with mock.patch.object(FCL, 'caller_can_see', side_effect=PermissionError(13, 'cannot search cwd')):
-            self.assertFalse(FCL.caller_app_exists('RegisteredHello'))
-            with self.assertRaises(PermissionError):
-                FCL.caller_app_exists('./Hello.app')
-
-
-
-    def test_motion_stop_lands_in_a_directory_the_service_user_cannot_write(self) -> None:
-        """4.38.8 smoke: `motion stop /home/MEMBER/m` said "cannot write into a log only the administrator can read": the CLI runs as
-        the service user, which cannot make a directory in a member's home. The output is staged: the CLI writes a private
-        stage, this client copies it into DIR as the caller, and the answer names DIR."""
-        dest = self.t / 'home' / 'take-ok'
-        dest.parent.mkdir()
-        rc, out, _ = self.run_client(['motion', 'stop', str(dest)], 'motion')
-        self.assertEqual(rc, 0, out)
-        given = json.loads(self.seen.read_text())
-        self.assertTrue(given[2].startswith(str(self.stages)), given)   # the CLI never wrote DIR itself
-        self.assertEqual((dest / 'frames' / '000000.png').read_bytes(), b'png')
-        self.assertEqual(os.stat(dest / 'take.json').st_uid, os.getuid())
-        self.assertEqual(json.loads(out.strip().splitlines()[-1])['out'], str(dest))
-        self.assertEqual(list(self.stages.iterdir()), [])
-
-    @unittest.skipIf(os.geteuid() == 0, 'root can write anywhere')
-    def test_motion_stop_into_a_directory_the_caller_cannot_write_names_it(self) -> None:
-        dest = self.t / 'ro3'
-        dest.mkdir(mode=0o555)
-        rc, out, _ = self.run_client(['motion', 'stop', str(dest / 'motion')], 'motion')
-        o = json.loads(out.strip().splitlines()[-1])
-        self.assertEqual((rc, o['error']), (2, 'permission'))
-        self.assertIn(str(dest), o['message'])
-        self.assertIn('frostline motion stop /tmp/motion', o['next'])
-        self.assertFalse(self.seen.exists())
-
-
-
 
 
 if __name__ == '__main__':
