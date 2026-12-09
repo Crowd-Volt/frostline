@@ -71,7 +71,7 @@ func (app *frontend) contextVersion(ctx context.Context, caller remoteCaller, rc
 	if err != nil {
 		return writeFailure(app.stderr, err)
 	}
-	box := remote.DisplayNameSoon(ctx, &rc.Context, view.JSON)
+	box := remote.DisplayNameSoon(ctx, &rc.Context, view)
 	front := render.Front{Target: string(build.Target), SHA256: build.Digest.String()}
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "version", Args: json.RawMessage("{}"),

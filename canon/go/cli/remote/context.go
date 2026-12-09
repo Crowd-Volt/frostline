@@ -25,6 +25,7 @@ import (
 
 	"frostline/api/https"
 	"frostline/internal/strictjson"
+	"frostline/render"
 )
 
 var (
@@ -405,13 +406,14 @@ var lookupAddr = net.DefaultResolver.LookupAddr
 
 // BoxName is what to call the box at rawURL: its host when that is a name; for an address, the first label of the name
 // reverse DNS gives it (a tailnet's MagicDNS answers 100.x addresses with the machine's name) within half a second; else the
-// address itself, or "" for an IPv6 literal, as HostName. A loopback address (an ssh tunnel) keeps its address.
+// address itself, or "" for an IPv6 literal, as HostName. The name is lowercased: DNS names ignore case, and so does the
+// context store on a Mac. A loopback address (an ssh tunnel) keeps its address.
 func BoxName(ctx context.Context, rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return ""
 	}
-	host := HostName(rawURL)
+	host := strings.ToLower(HostName(rawURL))
 	ip := net.ParseIP(u.Hostname())
 	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
 		return host
@@ -422,7 +424,7 @@ func BoxName(ctx context.Context, rawURL string) string {
 	if err != nil || len(names) == 0 {
 		return host
 	}
-	label, _, _ := strings.Cut(strings.TrimSuffix(names[0], "."), ".")
+	label, _, _ := strings.Cut(strings.ToLower(strings.TrimSuffix(names[0], ".")), ".")
 	if !nameRE.MatchString(label) || net.ParseIP(label) != nil {
 		return host
 	}
@@ -441,11 +443,11 @@ func DisplayName(ctx context.Context, c *Context) string {
 	return c.Name
 }
 
-// DisplayNameSoon starts DisplayName and hands its answer over the channel, so the lookup runs beside a call to the box. With
-// skip (a JSON answer, which shows no name) there is no lookup and the answer is the context's name.
-func DisplayNameSoon(ctx context.Context, c *Context, skip bool) <-chan string {
+// DisplayNameSoon starts DisplayName and hands its answer over the channel, so the lookup runs beside a call to the box. For a
+// view that shows no name (JSON, the licence) there is no lookup and the answer is the context's name.
+func DisplayNameSoon(ctx context.Context, c *Context, view render.VersionView) <-chan string {
 	name := make(chan string, 1)
-	if skip {
+	if view.JSON || view.Licence {
 		name <- c.Name
 		return name
 	}
@@ -454,16 +456,21 @@ func DisplayNameSoon(ctx context.Context, c *Context, skip bool) <-chan string {
 }
 
 // DefaultName is the name a login gives a context it was not told to name: BoxName's, unless that name came from reverse DNS
-// and another box's context already has it (two tailnets can both have a "box"); then the address, as HostName.
+// and another box's context already has it in any case (two tailnets can both have a "box", and the store on a Mac ignores
+// case); then the address, as HostName. The same box's context keeps the name it has.
 func (s *Store) DefaultName(ctx context.Context, rawURL string) string {
-	name, host := BoxName(ctx, rawURL), HostName(rawURL)
+	name, host := BoxName(ctx, rawURL), strings.ToLower(HostName(rawURL))
 	if name == host {
 		return name
 	}
 	list, _, err := s.List()
 	for _, c := range list {
-		if c.Name == name && c.URL != rawURL {
+		switch {
+		case !strings.EqualFold(c.Name, name): // the store on a Mac ignores case: Box and box are one file
+		case c.URL != rawURL:
 			return host
+		default:
+			return c.Name // the same box keeps the name it has, as current names it
 		}
 	}
 	if err != nil {

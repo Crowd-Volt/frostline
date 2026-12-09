@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"frostline/render"
 )
 
 const pin = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
@@ -224,12 +226,15 @@ func TestBoxNameAndDisplayName(t *testing.T) {
 			return []string{"team-box.tail1234.ts.net."}, nil
 		case "100.64.0.9":
 			return []string{"-bad-.ts.net."}, nil
+		case "100.64.0.10":
+			return []string{"Studio-Box.tail1234.ts.net."}, nil
 		}
 		return nil, errors.New("no PTR")
 	}
 	for in, want := range map[string]string{
 		"https://100.64.7.51:7401": "team-box",
 		"https://100.64.0.9:7401":    "100.64.0.9",
+		"https://100.64.0.10:7401":   "studio-box", // REV-2429 nit 2: the store on a Mac is case-insensitive
 		"https://192.0.2.5:7401":      "192.0.2.5",
 		"https://127.0.0.1:7401":     "127.0.0.1",
 		"https://box.example:7401":   "box.example",
@@ -253,7 +258,7 @@ func TestBoxNameAndDisplayName(t *testing.T) {
 
 // REV-2429 S1: two tailnets can both have a machine named "box". A login that names its context by reverse DNS must not
 // replace another box's context of that name: it falls back to the address. A tunnelled address-named context whose lookup
-// fails keeps its own name, and a JSON version call does no lookup.
+// fails keeps its own name, and a version call that shows no name (JSON, the licence) does no lookup.
 func TestDefaultNameNeverTakesAnotherBoxsContext(t *testing.T) {
 	saved := lookupAddr
 	t.Cleanup(func() { lookupAddr = saved })
@@ -279,17 +284,33 @@ func TestDefaultNameNeverTakesAnotherBoxsContext(t *testing.T) {
 	if got := s.DefaultName(t.Context(), second); got != "100.64.0.2" {
 		t.Errorf("another box named box: %q", got)
 	}
-	if got := s.DefaultName(t.Context(), "https://box.example:7401"); got != "box.example" {
+	if got := s.DefaultName(t.Context(), "https://Box.Example:7401"); got != "box.example" {
 		t.Errorf("a named host: %q", got)
+	}
+	// REV-2479: on a Mac the store ignores case, so Box.json is box.json. A context named Box by hand (or by #2429's BoxName,
+	// which kept the case) is another box's "box"; the same box's Studio-Box keeps that name, which current still names.
+	if err := s.Remove("box"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(&Context{Name: "Box", URL: first, Pin: pin}, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DefaultName(t.Context(), second); got != "100.64.0.2" {
+		t.Errorf("another box's Box: %q", got)
+	}
+	if got := s.DefaultName(t.Context(), first); got != "Box" {
+		t.Errorf("the same box's Box: %q", got)
 	}
 	if got := DisplayName(t.Context(), &Context{Name: "100.64.7.51", URL: "https://127.0.0.1:7401"}); got != "100.64.7.51" {
 		t.Errorf("a tunnelled context: %q", got)
 	}
 	asked = 0
-	if got := <-DisplayNameSoon(t.Context(), &Context{Name: "100.64.0.1", URL: first}, true); got != "100.64.0.1" || asked != 0 {
-		t.Errorf("skip: %q after %d lookups", got, asked)
+	for _, view := range []render.VersionView{{JSON: true}, {Licence: true}, {JSON: true, Licence: true}} { // REV-2429 nit 1
+		if got := <-DisplayNameSoon(t.Context(), &Context{Name: "100.64.0.1", URL: first}, view); got != "100.64.0.1" || asked != 0 {
+			t.Errorf("%+v shows no name: %q after %d lookups", view, got, asked)
+		}
 	}
-	if got := <-DisplayNameSoon(t.Context(), &Context{Name: "100.64.0.1", URL: first}, false); got != "box" {
+	if got := <-DisplayNameSoon(t.Context(), &Context{Name: "100.64.0.1", URL: first}, render.VersionView{}); got != "box" {
 		t.Errorf("soon: %q", got)
 	}
 	c := &Context{Name: "box", URL: first}

@@ -168,7 +168,7 @@ func installIn(t *testing.T, home, shell string, script []byte, inv *remote.Invi
 	}
 	cmd := exec.CommandContext(t.Context(), shell, append([]string{"-s", "--", inv.String()}, more...)...) // #nosec G204 -- the test runs the installer under sh
 	cmd.Stdin = bytes.NewReader(script)
-	cmd.Env = []string{"HOME=" + home, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
+	cmd.Env = []string{"HOME=" + home, "SHELL=/bin/bash", "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
 	out, err := cmd.CombinedOutput()
 	return home, string(out), err
 }
@@ -204,6 +204,10 @@ func TestInstallPicks(t *testing.T) {
 			}
 			if got, gerr := os.ReadFile(filepath.Join(home, ".local", "bin", "frostline")); gerr != nil || !bytes.Equal(got, fronts[laptop.want]) { //nolint:gosec // a test home
 				t.Fatalf("installed %q: %v", got, gerr)
+			}
+			// REV-2429 nit 3: bash on a Mac starts as a login shell, which reads ~/.bash_profile, not ~/.bashrc
+			if rc := map[string]string{"Linux": "/.bashrc:", "Darwin": "/.bash_profile:"}[laptop.system]; !strings.Contains(out, rc) {
+				t.Errorf("the PATH note names the wrong file (want %s):\n%s", rc, out)
 			}
 		})
 	}

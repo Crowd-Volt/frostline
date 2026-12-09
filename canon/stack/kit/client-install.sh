@@ -120,7 +120,11 @@ printf '\nfrostline is installed at %s/frostline. Next:\n' "$dest"
 printf '  %s mcp install --device NAME   give the agents on this machine a device named NAME (then restart them)\n' "$fl"
 printf '  %s up settings                 a first device, with no build of your own\n' "$fl"
 printf '  %s help                        what runs from this machine\n' "$fl"
-case ${SHELL:-} in */zsh) rc="$HOME/.zshrc" ;; */bash) rc="$HOME/.bashrc" ;; *) rc="your shell's startup file" ;; esac
+# bash on a Mac starts as a login shell (Terminal), which reads ~/.bash_profile and not ~/.bashrc
+case ${SHELL:-}/$os in
+*/zsh/*) rc="$HOME/.zshrc" ;; */bash/darwin) rc="$HOME/.bash_profile" ;; */bash/*) rc="$HOME/.bashrc" ;;
+*) rc="your shell's startup file" ;;
+esac
 [ "$fl" = frostline ] || printf 'note: %s is not on your PATH; add it in %s: export PATH="%s:$PATH"\n' "$dest" "$rc" "$dest" >&2
 }
 main "$@"

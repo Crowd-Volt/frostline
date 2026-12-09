@@ -39,8 +39,8 @@ AGENT_NAMES = ('SKILL.md', 'AGENTS.md')
 INTERNAL = re.compile(
     r'\blabs? \d|\bthe labs\b|\bL\d-\d{3,4}\b|\b[CDP]\d{3}\b|\bcanon(?!ical)|LAUNCH\.lock|DisplayHost|darlingserver|\bDarling\b|\bmldr\b'
     r'|bgcache|\bdserver\b|\bnotifyd\b|\btccd\b|\bpkd\b|\bobserver\b|valtools|dogfood|DOGFOOD')
-# the two places the release train's name is what the user really types or reads: the installer and kit file names, and the
-# line `frostline --version` prints
+# the places the release train's name is what the user really types or reads: the installer and kit file names, and the
+# release written as `canon N` or (canon N), as the box's `version --json` names it
 _ALLOWED = re.compile(r'install-canon4?[\w.]*|frostline-kit-canon[\w.]*|`canon \d[\d.]*`|\(canon \d[\d.]*\)')
 
 
