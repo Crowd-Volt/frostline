@@ -33,6 +33,7 @@ probes=(
     run_stack_pool_test.sh
     run_sigexc_noserver_test.sh
     run_linux_ucontext_test.sh
+    run_getentropy_errors_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

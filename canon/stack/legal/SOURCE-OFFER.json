@@ -377,6 +377,12 @@
    "licence": "GPL-3.0"
   },
   {
+   "patch": "D323",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "698d82ebb7440d70772b0e0088b046432811bd2b",
+   "licence": "GPL-3.0"
+  },
+  {
    "patch": "D327",
    "repository": "darlinghq/darling-libkqueue",
    "commit": "799ee221273d0c4720716f86e042a3ac38174049",

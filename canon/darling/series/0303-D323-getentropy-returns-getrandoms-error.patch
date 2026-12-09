@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 22:54:46 +0000
+Subject: [PATCH] fix(xnu-emulation): getentropy returns getrandom's error
+ instead of success (D323)
+
+sys_getentropy kept getrandom()'s result in an int and compared it with the unsigned size. A negative errno became a
+huge unsigned value, so the short-read check `ret < size` was false and getentropy() returned 0 with the caller's
+buffer unfilled: a bad buffer (EFAULT) or an interrupted call (EINTR) passed as success, and the caller used
+whatever was in the buffer as entropy (upstream names arc4random()'s seeding as the caller that matters).
+The result is now a long; a negative one returns the converted errno, and only a count is compared with the size
+(a short read still fails with EIO).
+
+Evidence: host test run_getentropy_errors_test.sh (the tree's getentropy.c against its own headers; linux_syscall()
+makes the real getrandom call, or returns a scripted result for EINTR and a short read), two runs per arm, MEASURED:
+before, getentropy((void *)1, 16) returned 0 (want -EFAULT), and scripted EINTR and ENOSYS returned 0; after, PASS.
+
+Origin: darlinghq/darling-xnu 698d82eb (Cristian Magherusan-Stanciu, 2026-12-07), same change.
+---
+ .../src/xnu_syscall/bsd/impl/misc/getentropy.c         | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getentropy.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getentropy.c
+index c8ef6ff..caacc2f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getentropy.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getentropy.c
+@@ -9,13 +9,15 @@
+ 
+ long sys_getentropy(void* buf, unsigned long size)
+ {
+-	int ret;
++	long ret = LINUX_SYSCALL(__NR_getrandom, buf, size, 0);
+ 
+-	ret = LINUX_SYSCALL(__NR_getrandom, buf, size, 0);
++	// D323: ret is a count or a negative errno. Test the sign before comparing with the unsigned size: an int errno
++	// compared with size became a huge unsigned value, so a failed getrandom (EFAULT, EINTR) returned 0 with the
++	// buffer unfilled.
+ 	if (ret < 0)
+-		ret = errno_linux_to_bsd(ret);
++		return errno_linux_to_bsd(ret);
+ 
+-	if (ret < size)
++	if ((unsigned long) ret < size)
+ 		return -EIO;
+ 
+ 	return 0;
+-- 
+2.43.0
+
