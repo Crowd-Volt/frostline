@@ -40,7 +40,13 @@ def wait_for_launch_stop(
 
 
 def read_bounded(path, limit):
-    with Path(path).open('rb') as stream:
+    """LIMIT bytes of a regular, singly linked file; the run's result.json is device-rewritable, so its last component is
+    never followed and a FIFO never blocks, and the checks are on the fd that is read"""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError('inspection path is not a plain file')
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise ValueError('inspection limit exceeded')

@@ -309,16 +309,10 @@ def helper_stderr_line(folder, error='', cap=320, skip=('stderr.log', 'app.stder
     flat = re.sub(r'[^a-z0-9]', '', (error or '').lower())
     files.sort(key=lambda n: 0 if re.sub(r'[^a-z0-9]', '', n[:-len('.stderr')].lower()) in flat else 1)
     looks = re.compile(r'error|usage:|traceback|refus|denied|failed|cannot|invalid|no such|not found|exception', re.I)
+    import frostline_runs as FRU  # the app run is a guest write root: no link (SEC-2516 F2), no FIFO, bounded
     for i, name in enumerate(files):
         path = os.path.join(folder, name)
-        try:
-            with open(path, 'rb') as f:
-                f.seek(0, 2)
-                size = f.tell()
-                f.seek(max(0, size - 65536))
-                tail = f.read().decode('utf-8', 'replace')
-        except OSError:
-            continue
+        tail = FRU.read_guest_file(path, 65536, tail=True).decode('utf-8', 'replace')
         rows = [l.strip() for l in tail.splitlines() if l.strip()]
         if not rows:
             continue

@@ -191,11 +191,8 @@ def _variant_scale(variant):
 def _read_result_json(app_run):
     if not app_run:
         return None
-    try:
-        obj = json.loads((Path(app_run) / 'result.json').read_text())
-        return obj if isinstance(obj, dict) else None
-    except (OSError, ValueError):
-        return None
+    import frostline_runs as FRU
+    return FRU.read_guest_json(Path(app_run) / 'result.json')   # device-rewritable: no link, no FIFO, bounded
 
 
 def read_run_device(s, devices=None, default=DEFAULT_SCREEN):

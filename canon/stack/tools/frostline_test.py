@@ -862,9 +862,13 @@ def configure(cfg, skip_file):
     return cfg
 
 
+TEST_LOG_MAX = 32 << 20   # each of the app's stdout.log and stderr.log, from its end (gc keeps 16 MiB of a finished one)
+
+
 def logs(app_run):
-    return unglue(''.join((Path(app_run) / n).read_text(errors='replace') for n in ('stdout.log', 'stderr.log')
-                          if (Path(app_run) / n).exists()))
+    import frostline_runs as FRU  # the app's own logs: no link, no FIFO, bounded (SEC-2516 F3)
+    return unglue(''.join(FRU.read_guest_file(Path(app_run) / n, TEST_LOG_MAX, tail=True).decode('utf-8', 'replace')
+                          for n in ('stdout.log', 'stderr.log')))
 
 
 def st_seen(txt):

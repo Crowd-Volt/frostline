@@ -285,6 +285,30 @@ if FIXTURE is not None:
 
 def known_name(digest, raw):
     return KNOWN.get(digest) or (KNOWN_BODY.get(hashlib.sha256(raw[BODY_ROWS * FRAME_W * 4:]).hexdigest()) if FRAME_W == 402 else None)
+
+
+def _open_guest_stderr(path: str):  # noqa: ANN202 - returns a binary file object or None; ty infers it from the body
+    """Open the app's own stderr.log for the monitor, refusing a guest symlink (O_NOFOLLOW) and never blocking on a guest
+    FIFO (O_NONBLOCK); a regular file only. Returns a binary file object (whose .name is `path`, which the resume state
+    persists as stderr_path) or None. Self-contained: the monitor runs on the device without pulling frostline_runs'
+    imports into its hot loop."""
+    import stat as _stat
+
+    def _opener(p: str, flags: int) -> int:
+        return os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        f = open(path, 'rb', opener=_opener)   # name stays the path (fdopen would make .name the fd number)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(f.fileno())
+        if not _stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.stat(os.path.dirname(path) or '.').st_uid:   # as adapters/guest
+            f.close()
+            return None
+    except OSError:
+        f.close()
+        return None
+    return f
 stderr = None
 
 
@@ -623,10 +647,11 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         # A device (FROSTLINE_DEVICE) uses only its own run; solo falls back to the newest run as before.
         cand = own_stderr()
         if cand is not None:
-            stderr = cand.open('rb')
-            stderr_own = True
-            _watch_stderr(cand)
-            emit(event='stderr-open', path=str(cand), own=True)
+            stderr = _open_guest_stderr(cand)
+            if stderr is not None:
+                stderr_own = True
+                _watch_stderr(cand)
+                emit(event='stderr-open', path=str(cand), own=True)
     elif not stderr_own:
         # canon4.19 r1: a run picked by the newest-run fallback below is provisional. MEASURED (valtools/c419/monrace.sh, and the
         # canon4.18 VMs r1/r4/r5): the background cache build's run, named within 2 s of this monitor's start while its own
@@ -635,13 +660,15 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         # names its own run, switch to it and forget what the other run's lines said.
         cand = own_stderr()
         if cand is not None and str(cand) != stderr.name:
-            stderr.close()
-            stderr = cand.open('rb')
-            stderr_own = True
-            _watch_stderr(cand)
-            stderr_offset = 0; pending = b''; count_pending = b''; diag_total = 0; reply_total = 0
-            markers_seen.clear(); eval_at = None; ui_first = None; ui_first_hash = None
-            emit(event='stderr-open', path=str(cand), own=True, switched=True)
+            new = _open_guest_stderr(cand)
+            if new is not None:
+                stderr.close()
+                stderr = new
+                stderr_own = True
+                _watch_stderr(cand)
+                stderr_offset = 0; pending = b''; count_pending = b''; diag_total = 0; reply_total = 0
+                markers_seen.clear(); eval_at = None; ui_first = None; ui_first_hash = None
+                emit(event='stderr-open', path=str(cand), own=True, switched=True)
     if stderr is None and not os.environ.get('FROSTLINE_DEVICE') and not (OUT / 'launch.stdout').is_file():
         # canon4.9 H11: the runner starts after this monitor (run.sh), so its run directory is named at or after T0. The old
         # T0 - 60 s window picked the previous launch's stderr when launches follow each other within a minute (down is
@@ -655,8 +682,8 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         if runs:
             newest = max(runs, key=lambda p: p.name)
             cand = newest / 'stderr.log'
-            if cand.is_file():
-                stderr = cand.open('rb')
+            stderr = _open_guest_stderr(cand)   # None for a non-regular (guest symlink/FIFO) stderr.log
+            if stderr is not None:
                 _watch_stderr(cand)
                 emit(event='stderr-open', path=str(cand))
     drain_stderr()

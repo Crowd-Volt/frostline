@@ -12,10 +12,13 @@ and prints it: the caller needs no sudo and no path.
 Everything printed from a log goes through the report's scrubber (frostline_scrub.scrub_bytes): known secret values,
 token shapes, key=value secrets and the text of secure fields (frostline-text-cmd after=...) are replaced before a line
 leaves this process. Nothing here writes into a run record."""
+import errno
 import json
 import os
 import re
 import signal
+import stat
+import sys
 import time
 from pathlib import Path
 
@@ -25,6 +28,119 @@ SCRUB_MAX = 65536   # a line is scrubbed whole (up to this) and cut to LINE_MAX 
 REDACTED = '<redacted>'
 SERVICE_NAME = re.compile(r'[A-Za-z0-9_.+-]{1,120}')
 RENDERER_RX = re.compile(rb'(?i)^[^\n]*(?:lavapipe|llvmpipe|vulkan (?:device|driver)|physical device|indium[^\n]{0,40}device)[^\n]*$', re.M)
+
+
+GUEST_JSON_MAX = 8 << 20   # result.json and other device-rewritable JSON
+
+
+def _guest_anchor():
+    """the state root's two spellings (as configured, resolved): the host-owned folder guest paths are resolved beneath.
+    From FROSTLINE_STATE, which frostline_config.resolve() exports in every entry point; () without it."""
+    root = os.environ.get('FROSTLINE_STATE')
+    if not root:
+        return ()
+    root = os.path.normpath(root)
+    return (root, os.path.realpath(root))
+
+
+def _open_guest(path, anchor):
+    """(fd, None) for an acceptable guest file, (None, None) when it is missing, (None, why) when it is refused"""
+    import frostline_openat as FOA
+    p = os.path.normpath(str(path))
+    roots = _guest_anchor() if anchor is None else (os.path.normpath(str(anchor)),)
+    base = next((r for r in roots if p.startswith(r.rstrip('/') + '/')), None)
+    parent, name = os.path.split(p)
+    try:
+        if base:   # every folder below the anchor without a link (openat2 RESOLVE_BENEATH|NO_SYMLINKS, else one O_NOFOLLOW each)
+            afd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                dfd = FOA.open_beneath(afd, os.path.relpath(parent, base), os.O_PATH | os.O_DIRECTORY)
+            finally:
+                os.close(afd)
+        else:
+            dfd = os.open(parent or '.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            uid = os.fstat(dfd).st_uid
+            fd = FOA.open_beneath(dfd, name, os.O_RDONLY | os.O_NONBLOCK)
+        finally:
+            os.close(dfd)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return None, None
+        return None, _refused(p, {errno.ELOOP: 'a symbolic link', errno.ENOTDIR: 'below a file that is not a folder',
+                                  errno.EXDEV: 'outside its folder'}.get(e.errno, errno.errorcode.get(e.errno or 0, 'unreadable')))
+    try:
+        st = os.fstat(fd)
+        why = ('a FIFO' if stat.S_ISFIFO(st.st_mode) else 'a folder' if stat.S_ISDIR(st.st_mode) else
+               'not a regular file' if not stat.S_ISREG(st.st_mode) else
+               'hard-linked (%d links)' % st.st_nlink if st.st_nlink != 1 else
+               'owned by uid %d' % st.st_uid if st.st_uid != uid else None)
+    except OSError:
+        why = 'unreadable'
+    if why is None:
+        return fd, None
+    os.close(fd)
+    return None, _refused(p, why)
+
+
+_REFUSED = set()
+
+
+def _refused(p, why):
+    """one stderr line (the core's journal, or the CLI's stderr) per refused name and reason in this process; no content"""
+    if why and (p, why) not in _REFUSED:
+        _REFUSED.add((p, why))
+        print('frostline: refused guest file %s: it is %s' % (p, why), file=sys.stderr)
+    return why
+
+
+def open_guest_file(path, *, anchor=None):
+    """An fd on a file an untrusted guest can create or swap (its stderr/stdout/JS logs, result.json, frames receipts), or
+    None. Like the Go core's adapters/guest, through frostline_openat.open_beneath: below the anchor (the state root unless
+    given; its own path may hold links) no component may be a link, so neither the file nor a parent folder the guest
+    swapped (run/p/frames) is followed; O_NONBLOCK so a FIFO never blocks; then fstat on that fd: a regular file with one
+    link, owned by its folder's owner. Outside the anchor only the last component is checked. The caller pread/close it."""
+    return _open_guest(path, anchor)[0]
+
+
+def guest_file_refusal(path, *, anchor=None):
+    """why open_guest_file refuses PATH ('a symbolic link', 'a FIFO', 'hard-linked (2 links)', ...), or None when it is
+    missing or acceptable: a short reason for the run's log, never the link's target"""
+    fd, why = _open_guest(path, anchor)
+    if fd is not None:
+        os.close(fd)
+    return why
+
+
+def read_guest_json(path, limit=GUEST_JSON_MAX):
+    """a device-rewritable JSON object (RUN/result.json) through read_guest_file; None if missing, refused, over LIMIT,
+    not JSON or not an object"""
+    raw = read_guest_file(path, limit + 1)
+    if not raw or len(raw) > limit:
+        return None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def read_guest_file(path, limit, *, tail=False, anchor=None):
+    """Up to `limit` bytes of a guest-writable file through open_guest_file: b'' for a symlink (of the file or a parent),
+    FIFO, directory, device, hard link, foreign file, missing file or any error, so a guest cannot leak a host file by name
+    nor hang or OOM the reader. `tail=True` reads the last `limit` bytes; the read is bounded by `limit` whatever the size."""
+    fd = open_guest_file(path, anchor=anchor)
+    if fd is None:
+        return b''
+    try:
+        size = os.fstat(fd).st_size
+        start = max(0, size - limit) if tail else 0
+        want = min(limit, size - start)
+        return os.pread(fd, want, start) if want > 0 else b''
+    except OSError:
+        return b''
+    finally:
+        os.close(fd)
 
 
 def _json(path):
@@ -187,9 +303,8 @@ def _renderer(app_run, scrub=None):
     """the renderer device line of a run with a Metal layer (GPU or lavapipe), from the head of the app's stderr, scrubbed
     like every other log line"""
     try:
-        with open(Path(app_run) / 'stderr.log', 'rb') as f:
-            head = f.read(2 << 20)
-    except (OSError, TypeError):
+        head = read_guest_file(Path(app_run) / 'stderr.log', 2 << 20)
+    except TypeError:
         return None
     m = RENDERER_RX.search(head)
     if not m:
@@ -204,9 +319,9 @@ def _log_files(run_dir, app_run, frames):
     out = {}
     for key, p in (('native', app_run and Path(app_run) / 'stderr.log'), ('app-stdout', app_run and Path(app_run) / 'stdout.log'),
                    ('js', frames and Path(frames) / 'frostline-js-console.log'), ('launcher', Path(run_dir) / 'run-sh.log')):
-        try:
-            if p and p.is_file():
-                out[key] = {'bytes': p.stat().st_size}
+        try:   # lstat, not is_file: a guest symlink at a log name must not have its target's size reported
+            if p and stat.S_ISREG(os.lstat(p).st_mode):
+                out[key] = {'bytes': os.lstat(p).st_size}
         except OSError:
             pass
     sv = services(run_dir, frames)
@@ -218,7 +333,7 @@ def _log_files(run_dir, app_run, frames):
 def server_death(app_run):
     """tooling lane r6 (lab 3 v141): the runner's record of a darlingserver that died under the app (RUN/result.json key
     `server_death`), or None: no record, the server lived, or it went down in a `frostline down` (teardown)."""
-    d = (_json(Path(app_run) / 'result.json') or {}).get('server_death') if app_run else None
+    d = (read_guest_json(Path(app_run) / 'result.json') or {}).get('server_death') if app_run else None
     return d if isinstance(d, dict) and not d.get('teardown') else None
 
 
@@ -309,9 +424,9 @@ def below_session(s, pid):
 def dead_app_pid(s):
     if not s.get('frames'):
         return None
-    try:
-        pid = int((Path(s['frames']) / 'client-pid.txt').read_text())
-    except (OSError, ValueError):
+    try:   # the receipt is guest/device-written: no symlink into the host namespace, no block on a FIFO
+        pid = int(read_guest_file(Path(s['frames']) / 'client-pid.txt', 64))
+    except ValueError:
         return None
     if pid <= 1:
         return None
@@ -333,11 +448,12 @@ def app_exit(s, pid, scrub=None):
     known = 'exit_status' in exit_ or 'exit_signal' in exit_
     if not s.get('app_run') or (known and 'killed_by' in exit_):
         return exit_
-    try:
-        with (Path(s['app_run']) / 'stderr.log').open('rb') as log:
-            log.seek(max(0, os.fstat(log.fileno()).st_size - (128 << 10)))
-            raw = log.read(128 << 10)
-    except OSError:
+    log = Path(s['app_run']) / 'stderr.log'
+    raw = read_guest_file(log, 128 << 10, tail=True)   # a guest symlink/FIFO reads as empty
+    if not raw:   # no receipt, and no host file leaked into log_tail: an empty log keeps [], a refused one says so
+        why = guest_file_refusal(log)
+        if scrub and (why or os.path.lexists(log)):
+            exit_['log_tail'] = ['stderr.log not read: it is %s' % why] if why else []
         return exit_
     k = watchdog_kill(raw)
     if k:
@@ -402,8 +518,7 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
     first = _first_call(run_dir) or {}
     res0 = first.get('result') if isinstance(first.get('result'), dict) else {}
     app_run = s.get('app_run')
-    result = _json(Path(app_run) / 'result.json') if app_run else None
-    result = result if isinstance(result, dict) else {}
+    result = (read_guest_json(Path(app_run) / 'result.json') if app_run else None) or {}
     app = s.get('app') or res0.get('app') or {}
     src = os.path.basename(str(app.get('source') or '').rstrip('/'))
     state = s.get('state')
@@ -581,8 +696,11 @@ def limit_log_files(run_dir, app_run=None, frames=None):
 def _scan_limit_file(path, start, budget):
     """the limit lines of one file from byte `start`: (rows, the offset to go on from, bytes read)"""
     rows, pos, used = [], start, 0
+    fd = open_guest_file(path)   # no TOCTOU follow of a symlink swapped in after take()'s lstat; a FIFO never blocks
+    if fd is None:
+        return rows, pos, used
     try:
-        with open(path, 'rb') as f:
+        with os.fdopen(fd, 'rb') as f:
             f.seek(start)
             carry = b''
             while used < budget:
@@ -704,7 +822,7 @@ def _cgroup_module():
 def recorded_cgroup(path):
     """the `cgroup` record of a result.json or unit-cgroup.json: None when the file is missing, not JSON, or JSON
     that is not an object (a list or a string must not break `run show`, `status` or `doctor`)"""
-    rec = _json(path)
+    rec = read_guest_json(path) if os.path.basename(str(path)) == 'result.json' else _json(path)   # result.json: device-rewritable
     return rec.get('cgroup') if isinstance(rec, dict) else None
 
 
@@ -801,11 +919,10 @@ def keep_helper_logs(app_run, dest):
     """copy the last HELPER_LOG_CAP bytes of each helper log into DEST (RUN/frames-logs), 0600 -> the names kept"""
     kept = []
     for name, p in sorted(helper_logs(app_run).items()):
+        data = read_guest_file(p, HELPER_LOG_CAP, tail=True)   # SEC-2516 F4: from the fd that was checked, never reopened by name
+        if not data:
+            continue
         try:
-            with open(p, 'rb') as f:
-                f.seek(0, os.SEEK_END)
-                f.seek(max(0, f.tell() - HELPER_LOG_CAP))
-                data = f.read()
             Path(dest).mkdir(parents=True, exist_ok=True)
             fd = os.open(str(Path(dest) / (name + '.stderr')), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'wb') as f:
