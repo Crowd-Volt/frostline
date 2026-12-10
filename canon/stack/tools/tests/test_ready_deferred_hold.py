@@ -274,6 +274,56 @@ class PresentedDeferredContent(unittest.TestCase):
         self.poll(103, self.home)
         self.assertEqual(self.watch.reason, "no-baseline")
 
+    def test_a_relaunch_that_saw_its_launch_confirms_past_its_own_first_frame(
+        self,
+    ) -> None:
+        # density-5 R2.3: a relaunch has no launch record; every React Native relaunch waited out the 3 s deadline (no-baseline)
+        self.watch.s["relaunches"] = [{"generation": 2}]
+        self.poll(
+            100.0, None
+        )  # nothing presented yet: the watch is there before the launch draws
+        self.poll(100.25, self.splash)
+        self.poll(101.0, self.splash, self.mount + self.candidate)
+        self.poll(101.25, self.home)
+        self.poll(101.5, self.home)
+        self.poll(101.75, self.home)
+        self.assertIsNone(self.watch.ready())
+        self.poll(102.0, self.home)
+        self.assertEqual(self.watch.ready(), 102.0)
+        self.assertEqual(self.watch.ready_wait_ms, 1000)
+        self.assertIsNone(self.watch.reason)
+
+    def test_a_relaunch_that_saw_its_launch_still_waits_on_its_launch_frame(
+        self,
+    ) -> None:
+        self.watch.s["relaunches"] = [{"generation": 2}]
+        self.poll(
+            100.0, self.frame((0, 0, 0, 255))[:-4] + bytes((0, 0, 0, 255))
+        )  # a blank frame
+        self.poll(100.25, self.splash)
+        self.poll(101.0, self.splash, self.mount + self.candidate)
+        self.poll(101.75, self.splash)
+        self.poll(102.5, self.splash)
+        self.assertIsNone(self.watch.ready())
+        self.poll(104.0, self.splash)
+        self.assertEqual(self.watch.ready(), 104.0)
+        self.assertEqual(self.watch.reason, "static")
+
+    def test_relaunch_first_content_after_the_candidate_is_no_baseline(
+        self,
+    ) -> None:
+        # REV-2517: content that first appears after ui-ready is not a launch frame, so it must not become the baseline
+        self.watch.s["relaunches"] = [{"generation": 2}]
+        self.poll(100.0, None)
+        self.poll(100.25, None, self.mount + self.candidate)
+        self.poll(100.5, self.splash)
+        self.poll(100.75, self.home)
+        for t in (101.0, 101.25, 101.5, 101.75):
+            self.poll(t, self.home)
+        self.assertIsNone(self.watch.ready())
+        self.poll(103.5, self.home)
+        self.assertEqual(self.watch.reason, "no-baseline")
+
     def test_missing_baseline_uses_label_change_and_reports_it(self) -> None:
         self.baseline.unlink()
         self.nodes = []
