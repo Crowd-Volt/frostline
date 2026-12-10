@@ -23,7 +23,7 @@ spec.loader.exec_module(launch)
 REMOVED = (
     # referenced nowhere but launch.py
     'noassistant', 'nofilecoord', 'nofileprovider',
-    # named only in the release history (verdict.md, CHECKPOINT.md)
+    # named only in the release history (verdict.md, CHECKPOINT.md: tag docs-archive-2026-12)
     'nodaemoncache', 'nogeod', 'noiosurfremote', 'nosecurecontrol',
     # named only by lab-era files (round edit scripts and lab reports, since deleted from canon/valtools)
     'admitfull', 'commitprobe', 'daemondiag', 'dmgprobe', 'dmgverify', 'ffretry', 'jobroot', 'noophold0', 'pasteallow',
