@@ -70,10 +70,44 @@ class Alloc(unittest.TestCase):
         return cpus, rec, moved
 
     def test_share_alone_keeps_the_runner_default(self) -> None:
+        # density-5 R3: a device that starts alone leaves the host its reserved CPUs
+        cpus, rec, moved = self.alloc("share", [])
+        self.assertEqual((cpus, rec["mode"], moved), (None, "share", []))
+
+    def test_share_beside_other_devices_runs_on_every_cpu(self) -> None:
+        # density-5 R3: the default list left CPUs 0-1 idle at 2-8 devices; a share device still on it moves too
         cpus, rec, moved = self.alloc(
             "share", [dev("d1", "share"), dev("d2", "auto", [4, 5, 6, 7])]
         )
-        self.assertEqual((cpus, rec["mode"], moved), (None, "share", []))
+        self.assertEqual(
+            (cpus, rec["mode"], rec["cpus"]), (list(range(8)), "share", "0-7")
+        )
+        self.assertEqual(moved, [("d1", list(range(8)))])
+
+    def test_a_second_share_device_beside_one_on_the_default_list(self) -> None:
+        # SEC-REV-2519 C2: the common case, device 2 beside a device 1 that started alone and holds no list
+        cpus, rec, moved = self.alloc("share", [dev("d1", "share")])
+        self.assertEqual((cpus, rec["cpus"]), (list(range(8)), "0-7"))
+        self.assertEqual(moved, [("d1", list(range(8)))])
+
+    def test_a_share_device_already_on_a_list_is_not_moved_again(self) -> None:
+        cpus, rec, moved = self.alloc("share", [dev("d1", "share", list(range(8)))])
+        self.assertEqual((cpus, moved), (list(range(8)), []))
+
+    def test_cpus_all_runs_on_every_host_cpu(self) -> None:
+        cpus, rec, moved = self.alloc("all", [])
+        self.assertEqual(
+            (cpus, rec["mode"], rec["cpus"]), (list(range(8)), "all", "0-7")
+        )
+
+    def test_a_count_treats_an_all_device_as_shared(self) -> None:
+        cpus, rec, moved = self.alloc("2", [dev("d1", "all", list(range(8)))])
+        self.assertEqual(cpus, [6, 7])
+        self.assertEqual(moved, [("d1", [0, 1, 2, 3, 4, 5])])
+
+    def test_auto_does_not_treat_an_all_list_as_fixed(self) -> None:
+        cpus, rec, moved = self.alloc("auto", [dev("d1", "all", list(range(8)))])
+        self.assertEqual(rec["shared_with_fixed"], 0)
 
     def test_share_beside_a_count_leaves_the_counted_cpus_out(self) -> None:
         cpus, rec, moved = self.alloc(

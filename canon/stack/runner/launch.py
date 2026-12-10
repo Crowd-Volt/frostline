@@ -699,7 +699,7 @@ def main():
     glass = 'glassoff' not in tokens
     # lab 4 L4-0099: a concurrent device's CPU budget (frostline up --cpus; FROSTLINE_CPU_LIST from the supervisor) is the
     # runner's explicit CPU list: every step, darlingserver, DisplayHost and the app run on it, and DisplayHost's raster
-    # pool is sized to it. The cpu45/cpu47/cpuall variant tokens still win (A/B); unset = auto (solo, unchanged).
+    # pool is sized to it. A list overrides the cpu45/cpu47/cpuall tokens and APP_CPU_CAP; they apply only when it is unset (solo share).
     cpu_budget = os.environ.get('FROSTLINE_CPU_LIST') or None
     # The pool size (FROSTLINE_CPU_BUDGET: the device's fair share while its CPU list stays shared) is separate.
     pool_budget = int(os.environ.get('FROSTLINE_CPU_BUDGET') or 0)

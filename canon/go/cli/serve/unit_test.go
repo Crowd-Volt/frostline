@@ -81,7 +81,7 @@ func TestServeUnitRunsAsTheAccount(t *testing.T) {
 	unit := readUnit(t, "frostline-serve.service")
 	all, sections := directives(unit)
 	want := []string{"Type=simple", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 serve", "Restart=on-failure", "RestartSec=2",
-		"TimeoutStopSec=15", "UMask=0077", "MemoryMax=2G", "TasksMax=512", "LimitNOFILE=4096"}
+		"TimeoutStopSec=15", "CPUWeight=400", "UMask=0077", "MemoryMax=2G", "TasksMax=512", "LimitNOFILE=4096"}
 	if !slices.Equal(sections["[Service]"], want) {
 		t.Errorf("serve's [Service] is %q, want exactly %q", sections["[Service]"], want)
 	}

@@ -26,6 +26,10 @@ MemoryMax=3G
 # On a team box the member's slice borrows memory others leave idle and gives it back under reclaim: the core's own pages go last,
 # so its watchdog keeps answering while the member's apps are reclaimed (memory_recursiveprot hands it part of the slice's MemoryLow).
 MemoryLow=256M
+# The CPU: once an account runs several devices they share every host CPU (#2519), the host's reserved ones too, so the core and the
+# flow runners in it would compete with each device as an equal. In the account's app.slice the core weighs 400 against a launch
+# unit's default 100: under full load it still gets the CPU when it asks; idle, the weight costs nothing.
+CPUWeight=400
 TasksMax=512
 KillMode=process
 
