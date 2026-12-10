@@ -112,12 +112,28 @@ func TestTheLifecycleStartSettlesClaimsByTheLaunchToken(t *testing.T) {
 	records.write("earlier", record("agent-launch", token["earlier"])) // ...in place of the device's earlier run
 	records.write("replaced", record("agent-person", ""))              // a person's up since this core started
 	records.write("taken", record("agent-other", token["own"]))        // another claim's launch since this core started
-	deadline := time.Now().Add(5 * time.Second)
+	// Each waiter settles its claim at its record's change, one pass at a time under the claims lock. The minute only guards
+	// against a claim never settled; a claim settled wrong fails at once, since neither a drop nor a bind is undone. On the loaded
+	// check runner (12-10, main d54891cb7, load 37 on 16 CPUs) those passes came seconds apart and "earlier" was bound 2 s after
+	// the 5 s this waited before: its log reads "device=earlier bound=1 dropped=0 err=<nil>" after the test had failed.
 	want := map[string]string{"own": "agent-own", "late": "agent-late", "earlier": "agent-launch"}
-	for !maps.Equal(runs(), want) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := runs(); !maps.Equal(got, want) {
-		t.Fatalf("claims once the records changed: %v, want %v", got, want)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		got := runs()
+		if maps.Equal(got, want) {
+			break
+		}
+		for name, run := range got {
+			if run != "" && run != want[name] {
+				t.Fatalf("claim %s bound to %s: claims %v, want %v", name, run, got, want)
+			}
+		}
+		for name := range want {
+			if _, kept := got[name]; !kept {
+				t.Fatalf("claim %s dropped: claims %v, want %v", name, got, want)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("claims once the records changed: %v, want %v", got, want)
+		}
 	}
 }
