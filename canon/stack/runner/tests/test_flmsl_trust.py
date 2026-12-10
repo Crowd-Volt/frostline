@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import os
+import resource
 import signal
 import stat
 import subprocess
@@ -494,7 +495,16 @@ class Hostile(Serve):
             FC.parse_request(key + '.json', b'[' * 200000)
 
     def test_a_pathological_request_of_16_mib_is_refused_within_a_second_or_two(self):
-        """Review #1514 r2 R1: the old depth pre-pass was quadratic on unterminated strings (~1 h at 1 MiB)."""
+        """Review #1514 r2 R1: the old depth pre-pass was quadratic on unterminated strings (~1 h at 1 MiB).
+
+        The bound is on CPU, the service's own and its parse worker's (reaped before serve goes back to waiting): a quadratic
+        pass is CPU. Wall time is not: on a loaded check runner it waited for a CPU, 3.9 s for a refusal that takes 0.3 s of
+        CPU on arm64 and 0.1 s idle (12-10)."""
+
+        def cpu() -> float:
+            own, workers = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+            return own.ru_utime + own.ru_stime + workers.ru_utime + workers.ru_stime
+
         n = FC.MAX_REQUEST
         shapes = {'escaped quotes': b'\\"' * (n // 2), 'one open string': b'"' + b'\\"' * (n // 2 - 1), 'brackets': b'[' * n,
                   'quotes': b'"' * n, 'string of brackets': b'"' + b'[' * (n - 1)}
@@ -504,9 +514,9 @@ class Hostile(Serve):
                 c = self.cache()
                 name = '2' * 64 + '.json'
                 (c / 'req' / name).write_bytes(data)
-                t0 = time.monotonic()
+                t0 = cpu()
                 self.assertEqual(self.serve(c), [])
-                took = time.monotonic() - t0
+                took = cpu() - t0
                 self.assertLess(took, 3.0, label)
                 self.assertFalse((c / 'req' / name).exists())
                 self.assertEqual(self.results(c), [])
