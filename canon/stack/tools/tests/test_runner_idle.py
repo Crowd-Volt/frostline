@@ -144,10 +144,14 @@ class BlockingWaits(unittest.TestCase):
                 key = 'de' * 32
                 bad = Path(td) / 'req' / (key + '.json')
                 bad.write_text('{not valid json')
-                time.sleep(0.3)
+                # serve claims (removes) the request, parses it in a forked worker, then logs BADREQ: wait for that line, not
+                # for 0.3 s, which a loaded runner outlasts between the claim and the log. 60 s only bounds a hang.
+                log, end = Path(td) / 'serve.log', time.monotonic() + 60
+                while time.monotonic() < end and 'BADREQ' not in log.read_text():
+                    time.sleep(0.02)
+                self.assertIn('BADREQ', log.read_text())
                 self.assertFalse(bad.exists(), 'malformed request was not consumed')
                 self.assertFalse((Path(td) / (key + '.err')).exists())
-                self.assertIn('BADREQ', (Path(td) / 'serve.log').read_text())
                 st0 = Path('/proc/%d/stat' % p.pid).read_text().rsplit(')', 1)[-1].split()
                 t0 = int(st0[11]) + int(st0[12])
                 time.sleep(1.0)
