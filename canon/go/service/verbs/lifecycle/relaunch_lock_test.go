@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"frostline/api/wire"
@@ -14,44 +15,54 @@ import (
 )
 
 // A wait for a named lock ends before the caller's deadline (lockReserve, a quarter of what is left for a short one) and names
-// the call that holds it; another name never waits, and the lock is free again once let go.
+// the call that holds it; another name never waits, and the lock is free again once let go. It runs in a synctest bubble, whose
+// clock moves only while every goroutine in it waits: the wait is timed against the deadline it was given to the nanosecond, not
+// against how soon a loaded host runs the waiter. On the loaded check runner (12-10) a stall past the 0.5 s reserve read as an
+// answer after the deadline (2.08 s).
 func TestANamedLockWaitEndsBeforeTheDeadlineAndNamesTheHolder(t *testing.T) {
 	t.Parallel()
-	var locks namedLocks
-	unlock, err := locks.lock(t.Context(), "d1", "device d1", "relaunch call first")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	began := time.Now()
-	_, err = locks.lock(ctx, "d1", "device d1", "relaunch call second")
-	waited := time.Since(began)
-	var held *HeldError
-	if !errors.As(err, &held) || held.Holder != "relaunch call first" || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("%v after %v", err, waited)
-	}
-	if ctx.Err() != nil || waited < time.Second { // it waited, and answered before the deadline: 2 s less a quarter of it
-		t.Fatalf("answered after %v, the call's context: %v", waited, ctx.Err())
-	}
-	if !strings.HasPrefix(err.Error(), "device d1 is held by relaunch call first (for ") ||
-		!strings.HasSuffix(err.Error(), " s); this call's deadline was near, so it stopped waiting") {
-		t.Fatal(err)
-	}
-	again, otherErr := locks.lock(t.Context(), "d2", "device d2", "other")
-	if otherErr != nil {
-		t.Fatal(otherErr)
-	}
-	again()
-	unlock()
-	next, err := locks.lock(t.Context(), "d1", "device d1", "relaunch call second")
-	if err != nil {
-		t.Fatal(err)
-	}
-	next()
-	if len(locks.locks) != 0 { // fork tries up to 64 names a call: a lock nobody holds or waits for is forgotten
-		t.Fatalf("locks left: %v", locks.locks)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var locks namedLocks
+		unlock, err := locks.lock(t.Context(), "d1", "device d1", "relaunch call first")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct{ deadline, waits time.Duration }{
+			{2 * time.Second, 1500 * time.Millisecond}, // a short call keeps a quarter of what is left
+			{10 * time.Second, 9 * time.Second},        // a long one keeps lockReserve
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), c.deadline)
+			began := time.Now()
+			_, err = locks.lock(ctx, "d1", "device d1", "relaunch call second")
+			waited := time.Since(began)
+			var held *HeldError
+			if !errors.As(err, &held) || held.Holder != "relaunch call first" || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%v after %v", err, waited)
+			}
+			if ctx.Err() != nil || waited != c.waits { // it waited, and answered that long before the deadline
+				t.Fatalf("a %v call answered after %v, the call's context: %v", c.deadline, waited, ctx.Err())
+			}
+			cancel()
+			if !strings.HasPrefix(err.Error(), "device d1 is held by relaunch call first (for ") ||
+				!strings.HasSuffix(err.Error(), " s); this call's deadline was near, so it stopped waiting") {
+				t.Fatal(err)
+			}
+		}
+		again, otherErr := locks.lock(t.Context(), "d2", "device d2", "other")
+		if otherErr != nil {
+			t.Fatal(otherErr)
+		}
+		again()
+		unlock()
+		next, err := locks.lock(t.Context(), "d1", "device d1", "relaunch call second")
+		if err != nil {
+			t.Fatal(err)
+		}
+		next()
+		if len(locks.locks) != 0 { // fork tries up to 64 names a call: a lock nobody holds or waits for is forgotten
+			t.Fatalf("locks left: %v", locks.locks)
+		}
+	})
 }
 
 // A cancelled wait says it was cancelled, not that a deadline passed.
