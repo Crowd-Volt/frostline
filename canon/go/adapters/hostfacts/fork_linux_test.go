@@ -162,7 +162,9 @@ func TestAHoldIsAlwaysThawed(t *testing.T) {
 		t.Fatal("a second release changed the answer")
 	}
 	h = start(20 * time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
+	// The 30 s only bounds a hang, as forkFreezeWait does in this package's tests: the watchdog thaws from a timer goroutine, and
+	// a check runner that stalled it (or its write) past the old 2 s failed a thaw that came late, not one that never came (12-10).
+	deadline := time.Now().Add(30 * time.Second)
 	for freezeValue(t, unit) != "0" && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
