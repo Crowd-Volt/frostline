@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -765,6 +766,25 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         self.addCleanup(patch.stop)
         return gate, started
 
+    def held_delays(self) -> threading.Event:
+        """gives blc a time module whose long sleeps (a check's delay, 10 s and over) end when the returned event is set, so a check
+        is in its delay for exactly as long as the test needs. The real verify run between two launches walks the layer with a
+        process pool, and a loaded check runner took longer than the 12 s delay (12-10: 'running' != 'scheduled')"""
+        delays, real_sleep = threading.Event(), time.sleep
+
+        def sleep(seconds: float) -> None:
+            if seconds < 10:
+                real_sleep(seconds)
+                return
+            assert delays.wait(60)   # bounds a hang only
+        clock = types.SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith('__')})
+        clock.sleep = sleep
+        patch = mock.patch.object(blc, 'time', clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(delays.set)
+        return delays
+
     def tamper_outside_the_sample(self):
         in_slice = {line.split('\0', 1)[0] for line in self.slice0()}
         victim = next(p.name for p in sorted(self.deep.iterdir()) if p.name.startswith('f') and 'a/b/c/d/' + p.name not in in_slice)
@@ -937,6 +957,7 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         self.custody()
         cpath = self.age()
         gate, started = self.gated_walk()
+        delays = self.held_delays()   # the first check stays in its delay until the second launch is in: no race with the verify
         first = []
         _, a = self.stale_launch(first, delay=12.0)
         # the layer changed in a way the fast key does not show and was verified again: a new fingerprint, its own seal and record
@@ -948,6 +969,7 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         _, b = self.stale_launch(second, delay=12.0)
         self.assertEqual(a['background']['state'], 'scheduled')   # the first is still in its delay: joining was possible
         self.assertIsNot(a['background'], b['background'])   # another record: its own check
+        delays.set()
         gate.set()
         self.wait_done(a)
         self.wait_done(b)
