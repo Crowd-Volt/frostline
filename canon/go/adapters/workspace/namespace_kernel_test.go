@@ -151,6 +151,9 @@ func TestDyingServiceProcessesAreNotUnmasked(t *testing.T) {
 					if checkErr := checkCoreIOProcess(dir, target, uid, &core); checkErr != nil {
 						t.Fatalf("dying process %d task %s refused: %v", cmd.Process.Pid, task.Name(), checkErr)
 					}
+					if holdErr := holdUnlessEnded(dir, target, &core); holdErr != nil {
+						t.Fatalf("dying process %d task %s: mount view refused: %v", cmd.Process.Pid, task.Name(), holdErr)
+					}
 				}
 			}
 		}
@@ -159,6 +162,24 @@ func TestDyingServiceProcessesAreNotUnmasked(t *testing.T) {
 		}
 	}
 	t.Logf("%d mountinfo reads answered EINVAL", windows)
+}
+
+// holdUnlessEnded is the mount view's own answer for a task, without
+// excused(): a child here is not in a device cgroup, so excused() would pass
+// any refusal and checkCoreIOProcess alone could not see the EINVAL window
+// refused. Only a task that has ended (a zombie, or gone) may be refused.
+func holdUnlessEnded(dir, target string, core *coreIOMountView) error {
+	return inspectPinnedThread(dir, func(pinned string) error {
+		err := core.hold(pinned, target)
+		if err == nil {
+			return nil
+		}
+		status, statusErr := os.ReadFile(filepath.Join(pinned, "status")) //nolint:gosec // procfs entry of this test's child
+		if processGone(statusErr) || statusErr == nil && strings.HasPrefix(statusField(string(status), "State:"), "Z ") {
+			return nil
+		}
+		return err
+	})
 }
 
 // waitForChild waits for a child's ready file. A child that ends first is
