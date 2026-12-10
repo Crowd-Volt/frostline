@@ -185,8 +185,14 @@ func TestANewBoxSessionEndsTheForward(t *testing.T) {
 
 // Revoke: the first call that finds the token refused stops the forward for good (no endless retries), leaves a note for
 // `forward status`, and takes its files away.
+//
+// The refused dial ends the daemon: a third dial fails at once (every later one would be refused the same way, 5 ms apart). Each
+// wait only bounds a hang, as in TestRevokeIsToldByTheExitCodeNotTheWording: the state writes between the drop and the end are
+// what a loaded runner stalls (12-09: 7 s; 12-10 this test: "the daemon did not stop" at the old 5 s whole-run bound).
 func TestARevokedTokenStopsTheForward(t *testing.T) {
+	dialed := make(chan struct{}, 64)
 	h := startDaemon(t, echoTarget(t), fastTiming(), func(n int) (*fakeChan, error) {
+		dialed <- struct{}{}
 		if n == 1 {
 			return newFakeChan(""), nil
 		}
@@ -194,11 +200,11 @@ func TestARevokedTokenStopsTheForward(t *testing.T) {
 		f.hangup() // serve answered, and hung up
 		return f, nil
 	})
-	f := h.serve.channel(t)
+	f := h.serve.channelWithin(t, time.Minute)
 	f.hello(t, "s1")
-	h.state(t, func(s *State) bool { return s.Address != "" })
+	h.stateWithin(t, time.Minute, func(s *State) bool { return s.Address != "" })
 	f.hangup()
-	if code := h.exit(t); code != 0 {
+	if code := h.exitWhileDialingWithin(t, dialed, 2, time.Minute); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	if n := h.serve.dials.Load(); n != 2 {
