@@ -137,9 +137,16 @@ func fcntlGetfd(fd int) (int, error) {
 // M5: a worker blocked writing to a reader that never reads ends once the drain is over.
 func TestShutdownEndsAWorkerBlockedOnASlowReader(t *testing.T) {
 	f := newFixture(t)
-	big := make([]any, ctrlMaxNodes)
+	// The reply is twice what the worker's end of the connection buffers, so the worker cannot finish writing it to a reader that
+	// takes 4 bytes. It is sized from that buffer, not ctrlMaxNodes: 50,000 nodes (5.6 MB) took 1.6-4.9 s to encode under -race on
+	// an idle box, and more than the 30 s below on a loaded check runner (12-10: "the reply never started").
+	label := strings.Repeat("x", 64<<10)
+	big := make([]any, 2*sendBuffer(t)/len(label)+1)
+	if len(big)*len(label) > ctrlMaxResponse-4096 {
+		t.Fatalf("this box buffers %d bytes on a unix connection: no reply within ctrlMaxResponse blocks its writer", sendBuffer(t))
+	}
 	for i := range big {
-		big[i] = map[string]any{"label": strings.Repeat("x", 100)}
+		big[i] = map[string]any{"label": label}
 	}
 	srv := serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
 		return map[string]any{"status": "ok", "nodes": big}, nil
@@ -162,6 +169,22 @@ func TestShutdownEndsAWorkerBlockedOnASlowReader(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("a worker outlived the shutdown")
 	}
+}
+
+// sendBuffer is what a unix stream connection's writing end holds by default, its SO_SNDBUF (the server sets no buffer sizes; the
+// reader's SO_RCVBUF has no effect on a unix socket, unix(7)): a reply longer than this blocks its writer until the reader reads.
+func sendBuffer(t *testing.T) int {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(fds[0]); _ = syscall.Close(fds[1]) }()
+	n, err := syscall.GetsockoptInt(fds[0], syscall.SOL_SOCKET, syscall.SO_SNDBUF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // M5: a call waiting for a work slot ends at shutdown, not at the end of its wait.
