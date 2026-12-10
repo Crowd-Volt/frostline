@@ -4,9 +4,12 @@ Each case drives the same fake launch (prefix frames, the launch's own stderr.lo
 twice: without a worker binary and with the worker built for this host (skipped without `go`), and compares the
 rows. Run: python3 -m unittest canon/stack/tools/tests/test_monitor_park.py"""
 from _scratch import scratch_dir
+import ctypes
 import hashlib
 import json
+import math
 import os
+import select
 import signal
 import struct
 import subprocess
@@ -183,18 +186,41 @@ def shape(rows, kid):
     return out
 
 
-def log_for(launch: "Launch", seconds: float) -> None:
+class Passes:
+    """Counts the monitor's loop passes. Both arms read frames/display.present once a pass (present_key's pread), and each
+    read is an IN_ACCESS on it. Context switches counted the Go runtime's own threads too: resting, the parked worker
+    switched 40 to 64 times a second on a box at load 30 to 55 (12-10), and 134 at the 80 ms period, against a bound of 55"""
+    IN_ACCESS = 0x1
+
+    def __init__(self, path: Path) -> None:
+        libc = ctypes.CDLL('libc.so.6', use_errno=True)
+        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        assert self.fd >= 0 and libc.inotify_add_watch(self.fd, os.fsencode(str(path)), self.IN_ACCESS) >= 0, ctypes.get_errno()
+        self.n = 0
+
+    def sleep(self, seconds: float) -> None:
+        """sleeps, reading each event as it comes: inotify merges an event into an identical one still unread"""
+        end = time.monotonic() + seconds
+        p = select.poll()
+        p.register(self.fd, select.POLLIN)
+        while (left := end - time.monotonic()) > 0:
+            if p.poll(math.ceil(left * 1000)):
+                buf, off = os.read(self.fd, 65536), 0
+                while off < len(buf):
+                    _, mask, _, name_len = struct.unpack_from('iIII', buf, off)
+                    off += 16 + name_len
+                    self.n += bool(mask & self.IN_ACCESS)
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+def log_for(launch: "Launch", seconds: float, passes: Passes) -> None:
     """one diagnostic line every half second, as an idle device writes them"""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         launch.log('frostline-tick t=1\n')
-        time.sleep(0.5)
-
-
-def switches(pid: int) -> int:
-    """voluntary context switches of every thread of pid: how often it went to sleep"""
-    return sum(int(status.read_text().split('\nvoluntary_ctxt_switches:')[1].split()[0])
-               for status in Path(f'/proc/{pid}/task').glob('*/status'))
+        passes.sleep(0.5)
 
 
 @unittest.skipIf(worker_binary() is None, 'no Go toolchain')
@@ -218,24 +244,28 @@ class ParkedMonitor(unittest.TestCase):
         """density 12-04: new stderr counted as activity, and an idle device logs about two diagnostic lines a second, so the
         monitor passed every 80 ms for as long as the device lived. Its stderr watch still reads each line at once"""
         with self.subTest(go=True):
-            self.rests_while_logged(worker_binary(), 55)   # at the 80 ms period: about 100 wakeups a second
+            self.rests_while_logged(worker_binary())
         with self.subTest(go=False):
-            self.rests_while_logged(None, 15)              # at the 80 ms period: about 25
+            self.rests_while_logged(None)
 
-    def rests_while_logged(self, go: "Path | None", most_per_s: int) -> None:
+    def rests_while_logged(self, go: "Path | None") -> None:
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
             L = Launch(Path(td), 60, go)
+            passes = Passes(L.prefix / 'frames/display.present')
             try:
                 self.assertTrue(L.first_ui(), L.rows())
                 if go:
                     self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'), (Path(td) / 'monitor.stderr').read_text())
-                log_for(L, 6.5)   # past the 5 s after the last new frame
-                before, t0 = switches(L.p.pid), time.monotonic()
-                log_for(L, 4)
-                self.assertLess((switches(L.p.pid) - before) / (time.monotonic() - t0), most_per_s)
+                log_for(L, 6.5, passes)   # past the 5 s after the last new frame
+                before, t0 = passes.n, time.monotonic()
+                log_for(L, 4, passes)
+                self.assertGreater(passes.n, before)   # the count sees passes at all
+                # resting: a pass a log line, 2 a second (12-10: 2.0 in both arms). At the 80 ms period: 12 to 12.5
+                self.assertLess((passes.n - before) / (time.monotonic() - t0), 6)
                 L.log('frostline-milestone name=late-line\n')
                 self.assertTrue(wait_for(lambda: L.has(lambda r: r.get('marker') == 'ms:late-line'), timeout=0.6, step=0.02))
             finally:
+                passes.close()
                 L.close()
 
     def test_rows_are_python_json_byte_for_byte(self):
