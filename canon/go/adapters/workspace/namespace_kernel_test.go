@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const identityMap = "         0          0 4294967295\n"
@@ -127,8 +129,8 @@ func TestDyingServiceProcessesAreNotUnmasked(t *testing.T) {
 			must(t, cmd.Start())
 			children = append(children, cmd)
 		}
-		for index := range children {
-			waitForFile(t, filepath.Join(ready, strconv.Itoa(index)))
+		for index, cmd := range children {
+			waitForChild(t, filepath.Join(ready, strconv.Itoa(index)), cmd.Process.Pid)
 		}
 		for _, cmd := range children {
 			must(t, cmd.Process.Kill())
@@ -159,22 +161,36 @@ func TestDyingServiceProcessesAreNotUnmasked(t *testing.T) {
 	t.Logf("%d mountinfo reads answered EINVAL", windows)
 }
 
-func waitForFile(t *testing.T, path string) {
+// waitForChild waits for a child's ready file. A child that ends first is
+// reported with how it ended, not waited on for the whole bound.
+func waitForChild(t *testing.T, path string, pid int) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(path); err == nil {
 			return
+		}
+		var status syscall.WaitStatus
+		if got, _ := syscall.Wait4(pid, &status, syscall.WNOHANG, nil); got == pid {
+			t.Fatalf("child %d ended before it was ready (exit %d, signal %v): %s", pid, status.ExitStatus(), status.Signal(), path)
 		}
 	}
 	t.Fatalf("child did not start: %s", path)
 }
 
 // runDyingChild is a service process with enough memory and threads that its
-// exit takes a while: touched pages, and one locked OS thread per goroutine.
+// exit takes a while: populated pages, and one locked OS thread per goroutine.
+// The pages are mapped outside the Go heap and populated by the kernel in one
+// call. Touched one by one from a -race build, each write also faulted in its
+// race shadow: about 600 MB of page faults per child, which took 0.3 to 16 s
+// on a loaded check runner (12-10), past the 20 s start bound for four at once.
+// Exit frees the same 192 MB of anonymous pages either way.
 func runDyingChild(ready string) {
-	memory := make([]byte, 192<<20)
-	for i := 0; i < len(memory); i += 4096 {
-		memory[i] = 1
+	memory, err := unix.Mmap(-1, 0, 192<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	if err != nil {
+		os.Exit(1)
+	}
+	if err := unix.Madvise(memory, unix.MADV_POPULATE_WRITE); err != nil { // Linux 5.14+
+		os.Exit(1)
 	}
 	for range 12 {
 		go func() {
