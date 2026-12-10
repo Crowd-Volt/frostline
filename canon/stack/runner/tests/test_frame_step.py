@@ -227,17 +227,30 @@ class HoldTests(Base):
     def test_hold_reads_exactly_b_and_moves_both_clocks(self):
         now = page_now(self.path)
         real0 = page_now(self.path, real=True)
+        am0, hm0, n0 = self.page.am, self.page.hm, self.page.n
         b = self.page.hold(now + 5000000)
-        self.assertEqual(b, now + 5000000)
+        # Exactly the target, unless the live clock passed it before the hold took its slot (this process stalled more than 5 ms
+        # between page_now and hold: 3 pr_checks 12-08/09); then b is the clock at that slot's start, never earlier.
+        self.assertEqual(b, max(now + 5000000, am0 + max(0, self.page.hm - hm0) // n0))
         time.sleep(0.01)
         self.assertEqual(page_now(self.path), b)   # held: host time passes, device time does not
         raw = Path(self.path).read_bytes()
         self.assertEqual(struct.unpack_from('<2q', raw, 16), (self.page.hm, self.page.hr))   # the cap is the slot start
         b2 = self.page.hold(b + 16666667)
+        self.assertEqual(b2, b + 16666667)   # a held clock stands still: an advance lands exactly, however late it comes
         self.assertEqual(page_now(self.path), b2)
         real = page_now(self.path, real=True)
         self.assertEqual(real - page_now(self.path), self.page.ar - self.page.am)
         self.assertGreaterEqual(real, real0)
+
+    def test_holding_a_live_clock_behind_it_returns_the_clock(self):
+        # what a stall before a hold makes of any target: a live clock already past it. The hold takes the clock at its slot.
+        am0, hm0, n0 = self.page.am, self.page.hm, self.page.n
+        target = page_now(self.path) - 10**6
+        b = self.page.hold(target)
+        self.assertEqual(b, am0 + max(0, self.page.hm - hm0) // n0)
+        self.assertGreater(b, target)
+        self.assertEqual(page_now(self.path), b)
 
     def test_hold_never_goes_back(self):
         b = self.page.hold(page_now(self.path) + 10 ** 9)
