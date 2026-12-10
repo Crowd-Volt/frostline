@@ -230,7 +230,7 @@ def server_death_line(d):
                                            ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
 
 
-REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)$', re.M)
+REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)(?: mono_us=\d+)?$', re.M)   # the launcher's stamp
 # dj-field B14: DisplayHost's provider image ended by a SIGKILL nobody outside sent (killed=0) = its own render watchdog
 # (display.c FIRST_FRAME_KERNEL_WATCHDOG); display.c logs the budget it armed when host pressure moved it.
 # lab 3 device A/B (2026-11-23): the line carries more fields after killed= (mono_us=...), so the anchor allows them

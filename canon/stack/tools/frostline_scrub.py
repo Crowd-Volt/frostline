@@ -74,7 +74,7 @@ TOKEN_SHAPES = (
     rb"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b",  # JWT (two segments)
     rb"(?i)authorization\s*:\s*(?:bearer\s+)?[A-Za-z0-9._~+/=-]{8,}",  # Authorization header (or its value)
     rb"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}",  # standalone Bearer token
-    rb"-----BEGIN(?:[A-Z0-9 _-]+)?PRIVATE KEY-----.*?-----END(?:[A-Z0-9 _-]+)?PRIVATE KEY-----",  # PEM private key
+    rb"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----(?:[^-]|-(?!----)){0,32768}?-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----",  # PEM private key; linear (SEC-2514): no marker text in the words, the body stops at the next marker
     rb"(?i)\bcookie2?\s*:\s*[^\r\n]{1,4096}",  # Cookie / Set-Cookie header values
     rb"(?<=://)[^\s/@:]{1,128}:[^\s/@]{1,256}(?=@)",  # scheme://user:password@host
 )

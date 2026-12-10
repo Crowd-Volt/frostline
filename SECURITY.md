@@ -53,7 +53,10 @@ canary-lite step), these are open in 0.1:
   launch chain holds a placeholder (earlier releases put these values on the command line, readable by every account). A launch
   with secrets runs its app chain with a core limit of 0, so it leaves no Linux core file. A value the app prints itself, on
   stdout or stderr or in its own crash files, is not scrubbed as a known value (only the shape rules for secret-like text
-  apply): it is in the run folder (`stderr.log`, which the CI example uploads) and in `frostline report`. Ubuntu's apport
+  apply): it is in the run folder (`stderr.log`, which the CI example uploads) and in `frostline report`. A `test flow` step
+  that fails within 180 s of a launch, or with the app gone or not answering, also puts the last 200 lines (64 KiB) of the
+  app's stderr, stdout and JS console in the flow's output (CI job logs) and `report.json`, and the run folder's
+  `agent-calls.jsonl` keeps that output; a device started with `--secret-env` or `--secret-arg` gets no lines there. Ubuntu's apport
   `.crash` reports (`/var/crash`, readable by the member and root) record a crashing process's command line, some of its
   environment and its memory, whatever the core limit; apport skips processes in another mount namespace, which is where
   Frostline runs devices and their apps. A `hidepid` mount
