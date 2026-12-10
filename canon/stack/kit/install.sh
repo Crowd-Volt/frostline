@@ -1294,7 +1294,7 @@ stage_kit() {
 if [ "$OLD_TEAM" = 1 ]; then   # --uninstall ended above
   bad "team box" "this box still has the 4.38 team layout (one service user's core for every member); install alpha-4.38.33 first to migrate it, then this release"
   echo "    Next: a team administrator (in both frostline-admin and frostline-users) runs alpha-4.38.33's installer, with every member's devices"
-  echo "    down first (frostline down --all as each member); the steps are canon/docs/TEAM-MIGRATION.md in the alpha-4.38.33 release."
+  echo "    down first (frostline down --all as each member); the steps are canon/docs/TEAM-MIGRATION.md at git tag alpha-4.38.33 (no kit ships it)."
   echo "  Nothing was changed."; exit 1
 fi
 # ---- preflight result: stop before any change ---------------------------------------------------------------------------

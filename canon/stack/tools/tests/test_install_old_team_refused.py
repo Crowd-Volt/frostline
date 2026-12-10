@@ -4,6 +4,7 @@ longer carries that move (frostline_migrate_team.py is gone). The detection and 
 /etc paths moved into a scratch folder and `getent` stubbed; a scratch tree standing for the box is compared before and after."""
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -11,10 +12,11 @@ from pathlib import Path
 
 INSTALL = (Path(__file__).resolve().parents[2] / "kit" / "install.sh").read_text()
 REFUSAL = "this box still has the 4.38 team layout (one service user's core for every member); install alpha-4.38.33 first to migrate it, then this release"
-# who runs the move, what must be down first and where its steps are: TEAM-MIGRATION.md is only in the alpha-4.38.33 tree now
+# who runs the move, what must be down first and where its steps are: TEAM-MIGRATION.md is only at git tag alpha-4.38.33
+# (#2344 deleted it from main, and no kit ever shipped canon/docs)
 NEXT = (
     "    Next: a team administrator (in both frostline-admin and frostline-users) runs alpha-4.38.33's installer, with every member's devices\n"
-    "    down first (frostline down --all as each member); the steps are canon/docs/TEAM-MIGRATION.md in the alpha-4.38.33 release.\n"
+    "    down first (frostline down --all as each member); the steps are canon/docs/TEAM-MIGRATION.md at git tag alpha-4.38.33 (no kit ships it).\n"
     "  Nothing was changed.\n"
 )
 
@@ -31,6 +33,23 @@ def refusal() -> str:
     return INSTALL[
         start : INSTALL.index("# ---- preflight result: stop before any change", start)
     ]
+
+
+REPO = Path(__file__).resolve().parents[4]
+REPO_DOC = re.compile(r"canon/[A-Za-z0-9_./-]+\.md")
+
+
+class InstallerDocPointers(unittest.TestCase):
+    def test_every_repo_doc_the_installer_names_exists_or_names_its_tag(self) -> None:
+        """A repo doc the installer prints is in this tree, or the same line names the git tag that still has it."""
+        for n, line in enumerate(INSTALL.splitlines(), 1):
+            for doc in REPO_DOC.findall(line):
+                if not (REPO / doc).is_file():
+                    self.assertRegex(
+                        line,
+                        r"at git tag [\w.-]+",
+                        f"install.sh:{n} names {doc}, which is not in the tree",
+                    )
 
 
 class OldTeamRefused(unittest.TestCase):
