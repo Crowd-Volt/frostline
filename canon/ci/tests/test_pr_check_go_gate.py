@@ -132,6 +132,33 @@ class Plan(Tree):
             self.assertEqual(PC.changed_paths(), ['canon/go/a.go', 'moved.txt'])
 
 
+    def test_a_commit_already_on_main_is_checked_against_the_main_it_landed_on(self):
+        # the check-pool after a merge: HEAD is main's tip, so its merge base is itself and no Go gate ran (#2514)
+        def git(*args):
+            return subprocess.run(['git'] + list(args), cwd=self.repo, check=True, capture_output=True, text=True,
+                                  env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')).stdout.strip()
+        commit = ('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm')
+        git('init', '-q', '-b', 'main')
+        (self.repo / 'canon/docs').mkdir(parents=True)
+        (self.repo / 'canon/docs/X.md').write_text('x\n')
+        git('add', '-A'), git(*commit, 'base')
+        landed_on = git('rev-parse', 'HEAD')
+        (self.repo / 'canon/go/scrub.go').write_text('package redact\n')
+        git('add', '-A'), git(*commit, 'squash merge')
+        with mock.patch.object(PC, 'REPO', self.repo):
+            self.assertEqual(PC.merge_base(), landed_on)
+            self.assertEqual(PC.changed_paths(), ['canon/go/scrub.go'])
+            self.assertIsNotNone(PC.go_plan({}, do_lint=True, do_tests=True))
+            # a branch off main is checked against main as before, and a base the caller names is kept
+            git('checkout', '-q', '-b', 'work')
+            (self.repo / 'canon/docs/Y.md').write_text('y\n')
+            git('add', '-A'), git(*commit, 'work')
+            self.assertEqual(PC.changed_paths(), ['canon/docs/Y.md'])
+            self.assertIsNone(PC.go_plan({}, do_lint=True, do_tests=True))
+            git('checkout', '-q', 'main')
+            self.assertEqual(PC.merge_base('main'), git('rev-parse', 'HEAD'))
+
+
 class Room(Tree):
     def budget(self, argv=(), env=None, free_gib=29, paths=('canon/go/x.go',)):
         (self.repo / 'canon/go/tools/check.py').write_text('')

@@ -1445,11 +1445,15 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 # ---- --changed: the test files a diff can affect (for iterating; never the check of record) -------------------------------
 
 def merge_base(base=None):
-    """HEAD's merge base with origin/main (or main, or `base`); None when git cannot say."""
+    """HEAD's merge base with origin/main (or main, or `base`); None when git cannot say. A commit already on main (the check-pool
+    after a merge) is its own merge base, with nothing to diff: its first parent, the main it landed on, stands in, so the check
+    covers what landed (the Go gate never ran after a merge: #2514 turned main red and only the canary saw it)."""
+    def git(*args):
+        r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else ''
     for ref in ([base] if base else ['origin/main', 'main']):
-        r = subprocess.run(['git', '-C', str(REPO), 'merge-base', 'HEAD', ref], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
+        if mb := git('merge-base', 'HEAD', ref):
+            return (git('rev-parse', '--verify', '-q', 'HEAD^1') or mb) if not base and mb == git('rev-parse', 'HEAD') else mb
     return None
 
 
