@@ -97,7 +97,8 @@ def orientation_at(frames_dir):
     if os.environ.get('FROSTLINE_INTERFACE_COORDS', '1') == '0':
         return 1
     try:
-        value = int((Path(frames_dir) / 'scene-orientation').read_text().split()[0])
+        import frostline_runs as FRU  # frames/ is the guest's: no link, no FIFO, bounded
+        value = int(FRU.read_guest_file(Path(frames_dir) / 'scene-orientation', 64).split()[0])
         return value if value in (1, 2, 3, 4) else 1
     except (OSError, ValueError, IndexError):
         return 1

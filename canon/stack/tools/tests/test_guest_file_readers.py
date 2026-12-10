@@ -7,6 +7,7 @@ Run: python3 -m unittest canon.stack.tools.tests.test_guest_file_readers"""
 
 import os
 import re
+import stat
 import sys
 import tempfile
 import threading
@@ -521,7 +522,7 @@ class ReviewNits(_GuestRun):
                 self.assertEqual(FRU.read_guest_file(p, 1 << 20), b"")
         lines = err.getvalue().splitlines()
         self.assertEqual(
-            lines, [f"frostline: refused guest file {p}: it is a symbolic link"]
+            lines, [f"frostline: refused guest file {str(p)!r}: it is a symbolic link"]
         )
         self.assertNotIn(SECRET, err.getvalue())
 
@@ -600,71 +601,76 @@ class NoOpenat2Fallback(_GuestRun):
 
 GUEST_NAME = re.compile(
     r"app_run|\bframes\b|stderr\.log|stdout\.log|client-pid|result\.json|dyld-cache-builder|\.stderr['\"]"
-    r"|js-console|scene-orientation|display\.present|system-alert"
+    r"|js-console|scene-orientation|display\.present|system-alert|appdata\.json|Users/runner"
 )
-# (module, function): why a raw read there is not a guest-file read, or the follow-up that owns it. A new entry needs a reason.
+# (module, function, the call as ast.unparse writes it): why that raw read is not of a guest file. A new entry needs a reason.
 RAW_READ_ALLOWED = {
+    (
+        "frostline_commands/up_effects.py",
+        "finish_launch",
+        "(run / 'run/launch.stderr').read_text(errors='replace')",
+    ): "RUN/run/launch.stderr: the core's host-owned run record (launch.py writes it)",
     (
         "frostline_core.py",
         "up_phase_times",
+        "(ctl / 'app.stderr').open(errors='replace')",
     ): "ctl/app.stderr: the controller's control folder, host-owned",
     (
         "frostline_core.py",
         "stop",
-    ): "flow-recorder-result.json in the caller's own output folder",
+        "(self.out / 'flow-recorder-result.json').read_text()",
+    ): "the caller's own output folder",
     (
         "frostline_core.py",
         "_supervise_resume",
+        "(run / 'frames-logs' / '.resident-state.json').read_text()",
     ): "RUN/frames-logs: the host-owned run record",
     (
         "frostline_demand.py",
         "_create_page",
-    ): "a writer, O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK (sec-h2-writer owns writers)",
-    ("frostline_framelogs.py", "_follow"): "os.open with O_NOFOLLOW|O_NONBLOCK (RD)",
-    ("frostline_gc.py", "_result_tail"): "os.open with O_NOFOLLOW|O_NONBLOCK",
+        "os.open(str(Path(frames) / PAGE), os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 436)",
+    ): "a writer (O_CREAT|O_EXCL|O_NOFOLLOW); writers are sec-h2-writer's",
+    (
+        "frostline_gc.py",
+        "_result_tail",
+        "os.open(Path(record_dir) / 'result.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
+    ): "O_NOFOLLOW|O_NONBLOCK, and the record's folder is the app run, whose own entry the guest cannot swap",
     (
         "frostline_record.py",
         "run",
-    ): "frames.raw written in the recorder's own output folder",
+        "open(self.out / 'frames.raw', 'wb')",
+    ): "the recorder's own output folder",
     (
         "frostline_record.py",
         "encode",
-    ): "frames.json in the recorder's own output folder",
+        "(Path(out) / 'frames.json').read_text()",
+    ): "the recorder's own output folder",
     (
         "frostline_record.py",
         "convert",
-    ): "frames.raw written in the recorder's own output folder",
+        "open(out / 'frames.raw', 'wb')",
+    ): "the recorder's own output folder",
     (
         "frostline_runs.py",
         "keep_helper_logs",
+        "os.open(str(Path(dest) / (name + '.stderr')), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 384)",
     ): "the O_NOFOLLOW write of the kept copy into the host-owned run record",
-    # follow-up after #2516: frames/ readers that can hang on a FIFO; they leak at most an int or a flag
-    ("frostline_core.py", "frame_bytes"): "follow-up R2: frames/display.rgba",
-    (
-        "frostline_core.py",
-        "scene_orientation",
-    ): "follow-up R2: frames/scene-orientation",
-    (
-        "frostline_core.py",
-        "system_alert",
-    ): "follow-up R2: frames/frostline-system-alert.json",
-    (
-        "frostline_devices.py",
-        "read_present_size",
-    ): "follow-up R2: frames/display.present",
-    ("frostline_record.py", "orientation_at"): "follow-up R2: frames/scene-orientation",
 }
 
 
 class NoRawGuestReads(unittest.TestCase):
-    """SEC-2516-r2: a tripwire over every tools module: an open / read_text / read_bytes whose path names an app-run or
-    frames file goes through the guest-file helper, or is listed with its reason (R1 hid in _bg_cache_diagnostics)"""
+    """SEC-2516-r2/r3: a tripwire over every tools module and subpackage: an open / read_text / read_bytes whose path
+    names an app-run, frames or prefix file goes through the guest-file helper, or is listed above by its exact call (a
+    second raw read in a listed function is not covered by the first). A path held in a variable still escapes it."""
 
     def test_every_raw_read_of_a_guest_name_is_listed(self) -> None:
         import ast
 
         found = set()
-        for f in sorted(HERE.glob("*.py")):
+        for f in sorted(HERE.rglob("*.py")):
+            rel = f.relative_to(HERE)
+            if "tests" in rel.parts or ".venv" in rel.parts:
+                continue
             src = f.read_text()
             tree = ast.parse(src)
             owner = {}
@@ -686,12 +692,12 @@ class NoRawGuestReads(unittest.TestCase):
                 if name in ("open", "read_text", "read_bytes") and GUEST_NAME.search(
                     ast.get_source_segment(src, node) or ""
                 ):
-                    key = (f.name, owner.get(id(node), "<module>"))
+                    key = (str(rel), owner.get(id(node), "<module>"), ast.unparse(node))
                     found.add(key)
                     self.assertIn(
                         key,
                         RAW_READ_ALLOWED,
-                        f"{f.name}:{node.lineno} reads a guest file name by path",
+                        f"{rel}:{node.lineno} reads a guest file name by path",
                     )
         self.assertEqual(
             set(RAW_READ_ALLOWED) - found,
@@ -728,6 +734,393 @@ class CacheBuildDiagnostics(_GuestRun):
         reason, output = self._diag()
         self.assertEqual(output["builder"][-1], "builder: out of space")
         self.assertIn("out of space", str(reason))
+
+
+class _RunTree(unittest.TestCase):
+    """STATE/demoapp-launch/r/<ID>/p/frames as on a device, frames swapped for a link to a host folder, and no
+    FROSTLINE_STATE: the run folder itself is the anchor (the guest rewrites below it, never its own entry)"""
+
+    def setUp(self) -> None:
+        self.d = Path(tempfile.mkdtemp(prefix="fl-runtree-"))
+        self.rundir = self.d / "demoapp-launch" / "r" / "run-1"
+        (self.rundir / "p").mkdir(parents=True)
+        self.host = self.d / "hostdir"
+        self.host.mkdir()
+        for name, body in (
+            ("ctl-app.stderr", SECRET),
+            ("client-pid.txt", "4242"),
+            ("scene-orientation", "3"),
+        ):
+            (self.host / name).write_text(body + "\n")
+        self.frames = self.rundir / "p" / "frames"
+        os.symlink(self.host, self.frames)
+        self.saved = os.environ.pop("FROSTLINE_STATE", None)
+
+    def tearDown(self) -> None:
+        if self.saved is not None:
+            os.environ["FROSTLINE_STATE"] = self.saved
+        _rmtree(self.d)
+
+
+class FrameLogsSwappedFolder(_RunTree):
+    """SEC-2516-r3 N1: the frames-logs follower copied host *.stderr from a swapped frames folder into the run record"""
+
+    def test_a_swapped_frames_folder_is_not_copied(self) -> None:
+        import frostline_framelogs as FL
+
+        out = self.d / "frames-logs"
+        FL.FrameLogs(self.frames, out).finish()
+        kept = (
+            "".join(p.read_text() for p in out.glob("*") if p.is_file())
+            if out.exists()
+            else ""
+        )
+        self.assertNotIn(SECRET, kept)
+
+    def test_a_plain_frames_folder_is_still_copied(self) -> None:
+        import frostline_framelogs as FL
+
+        self.frames.unlink()
+        self.frames.mkdir()
+        (self.frames / "notifyd.stderr").write_text("knote_copyout failed\n")
+        out = self.d / "frames-logs"
+        FL.FrameLogs(self.frames, out).finish()
+        self.assertIn("knote_copyout", (out / "notifyd.stderr").read_text())
+
+
+class RunRootAnchor(_RunTree):
+    """SEC-2516-r2 R3: without FROSTLINE_STATE (or with another one) a swapped parent below the run folder is refused"""
+
+    def test_swapped_frames_without_state_root(self) -> None:
+        self.assertEqual(FRU.read_guest_file(self.frames / "client-pid.txt", 64), b"")
+
+    def test_swapped_frames_under_another_state_root(self) -> None:
+        os.environ["FROSTLINE_STATE"] = str(self.d / "elsewhere")
+        self.assertEqual(FRU.read_guest_file(self.frames / "client-pid.txt", 64), b"")
+
+    def test_dns_sd_namespace_is_a_run_root_too(self) -> None:
+        ns = self.d / "dn-0123abcd" / "p"
+        ns.mkdir(parents=True)
+        os.symlink(self.host, ns / "frames")
+        self.assertEqual(FRU.read_guest_file(ns / "frames" / "client-pid.txt", 64), b"")
+
+    def test_a_guest_named_root_below_the_run_folder_is_not_the_anchor(self) -> None:
+        # SEC-2530 F2: p/dn-00000000 is the guest's link to a host folder; the run folder stays the anchor
+        (self.host / "frames").mkdir()
+        (self.host / "frames" / "client-pid.txt").write_text(SECRET + "\n")
+        fake = self.rundir / "p" / "dn-00000000"
+        os.symlink(self.host, fake)
+        self.assertEqual(
+            FRU.read_guest_file(fake / "frames" / "client-pid.txt", 64), b""
+        )
+
+    def test_a_plain_frames_folder_still_reads(self) -> None:
+        self.frames.unlink()
+        self.frames.mkdir()
+        (self.frames / "client-pid.txt").write_text("77\n")
+        self.assertEqual(
+            FRU.read_guest_file(self.frames / "client-pid.txt", 64), b"77\n"
+        )
+
+
+class UnanchoredForeignFolder(unittest.TestCase):
+    """SEC-2516-r2 R4: an unanchored read takes a file only from a folder of ours (frames -> /etc read hostname)"""
+
+    @unittest.skipIf(os.geteuid() == 0, "root owns /etc")
+    def test_a_root_owned_folder_is_refused(self) -> None:
+        target = next(
+            p for p in (Path("/etc/hostname"), Path("/etc/passwd")) if p.is_file()
+        )
+        self.assertEqual(FRU.read_guest_file(target, 64), b"")
+
+
+class RefusalLineName(_GuestRun):
+    """SEC-2516-r3 N2: a newline in a guest file name cannot forge a second line in the refusal log"""
+
+    def test_newline_in_a_name_stays_on_one_line(self) -> None:
+        import contextlib
+        import io
+
+        p = self.app_run / "x\nfrostline: forged line.log"
+        os.mkfifo(p)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            FRU.read_guest_file(p, 64)
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertNotIn("\nfrostline: forged", err.getvalue())
+
+
+class FramesFifoReaders(_GuestRun):
+    """SEC-2516-r2 R2: frames/ readers never block on a FIFO the guest made"""
+
+    def _fifo(self, name: str) -> dict[str, Any]:
+        os.mkfifo(self.app_run / name)
+        return {"id": "x", "frames": str(self.app_run), "app_run": str(self.app_run)}
+
+    def test_scene_orientation(self) -> None:
+        import frostline_core as FC
+
+        s = self._fifo("scene-orientation")
+        done, out = finishes(lambda: FC.scene_orientation(s))
+        self.assertTrue(done, "scene_orientation blocked on a FIFO")
+        self.assertEqual(out, 1)
+
+    def test_system_alert(self) -> None:
+        import frostline_core as FC
+
+        s = self._fifo("frostline-system-alert.json")
+        done, out = finishes(lambda: FC.system_alert(s))
+        self.assertTrue(done, "system_alert blocked on a FIFO")
+        self.assertIsNone(out)
+
+    def test_read_present_size(self) -> None:
+        import frostline_devices as FD
+
+        self._fifo("display.present")
+        done, out = finishes(lambda: FD.read_present_size(str(self.app_run)))
+        self.assertTrue(done, "read_present_size blocked on a FIFO")
+        self.assertIsNone(out)
+
+    def test_record_orientation(self) -> None:
+        import frostline_record as FR
+
+        self._fifo("scene-orientation")
+        done, out = finishes(lambda: FR.orientation_at(str(self.app_run)))
+        self.assertTrue(done, "frostline_record.orientation_at blocked on a FIFO")
+        self.assertEqual(out, 1)
+
+    def test_context_id_receipt(self) -> None:
+        import frostline_framelogs as FL
+
+        self._fifo("uis-initialization-1.json")
+        done, out = finishes(lambda: FL.context_id(self.app_run))
+        self.assertTrue(done, "context_id blocked on a FIFO receipt")
+        self.assertIsNone(out)
+
+    def test_control_receipt(self) -> None:
+        import frostline_core as FC
+
+        self._fifo("reply.json")
+
+        def read() -> object:
+            try:
+                return FC._control_receipt(self.app_run / "reply.json", 1024)
+            except (OSError, ValueError) as e:
+                return e
+
+        done, out = finishes(read)
+        self.assertTrue(done, "_control_receipt blocked on a FIFO")
+        self.assertIsInstance(out, OSError)
+
+
+class AppDataSave(_RunTree):
+    """appdata._save copies PREFIX/Users/runner into the account's store, which the next launch restores into the device:
+    a home (or a folder in it) swapped for a link to a host tree is never copied"""
+
+    def _prefix(self) -> Path:
+        prefix = self.rundir / "p"
+        (prefix / ".frostline-appdata.json").write_text('{"restore": "restored"}')
+        (prefix / "Users").mkdir()
+        return prefix
+
+    def _stored(self, store: Path) -> str:
+        return "".join(
+            p.read_text()
+            for p in store.rglob("*")
+            if p.is_file() and not p.is_symlink()
+        )
+
+    def test_a_swapped_home_is_not_saved(self) -> None:
+        import appdata
+
+        prefix = self._prefix()
+        os.symlink(self.host, prefix / "Users" / "runner")
+        store = self.d / "store"
+        out = appdata.save(str(prefix), str(store))
+        self.assertFalse(out["saved"])
+        self.assertNotIn(SECRET, self._stored(store) if store.exists() else "")
+
+    def test_a_folder_swapped_after_the_listing_is_not_followed(self) -> None:
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        (docs / "mine.txt").write_text("app data\n")
+        real_stat = os.stat
+
+        def stat_then_swap(
+            name: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+        ) -> os.stat_result:
+            st = real_stat(name, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+            if (
+                name == "Documents" and not docs.is_symlink()
+            ):  # the guest wins the race right after the lstat
+                os.rename(docs, docs.with_name("Documents.aside"))
+                os.symlink(self.host, docs)
+            return st
+
+        store = self.d / "store"
+        with mock.patch.object(appdata.os, "stat", stat_then_swap):
+            out = appdata.save(str(prefix), str(store))
+        self.assertTrue(out["saved"])
+        self.assertNotIn(SECRET, self._stored(store))
+        self.assertEqual(out.get("refused"), 1)
+
+    def test_a_plain_home_is_saved_with_its_modes(self) -> None:
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        f = docs / "mine.txt"
+        f.write_text("app data\n")
+        os.chmod(f, 0o640)
+        os.symlink("mine.txt", docs / "link")
+        store = self.d / "store"
+        out = appdata.save(str(prefix), str(store))
+        self.assertTrue(out["saved"])
+        kept = store / "home" / "Documents"
+        self.assertEqual((kept / "mine.txt").read_text(), "app data\n")
+        self.assertEqual(stat.S_IMODE((kept / "mine.txt").stat().st_mode), 0o640)
+        self.assertEqual(os.readlink(kept / "link"), "mine.txt")
+
+    def test_a_link_swapped_for_a_file_is_refused_not_an_abort(self) -> None:
+        # SEC-2530 F1: lstat says link, readlink then meets a file (EINVAL): one entry refused, the rest saved
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        (docs / "mine.txt").write_text("app data\n")
+        os.symlink("mine.txt", docs / "flip")
+        real_stat = os.stat
+
+        def stat_then_swap(
+            name: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+        ) -> os.stat_result:
+            st = real_stat(name, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+            if name == "flip" and (docs / "flip").is_symlink():
+                (docs / "flip").unlink()
+                (docs / "flip").write_text("now a file\n")
+            return st
+
+        store = self.d / "store"
+        with mock.patch.object(appdata.os, "stat", stat_then_swap):
+            out = appdata.save(str(prefix), str(store))
+        self.assertTrue(out["saved"])
+        self.assertEqual(out.get("refused"), 1)
+        self.assertEqual(
+            (store / "home" / "Documents" / "mine.txt").read_text(), "app data\n"
+        )
+
+    def test_a_sparse_file_is_saved_sparse(self) -> None:
+        # SEC-2530 F3: only data extents are copied and counted
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        size = 16 << 20
+        with open(docs / "big.bin", "wb") as f:
+            f.write(b"head")
+            f.seek(8 << 20)
+            f.write(b"middle")
+            f.truncate(size)
+        store = self.d / "store"
+        out = appdata.save(str(prefix), str(store))
+        self.assertTrue(out["saved"])
+        kept = store / "home" / "Documents" / "big.bin"
+        self.assertEqual(kept.stat().st_size, size)
+        self.assertLess(kept.stat().st_blocks * 512, 1 << 20)
+        self.assertLess(out["bytes"], 1 << 20)
+        with open(kept, "rb") as f:
+            self.assertEqual(f.read(4), b"head")
+            f.seek(8 << 20)
+            self.assertEqual(f.read(6), b"middle")
+
+    def test_a_home_over_the_cap_is_refused_and_the_last_save_kept(self) -> None:
+        # SEC-2530 F3: a guest cannot fill the box's disk through the store
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        (docs / "mine.txt").write_text("v1\n")
+        store = self.d / "store"
+        self.assertTrue(appdata.save(str(prefix), str(store))["saved"])
+        (docs / "mine.txt").write_text("v2\n")
+        (docs / "fill.bin").write_bytes(b"x" * 8192)
+        with mock.patch.object(appdata, "SAVE_MAX", 4096):
+            out = appdata.save(str(prefix), str(store))
+        self.assertFalse(out["saved"])
+        self.assertIn("GiB", out["why"])
+        self.assertEqual(
+            (store / "home" / "Documents" / "mine.txt").read_text(), "v1\n"
+        )
+        self.assertFalse((store / "home.new").exists())
+
+    def test_empty_entries_count_toward_the_cap(self) -> None:
+        # SEC-2530-seal R1: 5,000 empty folders stored with bytes 0; each entry now costs ENTRY_COST
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        (docs / "mine.txt").write_text("app data\n")
+        store = self.d / "store"
+        for i in range(64):
+            (docs / f"e{i}").mkdir()
+        with mock.patch.object(appdata, "SAVE_MAX", 32 * appdata.ENTRY_COST):
+            out = appdata.save(str(prefix), str(store))
+        self.assertFalse(out["saved"])
+        self.assertFalse((store / "home.new").exists())
+
+    def test_a_file_swapped_for_a_socket_is_refused_not_an_abort(self) -> None:
+        # SEC-2530-seal R2: open() of a socket gives ENXIO
+        import stat as stat_mod
+
+        import appdata
+
+        prefix = self._prefix()
+        docs = prefix / "Users" / "runner" / "Documents"
+        docs.mkdir(parents=True)
+        (docs / "mine.txt").write_text("app data\n")
+        store = self.d / "store"
+        (docs / "flip").write_text("a file\n")
+        real_stat = os.stat
+
+        def stat_then_swap(
+            name: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+        ) -> os.stat_result:
+            st = real_stat(name, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+            if name == "flip" and (docs / "flip").is_file():
+                (docs / "flip").unlink()
+                os.mknod(docs / "flip", stat_mod.S_IFSOCK | 0o600)
+            return st
+
+        with mock.patch.object(appdata.os, "stat", stat_then_swap):
+            out = appdata.save(str(prefix), str(store))
+        self.assertTrue(out["saved"])
+        self.assertEqual(out.get("refused"), 1)
+        self.assertEqual(
+            (store / "home" / "Documents" / "mine.txt").read_text(), "app data\n"
+        )
+
+    def test_a_tree_past_the_depth_cap_is_cut(self) -> None:
+        import appdata
+
+        prefix = self._prefix()
+        deep = prefix / "Users" / "runner" / "a" / "b" / "c"
+        deep.mkdir(parents=True)
+        (deep / "f.txt").write_text("deep\n")
+        store = self.d / "store"
+        with mock.patch.object(appdata, "SAVE_DEPTH", 2):
+            out = appdata.save(str(prefix), str(store))
+        self.assertTrue(out["saved"])
+        self.assertEqual(out.get("refused"), 1)
+        self.assertTrue((store / "home" / "a" / "b").is_dir())
+        self.assertFalse((store / "home" / "a" / "b" / "c").exists())
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ runner never got to restore) or says the restore was skipped (the saved tree sta
 fresh home). One JSON line on stdout.
 """
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -39,40 +40,112 @@ if __name__ == '__main__':
 
 
 import frostline_cow  # noqa: E402
+import frostline_openat  # noqa: E402
 
 
-def _copy(src, dst, counts):
-    os.mkdir(dst, 0o700)
-    try:
-        it = os.scandir(src)
-    except FileNotFoundError:   # canon4.26: a live (periodic) copy: the folder went meanwhile
-        counts['vanished'] = counts.get('vanished', 0) + 1
-        return
-    with it:
-        for e in it:
-            s, d = os.path.join(src, e.name), os.path.join(dst, e.name)
-            try:
-                _entry(e, s, d, counts)
-            except FileNotFoundError:
-                counts['vanished'] = counts.get('vanished', 0) + 1
-    try:
-        shutil.copystat(src, dst, follow_symlinks=False)
-    except FileNotFoundError:
-        pass
+def _meta(fd: int, dst: str, st: os.stat_result) -> None:
+    """mode, times and extended attributes of the source FD onto DST (what copy2/copystat kept)"""
+    with contextlib.suppress(OSError):
+        for name in os.listxattr(fd):
+            with contextlib.suppress(OSError):
+                os.setxattr(dst, name, os.getxattr(fd, name), follow_symlinks=False)
+    os.chmod(dst, stat.S_IMODE(st.st_mode))
+    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
-def _entry(e, s, d, counts):
-    st = e.stat(follow_symlinks=False)
+SAVE_MAX = 4 << 30   # data bytes a save copies: more than the prefix tmpfs (3.6 GB) holds, so more than restore takes back
+SAVE_DEPTH = 128     # folder levels; a deeper tree is the guest's, not an app's
+ENTRY_COST = 4096    # what each saved entry counts toward SAVE_MAX at least (a folder or link costs a block on disk)
+REFUSED = (errno.ELOOP, errno.ENOTDIR, errno.EINVAL, errno.ENXIO)   # swapped since listed: link/file/folder/socket
+
+
+class TooBig(Exception):
+    """the home holds more than SAVE_MAX data bytes: the save stops and the stored tree stays as it was"""
+
+
+def _copy(dfd: int, dst: str, counts: dict, top: bool = False, depth: int = 0) -> None:
+    """the guest folder DFD (an fd: the prefix is the device's) into DST; every entry opened beneath DFD without
+    following a link, so a folder swapped for a link to a host tree, before or during a live copy, is never copied"""
+    if not top:
+        os.mkdir(dst, 0o700)
+    for name in os.listdir(dfd):
+        d = os.path.join(dst, name)
+        _charge(counts, ENTRY_COST)
+        try:
+            if top and name == 'tmp':   # CoreSimulator clears it at boot
+                os.mkdir(d, 0o700)
+            else:
+                _entry(dfd, name, d, counts, depth)
+        except FileNotFoundError:   # canon4.26: a live (periodic) copy: the entry went meanwhile
+            counts['vanished'] = counts.get('vanished', 0) + 1
+        except OSError as e:
+            if e.errno not in REFUSED:
+                raise
+            counts['refused'] = counts.get('refused', 0) + 1
+    if not top:   # the store's own home.new stays 0700
+        with contextlib.suppress(FileNotFoundError):
+            _meta(dfd, dst, os.fstat(dfd))
+
+
+def _charge(counts: dict, n: int) -> None:
+    counts['bytes'] += n
+    if counts['bytes'] > SAVE_MAX:
+        raise TooBig
+
+
+def _data(src: int, out: int, size: int, counts: dict) -> None:
+    """the data extents of SRC (SEEK_DATA/SEEK_HOLE) into OUT, holes left holes: a sparse file costs the store only its
+    data, and every data byte counts toward SAVE_MAX"""
+    pos = 0
+    while pos < size:
+        try:
+            start = os.lseek(src, pos, os.SEEK_DATA)
+        except OSError as e:
+            if e.errno == errno.ENXIO:   # only a hole is left
+                break
+            raise
+        end = min(os.lseek(src, start, os.SEEK_HOLE), size)
+        _charge(counts, max(0, end - start))
+        while start < end:
+            chunk = os.pread(src, min(1 << 20, end - start), start)
+            if not chunk:
+                break
+            os.pwrite(out, chunk, start)
+            start += len(chunk)
+        pos = end
+    os.ftruncate(out, size)
+
+
+def _entry(dfd: int, name: str, d: str, counts: dict, depth: int) -> None:
+    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     if stat.S_ISLNK(st.st_mode):
-        os.symlink(os.readlink(s), d)
-    elif stat.S_ISDIR(st.st_mode):
-        _copy(s, d, counts)
-    elif stat.S_ISREG(st.st_mode):
-        shutil.copy2(s, d, follow_symlinks=False)
-        counts['files'] += 1
-        counts['bytes'] += st.st_size
-    else:
+        os.symlink(os.readlink(name, dir_fd=dfd), d)   # the app's own link, kept as a link
+        return
+    if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
         counts['skipped_special'] += 1
+        return
+    directory = stat.S_ISDIR(st.st_mode)
+    if directory and depth >= SAVE_DEPTH:
+        counts['refused'] = counts.get('refused', 0) + 1
+        return
+    fd = frostline_openat.open_beneath(dfd, name, os.O_RDONLY | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
+    try:
+        if directory:
+            _copy(fd, d, counts, depth=depth + 1)
+            return
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            counts['skipped_special'] += 1
+            return
+        out = os.open(d, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            _data(fd, out, fst.st_size, counts)
+        finally:
+            os.close(out)
+        _meta(fd, d, fst)
+        counts['files'] += 1
+    finally:
+        os.close(fd)
 
 
 @contextlib.contextmanager
@@ -199,15 +272,22 @@ def save(prefix, store, periodic=False, control=None):
 def _save(prefix, store, periodic):
     t0 = time.monotonic()
     prefix, store = Path(prefix), Path(store)
-    home = prefix / 'Users/runner'
-    try:
-        status = json.loads((prefix / '.frostline-appdata.json').read_text())
-    except (OSError, ValueError):
+    import frostline_runs as FRU  # the prefix is the device's: no link, no FIFO, bounded
+    status = FRU.read_guest_json(prefix / '.frostline-appdata.json', 1 << 20)
+    if status is None:
         return {'saved': False, 'why': 'the runner never restored this launch\'s data (no .frostline-appdata.json)'}
     if status.get('restore') == 'skipped':
         return {'saved': False, 'why': 'the restore was skipped (%s); the saved data is kept as it was' % status.get('why')}
-    if not home.is_dir():
+    home = FRU.open_guest_dir(prefix / 'Users/runner')
+    if home is None:
         return {'saved': False, 'why': 'no application home in the prefix'}
+    try:
+        return _save_home(home, store, t0)
+    finally:
+        os.close(home)
+
+
+def _save_home(home: int, store: Path, t0: float) -> dict:
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     new, old = store / 'home.new', store / 'home.old'
     if not (store / 'home').exists() and old.is_dir():
@@ -217,15 +297,12 @@ def _save(prefix, store, periodic):
             shutil.rmtree(p)
     counts = {'files': 0, 'bytes': 0, 'skipped_special': 0}
     os.mkdir(new, 0o700)
-    with os.scandir(home) as it:
-        for e in it:
-            if e.name == 'tmp':
-                os.mkdir(new / 'tmp', 0o700)
-                continue
-            try:
-                _entry(e, os.path.join(home, e.name), str(new / e.name), counts)
-            except FileNotFoundError:
-                counts['vanished'] = counts.get('vanished', 0) + 1
+    try:
+        _copy(home, str(new), counts, top=True)
+    except TooBig:
+        shutil.rmtree(new, ignore_errors=True)
+        return {'saved': False,
+                'why': f'the application home holds more than {SAVE_MAX >> 30} GiB of data; the saved data is kept as it was'}
     if (store / 'home').exists():
         os.rename(store / 'home', old)
     os.rename(new, store / 'home')

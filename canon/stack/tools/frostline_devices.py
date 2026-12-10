@@ -166,8 +166,8 @@ def read_present_size(frames_dir):
     if not frames_dir:
         return None
     try:
-        with open(Path(frames_dir) / 'display.present', 'rb') as f:
-            raw = f.read(_PRESENT_HDR.size)
+        import frostline_runs as FRU  # frames/ is the guest's: no link, no FIFO, bounded
+        raw = FRU.read_guest_file(Path(frames_dir) / 'display.present', _PRESENT_HDR.size)
         if len(raw) != _PRESENT_HDR.size:
             return None
         h = _PRESENT_HDR.unpack(raw)

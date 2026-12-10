@@ -632,10 +632,10 @@ class PeriodicSave(unittest.TestCase):
             (prefix / '.frostline-appdata.json').write_text('{"restore": "restored"}')
             real = appdata._entry
 
-            def flaky(e, src, dst, counts):
-                if e.name == 'a.txt':
-                    raise FileNotFoundError(src)
-                return real(e, src, dst, counts)
+            def flaky(dfd: int, name: str, dst: str, counts: dict, depth: int) -> None:
+                if name == 'a.txt':
+                    raise FileNotFoundError(name)
+                return real(dfd, name, dst, counts, depth)
             appdata._entry = flaky
             try:
                 (d / 'ctl').mkdir()
@@ -680,7 +680,7 @@ class StoreSafety(unittest.TestCase):
         (self.prefix / 'Users/runner/Documents/other').write_text('x')
         real = appdata._entry
 
-        def crash(e, src, dst, counts):
+        def crash(dfd: int, name: str, dst: str, counts: dict, depth: int) -> None:
             raise RuntimeError('killed mid-copy')
         appdata._entry = crash
         try:

@@ -21,7 +21,7 @@ Caps: 4 MiB per file, 32 MiB for the record. FROSTLINE_FRAMELOGS=off to disable.
 
   python3 frostline_framelogs.py FRAMES OUT      one copy now (for scripts and for a look at a live device)
 """
-import json, os, re, stat, sys, threading, time
+import json, os, re, sys, threading, time
 from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
@@ -30,7 +30,6 @@ PERIOD_S = 2.0
 IDLE_PERIOD_S = 10.0
 TAIL_PERIOD_S = 10.0
 NAME = re.compile(r'[A-Za-z0-9_.+-]{1,120}(\.stderr|-status\.txt)')
-RD = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 WR = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
 CHUNK = 1 << 20
 RESTART = b'\n--- frostline: the source file started again (relaunch or a new frames/) ---\n'
@@ -52,6 +51,15 @@ def _level_zero_context(layers: object, key: str, *, snapshot: bool = False) -> 
     return None
 
 
+def _guest_receipt(path: Path) -> dict:
+    """a frames/ receipt through the guest-file helper: no link, no FIFO, bounded"""
+    import frostline_runs as FRU
+    value = FRU.read_guest_json(path)
+    if value is None:
+        raise ValueError('receipt missing, refused or not a JSON object')
+    return value
+
+
 def context_id(
     frames: Path, *, read_receipt: Callable[[Path, int], dict] | None = None
 ) -> int | None:
@@ -71,7 +79,7 @@ def context_id(
     fallback = None
     for _, path in rows[:200]:
         try:
-            value = read_receipt(path, 256 * 1024) if read_receipt is not None else json.loads(path.read_text())
+            value = read_receipt(path, 256 * 1024) if read_receipt is not None else _guest_receipt(path)
         except (OSError, ValueError):
             continue
         if not isinstance(value, dict):
@@ -164,15 +172,21 @@ class FrameLogs:
             self.dirty = True
 
     def sync(self, final=False):
+        import frostline_runs as FRU  # frames/ is the guest's: listed and opened through one folder fd, never a link
+        dfd = FRU.open_guest_dir(self.frames)
         try:
-            names = sorted(n for n in os.listdir(self.frames) if NAME.fullmatch(n))
+            names = sorted(n for n in os.listdir(dfd) if NAME.fullmatch(n)) if dfd is not None else []
         except OSError:
             names = []   # no frames/ yet, or already gone: keep what we have
-        for name in names:
-            try:
-                self._follow(name)
-            except OSError as error:
-                self._error('%s: %s' % (name, error.strerror or error))
+        try:
+            for name in names:
+                try:
+                    self._follow(name, dfd)
+                except OSError as error:
+                    self._error('%s: %s' % (name, error.strerror or error))
+        finally:
+            if dfd is not None:
+                os.close(dfd)
         now = self.clock()
         for name, f in self.files.items():
             if f['tail_dirty'] and (final or now >= f['tail_next']):
@@ -184,12 +198,15 @@ class FrameLogs:
         if self.dirty or final:
             self._index()
 
-    def _follow(self, name):
-        fd = os.open(self.frames / name, RD)
+    def _follow(self, name, dfd):
+        import frostline_runs as FRU
+        fd, why = FRU.open_guest_at(dfd, name, label=str(self.frames / name))   # regular, one link, the folder's owner
+        if fd is None:
+            if why:
+                self._error(f'{name}: not copied, it is {why}')
+            return
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return
             f = self.files.get(name)
             if f is None:
                 f = self.files[name] = {'ino': st.st_ino, 'pos': 0, 'seen': 0, 'kept': 0, 'head_used': 0, 'truncated': False,

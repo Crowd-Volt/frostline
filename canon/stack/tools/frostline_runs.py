@@ -43,12 +43,46 @@ def _guest_anchor():
     return (root, os.path.realpath(root))
 
 
-def _open_guest(path, anchor):
-    """(fd, None) for an acceptable guest file, (None, None) when it is missing, (None, why) when it is refused"""
+# a launch's own write roots (guest_policy: PATH_BENEATH on each): the guest rewrites anything below one, never its own entry;
+# the shallowest one, since a guest can name its own folder dn-<hex8> below a root
+RUN_ROOT = re.compile(r'(.*?/(?:demoapp-launch/r/[^/]+|dn-[0-9a-f]{8}))/')
+_ERRNO_WHY = {errno.ELOOP: 'a symbolic link', errno.ENOTDIR: 'below a file that is not a folder', errno.EXDEV: 'outside its folder'}
+
+
+def _anchor_of(p, anchor) -> str | None:
+    """the host-owned folder P is opened beneath: ANCHOR when given, else the state root, else P's own run root; None
+    outside all of them"""
+    roots = (os.path.normpath(str(anchor)),) if anchor is not None else _guest_anchor()
+    base = next((r for r in roots if p.startswith(r.rstrip('/') + '/')), None)
+    if base is None and anchor is None and (m := RUN_ROOT.match(p)):
+        base = m.group(1)
+    return base
+
+
+def _why_fd(fd, uid, directory=False) -> str | None:
+    """None when the open FD is an acceptable guest file (regular, one link) or folder, owned by UID; else why not"""
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return 'unreadable'
+    if directory:
+        return None if stat.S_ISDIR(st.st_mode) and st.st_uid == uid else \
+            'not a folder' if not stat.S_ISDIR(st.st_mode) else 'owned by uid %d' % st.st_uid
+    return ('a FIFO' if stat.S_ISFIFO(st.st_mode) else 'a folder' if stat.S_ISDIR(st.st_mode) else
+            'not a regular file' if not stat.S_ISREG(st.st_mode) else
+            'hard-linked (%d links)' % st.st_nlink if st.st_nlink != 1 else
+            'owned by uid %d' % st.st_uid if st.st_uid != uid else None)
+
+
+def _errno_why(e) -> str:
+    return _ERRNO_WHY.get(e.errno, 'unreadable (%s)' % errno.errorcode.get(e.errno or 0, 'error'))
+
+
+def _open_guest(path, anchor, directory=False):
+    """(fd, None) for an acceptable guest file (or folder), (None, None) when it is missing, (None, why) when refused"""
     import frostline_openat as FOA
     p = os.path.normpath(str(path))
-    roots = _guest_anchor() if anchor is None else (os.path.normpath(str(anchor)),)
-    base = next((r for r in roots if p.startswith(r.rstrip('/') + '/')), None)
+    base = _anchor_of(p, anchor)
     parent, name = os.path.split(p)
     try:
         if base:   # every folder below the anchor without a link (openat2 RESOLVE_BENEATH|NO_SYMLINKS, else one O_NOFOLLOW each)
@@ -61,22 +95,14 @@ def _open_guest(path, anchor):
             dfd = os.open(parent or '.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             uid = os.fstat(dfd).st_uid
-            fd = FOA.open_beneath(dfd, name, os.O_RDONLY | os.O_NONBLOCK)
+            if base is None and uid != os.geteuid():   # unanchored: a folder of ours only (frames -> /etc read hostname)
+                return None, _refused(p, 'in a folder owned by uid %d' % uid)
+            fd = FOA.open_beneath(dfd, name, os.O_RDONLY | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
         finally:
             os.close(dfd)
     except OSError as e:
-        if e.errno == errno.ENOENT:
-            return None, None
-        return None, _refused(p, {errno.ELOOP: 'a symbolic link', errno.ENOTDIR: 'below a file that is not a folder',
-                                  errno.EXDEV: 'outside its folder'}.get(e.errno, errno.errorcode.get(e.errno or 0, 'unreadable')))
-    try:
-        st = os.fstat(fd)
-        why = ('a FIFO' if stat.S_ISFIFO(st.st_mode) else 'a folder' if stat.S_ISDIR(st.st_mode) else
-               'not a regular file' if not stat.S_ISREG(st.st_mode) else
-               'hard-linked (%d links)' % st.st_nlink if st.st_nlink != 1 else
-               'owned by uid %d' % st.st_uid if st.st_uid != uid else None)
-    except OSError:
-        why = 'unreadable'
+        return (None, None) if e.errno == errno.ENOENT else (None, _refused(p, _errno_why(e)))
+    why = _why_fd(fd, uid, directory)
     if why is None:
         return fd, None
     os.close(fd)
@@ -87,11 +113,37 @@ _REFUSED = set()
 
 
 def _refused(p, why):
-    """one stderr line (the core's journal, or the CLI's stderr) per refused name and reason in this process; no content"""
+    """one stderr line (the core's journal, or the CLI's stderr) per refused name and reason in this process; no content.
+    The name is the guest's: repr, so a newline in it cannot forge a second line"""
     if why and (p, why) not in _REFUSED:
+        if len(_REFUSED) >= 4096:   # a long-lived core: bounded
+            _REFUSED.clear()
         _REFUSED.add((p, why))
-        print('frostline: refused guest file %s: it is %s' % (p, why), file=sys.stderr)
+        print('frostline: refused guest file %r: it is %s' % (p, why), file=sys.stderr)
     return why
+
+
+def open_guest_dir(path, *, anchor=None) -> int | None:
+    """An O_RDONLY|O_DIRECTORY fd on a guest folder (run/p/frames) to list (os.listdir(fd)) and open beneath
+    (open_guest_at), or None: opened as open_guest_file opens a file, no link in any component, owned by its parent's owner"""
+    return _open_guest(path, anchor, directory=True)[0]
+
+
+def open_guest_at(dirfd, name, *, label=None) -> tuple[int | None, str | None]:
+    """(fd, None) on the guest file NAME beneath the folder fd DIRFD (from open_guest_dir); (None, None) when it is
+    missing; (None, why) when refused: never a link, a FIFO never blocks, a regular file with one link owned by the
+    folder's owner. LABEL names it in the refusal line."""
+    import frostline_openat as FOA
+    try:
+        uid = os.fstat(dirfd).st_uid
+        fd = FOA.open_beneath(dirfd, name, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as e:
+        return (None, None) if e.errno == errno.ENOENT else (None, _refused(label or name, _errno_why(e)))
+    why = _why_fd(fd, uid)
+    if why is None:
+        return fd, None
+    os.close(fd)
+    return None, _refused(label or name, why)
 
 
 def open_guest_file(path, *, anchor=None):
