@@ -46,11 +46,13 @@ PROGRAM = r'''
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -84,6 +86,15 @@ static void spawn(const char *dir,const char *name,int top_app) {
  pthread_t th; pthread_create(&th,NULL,reaper,(void *)(long)i); pthread_detach(th);
 }
 static void close_connections(void){ for(int i=0;i<daemon_count;i++)close(conn[i]); }
+/* No fixed sleep stands in for an exit: each check waits for the event it reads. HANG_MS only bounds a hang. */
+#define HANG_MS 20000   /* two waits in a row stay under run_c's 60 s timeout, so a hang prints its failing line */
+static int ended(long pid) {   /* a job that is not this process's child: 1 once it has ended (a zombie has: exit() is done) */
+ int fd=(int)syscall(SYS_pidfd_open,(pid_t)pid,0); if(fd<0)return errno==ESRCH;
+ struct pollfd p={fd,POLLIN,0}; int r=poll(&p,1,HANG_MS); close(fd); return r==1;
+}
+static void reaped(int i) {    /* this process's own job: until its reaper has seen it end */
+ for(int ms=0;ms<HANG_MS&&__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE);ms++)usleep(1000);
+}
 static int exists(const char *dir,const char *name){ char p[512]; snprintf(p,sizeof p,"%%s/%%s.exited",dir,name); return !access(p,F_OK); }
 int main(int argc,char **argv) {
  const char *mode=argv[1], *dir=argv[argc-1]; int armed=!strcmp(argv[2],"armed");
@@ -92,7 +103,7 @@ int main(int argc,char **argv) {
   usleep(100000);
   if(armed)linux_display_apps_first("child-exit");
   close_connections();                                   /* linux_display_child_exited: the provider's connections close */
-  usleep(300000);
+  reaped(0); reaped(1);                                  /* each job has ended, killed or by its own exit() */
   printf("app exited=%%d killed=%%d terminating=%%d\n",exists(dir,"app"),
          !daemon_specs[0].live&&WIFSIGNALED(status_of[0])&&WTERMSIG(status_of[0])==SIGKILL,daemon_specs[0].terminating);
   printf("lsd exited=%%d terminating=%%d\n",exists(dir,"lsd"),daemon_specs[1].terminating);
@@ -111,10 +122,11 @@ int main(int argc,char **argv) {
  usleep(100000);
  kill(provider,SIGTERM);                                 /* end_generation(proc, SIGTERM) */
  int st=0; waitpid(provider,&st,0);
- usleep(300000);
+ /* the jobs are orphans now: whoever adopts them reaps them when it gets to it, and kill(pid, 0) finds a zombie alive */
+ int app_alive=!ended(app), lsd_ended=ended(lsd);
  printf("provider signaled=%%d sig=%%d\n",WIFSIGNALED(st),WIFSIGNALED(st)?WTERMSIG(st):0);
- printf("app exited=%%d alive=%%d\n",exists(dir,"app"),!kill((pid_t)app,0));
- printf("lsd exited=%%d\n",exists(dir,"lsd"));
+ printf("app exited=%%d alive=%%d\n",exists(dir,"app"),app_alive);
+ printf("lsd exited=%%d\n",lsd_ended&&exists(dir,"lsd"));
  kill((pid_t)app,SIGKILL); kill((pid_t)lsd,SIGKILL);
  return 0;
 }
