@@ -145,6 +145,11 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		return e.runControl(ctx, "status"), nil
 	case "reload":
 		return e.runReload(ctx, rest)
+	case "devmenu":
+		if err := noArguments(verb, rest); err != nil {
+			return 0, err
+		}
+		return e.runControl(ctx, "devmenu"), nil
 	case StepAdapter:
 		if !e.Step {
 			break
@@ -154,7 +159,7 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		}
 		return e.runAdapter(ctx), nil
 	}
-	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (up, down, status, reload)", ErrUsage, verb)
+	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (up, down, status, reload, devmenu)", ErrUsage, verb)
 }
 
 func (e *Env) runControl(ctx context.Context, verb string) int {

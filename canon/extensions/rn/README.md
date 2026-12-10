@@ -49,6 +49,7 @@ A background process holds the forwards until the device goes down. Use the same
 ```sh
 frostline --device my-device rn status
 frostline --device my-device rn reload
+frostline --device my-device rn devmenu
 frostline --device my-device rn down
 ```
 
@@ -61,6 +62,8 @@ Every launch keeps a run folder under `~/.local/state/frostline/rn/` (the ten ne
 `the device forward closed before startup` is followed by the box's own words, for example `permission: start forwards on a device assigned to your member account`, and its hint for the next step in `"next"`.
 
 `rn reload --expect LABEL` proves the reload: a fresh bundle request, its successful response, then the label on screen. `--settle S` sets the seconds kept after the previous reload (default 20).
+
+`rn devmenu` opens the app's dev menu, as Metro's `d` key does (on the front's own message sockets, and through Metro's when the app's sockets reach it). `frostline device shake` opens it from the app's side.
 
 ### Optional project defaults
 

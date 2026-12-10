@@ -62,7 +62,7 @@ interface FrostlineForked extends FrostlineResult { parent: string; app: string;
 interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
 interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
-interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
+interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; keyboard?: "hidden" | "none" | "unknown"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
@@ -73,6 +73,8 @@ interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "o
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
+interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
+interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
@@ -106,6 +108,7 @@ type DeviceRotateArguments = { orientation: Orientation };
 type DeviceAppearanceArguments = { style: Appearance };
 type DeviceOpenUrlArguments = { url: string; wait?: number };
 type DeviceOpenUrlOptions = { wait?: number };
+type DeviceClipboardOptions = { set?: string };
 type DeviceListOptions = { all?: boolean };
 type TestXctestArguments = { project: string; target?: string; xctestrun?: string; timeout?: number; junit?: string };
 type TestXctestOptions = { target?: string; xctestrun?: string; timeout?: number; junit?: string };
@@ -135,6 +138,7 @@ type GroupDeviceRotateArguments = { orientation: Orientation };
 type GroupDeviceAppearanceArguments = { style: Appearance };
 type GroupDeviceOpenUrlArguments = { url: string; wait?: number };
 type GroupDeviceOpenUrlOptions = { wait?: number };
+type GroupDeviceClipboardOptions = { set?: string };
 
 interface FrostlineDevice {
   up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;
@@ -200,6 +204,8 @@ interface FrostlineDeviceNamespace {
   rotate(orientation: DeviceRotateArguments | Orientation): FrostlineEnvironment;
   appearance(style: DeviceAppearanceArguments | Appearance): FrostlineEnvironment;
   openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
+  clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
+  shake(options?: Record<string, never>): FrostlineShake;
   list(options?: DeviceListOptions): FrostlineDevices;
 }
 
@@ -252,6 +258,8 @@ interface FrostlineDeviceGroup {
   rotate(orientation: GroupDeviceRotateArguments | Orientation): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(style: GroupDeviceAppearanceArguments | Appearance): FrostlineGroupResult<FrostlineEnvironment>;
   openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
+  clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
+  shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";

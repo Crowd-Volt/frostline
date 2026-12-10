@@ -75,7 +75,7 @@ interface FrostlineForked extends FrostlineResult { parent: string; app: string;
 interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
 interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
-interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
+interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; keyboard?: "hidden" | "none" | "unknown"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
@@ -86,6 +86,8 @@ interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "o
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
+interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
+interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
@@ -130,7 +132,7 @@ interface FrostlineDevice {
   /** Swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel. */
   swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   swipe(x1: number, y1: number, x2: number, y2: number, ms?: number): FrostlineAction;
-  /** Press or hold a key or chord. d.key("back") goes back one screen: the navigation bar's back button, else the edge swipe. */
+  /** Press or hold a key or chord. d.key("back") goes back one screen: the navigation bar's back button, else the edge swipe. d.key("dismiss") hides the software keyboard without submitting. */
   key(options: { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   key(name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   /** Pinch, drag after a hold, rotate with two fingers, or play a multi-touch plan. rotate: degrees > 0 turns clockwise; the fingers are distance points apart (default 120). multitouch: plan is the object itself, never JSON.stringify of it: {fingers: [[sample, ...], ...]} or just that list; a sample is {t, x, y} (t in ms) or [t_ms, x, y]; up to 5 fingers and 32 KiB of JSON. planFile instead names a staged file (up to 16 MiB). */
@@ -208,6 +210,12 @@ interface FrostlineDeviceNamespace {
   /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. */
   openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
   openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
+  /** Read the device's clipboard (the pasteboard the app copies to and pastes from): d.device.clipboard() answers its text (at most 64 KiB; truncated says it was cut), types and change_count. d.device.clipboard({set: "123456"}) puts text there for the app to paste (at most 8000 bytes; "" empties it); the reply never repeats the text. */
+  clipboard(options: { set?: string }): FrostlineClipboard;
+  clipboard(options?: { set?: string }): FrostlineClipboard;
+  /** Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look(). */
+  shake(): FrostlineShake;
+  shake(): FrostlineShake;
   /** List devices available to the caller. From an agent session, only this session's devices are listed, each with role (session: its own device; started: one its runs started) and ends (session: its end stops it). A run of no session lists the devices no session owns. */
   list(options: { all?: boolean }): FrostlineDevices;
   list(options?: { all?: boolean }): FrostlineDevices;
@@ -285,6 +293,10 @@ interface FrostlineDeviceGroup {
   appearance(style: Appearance): FrostlineGroupResult<FrostlineEnvironment>;
   openUrl(options: { url: string; wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
   openUrl(url: string, options?: { wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
+  clipboard(options: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
+  clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
+  shake(): FrostlineGroupResult<FrostlineShake>;
+  shake(): FrostlineGroupResult<FrostlineShake>;
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";

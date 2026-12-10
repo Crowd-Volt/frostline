@@ -111,6 +111,7 @@ REACHES = {
     "device appearance": {"style": "none", "wait": "none"},
     "device claim": {"session": "session"},
     "device open-url": {"url": "none", "wait": "none"},
+    "device clipboard": {"set": "none"},
     "device rotate": {"orientation": "none"},
     "device trust": {"certificate": "none"},
     "device untrust": {"certificate": "none"},

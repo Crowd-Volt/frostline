@@ -73,7 +73,7 @@ func TestArgvRefusesWhatOnlyThePersonMayDo(t *testing.T) {
 		{codemode.ToolRN, map[string]any{"action": "up", "app": "A", "forward": []any{number("1"), number("2"), number("3"), number("4"), number("5"), number("6"), number("7"), number("8")}}, "up to 7"},
 		{codemode.ToolRN, map[string]any{"action": "up", "forward": []any{number("0")}}, "port number"},
 		{codemode.ToolRN, map[string]any{"action": "up", "waitFor": "bad\nlabel"}, "label"},
-		{codemode.ToolRN, map[string]any{"action": "adapter"}, "up, down, status or reload"},
+		{codemode.ToolRN, map[string]any{"action": "adapter"}, "up, down, status, reload or devmenu"},
 		{codemode.ToolRN, map[string]any{"action": "down", "app": "A"}, `does not take "app"`},
 		{codemode.ToolRN, map[string]any{"action": "up", "device": "../x"}, "device"},
 		{"no-such-tool", map[string]any{"action": "up"}, "not a machine tool"},

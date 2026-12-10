@@ -263,6 +263,8 @@ VERBS = {
         {"--limit": "N:200", "--all": "F"},
     ),  # show [RUN] | list; list output: own device's runs
     "device open-url": ("drive", ["T"], {"--inline-png": "F", "--wait": "W"}),
+    "device clipboard": ("drive", [], {"--set": "T"}),
+    "device shake": ("drive", [], {}),
     "device appearance": (
         "drive",
         ["W"],

@@ -41,8 +41,15 @@ func wsTextFrame(payload []byte) []byte {
 	return append(head, payload...)
 }
 
-// reloadMessage is json.dumps({'version': 2, 'method': 'reload'}).
-const reloadMessage = `{"version": 2, "method": "reload"}`
+// reloadMessage is json.dumps({'version': 2, 'method': 'reload'}); devMenuMessage is the packager's own "d" (Metro broadcasts
+// {"version":2,"method":"devMenu"}): the app opens its dev menu.
+// Through Metro's own socket the same two go compact.
+const (
+	reloadMessage   = `{"version": 2, "method": "reload"}`
+	devMenuMessage  = `{"version": 2, "method": "devMenu"}`
+	reloadUpstream  = `{"version":2,"method":"reload"}`
+	devMenuUpstream = `{"version":2,"method":"devMenu"}`
+)
 
 // websocket is the front's own packager socket when Metro does not take the upgrade: it answers pings and closes, and
 // holds /message sockets open for reloads. It returns how many frames came; a socket error ends it like the Python's
@@ -128,11 +135,11 @@ func (f *Front) websocket(conn net.Conn, first []byte, hdrs headers, rest []byte
 	}
 }
 
-// reloadAll sends the reload on every /message socket the front holds: React Native's packager connection (/message)
-// and expo-dev-launcher's (/message?role=ios). The app reloads through the dev launcher's socket (MEASURED: the RN socket
-// alone is ignored), so both get it. It returns how many took it and how many there were.
-func (f *Front) reloadAll() (sent, held int) {
-	frame := wsTextFrame([]byte(reloadMessage))
+// broadcast sends message on every /message socket the front holds: React Native's packager connection (/message) and
+// expo-dev-launcher's (/message?role=ios). The app reloads through the dev launcher's socket (MEASURED: the RN socket alone is
+// ignored), so both get it. It returns how many took it and how many there were; stat counts the ones sent.
+func (f *Front) broadcast(message, stat string) (sent, held int) {
+	frame := wsTextFrame([]byte(message))
 	f.msMu.Lock()
 	targets := make([]*wsSink, 0, len(f.messageSockets))
 	for _, s := range f.messageSockets {
@@ -147,7 +154,7 @@ func (f *Front) reloadAll() (sent, held int) {
 			sent++
 		}
 	}
-	f.count(kv{k: "reload_sent", v: sent})
+	f.count(kv{k: stat, v: sent})
 	return sent, len(targets)
 }
 
@@ -267,8 +274,9 @@ func (f *Front) upstreamReload() bool {
 	return bytes.Equal(nth(bytes.Split(answer, []byte(" ")), 1), []byte("200"))
 }
 
-// expoReload broadcasts the reload through Metro's own message socket (a masked client frame).
-func (f *Front) expoReload() bool {
+// upstreamBroadcast sends message through Metro's own message socket (a masked client frame), which Metro broadcasts to its
+// clients.
+func (f *Front) upstreamBroadcast(message string) bool {
 	nonce := make([]byte, 16)
 	if _, err := io.ReadFull(f.random, nonce); err != nil {
 		return false
@@ -301,7 +309,7 @@ func (f *Front) expoReload() bool {
 	if !accepted {
 		return false
 	}
-	payload := []byte(`{"version":2,"method":"reload"}`)
+	payload := []byte(message)
 	mask := make([]byte, 4)
 	if _, err = io.ReadFull(f.random, mask); err != nil {
 		return false

@@ -15,7 +15,7 @@ import (
 	"frostline/service"
 )
 
-// Key serves `key NAME` (a key or a chord, ctrl+left), with --count, --gap and --hold-ms; `key back` goes back one screen (Back); `key --down NAME` and `--up NAME|all`;
+// Key serves `key NAME` (a key or a chord, ctrl+left), with --count, --gap and --hold-ms; `key back` goes back one screen (Back); `key dismiss` hides the keyboard; `key --down NAME` and `--up NAME|all`;
 // and `key --timeline` for overlapping holds. Times are the app's.
 type Key struct{ verbs *Verbs }
 
@@ -34,6 +34,8 @@ type keyCall struct { //nolint:govet // read order
 	upAll    bool
 	// back is `key back`: one navigation step back, which the Back handler serves.
 	back bool
+	// dismiss is `key dismiss`: the software keyboard hidden through the app's observer.
+	dismiss bool
 }
 
 func parseKey(call *service.Request) (keyCall, error) {
@@ -65,11 +67,11 @@ func parseKey(call *service.Request) (keyCall, error) {
 	if out.name == "" {
 		return out, refusal("", "key needs NAME (or --timeline)")
 	}
-	if strings.EqualFold(out.name, "back") {
+	if word := strings.ToLower(out.name); word == "back" || word == "dismiss" {
 		if out.down || out.up || out.count != 1 || args.HoldMs != nil {
-			return out, refusal("", "key back takes no --count, --hold-ms, --down or --up")
+			return out, refusal("", "key %s takes no --count, --hold-ms, --down or --up", word)
 		}
-		out.back = true
+		out.back, out.dismiss = word == "back", word == "dismiss"
 		return out, nil
 	}
 	switch {
@@ -307,6 +309,9 @@ func (h *Key) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	if parsed.back {
 		return h.verbs.Back().handle(ctx, request, parsed.options)
+	}
+	if parsed.dismiss {
+		return h.verbs.dismiss(ctx, request, parsed.options)
 	}
 	ctx, cancel := deadline(ctx, parsed.options)
 	defer cancel()

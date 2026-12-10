@@ -248,7 +248,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -275,6 +275,25 @@ def build_parser(
             help="wait up to S s (0.1-20; default 4) for a new frame",
         )
         link.add_argument("--inline-png", action="store_true", help=argparse.SUPPRESS)
+        clip = group.add_parser(
+            "clipboard",
+            help="read the device's clipboard, or put text on it",
+            **ex(
+                "frostline device clipboard",
+                "frostline device clipboard --set 'https://example.com/invite/42'",
+                "printf '%s\\n' \"$CODE\" | frostline device clipboard --set -",
+            ),
+        )
+        clip.add_argument(
+            "--set",
+            metavar="TEXT",
+            help="put TEXT on the clipboard instead of reading it (- reads one line from stdin; '' empties it)",
+        )
+        group.add_parser(
+            "shake",
+            help="shake the device (UIKit's shake motion)",
+            **ex("frostline device shake   (a development build opens its dev menu)"),
+        )
         import frostline_exec as EXEC
 
         EXEC.spawn_grammar(

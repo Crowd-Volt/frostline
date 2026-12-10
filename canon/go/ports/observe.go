@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"time"
 
@@ -120,6 +121,9 @@ type Observer interface {
 	AppExited(ctx context.Context) bool
 	// Check says the session is still the one the observer was opened on.
 	Check(ctx context.Context) error
+	// Ask sends one text command to the app's observer and returns its answer; forget removes the command and its answer once
+	// read. A command that goes unanswered is a *ReadError.
+	Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error)
 }
 
 // TextReader reads the text drawn on a frame: Python's OCR, Tesseract on the host.

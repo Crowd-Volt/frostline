@@ -314,3 +314,39 @@ func TestTheRealFreezeAndHostedLimits(t *testing.T) {
 		t.Errorf("a hosted process that never answers: %v after %s, want the 4 s bound", err, took)
 	}
 }
+
+// A command its caller gave up on leaves no text behind and is never run late: unclaimed, it becomes the
+// inert "expired" command, which keeps the observer's channel moving; claimed, its files go, a late answer's too.
+func TestForgottenCommandLeavesNoTextAndRunsNothingLate(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	_, err := mailbox.Exchange(context.Background(), "pasteboard-write", "1\n6\ns3cret", 50*time.Millisecond, true)
+	var stall *ax.StallError
+	if !errors.As(err, &stall) {
+		t.Fatalf("an unanswered command: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(folder, "frostline-text-cmd-1.txt")) //nolint:gosec // a test folder
+	if err != nil || string(body) != ax.ExpiredVerb+"\n" {
+		t.Fatalf("the unclaimed command is %q (%v), want the inert one", body, err)
+	}
+
+	// claimed, and answered after the wait: the claim and the answer go
+	claimed := filepath.Join(folder, "frostline-text-cmd-2")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 500 {
+			if os.Rename(claimed+".txt", claimed+".taken") == nil {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	if _, err = mailbox.Exchange(context.Background(), "pasteboard-read", "1", 100*time.Millisecond, true); err == nil {
+		t.Fatal("answered with no answer")
+	}
+	<-done
+	left, _ := filepath.Glob(filepath.Join(folder, "frostline-text-*-2.*"))
+	if len(left) != 0 {
+		t.Fatalf("files of the forgotten claimed command stayed: %v", left)
+	}
+}

@@ -23,11 +23,12 @@ const (
 		`rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"}). Start Metro and your backends first; ` +
 		"each forward port is a backend on this machine's 127.0.0.1 that the app calls, at the address net({action: \"status\"}) " +
 		"gives. It returns once the app is ready and keeps the forwards until rn({action: \"down\"}) or this session ends, which also ends the forwards you started. " +
+		"rn({action: \"devmenu\"}) opens the app's dev menu (Metro's d). " +
 		"A script cannot do this: d.rn.* only says so."
-	rnToolKeywords = "react native expo metro packager dev client backend forward rn up"
+	rnToolKeywords = "react native expo metro packager dev client backend forward rn up dev menu devmenu"
 	// the extension's own search words for the catalog's net tool: the Metro bundler is what its forwards carry
 	netExtensionKeywords = "metro"
-	rnToolSignature      = `rn(options: { action: "up" | "down" | "status" | "reload"; app?: string; port?: number; ` +
+	rnToolSignature      = `rn(options: { action: "up" | "down" | "status" | "reload" | "devmenu"; app?: string; port?: number; ` +
 		`forward?: number[]; waitFor?: string; device?: string }): Result`
 )
 
@@ -58,7 +59,7 @@ func (s *Surface) machineTools() []*value {
 	}
 	device := field("device", obj(field("type", str("string")), field("description", str("A device you own. Defaults to this session’s device."))))
 	rn := schemaObject(
-		field("action", obj(field("type", str("string")), field("enum", strs([]string{"up", "down", "status", "reload"})))),
+		field("action", obj(field("type", str("string")), field("enum", strs([]string{"up", "down", "status", "reload", "devmenu"})))),
 		field("app", obj(field("type", str("string")), field("description", str("The added app to run (rn up)")), field("maxLength", num("128")))),
 		field("port", port("Metro's port on this machine's 127.0.0.1 (default 8081)")),
 		field("forward", obj(field("type", str("array")), field("items", port("a backend port on this machine")), field("maxItems", num("7")))),

@@ -945,7 +945,7 @@ class KeyArgs:
         "name",
         nargs="?",
         metavar="KEY",
-        help="a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left); back goes back one screen (the navigation bar's back button, else the edge swipe)",
+        help="a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left); back goes back one screen (the navigation bar's back button, else the edge swipe); dismiss hides the software keyboard",
     )
     count: int = flag(1, "--count", convert=int, help="press it N times (default 1)")
     hold_ms: int | None = flag(
@@ -985,6 +985,7 @@ KEY = Command[KeyArgs, Host, Result](
         "frostline key return",
         "frostline key left --hold-ms 800",
         "frostline key back   (the navigation bar's back button, else the left-edge swipe)",
+        "frostline key dismiss   (hide the keyboard; key return would submit)",
         "frostline key ctrl+left",
         "frostline key --down up   (stays down until: frostline key --up up | --up all)",
         "frostline key --timeline 'up@0-3000,left@1000-1800'   (accelerate, steer left for 0.8 s)",

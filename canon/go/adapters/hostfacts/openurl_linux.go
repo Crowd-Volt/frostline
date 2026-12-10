@@ -45,8 +45,9 @@ func (d *urlDevice) Session() ports.URLSession {
 	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, Schemes: schemes, Lineage: lineage(d.session.session.Lineage)}
 }
 
-func (d *urlDevice) Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
-	mailbox, closeMailbox, err := d.session.openMailbox(ctx)
+// Ask is the observer's: the URL device and the input verbs send their commands through the same mailbox.
+func (o observer) Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
+	mailbox, closeMailbox, err := o.session.openMailbox(ctx)
 	if err != nil {
 		return nil, ClassifyRead(err)
 	}

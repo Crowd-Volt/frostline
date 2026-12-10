@@ -86,6 +86,7 @@ func (v *Verbs) Family() service.Family {
 		read("expect", v.expect, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, nil),
 		read("report", v.serveReport, nil), read("autopsy", v.serveAutopsy, nil),
 		v.frameNative()}, v.NetNatives()...)
+	verbs = append(verbs, v.DeviceToolNatives()...)
 	return service.Family{Name: "observe", Verbs: verbs}
 }
 
@@ -377,6 +378,8 @@ func (r *run) human(reply *object) service.Reply {
 		}
 	case r.verb == "device open-url":
 		text = openURLLine(reply)
+	case r.verb == "device clipboard" && reply.has("types"):
+		text = clipboardHuman(reply)
 	case r.verb == "report":
 		text = reportHuman(reply)
 	case r.verb == "autopsy":

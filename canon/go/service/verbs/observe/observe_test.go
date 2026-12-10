@@ -59,6 +59,9 @@ func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{W
 func (o *fakeObserver) TimeScale() int64               { return max(o.scale, 1) }
 func (o *fakeObserver) Check(context.Context) error    { return nil }
 func (o *fakeObserver) AppExited(context.Context) bool { return o.exited }
+func (o *fakeObserver) Ask(context.Context, string, string, time.Duration, bool) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
 func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	if o.stalls > 0 {
 		o.stalls--

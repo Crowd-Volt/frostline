@@ -95,7 +95,7 @@ func TestMachineToolsAreListedBehindAFrontAndAnsweredThere(t *testing.T) {
 		t.Errorf("a box without a front that runs them lists them: %s", got)
 	}
 	behind := list(&Server{Surface: surface, ClientFiles: true})
-	for _, want := range []string{`"name":"execute"`, `"name":"search"`, `"name":"rn"`, `"name":"net"`, `"enum":["up","down","status","reload"]`, `"required":["action"]`} {
+	for _, want := range []string{`"name":"execute"`, `"name":"search"`, `"name":"rn"`, `"name":"net"`, `"enum":["up","down","status","reload","devmenu"]`, `"required":["action"]`} {
 		if !strings.Contains(behind, want) {
 			t.Errorf("behind a front, tools/list lacks %s: %s", want, behind)
 		}

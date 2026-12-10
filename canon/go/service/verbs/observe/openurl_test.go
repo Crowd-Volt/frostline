@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -106,11 +107,13 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string
 
 // netRig is what the two verbs run against: the device the first open gets, the device a switch to Safari leaves up, the host's files.
 type netRig struct {
-	first, second *fakeDevice
-	facts         *fakeFacts
-	browser       *fakeBrowser
-	clock         *fakeClock
-	opened        int
+	stdin   io.Reader
+	first   *fakeDevice
+	second  *fakeDevice
+	facts   *fakeFacts
+	browser *fakeBrowser
+	clock   *fakeClock
+	opened  int
 }
 
 func newRig(first *fakeDevice) *netRig {
@@ -123,6 +126,23 @@ func newRig(first *fakeDevice) *netRig {
 
 func (r *netRig) serve(t *testing.T, verb, args string) answer {
 	t.Helper()
+	stdout, stderr, code := r.run(t, verb, args, wire.OutputJSON)
+	got := answer{stdout: stdout, code: code}
+	if err := json.Unmarshal(bytes.TrimSpace([]byte(stdout)), &got.body); err != nil {
+		t.Fatalf("%s %s answered %q (stderr %q): %v", verb, args, stdout, stderr, err)
+	}
+	return got
+}
+
+// serveHuman is serve with the human output a terminal gets: its stdout.
+func (r *netRig) serveHuman(t *testing.T, verb, args string) string {
+	t.Helper()
+	stdout, _, _ := r.run(t, verb, args, wire.OutputHuman)
+	return stdout
+}
+
+func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (stdout, stderr string, code int) {
+	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
@@ -132,8 +152,8 @@ func (r *netRig) serve(t *testing.T, verb, args string) answer {
 		t.Fatalf("decode %s %s: %v", verb, args, err)
 	}
 	var out, errs bytes.Buffer
-	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Device: "d1"}
+	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: output,
+		Commit: func() error { return nil }, Device: "d1", Stdin: r.stdin}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser,
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
@@ -144,17 +164,13 @@ func (r *netRig) serve(t *testing.T, verb, args string) answer {
 			return r.first, nil
 		}}
 	var handle service.Handler
-	for _, native := range verbs.NetNatives() {
+	for _, native := range append(verbs.NetNatives(), verbs.DeviceToolNatives()...) {
 		if native.Name == verb {
 			handle = native.Handle
 		}
 	}
 	outcome, _ := handle(t.Context(), call)
-	got := answer{stdout: out.String(), code: outcome.Code}
-	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
-		t.Fatalf("%s %s answered %q (stderr %q): %v", verb, args, out.String(), errs.String(), err)
-	}
-	return got
+	return out.String(), errs.String(), outcome.Code
 }
 
 func probeDevice() *fakeDevice {

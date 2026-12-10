@@ -231,34 +231,6 @@ def frame_runner_alive(
         os.close(fd)
 
 
-def frame_runner_gone(
-    cli: ModuleType | SimpleNamespace, s: dict[str, Any], what: str
-) -> Exception:
-    """the typed answer when the runner died under a frame command: what the warden (run.py TimePage.start_warden) gave back"""
-    note = {}
-    ctl = frame_ctl(cli, s, quiet=True)
-    if ctl is not None:
-        try:
-            note = json.loads(
-                (ctl / "frostline-time-page.warden.json").read_text()[:4096]
-            )
-        except (OSError, ValueError):
-            note = {}
-    given = (
-        "the warden put the clock back to live time%s"
-        % (" and released the display" if note.get("display") else "")
-        if note.get("clock") == "live" or note.get("display")
-        else "no warden note (the clock may still be held)"
-    )
-    return cli.Fail(
-        "gone",
-        f"{what}: the device's runner is gone (its time-page lock is free); {given}",
-        code="runner-gone",
-        next="frostline status; frostline down",
-        warden=note or None,
-    )
-
-
 def add_parsers(
     sub: argparse._SubParsersAction,
     ex: Callable[..., dict[str, Any]],

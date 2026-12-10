@@ -90,7 +90,8 @@ type backReply struct { //nolint:govet // wire key order
 	footer
 }
 
-// backFailure is a back that did not navigate, or a screen that could not be read. sent says an input had been delivered.
+// backFailure is a back that did not navigate, a screen that could not be read, or a keyboard `key dismiss` left up. sent says an
+// input had been delivered.
 type backFailure struct { //nolint:govet // read order
 	reply                      *backReply
 	kind, message, next        string

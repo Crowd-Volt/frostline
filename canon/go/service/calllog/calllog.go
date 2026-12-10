@@ -21,12 +21,14 @@ import (
 type Row struct {
 	// Began is when the call started: the line's t.
 	Began time.Time
-	// Result is the call's reply object, a failure's too.
-	Result json.RawMessage
 	// Device names the device whose session's run takes the row; empty is the box's single session.
 	Device model.DeviceID
+	// Result is the call's reply object, a failure's too.
+	Result json.RawMessage
 	// Argv is the verb, then its canonical arguments.
 	Argv []string
+	// hidden is the result's members the log leaves out (a clipboard's text).
+	hidden []string
 	// Took is how long the call ran: the result's ms, when it carries none of its own.
 	Took time.Duration
 }
@@ -44,7 +46,7 @@ type Log struct{ runs Runs }
 func New(runs Runs) *Log { return &Log{runs: runs} }
 
 // Record adds row to the run of its device's session. As in Python, status is not kept; neither are the core's own verbs
-// (_blob, _owner). The command lines of flow and open-url are never kept (a flow's carries environment values, and a URL
+// (_blob, _owner). The command lines of flow, open-url and clipboard are never kept (a flow's carries environment values, and a URL
 // can carry a token), nor are a result's private members, the ones with a leading underscore (the broker's raw frame).
 func (l *Log) Record(ctx context.Context, row *Row) error {
 	if len(row.Argv) == 0 {
@@ -61,6 +63,10 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 	}
 	if verb == "type" {
 		kept.Argv = withoutSecret(row.Argv)
+	}
+	// the clipboard holds the user's data, both ways: neither the text put there nor the text read back is kept
+	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "clipboard" {
+		kept.Argv, kept.hidden = row.Argv[:2], []string{"text"}
 	}
 	if err := l.runs.RecordCall(ctx, kept.Device, kept.line); err != nil {
 		return fmt.Errorf("record %s call: %w", verb, err)
@@ -132,7 +138,7 @@ func (r *Row) result(scale model.TimeScale) json.RawMessage {
 		if err != nil || !ok || decoder.Decode(&value) != nil {
 			return nil
 		}
-		if strings.HasPrefix(key, "_") {
+		if strings.HasPrefix(key, "_") || slices.Contains(r.hidden, key) {
 			continue
 		}
 		seen[key] = value

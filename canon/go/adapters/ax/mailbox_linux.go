@@ -148,21 +148,25 @@ func (m *Mailbox) HostedCommand(ctx context.Context, pid int, verb, argument str
 	return reply, err
 }
 
-// forget removes command n and its result. An unclaimed command stays: the observer claims commands strictly in order, so
-// removing one would stall its channel.
+// forget removes command n and its result. An unclaimed command is not removed but made inert: the observer claims commands
+// strictly in order, so a missing number would stall its channel, and the command's text (a clipboard's, a field's) must not
+// stay behind or be run once the caller has given up. It becomes "expired", which the observer drops unanswered. A claimed
+// command's files go; the observer runs nothing and writes no answer for a command whose claim is gone.
 func (m *Mailbox) forget(ctx context.Context, n int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	if taken, err := m.Dir.Exists(ctx, textName("cmd", n, ".taken")); err != nil || !taken {
-		if answered, readErr := m.Dir.Exists(ctx, textName("result", n, ".json")); readErr != nil || !answered {
-			return
-		}
+	cmd := textName("cmd", n, ".txt")
+	if err := m.Dir.Unlink(ctx, cmd); err == nil { // it was there, unclaimed (Remove would not say)
+		_ = m.Dir.Publish(ctx, cmd, []byte(ExpiredVerb+"\n"))
+		return
 	}
-	for _, name := range []string{textName("cmd", n, ".txt"), textName("cmd", n, ".taken"), textName("cmd", n, ".started"),
-		textName("result", n, ".json")} {
+	for _, name := range []string{textName("cmd", n, ".taken"), textName("cmd", n, ".started"), textName("result", n, ".json")} {
 		_ = m.Dir.Remove(ctx, name)
 	}
 }
+
+// ExpiredVerb is the command a forgotten, unclaimed command becomes: the observer claims it and drops it, with no answer.
+const ExpiredVerb = "expired"
 
 func textName(kind string, n int, suffix string) string {
 	return "frostline-text-" + kind + "-" + strconv.Itoa(n) + suffix

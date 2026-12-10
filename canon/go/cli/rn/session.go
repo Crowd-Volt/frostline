@@ -605,6 +605,8 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		return out
 	case "reload":
 		return s.front.Reload()
+	case "devmenu":
+		return s.front.DevMenu()
 	}
 	return map[string]any{"ok": false, "error": "usage"}
 }

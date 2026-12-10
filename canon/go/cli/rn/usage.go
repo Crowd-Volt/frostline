@@ -12,6 +12,7 @@ var UsagePage = argparse.Page{
 		"frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]",
 		"frostline rn up --attach | rn down | rn status",
 		"frostline rn reload [--expect LABEL] [--settle SECONDS]",
+		"frostline rn devmenu",
 	},
 	Sections: []argparse.Section{
 		{Title: "Commands", Rows: []argparse.Row{
@@ -19,6 +20,7 @@ var UsagePage = argparse.Page{
 			{Label: "down", Text: "stop it and its forwards"},
 			{Label: "status", Text: "what is running, and the last failed launch's run folder"},
 			{Label: "reload", Text: "reload the JavaScript bundle"},
+			{Label: "devmenu", Text: "open the app's React Native dev menu (Metro's d)"},
 		}},
 		{Title: "Flags", Rows: []argparse.Row{
 			{Label: "--port PORT", Text: "Metro's port on this machine's 127.0.0.1 (default 8081)"},

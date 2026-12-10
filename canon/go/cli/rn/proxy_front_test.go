@@ -257,7 +257,14 @@ func TestProxyCheckUpstream(t *testing.T) {
 	}
 }
 
-func TestProxyExpoReloadSendsAMaskedPackagerMessage(t *testing.T) {
+func TestProxyUpstreamBroadcastSendsAMaskedPackagerMessage(t *testing.T) {
+	for _, message := range []string{reloadUpstream, devMenuUpstream} {
+		upstreamBroadcastSends(t, message)
+	}
+}
+
+func upstreamBroadcastSends(t *testing.T, message string) {
+	t.Helper()
 	nonce, mask := []byte("fixture-nonce-16"), []byte("test")
 	key := base64.StdEncoding.EncodeToString(nonce)
 	ln := pxListen(t)
@@ -277,8 +284,8 @@ func TestProxyExpoReloadSendsAMaskedPackagerMessage(t *testing.T) {
 	}()
 	f, _ := pxFront(t, ln.Addr().String(), false)
 	f.random = bytes.NewReader(append(append([]byte(nil), nonce...), mask...))
-	if !f.expoReload() {
-		t.Fatal("expoReload failed")
+	if !f.upstreamBroadcast(message) {
+		t.Fatal("upstreamBroadcast failed")
 	}
 	s := <-got
 	if !bytes.HasPrefix(s.request, []byte("GET /message HTTP/1.1\r\n")) || !bytes.Contains(s.request, []byte("Sec-WebSocket-Key: "+key)) {
@@ -291,7 +298,7 @@ func TestProxyExpoReloadSendsAMaskedPackagerMessage(t *testing.T) {
 	for i, b := range s.frame[6:] {
 		decoded[i] = b ^ mask[i%4]
 	}
-	if string(decoded) != `{"version":2,"method":"reload"}` {
+	if string(decoded) != message {
 		t.Fatalf("payload = %q", decoded)
 	}
 }
@@ -496,7 +503,7 @@ func pxWSFrame(op byte, payload []byte) []byte {
 	return frame
 }
 
-func TestProxyOwnMessageSocketAnswersPingsAndReloads(t *testing.T) {
+func TestProxyOwnMessageSocketAnswersPingsReloadsAndOpensTheDevMenu(t *testing.T) {
 	m := newMetro(t) // answers the upgrade with 404: the front's own socket takes it
 	f, dir := pxFront(t, m.addr(), false)
 	client, server := pxPair(t)
@@ -528,6 +535,13 @@ func TestProxyOwnMessageSocketAnswersPingsAndReloads(t *testing.T) {
 	if _, err := io.ReadFull(r, frame); err != nil || !bytes.Equal(frame, wsTextFrame([]byte(reloadMessage))) {
 		t.Fatalf("frame = %q, %v", frame, err)
 	}
+	if got := f.DevMenu(); got["ok"] != true || got["devmenu_sent"] != 1 || got["message_sockets"] != 1 {
+		t.Fatalf("devmenu = %v", got)
+	}
+	frame = make([]byte, 2+len(devMenuMessage))
+	if _, err := io.ReadFull(r, frame); err != nil || !bytes.Equal(frame, wsTextFrame([]byte(devMenuMessage))) {
+		t.Fatalf("devmenu frame = %q, %v", frame, err)
+	}
 	if _, err := client.Write(pxWSFrame(0x8, nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +553,7 @@ func TestProxyOwnMessageSocketAnswersPingsAndReloads(t *testing.T) {
 	if log := pxRead(t, filepath.Join(dir, "front.log")); !strings.Contains(log, " ws close GET /message?role=ios HTTP/1.1 frames=2\n") {
 		t.Fatalf("log = %s", log)
 	}
-	if pxStat(f, "ws_active") != 0 || pxStat(f, "ws_frames") != 2 || pxStat(f, "reload_sent") != 1 {
+	if pxStat(f, "ws_active") != 0 || pxStat(f, "ws_frames") != 2 || pxStat(f, "reload_sent") != 1 || pxStat(f, "devmenu_sent") != 1 {
 		t.Fatal("stats were not kept")
 	}
 }
@@ -698,6 +712,9 @@ func TestProxyStatsLineIsSorted(t *testing.T) {
 	}
 	if got := f.Reload(); got["ok"] != false || got["reload_sent"] != 0 || got["message_sockets"] != 0 {
 		t.Fatalf("reload = %v", got)
+	}
+	if got := f.DevMenu(); got["ok"] != false || got["devmenu_sent"] != 0 || got["message_sockets"] != 0 {
+		t.Fatalf("devmenu = %v", got)
 	}
 }
 

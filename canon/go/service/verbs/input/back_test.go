@@ -29,6 +29,9 @@ type appScreen struct { //nolint:govet // read order
 	// presents is how often the display's count still moves, asked how often it was read.
 	presents, asked int
 	changed         *time.Duration
+	// dismissed is the observer's keyboard-dismiss answer, and commands what it was sent.
+	dismissed string
+	commands  []string
 }
 
 func (a *appScreen) Read(context.Context, bool) (ports.Screen, error) {

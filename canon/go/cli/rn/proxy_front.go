@@ -349,7 +349,7 @@ func (f *Front) Status() Answer {
 // Reload is the control 'reload' reply: the front's own /message sockets get the reload, and when sockets are relayed to a
 // real Metro, Metro reloads them (through its message socket once the app has loaded a manifest, else POST /reload).
 func (f *Front) Reload() Answer {
-	sent, held := f.reloadAll()
+	sent, held := f.broadcast(reloadMessage, "reload_sent")
 	f.logMu.Lock()
 	relayed := f.relayedMessage
 	manifest := f.app.manifest
@@ -358,7 +358,7 @@ func (f *Front) Reload() Answer {
 	if relayed > 0 {
 		ok := false
 		if loaded {
-			ok = f.expoReload()
+			ok = f.upstreamBroadcast(reloadUpstream)
 		} else {
 			ok = f.upstreamReload()
 		}
@@ -367,6 +367,19 @@ func (f *Front) Reload() Answer {
 		}
 	}
 	return map[string]any{"ok": sent > 0, "reload_sent": sent, "message_sockets": held}
+}
+
+// DevMenu is the control 'devmenu' reply: the dev menu opens on the front's own /message sockets and, when sockets are relayed to
+// a real Metro, through Metro's message socket (Metro has no POST for it).
+func (f *Front) DevMenu() Answer {
+	sent, held := f.broadcast(devMenuMessage, "devmenu_sent")
+	f.logMu.Lock()
+	relayed := f.relayedMessage
+	f.logMu.Unlock()
+	if relayed > 0 && f.upstreamBroadcast(devMenuUpstream) {
+		sent, held = sent+relayed, held+relayed
+	}
+	return map[string]any{"ok": sent > 0, "devmenu_sent": sent, "message_sockets": held}
 }
 
 // noteUpstream records the last connection attempt to Metro.

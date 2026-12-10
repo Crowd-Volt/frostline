@@ -458,14 +458,14 @@ func port(raw any, what string) (int, *Refusal) {
 func rnArgv(args map[string]any) ([]string, *Refusal) {
 	action, _ := args["action"].(string)
 	switch action {
-	case "down", "status", "reload":
+	case "down", "status", "reload", "devmenu":
 		if r := known(args); r != nil {
 			return nil, r
 		}
 		return []string{"rn", action}, nil
 	case "up":
 	default:
-		return nil, refuse("search", `rn action is up, down, status or reload`)
+		return nil, refuse("search", `rn action is up, down, status, reload or devmenu`)
 	}
 	if r := known(args, "app", "port", "forward", "waitFor"); r != nil {
 		return nil, r
