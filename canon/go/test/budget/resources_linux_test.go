@@ -29,7 +29,19 @@ type usage struct {
 	Verb        string `json:"verb"`
 	Allocations uint64 `json:"allocations"`
 	CPUNS       int64  `json:"cpu_ns"`
+	RefCPUNS    int64  `json:"ref_cpu_ns"` // the reference call made just before this one (referenceCall)
 }
+
+// referenceVerb is a verb the core does not know: it answers it with a usage error and no dispatch behind it.
+const referenceVerb = "budget-reference-no-such-verb"
+
+// cpuRatioBudget holds a call's CPU against its reference call's. CPU time is not a count: on a loaded check runner the same
+// binaries took 6 to 12 times as long (12-10, arm64 at load 17-19 on 8 CPUs: tap 28-55 ms, look 26-60 ms, for 9b08474fa and
+// 5cfc1bc66 alike, against 4.6-4.9 and 3.7-3.9 ms on an idle one), and an absolute 30 ms failed main's release gate twice. The
+// reference call shares the call's process start, connection, identification and framing, and runs just before it, in the same
+// conditions: the median of the per-call ratios was tap 1.41 (arm64) to 1.57 (amd64) and look 1.11 to 1.16 idle, and lower
+// loaded (1.16-1.19, 1.08-1.13). Over 2, a verb's own dispatch costs more than the whole fixed path of a call again.
+const cpuRatioBudget = 2.0
 
 type baseline struct {
 	Syscalls    int    `json:"syscalls"`
@@ -119,18 +131,21 @@ func TestDispatchResources(t *testing.T) {
 	for verb, counts := range everything {
 		all[verb] = slices.Sorted(slices.Values(counts))
 	}
-	allocations, cpu := readUsage(t, string(out))
+	allocations, cpu, ratio := readUsage(t, string(out))
 	for _, verb := range []string{"tap", "look"} {
 		got := observed[verb]
-		if len(got) != resourceCalls || len(all[verb]) != resourceCalls || len(allocations[verb]) != resourceCalls || len(cpu[verb]) != resourceCalls {
+		if len(got) != resourceCalls || len(all[verb]) != resourceCalls || len(allocations[verb]) != resourceCalls || len(cpu[verb]) != resourceCalls ||
+			len(ratio[verb]) != resourceCalls {
 			t.Fatalf("%s incomplete sample: syscalls=%d allocations=%d cpu=%d", verb, len(got), len(allocations[verb]), len(cpu[verb]))
 		}
 		slices.Sort(got)
 		slices.Sort(allocations[verb])
 		slices.Sort(cpu[verb])
-		systemCalls, allocs, duration := got[resourceCalls/2], allocations[verb][resourceCalls/2], cpu[verb][resourceCalls/2]
+		slices.Sort(ratio[verb])
+		systemCalls, allocs, duration, times := got[resourceCalls/2], allocations[verb][resourceCalls/2], cpu[verb][resourceCalls/2], ratio[verb][resourceCalls/2]
 		t.Logf("%s deterministic syscalls over %d calls: %d to %d", verb, resourceCalls, got[0], got[resourceCalls-1])
-		t.Logf("%s median of %d: %d deterministic syscalls (%d with the runtime's own), %d allocations, %v CPU", verb, resourceCalls, systemCalls, all[verb][resourceCalls/2], allocs, duration)
+		t.Logf("%s median of %d: %d deterministic syscalls (%d with the runtime's own), %d allocations, %v CPU, %.2f times its reference call's",
+			verb, resourceCalls, systemCalls, all[verb][resourceCalls/2], allocs, duration, times)
 		want := limit[verb]
 		if over := syscallsOverBudget(systemCalls, want.Syscalls); over != "" {
 			t.Errorf("%s syscall median %d %s", verb, systemCalls, over)
@@ -140,8 +155,8 @@ func TestDispatchResources(t *testing.T) {
 		if want.Allocations == 0 || allocs*10 > want.Allocations*11 {
 			t.Errorf("%s allocation median %d exceeds baseline %d by more than 10%%", verb, allocs, want.Allocations)
 		}
-		if duration > 30*time.Millisecond {
-			t.Errorf("%s median CPU %v exceeds 30 ms", verb, duration)
+		if times > cpuRatioBudget {
+			t.Errorf("%s median CPU is %.2f times its reference call's, over %.1f (median %v)", verb, times, cpuRatioBudget, duration)
 		}
 	}
 }
@@ -211,7 +226,9 @@ func TestResourceWorkload(t *testing.T) {
 		}
 		for i := range resourceCalls + 2 {
 			var before usage
+			var reference int64
 			if i >= 2 {
+				reference = referenceCall(t, &server, client)
 				before = coreUsage(t, &server)
 				_, _ = fmt.Fprintln(os.Stdout, "budget-start-"+verb)
 				inject(t, pair)
@@ -233,6 +250,7 @@ func TestResourceWorkload(t *testing.T) {
 				Verb:        verb,
 				Allocations: after.Allocations - before.Allocations + clientAllocations(t, string(out)),
 				CPUNS:       after.CPUNS - before.CPUNS + (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Nanoseconds(),
+				RefCPUNS:    reference,
 			}
 			raw, err := json.Marshal(data)
 			if err != nil {
@@ -241,6 +259,22 @@ func TestResourceWorkload(t *testing.T) {
 			_, _ = fmt.Fprintf(os.Stdout, "budget-usage %s\n", raw)
 		}
 	}
+}
+
+// referenceCall makes one call of referenceVerb through the same client and core, measured like a measured call: the core's
+// CPU across it plus the client process's own. It runs before the next call's trace window opens, so none of its syscalls are
+// counted.
+func referenceCall(t *testing.T, server *budgetCore, client string) int64 {
+	t.Helper()
+	before := coreUsage(t, server)
+	cmd := exec.CommandContext(t.Context(), client, server.socket, referenceVerb, `{}`) //nolint:gosec // built by the test
+	cmd.Env = append(os.Environ(), "FROSTLINE_BUDGET_COLLECT=1")
+	out, _ := cmd.CombinedOutput() // a usage error, so a non-zero exit
+	if !strings.Contains(string(out), `"error":"usage"`) {
+		t.Fatalf("reference call did not end in a usage error: %q", out)
+	}
+	after := coreUsage(t, server)
+	return after.CPUNS - before.CPUNS + (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Nanoseconds()
 }
 
 // socketPair is a connected unix socket pair, made before the measured calls and used by inject("socket-rw") inside them.
@@ -303,9 +337,9 @@ func clientAllocations(t *testing.T, out string) uint64 {
 	return 0
 }
 
-func readUsage(t *testing.T, out string) (map[string][]uint64, map[string][]time.Duration) {
+func readUsage(t *testing.T, out string) (map[string][]uint64, map[string][]time.Duration, map[string][]float64) {
 	t.Helper()
-	allocs, cpu := map[string][]uint64{}, map[string][]time.Duration{}
+	allocs, cpu, ratio := map[string][]uint64{}, map[string][]time.Duration{}, map[string][]float64{}
 	for line := range strings.SplitSeq(out, "\n") {
 		raw, ok := strings.CutPrefix(line, "budget-usage ")
 		if !ok {
@@ -317,8 +351,12 @@ func readUsage(t *testing.T, out string) (map[string][]uint64, map[string][]time
 		}
 		allocs[data.Verb] = append(allocs[data.Verb], data.Allocations)
 		cpu[data.Verb] = append(cpu[data.Verb], time.Duration(data.CPUNS))
+		if data.RefCPUNS <= 0 {
+			t.Fatalf("%s call without a reference call: %s", data.Verb, raw)
+		}
+		ratio[data.Verb] = append(ratio[data.Verb], float64(data.CPUNS)/float64(data.RefCPUNS))
 	}
-	return allocs, cpu
+	return allocs, cpu, ratio
 }
 
 // deterministic is the set of syscalls the budget counts: the ones a change to the dispatch path adds or removes, whatever
