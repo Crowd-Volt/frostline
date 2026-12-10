@@ -11,8 +11,11 @@ import os
 import signal
 import subprocess
 import sys
+import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import frostline_shutdown as shutdown
@@ -275,10 +278,15 @@ class UpOverADeadSupervisor(unittest.TestCase):
         )
         before = self.open_fds()
         with self.auto("d1", "d2"), self.assertRaises(F.Fail) as raised:
-            self.up()
-        self.assertEqual(raised.exception.kind, "cleanup-failed")
+            try:
+                self.up()
+            except (
+                AssertionError
+            ) as e:  # d2's live session taken as dead: up went on to clean it
+                raise AssertionError(f"{e}\n{self.liveness(second)}") from e
+        self.assertEqual(raised.exception.kind, "cleanup-failed", self.liveness(second))
         for part in ("d1: processes or mounts", "d2: in use"):
-            self.assertIn(part, raised.exception.message)
+            self.assertIn(part, raised.exception.message, self.liveness(second))
         self.assertIn("frostline --device d1 down", str(raised.exception.extra["next"]))
         self.assertEqual(self.open_fds(), before)
 
@@ -299,12 +307,90 @@ class UpOverADeadSupervisor(unittest.TestCase):
     def test_a_live_supervisors_session_is_busy_and_nothing_is_touched(self) -> None:
         supervisor = self.process_supervisor()
         SSF.put(self.device, dict(self.record, supervisor_pid=supervisor))
-        with self.assertRaises(F.Fail) as raised:
+        try:
             self.up()
-        self.assertEqual(raised.exception.kind, "busy")
+        except F.Fail as e:
+            refused = e
+        else:  # 12-09 pr_check, once: up took the session as dead; say what the liveness check had to go on
+            self.fail(
+                "up did not refuse a live supervisor's session\n"
+                + self.liveness(self.device)
+            )
+        self.assertEqual(refused.kind, "busy", self.liveness(self.device))
         self.assertEqual(
             (self.signalled, len(self.alive()), len(self.mounted)), ([], 3, 2)
         )
+
+    def liveness(self, device: Path) -> str:
+        """What frostline_core.supervisor_alive reads for the session stored for DEVICE, read again now: the record (path and
+        contents), its supervisor's /proc entries, the boot id stored and read, and the grace window. It is a failure message,
+        built on passing asserts too, so it never raises: a step that does adds `<step>: <type>: <message>` instead."""
+        lines: list[str] = []
+
+        def step(name: str, read: Callable[[], str]) -> None:
+            try:
+                lines.append(read())
+            except Exception as e:  # noqa: BLE001 - a dump that raises would hide the failure it explains
+                lines.append(f"{name}: {type(e).__name__}: {e}")
+
+        record: dict[str, Any] = {}
+
+        def read_record() -> str:
+            record.update(SSF.get(device))
+            return f"record: {device} (store key {SSF.key_of(device)}): {json.dumps(record, sort_keys=True)}"
+
+        step("record", read_record)
+        pid = record.get("supervisor_pid")
+        lines.append(f"supervisor pid {pid!r}")
+
+        def proc_stat() -> str:
+            raw = Path(f"/proc/{pid}/stat").read_bytes()
+            state = raw[raw.rfind(b")") + 2 :][:1].decode()
+            return f"  /proc/{pid}/stat state {state!r}: {raw.decode(errors='replace').strip()}"
+
+        step(
+            "cmdline",
+            lambda: (
+                f"  /proc/{pid}/cmdline: {Path(f'/proc/{pid}/cmdline').read_bytes()!r}"
+            ),
+        )
+        step("stat", proc_stat)
+        step("pid_argv", lambda: f"  pid_argv {F.pid_argv(pid)!r}")
+        step(
+            "_pid_in_exec",
+            lambda: (
+                f"  _pid_in_exec {F._pid_in_exec(pid)} (counts only with an empty cmdline)"
+            ),
+        )
+        step("_pid_running", lambda: f"  _pid_running {F._pid_running(pid)}")
+        step(
+            "boot id",
+            lambda: f"boot id stored {record.get('boot_id')!r}, read {F._boot_id()!r}",
+        )
+
+        def grace() -> str:
+            t = record.get("supervisor_t")
+            age = time.time() - t if isinstance(t, (int, float)) else None
+            within = age is not None and 0 <= age < F.SUPERVISOR_GRACE_S
+            return f"supervisor_t {t!r}: age {age!r} s, within the {F.SUPERVISOR_GRACE_S} s grace window {within}"
+
+        step("grace", grace)
+        step(
+            "supervisor_alive",
+            lambda: f"supervisor_alive now: {F.supervisor_alive(record)}",
+        )
+        return "\n".join(lines)
+
+    def test_the_liveness_dump_of_a_device_with_no_record_is_a_message(self) -> None:
+        empty = self.device.parent / "d9"
+        empty.mkdir()
+        got = self.liveness(empty)
+        self.assertIsInstance(got, str)
+        self.assertIn("supervisor pid None", got)
+        self.assertIn("supervisor_alive", got)
+        with mock.patch.object(SSF, "get", side_effect=RuntimeError("store gone")):
+            got = self.liveness(self.device)
+        self.assertIn("record: RuntimeError: store gone", got)
 
     def process_supervisor(self) -> int:
         child = subprocess.Popen(
