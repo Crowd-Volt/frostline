@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// A push that blocks waits for a reader that never comes, so the minute below only guards against that hang; it is not a
+// speed budget. The pushes copy 16 MiB: 2-25 ms without -race on the loaded check runner, but up to 4.4 s with it (12-10,
+// load 16-32 on 8 CPUs), where each first write to the race detector's shadow memory is a copy-on-write page fault whose
+// TLB flush (ptep_clear_flush) cost 100 times what it costs on an idle VM. A 2 s limit failed main's release gate.
 func TestStdinPushNeverBlocksAndIsBounded(t *testing.T) {
 	q := newStdinQueue()
 	chunk := make([]byte, 1<<20)
@@ -24,7 +28,7 @@ func TestStdinPushNeverBlocksAndIsBounded(t *testing.T) {
 		if err != errStdinBacklog { //nolint:errorlint // the sentinel itself
 			t.Fatalf("got %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("push blocked on a reader that does not read")
 	}
 }

@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"frostline/adapters/ctrl"
 	"frostline/adapters/hostfacts"
 	"frostline/api/local"
@@ -474,6 +476,13 @@ func TestDeviceBrokerTransportAndResidentFence(t *testing.T) {
 	requireBrokerFailure(t, b.reply(expired, &wire.Sender{UID: uid}, &ping), wire.CodeDeadline)
 }
 
+// A core that never reads its reply cannot hold a broker connection: the broker sets a write deadline just before it
+// encodes and sends. Both clocks start at events, not at the request. Under -race on the loaded check runner, beside
+// parallel tests that fault in fresh memory (12-10, main 6dbdda195), the resident calls and the reply's encoding took up
+// to 3.4 s after the third call, and main's 3 s from the request failed 2 runs of 6; alone, idle or loaded, they take
+// 30-300 ms. A first write to the race detector's shadow memory is a page fault whose TLB flush cost up to 100 times its
+// idle cost there. Those calls are bounded by brokerOperation, not by the write deadline this test is about. From the
+// reply's first bytes, or its end when encoding outlasted the deadline, to the broker's return took at most 0.8 s.
 func TestDeviceBrokerWriteDeadline(t *testing.T) {
 	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
@@ -511,13 +520,46 @@ func TestDeviceBrokerWriteDeadline(t *testing.T) {
 	if err := client.Send(query); err != nil {
 		t.Fatal(err)
 	}
+	for range 3 { // identity, tree, identity: the broker writes its reply after the third
+		select {
+		case <-methods:
+		case <-done:
+			t.Fatal("broker closed before completing the resident call")
+		case <-time.After(2 * brokerOperation):
+			t.Fatal("the resident calls did not finish")
+		}
+	}
+	waitReadable(t, client.Unix()) // the reply's first bytes, or its end: either way the write deadline is set
 	select {
 	case <-done:
-		if len(methods) != 3 {
-			t.Fatal("broker closed before completing the resident call")
-		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(brokerWrite + 2*time.Second): // the deadline ends the write within brokerWrite of now
 		t.Fatal("broker stayed blocked on the unread reply")
+	}
+	if frame, _, err := client.Recv(); err == nil {
+		t.Fatalf("the core got a whole reply it never read, through a 4 KiB send buffer: %#v", frame)
+	}
+}
+
+// waitReadable waits until conn has bytes to read, without reading them.
+func waitReadable(t *testing.T, conn *net.UnixConn) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := time.Now().Add(2 * brokerOperation)
+	var ready bool
+	if err := raw.Control(func(fd uintptr) {
+		for !ready && time.Now().Before(guard) {
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}} //nolint:gosec // a socket descriptor fits an int32
+			n, pollErr := unix.Poll(fds, int(time.Until(guard).Milliseconds())+1)
+			if pollErr != nil && !errors.Is(pollErr, unix.EINTR) {
+				return
+			}
+			ready = n > 0
+		}
+	}); err != nil || !ready {
+		t.Fatalf("the broker never began its reply: %v", err)
 	}
 }
 

@@ -1,8 +1,11 @@
 package hostfacts
 
 import (
+	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,34 +32,115 @@ func (f *appFixture) infoPath() string {
 
 // within runs one look and bounds the CPU time of the thread that ran it. Unlike wall time, that does not grow while a
 // loaded box keeps the thread waiting for a CPU. The minute is only the guard against a read that blocks or never ends.
+// The limits callers give are a thousand times what these small reads cost; a read of a plist near the file budget is
+// held by linear instead.
 func (f *appFixture) within(t *testing.T, limit time.Duration, label string) []string {
 	t.Helper()
-	type look struct {
-		err     error
-		schemes []string
-		cpu     time.Duration
+	got := f.measure(t, false, label)
+	if got.cpu > limit {
+		t.Fatalf("%s: the read took %v of CPU, more than %v", label, got.cpu, limit)
 	}
-	done := make(chan look, 1)
+	return got.schemes
+}
+
+// linearTimes bounds a look at a plist near the file budget by one encoding/xml token pass over the same bytes. Thread CPU
+// still includes the kernel's page faults, and under -race each first write to the race detector's shadow memory is a
+// copy-on-write fault that flushes the TLB (85 % of the time in ptep_clear_flush, perf on arm64). On the loaded check
+// runner (12-10, load 17-32 on 8 CPUs) that flush cost up to 100 times what it costs on an idle VM, in bursts that also
+// came and went on a quiet lab, so these two reads took 0.26 to 2.6 s of CPU and failed an absolute 2 s. The token pass
+// reads and copies the same bytes on the same thread just before, so it pays most of the same faults: over 54 looks of each
+// kind on the loaded runner and 30 on a lab, the look took a median 1.07 (one huge scheme) and 1.20 (many schemes) times
+// the pass. A burst that hits the look and not its pass still lifts one try (at most 6.79: a 354 ms pass, then a 2.4 s
+// look), so linear allows three tries. A look that compares each scheme with every other took 12.2 to 13.3 times the pass
+// on every try, idle or loaded.
+const linearTimes = 6
+
+// linear runs one look at a plist near the file budget and bounds the CPU time of its thread by linearTimes times that of
+// one token pass over the same bytes (tokenPass), made just before on the same thread. It passes on the first of three
+// tries within that bound.
+func (f *appFixture) linear(t *testing.T, label string) []string {
+	t.Helper()
+	var tries []string
+	for range 3 {
+		got := f.measure(t, true, label)
+		ratio := float64(got.cpu) / float64(got.reference)
+		if got.reference > 0 && ratio <= linearTimes {
+			return got.schemes
+		}
+		tries = append(tries, fmt.Sprintf("%v (%.1f times %v)", got.cpu, ratio, got.reference))
+	}
+	t.Fatalf("%s: three reads took %s of CPU, each more than %d times one token pass over the same bytes", label,
+		strings.Join(tries, ", "), linearTimes)
+	return nil
+}
+
+type look struct {
+	schemes        []string
+	cpu, reference time.Duration
+}
+
+// measure runs one look on a locked thread and returns the CPU time that thread spent in it, and with reference, first the
+// CPU time of tokenPass over the same plist.
+func (f *appFixture) measure(t *testing.T, reference bool, label string) look {
+	t.Helper()
+	type result struct {
+		err error
+		look
+	}
+	done := make(chan result, 1)
 	go func() {
 		runtime.LockOSThread() // never unlocked: the thread ends with this goroutine
-		before, errBefore := threadCPU()
-		schemes, _ := f.routes()
-		after, errAfter := threadCPU()
-		done <- look{errors.Join(errBefore, errAfter), schemes, after - before}
+		got, err := f.lookOnThisThread(reference)
+		done <- result{err, got}
 	}()
 	select {
 	case got := <-done:
 		if got.err != nil {
 			t.Fatalf("%s: %v", label, got.err)
 		}
-		if got.cpu > limit {
-			t.Fatalf("%s: the read took %v of CPU, more than %v", label, got.cpu, limit)
-		}
-		return got.schemes
+		return got.look
 	case <-time.After(time.Minute):
 		t.Fatalf("%s: the read did not finish", label)
 	}
-	return nil
+	return look{}
+}
+
+// lookOnThisThread is measure's body, on the thread it locked.
+func (f *appFixture) lookOnThisThread(reference bool) (look, error) {
+	var got look
+	start, err := threadCPU()
+	if err == nil && reference {
+		err = tokenPass(f.infoPath())
+		passed := start
+		if err == nil {
+			passed, err = threadCPU()
+		}
+		got.reference, start = passed-start, passed
+	}
+	if err != nil {
+		return got, err
+	}
+	got.schemes, _ = f.routes()
+	end, err := threadCPU()
+	got.cpu = end - start
+	return got, err
+}
+
+// tokenPass reads path and decodes every XML token in it, the least any read of an XML plist does.
+func tokenPass(path string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // the test's own fixture
+	if err != nil {
+		return fmt.Errorf("token pass: %w", err)
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		if _, err := decoder.Token(); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("token pass: %w", err)
+		}
+	}
 }
 
 func threadCPU() (time.Duration, error) {
@@ -101,7 +185,7 @@ func TestURLRoutesBoundAHugeLine(t *testing.T) {
 		return `<plist><dict><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array>` + inner + `</array></dict></array></dict></plist>`
 	}
 	write(wrap("<string>" + strings.Repeat("a", observe.MaxPlistBytes-300) + "</string>"))
-	schemes := f.within(t, 2*time.Second, "one huge scheme")
+	schemes := f.linear(t, "one huge scheme")
 	total := 0
 	for _, s := range schemes {
 		total += len(s)
@@ -114,7 +198,7 @@ func TestURLRoutesBoundAHugeLine(t *testing.T) {
 		fmt.Fprintf(&many, "<string>s%d</string>", i)
 	}
 	write(wrap(many.String()))
-	if got := f.within(t, 2*time.Second, "many schemes"); len(got) > observe.MaxPlistBytes {
+	if got := f.linear(t, "many schemes"); len(got) > observe.MaxPlistBytes {
 		t.Fatalf("%d schemes", len(got))
 	}
 	write(wrap("<string>a<b/>c</string><string>ok</string>"))
