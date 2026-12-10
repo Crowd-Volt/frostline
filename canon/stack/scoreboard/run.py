@@ -405,9 +405,10 @@ def classify(log):
         code = int(st.group(1))
         sig = SIGNALS.get(code, 'exit status %d' % code)
     if not sig:
-        rc = re.search(rb'linux-display real-child pid=\d+ waited=\d+ status=(\d+)', log)
+        rc = re.search(rb'linux-display real-child pid=\d+ waited=\d+ status=([0-9a-f]+)', log)   # wait status in hex (linux_child.c %x)
         if rc:
-            sig = 'exit(%d)' % (int(rc.group(1)) >> 8) if int(rc.group(1)) & 0x7f == 0 else 'signal %d' % (int(rc.group(1)) & 0x7f)
+            status = int(rc.group(1), 16)
+            sig = 'exit(%d)' % (status >> 8) if status & 0x7f == 0 else 'signal %d' % (status & 0x7f)
     if hits:
         return min(hits)[1] + (' (%s)' % sig if sig else '')
     if sig:
