@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/service"
 )
 
 const resourceCalls = 15
@@ -85,6 +87,7 @@ func traceWorkload(t *testing.T, inject string) (out []byte, counted, everything
 	if err != nil {
 		t.Fatalf("workload: %v\n%s", err, out)
 	}
+	logRetries(t, out)
 	tracer, traceErr := exec.LookPath("strace")
 	if traceErr != nil {
 		t.Fatalf("the Linux dispatch resource gate requires strace: %v", traceErr)
@@ -97,8 +100,19 @@ func traceWorkload(t *testing.T, inject string) (out []byte, counted, everything
 	if err != nil {
 		t.Fatalf("workload: %v\n%s", err, traced)
 	}
+	logRetries(t, traced)
 	counted, everything = readTrace(t, trace)
 	return out, counted, everything
+}
+
+// logRetries puts the workload's budget-retry lines (referenceCall) in this test's log.
+func logRetries(t *testing.T, out []byte) {
+	t.Helper()
+	for line := range strings.Lines(string(out)) {
+		if strings.HasPrefix(line, "budget-retry ") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
 }
 
 // straceAttempts bounds the traced run. Only strace's own loss of a dying thread (straceListenRace) is traced again.
@@ -235,12 +249,13 @@ func TestResourceWorkload(t *testing.T) {
 			}
 			cmd := exec.CommandContext(t.Context(), client, server.socket, verb, args) //nolint:gosec // built by the test
 			cmd.Env = append(os.Environ(), "FROSTLINE_BUDGET_COLLECT=1")
+			start := time.Now()
 			out, err := cmd.CombinedOutput()
 			if i >= 2 {
 				_, _ = fmt.Fprintln(os.Stdout, "budget-end")
 			}
 			if err != nil || !strings.Contains(string(out), `"ok":true`) {
-				t.Fatalf("%s call failed: %v %q", verb, err, out)
+				t.Fatalf("%s call failed: %v after %v: %q", verb, err, time.Since(start), out)
 			}
 			if i < 2 {
 				continue
@@ -264,17 +279,41 @@ func TestResourceWorkload(t *testing.T) {
 // referenceCall makes one call of referenceVerb through the same client and core, measured like a measured call: the core's
 // CPU across it plus the client process's own. It runs before the next call's trace window opens, so none of its syscalls are
 // counted.
+//
+// A reference call the core dropped at its admission deadline (service.CallReadLimit from accept: the call frame had not
+// arrived) is made again, at most referenceAttempts times in all, each time with a budget-retry line saying so. Under strace on
+// a loaded runner a client can stall that long between connect and send; callone then exits 70 or 71 with nothing to print
+// (MEASURED 12-10: a 6 s delay injected into its sendmsg gives exit 70 and no output, 4 s still the usage error). Any other
+// outcome fails the workload with its exit status, time and output.
 func referenceCall(t *testing.T, server *budgetCore, client string) int64 {
 	t.Helper()
-	before := coreUsage(t, server)
-	cmd := exec.CommandContext(t.Context(), client, server.socket, referenceVerb, `{}`) //nolint:gosec // built by the test
-	cmd.Env = append(os.Environ(), "FROSTLINE_BUDGET_COLLECT=1")
-	out, _ := cmd.CombinedOutput() // a usage error, so a non-zero exit
-	if !strings.Contains(string(out), `"error":"usage"`) {
-		t.Fatalf("reference call did not end in a usage error: %q", out)
+	for attempt := 1; ; attempt++ {
+		before := coreUsage(t, server)
+		cmd := exec.CommandContext(t.Context(), client, server.socket, referenceVerb, `{}`) //nolint:gosec // built by the test
+		cmd.Env = append(os.Environ(), "FROSTLINE_BUDGET_COLLECT=1")
+		start := time.Now()
+		out, err := cmd.CombinedOutput() // a usage error, so a non-zero exit
+		took := time.Since(start)
+		if strings.Contains(string(out), `"error":"usage"`) {
+			after := coreUsage(t, server)
+			return after.CPUNS - before.CPUNS + (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Nanoseconds()
+		}
+		if !droppedAtAdmission(cmd.ProcessState, out, took) || attempt == referenceAttempts {
+			t.Fatalf("reference call (attempt %d of %d) did not end in a usage error: %v after %v: %q", attempt, referenceAttempts, err, took, out)
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "budget-retry reference call %d of %d: exit %d with no output after %v, past the core's %v admission deadline\n",
+			attempt, referenceAttempts, cmd.ProcessState.ExitCode(), took.Round(time.Millisecond), service.CallReadLimit)
 	}
-	after := coreUsage(t, server)
-	return after.CPUNS - before.CPUNS + (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Nanoseconds()
+}
+
+// referenceAttempts bounds referenceCall's tries.
+const referenceAttempts = 3
+
+// droppedAtAdmission is callone's answer when the core closed the connection before the call frame came: a failed send (70) or
+// receive (71), nothing printed, and at least the admission deadline gone since the client started.
+func droppedAtAdmission(state *os.ProcessState, out []byte, took time.Duration) bool {
+	code := state.ExitCode()
+	return (code == 70 || code == 71) && len(out) == 0 && took >= service.CallReadLimit
 }
 
 // socketPair is a connected unix socket pair, made before the measured calls and used by inject("socket-rw") inside them.
