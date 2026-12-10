@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 10 Dec 2026 22:30:57 +0000
+Subject: [PATCH] fix(darlingserver): open dserver.log once at start, below the
+ prefix by descriptor (D331)
+
+darlingserver opened <prefix>/private/var/log/dserver.log by path on the first logged line, which comes at the first
+Error, while guests run: std::filesystem::create_directories(<prefix>/private/var/log) and then
+open(O_WRONLY|O_APPEND|O_CREAT). The prefix is the guest's own write root, and darlingserver runs as the account
+outside the guest's Landlock domain. So a guest that put a link at dserver.log, or in place of private, var or log,
+had darlingserver append its log lines to an account file of the guest's choosing, or create folders and a log where
+the link pointed. A hard link to an account file got the same appends, and a FIFO with nobody reading blocked the
+logging thread.
+Now Server::Server opens the log before it binds its socket, and Log::_log only writes to that descriptor; nothing
+opens the log by path any more. dserver_frostline_log_open_beneath opens each folder from the one before it with
+O_PATH|O_DIRECTORY|O_NOFOLLOW, making a missing one with mkdirat. The file is always a new inode: whatever is at the name
+(the previous log, or a link, FIFO, socket, hard link or folder a guest left) is renamed to dserver.log.1 (renameat moves
+it, never follows it), the name is unlinked, and the log is made with O_EXCL|O_NOFOLLOW|O_NONBLOCK. A check after the
+open would not do: a guest that is alive while a generation >= 2 server starts (one that escaped the first generation's
+kill) can hard-link a file at the name and unlink it again between the open and the check. If
+something is planted again between the unlink and the open, O_EXCL fails and there is no log, never a write through. If
+a folder on the way is a link or the file cannot be made, there is no log file and one line on stderr (the run's
+server.log) says so. There is no by-path fallback. Without a log file, the DSERVER_LOG_STDERR copy of each line still
+goes to stderr, so a guest cannot silence server.log either. The descriptor stays valid if the
+guest later renames the log or plants a link at its name: the lines go to the file that was made.
+Not covered: darlingserver's other by-path uses of the prefix (the socket's unlink and bind, the snapshot and stats
+.req files) and the runner's readers of dserver.log (run.py server_watch, hello.py) are separate follow-ups.
+DARLINGSERVER_LOG_EAGER is unchanged. Opening at start costs one descriptor that was opened lazily before, and each
+server start keeps only the previous log as dserver.log.1.
+
+Evidence: host test run_dserver_log_open_test.sh. The tree's real dserver_frostline_log_open_beneath, logFileFd and
+Log::openFile are cut out of logging.cpp and driven in a scratch prefix, each open in its own process with a 5 s
+deadline. The race cases fork a guest that re-plants at the name in a loop while the server opens 20,000 times. On a
+tree without D331, the probe drives the old create_directories + open by path. MEASURED:
+- Before (4.38.34 as shipped, D01..D317), 16 of 18 cases fail:
+  - a link or a hard link at the name: appended to the canary
+  - a FIFO with no reader: blocked until the deadline
+  - a FIFO with a reader: the reader got the line
+  - a folder or a socket at the name: no log
+  - a link in place of log, var or private: folders and a log made where it pointed
+  - live-guest loops: the canary was the log in 2934, 17179 and 17365 of 20000 opens
+  (the old open also never rotated, so "the previous log is kept" fails too)
+- The first D331 version (open, then check): the hard-link loops still won 103 and 80 of 20000 opens.
+- After, all 18 pass: 0 of 60000 opens on the canary, and the previous log is in dserver.log.1. The three source
+  checks also pass: the open is before bind(), Log::_log never opens by path (open, openat, fopen, ofstream, ::open,
+  the helper), and the stderr copy does not wait on the log file.
+- Mutations, each failing the test:
+  - folder O_NOFOLLOW dropped
+  - file O_NOFOLLOW dropped
+  - O_EXCL dropped (the hard-link loops win 181 and 121)
+  - the rename dropped
+  - the open moved after bind()
+- The patch applies on the 4.38.34 tree and on main's tip (D330); the probe passes on both.
+- logging.cpp and server.cpp compile with clang 19 against the tree's headers.
+
+Origin: ours.
+---
+ .../darlingserver/logging.hpp                 |  3 +
+ src/external/darlingserver/src/logging.cpp    | 73 +++++++++++++++++--
+ src/external/darlingserver/src/server.cpp     |  3 +
+ 3 files changed, 72 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/logging.hpp b/src/external/darlingserver/internal-include/darlingserver/logging.hpp
+index 738bd6f..e3e1354 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/logging.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/logging.hpp
+@@ -50,6 +50,9 @@ namespace DarlingServer {
+ 	public:
+ 		Log(std::string category);
+ 
++		// D331: open <prefix>/private/var/log/dserver.log below the prefix by descriptor, once, before any guest runs
++		static void openFile(const std::string& prefix);
++
+ 		Log(const Log&) = delete;
+ 		Log& operator=(const Log&) = delete;
+ 		Log(Log&&) = delete;
+diff --git a/src/external/darlingserver/src/logging.cpp b/src/external/darlingserver/src/logging.cpp
+index 0c9584f..c19705d 100644
+--- a/src/external/darlingserver/src/logging.cpp
++++ b/src/external/darlingserver/src/logging.cpp
+@@ -25,6 +25,10 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/stat.h>
++#include <atomic>
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
+ 
+ #define DEFAULT_LOG_CUTOFF DarlingServer::Log::Type::Error
+ 
+@@ -141,14 +145,67 @@ std::string DarlingServer::Log::_typeToString(Type type) {
+ 	}
+ };
+ 
++/* D331: <prefix>/private/var/log/dserver.log, opened once at server start (Server::Server, before the socket is bound, so
++ * before any guest can run) and kept: _log never opens it by path. The prefix is guest-writable, so each folder on the way
++ * is opened by the one before it with O_NOFOLLOW (made with mkdirat when missing, never std::filesystem::create_directories,
++ * which follows links), and the file is always a new one made with O_EXCL: whatever was at the name (the previous log, or
++ * a link, FIFO, hard link or folder a guest left) is renamed to dserver.log.1 first. Returns the descriptor, or -1 (no log
++ * file; there is no fallback by path). */
++extern "C" int dserver_frostline_log_open_beneath(const char* prefix) {
++	static const char* const steps[] = { "private", "var", "log" };
++	static const char name[] = "dserver.log";
++	const int flags = O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
++	int dir = open(prefix, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++	int err = dir < 0 ? errno : 0;
++	for (size_t i = 0; dir >= 0 && i < sizeof(steps) / sizeof(*steps); ++i) {
++		int next = openat(dir, steps[i], O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++		if (next < 0 && errno == ENOENT && (mkdirat(dir, steps[i], 0755) == 0 || errno == EEXIST)) {
++			next = openat(dir, steps[i], O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++		}
++		err = next < 0 ? errno : 0;
++		close(dir);
++		dir = next;
++	}
++	if (dir < 0) {
++		dprintf(2, "darlingserver: log-open refused a folder on the way errno=%d prefix=%s\n", err, prefix);
++		return -1;
++	}
++	// SEC-2570: always a fresh inode, never the one at the name. An existing name is renamed to dserver.log.1 (the previous
++	// log; renameat moves a link, FIFO or folder planted there, never follows it), and the log is made with O_EXCL, so a
++	// guest that is alive during the open (a generation >= 2 server) cannot get a hard link or anything else past a check.
++	// Re-planted in between: O_EXCL fails and there is no log, never a write through.
++	struct stat st;
++	renameat(dir, name, dir, "dserver.log.1");
++	unlinkat(dir, name, 0);
++	int fd = openat(dir, name, flags | O_EXCL, 0644);
++	err = fd < 0 ? errno : 0;
++	if (fd >= 0 && (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))) {
++		close(fd);
++		fd = -1;
++		err = EINVAL;
++	}
++	if (fd < 0) {
++		dprintf(2, "darlingserver: log-open no log file errno=%d prefix=%s\n", err, prefix);
++	}
++	close(dir);
++	return fd;
++}
++
++static std::atomic<int> logFileFd{-1};
++
++void DarlingServer::Log::openFile(const std::string& prefix) {
++	int expected = -1;
++	int fd = dserver_frostline_log_open_beneath(prefix.c_str());
++	if (fd >= 0 && !logFileFd.compare_exchange_strong(expected, fd, std::memory_order_acq_rel)) {
++		close(fd);   // opened already
++	}
++}
++
+ void DarlingServer::Log::_log(Type type, std::string message) const {
+ 	// NOTE: we use POSIX file APIs because we want to append each message to the log file atomically,
+ 	//       and as far as i can tell, C++ fstreams provide no such guarantee (that they won't write in chunks).
+-	static int logFile = []() {
+-		std::filesystem::path path(Server::sharedInstance().prefix() + "/private/var/log/dserver.log");
+-		std::filesystem::create_directories(path.parent_path());
+-		return open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+-	}();
++	// D331: the descriptor openFile() took at server start; never opened by path here (no fallback)
++	int logFile = logFileFd.load(std::memory_order_acquire);
+ 
+ 	static bool logToStderr = []() {
+ 		auto val = getenv("DSERVER_LOG_STDERR");
+@@ -172,7 +229,7 @@ void DarlingServer::Log::_log(Type type, std::string message) const {
+ 		return level;
+ 	}();
+ 
+-	if ((type < logMinLevel && !_alwaysLog) || logFile < 0) {
++	if (type < logMinLevel && !_alwaysLog) {
+ 		return;
+ 	}
+ 
+@@ -185,7 +242,9 @@ void DarlingServer::Log::_log(Type type, std::string message) const {
+ 	std::string tid = currentThread ? (std::string("[T:") + std::to_string(currentThread->id()) + "(" + std::to_string(currentThread->nsid()) + ")]") : "";
+ 	std::string messageToLog = "[" + std::to_string(secs) + "](" + _category + ", " + _typeToString(type) + ")" + pid + tid + " " + message + "\n";
+ 
+-	write(logFile, messageToLog.c_str(), messageToLog.size());
++	if (logFile >= 0) {   // SEC-2570: no log file (the open failed) never silences the stderr copy below
++		write(logFile, messageToLog.c_str(), messageToLog.size());
++	}
+ 
+ 	if (logToStderr) {
+ 		write(STDERR_FILENO, messageToLog.c_str(), messageToLog.size());
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 04fcf4b..f62596a 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -735,6 +735,9 @@ DarlingServer::Server::Server(std::string prefix):
+ {
+ 	sharedInstancePointer = this;
+ 
++	// D331: the log file is opened here, before the socket is bound, so no guest exists yet to plant a link on its path
++	Log::openFile(_prefix);
++
+ 	// lab 2 C36: the zero-copy out-of-line transport is opt-in per launch (run.py --darlingserver-zerocopy writes the file)
+ 	if (access((_prefix + "/private/var/run/frostline-dserver-zerocopy").c_str(), F_OK) == 0) {
+ 		dtape_ool_zerocopy = true;
+-- 
+2.43.0
+

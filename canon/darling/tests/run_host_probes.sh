@@ -38,6 +38,7 @@ probes=(
     run_s2c_death_test.sh
     run_dserver_send_stall_test.sh
     run_dserver_eagain_gate_test.sh
+    run_dserver_log_open_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in
