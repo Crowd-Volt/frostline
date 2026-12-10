@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/ports"
@@ -68,13 +69,17 @@ func TestStatsRefusesAWindowOutsideItsRange(t *testing.T) {
 }
 
 // What the device runtime refuses (no session, a device that is not the caller's) is answered as the CLI answered it, and a
-// measured window is the answer with its clock.
+// measured window is the answer with its clock: the verb's own, from the call to the answer (the runtime's ms is replaced), and
+// the app time it was under the time scale. The clock is the test's, moved by the window the runtime measures: a real one made
+// the verb's ms 1.0 now and then, the runtime's own value, and read as not replaced (12-10).
 func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 	t.Parallel()
 	var phase string
 	var flags []string
-	h := &Stats{Reads: Reads{State: stepReader(func(p string, f []string) (map[string]json.RawMessage, error) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	h := &Stats{Reads: Reads{Now: func() time.Time { return now }, State: stepReader(func(p string, f []string) (map[string]json.RawMessage, error) {
 		phase, flags = p, f
+		now = now.Add(2503400 * time.Microsecond) // the window the runtime measured, with its own work
 		return map[string]json.RawMessage{"ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_runtime"`), "ms": json.RawMessage(`1`),
 			"seconds": json.RawMessage(`2.5`), "time_scale": json.RawMessage(`8`), "app_fps": json.RawMessage(`{"fps":null,"why":"w","how":"h"}`),
 			"display": json.RawMessage(`{}`), "processes": json.RawMessage(`[]`), "total_rss_mb": json.RawMessage(`0`), "total_cpu_pct": json.RawMessage(`0`)}, nil
@@ -86,7 +91,7 @@ func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 		t.Fatalf("%+v", o)
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(out.String()), &obj); err != nil || obj["cmd"] != "frame" || obj["ms"] == 1.0 || obj["time_scale"] != 8.0 || obj["app_ms"] == nil {
+	if err := json.Unmarshal([]byte(out.String()), &obj); err != nil || obj["cmd"] != "frame" || obj["ms"] != 2503.4 || obj["time_scale"] != 8.0 || obj["app_ms"] != 312.9 {
 		t.Fatalf("%v %q", err, out.String())
 	}
 	if phase != "stats" || !reflect.DeepEqual(flags, []string{"--seconds", "2.5"}) {
