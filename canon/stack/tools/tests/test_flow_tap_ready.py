@@ -26,7 +26,7 @@ class Ready(unittest.TestCase):
     def test_quiet_display_taps_at_once(self):
         sell = node('Sell')
         out, settles, taps = self.tap(sell, [sell], age=1.5)
-        self.assertEqual(settles, [500])            # only the usual settle after the tap
+        self.assertEqual(settles, [F.FLOW_TAP_QUIET_MS])   # only the usual settle after the tap (density-5 R3: the Go window)
         self.assertNotIn('ready', out)
 
     def test_recent_present_waits_then_taps_where_the_target_is_now(self):
@@ -44,11 +44,11 @@ class Ready(unittest.TestCase):
     def test_edit_menu_and_keyboard_never_wait(self):
         menu = node('Select All', cls='UILabel')
         out, settles, _ = self.tap(menu, [menu], age=0.01)
-        self.assertEqual(settles, [500])
+        self.assertEqual(settles, [F.FLOW_TAP_QUIET_MS])
         kb = node('5', i=3, cls='UIView', p=2)
         tree = [dict(node('', i=2, cls='UIKBKeyView'), vis=False), kb]
         out, settles, _ = self.tap(kb, tree, age=0.01)
-        self.assertEqual(settles, [500])
+        self.assertEqual(settles, [F.FLOW_TAP_QUIET_MS])
 
 
 if __name__ == '__main__':

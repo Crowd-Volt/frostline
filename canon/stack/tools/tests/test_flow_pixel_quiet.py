@@ -294,6 +294,107 @@ assert len(os.listdir('/proc/self/fd'))==before
             self.assertEqual(meta['attempts'], 3 if continuous else 2)
 
 
+class GoWindows(unittest.TestCase):
+    """density-5 R3: a flow tap settles 134 ms quiet after its first change (no change in 0.7 s = no visible effect), the Go core's
+    windows; FROSTLINE_FLOW_SETTLE=legacy keeps the fixed 500 ms tap and 1000 ms waitForAnimationToEnd for one release"""
+    W, H = 402, 874   # a phone screen: the status rows are left out of the comparison
+
+    def pixels(self, change_at: "float | None" = None, min_s: float = 0.0, *, flips: "tuple[float, ...]" = (),
+               pending_until: float = 0.0, ms: "int | None" = None) -> "tuple[bool, float]":
+        clock, size = Clock(), self.W * self.H * 4
+        meta = {'quality': 'valid', 'source': {'present': [1, 2], 'rgba': [3, 4]}, 'count': 1, 'present_ns': 1, 'seq_before': 2,
+                'torn_attempts': 0}
+        flips = flips or ((change_at,) if change_at is not None else ())
+
+        def sample(s: object) -> "tuple[bytes, dict[str, object]]":
+            moved = sum(clock.t >= t for t in flips) % 2   # the whole screen changes at each flip
+            return (bytes([255]) * size if moved else bytes(size)), dict(meta)
+        with patch.object(F, 'screen_size', lambda s=None, raw=None: (self.W, self.H)), \
+                patch.object(F, 'animation_pending', lambda s: clock.t < pending_until):
+            ok = F.flow_settle({}, ms or F.FLOW_TAP_QUIET_MS, 3, clock=clock, frame=sample, min_s=min_s)
+        return ok, clock.t
+
+    def test_a_still_screen_waits_out_the_first_change_window(self) -> None:
+        ok, t = self.pixels(min_s=F.FLOW_FIRST_CHANGE_S)
+        self.assertIs(ok, True)
+        self.assertGreaterEqual(t, 0.7)
+        self.assertLess(t, 0.8)
+        ok, t = self.pixels()
+        self.assertIs(ok, True)
+        self.assertLess(t, 0.3)   # without min_s a still screen is quiet at once
+
+    def test_a_change_settles_on_the_short_quiet_after_it(self) -> None:
+        ok, t = self.pixels(change_at=0.1, min_s=F.FLOW_FIRST_CHANGE_S)
+        self.assertIs(ok, True)
+        self.assertGreaterEqual(t, 0.1 + 0.134)
+        self.assertLess(t, 0.4)
+
+    def test_a_running_animation_with_no_pixel_change_holds_the_settle(self) -> None:
+        # REV-2518 finding 2: as in Go's settle, QuartzCore's running animation is motion even while the pixels stay put
+        ok, t = self.pixels(change_at=0.1, min_s=F.FLOW_FIRST_CHANGE_S, pending_until=0.6)
+        self.assertIs(ok, True)
+        self.assertGreater(t, 0.6)   # held from the last poll that saw the animation (without the guard: 0.1 + 0.134)
+        self.assertLess(t, 0.6 + 0.134 + 0.1)
+        ok, t = self.pixels(ms=F.FLOW_ANIMATION_QUIET_MS, pending_until=0.5)
+        self.assertGreater(t, 0.5 + 0.15)
+
+    def test_a_pause_longer_than_the_tap_window_ends_the_settle(self) -> None:
+        # REV-2518: the trade-off of the short tap window, written down. A first change, a 250 ms pause, then the real
+        # transition: the tap settle ends in the pause (the legacy 500 ms bridged it); the next tapOn's 250 ms pre-tap quiet
+        # and its own target wait are what catch the transition
+        ok, t = self.pixels(min_s=F.FLOW_FIRST_CHANGE_S, flips=(0.1, 0.15, 0.4, 0.45))
+        self.assertIs(ok, True)
+        self.assertLess(t, 0.4)
+        with patch.dict(os.environ, {'FROSTLINE_FLOW_SETTLE': 'legacy'}):
+            ok, t = self.pixels(flips=(0.1, 0.15, 0.4, 0.45), ms=500)
+        self.assertGreaterEqual(t, 0.45 + 0.5)
+
+    def test_the_activity_record_honours_the_first_change_window(self) -> None:
+        clock = Clock()
+        screen = Timeline(clock, lambda t: ('still', None, CONTENT))
+        ok = F.flow_settle({}, F.FLOW_TAP_QUIET_MS, 3, clock=clock, read=screen.read, min_s=F.FLOW_FIRST_CHANGE_S)
+        self.assertIs(ok, True)
+        self.assertGreaterEqual(clock.t, 0.7)
+        self.assertLess(clock.t, 0.8)
+
+    def windows(self, env: "dict[str, str]") -> "tuple[list[tuple[int, float]], list[tuple[int, float]]]":
+        taps: list[tuple[int, float]] = []
+        waits: list[tuple[int, float]] = []
+
+        def settle(s: object, ms: int = 500, timeout: float = 3.0, *, min_s: float = 0.0, quiet_floor: object = 'tap',
+                   evidence: object = None, trace: bool = False) -> bool:
+            (taps if quiet_floor == 'tap' else waits).append((ms, min_s))
+            return True
+        with patch.dict(os.environ, env), patch.object(F, 'flow_settle', settle), \
+                patch.object(F, '_ui_generation', lambda s: ('f', '1')), patch.object(F, 'session_time_scale', lambda s: 1):
+            if not env:
+                os.environ.pop('FROSTLINE_FLOW_SETTLE', None)
+            F._settle_after_flow_tap({}, {})
+            F._flow_step({}, {'cmd': 'waitForAnimationToEnd', 'arg': {}}, None, {'session': {'frames': 'f'}})
+        return taps, waits
+
+    def test_flow_steps_use_the_go_windows_and_legacy_keeps_the_old_waits(self) -> None:
+        self.assertEqual(self.windows({}), ([(134, 0.7)], [(250, 0.0)]))
+        self.assertEqual(self.windows({'FROSTLINE_FLOW_SETTLE': 'legacy'}), ([(500, 0.0)], [(1000, 0.0)]))
+
+    def test_a_flow_e_option_selects_the_old_waits(self) -> None:
+        """flows run in the long-lived core server, whose environment the caller does not set: `frostline test flow -e
+        FROSTLINE_FLOW_SETTLE=legacy` is the flag"""
+        import frostline_maestro as M
+        for cli, want in (({}, [250]), ({'FROSTLINE_FLOW_SETTLE': 'legacy'}, [1000])):
+            got: list[int] = []
+
+            def settle(s: object, ms: int = 500, timeout: float = 3.0, *, got: list[int] = got, **kw: object) -> bool:
+                got.append(ms)
+                return True
+            runner = F._FlowRun(lambda cmd: Path('/unused'), M.Env(cli))
+            runner.state['session'] = {'state': 'ready'}
+            with patch.dict(os.environ), patch.object(F, 'flow_settle', settle):
+                os.environ.pop('FROSTLINE_FLOW_SETTLE', None)
+                runner.step(dict(n=1, cmd='waitForAnimationToEnd', arg={'timeout': 5000}), M.Env({}), '')
+            self.assertEqual(got, want)
+
+
 class Public(unittest.TestCase):
     def test_warning_serializes_and_remains_nonfatal(self):
         import json

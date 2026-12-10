@@ -1,5 +1,6 @@
 """flow-speed r1/r2: waitForAnimationToEnd counts quiet that already passed since the previous step's settled tap in the same app
-generation (never from before that tap, never across any other step); the tap settle itself is the old 500 ms."""
+generation (never from before that tap, never across any other step); the tap settle itself is the Go core's windows
+(density-5 R3)."""
 import os
 import sys
 import unittest
@@ -120,12 +121,15 @@ class Floor(unittest.TestCase):
                     patch.object(F, 'session_time_scale', return_value=1), \
                     patch.object(F, 'send_plan'):
                 F._flow_step({}, {'cmd': 'tapOn', 'arg': {'point': '10,20'}}, None, state)
-                self.assertGreaterEqual(clock.t, 101.1)
+                self.assertGreaterEqual(clock.t, 100.6 + F.FLOW_TAP_QUIET_MS / 1000)   # missing records are never quiet
+                tapped = clock.t
                 wait = F._flow_step({}, {'cmd': 'waitForAnimationToEnd', 'arg': {}}, None, state)
             self.assertTrue(wait['settled'])
-            return clock.t
+            return tapped, clock.t
 
-        self.assertGreaterEqual(run(), 102.35)   # the gap does not seed: the wait takes as long as a fresh sample
+        # the gap does not seed: the wait takes as long as a fresh sample (seeded from the tap, it would end at once)
+        tapped, waited = run()
+        self.assertGreaterEqual(waited, tapped + F.FLOW_ANIMATION_QUIET_MS / 1000)
 
     def test_no_previous_tap_samples_fresh(self):
         self.assertIsNone(self.wait({}))
