@@ -9,7 +9,7 @@ with exactly two mount shapes, both inside the frostline state root and owned by
   tmpfs PREFIX BYTES               PREFIX = STATE/dn-<8 hex>/p (an empty directory); 256 MiB <= BYTES <= 1/4 MemTotal
   umount [-l] PATH                 PATH   = one of the two targets above, and currently a mount point
 
-canon4.26 (SLIM-PROFILE §1): the sealed runtime layer as a read-only squashfs image, kit-pinned (stack/setup/images.json):
+canon4.26 (canon/docs/SETUP.md, runtime image): the sealed runtime layer as a read-only squashfs image, kit-pinned (stack/setup/images.json):
 
   image-install KEY                stdin -> STATE/images/KEY.sqsh (root:root 0444 in a root-owned 0755 directory), sha256
                                    and size checked while it is written against the kit pin; anything else is removed again

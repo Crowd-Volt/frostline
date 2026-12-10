@@ -90,6 +90,21 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 
 What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOWN-ISSUES.md).
 
+## Documentation
+
+| you want to | read |
+|---|---|
+| install and run a first app | [INSTALL.md](INSTALL.md), then [the quickstart](canon/docs/ALPHA-QUICKSTART.md) |
+| know what does not work yet | [known issues and limits](canon/docs/ALPHA-KNOWN-ISSUES.md) |
+| move to a fixed release or roll back | [canon/docs/ALPHA-UPDATE.md](canon/docs/ALPHA-UPDATE.md) |
+| run your XCTest or XCUITest bundles | [canon/docs/TESTING.md](canon/docs/TESTING.md); recording and tests under a slowed clock: [TIME-SCALE.md](canon/docs/TIME-SCALE.md) |
+| set up or move the iOS runtime | [canon/docs/SETUP.md](canon/docs/SETUP.md) |
+| drive a box from your laptop, or develop React Native | [canon/remote/SERVE.md](canon/remote/SERVE.md), [canon/extensions/rn/README.md](canon/extensions/rn/README.md) |
+| run iOS tests in CI | [canon/ci/examples/](canon/ci/examples/) |
+| give an agent the tools | [canon/docs/agent/AGENTS.md](canon/docs/agent/AGENTS.md) and [SKILL.md](canon/docs/agent/SKILL.md) |
+| build an app bundle Frostline accepts | [canon/docs/INSTALL-CONTRACT.md](canon/docs/INSTALL-CONTRACT.md) |
+| contribute | [CONTRIBUTING.md](CONTRIBUTING.md) and the layout map in [canon/README.md](canon/README.md) |
+
 ## Security
 
 Read [SECURITY.md](SECURITY.md) before installing on any machine with sensitive data: the installer runs as root, installs the root namespace service (`frostline-nsd`), and runs simulator apps without iOS sandbox confinement.

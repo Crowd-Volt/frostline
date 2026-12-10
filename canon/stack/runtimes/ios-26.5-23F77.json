@@ -109,7 +109,7 @@
   },
   "dyld_cache": {
     "mode": "optional",
-    "note": "SLIM-PROFILE section 2: launches run without the shared cache; prewarm builds it.",
+    "note": "launches run without the shared cache; prewarm builds it (canon/docs/SETUP.md, runtime image).",
     "root_relative": "System/Library/Caches/com.apple.dyld",
     "builder": "update_dyld_sim_shared_cache",
     "builder_sim": "update_dyld_sim_shared_cache.sim",

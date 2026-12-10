@@ -141,7 +141,7 @@ runtime layer (`cache/runtimes`). Both are the store's, on another mount than th
 link from a view to them exists** (`EXDEV`; `fs.protected_hardlinks` would answer `EPERM` on one mount). Building views on the
 store's mount is not an option: it would give an account a writable name for root's inodes.
 
-So the composed runtime's images are themselves relative links into the layer (`frostline_derive.py`; SLIM-PROFILE.md lists what
+So the composed runtime's images are themselves relative links into the layer (`frostline_derive.py` decides what
 stays a real file). A view's link to an image ends in the layer's bundle, which is Apple's complete one: the image's real path has
 its `Assets.car`, `.strings`, plists and models beside it. There is **one inode per image for every view**, which is what the dyld
 shared cache validates (inode and mtime). Two things must not be used to give a bundle its resources:

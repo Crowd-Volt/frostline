@@ -25,9 +25,11 @@ python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_look
 
 - **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
 - **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
-- **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine. On shared hosts `pr_check.py` self-queues to at most two concurrent runs machine-wide — start it once and wait rather than launching duplicates.
-- **Output and flaky tests:** The final line prints `PR-CHECK PASS`, `FAIL`, or `CANNOT RUN`. If a test fails once and passes when retried alone, `pr_check.py` prints `RERUN-PASSED` with the test name. Do **not** rerun the suite to hide `RERUN-PASSED` lines; include them in your PR description.
-- **Test hygiene:** Put new unit tests under the relevant suite's `tests/` directory (see `canon/ci/suites.json`). Always clean up temporary files and directories (`tempfile.TemporaryDirectory` or `addCleanup`) — `pr_check.py` fails any suite that leaves stray files in its `TMPDIR`.
+- **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine. On shared hosts `pr_check.py` queues itself (`--wait` waits for a slot and writes the output to `--log FILE`) — start it once and wait rather than launching duplicates.
+- **Output and flaky tests:** The final line prints `PR-CHECK PASS`, `FAIL`, or `CANNOT RUN`; a FAIL line names the suite and the command that repeats it. If a test fails once and passes when retried alone, `pr_check.py` prints `RERUN-PASSED` with the test name. Do **not** rerun the suite to hide `RERUN-PASSED` lines; include them in your PR description.
+- **Ratchets:** the lint step runs the PORT ratchet (`python3 canon/ci/port_loc.py --check`), then prints the size, switch, state-string, waiver and repo ledgers (`port_loc.py --ledgers`; its docstring describes them). A number that grew is printed; lower a ledger with `--ledgers --fix` when your change shrinks it.
+- **Test hygiene:** Put new unit tests under the relevant suite's `tests/` directory; a new suite goes into `canon/ci/suites.json` (`public` if it ships, else `private`). Always clean up temporary files and directories (`tempfile.TemporaryDirectory` or `addCleanup`) — `pr_check.py` fails any suite that leaves stray files in its `TMPDIR`.
+- **Device check for routing and install changes:** a change to verb routing, the installer or the release-driver scripts also needs `labctl canary-lite LAB BRANCH` on a lab running the sealed kit before it merges, with its `CANARY-LITE PASS` line in the PR body ([canon/valtools/LABS.md](canon/valtools/LABS.md)). A full check warns when that line is missing or names another commit.
 
 ## Pull Request Bar
 
@@ -56,12 +58,20 @@ See [canon/ci/FAST-LANE.md](canon/ci/FAST-LANE.md) for details.
 - **Compiled binaries and media blobs:** Mach-O, ELF, archives, disk images, fonts, or binary fixtures outside explicit allowlists.
 - **Secrets or real personal data:** API keys, tokens, passwords, signed URLs, `.env` files, or real personal email addresses (use RFC 2606/6761 domains such as `example.com`, `.invalid`, or `.test`). In tests that check secret scrubbing, construct synthetic token shapes at runtime by joining substrings so no secret-shaped literal appears in source.
 - **Raw run logs or traces:** attach scrubbed `frostline report` archives to issues rather than committing logs.
+- **Private app source** of any app you test with, and screenshots of Apple UI beyond small evidence crops.
 
 ## For Coding Agents
 
 - Read [canon/docs/agent/AGENTS.md](canon/docs/agent/AGENTS.md) and [canon/docs/agent/SKILL.md](canon/docs/agent/SKILL.md) before making changes.
 - Work on a dedicated branch; do not modify unrelated files. Never kill processes by broad pattern (`pkill -f` / `pgrep -f`); stop only processes you started by exact PID.
 - Do not weaken tests to make them pass, and never omit `RERUN-PASSED` notices.
+- End every commit message with the `Co-Authored-By:` line your harness gives you.
+
+## History
+
+Two tags keep what left `main` in December 2026:
+- `lab-archive-2026-12`: lab-era scripts nothing on `main` ran (old release-round and lab-turn folders). Restore one with `git checkout lab-archive-2026-12 -- canon/valtools/NAME`.
+- `docs-archive-2026-12`: the hand-written release ledgers (`canon/docs/verdict.md`, `CHECKPOINT.md`, `PATCH-AUDIT.md`, `canon/PINS.json`), old plans and lab notes. Patch headers and receipts still cite them; read one with `git show docs-archive-2026-12:canon/docs/verdict.md`.
 
 ## Licence
 

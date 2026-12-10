@@ -144,6 +144,19 @@ trailing bytes or another build's header are refused before anything is publishe
 MEASURED, fresh 4-vCPU VMs, StandardSSD: export 150 s, 8.56 GB. Import 547.9 s in total, of which 283 s is the unpack
 (disk-bound). A tampered stream was refused in 8.8 s.
 
+## A read-only runtime image (`--export-image`)
+
+For CI hosts with little disk, `frostline setup --export-image FILE` writes this machine's sealed RuntimeRoot as a squashfs
+image with pinned `mksquashfs` flags (needs `squashfs-tools`). The image is reproducible: two hosts build the same bytes, and
+the kit pins its sha256 and size in `canon/stack/setup/images.json` (a hash of a file built from Apple's files, not Apple
+data). On the CI host, the hidden `--import-image FILE|-` hands the bytes to the kit's root mount helper, which keeps the file
+only if it matches the pin and mounts it read-only (`loop,ro,nodev,nosuid`) as the runtime layer. Nothing is unpacked:
+8.65 GB on disk instead of about 19.4 GB, mounted in 0.05 s (MEASURED 2026-11-10, fresh 4-vCPU VMs).
+
+What differs on an image host: the image carries no runtime tools, so the simulator shared cache is not built and launches
+run without it (the runtime descriptors' `dyld_cache` note); the launch disk floor drops from 10 GB to
+1 GB (`--min-free-gb 1`); host-bound records (custody, resource views, verdicts) are made again on first use.
+
 ## Downloaded vs the Mac-copied runtime (MEASURED)
 
 Comparing a downloaded setup against a Mac-copied `RuntimeRoot`:

@@ -252,7 +252,7 @@ def unit_memory_max():
 
 
 def image_profile(cfg):
-    """canon4.26: the runtime is a mounted read-only image (setup --import-image; SLIM-PROFILE §1): nothing is unpacked
+    """canon4.26: the runtime is a mounted read-only image (setup --import-image; SETUP.md, runtime image): nothing is unpacked
     and the shared cache is not built, so launches need far less free disk than the 10 GB floor of an unpacked install"""
     try:
         return any(Path(cfg.state, 'images').glob('*.sqsh'))

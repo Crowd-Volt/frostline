@@ -1981,7 +1981,7 @@ def run_import(a, ui):
                 sampler.stop()
 
 
-# canon4.26 (SLIM-PROFILE §1): the sealed RuntimeRoot as one reproducible, read-only squashfs image. `--export-image FILE`
+# canon4.26 (canon/docs/SETUP.md, runtime image): the sealed RuntimeRoot as one reproducible, read-only squashfs image. `--export-image FILE`
 # builds it from this machine's sealed layer with pinned mksquashfs flags (the same bytes on every host: MEASURED canon4.24,
 # two VMs, one sha256); `--import-image FILE|-` hands its bytes to the kit's root mount helper, which hashes them while it
 # writes STATE/images/KEY.sqsh (root-owned) and keeps the file only when it is the kit pin (stack/setup/images.json); the
@@ -1989,7 +1989,7 @@ def run_import(a, ui):
 # image's inode numbers come from the image, so the stat digest is the same on every host), and lab 2's verify, derive and
 # the first launch follow as after a download. Nothing is unpacked: 8.65 GB on disk instead of 19.4 GB, and no 17 GB hash
 # (the pinned image digest stands for it). Host-bound records (custody, views, verdicts, the shared cache) are made here.
-# The image carries no runtime tools: launches run without the dyld shared cache (SLIM-PROFILE §2).
+# The image carries no runtime tools: launches run without the dyld shared cache.
 IMAGE_PINS = SETUP_DATA / 'images.json'
 
 
@@ -2495,7 +2495,7 @@ def main(argv=None):
     ap.add_argument('--xctest-platform', help='your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its iPhoneSimulator.platform '
                     '(or that platform\'s Developer folder); only frostline test needs it')
     a = ap.parse_args(argv)
-    if a.min_free_gb is None:   # canon4.26: an image import fits a 14 GB CI disk (SLIM-PROFILE)
+    if a.min_free_gb is None:   # canon4.26: an image import fits a 14 GB CI disk (SETUP.md)
         a.min_free_gb = 1.0 if a.import_image else 10.0
     sys.path.insert(0, str(HERE))
     import frostline_ui as U
@@ -2588,7 +2588,7 @@ def main(argv=None):
         if not installed and not a.import_from and not a.import_state and not a.import_image and row['download']:
             ui.intro('Frostline needs Apple\'s iOS %s simulator runtime (%s). It comes straight from Apple, anonymously:\n'
                      'no Apple ID, nothing uploaded. Every file is checked against a pinned manifest.' % (row['version'], _hb(row['archive_bytes'])))
-        if a.import_image:   # canon4.26: a kit-pinned runtime image (SLIM-PROFILE §1)
+        if a.import_image:   # canon4.26: a kit-pinned runtime image (SETUP.md)
             prov = run_import_image(a, ui)
         elif a.import_state:   # canon4.24: a --export file from another machine
             prov = run_import(a, ui)
