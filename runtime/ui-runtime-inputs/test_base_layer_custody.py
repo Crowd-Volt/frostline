@@ -1315,11 +1315,21 @@ class StaleWalkPacingTests(unittest.TestCase):
         paced = blc.walk_digest(root, processes=4, pace=(plain[1], 2.5))
         elapsed = time.monotonic() - t0
         self.assertEqual(paced, plain)
-        self.assertGreater(elapsed, 1.2)   # one bucket for all four workers: not four buckets that each allow the whole rate
-        t0 = time.monotonic()
-        blc.walk_digest(root, processes=4)   # a walk with no pace afterwards is not paced by the last one's bucket
+        self.assertGreater(elapsed, 1.2)   # paced: the walk took its time (a loaded box only adds to it)
+        # one bucket for all four workers: every entry they walked is counted in the bucket the parent made before the fork (four
+        # buckets of their own would each allow the whole rate, and leave this one empty)
+        bucket = blc._PACER
+        self.assertEqual(bucket.done.value, sum(1 for _ in root.rglob('*')) + 1 - self.top_entries(root))
+        # a walk with no pace afterwards is not paced by the last one's bucket: none of its workers takes from it. Not timed: an
+        # unpaced 4-worker walk took 1.45-1.96 s on a loaded check runner, against half the paced 2.2-2.4 s (12-10)
+        blc.walk_digest(root, processes=4)
         self.assertIsNone(blc._PACER)
-        self.assertLess(time.monotonic() - t0, elapsed / 2)
+        self.assertEqual(bucket.done.value, sum(1 for _ in root.rglob('*')) + 1 - self.top_entries(root))
+
+    @staticmethod
+    def top_entries(root: Path, split_depth: int = 3) -> int:
+        """the entries walk_digest reads itself, before its workers: root and every entry down to split_depth"""
+        return 1 + sum(1 for p in root.rglob('*') if len(p.relative_to(root).parts) <= split_depth)
 
     def test_the_fingerprint_worker_is_given_the_pace(self):
         seen = {}
