@@ -154,6 +154,32 @@ class Runner(unittest.TestCase):
         self.assertIn("could not fetch origin build/main", out)
         self.assertEqual(self.runner_builder(), stale)
 
+    def test_the_runner_gets_the_sealed_main_from_a_release_branch_that_is_not_on_main(self):
+        # 12-10: alpha-4.38.34.1 is sealed on a commit of github's release/alpha-4.38.34.1 branch, not on main. The rename gate
+        # reads the sealed user checks there, so the clone fetches release/* with build/main and sends the runner that commit.
+        self.builder_origin()
+        origin = self.root / 'origin.git'
+        self.git('checkout', '-q', '-b', 'patch')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'sealed patch')
+        sealed = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        self.git('push', '-q', str(origin), f'{sealed}:refs/heads/release/alpha-4.38.34.1')
+        self.git('checkout', '-q', 'main')
+        self.git('branch', '-D', 'patch')
+        self.git('reflog', 'expire', '--expire=now', '--all')
+        self.git('gc', '-q', '--prune=now')
+        have = lambda git_dir: subprocess.run(['git', '--git-dir', str(git_dir), 'cat-file', '-e', sealed + '^{commit}'],
+                                              capture_output=True).returncode == 0
+        self.assertFalse(have(self.repo / '.git'), 'the clone must not have the sealed commit before the check fetches it')
+        sealed_file = self.repo / 'canon/valtools/release-driver/canary/SEALED.json'
+        sealed_file.parent.mkdir(parents=True)
+        sealed_file.write_text(json.dumps({'release': '4.38.34.1', 'main': sealed, 'kit': 'k' * 12}))
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(have(self.runner_home / 'fl.git'), 'the runner did not get the sealed main')
+        ref = subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'rev-parse', '-q', '--verify',
+                              'refs/remotes/origin/sealed-main'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(ref, sealed)
+
     def test_the_runner_cleans_before_each_check(self) -> None:
         (self.repo / 'canon/ci/pool_janitor.py').write_text('print("PR-CHECK janitor: stand-in", flush=True)\n')
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')

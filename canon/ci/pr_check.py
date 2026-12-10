@@ -2746,6 +2746,10 @@ def wake_runners(hosts):
 
 
 BUILDER_REF = 'refs/remotes/origin/build/main'   # canon/ci/rename_allow.json `builder`: the rename gate reads buildkit/ there
+SEALED_FILE = 'canon/valtools/release-driver/canary/SEALED.json'
+# the rename gate reads the sealed release's user checks at SEALED.json's main; a patch release (4.38.34.1) is sealed on a
+# commit of github's release/alpha-<label> branch, which is not on main, so the runner is sent that commit here
+SEALED_REF = 'refs/remotes/origin/sealed-main'
 BUILDER_FETCH_S = 60
 
 
@@ -2762,7 +2766,8 @@ def refresh_builder_ref():
         env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes'
     try:
         p = subprocess.Popen(['git', '-C', str(REPO), 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance',
-                              'origin', f'+refs/heads/build/main:{BUILDER_REF}'], env=env, stdin=subprocess.DEVNULL,
+                              'origin', f'+refs/heads/build/main:{BUILDER_REF}',
+                              '+refs/heads/release/*:refs/remotes/origin/release/*'], env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     except OSError as e:
         p, why = None, type(e).__name__
@@ -2783,6 +2788,19 @@ def refresh_builder_ref():
             why = f'no answer in {BUILDER_FETCH_S} s'
     if why:
         say(f'{RUNNER_MARK}could not fetch origin build/main ({why}); the rename gate reads this clone\'s copy of it')
+
+
+def sealed_main(rev):
+    """The commit SEALED.json at REV names as the sealed main, when this clone has it (None otherwise)."""
+    shown = subprocess.run(['git', '-C', str(REPO), 'show', f'{rev}:{SEALED_FILE}'], capture_output=True, text=True)
+    try:
+        commit = json.loads(shown.stdout)['main'] if shown.returncode == 0 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
+        return None
+    have = subprocess.run(['git', '-C', str(REPO), 'cat-file', '-e', f'{commit}^{{commit}}'], capture_output=True)
+    return commit if have.returncode == 0 else None
 
 
 def run_on_runner(host, args, fetch=None, *, allow_local=True):
@@ -2828,6 +2846,9 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     for tracked in ('refs/remotes/origin/main', BUILDER_REF):
         if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', tracked], capture_output=True).returncode == 0:
             refspecs.append(f'+{tracked}:{tracked}')
+    sealed = sealed_main(sha)
+    if sealed:
+        refspecs.append(f'+{sealed}:{SEALED_REF}')
     t0 = time.time()
     try:
         push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs,
