@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -64,8 +65,10 @@ sleep() {{
 }}
 '''
         path = self.root / 'sample.jsonl'
+        # A hang guard only: nothing here is timed. A pass forks some 30 processes (python3 among them) and took 5.4 s at load
+        # 106 (12-10) against the 3 s this had; that a FIFO receipt does not block is watched for, not timed (below)
         out = subprocess.run(['bash', '-c', prelude + script, 'sample.sh', str(self.prefix), str(path), '0'],
-                             capture_output=True, text=True, timeout=3,
+                             capture_output=True, text=True, timeout=60,
                              env=dict(os.environ, APP_MATCH='Foo.app/Foo', MOCK_GLOBAL=global_result,
                                       FROSTLINE_SAMPLE_RESCAN='1' if rescan else ''))
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -98,8 +101,30 @@ sleep() {{
         self.assertIsNone(self.sample(periods=1)[0]['app'])
 
     def test_receipt_fifo_does_not_block(self):
+        # A reader of the FIFO waits in open() for a writer, and a writer's non-blocking open succeeds only while a reader is
+        # there: so one that succeeds is the sampler opening the receipt to read it. Closing it gives that read EOF and lets the
+        # sampler go on, so a blocking sampler fails here at once instead of at a timeout
         os.mkfifo(self.pidfile)
-        self.assertIsNone(self.sample(periods=1)[0]['app'])
+        readers, done = [0], threading.Event()
+
+        def watch() -> None:
+            while not done.is_set():
+                try:
+                    fd = os.open(self.pidfile, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:   # ENXIO: no reader
+                    done.wait(0.01)
+                    continue
+                readers[0] += 1
+                os.close(fd)
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            app = self.sample(periods=1)[0]['app']
+        finally:
+            done.set()
+            watcher.join()
+        self.assertEqual(readers[0], 0, 'the sampler opened the receipt FIFO to read it')
+        self.assertIsNone(app)
 
     def test_receipt_rejects_pid_from_another_launch_unit(self):
         self.pidfile.write_text('200\n')
