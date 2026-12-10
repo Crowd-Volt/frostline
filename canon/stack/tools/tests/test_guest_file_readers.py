@@ -209,6 +209,13 @@ class ResultJsonReaders(_GuestRun):
             self.assertIsNone(out, kind)
             p.unlink()
 
+    def test_a_deeply_nested_record_is_unreadable_not_an_error(self) -> None:
+        # SEC-2548 F1: under the size cap, yet the decoder raised RecursionError through every guest JSON reader
+        p = self.app_run / "result.json"
+        p.write_text("[" * 200000)
+        self.assertIsNone(FRU.read_guest_json(p))
+        self.assertIsNone(FRU.server_death(str(self.app_run)))
+
     def test_server_death_reads_a_plain_record(self) -> None:
         (self.app_run / "result.json").write_text(
             '{"server_death": {"signal": "SIGKILL"}}'

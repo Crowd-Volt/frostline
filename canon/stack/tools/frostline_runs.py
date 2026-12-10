@@ -172,7 +172,7 @@ def read_guest_json(path, limit=GUEST_JSON_MAX):
         return None
     try:
         obj = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):   # SEC-2548 F1: '[' * 200000 is under LIMIT and breaks the decoder's stack
         return None
     return obj if isinstance(obj, dict) else None
 
