@@ -19,6 +19,12 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parents[2]
+
+# A hang guard for one case: the helper's start to the resumed runner's exit (two Python starts, two loads of run.py, the
+# teardown); the cases assert outcomes, not time. MEASURED 12-10 (grace cases, slowest): 1.1-1.4 s idle; 2.4-2.65 s on a loaded
+# check runner, 0.37 s of it CPU; 13.5-16.8 s under a 5 % CPU quota and 18-27 s under 3 %. The old 10 s was outlasted by both grace
+# cases in a check-pool run (12-10, checkpool on 197ed3ebe).
+PARK_HANG_GUARD = 30
 sys.path.insert(0, str(TOOLS))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
@@ -523,8 +529,9 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
                 pids = {}
                 try:
                     with open(t / 'out', 'w+') as out, open(t / 'err', 'w+') as err:
+                        # PARK_HANG_GUARD bounds a hang only: the cases assert outcomes, not time
                         p = subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=env,
-                                           stdout=out, stderr=err, timeout=10)
+                                           stdout=out, stderr=err, timeout=PARK_HANG_GUARD)
                     p_out, p_err = (t / 'out').read_text(), (t / 'err').read_text()
                     pids = json.loads((t / 'pids.json').read_text())
                     self.assertNotEqual(p.returncode, 0, (label, p_out, p_err))
