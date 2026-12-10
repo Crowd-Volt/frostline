@@ -61,7 +61,6 @@ canon/stack/kit/make_kit412.py
 canon/stack/kit/variants.txt
 canon/stack/legal/
 canon/stack/runner/
-canon/stack/scoreboard/tools/boardmember.py
 canon/stack/scoreboard/tools/buildvariant.py
 canon/stack/scoreboard/tools/compare.py
 canon/stack/scoreboard/tools/diffsmoke.py
@@ -232,7 +231,6 @@ runtime/demoapp-launch/glass_shim.m
 runtime/demoapp-launch/hid_receipts.m
 runtime/demoapp-launch/input_observer.m
 runtime/demoapp-launch/job_identity.c
-runtime/demoapp-launch/js_console.m
 runtime/demoapp-launch/net_probe_policy.h
 runtime/demoapp-launch/net_probe_transport.h
 runtime/demoapp-launch/network_state.c
