@@ -157,7 +157,7 @@ def remap_ds(arg):
     return arg
 
 
-# lane darling-identity (D264; canon/darling/b5/REPORT.md gap 2): o2's lab-only server overlay
+# lane darling-identity (D264; docs-archive-2026-12:canon/darling/b5/REPORT.md gap 2): o2's lab-only server overlay
 # (o2/server-overlay/darlingserver/process.hpp) is first on -I for every server unit and shadows the tree's process.hpp. It
 # only added the S2C helper declarations; once the tree declares them (D264), a server unit rebuilt from the tree uses the
 # tree's header, so a group that changes process.hpp is compiled with it (MEASURED lab 4: without this, "no member named
