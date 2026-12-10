@@ -6,16 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"syscall"
 	"time"
+
+	"frostline/internal/keyfile"
 )
 
 // MaxLiveEnrollCodes bounds the unredeemed invites one uid holds, so a loop of mints cannot grow the table.
@@ -59,76 +55,14 @@ func (s *Store) enrollKeyBytes() ([]byte, error) {
 	if s.enrollKeyPath == "" {
 		return nil, errors.New("sqlite: this store keeps no invites")
 	}
-	key, err := readEnrollKey(s.enrollKeyPath)
-	if errors.Is(err, os.ErrNotExist) {
-		if key, err = createEnrollKey(s.enrollKeyPath); errors.Is(err, os.ErrExist) {
-			key, err = readEnrollKey(s.enrollKeyPath) // another opener made it first
-		}
+	key, err := keyfile.Load(s.enrollKeyPath, enrollKeySize)
+	if errors.Is(err, keyfile.ErrDamaged) {
+		return nil, fmt.Errorf("sqlite: invite key: %w; to start again, delete it: the next invite or code check makes a new key, and every invite still unused stops working", err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: invite key: %w", err)
 	}
 	s.enrollKey = key
-	return key, nil
-}
-
-// createEnrollKey makes the key file: written and synced under a fresh private name, then linked into place, so the file is
-// never seen half written (by a second opener or after a crash). link(2) does not follow or replace what is at path: an existing
-// file or link there is os.ErrExist.
-func createEnrollKey(path string) ([]byte, error) {
-	key := make([]byte, enrollKeySize+6)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err //nolint:wrapcheck // wrapped by the caller
-	}
-	tmp := path + "." + hex.EncodeToString(key[enrollKeySize:]) + ".tmp"
-	key = key[:enrollKeySize]
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- beside the core's own database
-	if err != nil {
-		return nil, err //nolint:wrapcheck // wrapped by the caller
-	}
-	defer func() { _ = os.Remove(tmp) }()
-	_, err = f.WriteString(base64.StdEncoding.EncodeToString(key) + "\n")
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Link(tmp, path)
-	}
-	if err != nil {
-		return nil, err //nolint:wrapcheck // callers test for ErrExist
-	}
-	if d, derr := os.Open(filepath.Dir(path)); derr == nil { // the link itself survives a crash
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return key, nil
-}
-
-// readEnrollKey reads the key file: a small regular file, not a link, this uid's and closed to group and others.
-func readEnrollKey(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- beside the core's own database
-	if err != nil {
-		return nil, err //nolint:wrapcheck // callers test for ErrNotExist
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 256 {
-		return nil, fmt.Errorf("%s is not a small regular file", path)
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0 { //nolint:gosec // G115: a uid
-		return nil, fmt.Errorf("%s must be this account's and closed to everyone else (mode 0600)", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 256))
-	if err != nil {
-		return nil, err //nolint:wrapcheck // wrapped by the caller
-	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
-	if err != nil || len(key) != enrollKeySize {
-		return nil, fmt.Errorf("%s is damaged", path)
-	}
 	return key, nil
 }
 

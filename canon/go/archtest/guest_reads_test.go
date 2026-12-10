@@ -93,8 +93,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
-		"adapters/sqlite/enroll.go:createEnrollKey",                      // host: the core's own invite key beside its database, O_EXCL|O_NOFOLLOW, 0600
-		"adapters/sqlite/enroll.go:readEnrollKey",                        // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
 		"adapters/workspace/namespace_linux.go:hold",                     // host: /proc namespaces and root of a device process, by pinned directory
@@ -180,6 +178,9 @@ func hostReadHelper(file, function string) bool {
 		"cli/mcpinstall/confine.go:write",                                // host: stages the new text beside one of them under that os.Root, O_EXCL
 		"cli/mcpinstall/refresh.go:skillCopies",                          // host: lists the caller's own ~/.claude-NAME agent config folders (a glob, no read)
 		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
+		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
+		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
+		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
 		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
@@ -299,8 +300,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
 		"cli/serve/team.go:adminFile",                                    // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
 		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
-		"api/signedmanifest/signed.go:createKey",                         // host: the core's own manifest-signing key, O_NOFOLLOW, 0600
-		"api/signedmanifest/signed.go:readSmall",                         // host: the core's own state files, O_NOFOLLOW, small, regular
+		"api/signedmanifest/signed.go:readSmall",                         // host: the signer's own sequence record, O_NOFOLLOW, small, regular
 		"cli/serve/journal.go:OpenJournal",                               // host: the member's own upload journal, checked private after opening
 		"cli/serve/journal.go:compact",                                   // host: the same file, reopened after its rewrite
 		"cli/remote/update.go:lockBeside",                                // host: the lock file beside the caller's own executable

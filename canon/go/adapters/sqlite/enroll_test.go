@@ -231,8 +231,13 @@ func TestEnrollKeyFileIsPrivate(t *testing.T) {
 			must(t, first.Close())
 			spoil(t, filepath.Join(d, sqlite.EnrollKeyFile))
 			again := open(t, filepath.Join(d, "s.sqlite"), sqlite.Options{})
-			if err := again.CheckEnrollCode(t.Context(), 1001, code); err == nil || errors.Is(err, sqlite.ErrEnrollCode) {
+			err := again.CheckEnrollCode(t.Context(), 1001, code)
+			if err == nil || errors.Is(err, sqlite.ErrEnrollCode) {
 				t.Fatalf("check under a %s key: %v (want a refusal that names the key)", name, err)
+			}
+			// a damaged key is fixed by deleting it, and the refusal says so and what it costs
+			if damaged := name == "short" || name == "damaged"; damaged != strings.Contains(err.Error(), "delete it: the next invite or code check makes a new key, and every invite still unused stops working") {
+				t.Fatalf("check under a %s key: %v", name, err)
 			}
 			if _, _, err := again.MintEnrollCode(t.Context(), 1001, "ZZZZZZZZ", time.Hour); err == nil {
 				t.Fatalf("mint under a %s key", name)

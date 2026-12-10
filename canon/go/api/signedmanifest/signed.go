@@ -4,7 +4,6 @@ package signedmanifest
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -20,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"frostline/internal/keyfile"
 )
 
 // StateDir is where the signer keeps its key and sequence record, under the state directory: the core's other secrets live
@@ -188,52 +189,15 @@ func (s *Signer) key() (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, signerKeyFile)
-	data, err := readSmall(path, true)
-	if errors.Is(err, os.ErrNotExist) {
-		priv, cerr := createKey(path)
-		if cerr == nil {
-			return priv, nil
-		}
-		if !errors.Is(cerr, os.ErrExist) {
-			return nil, cerr
-		}
-		data, err = readSmall(path, true) // another start made it first
-	}
+	seed, err := keyfile.Load(filepath.Join(dir, signerKeyFile), ed25519.SeedSize)
 	if err != nil {
 		return nil, fmt.Errorf("signedmanifest: manifest key: %w", err)
-	}
-	seed, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
-	if derr != nil || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("signedmanifest: %s is damaged", path)
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 
-// createKey makes the key file exclusively, 0600; an existing file is os.ErrExist.
-func createKey(path string) (ed25519.PrivateKey, error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("signedmanifest: manifest key: %w", err)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- the core's state
-	if err != nil {
-		return nil, fmt.Errorf("signedmanifest: manifest key: %w", err)
-	}
-	_, werr := f.WriteString(base64.StdEncoding.EncodeToString(priv.Seed()) + "\n")
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		_ = os.Remove(path)
-		return nil, fmt.Errorf("signedmanifest: manifest key: %w", werr)
-	}
-	return priv, nil
-}
-
-// readSmall reads a small regular file without following a link. A private file (the key) must also be owned by this uid and
-// closed to group and others.
-func readSmall(path string, private bool) ([]byte, error) {
+// readSmall reads a small regular file without following a link (the sequence record; the key is keyfile's).
+func readSmall(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- the core's state
 	if err != nil {
 		return nil, err //nolint:wrapcheck // callers test for ErrNotExist
@@ -242,9 +206,6 @@ func readSmall(path string, private bool) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
 		return nil, fmt.Errorf("%s is not a small regular file", path)
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); private && (!ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0) { //nolint:gosec // G115: a uid
-		return nil, fmt.Errorf("%s must be owned by the core and closed to everyone else (mode 0600)", path)
 	}
 	return io.ReadAll(io.LimitReader(f, 4096))
 }
@@ -315,7 +276,7 @@ func (s *Signer) Signed() (Manifest, error) {
 	}
 	path := filepath.Join(dir, signerSeqFile)
 	changed := true
-	switch data, rerr := readSmall(path, false); {
+	switch data, rerr := readSmall(path); {
 	case rerr == nil:
 		var last seqRecord
 		if json.Unmarshal(data, &last) != nil {
