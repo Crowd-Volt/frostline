@@ -309,18 +309,27 @@ func TestTheWaitEndsWhenTheRecordSaysReadyAndNotLater(t *testing.T) {
 	h := &Up{Sessions: sessions}
 	h.Now = time.Now
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc", Now: time.Now()} }
+	// began is taken before the writer starts, and the writer stamps the moment just before its write: the wait must end after
+	// that stamp. The old check measured from a began taken after the writer's 40 ms had started, so a test goroutine preempted
+	// between the two read a correct wait as early ("34.8 ms < 40 ms", a 12-10 gate run under -race).
+	began := time.Now()
+	wrote := make(chan time.Time, 1)
 	go func() {
 		time.Sleep(40 * time.Millisecond)
+		wrote <- time.Now()
 		sessions.write(fmt.Sprintf(`{"id":"s","state":"ready","t_up":%f,"supervisor_pid":%d,"supervisor_t":%f}`, tUp, os.Getpid(), tUp))
 	}()
-	began := time.Now()
 	h.follow(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 30}, nil)
-	took := time.Since(began)
+	ended := time.Now()
+	ready := <-wrote
 	sessions.mu.Lock()
 	reads := sessions.reads
 	sessions.mu.Unlock()
-	if took < 40*time.Millisecond || took > 800*time.Millisecond {
-		t.Fatalf("the wait took %v: the record said ready at 40 ms", took)
+	if ended.Before(ready) {
+		t.Fatalf("the wait ended %v before the record said ready", ready.Sub(ended))
+	}
+	if took := ended.Sub(began); took > 800*time.Millisecond {
+		t.Fatalf("the wait took %v: the record said ready at %v", took, ready.Sub(began))
 	}
 	if reads > 4 {
 		t.Fatalf("the record was read %d times: a wait on events reads when something changed", reads)
