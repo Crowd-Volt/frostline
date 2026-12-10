@@ -40,8 +40,10 @@ var tokenShapes = []*regexp.Regexp{
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`),
 	regexp.MustCompile(`(?i:authorization)[` + asciiSpace + `]*:[` + asciiSpace + `]*(?:(?i:bearer)[` + asciiSpace + `]+)?[A-Za-z0-9._~+/=-]{8,}`),
 	regexp.MustCompile(`\b(?i:bearer)[` + asciiSpace + `]+[A-Za-z0-9._~+/=-]{8,}`),
-	// Python's two lines: with PGP's END too, a block would end sooner than Python's does. more.go has PGP's.
-	regexp.MustCompile(`(?s)-----BEGIN(?:[A-Z0-9 _-]+)?PRIVATE KEY-----.*?-----END(?:[A-Z0-9 _-]+)?PRIVATE KEY-----`),
+	// Python's two lines: with PGP's END too, a block would end sooner than Python's does. more.go has PGP's, and wideKey for a body
+	// that holds a marker. Python's body (?:[^-]|-(?!----)) stops at the next marker; RE2 has no lookahead, so the body is runs of up
+	// to four dashes and one other byte, the same set. RE2 counts to 1000, not Python's 32768: a longer body goes here too.
+	regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----(?:-{0,4}[^-])*?-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----`),
 	// Cookie / Set-Cookie header values: cookieValue.
 	nil,
 	// scheme://user:password@host: userinfo.

@@ -1491,6 +1491,9 @@ def changed_paths(base=None):
 GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/fl.d.ts',
                        'canon/stack/tools/prelude.js', 'canon/stack/tools/frostline_code_mode.py', 'canon/stack/tools/frostline_run.py',
                        'canon/docs/agent/SKILL.md')
+# Python a Go test runs as its oracle and no other input brings in: the redact floor (parity/redact_floor_test.go) runs scrub_bytes,
+# so a change to its shapes is a change to what Go must hide (#2514 changed them and only the canary's full gate saw it).
+GO_ORACLE_INPUTS = ('canon/stack/tools/frostline_scrub.py',)
 
 
 # What a pinned binary is built from (canon/stack/kit/go-pins.sh and the four build.sh it runs).
@@ -1538,7 +1541,8 @@ def go_plan(env, *, do_lint, do_tests):
         return None
     mode = 'all' if do_lint and do_tests else 'lint' if do_lint else 'tests'
     if paths is not None and not any(path.startswith(GO_PIN_INPUTS)
-            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS or goru_input(path) for path in paths):
+            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS + GO_ORACLE_INPUTS or goru_input(path)
+            for path in paths):
         if not (do_lint and any(path.startswith(GO_LINT_ONLY) for path in paths)):
             return None
         mode = 'modules'

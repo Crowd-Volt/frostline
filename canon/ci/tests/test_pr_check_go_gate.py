@@ -53,7 +53,7 @@ class Plan(Tree):
             self.assertEqual(env['FROSTLINE_GO_PINS'], '1', path)
 
     def test_a_gate_input_that_no_binary_holds_runs_the_gate_without_the_pins(self):
-        for path in ('canon/ci/pr_check.py',) + PC.GO_CODE_MODE_INPUTS:
+        for path in ('canon/ci/pr_check.py',) + PC.GO_CODE_MODE_INPUTS + PC.GO_ORACLE_INPUTS:
             _argv, env = self.plan([path])
             self.assertEqual(env['FROSTLINE_GO_PINS'], '0', path)
 
