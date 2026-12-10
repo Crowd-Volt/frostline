@@ -50,10 +50,12 @@ func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 			noNativeFiles(t, f.frames, <-nh.seen)
 		})
 	}
-	// scale 0 is the app's scale (3 here): a 3x answer is in bounds
+	// scale 0 is the app's scale (3 here): a 3x answer is in bounds. The screen is 4 x 8 points, so the fake host writes 1,152
+	// bytes of pixels inside the capture's wait: 12.6 MB for 402 x 874 at 3x did not reach the worker within the 3 s on a starved
+	// check runner ("DisplayHost did not answer the native capture in time", 12-10).
 	f := newFixture(t)
-	f.start(t)
-	startNativeHost(t, f.frames, okAnswer(1206, 2622))
+	f.startScreen(t, 4, 8)
+	startNativeHost(t, f.frames, okAnswer(12, 24))
 	r, fd := captureCall(t, f, 2, nativeParams(t, f, 0, 3000))
 	if fd < 0 {
 		t.Fatalf("scale 0 (the app's 3x) refused: %v", r)
