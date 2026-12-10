@@ -31,7 +31,7 @@ among the checks holding a slot right now (8 CPUs: 8 alone, 4 with two checks, 2
 2 s as checks come and go. Tests that wait (a sleep, a socket, a child) use no CPU, so beyond that share a check may start one more process
 at a time, up to twice the share (never over 16), while the box's CPU is not busy: more than 25% of its CPU time idle and tasks waiting for a CPU
 less than 10% of the time (/proc/stat and /proc/pressure/cpu, read every second; other lanes' load counts). FROSTLINE_PR_CHECK_WORKERS=N fixes
-the number (no extras), =1 runs the files one after another. `--profile [FILE]` lists the 30 slowest tests with wall and CPU seconds. canon/ci/test_durations.json
+the number (no extras) and the Go race run's -p and -parallel, also on a --runner check; =1 runs the files one after another. `--profile [FILE]` lists the 30 slowest tests with wall and CPU seconds. canon/ci/test_durations.json
 (`--record-durations` after a full passing run) says how long each file took, so the long ones start first; a file without a
 record is sized by its bytes. Files in SERIAL_UNITS run alone, after everything else (none today). The suite lines keep their format;
 their seconds are now the span from the suite's first job starting to its last ending, and suites overlap. The count of tests is the
@@ -811,8 +811,8 @@ def active_checks():
     return n
 
 
-def fixed_workers():
-    fixed = os.environ.get('FROSTLINE_PR_CHECK_WORKERS')
+def fixed_workers(environ=None):
+    fixed = (os.environ if environ is None else environ).get('FROSTLINE_PR_CHECK_WORKERS')
     return int(fixed) if fixed and fixed.isdigit() and int(fixed) > 0 else None
 
 
@@ -1554,7 +1554,13 @@ def go_plan(env, *, do_lint, do_tests):
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
         env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0',
-        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru))
+        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **go_test_processes(env))
+
+
+def go_test_processes(env):
+    """FROSTLINE_PR_CHECK_WORKERS=N holds the Go gate's race run to N as well (check.py FROSTLINE_GO_TEST_P): one knob for a quieter check."""
+    n = fixed_workers(env)
+    return {'FROSTLINE_GO_TEST_P': str(n)} if n else {}
 
 
 def go_verdict(returncode, started):
@@ -2481,7 +2487,10 @@ RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
               '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=4']
 # Variables that decide what a check compares against travel with it: a frozen release line sets FROSTLINE_CLI_QUALITY_BASE to its
 # base so the CLI quality baseline and the entry-point ratchet compare with that, not with a main that moved on after the freeze.
-RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE')
+# FROSTLINE_PR_CHECK_WORKERS=N lets the post-merge full check ask for N test processes, in the suites and the Go race run, on a pool
+# runner that 5 or 6 checks share. It holds no extra slot, so no PR check waits longer for it.
+# (FROSTLINE_GO_GATE_PARALLEL is not forwarded: pr_check already runs the gate's lanes one after the other, GATE_LANES.)
+RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE', 'FROSTLINE_PR_CHECK_WORKERS')
 
 
 def runner_env(environ=None):

@@ -206,6 +206,13 @@ def cpus():
         return os.cpu_count() or 1
 
 
+def test_processes(env):
+    """-> go test flags that hold the race run to N packages and N parallel tests each when FROSTLINE_GO_TEST_P=N, else none
+    (go's default: one per CPU). pr_check sets it from FROSTLINE_PR_CHECK_WORKERS, so a loaded check pool can ask for a quieter run."""
+    n = env.get('FROSTLINE_GO_TEST_P', '')
+    return [f'-p={n}', f'-parallel={n}'] if n.isdigit() and int(n) > 0 else []
+
+
 def lanes_at_once(env):
     """True: lint and tests run at the same time. FROSTLINE_GO_GATE_PARALLEL=0 or 1 decides; else the memory and the CPUs."""
     asked = env.get('FROSTLINE_GO_GATE_PARALLEL', '')
@@ -390,7 +397,7 @@ def check(mode):
         if host.startswith('linux'):
             tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector.
-        run('go', 'test', '-race', '-shuffle=on', './...', env=tests)
+        run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), './...', env=tests)
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
         goru_lane()

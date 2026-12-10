@@ -290,6 +290,19 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('FROSTLINE_CLI_QUALITY_BASE=abc123 FROSTLINE_KIT_RELEASE=4.37.17 bash -c', self.ssh_log.read_text())
 
+    def test_a_quieter_check_asks_the_runner_for_fewer_test_processes(self):
+        # The post-merge full check shares a pool runner with 5 or 6 others (load ~22) and asks for fewer processes; the runner
+        # must hear it, or its own share (CPUs over the slots) and go test's one-per-CPU decide.
+        (self.repo / 's/tests/test_here.py').write_text('''
+import os, unittest
+class T(unittest.TestCase):
+    def test_workers(self):
+        self.assertEqual(os.environ.get('FROSTLINE_PR_CHECK_WORKERS'), '2')
+''')
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's', FROSTLINE_PR_CHECK_WORKERS='2')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('FROSTLINE_PR_CHECK_WORKERS=2 bash -c', self.ssh_log.read_text())
+
     def test_only_a_revision_is_forwarded(self):
         spec = importlib.util.spec_from_file_location('pr_check_src_probe2', SRC)
         mod = importlib.util.module_from_spec(spec)
@@ -297,6 +310,8 @@ class T(unittest.TestCase):
         self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': '6fe0be4fc'}), ['FROSTLINE_CLI_QUALITY_BASE=6fe0be4fc'])
         # the canary's check asks for the PORT ratchet over a range of merges (port_loc FROSTLINE_PORT_RANGE): the runner must hear it too
         self.assertEqual(mod.runner_env({'FROSTLINE_PORT_RANGE': '1'}), ['FROSTLINE_PORT_RANGE=1'])
+        self.assertEqual(mod.runner_env({'FROSTLINE_PR_CHECK_WORKERS': '2'}), ['FROSTLINE_PR_CHECK_WORKERS=2'])
+        self.assertEqual(mod.runner_env({'FROSTLINE_PR_CHECK_WORKERS': '2 && id'}), [])
         self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': 'x; rm -rf ~'}), [])
         self.assertEqual(mod.runner_env({}), [])
 

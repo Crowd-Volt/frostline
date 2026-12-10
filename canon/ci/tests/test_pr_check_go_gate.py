@@ -62,6 +62,13 @@ class Plan(Tree):
             argv, env = self.plan(paths, {'FROSTLINE_KIT_RELEASE': '4.38', 'FROSTLINE_GO_PINS': '0'})
             self.assertEqual((argv[-1], env['FROSTLINE_GO_PINS']), ('all', '1'), paths)
 
+    def test_a_check_with_fixed_workers_holds_the_go_race_run_to_them_too(self):
+        _argv, env = self.plan(['canon/go/domain/x.go'], {'FROSTLINE_PR_CHECK_WORKERS': '2'})
+        self.assertEqual(env['FROSTLINE_GO_TEST_P'], '2')
+        for asked in ({}, {'FROSTLINE_PR_CHECK_WORKERS': '0'}, {'FROSTLINE_PR_CHECK_WORKERS': 'x'}):
+            _argv, env = self.plan(['canon/go/domain/x.go'], asked)
+            self.assertNotIn('FROSTLINE_GO_TEST_P', env, asked)
+
     def test_an_unknown_diff_runs_the_gate_and_the_pins(self):
         _argv, env = self.plan(None, {'FROSTLINE_GO_PINS': '0'})
         self.assertEqual(env['FROSTLINE_GO_PINS'], '1')
@@ -315,6 +322,11 @@ class Gate(unittest.TestCase):
             self.assertIn('Go gate: FAIL', out.getvalue())
             if parallel:
                 self.assertIn('boom', out.getvalue())
+
+    def test_go_test_takes_n_packages_and_n_tests_only_when_asked(self):
+        self.assertEqual(self.G.test_processes({'FROSTLINE_GO_TEST_P': '2'}), ['-p=2', '-parallel=2'])
+        for asked in ({}, {'FROSTLINE_GO_TEST_P': ''}, {'FROSTLINE_GO_TEST_P': '0'}, {'FROSTLINE_GO_TEST_P': '-1'}):
+            self.assertEqual(self.G.test_processes(asked), [], asked)
 
     def test_what_the_environment_asks_decides_and_otherwise_memory_and_cpus_do(self):
         with mock.patch.object(self.G, 'cpus', return_value=8):
