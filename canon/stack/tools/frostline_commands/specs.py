@@ -755,7 +755,14 @@ GC = Command[GcArgs, Host, Result](
 
 @dataclass(frozen=True, slots=True)
 class DoctorArgs:
-    """`doctor` checks this machine and takes no arguments."""
+    """`doctor` checks this machine, or with --requires the named iOS capabilities."""
+
+    requires: str | None = flag(
+        None,
+        "--requires",
+        metavar="NAMES",
+        help="check these iOS capabilities instead of the machine, comma-separated (push,storekit,keychain): each is supported, partial or unsupported, with why; exits 12 if one is unsupported",
+    )
 
 
 DOCTOR = Command[DoctorArgs, Host, Result](
@@ -2103,6 +2110,12 @@ class UpArgs:
         None,
         "--location",
         help="the simulated location LAT,LON (default: none, as a fresh Mac Simulator reports no location)",
+    )
+    requires: str | None = flag(
+        None,
+        "--requires",
+        metavar="NAMES",
+        help="launch only if these iOS capabilities are available here, comma-separated (as doctor --requires); otherwise refuse with the reason",
     )
     sigtrace: bool = flag(
         False,

@@ -537,3 +537,15 @@ class WorkerScriptBody(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpRequires(unittest.TestCase):
+    def test_up_passes_requires_on_for_the_core_to_check(self) -> None:
+        """d.up(app, {requires}) is up --requires: the core refuses before the launch."""
+        broker = RUN.Broker(mock.Mock(), run_id="r-test", journal=False)
+        argv, _, _ = broker._translate(
+            "up", {"app": "Demo", "requires": "push,keychain"}
+        )
+        self.assertEqual(argv, ["up", "--requires", "push,keychain", "Demo"])
+        with self.assertRaises(ValueError):
+            broker._translate("up", {"app": "Demo", "requires": ["push"]})

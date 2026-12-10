@@ -273,7 +273,7 @@
    ],
    "namespaces": {
     "frame": "Deterministic frame stepping",
-    "net": "Backend probe and forward status; a forward is started by the MCP tool net, never by a script",
+    "net": "Backend probe and forward status; only the MCP tool net starts a forward",
     "state": "App data snapshots and files",
     "device": "Device environment and settings",
     "test": "Test runners",
@@ -1097,6 +1097,20 @@
      "reach": "none"
     },
     {
+     "name": "requires",
+     "flags": ["--requires"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "launch only if these iOS capabilities are available here, comma-separated (as doctor --requires); otherwise refuse with the reason",
+     "metavar": "NAMES",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "sigtrace",
      "flags": ["--sigtrace"],
      "action": "storetrue",
@@ -1277,7 +1291,8 @@
        42,
        43,
        44,
-       45
+       45,
+       46
       ]
      }
     ],
@@ -1288,10 +1303,10 @@
     "fanout": true,
     "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks.",
     "keywords": "launch start open app boot create new device",
-    "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance", "clearState?": "boolean"},
+    "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance", "clearState?": "boolean", "requires?": "string"},
     "reply": "FrostlineLifecycle",
     "direct": "up",
-    "overloads": ["app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean }"]
+    "overloads": ["app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }"]
    },
    "routes": {
     "up": {
@@ -1315,6 +1330,7 @@
       "--keychain": "F",
       "--keep-keychain": "F",
       "--location": "W",
+      "--requires": "W",
       "--dev": "F",
       "--no-wait": "F",
       "--app": "PI",
@@ -11448,6 +11464,20 @@
      "reach": "none"
     },
     {
+     "name": "requires",
+     "flags": ["--requires"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "check these iOS capabilities instead of the machine, comma-separated (push,storekit,keychain): each is supported, partial or unsupported, with why; exits 12 if one is unsupported",
+     "metavar": "NAMES",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -11472,11 +11502,13 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1]}
+     {"title": "options", "description": null, "members": [0, 1, 2]}
     ],
     "mutex": []
    },
-   "routes": {"doctor": {"cli": ["doctor"], "scope": "drive", "pos": [], "flags": {}, "writes": false}},
+   "routes": {
+    "doctor": {"cli": ["doctor"], "scope": "drive", "pos": [], "flags": {"--requires": "W"}, "writes": false}
+   },
    "guesses": [{"words": ["check", "diagnose"], "cli": "frostline doctor"}]
   },
   "frame": {

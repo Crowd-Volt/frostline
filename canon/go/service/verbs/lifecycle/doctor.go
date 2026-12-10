@@ -31,7 +31,9 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if !ok {
 		return h.refuseUsage(c, "doctor", started, "doctor takes no arguments of that kind", "frostline doctor --help"), nil
 	}
-	_ = args // doctor takes no arguments: it is this machine's check
+	if args.Requires != nil {
+		return h.requires(c, started, *args.Requires)
+	}
 	res, refused, err := h.answer(ctx, c, started, &ports.DoctorQuery{})
 	if refused != nil || err != nil {
 		return replyOr(refused), err

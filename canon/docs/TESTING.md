@@ -110,6 +110,13 @@ frostline device spawn --check                                            # exit
   device up, a folder that cannot be shown), 126 when `PROGRAM` is no arm64 program, 127 when there is none.
 - A device runs up to 8 of these at once; further calls wait for one to end.
 
+## Check the capabilities first
+
+Run `frostline doctor --requires NAMES` before a suite that needs a capability (push, StoreKit, a camera, ...): it exits 12
+and names each one this box lacks, with why, instead of the suite failing later. ALPHA-KNOWN-ISSUES.md lists the names.
+`frostline up APP --requires NAMES` refuses the launch the same way. Exit 12 is also a launch with no first frame, so a CI
+step that must tell them apart reads `--json`: `error` is `unsupported` and `unsupported` lists the names.
+
 ## Devices
 
 `frostline device list --json` marks internal runtime devices (such as a background shared-cache build) with

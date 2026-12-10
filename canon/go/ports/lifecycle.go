@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
 )
@@ -36,6 +37,8 @@ type LifecycleHost interface {
 	LocaleInstalled(name string) bool
 	// DeviceUsage is what one device used of the host (cpu, memory, time up), nil when nothing could be read.
 	DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
+	// BoxFacts are the box facts the capability check reads (`doctor --requires`, `up --requires`), read now.
+	BoxFacts() capability.Box
 }
 
 // WebGLSettings is each app's saved WebGL setting, by bundle id.

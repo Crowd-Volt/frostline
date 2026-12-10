@@ -75,6 +75,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/frame_step_linux.go:runnerAlive",             // host: the runner's time page under the pinned protected folder, O_NOFOLLOW|O_NONBLOCK, flock only
 		"adapters/hostfacts/openurl_linux.go:AdminOrigins",               // host: the administrator's root-owned probe-origins file, O_NOFOLLOW|O_NONBLOCK, folder and file root-owned and not group or world writable, regular, 16 KiB
 		"adapters/hostfacts/openurl_linux.go:OwnTailnet",                 // host: /proc/net/fib_trie and /proc/net/if_inet6, the box's own addresses
+		"adapters/hostfacts/capability_linux.go:xctestFiles",             // host: the state's machine.json, whether setup put the user's XCTest files in it
 		"adapters/hostfacts/openurl_linux.go:SafariProvided",             // host: the state's machine.json and the runtime layer it names, whether the layer holds Safari
 		"adapters/hostfacts/stop_linux.go:StandbyClaim",                  // host: STATE/standby-claim.lock, O_NOFOLLOW, the lock `up --warm` holds while it claims a standby
 		"adapters/hostfacts/filewatch_linux.go:Look",                     // host: the path a caller named, resolved then opened once (openat2, no link, O_PATH), judged by the path of what was opened

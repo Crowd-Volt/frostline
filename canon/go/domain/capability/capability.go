@@ -1,0 +1,301 @@
+// Package capability names the iOS capabilities a test can need (push, storekit, keychain, ...) and says, for this kit, a launch's
+// variant and this box, whether each is supported, partly supported or unsupported, and why. `doctor --requires` and
+// `up --requires` answer from it, so a run that needs a capability Frostline lacks fails before it starts, with the reason.
+//
+// The catalog is this kit's: the core that answers is built with it. Each entry names the launchd services that provide it
+// or that it lacks; capability_test.go checks those names against the kit's runtime record (canon/stack/runtimes) and the
+// launcher's demand jobs, so a catalog that drifts from the runtime fails the build. The idea of naming features for a
+// `doctor --requires` check comes from simslim; the catalog and its code are Frostline's.
+//
+// The package is pure: the caller reads the box facts (Box) and the launch's variant (Launch) and hands them over.
+package capability
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Status is how far this kit, launch and box provide a capability.
+type Status string
+
+// The three answers.
+const (
+	// Supported: it works as on a Mac simulator (Detail may add a note).
+	Supported Status = "supported"
+	// Partial: it works with limits; Detail says what is missing.
+	Partial Status = "partial"
+	// Unsupported: it does not work here; Detail says why.
+	Unsupported Status = "unsupported"
+)
+
+// The box facts a capability can need (Box keys).
+const (
+	// FactXCTest: the user's Xcode XCTest files are on this box (they come from a Mac; the kit never ships them).
+	FactXCTest = "xctest-files"
+	// FactShaderTools: the LLVM 19 tools that compile Metal shader source at run time are installed.
+	FactShaderTools = "shader-tools"
+)
+
+// Capability is one catalog entry.
+type Capability struct {
+	Name   string
+	Title  string
+	Status Status
+	// Detail: for partial, what is missing; for unsupported, why; for supported, a note or "".
+	Detail string
+	// Next is what to do instead, or how to turn it on ("" for none).
+	Next string
+	// Fact is the box fact it needs ("" for none).
+	Fact string
+	// NoVerb is the planned Frostline command whose absence is why it is unsupported ("" for none): the tests fail once the
+	// catalog of commands has it, so the entry is revisited when it lands.
+	NoVerb string
+	// Services are the runtime's launchd services that provide it (checked against the kit's runtime by the tests).
+	Services []string
+	// Missing are the services it needs that this runtime does not host (checked absent by the tests).
+	Missing []string
+	// Off are the launch variant tokens that switch it off.
+	Off []string
+}
+
+// catalog is every capability, sorted by name. Evidence: the launcher's comments (canon/stack/runner/launch.py, lab rounds
+// named there), ALPHA-KNOWN-ISSUES.md and the runtime record's daemon lists.
+var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
+	{Name: "audio", Title: "Audio output", Status: Supported,
+		Detail: "AudioQueue, AVAudioPlayer, AVPlayer and AVAudioEngine play into the device's audio server; there is no microphone input"},
+	{Name: "background-tasks", Title: "Background tasks (BGTaskScheduler)", Status: Unsupported,
+		Detail:  "the background task scheduler (dasd) is not hosted, and no command runs a scheduled task",
+		Missing: []string{"com.apple.dasd"}},
+	{Name: "background-transfers", Title: "Background URLSession transfers", Status: Supported,
+		Services: []string{"com.apple.nsurlsessiond"}},
+	{Name: "biometrics", Title: "Face ID and Touch ID", Status: Unsupported,
+		Detail:   "no command enrolls a face or a finger or answers a match, so LocalAuthentication has no biometry to evaluate",
+		Services: []string{"com.apple.CoreAuthentication.daemon"}},
+	{Name: "camera", Title: "Camera", Status: Unsupported, Detail: "the device has no camera"},
+	{Name: "contacts-seeding", Title: "Contacts seeding", Status: Unsupported, Detail: "no command adds contacts to the device",
+		Next: "frostline state push APP card.vcf --to files puts the file where the app's picker finds it"},
+	{Name: "deep-links", Title: "Custom URL schemes", Status: Supported,
+		Detail: "frostline device open-url opens a scheme the app registers"},
+	{Name: "files", Title: "Document picker and Files", Status: Supported,
+		Services: []string{"com.apple.FileProvider", "com.apple.FileCoordination"}},
+	{Name: "files-recents", Title: "Files Recents and Favorites", Status: Supported, Services: []string{"com.apple.searchd"}},
+	{Name: "keyboard", Title: "System keyboard", Status: Supported, Services: []string{"com.apple.TextInput.kbd"},
+		Off: []string{"nokbd", "noservices"}},
+	{Name: "keyboard-extensions", Title: "Third-party keyboards", Status: Unsupported,
+		Detail: "no command enables a keyboard extension", Next: "frostline type types through the system keyboard"},
+	{Name: "keychain", Title: "Keychain", Status: Supported, Services: []string{"com.apple.securityd"}, Off: []string{"nosecd"},
+		Detail: "kept with the app's data; up --clear-state erases it unless --keep-keychain"},
+	{Name: "live-activities", Title: "Live Activities (ActivityKit)", Status: Supported,
+		Services: []string{"com.apple.liveactivitiesd", "com.apple.chronod"}, Off: []string{"noliveact"}},
+	{Name: "local-notifications", Title: "Local notifications", Status: Supported,
+		Detail:   "authorization prompts, banners and responses",
+		Services: []string{"com.apple.usernotificationsd"}},
+	{Name: "location", Title: "Location (CoreLocation)", Status: Supported,
+		Detail:   "a fresh device reports no location, as on a Mac",
+		Next:     "frostline up APP --location LAT,LON",
+		Services: []string{"com.apple.locationd", "com.apple.nanoregistryd", "com.apple.systemstatusd"}},
+	{Name: "maps", Title: "Maps (MapKit)", Status: Supported,
+		Detail:   "a region's first look shows the loading grid for a few seconds while its map data downloads",
+		Services: []string{"com.apple.geod"}},
+	{Name: "metal", Title: "Metal, SceneKit and SpriteKit drawing", Status: Partial,
+		Detail: "drawn on the CPU: heavy 3D scenes are slow, some shader features are missing (some Bevy scenes; " +
+			"React Native Skia on Graphite draws blank), and video inside a Metal scene can stall at the 3x screen",
+		Next: "frostline up APP --scale 1 for video in a Metal scene; Skia's Ganesh renderer draws", Off: []string{"noindiummetal"}},
+	{Name: "metal-runtime-shaders", Title: "Metal shaders compiled at run time", Status: Supported,
+		Detail: "apps that compile Metal shader source while running (React Native Skia, MapLibre)", Fact: FactShaderTools,
+		Off: []string{"noindiummetal"}},
+	{Name: "pasteboard", Title: "Copy and paste", Status: Supported, Services: []string{"com.apple.pasteboard.pasted"},
+		Off: []string{"nopaste", "noservices"}},
+	{Name: "photo-seeding", Title: "Photo library seeding", Status: Unsupported, Detail: "no command adds photos to the library",
+		Next: "frostline state push APP photo.jpg --to files puts the file where the app's picker finds it"},
+	{Name: "privacy-prompts", Title: "Privacy permission prompts (TCC)", Status: Supported, Services: []string{"com.apple.tccd"},
+		Detail: "frostline up APP --auto-allow-alerts accepts them"},
+	{Name: "push", Title: "Remote push notifications (APNs)", Status: Unsupported,
+		Detail:  "registering answers a stand-in token, but the push service (apsd) is not hosted and no command delivers a push payload",
+		Next:    "local notifications work: test the app's notification handling with them",
+		Missing: []string{"com.apple.apsd"}, NoVerb: "device push"},
+	{Name: "safari-view", Title: "SFSafariViewController and ASWebAuthenticationSession", Status: Supported,
+		Services: []string{"com.apple.uikit.viewservice.SafariViewService"}, Off: []string{"nowebkit"}},
+	{Name: "share-sheet", Title: "Share sheet", Status: Supported,
+		Services: []string{"com.apple.sharingd", "com.apple.sharing.sharesheet"}, Off: []string{"noservices", "noshare"}},
+	{Name: "storekit", Title: "In-app purchase (StoreKit)", Status: Unsupported,
+		Detail:  "the StoreKit service (storekitd) is not hosted, and there is no StoreKit test configuration",
+		Missing: []string{"com.apple.storekitd"}},
+	{Name: "universal-links", Title: "Universal links", Status: Unsupported,
+		Detail:  "the associated-domains service (swcd) is not hosted: frostline device open-url opens an https link in Safari",
+		Next:    "open a scheme the app registers: frostline device open-url myapp://path",
+		Missing: []string{"com.apple.swcd"}},
+	{Name: "webgl", Title: "WebGL in web views", Status: Partial, Off: []string{"nowebgl"},
+		Detail: "off until the app first asks for it; drawn on the CPU; HDR environment maps draw black; test xctest refuses it",
+		Next:   "frostline up APP --variant webgl turns it on from the first launch"},
+	{Name: "webkit", Title: "Web views (WKWebView)", Status: Supported, Off: []string{"nowebkit"}},
+	{Name: "xctest", Title: "XCTest and XCUITest bundles", Status: Supported, Fact: FactXCTest,
+		Detail: "frostline test xctest runs them"},
+}
+
+// Fact is one box fact as the host read it.
+type Fact struct {
+	// Saw is what the host found when not OK (or why it could not tell); Fix how to provide it.
+	Saw, Fix string
+	// Known is false when the host could not tell; OK when the fact holds.
+	Known, OK bool
+}
+
+// Box is this box's facts, by name (FactXCTest, ...). A missing fact counts as one the host could not tell.
+type Box map[string]Fact
+
+// Result is one requested capability's answer.
+type Result struct {
+	Name   string `json:"name"`
+	Title  string `json:"title"`
+	Status Status `json:"status"`
+	Detail string `json:"detail,omitempty"`
+	Next   string `json:"next,omitempty"`
+}
+
+// Report answers a list of required capabilities: OK when none is unsupported.
+type Report struct {
+	Results     []Result `json:"capabilities"`
+	Unsupported []string `json:"unsupported"`
+	OK          bool     `json:"ok"`
+}
+
+// Names are the catalog's names, sorted.
+func Names() []string {
+	out := make([]string, len(catalog))
+	for i := range catalog {
+		out[i] = catalog[i].Name
+	}
+	return out
+}
+
+// Catalog is a copy of every entry, sorted by name.
+func Catalog() []Capability { return slices.Clone(catalog) }
+
+// UnknownError is a requested name the catalog does not have.
+type UnknownError struct{ Names []string }
+
+func (e *UnknownError) Error() string {
+	return fmt.Sprintf("unknown capability %s; known: %s", strings.Join(e.Names, ", "), strings.Join(Names(), ", "))
+}
+
+// Parse reads a comma-separated list of names (spaces around a name are ignored, a repeat is dropped) in the order given. An
+// empty list, or a name the catalog lacks, is an error; an unknown name is an *UnknownError.
+func Parse(list string) ([]string, error) {
+	var names, unknown []string
+	for word := range strings.SplitSeq(list, ",") {
+		name := strings.ToLower(strings.TrimSpace(word))
+		if name == "" || slices.Contains(names, name) || slices.Contains(unknown, name) {
+			continue
+		}
+		if _, ok := find(name); !ok {
+			unknown = append(unknown, name)
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(unknown) > 0 {
+		return nil, &UnknownError{Names: unknown}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("name at least one capability; known: %s", strings.Join(Names(), ", "))
+	}
+	return names, nil
+}
+
+func find(name string) (Capability, bool) {
+	i, ok := slices.BinarySearchFunc(catalog, name, func(c Capability, n string) int { return strings.Compare(c.Name, n) })
+	if !ok {
+		return Capability{}, false
+	}
+	return catalog[i], true
+}
+
+// Launch is the variant a launch runs with: the tokens its --variant gives, and those its app's saved recipe replays (an up
+// without --variant or --no-recipe replays the variant of the app's last launch that worked).
+type Launch struct {
+	Variant []string
+	Recipe  []string
+}
+
+// Check answers each name (from Parse) for this launch on a box with these facts. A name the catalog lacks (Parse refuses it)
+// is unsupported.
+func Check(names []string, launch Launch, box Box) Report {
+	rep := Report{Results: make([]Result, 0, len(names)), Unsupported: []string{}, OK: true}
+	for _, name := range names {
+		r := Result{Name: name, Title: name, Status: Unsupported, Detail: "not a capability this kit knows"}
+		if c, ok := find(name); ok {
+			r = answer(&c, launch, box)
+		}
+		if r.Status == Unsupported {
+			rep.Unsupported = append(rep.Unsupported, r.Name)
+			rep.OK = false
+		}
+		rep.Results = append(rep.Results, r)
+	}
+	return rep
+}
+
+func answer(c *Capability, launch Launch, box Box) Result {
+	r := Result{Name: c.Name, Title: c.Title, Status: c.Status, Detail: c.Detail, Next: c.Next}
+	if c.Status == Unsupported {
+		return r
+	}
+	for _, off := range c.Off {
+		switch {
+		case slices.Contains(launch.Variant, off):
+			r.Status, r.Detail, r.Next = Unsupported, "switched off by the launch's --variant "+off, "launch without "+off
+			return r
+		case slices.Contains(launch.Recipe, off):
+			r.Status, r.Detail = Unsupported, "switched off by "+off+" in the app's saved variant, which this up replays"
+			r.Next = "add --no-recipe, or give a --variant without " + off
+			return r
+		}
+	}
+	if c.Fact == "" {
+		return r
+	}
+	switch f, ok := box[c.Fact]; {
+	case !ok || !f.Known:
+		r.Status = Partial
+		r.Detail = "this box could not be checked for it"
+		if ok && f.Saw != "" {
+			r.Detail += " (" + f.Saw + ")"
+		}
+		r.Next = "frostline doctor checks this box"
+	case !f.OK:
+		r.Status, r.Detail, r.Next = Unsupported, f.Saw, f.Fix
+	}
+	return r
+}
+
+// Lines is the human answer: one line per capability (its mark, name and status, then the detail), what to do under a line
+// that is not supported, and a verdict. marks maps each Status to its mark.
+func Lines(rep *Report, marks map[Status]string) []string {
+	width := 0
+	for _, r := range rep.Results {
+		width = max(width, len(r.Name))
+	}
+	lines := make([]string, 0, 2*len(rep.Results)+2)
+	for _, r := range rep.Results {
+		line := fmt.Sprintf("%s %-*s  %s", marks[r.Status], width, r.Name, r.Status)
+		if r.Detail != "" {
+			line += ": " + r.Detail
+		}
+		lines = append(lines, line)
+		if r.Next != "" && r.Status != Supported {
+			lines = append(lines, fmt.Sprintf("  %s  %s", strings.Repeat(" ", width), r.Next))
+		}
+	}
+	lines = append(lines, "")
+	switch {
+	case !rep.OK:
+		lines = append(lines, marks[Unsupported]+" Not available here: "+strings.Join(rep.Unsupported, ", ")+".")
+	case slices.ContainsFunc(rep.Results, func(r Result) bool { return r.Status == Partial }):
+		lines = append(lines, marks[Partial]+" Available, with the limits above.")
+	default:
+		lines = append(lines, marks[Supported]+" All available.")
+	}
+	return lines
+}

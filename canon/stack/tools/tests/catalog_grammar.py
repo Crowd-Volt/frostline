@@ -114,6 +114,7 @@ REACHES = {
     "device rotate": {"orientation": "none"},
     "device trust": {"certificate": "none"},
     "device untrust": {"certificate": "none"},
+    "doctor": {"requires": "none"},
     "down": {"all": "every", "session": "run", "unclaimed": "every", "why": "none"},
     "device spawn": {
         "args": "none",
@@ -278,6 +279,7 @@ REACHES = {
         "location": "none",
         "minutes": "none",
         "name": "none",
+        "requires": "none",
         "secret_env": "none",
         "secrets": "none",
         "standby_idle": "none",

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -47,6 +48,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	WebGL ports.WebGLSettings
 	// Usage is a device's use of the host (cpu, memory, time up) for its `device list` row; nil: none shown.
 	Usage func(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
+	// Box is this box's facts for the capability check (`--requires`); nil: none read, so a capability that needs one is partial.
+	Box func() capability.Box
 	// AppSeen keeps when each registry app was last launched and last shown as unused (unused.go); nil: neither is kept, so an
 	// app is shown as unused but never removed as one.
 	AppSeen    ports.AppSeen

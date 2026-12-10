@@ -91,8 +91,8 @@ interface FrostlineTest extends FrostlineResult { passed?: number; failed?: numb
 
 interface FrostlineDevice {
   /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks. */
-  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineLifecycle;
-  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineLifecycle;
+  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineLifecycle;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineLifecycle;
   /** Stop the selected device and release its resources. */
   down(): FrostlineTeardown;
   down(options: Record<string, never>): FrostlineTeardown;
@@ -232,8 +232,8 @@ interface FrostlineArtifactsNamespace {
 
 interface FrostlineGroup {
   readonly members: FrostlineDevice[];
-  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;
-  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;
+  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineGroupResult<FrostlineLifecycle>;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineGroupResult<FrostlineLifecycle>;
   down(): FrostlineGroupResult<FrostlineTeardown>;
   down(options: Record<string, never>): FrostlineGroupResult<FrostlineTeardown>;
   relaunch(options: { clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;

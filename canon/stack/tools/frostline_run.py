@@ -414,7 +414,7 @@ ARG_KEYS = {
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
     'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
-    'up': 'app minutes appearance clearState', 'down': '', 'relaunch': 'clearState',
+    'up': 'app minutes appearance clearState requires', 'down': '', 'relaunch': 'clearState',
     'device_list': 'all', 'device_rotate': 'orientation',
     'device_appearance': 'style', 'inspect': '',
 }
@@ -861,6 +861,8 @@ class Broker:
                 argv += ['--appearance', args['appearance']]
             if _flag(args, 'clearState'):
                 argv.append('--clear-state')
+            if 'requires' in args:  # the core checks the names; a refusal is the script's to catch
+                argv += ['--requires', _str(args['requires'], 'requires', 1024)]
             return argv + [app], '', 'device'
         if op == 'down':
             return ['down'], '', 'device'

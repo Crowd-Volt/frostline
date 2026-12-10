@@ -10,6 +10,20 @@ Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps
 
 Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04, kernel 7.0, software rendering, shared dyld cache ready). Idle figures are from alpha-4.38.18, two runs per point: a light UIKit app (Bark) uses 906 MiB PSS for one device, and 348 and 307 MiB PSS per device at 8 and 16 idle devices (about 400 MiB per device of actual box RAM, counting tmpfs and kernel page tables; 7.5 GiB of box RAM in use at 16 devices). Each idle device takes 0.011–0.026 cores and 200–350 kernel wakeups a second (3.8% of total host CPU at 16 idle devices, `frostline-core` included). Launching Bark takes 6.4 s alone (warm or `--clear-state`), about 6.8 s beside 3 or 7 idle devices under `--cpus auto` (a launch uses every CPU until it is ready; 8.0–8.8 s on 4.38.18, which does not have that yet), and 13–16 s until all are ready for 8 launches at once. By default Frostline allows one device per vCPU, up to what memory holds at 1.5 GiB each after 2 GiB: 8 on this host (alpha-4.38.21 and earlier allow 5; `FROSTLINE_MAX_DEVICES` changes it), and one non-root account holds at most max(8, 2 × devices up) calls at once, never more than 24. Under continuous back-to-back UI driving (`tap`, `look`, `swipe`), measured by an independent verification on a 4.38.12-based build, 8 vCPUs saturate at about 8 active light devices (peak 6.1 operations a second, `tap` p95 2.0 s; up to 32 idle devices fit in RAM), while a heavier Flutter app (LocalSend, about 850–890 MiB of box RAM per device; its home screen animates all the time, so it takes about 1 idle core alone and 0.15–0.17 per device at 16) saturates the host at 4–8 active devices (14.8 GiB of RAM and 32–36% CPU with 16 idle). Devices share the host CPUs by default (`--cpus share`): measured on alpha-4.38.31 (8 vCPUs, Wikipedia driven back to back, two runs per setting), `look` answers in about half the time of `--cpus auto`'s fixed per-device blocks at 12 and 16 active devices (p50 150 against 240–280 ms at 12, 200–220 against 405–450 ms at 16) on about 10% less box CPU, at the same throughput (7.6 against 7.1–7.4 operations a second at 12, 8.0–8.1 against 7.9–8.0 at 16); tap-to-look p95 at 16 active is 0.7 s longer (6.1 against 5.4 s). `--cpus auto` keeps the fixed blocks. A `--cpus N` device's CPUs stay its own: a default device started beside it leaves them out, and one already running moves off them. A default device sizes its thread pools once, at `up`, for the devices live then (or `--slots`), so results depend on start order: the first devices on a box keep larger pools than later ones. A moved device keeps its pool size and its narrowed CPUs until it goes down, even after the `--cpus N` device has gone (a `relaunch` more than 10 minutes after the move starts on the launch-time CPUs, as with `--cpus auto`).
 
+## Check what a test needs first
+
+`frostline doctor --requires push,storekit` says, for each capability named, whether this kit and box support it,
+support it in part (and what is missing) or do not (and why), and exits 12 if one is unsupported (`--json` for CI).
+`frostline up APP --requires keychain,maps` refuses to launch, with the same reasons, when its launch lacks one (a
+`--variant` such as `noliveact` switches its capability off, also one the app's saved recipe replays). The names:
+
+- supported: audio, background-transfers, deep-links, files, files-recents, keyboard, keychain, live-activities,
+  local-notifications, location, maps, metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), pasteboard,
+  privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
+- partial: metal, webgl
+- unsupported: background-tasks, biometrics, camera, contacts-seeding, keyboard-extensions, photo-seeding, push, storekit,
+  universal-links
+
 ## Apps
 
 - **Only arm64 iOS simulator builds run.** Device, TestFlight and App Store builds do not.

@@ -833,6 +833,7 @@ WARM_DEFAULT_ONLY = (
     "posture",
 )
 WARM_CLAIM_OK = (
+    "requires",  # the core checks it before the launch; nothing of the device depends on it
     "target",
     "app",
     "minutes",

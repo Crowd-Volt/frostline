@@ -286,6 +286,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
+	if args.Requires != nil { // before anything starts: a launch that lacks what its test needs never boots
+		if f := h.requiresRefusal(args); f != nil {
+			return h.refuseUnstarted(c, "up", started, f), nil
+		}
+	}
 	if args.FromDevice != nil {
 		if err := foreignSnapshot(ctx, h.Saved, c, *args.FromDevice); err != nil {
 			f := refusalOf(err)
