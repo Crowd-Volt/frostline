@@ -35,21 +35,31 @@ for name in ('TimePage', 'FrameStep'):
     exec(m.group(0), NS)
 TimePage, FrameStep = NS['TimePage'], NS['FrameStep']
 W, H = 8, 4
+# A hang guard for one take (Base.take joins it): the cases assert outcomes, not time. MEASURED 12-10 on a loaded check runner, the
+# take thread's wall time: 1.3-2.0 s idle (the four check-pool cases); whole TakeTests under GIL starvation (2 busy threads in the
+# process, 50 ms switch interval) at most 19.9 s; the four cases at a 100 ms switch interval at most 35.5 s. The check-pool run
+# that failed (12-10, 6 checks on one runner) took 9.2 s for a 1.9 s take. The old 30 s was outlasted at 100 ms.
+TAKE_HANG_GUARD = 90
 
 
 def settled_page(path):
     """(pend mono, pend real, slot) as fl_time_page.h's reader takes them: never mid-write. The writer marks pend -1 ("readers
     wait") before it writes a slot and the seq, and sets the cap last, so a read that sees -1 or a seq that moved is taken again.
     The fake once read straight through that window (12-07 flake, 1 warm-up step not 30): the old slot without its cap reads
-    held time plus every host second since that hold (the 1 s arm wait before the first advance), and the link fired at once"""
-    end = time.monotonic() + 5
+    held time plus every host second since that hold (the 1 s arm wait before the first advance), and the link fired at once.
+    The 5 s counts from the writer's last finished write (the seq moved), not from the first try: a reader that loses every race
+    is not a writer stuck mid-write. MEASURED 12-10 (GIL starvation, 2 busy threads at a 100 ms switch interval, the check-pool
+    signature): the take's holds, each now seconds long, kept the page mid-write at almost every read for 5 s, and the fake died"""
+    seen, end = None, 0.0
     while True:
         b = Path(path).read_bytes()
         seq, _magic, pm, pr = struct.unpack_from('<Q3q', b, 0)
         if pm != -1 and struct.unpack_from('<Q', Path(path).read_bytes(), 0)[0] == seq:
             return pm, pr, struct.unpack_from('<5q', b, 40 + 40 * (seq & 1))
-        if time.monotonic() > end:
-            raise RuntimeError('the time page stayed mid-write for 5 s')
+        if seq != seen:
+            seen, end = seq, time.monotonic() + 5
+        elif time.monotonic() > end:
+            raise RuntimeError(f'the time page stayed mid-write for 5 s with no write finishing (seq {seq})')
         time.sleep(0.0001)
 
 
@@ -76,10 +86,14 @@ class FakeDisplayHost(threading.Thread):
     ACK_KEYS = FrameStep.ACK_KEYS
 
     def __init__(self, frames, page_path, ack=True, park_after=1, stall_renders=(), sync_bounded=(), sync_unavailable=False,
-                 torn_renders=(), release_ack=True, link_due_ns=0, park_delay_s=0.002):
+                 torn_renders=(), release_ack=True, link_due_ns=0, park_delay_s=0.002, link_at_hold: int | None = None):
         super().__init__(daemon=True)
         # the warm-up link: due this much device time after the take opens (a resting chain), its sample back after park_delay_s
         self.link_due_ns, self.park_delay_s = link_due_ns, park_delay_s
+        # or due at the take's Nth clock hold, counted from the page's seq (one per hold): exact however late this thread looks,
+        # where a device-time due counts from the first held step this thread happened to see
+        self.link_at_hold = link_at_hold
+        self.seq0 = struct.unpack_from('<Q', Path(page_path).read_bytes(), 0)[0]
         self.torn_renders, self.release_ack = set(torn_renders), release_ack   # review of #1136: a torn present; no release ack
         self.sync_bounded = set(sync_bounded)   # lab 3 v186: take requests whose render bounded CA synchronize
         self.frames, self.page_path, self.ack, self.park_after = frames, page_path, ack, park_after
@@ -123,12 +137,20 @@ class FakeDisplayHost(threading.Thread):
             # (a loaded pool) lets the live clock pass the whole due time before its first hold, and the link fired at step 1
             if take and opened is None and page_held(self.page_path):
                 opened = page_now(self.page_path)
-            if take and opened is not None and not fired and page_now(self.page_path) - opened >= self.link_due_ns:
+            if self.link_at_hold is not None:
+                due = take and struct.unpack_from('<Q', Path(self.page_path).read_bytes(), 0)[0] - self.seq0 >= self.link_at_hold
+            else:
+                due = take and opened is not None and page_now(self.page_path) - opened >= self.link_due_ns
+            if due and not fired:
                 fired = True   # the live link fires at a held step, renders, parks the next one
                 time.sleep(self.park_delay_s)
                 self.publish(parks=self.a['parks'] + self.park_after)
             req, ack = self.ctl_get(8), self.a['ack']
             if req != ack and self.ack:
+                # the take flag read after the request, as cvstep_thread does: the runner clears it before its release request,
+                # and the one read at the top of this pass (before a page wait a starved box made seconds long) answered the
+                # release as a render, outcome 1 not 4 (12-10)
+                take = self.ctl_get(12)
                 if not take:
                     if self.release_ack:
                         self.released += 1
@@ -215,9 +237,13 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, dh, 'stop', True)
         fs = cls(self.page, self.frames, self.ctl_dir, rid, dict({'quiet_ms': 2}, **opts), alive)
         fs.start()
-        fs.join(30)
+        fs.join(TAKE_HANG_GUARD)   # bounds a hang only
         self.over.set()
-        self.assertFalse(fs.is_alive())
+        alive = fs.is_alive()
+        if alive:   # end it, so a take that outlived the guard does not run on into the next test's (and its fake read a removed page)
+            fs.cancel('the test gave up on the take')
+            fs.join(5)
+        self.assertFalse(alive)
         dh.stop = True   # one fake DisplayHost per take (a second take maps the same files)
         dh.join(5)
         return fs.reply, dh
@@ -369,7 +395,9 @@ class TakeTests(Base):
         self.assertGreaterEqual(reply['warmup_steps'], 30, reply)
 
     def test_a_link_whose_sample_returns_after_the_last_warm_up_frame_is_waited_for(self):
-        dh = FakeDisplayHost(self.frames, self.path, link_due_ns=10**8, park_delay_s=0.6)
+        """the link fires at the last warm-up step (the take's first hold, then 12 warm-up holds) and its sample comes back 0.6 s
+        later. A link due at 100 ms of device time raced 0.6 s of host time against 6 more steps: a starved take made 8 (12-10)"""
+        dh = FakeDisplayHost(self.frames, self.path, link_at_hold=1 + 12, park_delay_s=0.6)
         reply, _ = self.take({'frames': 1, 'warmup_max': 12, 'start_quiet_s': 0}, dh=dh)
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['warmup_steps'], 12, reply)
