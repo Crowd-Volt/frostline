@@ -42,6 +42,7 @@ canon/darling/tpidrro-pins/
 canon/docs/ALPHA-KNOWN-ISSUES.md
 canon/docs/ALPHA-QUICKSTART.md
 canon/docs/ALPHA-UPDATE.md
+canon/docs/DEV-OVERLAY.md
 canon/docs/FOOTPRINT.md
 canon/docs/INSTALL-CONTRACT.md
 canon/docs/SETUP.md
@@ -57,9 +58,6 @@ canon/stack/seal.py
 # canon/stack/kit: the current kit builder
 canon/stack/kit/alpha_doc_check.py
 canon/stack/kit/build.sh
-canon/stack/kit/docs/ALPHA-KNOWN-ISSUES.md
-canon/stack/kit/docs/ALPHA-QUICKSTART.md
-canon/stack/kit/docs/ALPHA-UPDATE.md
 canon/stack/kit/install.sh
 canon/stack/kit/make_kit412.py
 canon/stack/kit/variants.txt

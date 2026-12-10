@@ -101,8 +101,7 @@ class N5StalePartials(unittest.TestCase):
 
 class N5FuseCaveat(unittest.TestCase):
     def test_docs_and_installer(self):
-        for p in (DOCS / 'ALPHA-KNOWN-ISSUES.md', KIT / 'docs' / 'ALPHA-KNOWN-ISSUES.md'):
-            self.assertIn('user_allow_other', p.read_text(), p)
+        self.assertIn('user_allow_other', (DOCS / 'ALPHA-KNOWN-ISSUES.md').read_text())
         self.assertIn("user_allow_other' /etc/fuse.conf", (KIT / 'install.sh').read_text())
 
 

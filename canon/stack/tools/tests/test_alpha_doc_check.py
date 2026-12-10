@@ -1,14 +1,18 @@
 """lab 4 L4-0189 (dogfood 4.34 #6): every `frostline ...` command in the alpha docs the kit ships parses with the CLI's own
-argparse (stack/kit/alpha_doc_check.py), the kit carries ALPHA-KNOWN-ISSUES.md, and canon/docs and the kit's copies agree.
+argparse (stack/kit/alpha_doc_check.py), the kit ships every doc on make_kit412.py's lists from its one copy in canon/docs, and
+every relative link in the repo's own .md files resolves.
 Run: python3 -m unittest canon/stack/tools/tests/test_alpha_doc_check.py"""
 from _scratch import scratch_dir
 import importlib.util
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2] / 'kit'
+REPO = KIT.parents[2]
 spec = importlib.util.spec_from_file_location('alpha_doc_check_t', KIT / 'alpha_doc_check.py')
 DC = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
@@ -28,10 +32,26 @@ class AlphaDocCheck(unittest.TestCase):
         for words in (['start'], ['push', 'MyApp'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
             self.assertIsNotNone(DC._rn(words), words)
 
-    def test_kit_ships_the_alpha_docs_in_sync(self):
-        self.assertEqual(DC.docs_in_sync(), [])
-        for name in DC.DOCS:
-            self.assertTrue((KIT / 'docs' / name).is_file(), name)
+    def test_the_kit_ships_one_named_copy_of_each_doc(self) -> None:
+        self.assertEqual(DC.COMMAND_DOCS, ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md', 'DEV-OVERLAY.md'))
+        self.assertEqual(DC.AGENT_NAMES, ('SKILL.md', 'AGENTS.md'))
+        self.assertEqual(DC.missing_docs(), [])
+        self.assertEqual(sorted((KIT / 'docs').glob('*.md')), [])
+
+    def test_a_missing_doc_or_a_second_copy_fails_loudly(self) -> None:
+        d = Path(scratch_dir(self.addCleanup))
+        (d / 'docs/agent').mkdir(parents=True)
+        (d / 'old').mkdir()
+        (d / 'docs/ALPHA-UPDATE.md').write_text('# update\n')
+        (d / 'docs/agent/SKILL.md').write_text('# skill\n')
+        (d / 'old/ALPHA-UPDATE.md').write_text('# update\n')
+        found = DC.missing_docs(d / 'docs', ('ALPHA-UPDATE.md', 'ALPHA-QUICKSTART.md'), d / 'docs/agent', ('SKILL.md', 'AGENTS.md'), d / 'old')
+        self.assertEqual([name for name, _ in found], ['ALPHA-QUICKSTART.md', 'AGENTS.md', 'ALPHA-UPDATE.md'])
+        self.assertIn('second copy', found[-1][1])
+        recipe = d / 'make_kit412.py'
+        recipe.write_text("TOOLS = ('frostline.py',)\n")
+        with self.assertRaisesRegex(SystemExit, 'no SHIPPED_DOCS'):
+            DC.kit_doc_lists(recipe)
 
     def test_the_434_mistakes_are_caught(self):
         d = Path(scratch_dir(self.addCleanup))
@@ -74,3 +94,22 @@ class AlphaDocCheck(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RepoDocLinks(unittest.TestCase):
+    LINK = re.compile(r'\]\(([^)\s#]+)(?:#[^)]*)?\)')
+
+    def test_every_relative_link_in_a_tracked_doc_resolves(self) -> None:
+        """A moved or deleted doc takes its links with it in the same change (docs-trim, 12-10). Upstream vendor docs excepted."""
+        if not (REPO / '.git').exists():
+            self.skipTest('needs a git checkout (git ls-files)')
+        docs = subprocess.run(['git', 'ls-files', '-z', '*.md'], cwd=REPO, capture_output=True, text=True, check=True).stdout
+        broken = []
+        for rel in filter(None, docs.split('\0')):
+            if rel.startswith('canon/go/vendor/'):
+                continue
+            path = REPO / rel
+            for link in self.LINK.findall(path.read_text(errors='replace')):
+                if not re.match(r'[a-z][a-z0-9+.-]*:', link) and not link.startswith('/') and not (path.parent / link).exists():
+                    broken.append(f'{rel} -> {link}')
+        self.assertEqual(broken, [])

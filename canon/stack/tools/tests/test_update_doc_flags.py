@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 CANON = Path(__file__).resolve().parents[3]
-DOCS = (CANON / "docs/ALPHA-UPDATE.md", CANON / "stack/kit/docs/ALPHA-UPDATE.md")
+DOCS = (CANON / "docs/ALPHA-UPDATE.md",)
 FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
 
 

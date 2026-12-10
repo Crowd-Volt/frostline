@@ -388,27 +388,20 @@ for name, dest in (('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-
     if not (LEGAL / name).is_file():
         raise SystemExit('make_kit: stack/legal/%s is missing (canon4.34: every kit carries its licences and source offer)' % name)
     put(dest, LEGAL / name)
-# docs + the installer (also shipped next to the kit tar)
-DOCS = S / 'kit/docs'
-for d in sorted(DOCS.glob('*.md')) if DOCS.is_dir() else []:
-    put('docs/' + d.name, d)
-# the agent skill (docs/agent/SKILL.md, AGENTS.md; `frostline mcp skill --print` prints it) and the alpha known-issues page it links
-AGENT_DOCS = C / 'docs/agent'
-for d in [AGENT_DOCS / n for n in ('SKILL.md', 'AGENTS.md')] if AGENT_DOCS.is_dir() else []:   # canon4.35: not the internal proposal
-    put('docs/agent/' + d.name, d)
-if (C / 'docs/ALPHA-KNOWN-ISSUES.md').is_file() and not (DOCS / 'ALPHA-KNOWN-ISSUES.md').is_file():
-    put('docs/ALPHA-KNOWN-ISSUES.md', C / 'docs/ALPHA-KNOWN-ISSUES.md')
+# The docs the kit ships, by name, from their one copy in canon/docs (alpha_doc_check.py and release_preflight.py read these two
+# lists from this file). A missing one stops the build: every kit ships all of them.
+SHIPPED_DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md', 'DEV-OVERLAY.md')
+SHIPPED_AGENT_DOCS = ('SKILL.md', 'AGENTS.md')   # docs/agent/: `frostline mcp skill --print` prints SKILL.md
+for _dest, _src in [('docs/' + n, C / 'docs' / n) for n in SHIPPED_DOCS] + [('docs/agent/' + n, C / 'docs/agent' / n) for n in SHIPPED_AGENT_DOCS]:
+    if not _src.is_file():
+        raise SystemExit('make_kit: canon/%s is missing (every kit ships it)' % _dest)
+    put(_dest, _src)
 if (S / 'kit/install.sh').is_file():
     put('install/install.sh', S / 'kit/install.sh', mode=0o755)
 put('install/userns-setup.sh', S / 'kit/userns-setup.sh', mode=0o755)   # tenancy P2: the host side of the launcher
 for unit in ('frostline-nsd.socket', 'frostline-nsd-root.socket', 'frostline-nsd.service'):   # tenancy P2 r2: the namespace service (system units)
     put('install/systemd/' + unit, S / 'kit/systemd' / unit)
 
-# lab 4 L4-0189 (dogfood 4.34 #8): the alpha docs point at ALPHA-KNOWN-ISSUES.md; the 4.34 kit did not carry it.
-# Shipped by the docs loop above from stack/kit/docs (a copy of canon/docs, kept equal by alpha_doc_check.py)
-for _need in ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md'):
-    if not (DOCS / _need).is_file():
-        raise SystemExit('make_kit: stack/kit/docs/%s is missing (every alpha kit ships it)' % _need)
 # canon4.35 (root, dogfood 4.34 #10): no shipped doc names the founder's app or a lab round (the 4.34 kit's ALPHA-PLAN,
 # AGENT-INTERFACE and QUICKSTART did)
 _leak = re.compile(r'demoapp|demoorb|\blab ?[1-4] (?:v|t|turn )\d+|\bfastloop/', re.I)

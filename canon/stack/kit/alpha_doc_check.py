@@ -2,10 +2,10 @@
 """alpha_doc_check.py (lab 4 L4-0189, dogfood 4.34 #6): every `frostline ...` command in the alpha docs exists in the CLI.
 
 The 4.34 alpha docs told users `frostline data --erase NAME` and `frostline audio --stats`, which the CLI refuses. This check
-extracts every command from the ALPHA-*.md docs the kit ships (stack/kit/docs: fenced code lines and inline `frostline ...`
+extracts every command from the docs the kit ships (make_kit412.py's SHIPPED_DOCS, from canon/docs: fenced code lines and inline `frostline ...`
 spans), and parses each with the CLI's own argparse parsers: frostline.py's, and setup's, update's and exec's (they build
 their own). A command passes when the parser accepts it (subcommand, every flag, choices, required options). Nothing runs:
-each parser stops right after parsing. It also checks that canon/docs/ALPHA-*.md and the kit's copies are the same text.
+each parser stops right after parsing. A shipped doc that is missing is a failure, and so is a second copy under stack/kit/docs.
 
   python3 canon/stack/kit/alpha_doc_check.py            # one line per command, a summary, exit 1 on any mismatch
   python3 canon/stack/kit/alpha_doc_check.py --json
@@ -14,6 +14,7 @@ Placeholders in the docs (NAME, MyApp, /path/to/Xcode.app, HEX) are plain string
 needs a number writes one. Shell around a command (`< file`, `| ...`, `&& ...`, `# comment`) is cut off first.
 """
 import argparse
+import ast
 import contextlib
 import importlib.util
 import io
@@ -27,12 +28,23 @@ from pathlib import Path
 
 STACK = Path(__file__).resolve().parents[1]
 TOOLS = STACK / 'tools'
-KIT_DOCS = STACK / 'kit/docs'
-CANON_DOCS = STACK.parent / 'docs'
-DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md')
-COMMAND_DOCS = tuple(path.name for path in sorted(KIT_DOCS.glob('*.md')))
-AGENT_DOCS = CANON_DOCS / 'agent'           # the kit ships these two as docs/agent/ (frostline mcp skill --print prints it)
-AGENT_NAMES = ('SKILL.md', 'AGENTS.md')
+CANON_DOCS = STACK.parent / 'docs'         # the one copy of every doc the kit ships
+OLD_KIT_DOCS = STACK / 'kit/docs'          # the second copy the kit shipped until docs-trim PR 3: it must not come back
+AGENT_DOCS = CANON_DOCS / 'agent'           # the kit ships these as docs/agent/ (frostline mcp skill --print prints SKILL.md)
+
+
+def kit_doc_lists(recipe=STACK / 'kit/make_kit412.py'):
+    """make_kit412.py's SHIPPED_DOCS and SHIPPED_AGENT_DOCS, read from its source: one list, never a copy of it"""
+    found = {node.targets[0].id: ast.literal_eval(node.value) for node in ast.parse(recipe.read_text()).body
+             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+             and node.targets[0].id in ('SHIPPED_DOCS', 'SHIPPED_AGENT_DOCS')}
+    if set(found) != {'SHIPPED_DOCS', 'SHIPPED_AGENT_DOCS'}:
+        raise SystemExit('alpha_doc_check: %s has no SHIPPED_DOCS or SHIPPED_AGENT_DOCS list' % recipe)
+    return tuple(found['SHIPPED_DOCS']), tuple(found['SHIPPED_AGENT_DOCS'])
+
+
+COMMAND_DOCS, AGENT_NAMES = kit_doc_lists()
+DOCS = tuple(name for name in COMMAND_DOCS if name.startswith('ALPHA-'))   # the user docs held to the internal-words rule
 
 # Words an outside reader cannot know: who wrote a change, its ticket, our release train's name, the processes inside a
 # device. The agent docs, every verb's help and every MCP tool text are checked against this (tests/test_surface.py).
@@ -290,15 +302,13 @@ def removed_verbs():
         return set()
 
 
-def docs_in_sync():
-    """[(name, problem)] for canon/docs/ALPHA-*.md that differ from the kit's copy (the kit ships stack/kit/docs)"""
-    out = []
-    for name in DOCS:
-        k, c = KIT_DOCS / name, CANON_DOCS / name
-        if not k.is_file():
-            out.append((name, 'not in the kit (stack/kit/docs)'))
-        elif c.is_file() and c.read_text() != k.read_text():
-            out.append((name, 'canon/docs and stack/kit/docs differ'))
+def missing_docs(docs=CANON_DOCS, names=COMMAND_DOCS, agent=AGENT_DOCS, agent_names=AGENT_NAMES, old=OLD_KIT_DOCS):
+    """[(name, problem)]: a doc the kit ships that is not in canon/docs (make_kit stops on it too), or a second copy of the docs
+    under stack/kit/docs"""
+    out = [(name, 'the kit ships it, but %s is missing' % (d / name)) for d, name in
+           [(Path(docs), n) for n in names] + [(Path(agent), n) for n in agent_names] if not (d / name).is_file()]
+    for copy in sorted(Path(old).glob('*.md')):
+        out.append((copy.name, '%s is a second copy: the kit ships the one in canon/docs (make_kit412.py SHIPPED_DOCS)' % copy))
     return out
 
 
@@ -317,7 +327,7 @@ def history_lines(text):
     return out
 
 
-def run(docs_dir=KIT_DOCS, names=COMMAND_DOCS):
+def run(docs_dir=CANON_DOCS, names=COMMAND_DOCS):
     if not _CLI:
         _CLI.append(CLI())   # the parsers are loaded once per process
     cli = _CLI[0]
@@ -344,28 +354,28 @@ def run(docs_dir=KIT_DOCS, names=COMMAND_DOCS):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='alpha_doc_check.py', description=__doc__.split('\n\n')[0])
     ap.add_argument('--json', action='store_true')
-    ap.add_argument('--docs', default=str(KIT_DOCS), help='the docs directory (default: stack/kit/docs, what the kit ships)')
+    ap.add_argument('--docs', default=str(CANON_DOCS), help='the docs directory (default: canon/docs, what the kit ships)')
     a = ap.parse_args(argv)
     rows = run(a.docs)
-    sync = docs_in_sync() if Path(a.docs) == KIT_DOCS else []
-    if Path(a.docs) == KIT_DOCS:   # the agent cheat sheet and AGENTS.md ship too
+    missing = missing_docs() if Path(a.docs) == CANON_DOCS else []
+    if Path(a.docs) == CANON_DOCS:   # the agent cheat sheet and AGENTS.md ship too
         rows += run(AGENT_DOCS, AGENT_NAMES)
-        for d, name in [(AGENT_DOCS, n) for n in AGENT_NAMES] + [(KIT_DOCS, n) for n in DOCS]:
+        for d, name in [(AGENT_DOCS, n) for n in AGENT_NAMES] + [(CANON_DOCS, n) for n in DOCS]:
             if (d / name).is_file():
                 rows += [{'doc': name, 'line': n, 'command': 'internal word: ' + w, 'ok': False,
                           'why': 'a reader outside the project cannot know it'} for n, w in internal_words((d / name).read_text())]
     bad = [r for r in rows if not r['ok']]
     if a.json:
-        print(json.dumps({'ok': not bad and not sync, 'checked': len(rows), 'mismatches': bad,
-                          'out_of_sync': [{'doc': d, 'why': w} for d, w in sync]}))
+        print(json.dumps({'ok': not bad and not missing, 'checked': len(rows), 'mismatches': bad,
+                          'missing': [{'doc': d, 'why': w} for d, w in missing]}))
     else:
         for r in rows:
             print('%s %s:%d  %s%s' % ('ok ' if r['ok'] else 'BAD', r['doc'], r['line'], r['command'],
                                        '' if r['ok'] else '   <- ' + r['why']))
-        for d, w in sync:
+        for d, w in missing:
             print('BAD %s: %s' % (d, w))
-        print('%d commands checked, %d mismatches, %d docs out of sync' % (len(rows), len(bad), len(sync)))
-    return 1 if bad or sync else 0
+        print('%d commands checked, %d mismatches, %d shipped docs missing' % (len(rows), len(bad), len(missing)))
+    return 1 if bad or missing else 0
 
 
 if __name__ == '__main__':

@@ -138,7 +138,7 @@ class McpTools(unittest.TestCase):
 
 
 class ShippedDocs(unittest.TestCase):
-    DOCS = [(DC.AGENT_DOCS, n) for n in DC.AGENT_NAMES] + [(DC.KIT_DOCS, n) for n in DC.DOCS]
+    DOCS = [(DC.AGENT_DOCS, n) for n in DC.AGENT_NAMES] + [(DC.CANON_DOCS, n) for n in DC.DOCS]
 
     def test_shipped_docs_parse(self):
         rows = DC.run(DC.AGENT_DOCS, DC.AGENT_NAMES) + DC.run()
@@ -155,7 +155,7 @@ class ShippedDocs(unittest.TestCase):
                 self.assertIsNone(re.search(r'(^|[;&|`\s])sleep\s+[\d.]', line), '%s:%d shows a fixed sleep: wait on a condition' % (name, n))
 
     def test_first_hour_is_in_the_setup_docs(self):
-        for d, name in ((DC.AGENT_DOCS, 'AGENTS.md'), (DC.KIT_DOCS, 'ALPHA-QUICKSTART.md')):
+        for d, name in ((DC.AGENT_DOCS, 'AGENTS.md'), (DC.CANON_DOCS, 'ALPHA-QUICKSTART.md')):
             text = (d / name).read_text()
             self.assertIn('first hour', text.lower(), name)
             for verb in ('doctor', 'app add ', 'up ', 'look', 'wait ', 'record ', 'down --all --wait'):
