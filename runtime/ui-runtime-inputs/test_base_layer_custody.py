@@ -1175,7 +1175,9 @@ st = info['background']
 end = time.time() + 90
 while not st.get('done') and time.time() < end:
     time.sleep(0.05)
-(d / ('result-' + a['name'] + '.json')).write_text(json.dumps({'state': st.get('state'), 'revoked': reasons}))
+# whole or absent: the test reads it once it exists, and write_text creates it empty first (a loaded check pool read that empty file)
+(d / ('result-' + a['name'] + '.tmp')).write_text(json.dumps({'state': st.get('state'), 'revoked': reasons}))
+os.replace(d / ('result-' + a['name'] + '.tmp'), d / ('result-' + a['name'] + '.json'))
 '''
 
     def child(self, name, hold=False):
