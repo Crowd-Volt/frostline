@@ -346,16 +346,23 @@ class TakeTests(Base):
     def test_a_busy_step_spends_one_quiet_budget_not_one_per_wait(self):
         """density-07/density-3 (MEASURED 4.38.33, a one-core spinner in the launch cgroup): a step on a device that never goes quiet
         took 8.1 s, its glass-tick, vsync, hold and post-render waits each spending the whole 2 s budget. Once a wait of a step is busy,
-        its later waits get one quiet window: a busy step costs about one budget (waits that go quiet are not capped)."""
+        its later waits get one quiet window: a busy step costs about one budget (waits that go quiet are not capped).
+        Judged wait by wait: in each step one wait spends the budget and every other stays under half of it (an uncapped later wait
+        spends the whole budget again). A one-window wait has no host-time bound on a loaded box (each CPU sample is read again
+        while its read takes over 1 ms), so the budget is long beside that. MEASURED 12-10, the take thread starved (2 busy threads
+        in the process): one-window waits took up to 670 ms at a 50 ms switch interval and 1317 ms at 100 ms (7 ms idle). The old
+        bound (one 300 ms budget plus 4 x 60 ms) failed capped steps at 573-630 ms; a 1000 ms budget judged at half failed them too."""
+        budget_ms = 4000
         Busy = self.busy()
-        reply, _ = self.take({'frames': 2, 'quiet_budget_ms': 300, 'warmup_max': 5, 'start_quiet_s': 0.05, 'hz': 60}, cls=Busy, rid='bb')
+        reply, _ = self.take({'frames': 2, 'quiet_budget_ms': budget_ms, 'warmup_max': 5, 'start_quiet_s': 0.05, 'hz': 60}, cls=Busy, rid='bb')
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['busy_steps'], 2, reply)
         rows = [json.loads(x) for x in (self.ctl_dir / 'frostline-frame-step-bb.jsonl').read_text().splitlines()]
         for row in rows:
-            waited = sum(row.get(f, 0) for f in ('hint_ms', 'vsync_ms', 'quiet_ms', 'gate_ms', 'post_ms'))
-            self.assertGreater(row['quiet_ms'] + row.get('vsync_ms', 0) + row.get('hint_ms', 0), 250, row)   # the budget was spent
-            self.assertLess(waited, 300 + 4 * 60, row)   # one budget, plus at most one short window per later wait
+            waits = {f: row[f] for f in ('hint_ms', 'vsync_ms', 'quiet_ms', 'gate_ms', 'post_ms') if f in row}
+            spent = [f for f, ms in waits.items() if ms >= 0.9 * budget_ms]
+            self.assertEqual(len(spent), 1, row)   # one wait spent the budget
+            self.assertTrue(all(ms < budget_ms / 2 for f, ms in waits.items() if f not in spent), row)   # the others: one quiet window each
 
     # -- density-07: a device that never goes quiet, and a late warm-up link --
     def busy(self, **attrs):
