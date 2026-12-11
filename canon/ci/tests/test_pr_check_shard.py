@@ -417,6 +417,44 @@ class Shard(unittest.TestCase):
         self.assertEqual(os.listdir(self.tmp), [])
         self.assertEqual(os.listdir(self.short), [], 'the short folders are removed too')
 
+    def test_a_sigterm_waits_for_every_worker_however_python_marks_threads(self) -> None:
+        """The pool's clean-up waits for every worker's report. Python 3.12 marks a running thread ended when a SystemExit interrupts
+        a join on it, so a clean-up that trusted join let that worker print while the interpreter shut down (exit -6, 2026-12-11).
+        That worker reports a second late here: the pool must still wait for it."""
+        import signal
+        import threading
+        import time
+        started, killed, finished = threading.Semaphore(0), threading.Event(), []
+
+        def run_job(job: object) -> None:
+            started.release()
+            killed.wait(30)
+
+        def done(job: PC.Job) -> None:
+            if not threading.current_thread().is_alive():   # the worker Python wrongly marked ended
+                time.sleep(1)
+            finished.append(job.n)
+
+        class Run:
+            suite, lock, t0 = 's', threading.Lock(), None
+        jobs = [PC.Job(Run(), n, 'units', [f'test_f{n}']) for n in range(4)]
+
+        def terminate(signum: int, _frame: object) -> None:
+            raise SystemExit(128 + signum)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, terminate))
+
+        def fire() -> None:
+            for _ in jobs:
+                started.acquire(timeout=30)
+            time.sleep(0.3)                                  # the pool is waiting for its workers
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=fire, daemon=True).start()
+        with mock.patch.object(PC, 'run_job', run_job), mock.patch.object(PC, 'kill_live', killed.set), \
+                mock.patch.object(PC, 'worker_allowance', lambda own_slot=True: 4), \
+                mock.patch.object(PC, 'MAX_WORKERS', 4), mock.patch.object(PC, 'HARD_WORKERS', 4), self.assertRaises(SystemExit):
+            PC.run_pool(jobs, False, done)
+        self.assertEqual(sorted(finished), [0, 1, 2, 3])
+
     # ---- --changed
 
     def git(self, *args):

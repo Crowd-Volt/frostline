@@ -1180,7 +1180,7 @@ def run_pool(jobs, own_slot, done):
     DONE(job) is called by the worker that ended the job. Files named in SERIAL_UNITS run alone, at the end."""
     pending = sorted(jobs, key=lambda j: (j.exclusive, -j.est))
     cv = threading.Condition()
-    state = {'running': 0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0}
+    state = {'running': 0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0, 'ended': 0}
 
     def allowance():
         now = time.monotonic()
@@ -1234,13 +1234,25 @@ def run_pool(jobs, own_slot, done):
                 cv.notify_all()
             done(job)
 
-    threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(max(MAX_WORKERS, HARD_WORKERS))]
+    def counted(idx: int) -> None:
+        try:
+            worker(idx)
+        finally:
+            with cv:
+                state['ended'] += 1
+                cv.notify_all()
+
+    # The pool counts its ended workers itself, and never asks Thread.join or is_alive: a SIGTERM's SystemExit that interrupts
+    # join(timeout) on a running worker makes Python 3.12 mark that worker ended (threading's bpo-45274 handler releases the worker's
+    # own lock), so the clean-up below did not wait for it, and it printed its report while the interpreter shut down (2026-12-11:
+    # exit -6, "_enter_buffered_busy", test_sigterm_during_parallel_jobs_leaves_nothing_behind on a loaded runner).
+    threads = [threading.Thread(target=counted, args=(i,), daemon=True) for i in range(max(MAX_WORKERS, HARD_WORKERS))]
     for t in threads:
         t.start()
     try:
-        while any(t.is_alive() for t in threads):
-            for t in threads:
-                t.join(0.5)
+        with cv:
+            while state['ended'] < len(threads):
+                cv.wait(0.5)
     finally:                      # Ctrl-C, SIGTERM (a SystemExit here): nothing a test started outlives the check
         with cv:
             state['stop'] = True
@@ -1249,8 +1261,9 @@ def run_pool(jobs, own_slot, done):
         # the workers end with their test processes; the interpreter must not exit while one still holds stdout's lock (Python aborts
         # with SIGABRT then: measured, a SIGTERM during a run came back as exit -6, not 143)
         end = time.monotonic() + 10
-        for t in threads:
-            t.join(max(0.0, end - time.monotonic()))
+        with cv:
+            while state['ended'] < len(threads) and (left := end - time.monotonic()) > 0:
+                cv.wait(left)
 
 
 def run_jobs(runs, own_slot=True):
