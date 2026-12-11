@@ -24,8 +24,12 @@ TimeoutStopSec=15
 # Includes the legacy process groups launched by the core.
 MemoryMax=3G
 # On a team box the member's slice borrows memory others leave idle and gives it back under reclaim: the core's own pages go last,
-# so its watchdog keeps answering while the member's apps are reclaimed (memory_recursiveprot hands it part of the slice's MemoryLow).
+# so its watchdog keeps answering while the member's apps are reclaimed. MemoryLow covers a reclaim of the whole box or user.slice
+# (memory_recursiveprot hands it part of the slice's MemoryLow); MemoryMin covers the member's own slice at its ceiling, where the
+# namespace service gives the member's user manager the same MemoryMin (frostline_arbiter.protect_manager). Neither reserves
+# anything box-wide: the member's slice has no MemoryMin of its own.
 MemoryLow=256M
+MemoryMin=256M
 # The CPU: once an account runs several devices they share every host CPU (#2519), the host's reserved ones too, so the core and the
 # flow runners in it would compete with each device as an equal. In the account's app.slice the core weighs 400 against a launch
 # unit's default 100: under full load it still gets the CPU when it asks; idle, the weight costs nothing.

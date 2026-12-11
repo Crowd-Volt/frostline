@@ -1696,6 +1696,89 @@ def cap_runtime_dir(uid: int) -> None:
             print(f"frostline-nsd: {path}: {_last(done)}", file=sys.stderr, flush=True)
 
 
+MANAGER_MIN = (
+    256 << 20
+)  # the member's user manager, so its core (MemoryMin=256M in its unit) keeps its pages at the member's ceiling
+
+
+# where `systemctl set-property` keeps a unit's persistent property: ours is this one file, and only it is removed (SEC-2510-12 LOW-2: an
+# administrator's own drop-ins for the manager stay)
+SYSTEMD_CONTROL = "/etc/systemd/system.control"
+
+
+def _manager_dropin(uid: int) -> str:
+    return os.path.join(SYSTEMD_CONTROL, f"user@{uid}.service.d", "50-MemoryMin.conf")
+
+
+def _a_member(uid: int) -> bool:
+    team = load_team()
+    return team is not None and any(m["uid"] == uid for m in team["members"].values())
+
+
+def protect_manager(uid: int) -> None:
+    """The member's user manager gets MemoryMin (DESIGN-team-mem §3 A): when the member's own slice is at its ceiling, the kernel reclaims
+    and ends the member's processes under it, and a child's protection there is what the child itself sets. With it, the core's own
+    MemoryMin holds: its pages are never reclaimed and its watchdog keeps answering while the member's apps are. It reserves nothing
+    box-wide: the member's slice has no MemoryMin, so a reclaim of user.slice or the box gives the manager none. Persistent (systemd
+    keeps it over a reboot); end_member and fair_shares take it off (unprotect_manager), and the service's next pass over the slices
+    puts it back. Only for an account the registry names as a member, before and after: a `team remove` that lands while it runs (a
+    `team sync` or a tick working from what it read earlier) leaves no protection on the account it removed. A
+    failure is logged: it leaves the member's core as it was before, not another's. Our persistent drop-in already there is enough: a
+    manager that is not running (no memory.min to read) gets it when it starts, and the pass makes no systemctl call for it
+    """
+    base = os.path.join(CGROUP_USERS, f"user-{uid}.slice", f"user@{uid}.service")
+    if (
+        _read_int(os.path.join(base, "memory.min")) == MANAGER_MIN
+        or os.path.isfile(_manager_dropin(uid))
+        or not _a_member(uid)
+    ):
+        return
+    done = root_run(
+        [
+            "/usr/bin/systemctl",
+            "set-property",
+            f"user@{uid}.service",
+            f"MemoryMin={MANAGER_MIN}",
+        ],
+        60,
+    )
+    if done.returncode:
+        print(
+            f"frostline-nsd: protecting user@{uid}.service: {_last(done)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    if not _a_member(uid):
+        unprotect_manager(uid)
+
+
+def unprotect_manager(uid: int) -> None:
+    unprotect_managers([uid])
+
+
+def unprotect_managers(uids: list[int]) -> None:
+    """protect_manager undone: its one drop-in removed (never another of the manager's: an administrator's stay), then the live value,
+    for a manager still running, set for this boot only (it goes with the next reboot, and a new protect_manager writes over it). One
+    daemon-reload for all of UIDS."""
+    for uid in uids:
+        try:
+            os.unlink(_manager_dropin(uid))
+        except FileNotFoundError:
+            pass
+    root_run(["/usr/bin/systemctl", "daemon-reload"], 60)
+    for uid in uids:
+        root_run(
+            [
+                "/usr/bin/systemctl",
+                "set-property",
+                "--runtime",
+                f"user@{uid}.service",
+                "MemoryMin=0",
+            ],
+            60,
+        )
+
+
 def fair_shares() -> None:
     """Every member's ceiling back to its share (at least 1 GiB) and user.slice without a cap or protection: what a kit that does not lend
     memory expects to find. The installer runs it before it activates such a kit, and the service's unit when the service ends by a
@@ -1722,6 +1805,10 @@ def fair_shares() -> None:
                 )
             except N.Refused as e:
                 print(f"frostline-nsd: fair shares: {e}", file=sys.stderr, flush=True)
+        try:  # REV-2510-12 N9: a kit that does not lend knows no manager protection either
+            unprotect_managers([m["uid"] for m in team["members"].values()])
+        except (N.Refused, OSError) as e:
+            print(f"frostline-nsd: fair shares: {e}", file=sys.stderr, flush=True)
         root_run(
             [
                 "/usr/bin/systemctl",
@@ -1765,6 +1852,13 @@ def apply_slices(team: dict[str, Any] | None) -> None:
         )
     if retired:
         return
+    for m in team[
+        "members"
+    ].values():  # back after fair_shares took it off (a boot, a failed service): a read when it is there
+        try:
+            protect_manager(m["uid"])
+        except N.Refused as e:
+            print(f"frostline-nsd: slices: {e}", file=sys.stderr, flush=True)
     try:
         apply_users_slice(team)
     except N.Refused as e:
@@ -1899,6 +1993,7 @@ def prepare_member(pw: pwd.struct_passwd) -> str:
     root_run(["/usr/bin/loginctl", "enable-linger", pw.pw_name], 30)
     wait_manager(pw)
     cap_runtime_dir(pw.pw_uid)
+    protect_manager(pw.pw_uid)
     state = os.path.join(pw.pw_dir, ".local", "state", "frostline")
     done = as_member(pw, ["/usr/bin/mkdir", "-p", "-m", "0700", state])
     if done.returncode:
@@ -2021,6 +2116,7 @@ def end_member(uid: int, name: str) -> list[str]:
         "stop the user manager",
         lambda: root_run(["/usr/bin/systemctl", "stop", f"user@{uid}.service"], 90),
     )
+    step("remove the user manager's protection", lambda: unprotect_manager(uid))
     step(
         "kill what is left in the slice",
         lambda: root_run(
@@ -2183,6 +2279,12 @@ def op_team_sync(
         if attached is None or attached.returncode:
             skipped.append(name)
             continue
+        try:
+            protect_manager(
+                pw.pw_uid
+            )  # root's, so a member whose devices are up gets it too (one who joined before it had none)
+        except N.Refused:
+            pass  # a systemctl that hangs is logged by root_run; the next sync tries again
         if not os.path.exists(f"/run/user/{pw.pw_uid}/bus"):
             skipped.append(
                 name
