@@ -76,23 +76,41 @@ class FrontApp(unittest.TestCase):
     def start(self, upstream_port, prewarm=False):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        port = free_port()
+        # The front binds the first free port of a range and names it in FRONT_PORT_FILE. One port from free_port() was free
+        # only when it was looked up: another test could bind it before the front did, and the front then exited at once
+        # ("the front did not start" after 10 s with the rest of the file at its usual pace, #2510's check).
+        first = free_port()
+        while first + 15 > 65535 or first <= upstream_port < first + 16:   # the front refuses a range holding its upstream
+            first = free_port()
+        port_file = os.path.join(self.tmp.name, 'front.port')
         self.events = os.path.join(self.tmp.name, 'metro-events.jsonl')
         self.prewarm = os.path.join(self.tmp.name, 'metro-prewarm.json')
-        env = dict(os.environ, FROSTLINE_STATE=self.tmp.name, FRONT_EVENTS_FILE=self.events)
+        env = dict(os.environ, FROSTLINE_STATE=self.tmp.name, FRONT_EVENTS_FILE=self.events, FRONT_PORT_FILE=port_file)
         if prewarm:
             env.update(FRONT_PREWARM_FILE=self.prewarm, FRONT_PREWARM_S='20')
-        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, '..', 'harness', 'metro-ws-front.py'), str(port), '127.0.0.1:%d' % upstream_port,
-                              os.path.join(self.tmp.name, 'front.log'), '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, '..', 'harness', 'metro-ws-front.py'), f'{first}-{first + 15}',
+                              f'127.0.0.1:{upstream_port}', os.path.join(self.tmp.name, 'front.log'), '60'],
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (p.kill(), p.wait()))
         end = time.time() + 10
         while time.time() < end:
             try:
+                with open(port_file) as f:
+                    port = int(f.read())
                 socket.create_connection(('127.0.0.1', port), timeout=1).close()
                 return port
-            except OSError:
+            except (OSError, ValueError):
+                if p.poll() is not None:
+                    self.fail(f'the front exited ({p.returncode}): {self.front_log()}')
                 time.sleep(0.05)
-        self.fail('the front did not start')
+        self.fail(f'the front did not start: {self.front_log()}')
+
+    def front_log(self) -> str:
+        try:
+            with open(os.path.join(self.tmp.name, 'front.log')) as f:
+                return f.read()[-2000:]
+        except OSError as e:
+            return str(e)
 
     def app(self, port):
         with urllib.request.urlopen('http://127.0.0.1:%d/__frostline/app' % port, timeout=5) as r:
@@ -124,7 +142,11 @@ class FrontApp(unittest.TestCase):
                   'no "loaded the JavaScript bundle" event')
 
     def test_a_dead_metro_is_an_error_row_and_a_failed_bundle(self):
-        dead = free_port()
+        # bound and never listening: a connection to it is refused, and no other socket (the front's own included) gets its port
+        held = socket.socket()
+        self.addCleanup(held.close)
+        held.bind(('127.0.0.1', 0))
+        dead = held.getsockname()[1]
         port = self.start(dead)
         with self.assertRaises(urllib.error.HTTPError):
             urllib.request.urlopen('http://127.0.0.1:%d/index.bundle?platform=ios' % port, timeout=10)
