@@ -639,14 +639,17 @@ func pathWords(err error) string {
 	}
 }
 
-// findApp is the end of unpack_source: the one .app folder (with an Info.plist) nearest the top of work.
+// findApp is the end of unpack_source: the one .app folder (with an Info.plist) nearest the top of work. Only the path
+// inside work counts when it asks whether a folder sits inside another app: the state folder above work may hold ".app"
+// in its own name (#2651).
 func findApp(work, shown string) (string, error) {
 	var found []string
 	err := filepath.WalkDir(work, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() && strings.HasSuffix(p, ".app") && !strings.Contains(filepath.Dir(p), ".app") {
+		rel := strings.TrimPrefix(p, work) // WalkDir's paths all start with work
+		if d.IsDir() && strings.HasSuffix(rel, ".app") && !strings.Contains(filepath.Dir(rel), ".app") {
 			if st, err := os.Stat(filepath.Join(p, "Info.plist")); err == nil && st.Mode().IsRegular() {
 				found = append(found, p)
 			}
