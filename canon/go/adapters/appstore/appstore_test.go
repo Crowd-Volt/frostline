@@ -218,6 +218,11 @@ func TestRefusedBundles(t *testing.T) {
 		"no bundle id":  {[]entry{{name: "Info.plist", body: strings.Replace(plistXML, "<key>CFBundleIdentifier</key><string>dev.test.demo</string>", "", 1)}, {name: "Demo", body: "x"}}, "Demo.app doesn't look like a complete app."},
 		"device build": {[]entry{{name: "Info.plist", body: plist("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>")}, {name: "Demo", body: "x"}},
 			"Demo.app is a device build (iPhoneOS), not a simulator build."},
+		// SEC-2656 L1: the id reaches next commands and store names, so words a shell would run are refused at the door
+		"a forged bundle id": {[]entry{{name: "Info.plist", body: strings.Replace(plistXML, "<string>dev.test.demo</string>", "<string>x; touch /tmp/pwned #</string>", 1)}, {name: "Demo", body: "x"}},
+			`Demo.app names itself "x; touch /tmp/pwned #", which is not a bundle identifier.`},
+		"a leading period": {[]entry{{name: "Info.plist", body: strings.Replace(plistXML, "<string>dev.test.demo</string>", "<string>..</string>", 1)}, {name: "Demo", body: "x"}},
+			`Demo.app names itself "..", which is not a bundle identifier.`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)
@@ -234,6 +239,21 @@ func TestRefusedBundles(t *testing.T) {
 				t.Fatal("a refused bundle was filed")
 			}
 		})
+	}
+}
+
+// Loop built without a team id names itself com..loopkit.Loop: the board census found no other real id the rule refused.
+func TestARealDotDotBundleIDIsFiled(t *testing.T) {
+	s := testStore(t)
+	app := goodApp()
+	app[0].body = strings.Replace(plistXML, "<string>dev.test.demo</string>", "<string>com..loopkit.Loop</string>", 1)
+	st := mustStage(t, s, tarOf(t, app))
+	defer func() { _ = st.Close() }()
+	if _, err := s.Install(st, &ports.AppPlan{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Existing("Demo"); !ok {
+		t.Fatal("com..loopkit.Loop was not filed")
 	}
 }
 

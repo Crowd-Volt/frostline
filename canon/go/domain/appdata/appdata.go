@@ -54,8 +54,12 @@ var bundleID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$`)
 
 // ValidBundleID says bundle may name a store (frostline_core.BUNDLE_ID_RE, and never a dot dot in it).
 func ValidBundleID(bundle string) bool {
-	return bundleID.MatchString(bundle) && !strings.Contains(bundle, "..")
+	return IsBundleIdentifier(bundle) && !strings.Contains(bundle, "..")
 }
+
+// IsBundleIdentifier says an app may carry bundle as its id (frostline_core.BUNDLE_ID_RE): no shell word, separator or leading
+// period. A dot dot is allowed, because a real app carries one: Loop built without a team id is com..loopkit.Loop.
+func IsBundleIdentifier(bundle string) bool { return bundleID.MatchString(bundle) }
 
 // SystemGroupContainer is the system File Provider's group, recreated fresh at every launch: never app state.
 const SystemGroupContainer = "group.com.apple.FileProvider.LocalStorage"

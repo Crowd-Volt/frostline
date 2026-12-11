@@ -63,6 +63,12 @@ func TestSnapshotAndBundleNames(t *testing.T) {
 			t.Errorf("bundle %q", b)
 		}
 	}
+	for b, ok := range map[string]bool{"com.apple.Foo": true, "com..loopkit.Loop": true, "": false, "..": false, ".a": false, "a/b": false,
+		"x; touch /tmp/pwned #": false, "a$(id)": false, "a\nb": false} {
+		if IsBundleIdentifier(b) != ok {
+			t.Errorf("bundle identifier %q", b)
+		}
+	}
 }
 
 func TestTheListingIsTheQuotaAndWhatToDoNext(t *testing.T) {

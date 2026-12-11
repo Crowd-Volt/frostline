@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
+	"frostline/domain/appdata"
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
 	"frostline/ports"
@@ -316,6 +318,11 @@ func checkBuild(app string) (*lifecycle.AppInfo, error) {
 		return nil, usage(base+" doesn't look like a complete app.",
 			"Missing: "+missing+". Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.",
 			"finish the simulator build, then add the .app from Build/Products")
+	}
+	if !appdata.IsBundleIdentifier(*info.BundleID) { // the id reaches the next commands verbs print and store names
+		return nil, usage(base+" names itself "+strconv.Quote(*info.BundleID)+", which is not a bundle identifier.",
+			"A bundle identifier is 1 to 255 ASCII letters, digits, periods, hyphens or underscores, starting with a letter or digit.",
+			"set PRODUCT_BUNDLE_IDENTIFIER in the app target, build again, then frostline app add the .app from Build/Products")
 	}
 	simulator := len(info.Platforms) == 0
 	for _, p := range info.Platforms {
