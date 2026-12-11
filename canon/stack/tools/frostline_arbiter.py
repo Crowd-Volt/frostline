@@ -457,15 +457,24 @@ def check_room(
             " install.sh --team again (frostline limits)",
             "slots",
         )
-    room = borrow_room(share["box_memory"], share["memory_cap"], peer.uid)
+    room = borrow_room(
+        share["box_memory"], share["memory_cap"], peer.uid, dirpath=dirpath
+    )
     if room >= BORROW_NEED:
         return True  # past its share, on memory nobody uses now: the kernel takes it back first when its owners need it
     fits, members = share["memory_devices"], share["members"]
+    young = sum(starting(dirpath, per=1).values())
+    back = (
+        f" ({young} device{'s' if young != 1 else ''} still starting {'hold' if young != 1 else 'holds'} part of it: it comes back within about"
+        f" {START_WINDOW_S // 60} minutes, as they finish starting)"
+        if young
+        else ""
+    )
     raise refused(
         f"{name}'s memory share ({share['memory_share'] / GIB:.1f} GiB: {entry['slots']} of {share['total_slots']} device slots"
         f" among {members} member{'s' if members != 1 else ''} of the box's {share['box_memory'] / GIB:.1f} GiB) holds"
         f" at most {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up, and the box is short:"
-        f" {max(room, 0) / GIB:.1f} GiB free to borrow, {BORROW_NEED / GIB:.0f} GiB needed. More would thrash. That bound is for"
+        f" {max(room, 0) / GIB:.1f} GiB free to borrow, {BORROW_NEED / GIB:.0f} GiB needed{back}. More would thrash. That bound is for"
         " light apps; a large app with live content can need about 4.5 GiB a device. Retry when the box has room, or an"
         " administrator gives it more: sudo frostline team remove NAME for a member that runs no devices, or team set"
         f" {name} --slots N (frostline limits)",
@@ -477,6 +486,11 @@ def check_room(
 # files included: the kernel drops them), less the part kept for the box's own services (the box less the members' cap), and no more
 # than the room under user.slice's ceiling. A device is given 2 GiB of it: the share's 1 GiB a device and as much again for slack.
 BORROW_NEED = 2 << 30
+# What a device still starting will take that MemAvailable and the slices' usage do not show yet: the core's figure for a cached device
+# at admission (frostline_core.CACHED_BOOT_RAM_GB, 0.59-0.63 GB measured). Without it, several `up`s past a share within a start window
+# all passed against the same free memory (DESIGN-team-mem F2). An uncached device takes more (2.3-2.5 GB), and one that has already
+# charged its memory inside the window is counted twice: the figure is the common case, not a bound.
+STARTING_DEVICE = 768 << 20
 
 
 def mem_available() -> int:
@@ -487,13 +501,23 @@ def mem_available() -> int:
     return 0
 
 
-def borrow_room(box: int, cap: int, uid: int, root: str | None = None) -> int:
+def borrow_room(
+    box: int, cap: int, uid: int, root: str | None = None, dirpath: str | None = None
+) -> int:
     """the memory a device past its member's share may borrow now (bytes, may be negative): free on the box less the box's own part, no
     more than the room under user.slice's ceiling, and no more than the room under the member's own ceiling (member_ceilings: its share
-    and what the others leave idle)"""
+    and what the others leave idle). The box terms are less STARTING_DEVICE for every device of the box still starting. The member's
+    own term is less BORROW_NEED for each of its own: member_ceilings counted each of them as that much used, so its ceiling already
+    holds that room for them."""
     users = root or CGROUP_USERS
+    coming = starting(dirpath, per=STARTING_DEVICE)
+    box_coming = sum(coming.values())
     own = (slice_ceiling(uid, users) or cap) - (slice_usage(uid, users) or 0)
-    return min(mem_available() - (box - cap), cap - (slice_usage_at(users) or 0), own)
+    return min(
+        mem_available() - (box - cap) - box_coming,
+        cap - (slice_usage_at(users) or 0) - box_coming,
+        own - coming.get(uid, 0) // STARTING_DEVICE * BORROW_NEED,
+    )
 
 
 def take_slot(
@@ -1340,9 +1364,11 @@ def working_set_at(base: str) -> int:
 START_WINDOW_S = 120  # a device this young is still growing into what it needs
 
 
-def starting(dirpath: str | None = None, now: float | None = None) -> dict[int, int]:
-    """Memory each account is about to use: BORROW_NEED for every device it started in the last START_WINDOW_S (from the slot table, so
-    every computation of the ceilings counts it, not only the one at the device's start)."""
+def starting(
+    dirpath: str | None = None, now: float | None = None, per: int = BORROW_NEED
+) -> dict[int, int]:
+    """Memory each account is about to use: PER (BORROW_NEED for the ceilings) for every device it started in the last START_WINDOW_S
+    (from the slot table, so every computation of the ceilings counts it, not only the one at the device's start)."""
     now = time.time() if now is None else now
     out: dict[int, int] = {}
     for e in _entries_read(dirpath):
@@ -1354,7 +1380,7 @@ def starting(dirpath: str | None = None, now: float | None = None) -> dict[int, 
         ):
             continue
         if now - since < START_WINDOW_S:
-            out[uid] = out.get(uid, 0) + BORROW_NEED
+            out[uid] = out.get(uid, 0) + per
     return out
 
 
