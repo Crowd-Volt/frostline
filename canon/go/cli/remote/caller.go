@@ -61,9 +61,11 @@ func Dial(rc *Resolved, build https.Build, tempDir string) (*Caller, error) {
 }
 
 // Call sends the transfer's inputs (a directory as a bundle, a file as a blob, at most https.MaxUploads at once), then
-// runs the call over one stream. A first interrupt cancels the call; a second ends the connection with local.ErrInterrupted.
+// runs the call over one stream. In a terminal a large upload is shown on stderr (progress.go). A first interrupt cancels
+// the call; a second ends the connection with local.ErrInterrupted.
 func (c *Caller) Call(ctx context.Context, call *wire.Call, t *callerio.Transfer, streams local.Streams, interrupts <-chan os.Signal, artifacts local.ArtifactSink) (wire.Exit, error) {
-	inputs, err := c.inputs(ctx, t, interrupts)
+	term := terminalOf(call, streams.Stderr)
+	inputs, err := c.inputs(ctx, t, interrupts, term)
 	if err != nil {
 		return wire.Exit{}, mapErr(err)
 	}
@@ -71,7 +73,10 @@ func (c *Caller) Call(ctx context.Context, call *wire.Call, t *callerio.Transfer
 	if streams.Event != nil {
 		events = func(e wire.Event) { _ = streams.Event(e) }
 	}
-	exit, err := c.client.CallInputs(ctx, call, inputs, https.Streams{Stdin: streams.Stdin, Stdout: streams.Stdout, Stderr: streams.Stderr, Events: events}, interrupts, https.ArtifactSink(artifacts))
+	// CallInputs uploads the file inputs (an .ipa or an archive) before the call starts, so their line is gone by then.
+	files := term.upload(fileInputs(t, inputs))
+	defer files.erase()
+	exit, err := c.client.CallInputs(files.count(ctx), call, inputs, https.Streams{Stdin: streams.Stdin, Stdout: streams.Stdout, Stderr: streams.Stderr, Events: events}, interrupts, https.ArtifactSink(artifacts))
 	return exit, mapErr(err)
 }
 
@@ -84,7 +89,7 @@ func mapErr(err error) error {
 
 // inputs turns the transfer's slots into call inputs. Bundles are pushed first. An interrupt while that runs ends the
 // call before any device was touched.
-func (c *Caller) inputs(ctx context.Context, t *callerio.Transfer, interrupts <-chan os.Signal) ([]https.Input, error) {
+func (c *Caller) inputs(ctx context.Context, t *callerio.Transfer, interrupts <-chan os.Signal, term terminal) ([]https.Input, error) {
 	inputs := make([]https.Input, len(t.Files))
 	var bundled []int
 	for i := range t.Files {
@@ -113,7 +118,7 @@ func (c *Caller) inputs(ctx context.Context, t *callerio.Transfer, interrupts <-
 	}()
 	defer func() { close(done); <-stopped }()
 	for _, i := range bundled {
-		d, err := c.PushTree(ctx, t.Bundles[i])
+		d, err := c.pushTree(ctx, t.Bundles[i], t.Name(i), term)
 		if err != nil {
 			if cause := context.Cause(ctx); errors.Is(cause, https.ErrInterrupted) {
 				return nil, cause
@@ -128,10 +133,10 @@ func (c *Caller) inputs(ctx context.Context, t *callerio.Transfer, interrupts <-
 // pushRounds bounds how often a push starts over because the box lost a blob (an eviction) between `need` and `assemble`.
 const pushRounds = 3
 
-// PushTree puts a bundle on the box and returns the digest of the tar it assembled there. It sends the manifest, asks the
+// pushTree puts a bundle on the box and returns the digest of the tar it assembled there. It sends the manifest, asks the
 // box which files it lacks, sends those (at most https.MaxUploads at once), and has the box assemble the tree from its
 // store, checking every digest. A file that changed since the manifest was built fails the push.
-func (c *Caller) PushTree(ctx context.Context, b *callerio.Bundle) (https.Digest, error) {
+func (c *Caller) pushTree(ctx context.Context, b *callerio.Bundle, name string, term terminal) (https.Digest, error) {
 	manifest, err := anonymous(b.Manifest)
 	if err != nil {
 		return https.Digest{}, err
@@ -154,14 +159,19 @@ func (c *Caller) PushTree(ctx context.Context, b *callerio.Bundle) (https.Digest
 			return https.Digest{}, err
 		}
 		files := make([]callerio.BundleFile, 0, len(missing.Missing))
+		var size int64
 		for _, i := range missing.Missing {
 			f, ok := byEntry[i]
 			if !ok {
 				return https.Digest{}, fmt.Errorf("%w: the box asked for entry %d, which is not a file of this bundle", wire.ErrProtocol, i)
 			}
 			files = append(files, f)
+			size += f.Size
 		}
-		if err := c.sendFiles(ctx, b, files); err != nil {
+		line := term.upload(name, size)
+		err := c.sendFiles(line.count(ctx), b, files)
+		line.erase()
+		if err != nil {
 			return https.Digest{}, err
 		}
 		var out struct {

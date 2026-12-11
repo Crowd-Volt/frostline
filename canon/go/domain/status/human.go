@@ -161,6 +161,23 @@ func HumanTime(seconds float64) string {
 	return fmt.Sprintf("%dh %02dm", m/60, m%60)
 }
 
+// HumanBytes is frostline_ui.human_bytes.
+func HumanBytes(n float64) string {
+	for _, unit := range []string{"B", "KB", "MB", "GB", "TB"} {
+		if n < 1000 && n > -1000 || unit == "TB" {
+			switch {
+			case unit == "B" || unit == "KB":
+				return fmt.Sprintf("%d %s", int64(n), unit)
+			case n < 100:
+				return fmt.Sprintf("%.1f %s", n, unit)
+			}
+			return fmt.Sprintf("%.0f %s", n, unit)
+		}
+		n /= 1000
+	}
+	return ""
+}
+
 // Sentence is frostline_human._sentence: a capital first letter and a closing full stop.
 func Sentence(m string) string {
 	m = strings.TrimFunc(observe.TerminalText(m), pySpace)

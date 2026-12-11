@@ -318,9 +318,8 @@ func TestHumanLines(t *testing.T) {
 	res := map[string]any{"name": "carol/Probe", "display": "SheetProbe", "version": &ver, "bundle_id": &bid, "bytes": int64(51438),
 		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
 	got := strings.Join(addLines(status.UnicodeMarks, res), "\n")
-	want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51.4 KB)\n✓ First launch done in 18 s; the next one is a normal cold start.\n  First screen  /s/Probe-first.png\n  Launch it:  frostline up carol/Probe"
-	_ = want
-	if !strings.HasPrefix(got, "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)") || !strings.Contains(got, "First launch done in 18 s") || !strings.HasSuffix(got, "  Launch it:  frostline up carol/Probe") {
+	// the screenshot is a file on the box, so only --json names it
+	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 18 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
 		t.Fatalf("lines:\n%s", got)
 	}
 	res["warm"] = json.RawMessage(`{"ok":false,"message":"no first frame"}`)
@@ -331,6 +330,10 @@ func TestHumanLines(t *testing.T) {
 	}
 	if got := addLines(status.UnicodeMarks, map[string]any{"name": "Probe", "display": "SheetProbe", "unchanged": true}); got[0] != "✓ SheetProbe is already added from this build; kept as it is  (frostline app add --force copies it again)" {
 		t.Fatalf("unchanged: %q", got)
+	}
+	bare := map[string]any{"name": "Probe", "version": (*string)(nil), "bundle_id": &bid, "bytes": int64(51438)}
+	if got := addLines(status.UnicodeMarks, bare); got[0] != "✓ Added Probe  (dev.test.probe, 51 KB)" {
+		t.Fatalf("no version: %q", got)
 	}
 	shared := map[string]any{"name": "cv-r2", "version": &ver, "bundle_id": &bid, "bytes": int64(210e6), "shared_bytes": int64(179e6)}
 	if got := addLines(status.UnicodeMarks, shared); got[0] != "✓ Added cv-r2 1.0  (dev.test.probe, 210 MB, 179 MB of it shared with apps already here)" {

@@ -286,15 +286,18 @@ func addLines(m status.Marks, o map[string]any) []string {
 	version, _ := o["version"].(*string)
 	bundle, _ := o["bundle_id"].(*string)
 	bytes, _ := o["bytes"].(int64)
-	size := humanBytes(float64(bytes))
+	size := status.HumanBytes(float64(bytes))
 	if shared, _ := o["shared_bytes"].(int64); shared > 0 {
-		size += ", " + humanBytes(float64(shared)) + " of it shared with apps already here"
+		size += ", " + status.HumanBytes(float64(shared)) + " of it shared with apps already here"
 	}
-	lines := []string{fmt.Sprintf("%s Added %s %s  (%s, %s)", m.OK, display, deref0(version), deref0(bundle), size)}
+	named := display
+	if v := deref0(version); v != "" {
+		named += " " + v
+	}
+	lines := []string{fmt.Sprintf("%s Added %s  (%s, %s)", m.OK, named, deref0(bundle), size)}
 	var warm struct {
 		FirstFrame *float64 `json:"first_frame_s"`
 		Message    string   `json:"message"`
-		Screenshot string   `json:"screenshot"`
 		Seconds    float64  `json:"seconds"`
 		OK         bool     `json:"ok"`
 	}
@@ -308,9 +311,6 @@ func addLines(m status.Marks, o map[string]any) []string {
 			took = *warm.FirstFrame
 		}
 		lines = append(lines, m.OK+" First launch done in "+status.HumanTime(took)+"; the next one is a normal cold start.")
-		if warm.Screenshot != "" {
-			lines = append(lines, "  First screen  "+warm.Screenshot)
-		}
 	case warm.Message != "":
 		msg := warm.Message
 		if len(msg) > 160 {
@@ -361,23 +361,6 @@ func jsLoopLines(o map[string]any) []string {
 	add, _ := loop["add"].(string)
 	next, _ := loop["next"].(string)
 	return []string{"  " + lifecycle.RNLoopHint(bundle, add, next)}
-}
-
-// humanBytes is frostline_ui.human_bytes.
-func humanBytes(n float64) string {
-	for _, unit := range []string{"B", "KB", "MB", "GB", "TB"} {
-		if n < 1000 && n > -1000 || unit == "TB" {
-			switch {
-			case unit == "B" || unit == "KB":
-				return fmt.Sprintf("%d %s", int64(n), unit)
-			case n < 100:
-				return fmt.Sprintf("%.1f %s", n, unit)
-			}
-			return fmt.Sprintf("%.0f %s", n, unit)
-		}
-		n /= 1000
-	}
-	return ""
 }
 
 func isSet(b *bool) bool { return b != nil && *b }

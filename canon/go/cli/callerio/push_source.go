@@ -49,6 +49,7 @@ func (t *Transfer) pushSource(ctx context.Context, value, home string) (string, 
 		if err != nil {
 			return "", err
 		}
+		t.called("stdin")
 		t.add3(wire.FDSpec{Name: "source", Kind: wire.FDInDir}, file)
 		return value, nil
 	}
@@ -71,6 +72,7 @@ func (t *Transfer) pushSource(ctx context.Context, value, home string) (string, 
 	if err != nil {
 		return "", err
 	}
+	t.called(filepath.Base(path))
 	t.add3(wire.FDSpec{Name: "source", Kind: kind}, file)
 	return path, nil
 }

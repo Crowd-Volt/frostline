@@ -232,6 +232,14 @@ func regularSize(f *os.File) (int64, error) {
 	return info.Size(), nil
 }
 
+type uploadProgress struct{}
+
+// WithUploadProgress has every upload under ctx report the bytes of its blob the box newly holds, those it already had
+// included, so a finished upload has reported the whole size. report is called from several uploads at once.
+func WithUploadProgress(ctx context.Context, report func(int64)) context.Context {
+	return context.WithValue(ctx, uploadProgress{}, report)
+}
+
 // send1 uploads the blob d of size bytes held by f, from whatever the box already has.
 func (c *Client) send1(ctx context.Context, f *os.File, d Digest, size int64) error {
 	budget := c.retries()
@@ -244,8 +252,17 @@ func (c *Client) send1(ctx context.Context, f *os.File, d Digest, size int64) er
 			high, budget = max(high, s.Offset), c.retries()
 		}
 	}
+	report, _ := ctx.Value(uploadProgress{}).(func(int64))
+	var reported int64
 	for err == nil {
-		if err = checkProgress(st, size, d); err != nil || st.Committed {
+		if err = checkProgress(st, size, d); err != nil {
+			break
+		}
+		if report != nil && st.Offset > reported {
+			report(st.Offset - reported)
+			reported = st.Offset
+		}
+		if st.Committed {
 			break
 		}
 		var next BlobState

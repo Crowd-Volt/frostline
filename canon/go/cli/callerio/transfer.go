@@ -64,6 +64,8 @@ type Transfer struct {
 	// flowRoot is the caller's folder a flow was sent from; flowRootNamed the one the caller named (--flow-root), if any.
 	flowRoot      string
 	flowRootNamed string
+	// names is, by slot, what the caller named an input that was packed or staged under a temporary name.
+	names map[int]string
 	// plist is the Info.plist of an app given by path (push-file), sent in the slot after the source.
 	plist *os.File
 	Specs []wire.FDSpec
@@ -78,6 +80,25 @@ type Transfer struct {
 	push bool
 	// add is `frostline app add`: its source may also be one archive file, and a file the tree cannot send is refused, not left out.
 	add bool
+}
+
+// Name is what the caller calls the input in slot i, to tell them what is being sent.
+func (t *Transfer) Name(i int) string {
+	if name := t.names[i]; name != "" {
+		return name
+	}
+	if b := t.Bundles[i]; b != nil {
+		return filepath.Base(b.root.Name())
+	}
+	return filepath.Base(t.Files[i].Name())
+}
+
+// called records the caller's name for the input that is added next.
+func (t *Transfer) called(name string) {
+	if t.names == nil {
+		t.names = make(map[int]string)
+	}
+	t.names[len(t.Files)] = name
 }
 
 // Prepare opens input descriptors, canonicalizes path arguments, and records output targets.

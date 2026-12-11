@@ -313,6 +313,7 @@ func (t *Transfer) prepareFlowTree(ctx context.Context, name, target, suffix, ho
 		return "", err
 	}
 	t.flowRoot = root
+	t.called(filepath.Base(target))
 	t.Specs = append(t.Specs, wire.FDSpec{Name: wire.SlotName(name), Kind: wire.FDInDir})
 	t.Files = append(t.Files, file)
 	t.Bundles = append(t.Bundles, bundle)
