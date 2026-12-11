@@ -279,8 +279,17 @@ func gone(t *testing.T, pid int, limit time.Duration) bool {
 		t.Fatalf("pidfd_open %d: %v", pid, err)
 	}
 	defer func() { _ = unix.Close(fd) }()
-	n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, int(limit.Milliseconds())) // #nosec G115 -- a descriptor
-	return err == nil && n == 1
+	// poll(2) is never restarted after a signal handler runs, whatever SA_RESTART says: a SIGCHLD from the client's own processes
+	// ending, or the runtime's preemption signal (SIGURG), ends it with EINTR. That is not an answer: poll again for the rest of
+	// limit (density-5 #2609 run 1: "outlived the killed adapter" 0.09 s into a 30 s wait).
+	for deadline := time.Now().Add(limit); ; {
+		left := max(time.Until(deadline).Milliseconds(), 0)
+		n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, int(left)) // #nosec G115 -- a descriptor, and at most limit
+		if errors.Is(err, unix.EINTR) && left > 0 {
+			continue
+		}
+		return err == nil && n == 1
+	}
 }
 
 // readPid waits for a client script to write a pid into path.
