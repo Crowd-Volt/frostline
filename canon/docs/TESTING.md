@@ -10,7 +10,13 @@ Apple's XCTest and Swift Testing runtime files are never in the kit. Copy your X
 (the installer writes the shared store; a first install takes the same flag):
 
 ```bash
-sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/iPhoneSimulator.platform/Developer
+# on the Mac: the test runtime files only (Library and usr; not the SDKs)
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C "$(xcode-select -p)/Platforms/iPhoneSimulator.platform" \
+  -czf xctest-files.tgz Developer/Library Developer/usr
+scp xctest-files.tgz you@BOX:/var/tmp/
+# on the box
+mkdir -p /var/tmp/xct && tar -C /var/tmp/xct -xzf /var/tmp/xctest-files.tgz
+sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/xct/Developer
 ```
 
 Any Xcode from 26.6 on works:

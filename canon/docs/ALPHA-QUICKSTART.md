@@ -105,6 +105,8 @@ as `not-found`, `expectation` or `scope`.
   `FROSTLINE_SKILL_REFRESH=0` turns it off.
 - **No laptop login?** Run the server over ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp`. `execute` and
   `search` work; file paths are then on the box.
+- **An agent on the box itself:** `claude mcp add frostline -- frostline mcp`. `frostline mcp install` is for a laptop
+  login and refuses on the box.
 - **One device only.** On the box, as yourself, make a token that is pinned to one device (it prints once; save it in a
   file on the laptop): `frostline token create --name N --scope drive --device D`. Log in with it **under its own
   name**, or it replaces your login:
@@ -198,17 +200,26 @@ picks another of yours. If two or more of yours are up, name one.
 
 ### Tests (on the box; needs a Mac once)
 
-XCTest needs Xcode's XCTest files, which are not in the kit. Copy Xcode.app (26.6 or later) from a Mac and add them with
-the installer. `frostline test xctest PATH --list` works without them.
+XCTest needs Xcode's XCTest files, which are not in the kit. They come from your Mac's Xcode (26.6 or later), once
+per machine; you need only the simulator platform's test files, not Xcode.app. `frostline test xctest PATH --list` works
+without them.
 
 ```sh
-sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/Xcode.app    # once per machine
+# on the Mac (the Xcode that `xcode-select -p` names):
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C "$(xcode-select -p)/Platforms/iPhoneSimulator.platform" \
+  -czf xctest-files.tgz Developer/Library Developer/usr
+scp xctest-files.tgz you@BOX:/var/tmp/
+# on the box:
+mkdir -p /var/tmp/xct && tar -C /var/tmp/xct -xzf /var/tmp/xctest-files.tgz
+sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/xct/Developer    # once per machine
 frostline test xctest path/to/test-products --list
 frostline test xctest path/to/test-products --junit out.xml
 ```
 
 Maestro-style YAML flows run with `frostline test flow app.yaml --app MyApp` (a subset of Maestro; add `--dry-run` to
-only check the file).
+only check the file). `frostline help loop` shows a flow file. A flow that starts with `launchApp` needs `--app` when no device is up:
+the file's `appId` does not pick the app. The device stays up after the flow, so run `frostline down` before a flow of
+another app.
 
 ### When something goes wrong
 
