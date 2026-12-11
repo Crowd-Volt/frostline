@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func relaunch(t *testing.T, f *fixture) {
@@ -191,8 +193,10 @@ func sendBuffer(t *testing.T) int {
 func TestAWaitForAWorkSlotEndsAtShutdown(t *testing.T) {
 	f := newFixture(t)
 	release := make(chan struct{})
+	var holding atomic.Int32
 	// the slot holders ignore the cancellation (a slow device step): only the wait itself can end the third call early
 	srv := serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
+		holding.Add(1)
 		<-release
 		return map[string]any{"status": "ok"}, nil
 	}, nil)
@@ -202,23 +206,67 @@ func TestAWaitForAWorkSlotEndsAtShutdown(t *testing.T) {
 		b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": i + 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
 		_, _ = c.Write(b)
 	}
-	time.Sleep(100 * time.Millisecond)
+	// Both slots are held before the third call comes, and its request is read before the shutdown: it is in the slot wait. Two
+	// fixed 100 ms waits were not enough on a starved runner: the third call was not yet served, and ended only when the drain
+	// closed every connection, 3.0 s after shutdown began (12-10).
+	until(t, "both slots to be held", func() bool { return holding.Load() == ctrlMaxWork })
 	waiter := f.dial(t)
-	got := make(chan time.Time, 1)
+	b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
+	_, _ = waiter.Write(b)
+	until(t, "the third call's request to be read", func() bool { return unread(t, waiter) == 0 })
+	read := time.Now()
+	got := make(chan map[string]any, 1)
 	go func() {
-		b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
-		_, _ = waiter.Write(b)
+		_ = waiter.SetReadDeadline(time.Now().Add(30 * time.Second)) // bounds a hang only
 		var hdr [4]byte
-		_ = waiter.SetReadDeadline(time.Now().Add(10 * time.Second))
-		_, _ = waiter.Read(hdr[:])
-		got <- time.Now()
+		var r map[string]any
+		if _, err := io.ReadFull(waiter, hdr[:]); err == nil {
+			body := make([]byte, binary.BigEndian.Uint32(hdr[:]))
+			if _, err := io.ReadFull(waiter, body); err == nil {
+				_ = json.Unmarshal(body, &r)
+			}
+		}
+		got <- r
 	}()
-	time.Sleep(100 * time.Millisecond)
-	start := time.Now()
+	began := time.Now()
 	go srv.close()
-	if at := <-got; at.Sub(start) > time.Second {
-		t.Fatalf("the slot wait ended %v after shutdown began", at.Sub(start))
+	r := <-got
+	e, _ := r["error"].(map[string]any)
+	if e != nil && e["code"] == "busy" && began.Sub(read) >= ctrlWorkWait {
+		t.Skipf("the test was held %v between the read and the shutdown: the wait ended first, as it should", began.Sub(read))
 	}
+	// only the slot wait's own end at shutdown answers this: a wait that ran out says busy, and a call the drain ended has no answer
+	if e == nil || e["code"] != "no-session" || e["message"] != "the device control server is stopping; nothing was sent" {
+		t.Fatalf("the slot wait ended with %v, not at shutdown", r)
+	}
+}
+
+// until waits for cond, and fails the test after 30 s (a hang, not a slow box).
+func until(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited 30 s for %s", what)
+		}
+	}
+}
+
+// unread is how many bytes c sent that its peer has not read yet (TIOCOUTQ: a unix stream socket's queued bytes are charged to
+// the sender until the reader takes them).
+func unread(t *testing.T, c net.Conn) int {
+	t.Helper()
+	raw, err := c.(*net.UnixConn).SyscallConn() //nolint:forcetypeassert // f.dial dials unix
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int32
+	var errno syscall.Errno
+	if err := raw.Control(func(fd uintptr) {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCOUTQ, uintptr(unsafe.Pointer(&n)))
+	}); err != nil || errno != 0 {
+		t.Fatalf("TIOCOUTQ: %v %v", err, errno)
+	}
+	return int(n)
 }
 
 // M1: a thread whose status cannot be read refuses the peer (fail closed); a device app's cgroup refuses it.
