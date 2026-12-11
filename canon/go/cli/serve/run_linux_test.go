@@ -41,7 +41,7 @@ func kitWith(t *testing.T, pinned, onDisk, script []byte) (string, https.Digest)
 	}
 	digest := https.Digest(sha256.Sum256(pinned))
 	for name, data := range map[string][]byte{"frostline-linux-arm64": onDisk, InstallScript: script} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil { //nolint:gosec // a test kit
+		if err := writeExec(filepath.Join(dir, name), data, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,7 +65,7 @@ func kitOf(t *testing.T, fronts map[https.Target][]byte, script []byte) string {
 		files[string(target)+".sha256"] = []byte(https.Digest(sha256.Sum256(front)).String() + "\n")
 	}
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil { //nolint:gosec // a test kit
+		if err := writeExec(filepath.Join(dir, name), data, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -363,7 +363,7 @@ func TestRunServesTheMCPPipe(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	mark := filepath.Join(dir, "front-ran")
 	front := filepath.Join(dir, "front")
-	if err = os.WriteFile(front, []byte("#!/bin/sh\ntouch "+mark+"\nexit 0\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+	if err = writeExec(front, []byte("#!/bin/sh\ntouch "+mark+"\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Mkdir(filepath.Join(dir, "frostline"), 0o700); err != nil {

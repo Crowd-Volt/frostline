@@ -75,7 +75,7 @@ func TestEndAccountEndsOnlyTheFrontsAndTheirChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	front := filepath.Join(t.TempDir(), "front")
-	if err = os.WriteFile(front, shell, 0o700); err != nil { //nolint:gosec // G306: the test runs it
+	if err = writeExec(front, shell, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	keeper, child := sleeper(t, front, session.PipeKeeper, withChild)

@@ -51,7 +51,7 @@ func fwdBox(t *testing.T, script string, with ...func(*ForwardPipe, *Broker)) (*
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	agent := filepath.Join(dir, "agent")
-	if err = os.WriteFile(agent, []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // a test's own program
+	if err = writeExec(agent, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	broker := &Broker{Kit: "/kit", Grace: 400 * time.Millisecond, Cgroup: peerCgroup(os.Getpid()),

@@ -45,7 +45,7 @@ func newUpdater(t *testing.T, kit string, digest https.Digest) *updater {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "frostline")
-	if err = os.WriteFile(exe, oldFront, 0o755); err != nil { //nolint:gosec // a test binary
+	if err = writeExec(exe, oldFront, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	u := &updater{r: r, exe: exe, self: https.Build{Target: "linux-arm64", Digest: sha256.Sum256(oldFront)}}
@@ -143,7 +143,7 @@ func unameShim(t *testing.T, system, machine string) string {
 	t.Helper()
 	dir := t.TempDir()
 	body := "#!/bin/sh\ncase $1 in -s) echo " + system + ";; *) echo " + machine + ";; esac\n"
-	if err := os.WriteFile(filepath.Join(dir, "uname"), []byte(body), 0o755); err != nil { //nolint:gosec // a test shim
+	if err := writeExec(filepath.Join(dir, "uname"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -578,7 +578,7 @@ func TestInstallReplacesTheOlderSshClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	older := "#!/usr/bin/env python3\n\"\"\"frostline (remote client, lab 4 first cut, 2026-11-17): run every `frostline` verb from a laptop\n\"\"\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "frostline"), []byte(older), 0o755); err != nil { //nolint:gosec // a test laptop
+	if err := writeExec(filepath.Join(bin, "frostline"), []byte(older), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_, out, err := installIn(t, home, "sh", &inv, "Linux", "aarch64")

@@ -57,7 +57,7 @@ func mcpRig(t *testing.T, script string, tweak ...func(*MCPBroker)) *MCPPipe {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	front := filepath.Join(dir, "front")
-	if err = os.WriteFile(front, []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // a test's own program
+	if err = writeExec(front, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	broker := &MCPBroker{Front: front, Dir: dir, Grace: 500 * time.Millisecond, Cgroup: peerCgroup(os.Getpid()),
@@ -77,6 +77,16 @@ func mcpRig(t *testing.T, script string, tweak ...func(*MCPBroker)) *MCPPipe {
 	go func() { _ = broker.Serve(ctx, listener); close(served) }()
 	t.Cleanup(func() { pipe.Wait(); stop(); <-served }) // registered before the server's own cleanup, so it runs after the server closed
 	return pipe
+}
+
+// writeExec is os.WriteFile for a file that a test then runs. Tests run in parallel and start processes: a child forked
+// while the file is open for writing holds that descriptor until its exec, and running the file meanwhile fails with
+// "text file busy" (golang/go#22315). Holding the fork lock keeps every fork out until the file is closed. (12-11: the
+// broker's start of a front failed so, "the box could not start the MCP server", in parallel subtests on a loaded runner.)
+func writeExec(path string, data []byte, mode os.FileMode) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, mode) //nolint:wrapcheck // the caller reports it as os.WriteFile's
 }
 
 type syncBuffer struct {
@@ -710,7 +720,7 @@ func TestMCPBrokerChecksWhatItIsAsked(t *testing.T) {
 	dir := t.TempDir()
 	front := filepath.Join(dir, "front")
 	mark := filepath.Join(dir, "ran")
-	if err := os.WriteFile(front, []byte("#!/bin/sh\ntouch "+mark+"\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+	if err := writeExec(front, []byte("#!/bin/sh\ntouch "+mark+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	sockDir, err := os.MkdirTemp("/tmp", "mcpb")
@@ -778,7 +788,7 @@ func TestSessionsAreBoundToTheirToken(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	front := filepath.Join(dir, "front")
-	if err = os.WriteFile(front, []byte("#!/bin/sh\necho \"$XDG_STATE_HOME\" >&2\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+	if err = writeExec(front, []byte("#!/bin/sh\necho \"$XDG_STATE_HOME\" >&2\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	broker := &MCPBroker{Front: front, Dir: dir, State: filepath.Join(dir, "state"), Cgroup: peerCgroup(os.Getpid()), Env: []string{"PATH=/usr/bin:/bin"}}
