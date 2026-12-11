@@ -1546,13 +1546,24 @@ def goru_input(path):
     return name.startswith('goru-worker/') or re.fullmatch(r'frostline_run(_\w+)?\.py|frostline_client_main\.py|prelude\.js', name) is not None
 
 
-# Go modules of their own that the gate only lints (canon/go/tools/check.py LINT_MODULES; the other two are GO_PIN_INPUTS). Their
-# tests run in the Python suites (canon/ci/unrun_tests.json), so a change to them alone runs `check.py modules`.
-GO_LINT_ONLY = ('canon/valtools/labctl/', 'canon/valtools/abtool/')
 GORU_WORKER = 'canon/stack/tools/goru-worker/'
+RESIDENT_WORKER = 'canon/stack/tools/resident-worker/'
+
+
+def load_go_lint_modules(path=SUITES_FILE):
+    """check.py's LINT_MODULES as folders: suites.json's go_lint_modules, public section first, then private (check.py fails on a
+    listed module that is missing)."""
+    d = json.loads(Path(path).read_text())
+    return tuple(f'canon/{m}/' for m in (*d['public'].get('go_lint_modules', ()), *d.get('private', {}).get('go_lint_modules', ())))
+
+
 # check.py's LINT_MODULES as folders, and what changes how every one of them is linted (the nilaway pin among it).
-GO_LINT_MODULES = ('canon/stack/tools/resident-worker/', GORU_WORKER) + GO_LINT_ONLY
-GO_LINT_CONFIG = ('canon/go/.golangci.yml', 'canon/go/tools/check.py', 'canon/go/tools/go.mod', 'canon/go/tools/go.sum')
+GO_LINT_MODULES = load_go_lint_modules()
+# Go modules of their own that the gate only lints (the workers are GO_PIN_INPUTS). Their tests run in the Python suites
+# (canon/ci/unrun_tests.json), so a change to them alone runs `check.py modules`.
+GO_LINT_ONLY = tuple(m for m in GO_LINT_MODULES if m not in (RESIDENT_WORKER, GORU_WORKER))
+# suites.json lists the modules (go_lint_modules), so a module it adds is linted in the same PR
+GO_LINT_CONFIG = ('canon/go/.golangci.yml', 'canon/go/tools/check.py', 'canon/go/tools/go.mod', 'canon/go/tools/go.sum', 'canon/ci/suites.json')
 
 
 def go_lint_modules(paths, goru):
@@ -1577,7 +1588,7 @@ def go_plan(env, *, do_lint, do_tests):
     if paths is not None and not any(path.startswith(GO_PIN_INPUTS)
             or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS + GO_ORACLE_INPUTS or goru_input(path)
             for path in paths):
-        if not (do_lint and any(path.startswith(GO_LINT_ONLY) for path in paths)):
+        if not (do_lint and any(path.startswith(GO_LINT_ONLY) or path in GO_LINT_CONFIG for path in paths)):
             return None
         mode = 'modules'
     pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)

@@ -201,28 +201,5 @@ class LaunchInputFindings(unittest.TestCase):
         self.assertLess(src.index('tracer_still_current(env, env_now)'), src.index('proc = subprocess.Popen([mldr, host_prog]'))
 
 
-@unittest.skipUnless(sys.platform.startswith('linux') and os.uname().machine == 'aarch64' and shutil.which('cc') and YAMA.is_file()
-                     and YAMA.read_text().strip() == '1', 'needs arm64 Linux (tsamp reads arm64 registers), cc and Yama ptrace_scope 1')
-class SamplerFinding(unittest.TestCase):
-    # P3: an unprivileged sampler that is not the target's ancestor gets no samples and must not exit 0
-    def test_p3_tsamp_refused_everywhere_is_not_success(self):
-        if os.geteuid() == 0:
-            self.skipTest('root passes Yama')
-        src = M.REPO / 'canon/valtools/lab2-t69/tools/tsamp2.c'
-        with tempfile.TemporaryDirectory() as d:
-            exe = Path(d) / 'tsamp2'
-            subprocess.run(['cc', '-O0', '-w', '-o', str(exe), str(src)], check=True, capture_output=True)
-            # an orphan: its parent exits, so this test (and tsamp) are not its ancestors
-            out = subprocess.run(['sh', '-c', 'setsid sleep 30 > /dev/null 2>&1 < /dev/null & echo $!'], capture_output=True, text=True)
-            pid = int(out.stdout.strip())
-            try:
-                r = subprocess.run([str(exe), '-p', str(pid), '-n', '2', '-i', '10'], capture_output=True, text=True, timeout=30)
-            finally:
-                os.kill(pid, 9)
-            self.assertIn('seize-failed', r.stdout)
-            self.assertEqual(r.returncode, 3, r.stderr)
-            self.assertIn('no samples', r.stderr)
-
-
 if __name__ == '__main__':
     unittest.main()

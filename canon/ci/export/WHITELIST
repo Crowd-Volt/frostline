@@ -7,11 +7,11 @@ LICENSE
 README.md
 SECURITY.md
 THIRD-PARTY-NOTICES
+action.yml
 .github/workflows/pr-check.yml
 pyproject.toml
 uv.lock
 canon/LABEL
-canon/ci/FAST-LANE.md
 canon/ci/cli_quality.py
 canon/ci/cli_quality_baseline.json
 canon/ci/expected_skips.json
@@ -21,14 +21,38 @@ canon/ci/export/FINDINGS-REVIEWED
 canon/ci/export/FORMATS-ALLOWED
 canon/ci/export/SCANNERS.json
 canon/ci/export/WHITELIST
-canon/ci/fast_lane.py
 canon/ci/port_loc.py
 canon/ci/pr_check.py
-canon/ci/release.py
-canon/ci/release_check.py
 canon/ci/scrub_check.py
 canon/ci/test_tools.py
-canon/ci/tests/
+# canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
+canon/ci/tests/test_ci_examples.py
+canon/ci/tests/test_compatibility_policy.py
+canon/ci/tests/test_darling_d190_refusal_log.py
+canon/ci/tests/test_darling_mldr_secret_argv.py
+canon/ci/tests/test_darling_safety_scenarios.py
+canon/ci/tests/test_darling_timer_rearm.py
+canon/ci/tests/test_darling_vm_deallocate.py
+canon/ci/tests/test_export.py
+canon/ci/tests/test_kit_core_record.py
+canon/ci/tests/test_licence.py
+canon/ci/tests/test_live_time_page_capability.py
+canon/ci/tests/test_no_incremental_admission.py
+canon/ci/tests/test_normalize_headers.py
+canon/ci/tests/test_port_loc.py
+canon/ci/tests/test_port_loc_ledgers.py
+canon/ci/tests/test_pr_check.py
+canon/ci/tests/test_pr_check_budget.py
+canon/ci/tests/test_pr_check_go_gate.py
+canon/ci/tests/test_pr_check_gofmt.py
+canon/ci/tests/test_pr_check_group.py
+canon/ci/tests/test_pr_check_runner.py
+canon/ci/tests/test_pr_check_shard.py
+canon/ci/tests/test_pr_check_tools.py
+canon/ci/tests/test_pr_check_wait.py
+canon/ci/tests/test_setup_action.py
+canon/ci/tests/test_suites_file.py
+canon/ci/tests/test_workflows.py
 canon/remote/
 canon/extensions/rn/
 canon/darling/base.json
@@ -54,11 +78,6 @@ canon/stack/runtime-base.json
 canon/stack/runner-names.json
 canon/stack/seal.py
 # canon/stack/kit: the current kit builder
-canon/stack/kit/alpha_doc_check.py
-canon/stack/kit/build.sh
-canon/stack/kit/install.sh
-canon/stack/kit/make_kit412.py
-canon/stack/kit/variants.txt
 canon/stack/legal/
 canon/stack/runner/
 canon/stack/scoreboard/tools/buildvariant.py
@@ -167,80 +186,29 @@ canon/stack/scoreboard/flows/vocable.json
 canon/stack/scoreboard/flows/voyager.json
 canon/stack/scoreboard/flows/wikipedia.json
 canon/stack/scoreboard/flows/wordpress.json
-canon/stack/runtimes/ios-*.json
-canon/stack/runtimes/runtime_descriptor.py
 canon/stack/setup/
 canon/stack/tools/
 canon/stack/xct/
+# canon/valtools/paritylab/app: the sample app of the public bench and the first hour (root 12-11), scrubbed as usual. Its tls-trust
+# probe carries a test-only self-signed loopback identity, accepted by the key_material rule (exact path and hash) in
+# canon/valtools/common/scrub-words.json; FINDINGS-REVIEWED cannot accept a key
+canon/valtools/paritylab/app/
 runtime/arm-ca-fixture/
-# runtime/arm-cpu-query: the folder without observed/ (recorded lab samples: recipe-pinned, not read by any public test)
-runtime/arm-cpu-query/build.py
-runtime/arm-cpu-query/configure_output.py
-runtime/arm-cpu-query/inputs.json
-runtime/arm-cpu-query/live_x1.S
-runtime/arm-cpu-query/patches/0001-match-linux-syscall-fixed-argument-abi.patch
-runtime/arm-cpu-query/probe.c
-runtime/arm-cpu-query/probe.py
-runtime/arm-cpu-query/source_guard.py
-runtime/arm-cpu-query/workspace.py
-# runtime/arm-display: the folder without observed/ (recorded lab samples: recipe-pinned, not read by any public test)
-runtime/arm-display/audio_server.c
-runtime/arm-display/bootstrap_wire.h
-runtime/arm-display/ca_display_info.h
-runtime/arm-display/ca_display_wire.h
-runtime/arm-display/display.c
-runtime/arm-display/glass/glass_ca.c
-runtime/arm-display/glass/glass_cpu.c
-runtime/arm-display/glass/glass_cpu.h
-runtime/arm-display/glass/glass_tool.c
-runtime/arm-display/iosurface_remote.c
-runtime/arm-display/keyboard_arbiter.m
-runtime/arm-display/launcher.c
-runtime/arm-display/linux_child.c
-runtime/arm-display/mc_seed.c
-runtime/arm-display/notification_settings.m
-runtime/arm-display/probe.m
-runtime/arm-display/run.py
-runtime/arm-display/runningboard_stub.m
-runtime/arm-display/screen_geometry.h
-runtime/arm-display/spawn_env.h
-runtime/arm-display/system_alert.m
-runtime/arm-display/tccd_stub.c
-runtime/arm-display/tests/bootstrap-lookup.hex
-runtime/arm-display/tests/diagnostic-lookup.hex
-runtime/arm-display/tests/test_bootstrap_wire.py
-runtime/arm-display/tests/test_ca_display_info.py
-runtime/arm-display/tests/test_ca_display_wire.py
-runtime/arm-display/tests/test_spawn_env.py
-runtime/arm-display/trace_linux.c
-runtime/arm-display/workloop_sync.c
-runtime/arm-display/xpc_sync.c
+# runtime/arm-cpu-query: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
+runtime/arm-cpu-query/
+# runtime/arm-display: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
+runtime/arm-display/
 runtime/arm-dnssd/
 runtime/arm-frontboard-provider/
 runtime/arm-genuine-ca/
 runtime/arm-hid-delivery/
+# runtime/arm-inputs: only the extract verifier the kit ships (infra/runtime-verdict10/arm-inputs); acquire.py, the maintainers' one-time Mac export, stays private
+runtime/arm-inputs/verify_extract.py
 runtime/arm-iohid-transport/
 runtime/arm-keyboard-service/
 runtime/arm-uis-initialization/
-# runtime/demoapp-launch: the folder without observed/ (recorded lab samples: recipe-pinned, not read by any public test)
-runtime/demoapp-launch/UI_TESTS.md
-runtime/demoapp-launch/ax_lookup_cache.m
-runtime/demoapp-launch/ax_systemwide.m
-runtime/demoapp-launch/diag_hooks.m
-runtime/demoapp-launch/glass_shim.m
-runtime/demoapp-launch/hid_receipts.m
-runtime/demoapp-launch/input_observer.m
-runtime/demoapp-launch/job_identity.c
-runtime/demoapp-launch/net_probe_policy.h
-runtime/demoapp-launch/net_probe_transport.h
-runtime/demoapp-launch/network_state.c
-runtime/demoapp-launch/resume_transfer.py
-runtime/demoapp-launch/run.py
-runtime/demoapp-launch/skia_fallback.m
-runtime/demoapp-launch/skia_raster_bg.mm
-runtime/demoapp-launch/text_input.m
-runtime/demoapp-launch/transfer.py
-runtime/demoapp-launch/ui_observer.m
+# runtime/demoapp-launch: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
+runtime/demoapp-launch/
 runtime/linux-daemon-diag/
 runtime/linux-location-sim/
 runtime/linux-ls-register/
@@ -251,12 +219,6 @@ runtime/linux-xpc-service/
 runtime/map-host/
 runtime/sim-framebuffer-stub/
 runtime/ui-runtime-inputs/
-runtime/indium-metal/census/README.md
-runtime/indium-metal/census/flcensus_helper.metal
-runtime/indium-metal/census/nightly.sh
-runtime/indium-metal/census/shadercorpus.py
-runtime/indium-metal/census/shcensus.cpp
-runtime/indium-metal/census/test_shadercorpus.py
 runtime/indium-metal/msl/BUFFER-REFLECTION.md
 runtime/indium-metal/msl/MATH-AUDIT.md
 runtime/indium-metal/msl/README.md
@@ -380,3 +342,29 @@ runtime/indium-metal/msl/tests/void-kernel.metal
 runtime/indium-metal/msl/tests/workgroup-array-offset.metal
 runtime/indium-metal/msl/tests/workgroup-constant-offset.metal
 runtime/indium-metal/msl/tests/workgroup-position.metal
+# public-tree 12-11: the Go tree (CLI and core), kit inputs the kit builder reads, the Indium build inputs, user CI examples
+canon/go/
+canon/ci/examples/
+canon/stack/kit/
+canon/stack/devices/
+canon/stack/runtimes/
+canon/stack/variants.json
+canon/stack/harness/metro-ws-front.py
+canon/stack/harness/dev-launch-support.sh
+canon/docs/ARBITER.md
+canon/docs/LAUNCHER.md
+canon/docs/agent/ADDING-A-VERB.md
+runtime/indium-metal/build.sh
+runtime/indium-metal/FLIndiumMetal.mm
+runtime/indium-metal/fl_elfcalls.c
+runtime/indium-metal/fl_webgl.h
+runtime/indium-metal/README.md
+runtime/indium-metal/UPSTREAM.md
+runtime/indium-metal/indium-patches/
+runtime/indium-metal/third_party/
+runtime/indium-metal/upstream/
+runtime/indium-metal/census/
+# public-tree 12-11 r2: product files the runner, the dev overlay and the parity board read; NOTICE (README and INSTALL link it)
+NOTICE
+runtime/arm-bootstrap/macho.py
+canon/stack/scoreboard/tools/device_size.py

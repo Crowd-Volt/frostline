@@ -180,7 +180,9 @@ struct NWLoopbackScreen: View {
 // serverAuth, validity 2025-12-01..2026-12-31, the verify date is pinned to 2026-01-01). Apple's TLS policy rejects a
 // server cert with a lifetime over 398 days or without serverAuth as "not standards compliant" (-67901), so the first
 // fixture (100-year, no EKU) failed on iOS 26.5 itself. It protects nothing: the key exists only to exercise the
-// Security/trustd path on loopback.
+// Security/trustd path on loopback. Only this app's own listener serves it and only TLSTrustRunner's challenge anchors it
+// (SecTrustSetAnchorCertificatesOnly); it is never added to a keychain or trust store, so nothing outside one run trusts it.
+// The public export ships this one key by exact path and hash; any other key material stays refused.
 private let fixtureP12Base64 = """
 MIIJkQIBAzCCCU8GCSqGSIb3DQEHAaCCCUAEggk8MIIJODCCA+8GCSqGSIb3DQEHBqCCA+AwggPcAgEAMIID1QYJKoZIhvcNAQcB
 MBwGCiqGSIb3DQEMAQYwDgQIFQV12htTxrMCAggAgIIDqPdJzuWFTTeFG7CzeCZhs+hRUn+ZQ1MJJfml8ml0TrrgHbS7xFulvVRW

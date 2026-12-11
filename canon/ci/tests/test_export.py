@@ -2,6 +2,7 @@
 
 No private tree, no kit and no network is read. Key-shaped and e-mail-shaped strings are built at run time by joining
 pieces, so this file holds nothing a secret scanner could mistake for a real one."""
+import base64
 import contextlib
 import importlib.util
 import io
@@ -36,6 +37,26 @@ def git(repo, *args):
 
 def fake_key():
     return ''.join(['gh', 'p_', 'A1b2C3d4' * 5])
+
+
+def der(tag, body):
+    """One DER value: tag, length, body."""
+    n = len(body)
+    size = bytes([n]) if n < 0x80 else bytes([0x80 | ((n.bit_length() + 7) // 8)]) + n.to_bytes((n.bit_length() + 7) // 8, 'big')
+    return bytes([tag]) + size + body
+
+
+def der_key(kind):
+    """A made-up private key of that shape, random each call: only its structure is real, so no key text is in this file."""
+    seq = lambda *parts: der(0x30, b''.join(parts))   # noqa: E731
+    oid = lambda hexoid: der(0x06, bytes.fromhex(hexoid))   # noqa: E731
+    return {'pkcs1-rsa': lambda: seq(der(2, b'\0'), der(2, b'\0' + os.urandom(128)), der(2, b'\1\0\1'), der(2, os.urandom(128))),
+            'pkcs8': lambda: seq(der(2, b'\0'), seq(oid('2a864886f70d010101'), b'\5\0'), der(4, os.urandom(160))),
+            'pkcs8-dsa': lambda: seq(der(2, b'\0'), seq(oid('2a8648ce380401'), seq(*(der(2, os.urandom(n)) for n in (128, 20, 128)))),
+                                     der(4, der(2, os.urandom(20)))),
+            'pkcs8-encrypted': lambda: seq(seq(oid('2a864886f70d01050d'), seq()), der(4, os.urandom(160))),
+            'sec1-ec': lambda: seq(der(2, b'\1'), der(4, os.urandom(32)), der(0xa0, oid('2a8648ce3d030107'))),
+            'pkcs12': lambda: seq(der(2, b'\3'), seq(oid('2a864886f70d010701'), der(0xa0, der(4, os.urandom(200)))))}[kind]()
 
 
 def fake_mail():
@@ -139,7 +160,7 @@ class TestExport(Fixture):
         r = subprocess.run(['git', '-C', str(out), 'cat-file', '-t', private_blob], capture_output=True, env=GENV)
         self.assertNotEqual(r.returncode, 0)
         who = git(out, 'log', '-1', '--format=%an %ae %cn %ce').decode().strip()
-        self.assertEqual(who, 'export export@invalid export export@invalid')   # the box's git identity is not used
+        self.assertEqual(who, '%s %s %s %s' % (ex.AUTHOR + ex.AUTHOR))   # the box's git identity is not used
         rep = json.loads((self.root / 'out.json').read_text())
         self.assertEqual({c['check']: c['status'] for c in rep['checks']}['repo'], 'PASS')
 
@@ -238,9 +259,10 @@ class TestChecks(Fixture):
         self.assertIn(('notes/n.txt', 'a file of class N (notes that must not ship) is in the export'), whats)
         self.assertNotIn('pub/a.txt', [w[0] for w in whats])
 
-    def test_scrub_without_a_list_is_not_run_not_a_pass(self):
-        self.export('pub/a.txt\n', ['--report', '--words', str(self.root / 'missing.json')])
-        self.assertEqual(self.result('scrub')['status'], 'NOT RUN')
+    def test_without_the_word_list_the_export_cannot_run(self):
+        # the list also holds the transform's rules: without it nothing is exported, in report mode too
+        self.assertEqual(self.export('pub/a.txt\n', ['--report', '--words', str(self.root / 'missing.json')]), 2)
+        self.assertFalse((self.root / 'out').exists())
 
     def test_own_secret_rules_report_path_and_rule_but_never_a_value(self):
         key = fake_key()
@@ -377,6 +399,141 @@ class TestChecks(Fixture):
         self.assertNotIn(('pub/ok.json', 'http-replay-cassette'), hits)
 
 
+class TestTransform(Fixture):
+    """The transform: allow literals, drops, rewrites of text and paths, and the re-pin, before the gate."""
+
+    def rules(self, **kw):
+        doc = {'kinds': {'app_name': 'acmeapp', 'lab_host': 'box-[0-9]+'}, 'scope': [''], 'notes': [], 'tests': [],
+               'allow': [{'literal': 'acmeapp-public/frostline', 'why': 'the public repository'}],
+               'drop': [{'glob': 'pub/customer/', 'category': 'customer-data'}],
+               'rewrite': [{'find': 'box-([0-9]+)', 'replace': r'lab-\1', 'category': 'host'},
+                           {'find': '(?i)acmeapp', 'replace': 'demoapp', 'category': 'customer-name'}]}
+        doc.update(kw)
+        p = self.root / 'rules.json'
+        p.write_text(json.dumps(doc))
+        return str(p)
+
+    def run_export(self, wl, rules, out='out', extra=()):
+        code = self.export(wl, ['--report', '--words', rules] + list(extra), out=out)
+        rep = json.loads((self.root / (out + '.json')).read_text())
+        return code, {c['check']: c for c in rep['checks']}
+
+    def setUp(self):
+        super().setUp()
+        self.write('pub/AcmeApp-notes.txt', 'ran on box-7 for AcmeApp; repo acmeapp-public/frostline\n')
+        self.write('pub/customer/tree.json', '{"screen": "AcmeApp home"}\n')
+        (self.repo / 'pub/customer/link').symlink_to('tree.json')
+        (self.repo / 'pub/link').unlink()   # the base fixture's symlink: here only the dropped one under pub/customer
+        self.commit('transform fixture')
+
+    def test_rewrites_text_and_paths_keeps_allow_literals_and_drops_files(self):
+        code, r = self.run_export('pub/\n', self.rules())
+        self.assertEqual(code, 0)
+        self.assertEqual(r['transform']['status'], 'PASS', r['transform']['findings'])
+        out = self.root / 'out'
+        self.assertFalse((out / 'pub/AcmeApp-notes.txt').exists())
+        self.assertEqual((out / 'pub/demoapp-notes.txt').read_text(), 'ran on lab-7 for demoapp; repo acmeapp-public/frostline\n')
+        self.assertFalse((out / 'pub/customer').exists())
+        for name in ('paths', 'scrub', 'repo'):
+            self.assertEqual(r[name]['status'], 'PASS', (name, r[name]['findings']))
+        extra = r['transform']['extra']
+        self.assertEqual(extra['dropped_by_category'], {'customer-data': 1})   # the file; the dropped symlink is not refused either
+        self.assertEqual(extra['renamed'], {'pub/AcmeApp-notes.txt': 'pub/demoapp-notes.txt'})
+
+    def test_an_allow_literal_that_a_rule_writes_is_not_rewritten_by_a_later_rule(self):
+        rules = self.rules(rewrite=[{'find': 'box-([0-9]+)', 'replace': r'lab-\1', 'category': 'host'},
+                                    {'find': '(?i)acmeapp(?!-public)', 'replace': 'demoapp', 'category': 'customer-name'},
+                                    {'find': 'repo [a-z-]+/frostline', 'replace': 'repo acmeapp-public/frostline', 'category': 'repo'},
+                                    {'find': 'public', 'replace': 'open', 'category': 'repo'}])
+        self.write('pub/AcmeApp-notes.txt', 'ran on box-7 for AcmeApp; repo private-one/frostline; public\n')
+        self.commit('two rules in a row')
+        code, r = self.run_export('pub/\n', rules)
+        self.assertEqual(code, 0, r['transform']['findings'])
+        self.assertEqual((self.root / 'out/pub/demoapp-notes.txt').read_text(), 'ran on lab-7 for demoapp; repo acmeapp-public/frostline; open\n')
+
+    def test_a_stale_rule_fails_the_transform(self):
+        rules = self.rules(drop=[{'glob': 'pub/customer/', 'category': 'customer-data'}, {'glob': 'pub/gone/', 'category': 'x'}])
+        _, r = self.run_export('pub/\n', rules)
+        self.assertEqual(r['transform']['status'], 'FAIL')
+        self.assertIn('stale drop rule', r['transform']['findings'][0]['what'])
+
+    def test_a_replacement_that_the_gate_refuses_is_refused_up_front(self):
+        rules = self.rules(rewrite=[{'find': 'box-7', 'replace': 'acmeapp-7', 'category': 'host'}])
+        self.assertEqual(self.export('pub/\n', ['--report', '--words', rules]), 2)
+
+    def test_a_rule_with_leading_flags_works_and_a_rule_that_cannot_combine_is_refused(self):
+        rules = self.rules(rewrite=[{'find': 'box-([0-9]+)', 'replace': r'lab-\1', 'category': 'host'},
+                                    {'find': '(?is)acmeapp', 'replace': 'demoapp', 'category': 'customer-name'}])
+        code, r = self.run_export('pub/\n', rules)
+        self.assertEqual(code, 0, r['transform']['findings'])
+        self.assertEqual(r['scrub']['status'], 'PASS', r['scrub']['findings'])
+        rules = self.rules(rewrite=[{'find': 'box(?i)-7', 'replace': 'lab-7', 'category': 'host'}])
+        self.assertEqual(self.export('pub/\n', ['--report', '--words', rules]), 2)
+
+    def test_what_no_rule_covers_is_still_refused_by_the_gate(self):
+        rules = self.rules(rewrite=[{'find': 'box-([0-9]+)', 'replace': r'lab-\1', 'category': 'host'}])
+        _, r = self.run_export('pub/\n', rules)
+        self.assertEqual(r['scrub']['status'], 'FAIL')
+
+    def test_a_pin_of_a_rewritten_file_is_re_pinned(self):
+        import hashlib
+        before = (self.repo / 'pub/AcmeApp-notes.txt').read_bytes()
+        self.write('pub/pins.json', json.dumps({'notes': hashlib.sha256(before).hexdigest()}))
+        self.commit('pins')
+        _, r = self.run_export('pub/\n', self.rules())
+        after = (self.root / 'out/pub/demoapp-notes.txt').read_bytes()
+        self.assertEqual(json.loads((self.root / 'out/pub/pins.json').read_text())['notes'], hashlib.sha256(after).hexdigest())
+        self.assertEqual(r['transform']['extra']['repin_files'], 1)
+
+    def recipe(self, doc):
+        self.write('pub/core.json', json.dumps(doc, indent=2) + '\n')
+        self.commit('recipe')
+
+    def test_an_unpin_removes_the_pins_of_tracked_files_the_export_leaves_out(self):
+        self.recipe({'sources': {'a.txt': 'a' * 64, 'customer/tree.json': 'b' * 64, 'lab-made.txt': 'c' * 64},
+                     'notes': {'secret-notes.txt': 'd' * 64}, 'other': {'secret-notes.txt': 'e' * 64}})
+        rules = self.rules(unpin=[{'file': 'pub/core.json', 'roots': {'sources': 'pub/', 'notes': 'private/'}}])
+        _, r = self.run_export('pub/\n', rules)
+        self.assertEqual(r['transform']['status'], 'PASS', r['transform']['findings'])
+        # the dropped file and the file the whitelist leaves out lose their pins; a file REF does not track (made on a lab
+        # before a seal) keeps its pin, and a key no rule names is left as it is
+        self.assertEqual(json.loads((self.root / 'out/pub/core.json').read_text()),
+                         {'sources': {'a.txt': 'a' * 64, 'lab-made.txt': 'c' * 64}, 'notes': {}, 'other': {'secret-notes.txt': 'e' * 64}})
+        self.assertEqual(r['transform']['extra']['unpinned'], {'pub/core.json': ['private/secret-notes.txt', 'pub/customer/tree.json']})
+
+    def test_an_unpin_that_removes_nothing_or_names_a_recipe_that_is_not_exported_is_stale(self):
+        self.recipe({'sources': {'a.txt': 'a' * 64}})
+        for f in ('pub/core.json', 'private/core.json'):
+            _, r = self.run_export('pub/\n', self.rules(unpin=[{'file': f, 'roots': {'sources': 'pub/'}}]))
+            self.assertEqual(r['transform']['status'], 'FAIL', f)
+            self.assertIn('stale unpin rule', r['transform']['findings'][0]['what'])
+
+    def test_an_unpin_refuses_a_recipe_it_could_not_write_back_in_the_same_form(self):
+        self.write('pub/core.json', json.dumps({'sources': {'a.txt': 'a' * 64}}) + '\n')
+        self.commit('one-line recipe')
+        self.assertEqual(self.export('pub/\n', ['--report', '--words', self.rules(unpin=[{'file': 'pub/core.json', 'roots': {'sources': 'pub/'}}])]), 2)
+
+    def test_words_inside_a_gzip_member_are_found(self):
+        import gzip as gz
+        self.write('pub/log.gz', gz.compress(b'crash on box-9\n', mtime=0))
+        self.commit('gz')
+        _, r = self.run_export('pub/\n', self.rules())
+        self.assertEqual(r['scrub']['status'], 'FAIL')
+        self.assertIn('pub/log.gz!gunzip', [f['path'] for f in r['scrub']['findings']])
+
+    def test_the_same_ref_and_rules_give_the_same_commit(self):
+        rules = self.rules()
+        self.run_export('pub/\n', rules, out='one')
+        self.run_export('pub/\n', rules, out='two')
+        self.assertEqual(git(self.root / 'one', 'rev-parse', 'HEAD'), git(self.root / 'two', 'rev-parse', 'HEAD'))
+
+    def test_author_is_a_placeholder_unless_given(self):
+        self.run_export('pub/\n', self.rules(), out='one')
+        self.assertEqual(git(self.root / 'one', 'log', '-1', '--format=%an <%ae>').decode().strip(), '%s <%s>' % ex.AUTHOR)
+        self.run_export('pub/\n', self.rules(), out='two', extra=['--author', 'Root Name <root@frostline.invalid>'])
+        self.assertEqual(git(self.root / 'two', 'log', '-1', '--format=%an <%ae>').decode().strip(), 'Root Name <root@frostline.invalid>')
+
+
 class TestLabel(Fixture):
     def manifest(self, out='out'):
         return json.loads((self.root / out / ex.MANIFEST).read_text())
@@ -433,7 +590,7 @@ class TestStrictFinish(Fixture):
         committed = git(out, 'show', 'HEAD:' + ex.MANIFEST).decode()
         self.assertEqual(committed, (out / ex.MANIFEST).read_text())                                    # the manifest in the commit is the final one
         man = json.loads(committed)
-        self.assertEqual(man['checks'], {n: 'PASS' for n in ('paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')})
+        self.assertEqual(man['checks'], {n: 'PASS' for n in ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')})
         rep = json.loads((self.root / 'out.json').read_text())
         self.assertEqual([c['check'] for c in rep['checks']][-1], 'repo')                                 # the repository check ran last
         self.assertTrue(rep['passed'])
@@ -450,10 +607,10 @@ class TestStrictFinish(Fixture):
 
 
 class TestFindingsAndEmails(Fixture):
-    def secrets(self, files, reviewed=None, emails=''):
+    def secrets(self, files, reviewed=None, emails='', key_material=None):
         e = self.root / 'emails'
         e.write_text(emails)
-        return ex.check_secrets(self.root, files, str(e), str(self.root / 'no-scanners'), reviewed)
+        return ex.check_secrets(self.root, files, str(e), str(self.root / 'no-scanners'), reviewed, key_material)
 
     def test_reserved_names_need_no_entry_and_real_looking_ones_do(self):
         body = b' '.join(a.encode() for a in ('a@example.com', 'b@sub.example.org', 'c@x.example.net', 'd@host.invalid', 'e@a.b.test',
@@ -490,6 +647,98 @@ class TestFindingsAndEmails(Fixture):
         with mock.patch.object(ex, 'find_scanner', return_value=(None, 'not here')):
             r = self.secrets({'f.txt': b'nothing\n'}, reviewed)
         self.assertFalse([f for f in r['findings'] if f['rule'] == 'stale-review'])
+
+    def test_embedded_private_keys_are_found_however_they_are_wrapped_and_public_der_is_not(self):
+        keys = {'pkcs1-rsa': der_key('pkcs1-rsa'), 'pkcs8': der_key('pkcs8'), 'pkcs8-encrypted': der_key('pkcs8-encrypted'),
+                'sec1-ec': der_key('sec1-ec'), 'pkcs12': der_key('pkcs12')}
+        self.assertEqual([k for _, k, _ in ex.embedded_keys(base64.b64encode(der_key('pkcs8-dsa')))], ['pkcs8'])
+        for kind, key in keys.items():
+            b64 = base64.b64encode(key).decode()
+            lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+            wrapped = {'raw': key, 'swift': ('let k = """\n%s\n"""\n' % '\n'.join(lines)).encode(),
+                       'json': json.dumps({'k': '\n'.join(lines)}).encode(), 'one line': ('k = "%s"' % b64).encode()}
+            for how, data in wrapped.items():
+                with self.subTest(kind=kind, how=how):
+                    self.assertEqual([k for _, k, _ in ex.embedded_keys(data)], [kind])
+        # the escapes and joins writers use, a word before the key, BER's indefinite length, PKCS#8 version 2
+        b64 = base64.b64encode(keys['pkcs8']).decode()
+        lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+        for how, text in {'crlf escapes': '{"k": "%s"}' % '\\r\\n'.join(lines),
+                          'slash escapes': '{"k": "%s"}' % '\\n'.join(lines).replace('/', '\\/'),
+                          'unicode escapes': '{"k": "%s"}' % '\\n'.join(lines).replace('=', '\\u003d').replace('+', '\\u002b'),
+                          'joined literals': 'let k = "%s"' % '" +\n    "'.join(lines),
+                          'adjacent literals': 'k = ("%s")' % '"\n     "'.join(lines),
+                          'a word before it': '# Mock key\n%s\n' % '\n'.join(lines),
+                          'after an equals sign': 'KEY=%s\n' % b64,
+                          'objc literals': 'NSString *k = @"%s";' % '"\n    @"'.join(lines),
+                          'bytes literals': 'k = (b"%s")' % '"\n     b"'.join(lines),
+                          'backslash continuations': 'k="%s"' % '\\\n'.join(lines),
+                          'continued literals': 'k = "%s"' % '" \\\n    "'.join(lines),
+                          'prefixed literals': 'k = (rb"%s")' % '"\n     rb"'.join(lines)}.items():
+            with self.subTest(how=how):
+                self.assertEqual([k for _, k, _ in ex.embedded_keys(text.encode())], ['pkcs8'])
+        two = 'KEY1=%s\nKEY2=%s\n' % (b64, base64.b64encode(keys['sec1-ec']).decode())   # one run, two keys
+        self.assertEqual([k for _, k, _ in ex.embedded_keys(two.encode())], ['pkcs8', 'sec1-ec'])
+        tsq = der(0x30, der(2, b'\1') + der(0x30, der(0x30, der(0x06, bytes.fromhex('608648016503040201'))) + der(4, os.urandom(32))))
+        self.assertEqual(ex.embedded_keys(tsq), [])     # an RFC 3161 TimeStampReq: version 1, then a SEQUENCE that is no key's
+        store = keys['pkcs12']
+        ber = b'\x30\x80' + store[2 + (store[1] & 0x7f if store[1] > 0x80 else 0):] + b'\0\0'   # the same store, outer length indefinite
+        self.assertEqual([k for _, k, _ in ex.embedded_keys(ber)], ['pkcs12'])
+        self.assertEqual([k for _, k, _ in ex.embedded_keys(base64.b64encode(ber))], ['pkcs12'])
+        v2 = der(0x30, der(2, b'\1') + der(0x30, der(0x06, bytes.fromhex('2b6570'))) + der(4, os.urandom(34)) + der(0x81, os.urandom(33)))
+        self.assertEqual([k for _, k, _ in ex.embedded_keys(base64.b64encode(v2))], ['pkcs8'])
+        cert = der(0x30, der(0x30, der(0xa0, b'\x02\x01\x02') + der(0x02, b'\x01') + os.urandom(120)) + os.urandom(64))
+        stub = keys['pkcs1-rsa'][:60]            # a header that promises more than is there ("MIIEowIBAAKCAQEAxxxx...")
+        for data in (cert, base64.b64encode(cert), base64.b64encode(stub)):
+            self.assertEqual(ex.embedded_keys(data), [])
+
+    def test_the_key_scan_is_linear_on_long_blank_runs_after_a_quote(self):
+        import time
+        start = time.monotonic()
+        ex.embedded_keys(b'a"' + b'\n' * 400_000 + b'x')
+        ex.embedded_keys((b'a" ' + b' ' * 50 + b'+\n') * 20_000)
+        self.assertLess(time.monotonic() - start, 5)    # with a quadratic join the first alone took about 18 minutes
+
+    def test_an_embedded_key_ships_only_by_its_exact_path_and_hash(self):
+        text = b'let k = "%s"\n' % base64.b64encode(der_key('pkcs12'))
+        (_, _, digest), = ex.embedded_keys(text)
+        allow = {('app/Fixture.swift', digest): 'a test-only loopback identity'}
+        r = self.secrets({'app/Fixture.swift': text}, key_material=allow)
+        self.assertEqual(r['findings'], [])
+        self.assertNotIn(base64.b64encode(der_key('pkcs12')).decode()[:40], json.dumps(r))
+        # the same key in another file, or another key in that file, is refused
+        r = self.secrets({'app/Fixture.swift': text, 'app/Other.swift': text}, key_material=allow)
+        self.assertEqual([(f['path'], f['rule']) for f in r['findings']], [('app/Other.swift', 'embedded-key')])
+        other = b'let k = "%s"\n' % base64.b64encode(der_key('pkcs12'))
+        r = self.secrets({'app/Fixture.swift': other}, key_material=allow)
+        self.assertEqual(sorted(f['rule'] for f in r['findings']), ['embedded-key', 'stale-key-material'])
+        # a FINDINGS-REVIEWED line by value does not accept a key, and is itself reported as matching nothing
+        reviewed = ex.load_reviewed('own embedded-key %s reviewed by value\n' % digest)
+        r = self.secrets({'app/Fixture.swift': text}, reviewed)
+        self.assertEqual(sorted(f['rule'] for f in r['findings']), ['embedded-key', 'stale-review'])
+
+    def test_a_reviewed_bare_header_does_not_cover_a_key_written_with_json_escapes(self):
+        header, end = b'-----BEGIN ' + b'PRIVATE KEY-----', '-----END ' + 'PRIVATE KEY-----'   # in pieces: no scanner pairs them here
+        (bare,) = [f for f in self.secrets({'h.txt': header + b'\n'})['findings'] if f['rule'] == 'private-key-header']
+        reviewed = ex.load_reviewed('own private-key-header %s a bare header in a redaction test\n' % bare['sha256'])
+        body = base64.b64encode(der_key('pkcs8')).decode()
+        escaped = '\\n'.join(body[i:i + 64] for i in range(0, len(body), 64))
+        account = ('{"type": "service_account", "private_key": "%s\\n%s\\n%s\\n"}' % (header.decode(), escaped, end)).encode()
+        rules = sorted(f['rule'] for f in self.secrets({'sa.json': account, 'h.txt': header + b'\n'}, reviewed)['findings'])
+        self.assertEqual(rules, ['embedded-key', 'private-key-header'])
+        # a bare header is reviewed for its file only: the same header in another file is a finding again
+        rules = [f['rule'] for f in self.secrets({'h.txt': header + b'\n' + header + b'\n'}, reviewed)['findings']]
+        self.assertEqual(sorted(rules), ['private-key-header', 'private-key-header', 'stale-review'])   # one header more
+        found = self.secrets({'other.txt': header + b'\n'}, reviewed)['findings']
+        self.assertEqual(sorted((f['path'], f['rule']) for f in found),
+                         [('canon/ci/export/FINDINGS-REVIEWED', 'stale-review'), ('other.txt', 'private-key-header')])
+
+    def test_a_key_material_rule_needs_an_exact_path_a_hash_and_a_why(self):
+        good = {'path': 'app/Fixture.swift', 'sha256': '0' * 64, 'why': 'test only'}
+        self.assertEqual(ex.Spec({'key_material': [good]}, None).key_material, {('app/Fixture.swift', '0' * 64): 'test only'})
+        for bad in (dict(good, path='app/*.swift'), dict(good, path='app/'), dict(good, sha256='abc'), dict(good, why=' '), {}):
+            with self.subTest(bad=bad), self.assertRaises(ex.Refuse):
+                ex.Spec({'key_material': [bad]}, None)
 
     def test_a_malformed_review_line_is_refused(self):
         for bad in ('own rule nothex reason\n', 'own rule\n', 'own github-token %s\n' % ('0' * 64)):

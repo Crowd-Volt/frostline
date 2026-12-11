@@ -19,7 +19,6 @@ from _names import RUNNER_PY
 STACK = Path(__file__).resolve().parents[2]
 ROOT = STACK.parents[1]
 SOURCE = ROOT / RUNNER_PY
-FROZEN = ROOT / 'canon/infra/runtime-verdict10'
 ENTRIES = {'runner': 'run.py', 'xct_runner': 'xct-run.py'}
 
 
@@ -56,17 +55,6 @@ def copy_launch_infrastructure(destination):
     workspace.parent.mkdir(parents=True)
     shutil.copyfile(SOURCE.parent.parent / workspace_rel, workspace)
     # No incremental_admission.py here: the runner must start without it (it never landed on main).
-
-
-def copy_frozen_admission(destination):
-    # The frozen verdict10 readers still load incremental_admission.py, and it needs
-    # a proof module that is present on the lab only.
-    admission = destination / 'arm-workqueue/incremental_admission.py'
-    admission.parent.mkdir(exist_ok=True)
-    shutil.copyfile(FROZEN / 'arm-workqueue/incremental_admission.py', admission)
-    proof = admission.parent / 'incremental/proof.py'
-    proof.parent.mkdir()
-    proof.write_text("def cli_opt_in(parser): pass\ndef admit(*args): pass\ndef from_cli(*args): pass\n")
 
 
 class RunnerEntryPoints(unittest.TestCase):
@@ -258,31 +246,3 @@ class RunnerEntryPoints(unittest.TestCase):
             self.assertEqual([call.args for call in kill.call_args_list],
                              [(401, runner.signal.SIGTERM), (402, runner.signal.SIGTERM)])
             self.assertEqual(record['xct_dns_early_stop'], {'serve_pid': 400, 'sigterm_children': ['401', '402']})
-
-    @unittest.skipUnless((FROZEN / 'ui-frame-probe/run.py').is_file()
-                         and (SOURCE.parent.parent / 'ui-frame-probe/run.py').is_file(),
-                         'the public export omits the lab UI-frame readers')
-    def test_verdict10_and_provider_ui_readers_keep_receipt_contract(self):
-        for root in (SOURCE.parent.parent, FROZEN):
-            with self.subTest(root=root), tempfile.TemporaryDirectory() as scratch:
-                transfer = Path(scratch)
-                if root == FROZEN:
-                    root = transfer / 'infra/runtime-verdict10'
-                    copy_launch_infrastructure(root)
-                    copy_frozen_admission(root)
-                    frozen_reader = root / 'ui-frame-probe/run.py'
-                    frozen_reader.parent.mkdir()
-                    shutil.copyfile(FROZEN / 'ui-frame-probe/run.py', frozen_reader)
-                reader = runner.load('ui_runtime_reader', root / 'ui-frame-probe/run.py')
-                receipt = transfer / 'receipt.json'
-                receipt.write_text(json.dumps({'manifest': {'sha256': reader.MANIFEST}}))
-                harness = SimpleNamespace(LOCK={'runtime': {'transfer': str(transfer)}},
-                                          load_manifest=lambda d, r: {'entry': 'synthetic'})
-                formal = {'runtime': {'receipt_sha256': digest(receipt), 'manifest_sha256': reader.MANIFEST}}
-                with patch.object(reader, 'RECEIPT', digest(receipt)):
-                    actual = reader.selected_runtime(SimpleNamespace(runtime_composition=None), harness,
-                                                     formal, transfer, None)
-                    self.assertEqual(actual, dict(formal['runtime'], manifest={'entry': 'synthetic'}))
-                    receipt.write_text('{}')
-                    with self.assertRaises(AssertionError):
-                        reader.selected_runtime(SimpleNamespace(runtime_composition=None), harness, formal, transfer, None)

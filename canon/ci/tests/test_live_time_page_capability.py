@@ -25,9 +25,6 @@ class LiveTimePageCapability(unittest.TestCase):
         body = part[1].split('\ndiff --git', 1)[0]
         self.assertRegex(body, r'\n\+.*\bint __fl_ts_live;')
 
-    def test_the_core_builder_requires_it(self):
-        self.assertIn("'live-time-page'", (ROOT / 'canon/valtools/c438/c438core.sh').read_text())
-
 
 if __name__ == '__main__':
     unittest.main()

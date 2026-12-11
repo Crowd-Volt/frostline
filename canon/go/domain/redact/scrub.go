@@ -56,6 +56,10 @@ const (
 	userinfoSlot = 12
 )
 
+// internalName is the launcher's folder name, which logs carry in paths; a scrubbed line shows "launch" in its place. The
+// recorded oracle (testdata/scrub_oracle.json) spells it {internal} and {Internal}, so a tree that renames it keeps the cases.
+const internalName = "demoapp-launch"
+
 var (
 	cookieHead = regexp.MustCompile(`\b[cC][oO][oO][kK][iI][eE]2?[` + asciiSpace + `]*:`)
 	userinfo   = regexp.MustCompile(`://([^` + asciiSpace + `/@:]{1,128}:[^` + asciiSpace + `/@]{1,256})@`)
@@ -65,7 +69,7 @@ var (
 	assignment = regexp.MustCompile(`(` + asciiAnyCase(keyNames) + `["']?[` + asciiSpace + `]*[:=][` + asciiSpace + `]*)("[^"]{1,128}"|'[^']{1,128}'|[^` + asciiSpace + `"'&,;}\]]{1,128})`)
 	email      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}`)
 	ipAddress  = regexp.MustCompile(`(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])`)
-	internal   = regexp.MustCompile(`(?i)demoapp-launch`)
+	internal   = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(internalName))
 )
 
 // asciiAnyCase is pattern with each of its small letters in either ASCII case. pattern has no letter inside a class or an escape.
@@ -136,7 +140,7 @@ func Scrub(data []byte, secrets [][]byte, redactIPEmail bool) []byte {
 		data = replaceIPs(data)
 	}
 	data = dropRests(more(data, low, folded, has))
-	if !has("demoapp-launch") {
+	if !has(internalName) {
 		return data
 	}
 	return internal.ReplaceAll(data, []byte("launch"))

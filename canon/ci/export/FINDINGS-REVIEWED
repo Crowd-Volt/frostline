@@ -3,9 +3,214 @@
 # A finding is accepted by the hash of its VALUE, never by its path: the same text anywhere is accepted, a changed text is refused
 # again, and a line that no current finding of a scanner that ran matches is itself a finding (remove it). The hash is in the
 # report's JSON (`sha256`); the value is never printed or stored. Read the value before you add a line.
+# One exception: a bare private-key or PGP header (no block after it) is hashed with its file's path and how many bare headers like
+# it the file has, so a reviewed one covers that file as it is: never a key whose body the block pattern cannot span, elsewhere or
+# added to that file.
 gitleaks generic-api-key cb490d339a985ed4bad0f79744df9123912a1f17e4490f60e55a3a19713d6ae4 the runtime image key `ios-26.5-23F77-arm64` (a version name, not a secret); the same text is in core.json, two tests and the setup default
 gitleaks generic-api-key 2b9be77178900ed654ad084db4313c2cddb3d4cd4b50b1550a2fd59de9e6a0d8 a sha256 of a fixture input in a hash table
-gitleaks generic-api-key b789a2698ce87c43118986e2bbead78bc34707d8cc142ddd8cc794d9a2bca5f5 a sha256 of a fixture input in a hash table
 gitleaks generic-api-key 0215aa5b61e237b80be055007b7e65ba3671f4f37624568c38c6d672be624531 a sha256 of a committed file in the recipe file table (it changes only when that file does)
 gitleaks generic-api-key 49f05889ceece19186eb1b4c3f184caff6882a9691c39791af852d0f144c37ea a sha256 of a committed file in the recipe file table (it changes only when that file does)
 gitleaks generic-api-key b198c38332cd05a622b5eb77180d2c3ce57a89cff4e0f75e03bef934e1097402 a sha256 of a committed file in the recipe file table (it changes only when that file does)
+# public-tree 12-11: the Go tree joined the export. Each value was read by a local triage (values never printed):
+own aws-key-id 1a5d44a2dca19669d72edf4c4f1c27c4c1ca4b4408fbb17f6ce4ad452d78ddb3 an AKIA test key with a fake marker in the value, in a redaction fixture
+own aws-key-id 457643f44d19aed85fd756aa50cc0cd6b57376d4e8f5a72f9f85972a522002a3 an AKIA test key with a fake marker in the value, in a redaction fixture
+own aws-key-id 743554670c6065b3f7f13ac4f07e392f977b3556ceb7457411633c454bcbece8 an AKIA test key with a fake marker in the value, in a redaction fixture
+own aws-key-id ba20eef0dcd2c4b8852c877160724cfc4f8e966d2e70bafaa8233af3a9314bf4 an AKIA test key with a fake marker in the value, in a redaction fixture
+own github-token 03aafb028d538b06c4341bf8cf2a692a3c6d1f36e34e0e0b376f407c6117a246 fails the GitHub token checksum: not an issued token (redaction fixture)
+own github-token 333d1694b15d732d1c87dfc24bc2c599494a4822b02f10536ea3b3b31cc3ca16 fails the GitHub token checksum: not an issued token (redaction fixture)
+own github-token f419886e26c74511ac3a28b1f9f8a7dff3ad6196518b8445d5b441c565b917e2 fails the GitHub token checksum: not an issued token (redaction fixture)
+own google-api-key b62246d9aec15541f0d79cbfbfac795626ae348908d2c86f1ab31b5ee4a707b2 a made-up AIza key (4 distinct characters) in a redaction oracle
+own jwt 76063ea328e351e4aee6899303adb27c18e1739753108bac98aa5c6b46175205 the jwt.io sample token (sub 1234567890) in a redaction fixture
+own private-key-header 1cba59eea2c6bbd857245a7d12b406fdc0fc8c33c43e9c866246f4863b1666b7 a PEM block whose body does not parse as a key (ssh-keygen -y, openssl pkey): redaction test
+own private-key-header 6230a1981e18ca49327de93b531a0199469d08cd269fd5f2b9dc012e372aca9e a PEM block whose body does not parse as a key (ssh-keygen -y, openssl pkey): redaction test
+own private-key-header ce721cf770d08f0751749b60b2bb1c9dfa7d85fa7bf7f341cc63b7e580d6079b a PEM block whose body does not parse as a key (ssh-keygen -y, openssl pkey): redaction test
+own sk-key 29e70ccd2f30f433ba82156e3b9ad5cc04502b9bb9eeb9fad8484c7807c20287 a made-up sk- key (repeated or marked characters) in a redaction oracle
+own sk-key 35d63b91b2aeb2b0ddae1f3b3611f2af6562e847c895f7cd1599dcb58f997261 a made-up sk- key (repeated or marked characters) in a redaction oracle
+own sk-key 7e5400d08af1a79400d0df020d076551686fda1910a49f6716e8d5aff119e35b a made-up sk- key (repeated or marked characters) in a redaction oracle
+own sk-key a6d3564e7231d3bb656db05ecb9e32d3ac76a02fab8794fb90ee85f7345e25cd a made-up sk- key (repeated or marked characters) in a redaction oracle
+own slack-token 429bad160f2d04a03c9bcbd84cb387bb7e9721e94fa6ab8f4e6aaaf97d9e983f a made-up xox token with a fake marker, in a redaction fixture
+own slack-token 6b8aab8b520dc9f67e56c199f1bc0e72f749938809838f2ef45098e8a485bbec a made-up xox token with a fake marker, in a redaction fixture
+own slack-token 7828319d7ebcfa2a8e72abdeb92f2dee2748124737a3ac37cb9feccbeba6f8d2 a made-up xox token with a fake marker, in a redaction fixture
+# public-tree 12-11: gitleaks 8.30.1 and trufflehog 3.99.9 findings on the export with the Go tree; values read locally, never printed:
+gitleaks aws-access-token 457643f44d19aed85fd756aa50cc0cd6b57376d4e8f5a72f9f85972a522002a3 a fake marker in the value; test fixture
+gitleaks generic-api-key 1fc04aae4c0759fbe7e340318ff300e9e02cb92dfb6198f6468d9b9891f8b149 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key 85f1e6c826826c08df1605ed3312104250c96d50887f4ee8c1f78d53c91b54e6 a hex digest (a pin or an id), not a credential
+gitleaks generic-api-key 80ec32326f27cb1a21a7b78d94783bd25ef2c9c0794f7774af65a430e3b351be a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks private-key 33519e5217bf9f14c197e492a989b9150f18a1cd0b94769a31f2b3d2b4130709 a fake marker in the value; test fixture
+gitleaks private-key ce721cf770d08f0751749b60b2bb1c9dfa7d85fa7bf7f341cc63b7e580d6079b a fake marker in the value; test fixture
+gitleaks github-pat 9ea75c2d7d83162623d38f9e551ff27d420e6b1d6b7541471c6994ffa90c1dcf a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key 333d1694b15d732d1c87dfc24bc2c599494a4822b02f10536ea3b3b31cc3ca16 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks jwt 76063ea328e351e4aee6899303adb27c18e1739753108bac98aa5c6b46175205 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks private-key ea24426c0f40f788b2bca6709f59f2693d13a1d852f505ca6d94d7fd629d9200 a fake marker in the value; test fixture
+gitleaks generic-api-key d55b9bf984bd253ab11d3c4f795b48ca38bfa66c73182f8c4360bead4b7bc18e a fake marker in the value; test fixture
+gitleaks generic-api-key 9f9f5111f7b27a781f1f1ddde5ebc2dd2b796bfc7365c9c28b548e564176929f a fake marker in the value; test fixture
+gitleaks private-key 7b9700d2484364cc057c9468b7846eb8d873d7e83b4728377d98cad03e8758d2 a fake marker in the value; test fixture
+gitleaks generic-api-key 76a1d8e8875db977192b6c3f63ac841bafdbce7ce563362e1256dd4ed232bc50 a hex digest (a pin or an id), not a credential
+gitleaks generic-api-key f6cf312c80906305685146ca16c9554cce6c8e6541dd12fdd50ac76340958a31 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key 15cef4b629cc2d07a4563df9516739d4c8d6097eb283e5260fd59299a3c99c56 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key 3bc79f17d9c184f7b162a532aa82d023ac666caa69f1678c089c8dae2dbfb53e a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key 905b0ba9b608469bf8f0ec09e4c7daa15bfe67d063b43cc8d38069aa02a88b15 a fake marker in the value; test fixture
+gitleaks private-key 1922213e806d2dec200a22e238306621fb838db4336ecf643ff0b2c2ca600bfc a fake marker in the value; test fixture
+gitleaks private-key 89294e092996518d28488e25a4b988cf985c9486d9ef99e6ed9a7ee85dcc5a05 a fake marker in the value; test fixture
+gitleaks private-key 8ec19e9e5d59bb115eb4e3b6c0ebf912ec431c01fabf3e0f6fd226b1bfe8aa68 a fake marker in the value; test fixture
+gitleaks private-key 177d6729dd16934b07ad6d2db100ffd223e72e215c0f50caaac91e0870f23aa5 a fake marker in the value; test fixture
+gitleaks private-key e93cc408da50b96b85daad79eabd8fae88e50656158a44bd693e96531b43e516 a fake marker in the value; test fixture
+gitleaks private-key 36e17396b04fc856a47935a6c15ab1e3bce5efe5caaba12545276ebf7fa1dd86 a fake marker in the value; test fixture
+gitleaks private-key c00a7f92b26f9ca59cb8109c3c1a86fd11010ef910adc27914fb453568395d3b a fake marker in the value; test fixture
+gitleaks private-key 1b4c1a7a899ae0cb87a10a197b9a6986dbd2706e10bc3df20a014cd9e9de2ab2 a fake marker in the value; test fixture
+gitleaks private-key d0bf9ae37c1369b97b5248c6827024c28ded9e8aa9daef9550e17519e7a046e6 a fake marker in the value; test fixture
+gitleaks private-key dcc350215f5e7a09f623cf488a6737a6e9af9ca7e6f52b04fc4f6fedfc5b5815 a fake marker in the value; test fixture
+gitleaks private-key 94e03a1a4877f812305e5e9b4c37e4ee9efaa6cb16c89929009dc0b93e52edfe a fake marker in the value; test fixture
+gitleaks aws-access-token ba20eef0dcd2c4b8852c877160724cfc4f8e966d2e70bafaa8233af3a9314bf4 a fake marker in the value; test fixture
+gitleaks private-key 459f27ba3dd6eb16d3007998fd6386f043969be7a757557b6c7bb6142501b553 a fake marker in the value; test fixture
+gitleaks private-key cb0aef095404815b7d16a3c741d778b1b22c38ce299682b5be9428332b7b8ed7 a fake marker in the value; test fixture
+gitleaks private-key a6efe0fe5f38982d2bd7859bcf5152bdec92e8ab00015339606ca78c3667eb8d a fake marker in the value; test fixture
+gitleaks private-key f086737f86e18544335878fea3f3a15845f781be8c72b75ef69e6907abad3fba a fake marker in the value; test fixture
+gitleaks private-key f4ef6c02d79fd89b304c75e05b77de9a92456b0869e3c6b514520330d9e7994f a fake marker in the value; test fixture
+gitleaks generic-api-key f9d91f7c14069d92579ce095946652fe96d09efdf6f6863c579e504ff4112c62 a fake marker in the value; test fixture
+gitleaks generic-api-key 2f7f9dd74c9879c0f21e21320328cbd1a5c9142809faaeb807a732f2b7e519b3 a fake marker in the value; test fixture
+gitleaks private-key db69b9d6c3b8f9a187d5d8b61eed1f21b01631c2af558ebf78769007da6ec1d3 a fake marker in the value; test fixture
+gitleaks private-key d03da8ec1b7a3392bb09ad38d305b4a86c3984a47d2cf5b5e034fb8a816631ee a fake marker in the value; test fixture
+gitleaks private-key 5e0e0f4d6c385b27e57cbf71c349a66104ffbd5f83dcf10ee7e7b6eb10ad4e21 a fake marker in the value; test fixture
+gitleaks generic-api-key 5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720 a hex digest (a pin or an id), not a credential
+gitleaks private-key 3a760d5b3ac48a3891bcebbeef03437912dead666f3f527ef4dca7c142a2009e a fake marker in the value; test fixture
+gitleaks generic-api-key 29e70ccd2f30f433ba82156e3b9ad5cc04502b9bb9eeb9fad8484c7807c20287 a fake marker in the value; test fixture
+gitleaks private-key a35143b0bbb4228c382bd6873a4c56e8e9ccbab8639c55b89a08f9868eff8d73 a fake marker in the value; test fixture
+gitleaks generic-api-key ebfe8c63715446ee4f80bccebb4a6801fb77b3a01023e85d76cad00b28ac63f3 a fake marker in the value; test fixture
+gitleaks private-key 6cdaaf3657559dfd432a47a584764ef8d7876063f95a4f45dd3abac1e49b1bba a fake marker in the value; test fixture
+gitleaks private-key b67674c202755c445bc34603f6c666911f0bb2a207979eda738c902e1e7b86d2 a fake marker in the value; test fixture
+gitleaks generic-api-key aaf9bb73f995c35c51e87003641278c7a9d6590c267a30f6af647007f53b0d82 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+gitleaks jwt-base64 01ee1e2c514e7ada8eb2a13ca370abb7c8003e962d450a9e03a558a02577942e a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks gcp-api-key af5111caa390965cfbe4273c4c63bb60502fb7f56dc20898ac832b855c57d440 a fake marker in the value; test fixture
+gitleaks slack-webhook-url bcce764516a1b7763e9e4734ded7e45a1baa79b6b0e198d8fe5e3d401fc2436e a fake marker in the value; test fixture
+gitleaks jwt 7c5b0229189828de2e99ca33b64d64b3430252dcfbf4b55a344f5cfdb1d1f1b1 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks private-key e28349ac95a9a6f984814ad8020238157201d65207e0d0693702e193fe98cf7b a fake marker in the value; test fixture
+gitleaks private-key 487017eb273e3ba6ee5b2cfc1df9d3258db4c1ccb099c019dece6cfd77c5a4e2 a fake marker in the value; test fixture
+gitleaks private-key 3105c96a89955d87e37027834d8a986e9faa6f5e95f6a530c3b87a036b544a4d a fake marker in the value; test fixture
+gitleaks stripe-access-token a624b111728c05b2a9b38fc54457af6581ae45958de7fdb5683ed04998832c92 a fake marker in the value; test fixture
+gitleaks stripe-access-token 8939df6776e10a2ba378d25783831040530b82c03e755befd003ffb4af526a81 a fake marker in the value; test fixture
+gitleaks gitlab-pat 6ad116e55f792b8e3f0ec9422687c1492c8421ca24bb7dc5452e7d21997a46fb a fake marker in the value; test fixture
+gitleaks github-pat e2cacc1dfe8de03279576cbd4d68b952c0a27d9463c8a7769f2622fa64e3df4d a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks aws-access-token e1de2469408636f0ce20ad2b1b33e1be3f903261377ea0189615b936fe397df6 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key 1e3b491c1f9fbc45182e07a020a54d7c7b72aac1e762b749afd08682763432ae a fake marker in the value; test fixture
+gitleaks private-key ea39423d1b3d005570a6d1098c705cfacbb90f215a3415a359f72adac8afc80b a fake marker in the value; test fixture
+gitleaks generic-api-key bc3cef4dab0e133169d2c54c735dc62716567854f6aa96b82d23e966459d3182 a hex digest (a pin or an id), not a credential
+gitleaks generic-api-key a480ad4384dd283f890401913f1bca894099b7dd564f74626d7c12f3fb927b0a a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
+gitleaks generic-api-key ac2aa0251d6cc3ae422adf203d468d017e0890ebd434a36cd523ff91fe9c5e17 a fake marker in the value; test fixture
+gitleaks generic-api-key 6f52bfeba0bad4e386ceabaeaac3faf84c682f23741504ebc3bebc1400b18f14 a fake marker in the value; test fixture
+gitleaks private-key 4c2304767d522aa4379096de149da8d6230582c50749045196e035dfe0e4f21d a fake marker in the value; test fixture
+gitleaks private-key 4c84bca2130dda3de6275633ea7a995bb50db69975fac1663176ba576d8a1893 a fake marker in the value; test fixture
+gitleaks private-key ca28fe0a0fb3c5896c8680d3e5b855790cbb204da5c58a1e36d520a39012aa7a a fake marker in the value; test fixture
+gitleaks private-key 923626f3d348beb24566aff455ecdd15001f6c075f17a7608de1d239d1ed68a6 a fake marker in the value; test fixture
+gitleaks private-key 64e2e4caa60848e4c653659dfcb34ffef206fea62b9e6e0d82633841656f0c41 a fake marker in the value; test fixture
+gitleaks private-key bf286ce4ea4b78539dd80b641b2368dbbbceb651d298d0c28ef4710a6c6d2637 a fake marker in the value; test fixture
+gitleaks private-key 52584a3a2fe6c918b062c0f01b348166a29e2009e4200a2c9f607c4458d16431 a fake marker in the value; test fixture
+gitleaks private-key 62eb9ceb70e95c5db54d239775a54ab045b5452cbd2a24134d911b25abd53bca a fake marker in the value; test fixture
+gitleaks private-key d64b6e2e978020458968b21ec87e372d10ec09aef91f732a7b995e07a542a280 a fake marker in the value; test fixture
+gitleaks generic-api-key e94bda2cb587d0257efb269dcb9a4d6be0f2e7e930b38a2dc003093c632b2359 a fake marker in the value; test fixture
+gitleaks private-key 6228a11075cc7a4b97157e93e18fff11b52853a407575fe1525c4cc83ea03d9d a fake marker in the value; test fixture
+gitleaks private-key a152e6d971e6fa1660b61b56e04bbd43da6829eb758da45d713975c7ac4f8d59 a fake marker in the value; test fixture
+gitleaks private-key 3458df571f4bb0180de44a3000c25043f9d90ad19ab37ce1312f3ff57d3be5af a fake marker in the value; test fixture
+gitleaks private-key 9fb8aa391ad2f6b2d28bef0a602b8d28da83203ff5930ff503569d092895dd20 a fake marker in the value; test fixture
+gitleaks private-key c62ec72d8450f8f0452ca1cae420b175351862b45cb0a0cbfe5ab790458140ed a fake marker in the value; test fixture
+gitleaks private-key 9c3c8dedcdb4583f7e9740e25d788dddbc783cfe4adfc00c64a594579ec89d7c a fake marker in the value; test fixture
+gitleaks private-key 119a9c97263ecaa16973a19c7ee72a0886d6a395a953cf37462613d1bf7cd290 a fake marker in the value; test fixture
+gitleaks private-key b94cfb83fba5fd9a262c9ee6cbb3ddf620860a7d433cee1a250bd7bb6d4e8150 a fake marker in the value; test fixture
+gitleaks private-key ce12035ccbea68e9d263e941e35a3398929cc877e32e535db75224bc9720eb1e a fake marker in the value; test fixture
+gitleaks private-key 9af624cc00ebc456f5179bfb6251db76d6a5f59822d9a1c710a336bb7d9a3fd6 a fake marker in the value; test fixture
+gitleaks private-key d4994c3955d42447d54e1244b27ff01a9fc7de8f9fdd2e8c9b8852a88344431c a fake marker in the value; test fixture
+gitleaks private-key 1b1a51bf7785e9bee65be8d78d8862aa0f593f16dac3c78dc30396285758a165 a fake marker in the value; test fixture
+gitleaks private-key bd2eaa13671d8c56db58c9c00ffffdf8b38772fdd25bb06c1ea0f8f22857317c a fake marker in the value; test fixture
+gitleaks private-key 6c216db944b55e04ee4543486088e59c4020c593b3b7c00b78db2ec8497dc755 a fake marker in the value; test fixture
+gitleaks private-key 72be4861400fd38433fc6a33da111ea6677b10b9aee086c7a76510487579479a a fake marker in the value; test fixture
+gitleaks private-key d4bcf7211e731b75f2a2c08b8fbbfd4c75d586da87a6a8dcc26c287c01a3640b a fake marker in the value; test fixture
+gitleaks private-key 69d14a72805e6397e223acf5c9aac63d200d696976db25abf78b29e72ac2a0ec a fake marker in the value; test fixture
+gitleaks private-key f4b7e799ae3175e22b16be78166a42798274a380ace76248e7e02edf062af048 a fake marker in the value; test fixture
+gitleaks private-key 7ca60b593493541f906fbdcd3565d6da622db9031d81e589343c4fee41f36492 a fake marker in the value; test fixture
+gitleaks private-key fb43599a68e749f91d5cb19579348bc2c6764e6747b0b0d7056ef5396676ebe7 a fake marker in the value; test fixture
+gitleaks private-key 0202b28ed94ffa28911e882d41a5d7b2615c54a626746edb9170461bd90623df a fake marker in the value; test fixture
+gitleaks private-key c586aa70db6fddab67c40c5b3855f58180e7d7d1f6d853ee06801d22796c19a7 a fake marker in the value; test fixture
+gitleaks private-key 0ede7500658589e95a19705d779a30052d0289386cebd3262cd73b0e0d72dec7 a fake marker in the value; test fixture
+gitleaks private-key e1afe86d942b13d2e614d1e72c2b1f0e42d659ec0dd7d067d02e6d5d7b034d7c a fake marker in the value; test fixture
+gitleaks private-key 3e16fed798bf2767f69bc29c589540d4c63a86d60c70c0da339f2ee0bfb9f3a0 a fake marker in the value; test fixture
+gitleaks private-key b44d101da59d4e6050eacbc2d41209fe87427f75d5beb8f8d3361c201aea2c78 a fake marker in the value; test fixture
+gitleaks private-key 862c65430c95385a426c2f4f5db9c03dbd2ff7b84b7bcc08bc1e9f68c4094a03 a fake marker in the value; test fixture
+gitleaks private-key cd660aec03e4d3bd808bd4ac8c341ed1eb499690827ddfd1250a091d59252667 a fake marker in the value; test fixture
+gitleaks private-key fb95619397662db520b2baed5f8ed86c70968790f89fc329cf0ed8419fef2866 a fake marker in the value; test fixture
+gitleaks private-key 55cb8c4b9c41dd8f2d3871d3b827b66db9c564146fbb43fb6c1bca2479c7ef3f a fake marker in the value; test fixture
+gitleaks private-key 7f7ee36c0e7b386494b485b4dfa3d68816f4e20d0fcf63015c6f1ed37b916cad a fake marker in the value; test fixture
+gitleaks private-key f5b42fa88fb02f9da7e27862315f6c1bae05ffef7994fe0f0e570361769fd6e3 a fake marker in the value; test fixture
+gitleaks private-key cd6d35a306e68e6751d2ca3ad530001ce3e3c8102d1d7f080e2bc334fe1d07c0 a fake marker in the value; test fixture
+gitleaks private-key 693d286dbf9c4cd4d0f15926d3e3e154a0d3115a07d271ef4780556c6ae3d74c a fake marker in the value; test fixture
+gitleaks private-key c3140e935ceb6d08cd948c2a4fdad400fbc591eb6ff1e2c7062229d9b47d6cfd a fake marker in the value; test fixture
+gitleaks private-key 9b82ce5a5ceea514f686698ed0c2466c49bd8aa5ec44aa492a6f81fb0cc25681 a fake marker in the value; test fixture
+gitleaks private-key 2382a5a90502cdcc1aa361794ea7ea62c8abce76c978a0ad254f24a4d75b327a a fake marker in the value; test fixture
+gitleaks private-key fe9a027f1f75b6badab69366bb1d75dae4c515358e0221d047a26d6da9387ee9 a fake marker in the value; test fixture
+gitleaks private-key 2fc88360f145bcd41b800e25f712406b839725e01ad5c0ff764f0a0f062573b2 a fake marker in the value; test fixture
+gitleaks private-key c3deee49c396e78cf0092c16bb0e8c7cd99ca73de8afa6ddad1d8b428083e10b a fake marker in the value; test fixture
+gitleaks private-key 728b16ccdfc612ebd0be5811d4cdc733470f37075a0035100b9841dfc0981e0d a fake marker in the value; test fixture
+gitleaks private-key f033d855276e2603303b64aa47afbd02bf210cd8ec2ab4ef5ac599b453e58ac4 a fake marker in the value; test fixture
+gitleaks private-key 22f35a46a4e7ab2f1677a72fa2f98dd2e9834f3d6fe3ada4113a190bb81b2406 a fake marker in the value; test fixture
+gitleaks private-key 85c288d1c2320d3c4b904fb8b644eba3e1349387da39175d2abf32e419ebb78e a fake marker in the value; test fixture
+gitleaks private-key 53528dba9c24894b4912b5baa82fca5bf79820255105c38b25048ba8814bbe84 a fake marker in the value; test fixture
+gitleaks private-key 022dc24fad37070d76ddceb24a48ac81f8ea2345d6524b76bd94fdd6b62b01b8 a fake marker in the value; test fixture
+gitleaks private-key ec01669216a252ec27b1c8ff24e344ff55475499aab44943a91e39a186707fcf a fake marker in the value; test fixture
+gitleaks private-key 9b9888f58af42ce053a81347a8899d7354c50ae12b891540bdca0e853e0710e0 a fake marker in the value; test fixture
+gitleaks private-key 2bc10b61e0c945e57fcf0855a0b80f4c4e83ad469a9d9e2e795d844f81d2bede a fake marker in the value; test fixture
+gitleaks private-key 20bbb9e5106e4e1f77c533562f4e65f4f69d12123c5ce0cf5958a4dff3ba3c61 a fake marker in the value; test fixture
+gitleaks private-key 6040cdb80102c480e09c1058d5ba6f8d93d609778f9bc549aec7052d83c98acc a fake marker in the value; test fixture
+gitleaks private-key fbcaef8eb12f2b1e0b4d5f83fc69eb2b88cc9a68aa5f33957a63cc6c97f9f575 a fake marker in the value; test fixture
+gitleaks private-key b0795fd07cd4f950418a493262cda966d0b157276837fcbcbaf2bfde43ec6bf8 a fake marker in the value; test fixture
+gitleaks private-key 9e60d563902ec6275bee8c2ab23fc4fd035c806c5fce6cd79e19ac8a38a7bd3c a fake marker in the value; test fixture
+gitleaks private-key 96b958b59fad3848480aa7a655252ddbb3d7d86708476c98573affeeb6bf4365 a fake marker in the value; test fixture
+gitleaks private-key 70cca7cc723a35cdaa135efb017a09d83c071cf406c0366ea47297d2a009a093 a fake marker in the value; test fixture
+gitleaks private-key b0552b760df64e640185749d003c90ac30baad269f9e9ef91ab9eb68e1ae8c4a a fake marker in the value; test fixture
+trufflehog GoogleGeminiAPIKey 10e9550af2ade92ee325d3667b77a4a1362aeccdafbeab4a9f42220febb0d0e0 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog Github 333d1694b15d732d1c87dfc24bc2c599494a4822b02f10536ea3b3b31cc3ca16 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog URI 1231625e7e70c4e56347672932d37a1c35eff89051483b37cbd09f7b9c58337e read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog Postgres afa9e3905b1322f6f4865e3f1f6a1716b4adbb6037a6ce56dd7c4f67f4b3ecbe read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog SlackWebhook 1e3cad8a107181a3c0cdf1d1e3fc8b8b25b9a266ce9f770fd3183a76d228b827 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog URI a23582b5c34d9cdb560a2e631ce3e8a9edb3b26e79ec5753a26916e82445ff65 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog MongoDB 0da947a6f4dc6305a00343b1fa1658144410a18cbebd7ca5e058ebdea51d7d3c read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog Github e2cacc1dfe8de03279576cbd4d68b952c0a27d9463c8a7769f2622fa64e3df4d read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog Github a8b9ddfb66ab917e899f8d190196fae8b7c8a5689ceb16e0ca665b7dcf852e0f read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog URI 38befa79fac1ef6daf6c7abc7e9982b389283383344dc31c1e81602b581076f2 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog URI 051bb13e3b08d48ab0070d8aeaf1ca0eb8a28a0909e5531595585fa6f98da089 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog URI 69374bb679924de78d8ccaf6de3eeec26cd0313ef62123836c993db931ebc411 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+# public-tree 12-11: the PEM block pattern now spans JSON \n escapes, so these redaction-fixture blocks are whole blocks; none parses as a key:
+own private-key-header ca560afaf3ddad66c51fee101ce71adcf33725e91a439a3471365db0b2f40185 a PEM block written with \n escapes whose 3-character body does not parse as a key (openssl pkey, rsa): redaction fixture
+own private-key-header cc018da77ca03003cdfea2b45674f192c73adbc1887ca6397210e614a42a8e37 a PEM block written with \n escapes whose 4-character body does not parse as a key (openssl pkey, rsa): redaction fixture
+own private-key-header 1345dc3bf5a687a12caa218877f96451a58feaf58a3771b3f950d0c41e320635 a PEM block written with \n escapes whose 14-character body does not parse as a key (openssl pkey, rsa): redaction fixture
+own private-key-header e4715edd48961a1941736dab3498d0a2b815be25cb29b95df10eedeb1e3682ba a PEM block written with \n escapes whose 23-character body does not parse as a key (openssl pkey, rsa): redaction fixture
+own private-key-header a4cecfeb33435ad1c8fec0e9342f072e62efdcc664eb64d50f798deca607f885 a PEM block written with \n escapes whose 120-character body does not parse as a key (openssl pkey, rsa): redaction fixture
+# public-tree 12-11 (review 2641): bare private-key and PGP headers, each hashed with its file and how many bare headers like it
+# the file has; the next 20 kB after each (escapes undone) holds no base64 that openssl (pkey, rsa, pkcs12) or gpg reads as a key.
+# A block now stops at the next marker, so one block's text changed; its body does not parse as a key either:
+own private-key-header 1cd568142deab9a983b86963ec1907f5e4ecda9e08a3eb680c468d5b0964fbea 1 bare `BEGIN EC PRIVATE KEY` with no key after them in canon/go/adapters/autopsy/testdata/cases/redact-pem-inline/state/run-001/stderr.log (redaction test)
+own private-key-header ae7c5e2e4e99370a2ab484197d12cb5ab2e6e2e621049f89bf6fc2aad5070e50 1 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/adapters/autopsy/testdata/cases/redact-private-key-unclosed/state/run-001/stderr.log (redaction test)
+own private-key-header 1ceb235a27719ccc77a1dec880eddec2709319fc54f85f5b03c25d6964b5f873 1 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/adapters/autopsy/testdata/gen/mkcases.py (redaction test)
+own private-key-header 9a5f8f0f816d62a14709b8cf18aef63690774a5a8c1c6478de630ea461b650c1 1 bare `BEGIN EC PRIVATE KEY` with no key after them in canon/go/adapters/autopsy/testdata/gen/mkcases.py (redaction test)
+own private-key-header 127a5171ee17788284f38615ce91294dcb8b38c6e83cbcaf32d1de6b1c935593 1 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/logs/cost_test.go (redaction test)
+own pgp-private-key 3052ba5149cf92928ecf7d73353994fff4d7594d48aabd283642a0d79700c311 1 bare `BEGIN PGP PRIVATE KEY BLOCK` with no key after them in canon/go/domain/logs/review_test.go (redaction test)
+own private-key-header ee7b6f0a3f6ee3002dd29b6ba0b861a457471dd3e78b863f774f917cdd84d53c 2 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/logs/review_test.go (redaction test)
+own private-key-header 0ac672e4248e2429dab6de5c8e1c59eb61671f48929bb1b86892b9743d5c368a 2 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/cost_test.go (redaction test)
+own pgp-private-key 51d87f428b1d7cb4a24add9ee35a0acac1f75562e5c9c7ad2dc35657d16fc1d0 1 bare `BEGIN PGP PRIVATE KEY BLOCK` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test)
+own private-key-header 410c19069b5680ae9eed0ba454601be94c9546e9657484a6bc3a9a7ff746678e 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test)
+own private-key-header 4b27ca0af94e8763d96addb464eb416bf905a618e82bab39e72506247b6dd945 a block whose body does not parse as a key in canon/go/domain/redact/mixed_test.go (redaction test)
+own private-key-header 605f0347ca95ba29ffe295f9c8820c637afa03c60d07bfd3cefbc405d30c7436 6 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test)
+own private-key-header 0b1997e52ed3a8c734cd239b2a7e9d46767f78c863b86d325c609d8bc6192f43 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/pem_test.go (redaction test)
+own private-key-header bd956f968ebef7bd174d9d85686606a427a677e36d82da0643eaf648867feaf5 3 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/pem_test.go (redaction test)
+own private-key-header b770abddb0fc5a97fc9ea4b27aaeb79ec2360cc89c7d985da49a818fd1a427ea 162 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/testdata/scrub_oracle.json (redaction test)
+own private-key-header bcc02cdd606e437727c8c586ad384cd31fe2eab0b8b94a12747cf208eae07e4a 18 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/testdata/scrub_oracle.json (redaction test)
+own private-key-header 0c2a684c11e838edbe54a9c01285ca6133597e7e9abcf03f97e8ee72972fc412 1 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/testdata/scrub_oracle_gen.py (redaction test)
+own private-key-header 1881604e2e2851c086acefb89d915bbd2e6418a8582fa8d7d1e2ca0a3f363d2e 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/testdata/scrub_oracle_gen.py (redaction test)
+own private-key-header 04ac0d9d1963419f31745db2c2d730ccc988d96ecd6b1bf02a8f6f1b9274ec2b 1 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/parity/pem_keys_test.go (redaction test)
+own private-key-header 57075a045f660320f179e62a1d19c0436b56a7640d7d2b91d8bafc49585cb74e 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/parity/pem_keys_test.go (redaction test)
+own pgp-private-key e6b3cef4651756666e8635d2171b0020ab6878fdac4d3601f9a82db3dffbe5c2 1 bare `BEGIN PGP PRIVATE KEY BLOCK` with no key after them in canon/go/parity/testdata/redact_mixed_gen.py (redaction test)
+own private-key-header 3e6bd82012a01ae45b86602f458737c09100a832eb56866372eea85f74341b23 1 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/parity/testdata/redact_mixed_gen.py (redaction test)
+own private-key-header 6dd3e526378e6416ab7d2628ff7e39e3ef89ec5197369d626ebb013f736962d6 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/parity/testdata/redact_mixed_gen.py (redaction test)
+own private-key-header aad4e7542d0662c589f4ae2fc3d8df76660d30a80f30ae414d2e037502232336 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/service/verbs/observe/logs_review_test.go (redaction test)
+own private-key-header 8a903f791261340e26798817a0ad4a4a3a22eb1354a6bcc4cdbba8ce68030931 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/service/verbs/observe/testdata/logs_oracle_gen.py (redaction test)
+own private-key-header 7a047de298e1947f74e220888fe053bed3eb2caa131ab55886a2d9f789ae0856 11 bare `BEGIN PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)
+own private-key-header 85879d2a1228df903bbe2b13f1e35ef45bced91d43ebc8f2b9b6870c89b7390f 4 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)
+own private-key-header de6b29657bcdaf096494d186e7d2969aa2b225ccfe39353969dfef93aa4edc1a 1 bare `BEGIN A PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)

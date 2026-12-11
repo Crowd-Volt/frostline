@@ -1,6 +1,8 @@
 """NOTE: the Python functions this records were deleted when the Go core took `logs`; run it from a checkout of 974104aa0 (the parent) to record again.
 Records Python's frostline_report.scrub_bytes, js_redact and collapse_pem over generated lines for scrub_oracle.json.
-Run from canon/stack/tools: OUT=.../scrub_oracle.json python3 .../scrub_oracle_gen.py"""
+Run from canon/stack/tools: OUT=.../scrub_oracle.json python3 .../scrub_oracle_gen.py
+After recording, replace the launcher folder name in the base64 inputs with {internal} (and its capitalised seed with {Internal}):
+the Go test fills in scrub.go's internalName, so a tree that renames the folder keeps the cases."""
 import base64, json, os, random, sys
 sys.path.insert(0, '.')
 import frostline_scrub as FR

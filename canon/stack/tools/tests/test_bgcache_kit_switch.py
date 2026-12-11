@@ -6,10 +6,7 @@ soak2 on lab 6: a restore renamed the kits folder under a build that had just st
 
 import os
 import re
-import subprocess
-import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,6 +16,7 @@ from test_cache_failure import F as CORE
 TOOLS = Path(__file__).resolve().parents[1]
 INSTALL = (TOOLS.parent / "kit" / "install.sh").read_text()
 UPDATE = (TOOLS / "frostline_update.py").read_text()
+# the private tree's lab helper (its own tests are canon/valtools/common/tests/test_with_bgcache_idle.py)
 HELPER = TOOLS.parents[1] / "valtools" / "common" / "with_bgcache_idle.sh"
 
 OTHER_KIT = "/opt/frostline-kits/canon-4.37.19-e7bea0641995"
@@ -136,89 +134,6 @@ class SwitchesWaitForTheBuild(unittest.TestCase):
                 ):
                     hits.append(str(path.relative_to(TOOLS.parents[1])))
         self.assertEqual(hits, [])
-
-
-class HelperHoldsTheLock(unittest.TestCase):
-    def setUp(self) -> None:
-        self.t = tempfile.TemporaryDirectory()
-        self.addCleanup(self.t.cleanup)
-        self.state = Path(self.t.name)
-        (self.state / "frostline-agent").mkdir()
-        self.lock = self.state / "frostline-agent" / "bgcache.lock"
-        self.lock.write_text("")
-
-    def run_helper(
-        self, *argv: str, timeout: str = "5"
-    ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [
-                "bash",
-                str(HELPER),
-                "--state",
-                str(self.state),
-                "--timeout",
-                timeout,
-                "--",
-                *argv,
-            ],
-            capture_output=True,
-            text=True,
-        )
-
-    def test_it_waits_for_a_running_build_then_runs_the_command(self) -> None:
-        holder = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import fcntl,sys,time;f=open(sys.argv[1],'a');fcntl.flock(f,fcntl.LOCK_EX);print('held',flush=True);time.sleep(1.5)",
-                str(self.lock),
-            ],
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(holder.wait)
-        assert holder.stdout is not None
-        self.assertEqual(holder.stdout.readline().strip(), "held")
-        t0 = time.monotonic()
-        result = self.run_helper("echo", "ran")
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, "ran"))
-        self.assertGreaterEqual(time.monotonic() - t0, 1.0)
-
-    def test_it_does_not_run_the_command_when_the_build_outlasts_the_wait(self) -> None:
-        holder = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import fcntl,sys,time;f=open(sys.argv[1],'a');fcntl.flock(f,fcntl.LOCK_EX);print('held',flush=True);time.sleep(4)",
-                str(self.lock),
-            ],
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(holder.wait)
-        assert holder.stdout is not None
-        holder.stdout.readline()
-        marker = self.state / "ran"
-        result = self.run_helper("touch", str(marker), timeout="1")
-        self.assertEqual(result.returncode, 75)
-        self.assertFalse(marker.exists())
-
-    def test_no_build_can_start_while_the_command_runs(self) -> None:
-        probe = (
-            "import fcntl,sys\n"
-            "f=open(sys.argv[1],'a')\n"
-            "try:\n    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError:\n    print('refused')\nelse:\n    print('taken')\n"
-        )
-        result = self.run_helper(sys.executable, "-c", probe, str(self.lock))
-        self.assertEqual(result.stdout.strip(), "refused")
-
-    def test_without_a_lock_file_it_runs_the_command_and_creates_nothing(self) -> None:
-        self.lock.unlink()
-        result = self.run_helper("echo", "ran")
-        self.assertEqual(result.stdout.strip(), "ran")
-        self.assertFalse(
-            self.lock.exists()
-        )  # a root-owned lock file would lock the service user out of it
 
 
 if __name__ == "__main__":

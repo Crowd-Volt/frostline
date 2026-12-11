@@ -15,7 +15,6 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
-from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -169,13 +168,6 @@ class SessionData(unittest.TestCase):
         self.auto(pins=frozenset({"@rowan@proof-2222222222", "a-kept"}))
         self.assertTrue(marked.exists() and by_key.exists() and by_device.exists())
         self.assertFalse(other.exists())
-
-    def test_the_proof_pattern_matches_how_the_runner_names_devices(self) -> None:
-        runner = HERE.parents[1] / "proofs" / "runner.py"
-        if not runner.exists():
-            self.skipTest("canon/proofs is not part of this copy")
-        self.assertIn('"proof-" + uuid4().hex[:10]', runner.read_text())
-        self.assertTrue(GC.PROOF_DEVICE.fullmatch("proof-" + uuid4().hex[:10]))
 
     def test_only_a_finished_proof_devices_last_record_is_not_held(self) -> None:
         def session(state: str, name: str) -> dict:

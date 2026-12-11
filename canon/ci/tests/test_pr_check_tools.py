@@ -137,7 +137,7 @@ class Tools(unittest.TestCase):
             TOOLS.msl(Path(cache), {})
 
     def test_the_msl_suite_is_in_the_check(self):
-        if (TOOLS.REPO / 'canon/valtools').is_dir():   # the private tree; an export's suites.json has only `public`
+        if (TOOLS.REPO / 'canon/valtools/labctl').is_dir():   # the private tree; an export's suites.json has only `public`
             self.assertIn(TOOLS.MSL_SUITE, PC.SUITES)
 
     def test_a_tree_step_that_fails_is_the_tree_not_the_box(self):

@@ -1,6 +1,10 @@
 {
  "_doc": "The suites and lint roots canon/ci/pr_check.py runs in this tree. Written by canon/ci/export.py from the source tree's file: only the public section.",
  "public": {
+  "go_lint_modules": [
+   "stack/tools/resident-worker",
+   "stack/tools/goru-worker"
+  ],
   "lint_roots": [
    "canon/stack",
    "canon/ci",

@@ -15,10 +15,13 @@ from pathlib import Path
 C = Path('/run/ios-linux-lab-1000/frostline-canon3')
 LABR = Path('/run/ios-linux-lab-1000')
 V10 = LABR / 'tool/fastloop-app5-taskBfix/runtime-verdict10'
-HELLO = Path('/home/user/work/ios-linux-lab/arm-hello')
+# the build lab's work tree: the build runs as the lab's account, and its home holds the pinned inputs below (no account name in
+# the source, so the public tree reads the same files)
+LAB_WORK = Path(os.path.expanduser('~')) / 'work/ios-linux-lab'
+HELLO = LAB_WORK / 'arm-hello'
 TOOLRT = HELLO / 'tool/015d75f57f53/runtime'
-TRANSFER = Path('/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872')
-COMBINED = Path('/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined')
+TRANSFER = LAB_WORK / 'arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872'
+COMBINED = LAB_WORK / 'runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined'
 RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostline-prebuilt-record-c412b')
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument('stage', type=Path)
@@ -465,7 +468,10 @@ w = sub(w, [("def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid
              "        return (Path(os.environ['FROSTLINE_STATE']),)\n    return (")], 'workspace')
 put('infra/runtime-verdict10/arm-cpu-query/workspace.py', text=w)
 u = (V10 / 'ui-frame-probe/run.py').read_text()
-u = sub(u, [("LAB = Path('/home/user/work/ios-linux-lab')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit\n"),
+# the frozen reader names the lab account's work tree, whoever runs this build
+u, n = re.subn(r"^LAB = Path\('/home/[^/']+/work/ios-linux-lab'\)\n", "LAB = Path('<LAB_WORK>')\n", u, flags=re.M)
+assert n == 1, ('ui-frame-probe', 'LAB', n)
+u = sub(u, [("LAB = Path('<LAB_WORK>')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit\n"),
             ("'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),",
              "'source_commit': os.environ.get('FROSTLINE_PROVIDER_HEAD', 'kit'),")], 'ui-frame-probe')
 put('infra/runtime-verdict10/ui-frame-probe/run.py', text=u)
@@ -573,7 +579,7 @@ def layout_of(root, name, xcode_ok=False):
 
 args_lab = json.loads(next((LABR / 'demoapp-launch/r').glob('*/result.json')).read_text()) if False else None
 INPUTS = {   # name -> lab tree (the main lab's pinned inputs; receipts are content-only and machine-independent)
-    'font': Path('/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/input/addons/font'),
+    'font': LAB_WORK / 'runtime-memory-20261031T033747Z-cda818/input/addons/font',
     'coreglyphs': LABR / 'runtime-resource-inputs/coreglyphs-23F77-20261031T013529Z-b3daf9',
     'extra-fonts': LABR / 'runtime-resource-inputs/extra-fonts-23F77-20261031T063543Z-6e2388',
     'icu': LABR / 'runtime-resource-inputs/icu-23F77-20261101T010210Z-be6e1e',

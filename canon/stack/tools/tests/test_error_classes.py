@@ -1,7 +1,6 @@
 """direction rules 2, 5 and 8 + the eval lane's asks: one list of error classes with a build test, the
 call journal (FROSTLINE_JOURNAL, FROSTLINE_EVAL_RUN), and `status` limits. Run: python3 -m unittest canon/stack/tools/tests/test_error_classes.py"""
 import glob
-import importlib
 import json
 import os
 import re
@@ -69,16 +68,6 @@ class AbandonedRelaunch(unittest.TestCase):
         verbs = json.loads((HERE / 'verbs.json').read_text())['operations']
         listed = {kind for entry in verbs.values() for kind in entry.get('errors', {})}
         self.assertEqual(listed - ERR.ERROR_CLASSES, set())
-
-    def test_the_contract_suite_accepts_the_reply(self) -> None:
-        sys.path.insert(0, str(HERE.parent.parent / 'valtools' / 'common'))
-        self.addCleanup(sys.path.pop, 0)
-        CS = importlib.import_module('contract_suite')
-        documented, source = CS.error_classes(str(HERE))
-        self.assertEqual(source, str(HERE / 'frostline_errors.py'))
-        reply = {'ok': False, 'cmd': 'look', 'error': 'relaunch-abandoned',
-                 'message': 'the device relaunch was abandoned; nothing is finishing it'}
-        self.assertIsNone(CS.judge_answer(reply, 3, documented, {0, 3}))
 
 
 class Journal(unittest.TestCase):

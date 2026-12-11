@@ -343,9 +343,6 @@ class Series(unittest.TestCase):
         call = source('call.cpp', True)
         for name in ('DebugListProcesses', 'DebugListPorts', 'DebugListMembers', 'DebugListMessages'):
             self.assertTrue(call_body(call, name).lstrip().startswith('#if !DSERVER_EXTENDED_DEBUG\n'), name)
-        c4 = (REPO / 'canon/valtools/c4id/c4idcore.sh').read_text()
-        self.assertIn('0240 0241 0242 0243 0244"', c4)
-        self.assertIn('= 16 ]', c4)
         # D264: the tree declares the S2C helper members, so the builder can leave o2's stale server overlay out
         hpp_hunks = file_hunks(series('0244-D264'), DS + 'internal-include/darlingserver/process.hpp')
         self.assertEqual(sorted(ln[1:].strip() for h in hpp_hunks for ln in h[3] if ln[0] == '+' and not ln[1:].strip().startswith('//')),

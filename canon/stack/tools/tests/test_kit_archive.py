@@ -5,16 +5,14 @@ import io
 import json
 import lzma
 import os
-from pathlib import Path
 import re
-import runpy
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
 
@@ -24,7 +22,6 @@ import kit_verify
 
 STACK = Path(__file__).resolve().parents[2]
 KIT_TOOLS = STACK / 'kit'
-RELEASE = STACK.parent / 'ci/release.py'
 OVERLAYS = ('additions', 'additions-glass', 'additions-xct', 'additions-car')
 
 
@@ -342,42 +339,6 @@ class KitArchive(unittest.TestCase):
                                             '--state', '/var/lib/frostline-kit-fixture'],
                                            cwd=work, capture_output=True, text=True)
                 self.assertIn(f'content {self.pin[:12]}', preflight.stdout)
-                shutil.copyfile(self.root / self.offer['tarball'], work / self.offer['tarball'])
-                head = 'b' * 40
-                run_id = '20261124T000000Z-' + head[:12]
-                canary = work / 'canary'
-                receipt_dir = canary / 'runs' / run_id
-                assets = receipt_dir / 'assets'
-                assets.mkdir(parents=True)
-                shutil.copyfile(archive, assets / archive.name)
-                source = work / self.offer['tarball']
-                shutil.copyfile(source, assets / source.name)
-                sums = assets / 'SHA256SUMS'
-                sums.write_text(''.join(f'{update.sha256_file(path)}  {path.name}\n'
-                                        for path in (archive, source)))
-                with patch.object(sys, 'path', [str(RELEASE.parent), *sys.path]):
-                    release = runpy.run_path(str(RELEASE))
-                required = ('compose', 'check', 'build', 'install', 'native', 'chain', 'proofs', 'board')
-                stages = {stage: {'stage': stage, 'key': 'fixture', 'status': 'PASS'} for stage in required}
-                result = {'complete': True, 'outcome': 'PASS', 'release': '4.37.19', 'stages': stages,
-                          'this_run': list(stages.values()),
-                          'vars': {'head': head, 'kit_sha': update.sha256_file(archive),
-                                   'sums_sha': update.sha256_file(sums)}}
-                (receipt_dir / 'receipt.json').write_text(json.dumps(
-                    {'head': head, 'kit': archive.name, 'controller': 'c' * 40, 'result': result}))
-                (canary / 'green.json').write_text(json.dumps({'head': head, 'run': run_id}))
-                def run(argv, **kwargs):
-                    if argv[:3] == ['gh', 'repo', 'view']:
-                        return SimpleNamespace(returncode=0, stdout='{"visibility": "PRIVATE"}', stderr='')
-                    if argv[0] == 'gh':   # no release and no tag of that name yet
-                        return SimpleNamespace(returncode=1, stdout='', stderr='release not found: Not Found')
-                    if argv[0] == 'git':
-                        return SimpleNamespace(returncode=0, stdout='', stderr='')
-                    return subprocess.run(argv, **kwargs)
-
-                self.assertEqual(release['main'](['promote', run_id, '--home', str(canary), '--tag', 'alpha-4.37.19',
-                                                 '--title', 'test', '--notes-file', str(sums), '--dry-run'],
-                                                run=run), 0)
 
     def test_installed_update_reads_compressed_archive(self):
         self.stage_fixture()

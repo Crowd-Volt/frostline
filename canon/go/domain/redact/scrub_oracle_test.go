@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"frostline/domain/redact/redacttest"
@@ -54,6 +55,7 @@ func TestScrubHidesAtLeastWhatPythonHides(t *testing.T) {
 	more := 0
 	for i, c := range o.Scrub {
 		in, _ := base64.StdEncoding.DecodeString(c.In)
+		in = withInternalName(in)
 		want, _ := base64.StdEncoding.DecodeString(c.Want)
 		secrets := make([][]byte, len(c.Secrets))
 		for j, s := range c.Secrets {
@@ -75,6 +77,24 @@ func TestScrubHidesAtLeastWhatPythonHides(t *testing.T) {
 }
 
 const scrubbedMore = 70
+
+// withInternalName puts the launcher's folder name where a recorded line spells {internal}, and a variant with capitals where it
+// spells {Internal}: the scrubber matches it in any case.
+func withInternalName(line []byte) []byte {
+	line = bytes.ReplaceAll(line, []byte("{internal}"), []byte(internalName))
+	return bytes.ReplaceAll(line, []byte("{Internal}"), []byte(capitalized(internalName)))
+}
+
+// capitalized is name with the first letter of each dash-separated word in capitals.
+func capitalized(name string) string {
+	words := strings.Split(name, "-")
+	for i, w := range words {
+		if w != "" {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, "-")
+}
 
 func TestJSRedactEqualsPython(t *testing.T) {
 	for i, c := range load(t).JS {

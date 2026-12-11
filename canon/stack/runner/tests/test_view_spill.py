@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import stat
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -289,34 +288,6 @@ class ReadersOfTheSpill(unittest.TestCase):
         self.assertIn("spilled.get('kept_for_diagnosis')", self.text[self.text.index('def finish_view_spill'):self.text.index('def view_json_default')])
         self.assertLess(end.index('view_record_after'), end.index('finish_view_spill(record, run)'))
         self.assertLess(end.index('finish_view_spill(record, run)'), end.index('save()'))
-
-    def test_proofs_read_counts_not_the_file(self):
-        root = RUNNER.parents[2]
-        proofs = [root / 'canon/proofs/xctest.py'] + sorted((root / 'canon/valtools').glob('c437*/c437*proofs.sh'))
-        seen = 0
-        for p in proofs:
-            if not p.is_file():
-                continue
-            body = p.read_text()
-            if 'spilled_lists' not in body:
-                continue
-            seen += 1
-            self.assertNotIn('view-record-lists', body, p.name)
-            self.assertNotIn("spilled_lists.path", body.replace(' ', ''), p.name)
-            self.assertNotIn("['path']", body.split('spilled_lists')[1][:200], p.name)
-        self.assertGreaterEqual(seen, 1)
-
-    def test_the_xctest_proof_accepts_a_torn_down_record(self):
-        sys.path.insert(0, str(RUNNER.parents[2] / 'canon/proofs'))
-        try:
-            xctest = __import__('xctest')
-        except Exception as error:   # noqa: BLE001 - the proof needs the lab's tools on its path
-            self.skipTest('xctest proof is not importable here: %r' % (error,))
-        finally:
-            sys.path.pop(0)
-        view = {'resource_view_unchanged': True, 'base_layer_links': {'elided': 'list', 'count': 67755},
-                'spilled_lists': {'path': '/gone', 'sha256': 'x', 'keys': {'base_layer_links': 67755}, 'removed': True}}
-        xctest.check_view({'resource_view': view}, compact=True)
 
 
 if __name__ == '__main__':

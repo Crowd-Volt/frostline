@@ -34,6 +34,12 @@ def load(name, path):
 PC = load('pr_check_go_gate_under_test', Path(os.environ.get('FL_PR_CHECK_SRC') or CI / 'pr_check.py'))
 
 
+def listed(*modules):
+    """The MODULES (check.py names) that canon/ci/suites.json lists in go_lint_modules, space-separated: all four in the private
+    tree, the two workers in the public one, whose suites.json has no private section."""
+    return ' '.join(m for m in modules if f'canon/{m}/' in PC.GO_LINT_MODULES)
+
+
 class Tree(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix='gogate-')
@@ -105,6 +111,9 @@ class Plan(Tree):
 
     def test_a_change_to_a_module_the_gate_only_lints_lints_the_modules_alone(self):
         for path in ('canon/valtools/labctl/app.go', 'canon/valtools/abtool/go.mod'):
+            if not path.startswith(PC.GO_LINT_ONLY):   # a tree that does not list the module (the public one): no Go change
+                self.assertIsNone(self.plan([path]), path)
+                continue
             argv, env = self.plan([path])
             self.assertEqual((argv[-1], env['FROSTLINE_GO_PINS'], env['FROSTLINE_GORU_TESTS']), ('modules', '0', '0'), path)
             self.assertIsNone(self.plan([path], lint=False), path)   # their tests run in the Python suites
@@ -113,6 +122,7 @@ class Plan(Tree):
 
     def test_the_modules_beside_canon_go_are_linted_only_when_their_own_inputs_changed(self):
         resident, goru, labctl, abtool = 'stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'
+        labctl, abtool, both = listed(labctl), listed(abtool), listed(labctl, abtool)
         for paths, env, linted in (
                 (['canon/go/domain/x.go'], {}, ''),                    # canon/go alone: no network, none of the four
                 (['canon/ci/pr_check.py'], {}, ''),
@@ -122,12 +132,17 @@ class Plan(Tree):
                 (['canon/stack/tools/frostline_run.py'], {}, goru),   # the goru lane runs, so goru-worker is linted
                 (['canon/valtools/labctl/app.go'], {}, labctl),
                 (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
-                (['canon/go/.golangci.yml'], {}, f'{resident} {labctl} {abtool}'),
-                (['canon/go/tools/check.py'], {}, f'{resident} {labctl} {abtool}'),
-                (['canon/go/tools/go.sum'], {}, f'{resident} {labctl} {abtool}'),   # a new nilaway checks them again
-                (['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'}, f'{resident} {goru} {labctl} {abtool}'),
-                (None, {'FROSTLINE_GO_LINT_MODULES': ''}, f'{resident} {goru} {labctl} {abtool}')):
-            self.assertEqual(self.plan(paths, env)[1]['FROSTLINE_GO_LINT_MODULES'], linted, paths)
+                (['canon/go/.golangci.yml'], {}, f'{resident} {both}'.strip()),
+                (['canon/go/tools/check.py'], {}, f'{resident} {both}'.strip()),
+                (['canon/go/tools/go.sum'], {}, f'{resident} {both}'.strip()),   # a new nilaway checks them again
+                (['canon/ci/suites.json'], {}, f'{resident} {both}'.strip()),   # it lists them: one it adds is linted at once
+                (['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'}, f'{resident} {goru} {both}'.strip()),
+                (None, {'FROSTLINE_GO_LINT_MODULES': ''}, f'{resident} {goru} {both}'.strip())):
+            plan = self.plan(paths, env)
+            if plan is None:   # only a module the tree does not list changed: no gate at all
+                self.assertEqual(linted, '', paths)
+                continue
+            self.assertEqual(plan[1]['FROSTLINE_GO_LINT_MODULES'], linted, paths)
 
     def test_no_go_change_no_gate(self):
         for paths in ([], ['canon/docs/X.md'], ['canon/stack/tools/frostline.py']):
@@ -373,8 +388,10 @@ class Gate(unittest.TestCase):
         return ran
 
     def test_the_lint_lane_lints_only_the_modules_pr_check_names_and_builds_goru_only_for_goru_worker(self):
-        for named, linted in (('', ()), ('valtools/labctl', ('valtools/labctl',)),
+        for named, linted in (('', ()), ('valtools/labctl', ('valtools/labctl',)), ('stack/tools/goru-worker', ('stack/tools/goru-worker',)),
                               ('stack/tools/goru-worker valtools/abtool', ('stack/tools/goru-worker', 'valtools/abtool'))):
+            if not set(linted) <= set(self.G.LINT_MODULES):   # names a module this tree does not list (the public tree)
+                continue
             ran = self.gate({'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': named}, 'lint')
             self.assertEqual(any('goru-source' in r for r in ran), 'goru' in named, named)   # goru's source needs the network
             for module in self.G.LINT_MODULES:
@@ -407,7 +424,7 @@ class Gate(unittest.TestCase):
         config = self.G.ROOT / '.golangci.yml'
         for mode, canon_go in (('lint', True), ('all', True), ('modules', False)):
             ran = self.gate({'FROSTLINE_GORU_TESTS': '0'}, mode)
-            for module in ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'):
+            for module in self.G.LINT_MODULES:
                 folder = self.G.ROOT.parent / module
                 lines = [r for r in ran if r.endswith(f'@{folder}') or f'@{folder} ' in r]
                 self.assertEqual(len(lines), 2, (mode, module, ran))
@@ -433,6 +450,16 @@ class Gate(unittest.TestCase):
         (self.tmp / 'go.mod').write_text('go 1.25\n')
         with self.assertRaisesRegex(ValueError, 'declares no module'):
             self.G.module_path(self.tmp)
+
+    def test_suites_json_lists_the_modules_and_a_listed_module_that_is_missing_fails_the_gate(self):
+        suites = self.tmp / 'suites.json'
+        workers = ['stack/tools/resident-worker', 'stack/tools/goru-worker']
+        suites.write_text('{"public": {"go_lint_modules": %s}}' % str(workers).replace("'", '"'))
+        self.assertEqual(self.G.listed_lint_modules(suites), tuple(workers))   # the export's suites.json: the public section alone
+        suites.write_text('{"public": {"go_lint_modules": []}, "private": {"go_lint_modules": ["valtools/labctl", "valtools/gone"]}}')
+        with self.assertRaisesRegex(SystemExit, 'valtools/gone'):
+            self.G.listed_lint_modules(suites)
+        self.assertEqual(self.G.LINT_MODULES, self.G.listed_lint_modules())
 
     def test_every_go_module_in_the_tree_is_linted(self):
         repo = self.G.ROOT.parents[1]

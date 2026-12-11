@@ -1,0 +1,48 @@
+Frostline
+Copyright (C) 2026 Frostline contributors
+TODO(founder, lawyer): name the copyright holder. Placeholder until then; do not publish with this line.
+
+Frostline is free software, licensed under the GNU General Public License,
+version 3 only (GPL-3.0-only). The licence text is in COPYING. LICENSE
+explains what that covers and what it does not.
+
+Not affiliated with Apple
+-------------------------
+Frostline is an independent project. It is not affiliated with, endorsed by,
+or sponsored by Apple Inc. No Apple software is distributed in this
+repository or in its releases. You obtain Apple components yourself,
+lawfully, under Apple's terms: the iOS simulator runtime (the installer
+downloads it from Apple on your machine) and Xcode (to build your apps).
+Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc.
+This notice is not legal advice, and the project has not had a legal
+clearance yet.
+
+Main third-party components
+---------------------------
+From the licence ledger (canon/stack/legal/components.json). Full texts,
+versions and copyright lines are in THIRD-PARTY-NOTICES.
+
+  Darling (modified)        GPL-3.0; parts APSL-2.0 and ISC
+                            (XNU and other Apple open source under APSL-2.0;
+                            libkqueue under an ISC-style licence)
+  Indium (with Iridium)     0BSD
+  mDNSResponder (mdnsd)     Apache-2.0
+  Mesa (lavapipe)           MIT
+  Khronos Vulkan loader     Apache-2.0
+  LLVM (headers)            Apache-2.0 WITH LLVM-exception
+  ARM astc-encoder          Apache-2.0
+  Skia (C++ headers)        BSD-3-Clause
+  lzfse                     BSD-3-Clause
+  TypeScript native compiler  Apache-2.0
+  JavaScript worker (goru, wazero, QuickJS-NG, esbuild, Go, x/sys)
+                            MIT, Apache-2.0 and BSD-3-Clause
+  ipsw                      MIT
+  7-Zip (7zzs)              LGPL-2.1, with parts under the unRAR
+                            restriction and BSD-3-Clause
+  MapLibre Native (style-spec reference)  BSD-2-Clause
+  Build kit: swift-build, swift-foundation, swift-syntax
+                            Apache-2.0 WITH Swift Runtime Library Exception
+  Build kit: accord         MIT
+
+Changes Frostline makes to third-party code stay under the licence of the
+file they change. See LICENSE section 1 and THIRD-PARTY-NOTICES.

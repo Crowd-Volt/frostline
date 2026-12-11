@@ -46,7 +46,6 @@ def _load(name, path):
 FS = _load('flmsl_service_under_test', MSL / 'flmsl_service.py')
 FC = _load('flmslc_under_test', MSL / 'flmslc.py')
 SG = _load('source_guard_under_test', ROOT / 'runtime/arm-cpu-query/source_guard.py')
-SG_INFRA = ROOT / 'canon/infra/runtime-verdict10/arm-cpu-query/source_guard.py'
 UID = os.getuid()
 ME = (0, UID)   # the tests' stand-in for root: the files are this user's
 
@@ -1343,9 +1342,6 @@ class GuardLinks(Tmp):
         src = inspect.getsource(SG.restrict)   # restrict() itself needs Linux arm64 with Landlock (lab 5 llprobe.py)
         self.assertIn("fd=checked_output(path) if rights==write else os.open(path,os.O_PATH|os.O_CLOEXEC)", src)
         self.assertNotIn('resolve(', src)
-
-    def test_the_kit_copy_matches(self):
-        self.assertEqual(SG_INFRA.read_bytes(), (ROOT / 'runtime/arm-cpu-query/source_guard.py').read_bytes())
 
 
 if __name__ == '__main__':

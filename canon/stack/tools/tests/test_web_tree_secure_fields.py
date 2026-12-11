@@ -16,12 +16,7 @@ import unittest
 from pathlib import Path
 
 NODE = shutil.which("node")
-SOURCE = (
-    Path(__file__).resolve().parents[4]
-    / "runtime"
-    / "demoapp-launch"
-    / "text_input.m"
-)
+SOURCE = Path(__file__).resolve().parents[4] / "runtime/demoapp-launch/text_input.m"
 
 
 def c_strings(text: str) -> str:

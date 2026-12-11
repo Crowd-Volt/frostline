@@ -44,8 +44,11 @@ actionable now. Strict mode ignores it: any finding fails.
 Exit 0 = report written (or every check passed), 1 = a check failed in strict mode, 2 = could not run (bad arguments,
 the output folder is not empty or is inside a git work tree, REF unreadable)."""
 import argparse
+import base64
+import binascii
 import collections
 import fnmatch
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -70,8 +73,9 @@ FINDINGS_PATH = 'canon/ci/export/FINDINGS-REVIEWED'
 WAITING_PATH = 'canon/ci/export/WAITING'
 OWNERS = ('rename', 'recipe', 'headers', 'founder', 'release')
 SUITES_PATH = 'canon/ci/suites.json'   # the one GENERATED file of an export: the private file's `public` section only
-NEUTRAL = {'GIT_AUTHOR_NAME': 'export', 'GIT_AUTHOR_EMAIL': 'export@invalid', 'GIT_COMMITTER_NAME': 'export',
-           'GIT_COMMITTER_EMAIL': 'export@invalid', 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
+AUTHOR = ('Frostline contributors', 'contributors@frostline.invalid')   # placeholder until root names the public identity
+NEUTRAL = {'GIT_AUTHOR_NAME': AUTHOR[0], 'GIT_AUTHOR_EMAIL': AUTHOR[1], 'GIT_COMMITTER_NAME': AUTHOR[0],
+           'GIT_COMMITTER_EMAIL': AUTHOR[1], 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
            'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z'}
 SHOW = 25     # paths listed per check in the printed report (the JSON report has all)
 
@@ -304,6 +308,27 @@ def write_generated(out, generated):
         os.chmod(dest, 0o644)
 
 
+GUNZIP_MAX = 512 << 20
+
+
+def with_gunzip(files):
+    """files plus, for each gzip member, its decompressed bytes under PATH!gunzip: the word and secret scans read inside a
+    compressed fixture too (a .gz is otherwise opaque to them). One that will not decompress within GUNZIP_MAX is a Refuse."""
+    out = dict(files)
+    for p, data in sorted(files.items()):
+        if data is None or not data.startswith(b'\x1f\x8b'):
+            continue
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as g:
+                raw = g.read(GUNZIP_MAX + 1)
+        except (OSError, EOFError) as e:
+            raise Refuse('%s: gzip that does not decompress (%s)' % (p, e))
+        if len(raw) > GUNZIP_MAX:
+            raise Refuse('%s: decompresses past %d MiB' % (p, GUNZIP_MAX >> 20))
+        out[p + '!gunzip'] = raw
+    return out
+
+
 def walk(out):
     """{path: bytes} of every file in out (not .git)."""
     files = {}
@@ -319,11 +344,230 @@ def walk(out):
     return files
 
 
+# ------------------------------------------------------------------------------------------------------ the transform
+
+class Spec:
+    """The transform's rules, from the same reviewed private file as the scrub words (canon/valtools/common/scrub-words.json):
+      allow    [{literal, why}]                 exact text that stays as it is: masked before the rewrites and before the gate
+      drop     [{glob, category, why}]          exported paths removed (a folder ends in /, a pattern has *, else one file)
+      rewrite  [{find, replace, category, why, paths?}]  byte regular expressions applied in order to every text file and to every
+                                                path; `paths` (globs, optional) limits a rule to those files. A replacement that
+                                                itself matches a scrub word is refused, so a rule cannot write what the gate refuses.
+      unpin    [{file, roots: {key: folder}, why}]  a JSON recipe (2-space indent, as canon/stack/core.json is) whose object under
+                                                each key maps paths relative to the folder to digests: an entry for a file that is
+                                                tracked at REF but not exported (the whitelist leaves it out or a drop removes it) is
+                                                removed, so the public recipe pins only what the public tree has. A pin of a file
+                                                REF does not track (made on a lab before a seal) stays, as in the private recipe.
+      key_material [{path, sha256, why}]       one embedded private key (the secrets check's own `embedded-key` rule) that may
+                                                ship: an exact exported path, no pattern, and the hash of that key's text, so another
+                                                key, or this key anywhere else, is still refused. The why says what the key protects.
+    A rule that matches nothing is a finding (a stale rule hides a change), like an unused whitelist line."""
+
+    def __init__(self, doc, gate_rx):
+        self.allow = [(a['literal'].encode(), a.get('why', '')) for a in doc.get('allow', [])]
+        self.drop = [(d['glob'], d['category']) for d in doc.get('drop', [])]
+        self.unpin = []
+        for i, u in enumerate(doc.get('unpin', [])):
+            try:
+                roots = {k: v.rstrip('/') + '/' for k, v in u['roots'].items()}
+                self.unpin.append((u['file'], roots))
+            except (KeyError, AttributeError, TypeError) as e:
+                raise Refuse('unpin rule %d: %s' % (i, e))
+        self.key_material = {}
+        for i, k in enumerate(doc.get('key_material', [])):
+            path, digest, why = (k.get(f, '') if isinstance(k, dict) else '' for f in ('path', 'sha256', 'why'))
+            if not path or path.endswith('/') or any(c in path for c in '*?[') or not re.fullmatch(r'[0-9a-f]{64}', digest) \
+                    or not why.strip():
+                raise Refuse('key_material rule %d: needs an exact file path, the sha256 of the key text and a why' % i)
+            self.key_material[(path, digest)] = why
+        self.rewrite = []
+        for i, r in enumerate(doc.get('rewrite', [])):
+            try:
+                rx = re.compile(r['find'].encode())
+            except (re.error, KeyError) as e:
+                raise Refuse('rewrite rule %d: %s' % (i, e))
+            rep = r['replace'].encode()
+            if gate_rx is not None and gate_rx.search(self.mask(rep)):
+                raise Refuse('rewrite rule %d (%s): its replacement matches a scrub word' % (i, r.get('category')))
+            self.rewrite.append((rx, rep, r['category'], r.get('paths')))
+        # one pass decides whether a file needs the rules at all (most files do not); leading flags ((?i), (?ms)) become a scoped group
+        parts = []
+        for r in doc.get('rewrite', []):
+            m = re.match(r'\(\?([aiLmsux]+)\)', r['find'])
+            parts.append('(?%s:%s)' % (m.group(1), r['find'][m.end():]) if m else '(?:%s)' % r['find'])
+        try:
+            self.any = re.compile('|'.join(parts).encode()) if parts else None
+        except re.error as e:
+            raise Refuse('rewrite rules: they do not combine into one pattern (%s); give each flag at its rule\'s start' % e)
+        for lit, _ in self.allow:
+            if not lit:
+                raise Refuse('an empty allow literal')
+        for g, _ in self.drop:
+            parse_whitelist(g)   # the same path rules as the whitelist (no .., no absolute path, no leading *)
+
+    def mask(self, data):
+        """data with every allow literal replaced by a NUL-delimited token (no rule and no scrub word matches a NUL)."""
+        for i, (lit, _) in enumerate(self.allow):
+            data = data.replace(lit, b'\0%d\0' % i)
+        return data
+
+    def unmask(self, data):
+        for i, (lit, _) in enumerate(self.allow):
+            data = data.replace(b'\0%d\0' % i, lit)
+        return data
+
+
+def load_spec(words):
+    if not words or not Path(words).is_file():
+        raise Refuse('no transform rules: the word list %s is missing (it is private; pass --words)' % words)
+    doc = json.loads(Path(words).read_text())
+    sc = load_scrub()
+    try:
+        _, (_, rx) = sc.load_words(words)
+    except sc.CannotRun as e:
+        raise Refuse(str(e))
+    return Spec(doc, rx)
+
+
+def _rewrite(spec, path, data, hits):
+    data = spec.mask(data)
+    if spec.any is None or not spec.any.search(data):
+        return spec.unmask(data)
+    for i, (rx, rep, _, only) in enumerate(spec.rewrite):
+        if only and not any(covers(g, path) for g in only):
+            continue
+        data, n = rx.subn(rep, data)
+        hits[i] += n
+        if n:
+            data = spec.mask(data)   # an allow literal a rule wrote is final: no later rule rewrites it
+    return spec.unmask(data)
+
+
+def unpin_recipe(path, data, roots, tracked, kept):
+    """(data without the pins of files that REF tracks and the export leaves out, the removed entries as 'folder/key')."""
+    try:
+        doc = json.loads(data)
+    except ValueError as e:
+        raise Refuse('unpin: %s is not JSON (%s)' % (path, e))
+    if (json.dumps(doc, indent=2) + '\n').encode() != data:
+        raise Refuse('unpin: %s is not in the 2-space form it would be written back in' % path)
+    removed = []
+    for key, folder in sorted(roots.items()):
+        pins = doc.get(key)
+        if not isinstance(pins, dict):
+            raise Refuse('unpin: %s has no object under %s' % (path, key))
+        for rel in list(pins):
+            full = folder + rel
+            if full in tracked and full not in kept:
+                del pins[rel]
+                removed.append(full)
+    return (json.dumps(doc, indent=2) + '\n').encode(), removed
+
+
+def transform(out, selected, generated, spec, tracked=frozenset()):
+    """Apply the drops, the unpins, the path and text rewrites and the re-pin to the export folder, in place, deterministically.
+    -> (rows as `selected` but for the transformed files, the transformed generated files, the result of the check).
+    TRACKED: every path REF tracks (an unpin removes the pins of those the export leaves out).
+    Re-pin: a file whose bytes changed has a new sha256; every 64-hex occurrence of its old sha256 in an exported text file is
+    replaced by the new one, repeated until no pin changes, so a recipe or manifest that pins a rewritten file still verifies."""
+    hits = collections.Counter()
+    path_hits = collections.Counter()
+    drops = collections.Counter()
+    dropped = collections.defaultdict(list)
+    orig, cur, modes, srcpath = {}, {}, {}, {}
+    rows = sorted(selected, key=lambda r: r[3])
+    kept = {r[3] for r in rows if not any(covers(g, r[3]) for g, _ in spec.drop)}
+    unpins = {f: roots for f, roots in spec.unpin}
+    unpinned = {f: [] for f in unpins}   # a recipe the export leaves out is a stale rule, like a drop that matches nothing
+    for mode, kind, sha, path in rows:
+        rule = next(((g, c) for g, c in spec.drop if covers(g, path)), None)
+        if rule:
+            drops[rule] += 1
+            dropped[rule[1]].append(path)
+            (out / path).unlink()
+            continue
+        data = (out / path).read_bytes()
+        if path in unpins:
+            pruned, unpinned[path] = unpin_recipe(path, data, unpins[path], tracked, kept)
+            data_in = pruned
+        else:
+            data_in = data
+        ph = collections.Counter()
+        new_path = _rewrite(spec, path, path.encode(), ph).decode()
+        path_hits.update(ph)
+        if new_path in cur:
+            raise Refuse('two exported files become one path after the rewrites: %s' % new_path)
+        orig[new_path], modes[new_path], srcpath[new_path] = data, mode, path
+        cur[new_path] = data_in if b'\0' in data_in else _rewrite(spec, path, data_in, hits)
+    gen_out = {}
+    for path, data in sorted(generated.items()):
+        gen_out[path] = _rewrite(spec, path, data, hits)
+    rewritten = dict(cur)
+    pins, passes, pin_subs = {}, 0, collections.Counter()
+    while passes < 8:
+        passes += 1
+        want = {hashlib.sha256(orig[p]).hexdigest().encode(): hashlib.sha256(cur[p]).hexdigest().encode()
+                for p in cur if cur[p] != orig[p]}
+        if want == pins:
+            break
+        pins = want
+        prx = re.compile(b'|'.join(re.escape(k) for k in sorted(pins))) if pins else None
+        pin_subs = collections.Counter()
+        for p, data in rewritten.items():
+            if prx is None or b'\0' in data:
+                cur[p] = data
+                continue
+            new, n = prx.subn(lambda m: pins[m.group()], data)
+            cur[p] = new
+            if n:
+                pin_subs[p] = n
+    else:
+        raise Refuse('the re-pin did not settle in 8 passes')
+    # write the result: unchanged files stay, renamed ones move, changed ones are rewritten
+    for p in sorted(cur):
+        src = srcpath[p]
+        if p != src:
+            (out / src).unlink()
+        dest = out / p
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if p != src or cur[p] != orig[p]:
+            dest.write_bytes(cur[p])
+            os.chmod(dest, 0o755 if modes[p] == '100755' else 0o644)
+    for root, _, _ in os.walk(out, topdown=False):
+        if Path(root) != out and not os.listdir(root):
+            os.rmdir(root)
+    new_rows = [(modes[p], 'blob', blob_sha1(cur[p]), p) for p in sorted(cur)]
+    findings = []
+    by_cat = collections.Counter()
+    for i, (rx, rep, cat, _) in enumerate(spec.rewrite):
+        by_cat[cat] += hits[i] + path_hits[i]
+        if not hits[i] and not path_hits[i]:
+            findings.append({'path': '(rule %d)' % i, 'what': 'stale rewrite rule: matches nothing (%s)' % cat})
+    for g, c in spec.drop:
+        if not drops[(g, c)]:
+            findings.append({'path': g, 'what': 'stale drop rule: matches no exported file (%s)' % c})
+    for f, removed in sorted(unpinned.items()):
+        if not removed:
+            findings.append({'path': f, 'what': 'stale unpin rule: the recipe is not exported, or every pin it covers is of an exported file'})
+    changed = sum(1 for p in cur if cur[p] != orig[p])
+    renamed = sum(1 for p in cur if p != srcpath[p])
+    extra = {'dropped_by_category': {c: len(v) for c, v in sorted(dropped.items())}, 'dropped': {c: sorted(v) for c, v in dropped.items()},
+             'rewrites_by_category': dict(sorted(by_cat.items())), 'rewrites_by_rule': {str(i): hits[i] + path_hits[i] for i in range(len(spec.rewrite))},
+             'files_rewritten': changed, 'paths_renamed': renamed, 'repin_files': len(pin_subs), 'repin_substitutions': sum(pin_subs.values()),
+             'repin_passes': passes, 'renamed': {srcpath[p]: p for p in cur if p != srcpath[p]},
+             'unpinned': {f: sorted(r) for f, r in sorted(unpinned.items())}}
+    summary = 'kept=%d dropped=%d unpinned=%d rewritten=%d renamed=%d rewrite_hits=%d repinned_files=%d | %s' % (
+        len(cur), sum(drops.values()), sum(len(r) for r in unpinned.values()), changed, renamed, sum(by_cat.values()), len(pin_subs),
+        ' '.join('%s=%d' % kv for kv in sorted(by_cat.items())))
+    return new_rows, gen_out, result('transform', 'FAIL' if findings else 'PASS', summary, findings, extra)
+
+
 def git_init(out, message, env_extra=None):
     """A fresh repository in out with ONE commit under a neutral identity. Global and system git config are ignored."""
     env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', GIT_CONFIG_NOSYSTEM='1', **NEUTRAL)
     env.update(env_extra or {})
-    base = ['git', '-C', str(out)]
+    # no automatic gc or maintenance: a detached `git gc --auto` after the commit races the rmtree of the draft repository
+    base = ['git', '-C', str(out), '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
     for argv in (['init', '-q', '--template=', '-b', 'main'], ['add', '-A', '-f'],
                  ['-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '-m', message]):
         r = run(base + argv, env=env)
@@ -374,7 +618,9 @@ def load_scrub():
     return mod
 
 
-def check_scrub(files, words):
+def check_scrub(files, words, spec=None):
+    if spec is not None:
+        files = {p: (None if d is None else spec.mask(d)) for p, d in files.items()}
     if not words or not Path(words).is_file():
         return result('scrub', 'NOT RUN', 'no word list at %s (it is private: canon/valtools/common/scrub-words.json; pass --words)' % words)
     sc = load_scrub()
@@ -414,11 +660,136 @@ OWN_RULES = [
     ('aws-key-id', rb'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'),
     ('google-api-key', rb'\bAIza[0-9A-Za-z_-]{35}\b'),
     ('sk-key', rb'\bsk-[A-Za-z0-9_-]{24,}'),
-    ('private-key-header', rb'-----BEGIN [A-Z ]*PRIVATE KEY-----'),
+    # the whole block when it has one, so a reviewed line covers that key's body, not every key with the same header; the body may
+    # be split by JSON's \n escapes (a service-account file), and stops at the next marker. A bare header (no block: other escapes,
+    # an unclosed block) is hashed with its file's path and how many bare headers like it the file has (own_scan), so a reviewed
+    # one covers that file as it is: a header added to it is a finding again; a whole key after it also meets embedded-key.
+    ('private-key-header', rb'-----BEGIN ([A-Z ]*)PRIVATE KEY-----(?:(?:[A-Za-z0-9+/=\s:,]|-(?!----)|\\n){0,16384}?-----END \1PRIVATE KEY-----)?'),
+    # [K]: so this line is not itself a match
+    ('pgp-private-key', rb'-----BEGIN PGP PRIVATE KEY BLOC[K]-----(?:(?:[A-Za-z0-9+/=\s:,.]|-(?!----)|\\n){0,65536}?-----END PGP PRIVATE KEY BLOC[K]-----)?'),
     ('jwt', rb'\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'),
     ('archive-decryption-key', rb'(?i)ArchiveDecryptionKey["\' :=\]]+[A-Za-z0-9+/=_-]{16,}'),
 ]
-EMAIL = re.compile(rb'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}')
+# DER key material that no text marker names: a base64 run or a raw DER file. A run may be wrapped by whitespace, written with
+# the escapes source and JSON writers use (\n \r \t \/ \u00XX) and split into joined string literals ("..." + "..."); a key may
+# start at any piece of it (after a gap or an '='), so a word before it ("# Mock key") does not hide it. Only these shapes count,
+# from the first bytes: a PKCS#12 store (PFX version 3, DER or BER indefinite length), PKCS#8 (versions 1 and 2, plain or
+# encrypted), PKCS#1 RSA and SEC1 EC private keys; and only a whole value, as long as its header says, because a truncated stub
+# ("MIIEowIBAAKCAQEAxxxx") is no key. A certificate, a signature or other DER is public and is not one (a certificate-only .p12 is
+# counted, which fails closed). A finding is accepted only by an exact-path `key_material` rule of the word list, never by
+# FINDINGS-REVIEWED.
+# a join is a closing quote, space or line continuations, an optional + and an opening quote with up to two prefix letters (ObjC
+# @"...", Python b"..." rb"...", C L"..."); the optional + is its own group and space, backslash and + are disjoint, so the gap
+# around it cannot be split two ways (a quote before a long blank stretch stays linear)
+KEY_JOIN = rb'["\'`](?:\s|\\\r?\n)*(?:\+(?:\s|\\\r?\n)*)?[A-Za-z@]{0,2}["\'`]'
+KEY_RUN = re.compile(rb'(?:\\[nrt/]|\\u00[0-9A-Fa-f]{2})*[A-Za-z0-9+/](?:[A-Za-z0-9+/=]|\s|\\[nrt/]|\\\r?\n|\\u00[0-9A-Fa-f]{2}|'
+                     + KEY_JOIN + rb')*')
+KEY_TOKEN = re.compile(rb'[A-Za-z0-9+/=]+|\\/|\\u00([0-9A-Fa-f]{2})|(?:\s|\\[nrt]|\\\r?\n|' + KEY_JOIN + rb')+')
+B64_BYTES = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=')
+KEY_MIN_CHARS = 64
+OID_PKCS7_DATA = bytes.fromhex('06092a864886f70d010701')
+OID_PBE = (bytes.fromhex('06092a864886f70d01050d'), bytes.fromhex('060a2a864886f70d010c01'))   # PBES2, PKCS#12 PBE
+
+
+def der_key_kind(der, available=None):
+    """-> (kind, total bytes or None for a BER indefinite length) for a whole private key that starts der, else (None, None).
+    kind is 'pkcs12' | 'pkcs8' | 'pkcs8-encrypted' | 'pkcs1-rsa' | 'sec1-ec'; available is how many bytes the value has (default:
+    len(der)), so a prefix can be judged."""
+    available = len(der) if available is None else available
+    if len(der) < 8 or der[0] != 0x30:
+        return None, None
+    n = der[1]
+    if n < 0x80:
+        head, size = 2, n
+    elif 0x81 <= n <= 0x84:
+        head, size = 2 + (n & 0x7f), int.from_bytes(der[2:2 + (n & 0x7f)], 'big')
+    elif n == 0x80:
+        head, size = 2, None
+    else:
+        return None, None
+    if size is not None and available < head + size:
+        return None, None
+    body = der[head:]
+    kind = None
+    if body.startswith(b'\x02\x01\x03\x30') and OID_PKCS7_DATA in der[:48]:
+        kind = 'pkcs12'
+    elif size is None:
+        return None, None              # only a PKCS#12 store is written with an indefinite length
+    elif body.startswith((b'\x02\x01\x00\x30', b'\x02\x01\x01\x30')) and starts_with_oid(body[3:]):
+        kind = 'pkcs8'               # version, then an AlgorithmIdentifier that starts with its OID (not a TimeStampReq)
+    elif body.startswith(b'\x02\x01\x00\x02'):
+        kind = 'pkcs1-rsa'
+    elif body.startswith(b'\x02\x01\x01\x04'):
+        kind = 'sec1-ec'
+    elif body[:1] == b'\x30' and any(oid in body[:24] for oid in OID_PBE):
+        kind = 'pkcs8-encrypted'
+    return (kind, None if size is None else head + size) if kind else (None, None)
+
+
+def starts_with_oid(seq):
+    """seq is a DER SEQUENCE whose first member is an OBJECT IDENTIFIER (an AlgorithmIdentifier), its length in any form."""
+    if len(seq) < 3 or seq[0] != 0x30:
+        return False
+    n = seq[1]
+    at = 2 if n < 0x80 else 2 + (n & 0x7f) if 0x81 <= n <= 0x84 else None
+    return at is not None and seq[at:at + 1] == b'\x06'
+
+
+def clean_run(run):
+    """(the base64 text of a run, its escapes undone and its gaps removed; the offsets in it where a piece starts after a gap)."""
+    clean, starts, gap = bytearray(), {0}, False
+    for t in KEY_TOKEN.finditer(run):
+        tok = t.group(0)
+        if tok == b'\\/':
+            piece = b'/'
+        elif t.group(1) is not None:
+            c = int(t.group(1), 16)
+            piece = bytes([c]) if c in B64_BYTES else b''
+        elif tok[0] in B64_BYTES:
+            piece = tok
+        else:
+            piece = b''
+        if not piece:
+            gap = True
+            continue
+        if gap:
+            starts.add(len(clean))
+            gap = False
+        clean += piece
+    starts.update(i + 1 for i, c in enumerate(clean) if c == 0x3d)   # after an '=': `key=MIIE...`
+    return bytes(clean), sorted(starts)
+
+
+def embedded_keys(data):
+    """-> [(offset, kind, sha256 of the key text)]: keys in base64 runs, and the file itself if it is one. The hash is of the key's
+    own base64 without gaps or escapes (to its end, or to the run's end for an indefinite length) or of the whole file, so the
+    same key wrapped differently is the same key."""
+    out = []
+    kind, _ = der_key_kind(data[:64], len(data))
+    if kind:
+        out.append((0, kind, hashlib.sha256(data).hexdigest()))
+    for m in KEY_RUN.finditer(data):
+        if len(m.group(0)) < KEY_MIN_CHARS:
+            continue
+        clean, starts = clean_run(m.group(0))
+        after = 0                    # a run may hold more than one key (`KEY1=... KEY2=...`): each is its own finding
+        for at in starts:
+            if at < after or clean[at:at + 1] != b'M' or len(clean) - at < KEY_MIN_CHARS:
+                continue
+            try:
+                head = base64.b64decode(clean[at:at + KEY_MIN_CHARS], validate=True)
+            except (binascii.Error, ValueError):
+                continue
+            kind, total = der_key_kind(head, (len(clean) - at) // 4 * 3)
+            if kind:
+                text = clean[at:at + -(-total // 3) * 4] if total else clean[at:]
+                out.append((m.start(), kind, hashlib.sha256(text).hexdigest()))
+                after = at + len(text)
+    return out
+
+
+# anchored at the start of a run and bounded, so a long run of name characters is scanned once, not once per position
+EMAIL = re.compile(rb'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}')
 # `icon@3x.png`, `@rpath/libx.dylib`: a "domain" that ends in a file extension is a file name, not an address
 FILE_TLDS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'pdf', 'dylib', 'so', 'a', 'h', 'm', 'mm', 'c', 'cc', 'cpp', 'py', 'js', 'json',
              'plist', 'tbd', 'txt', 'md', 'sh', 'swift', 'xml', 'html', 'css', 'framework', 'app', 'car', 'ttf', 'otf', 'strings',
@@ -502,9 +873,17 @@ def own_scan(files, emails):
             out.append({'path': p, 'line': 1, 'rule': 'http-replay-cassette',
                         'sha256': hashlib.sha256(data).hexdigest()})
         for name, rx in rules:
-            for m in rx.finditer(data):
+            matches = list(rx.finditer(data))
+            bare = collections.Counter(m.group(0) for m in matches
+                                       if name in ('private-key-header', 'pgp-private-key') and b'-----END' not in m.group(0))
+            for m in matches:
+                text = m.group(0)
+                if text in bare:   # a bare header: reviewed for this file and this many of them (see OWN_RULES)
+                    text = b'%s\0%s\0%d' % (p.encode(), text, bare[text])
                 out.append({'path': p, 'line': data.count(b'\n', 0, m.start()) + 1, 'rule': name,
-                            'sha256': hashlib.sha256(m.group(0)).hexdigest()})
+                            'sha256': hashlib.sha256(text).hexdigest()})
+        for at, kind, digest in embedded_keys(data):
+            out.append({'path': p, 'line': data.count(b'\n', 0, at) + 1, 'rule': 'embedded-key', 'kind': kind, 'sha256': digest})
         for m in EMAIL.finditer(data):
             addr = m.group(0).decode('ascii', 'replace').lower()
             if addr.rsplit('.', 1)[1] in FILE_TLDS:
@@ -579,11 +958,12 @@ def run_trufflehog(binary, out, scratch):
     return found, None
 
 
-def check_secrets(out, files, emails_file, scanners_dir, reviewed=None):
+def check_secrets(out, files, emails_file, scanners_dir, reviewed=None, key_material=None):
     findings, tools, notrun = [], {}, []
     reviewed = reviewed or {}
+    key_material = key_material or {}
     own = own_scan(files, load_emails(emails_file))
-    tools['own'] = {'ran': True, 'findings': len(own), 'rules': len(OWN_RULES) + 1}
+    tools['own'] = {'ran': True, 'findings': len(own), 'rules': len(OWN_RULES) + 2}
     for f in own:
         findings.append(dict(f, tool='own'))
     with tempfile.TemporaryDirectory(prefix='export-scan-') as scratch:
@@ -602,9 +982,17 @@ def check_secrets(out, files, emails_file, scanners_dir, reviewed=None):
             for f in got:
                 findings.append(dict(f, tool=name))
     # a finding is accepted only by the hash of its matched text; an entry that matches no current finding of a tool that ran is stale
-    kept, accepted, hit = [], 0, set()
+    kept, accepted, hit, keys_hit = [], 0, set(), set()
     for f in findings:
         key = (f['tool'], f['rule'], f.get('sha256'))
+        if f['rule'] == 'embedded-key':
+            # by exact path and key only: a FINDINGS-REVIEWED line for it matches nothing and is reported stale
+            if (f['path'], f['sha256']) in key_material:
+                accepted += 1
+                keys_hit.add((f['path'], f['sha256']))
+            else:
+                kept.append(f)
+            continue
         if key in reviewed:
             accepted += 1
             hit.add(key)
@@ -613,6 +1001,9 @@ def check_secrets(out, files, emails_file, scanners_dir, reviewed=None):
     for key, why in sorted(reviewed.items()):
         if key not in hit and tools.get(key[0], {}).get('ran'):
             kept.append({'path': FINDINGS_PATH, 'tool': 'review', 'rule': 'stale-review', 'what': 'no current %s finding has this value hash (%s %s...): remove the line' % (key[0], key[1], key[2][:8])})
+    for path, digest in sorted(set(key_material) - keys_hit):
+        kept.append({'path': path, 'tool': 'review', 'rule': 'stale-key-material',
+                     'what': 'no embedded key in this file has this hash (%s...): remove the word list rule' % digest[:8]})
     findings = kept
     by_rule = collections.Counter('%s:%s' % (f['tool'], f['rule']) for f in findings)
     status = 'FAIL' if findings else ('NOT RUN' if notrun else 'PASS')
@@ -1079,6 +1470,7 @@ def main(argv=None):
                     '(report mode: `report`); refused when it looks like a commit id, has a /, or matches a scrub word')
     ap.add_argument('--report-file', help='JSON report path (default: OUT.report.json, beside OUT)')
     ap.add_argument('--skip-pr-check', action='store_true')
+    ap.add_argument('--author', help='"Name <email>" of the one commit (default: %s <%s>, a placeholder)' % AUTHOR)
     ap.add_argument('--suite', action='append', help='run only this pr_check suite in the export (repeatable; for iterating)')
     ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); this is the ONLY thing in this tool that uses the network')
     a = ap.parse_args(argv)
@@ -1107,6 +1499,15 @@ def main(argv=None):
         generated = generated_files(git, a.ref)
         # a rule that covers the private suites.json (a folder rule, a pattern) must not export it: the generated copy replaces it
         selected = [r for r in selected if r[3] not in generated]
+        spec = load_spec(a.words)
+        refused = [r for r in refused if not any(covers(g, r[3]) for g, _ in spec.drop)]   # a dropped symlink is not refused
+        author = NEUTRAL
+        if a.author:
+            m = re.fullmatch(r'([^<>@]+?) <([^<>\s]+@[^<>\s]+)>', a.author)
+            if not m:
+                raise Refuse('--author must be "Name <email>"')
+            author = dict(NEUTRAL, GIT_AUTHOR_NAME=m.group(1), GIT_COMMITTER_NAME=m.group(1), GIT_AUTHOR_EMAIL=m.group(2),
+                          GIT_COMMITTER_EMAIL=m.group(2))
         allowed = load_allowed((cat_file(git, a.ref, 'canon/ci/export/FORMATS-ALLOWED') or b'').decode())
         emails_text = Path(a.emails).read_text() if a.emails else (cat_file(git, a.ref, 'canon/ci/export/EMAILS-REVIEWED') or b'').decode()
         reviewed = load_reviewed((cat_file(git, a.ref, FINDINGS_PATH) or b'').decode())
@@ -1125,21 +1526,24 @@ def main(argv=None):
     created = not out.exists()
     try:
         write_export(git, a.ref, selected, out)
+        selected, generated, transformed = transform(out, selected, generated, spec, frozenset(r[3] for r in rows))
         write_generated(out, generated)
         files = walk(out)
+        results.append(transformed)
         results.append(check_paths(out, selected, refused, unused, files, generated))
-        results.append(check_scrub(files, a.words))
+        scan = with_gunzip(files)
+        results.append(check_scrub(scan, a.words, spec))
         with tempfile.NamedTemporaryFile('w', suffix='.emails', delete=False) as tf:
             tf.write(emails_text)
         try:
-            results.append(check_secrets(out, files, tf.name, a.scanners, reviewed))
+            results.append(check_secrets(out, scan, tf.name, a.scanners, reviewed, spec.key_material))
         finally:
             os.unlink(tf.name)
         results.append(check_formats(files, allowed))
         results.append(check_workflows(files))
         # A draft repository first: the inner pr_check should meet a git work tree, and a test that dirties the export is caught by it.
         write_manifest(out, label, files, wl_text, generated)
-        env = git_init(out, 'export of %s' % label)
+        env = git_init(out, 'export of %s' % label, author)
         if a.skip_pr_check:
             results.append(result('pr_check', 'NOT RUN', '--skip-pr-check'))
         else:
@@ -1155,11 +1559,11 @@ def main(argv=None):
             results.append(check_kit(a.kit, rows, selected, files))
         # The real one: the final manifest (with the five results) is written FIRST, then the draft repository is thrown away and ONE
         # commit is made, and the repository check runs LAST. No amended commit, no unreachable manifest blob left behind.
-        five_names = ('paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')
+        five_names = ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')
         checks = {r['check']: r['status'] for r in results if r['check'] in five_names}
         write_manifest(out, label, files, wl_text, generated, checks)
         shutil.rmtree(out / '.git')
-        env = git_init(out, 'export of %s' % label)
+        env = git_init(out, 'export of %s' % label, author)
         results.append(check_repo(out, selected, env, generated))
     except Refuse as e:
         if created and out.exists():
@@ -1167,7 +1571,7 @@ def main(argv=None):
         print('EXPORT CANNOT RUN: %s' % e, file=sys.stderr)
         return 2
 
-    five = [r for r in results if r['check'] in ('paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check', 'repo')]
+    five = [r for r in results if r['check'] in ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check', 'repo')]
     ok = all(r['status'] == 'PASS' for r in five)
     by_owner, actionable, unused_waiting = annotate_waiting(results, waiting)
     report = {'format': FORMAT, 'source': label, 'mode': 'report' if a.report else 'strict', 'files': len(files),

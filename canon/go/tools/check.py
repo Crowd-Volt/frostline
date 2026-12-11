@@ -250,7 +250,22 @@ def run_lanes(lanes, parallel):
 # The Go modules of their own beside this one, linted with this module's .golangci.yml (its rules scoped to them say why each
 # differs) and checked by nilaway after it, each over its own module path (module_path). Their tests run elsewhere: goru-worker's
 # in this gate's goru lane, the others' in canon/ci/unrun_tests.json's runners.
-LINT_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool')
+SUITES_FILE = ROOT.parent / 'ci/suites.json'
+
+
+def listed_lint_modules(path=SUITES_FILE):
+    """The go_lint_modules of canon/ci/suites.json: its public section's, then its private section's when the file has one (the
+    export writes the public section alone, so a public tree lints what it ships). Each listed folder must hold a go.mod: a
+    module that is listed and missing fails the gate here, before any step runs."""
+    doc = json.loads(Path(path).read_text())
+    modules = tuple(doc['public']['go_lint_modules']) + tuple(doc.get('private', {}).get('go_lint_modules', ()))
+    missing = [m for m in modules if not (ROOT.parent / m / 'go.mod').is_file()]
+    if missing:
+        raise SystemExit(f'Go gate: {path} lists {", ".join(missing)} in go_lint_modules, but there is no go.mod there')
+    return modules
+
+
+LINT_MODULES = listed_lint_modules()
 GORU = ROOT.parent / 'stack/tools/goru-worker'
 
 
