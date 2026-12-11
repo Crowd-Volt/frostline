@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -47,7 +48,9 @@ func multiLaunchLog(t *testing.T, dir string, extra ...string) {
 
 func analyze(t *testing.T, req *ports.AutopsyRequest) *domain.Obj {
 	t.Helper()
-	got, err := (&autopsy.Engine{Seconds: 60}).Analyze(context.Background(), req)
+	runtime.LockOSThread() // threadClock reads this thread's CPU time: a 10 MB log waits for a CPU in the -race gate too
+	defer runtime.UnlockOSThread()
+	got, err := (&autopsy.Engine{Now: threadClock(t), Seconds: 60}).Analyze(context.Background(), req)
 	if err != nil || got.Error != "" {
 		t.Fatalf("autopsy: %v %s", err, got.Message)
 	}

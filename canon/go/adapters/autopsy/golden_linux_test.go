@@ -10,10 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"frostline/adapters/autopsy"
 	"frostline/adapters/hostfacts"
@@ -49,8 +52,28 @@ type caseSpec struct {
 }
 
 // recordSeconds is the time the Python recorder gave an analysis (a case that asks for none gets none): the answers are not a matter
-// of how fast a box is.
+// of how fast a box is. The analysis spends it on threadClock, so waiting for a CPU does not count.
 const recordSeconds = 120
+
+// threadClock is the clock of one analysis: the wall time at its start, then only the CPU time of this OS thread. The analysis runs
+// on the calling goroutine, which must stay locked to its thread while the clock is in use.
+//
+// The full -race gate runs the 356 cases eight at a time, next to every other package, and there a case waits for a CPU far longer
+// than it reads. MEASURED: the two heaviest cases take about 7 s alone under -race (56 s of CPU for the whole corpus). In pr_check
+// they took 124-126 s of wall, their 120 s ran out, and the truncated answer differed ("state unknown, want crashed"). Waiting
+// is not reading. A scan that really got slower still spends this budget and fails the case.
+func threadClock(t *testing.T) func() time.Time {
+	t.Helper()
+	cpu := func() time.Duration {
+		var ts unix.Timespec
+		if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts); err != nil {
+			t.Fatal(err)
+		}
+		return time.Duration(ts.Nano())
+	}
+	start, cpu0 := time.Now(), cpu()
+	return func() time.Time { return start.Add(cpu() - cpu0) }
+}
 
 // deliberate are the cases the Go engine answers differently from the Python engine on purpose, and what is different; want.json
 // holds Go's answer for each (AUTOPSY_REWRITE_DELIBERATE=1 go test -run TestCorpus rewrites them, and only them).
@@ -135,7 +158,10 @@ func (a answer) Obj() *domain.Obj { o, _ := a.v.(*domain.Obj); return o }
 // ask puts the case's question to the Go engine and returns what the Python recorded: {"result", "human"} or {"error", "message"}.
 func ask(t *testing.T, c *caseSpec, state string) answer {
 	t.Helper()
-	engine := &autopsy.Engine{Forwards: hostfacts.ForwardsDown, Seconds: recordSeconds}
+	runtime.LockOSThread() // threadClock reads this thread's CPU time
+	defer runtime.UnlockOSThread()
+	now := threadClock(t)
+	engine := &autopsy.Engine{Now: now, Forwards: hostfacts.ForwardsDown, Seconds: recordSeconds}
 	var req ports.AutopsyRequest
 	run := filepath.Join(state, c.Run)
 	switch c.Via {
@@ -149,7 +175,7 @@ func ask(t *testing.T, c *caseSpec, state string) answer {
 			req.Secrets = append(req.Secrets, []byte(s))
 		}
 	default:
-		return askAnalyze(t, c, state, run)
+		return askAnalyze(t, c, state, run, now)
 	}
 	got, err := engine.Analyze(context.Background(), &req)
 	if err != nil {
@@ -180,7 +206,7 @@ func wrap(t *testing.T, got *ports.AutopsyAnswer) answer {
 }
 
 // askAnalyze is analyze_run, which the Python tests called directly: the case names the session, extra folders and controller state.
-func askAnalyze(t *testing.T, c *caseSpec, state, run string) answer {
+func askAnalyze(t *testing.T, c *caseSpec, state, run string, now func() time.Time) answer {
 	t.Helper()
 	f, rerr := autopsy.OpenFolder("", run)
 	if rerr != nil {
@@ -242,7 +268,7 @@ func askAnalyze(t *testing.T, c *caseSpec, state, run string) answer {
 	if seconds > 0 {
 		seconds = recordSeconds
 	}
-	result := domain.Analyze(src, domain.Options{Now: time.Now, Seconds: seconds})
+	result := domain.Analyze(src, domain.Options{Now: now, Seconds: seconds})
 	out := domain.NewObj("result", result)
 	if c.Human {
 		human := []any{}
