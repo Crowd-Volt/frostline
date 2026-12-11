@@ -41,6 +41,9 @@ probes=(
     run_dserver_log_open_test.sh
     run_copyin_wrap_test.sh
     run_procmem_short_test.sh
+    run_wait_timer_teardown_test.sh
+    run_thread_suspend_dying_test.sh
+    run_kqchan_teardown_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

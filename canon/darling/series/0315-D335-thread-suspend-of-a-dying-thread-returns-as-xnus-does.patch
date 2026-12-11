@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 12:59:15 +0000
+Subject: [PATCH] fix(darlingserver): thread_suspend of a thread that dies
+ instead of stopping returns as XNU's does (D335)
+
+What: dtape_thread_dying() sets a new suspension_dying flag under suspension_mutex and wakes the suspension condvar.
+thread_wait() also returns for a dying thread. thread_suspend() counts a thread that has begun dying (it stays active until
+it is reaped) as no longer active, and answers KERN_TERMINATED without taking a stop count; one that dies during the wait
+gets KERN_SUCCESS. Both are XNU's answers, the second because XNU checks only once, before the wait.
+
+Why: thread_wait() returned only once its target parked in dtape_thread_wait_while_user_suspended() or was handling a
+signal (D127). A thread suspended while it exits does neither, since it no longer takes the suspension signal, so the
+suspender waited for ever: a stop-the-world collector (Boehm/IL2CPP, Mono) or a crash reporter that suspends every thread
+of a task hung on a short-lived one, and with it the thread serving its call.
+This port differs from upstream in two ways: the flag is set under suspension_mutex instead of under a suspension gate we
+do not have, which also orders it before the waiter's check; and the flag only ends thread_wait(), where upstream's also
+keeps a dying thread from parking (ours no longer takes the suspension signal by then).
+
+Evidence: host test run_thread_suspend_dying_test.sh cuts the real thread_suspend(), thread_wait() and
+dtape_thread_dying() out of duct-tape/src/thread.c and runs them over a model thread whose suspension signal is never
+taken. Before (base D331), 2 runs: FAIL (thread_suspend still waiting 5 s after the death). After, 2 runs: PASS
+(suspend then death gives KERN_SUCCESS; death then suspend gives KERN_TERMINATED with no stop count; a thread that parks
+still gives KERN_SUCCESS).
+
+Origin: darlinghq/darlingserver ebf83781dfaa46e83b3c5d9aacc95c772223e2c7 (designgears, 2026-12-09, GPL-3.0), based on
+x86sim/darlingserver 71de01f; test idea from darlinghq/darlingserver 52d1fc3 (Lubos Dolezel, GPL-3.0).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/thread.h          |  1 +
+ .../darlingserver/duct-tape/src/thread.c      | 21 ++++++++++++++++---
+ 2 files changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index 354b6e4..9c29824 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -42,6 +42,7 @@ struct dtape_thread {
+ 	bool processing_signal;
+ 
+ 	bool waiting_suspended;
++	bool suspension_dying;   /* Darling D335: set by dtape_thread_dying(); ends thread_wait() (see there) */
+ 	bool lab3_block_wait;   /* lab 3 0228: suspended by thread_block_parameter() for a TH_WAIT wait (see dtape_thread_block_wait_*) */
+ 	void* lab3_pending_kmsg;   /* lab 3 v49 L3-0279: a message ipc_mqueue_post handed to this waiting receiver, not yet consumed */
+ 	void* lab3_pending_port;   /* lab 3 v49 L3-0279: the port that message was sent to */
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 693996d..12fc731 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -88,6 +88,7 @@ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* con
+ 	thread->processing_signal = false;
+ 	thread->name = NULL;
+ 	thread->waiting_suspended = false;
++	thread->suspension_dying = false;
+ 	LIST_INIT(&thread->user_states);
+ 	dtape_mutex_init(&thread->suspension_mutex);
+ 	dtape_condvar_init(&thread->suspension_condvar);
+@@ -817,6 +818,14 @@ void dtape_thread_dying(dtape_thread_t* thread) {
+ 	dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 7);   /* L3-0287 */
+ 	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
+ 	thread_unlock(&thread->xnu_thread);
++
++	/* Darling D335 (darlinghq/darlingserver ebf8378, x86sim/darlingserver 71de01f): a thread that dies never parks in
++	 * dtape_thread_wait_while_user_suspended(), so wake a thread_wait() waiting for it to (see there). Set under the
++	 * mutex the waiter checks under, so the wake-up cannot fall between its check and its wait. */
++	dtape_mutex_lock(&thread->suspension_mutex);
++	__atomic_store_n(&thread->suspension_dying, true, __ATOMIC_RELEASE);
++	dtape_mutex_unlock(&thread->suspension_mutex);
++	dtape_condvar_signal(&thread->suspension_condvar, SIZE_MAX);
+ };
+ 
+ thread_t current_thread(void) {
+@@ -2072,8 +2081,12 @@ void thread_wait(thread_t xthread, boolean_t until_not_runnable) {
+ 	 * handles no signal until that reply, so the SIGRTMIN from thread_hold() could not reach it and waiting for
+ 	 * waiting_suspended deadlocked: an in-process crash reporter (SentryCrash, KSCrash, PLCrashReporter) suspends every
+ 	 * thread, the crashed one included, before it replies. Its register state is the one sigprocess loaded, and once the
+-	 * reply comes processSignal() holds it in dtape_thread_wait_while_user_suspended() until it is resumed. */
+-	while (!thread->waiting_suspended && !thread->processing_signal) {
++	 * reply comes processSignal() holds it in dtape_thread_wait_while_user_suspended() until it is resumed.
++	 * D335: or once it is dying, as XNU's returns for a terminated thread. A thread suspended as it exits never parks (it
++	 * no longer takes the suspension signal), and thread_suspend() waited for ever: a stop-the-world collector or crash
++	 * reporter that suspends every thread of a task hung on a short-lived one. */
++	while (!thread->waiting_suspended && !thread->processing_signal &&
++	    !__atomic_load_n(&thread->suspension_dying, __ATOMIC_ACQUIRE)) {
+ 		dtape_condvar_wait(&thread->suspension_condvar, &thread->suspension_mutex);
+ 	}
+ 	dtape_mutex_unlock(&thread->suspension_mutex);
+@@ -2657,7 +2670,9 @@ thread_suspend(thread_t thread)
+ 
+ 	thread_mtx_lock(thread);
+ 
+-	if (thread->active) {
++	/* Darling D335: a thread that has begun dying stays active until it is reaped, so count it as no longer active, as XNU
++	 * does for a thread that has terminated. One that dies during thread_wait() below gets KERN_SUCCESS, as in XNU. */
++	if (thread->active && !__atomic_load_n(&dtape_thread_for_xnu_thread(thread)->suspension_dying, __ATOMIC_ACQUIRE)) {
+ 		if (thread->user_stop_count++ == 0) {
+ 			thread_hold(thread);
+ 		}
+-- 
+2.43.0
+

@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 13:01:52 +0000
+Subject: [PATCH] fix(darlingserver): a port set's kqchan teardown neither
+ strands, panics nor frees under its waiter (D336)
+
+What: the kqchan waiter thread reads kqchan->waitq atomically, declares its wait through kqchan_waiter_assert_wait(),
+which answers THREAD_INTERRUPTED for an invalidated waitq instead of panicking, and exits when the waitq was cleared.
+After a wake-up it peeks the mqueue its waitq belongs to (imq_from_waitq()), not the knote's kn_mqueue.
+knote_unlink_waitq() clears the waitq atomically, raises the waiter's read semaphore after clear_wait(), and loops on the
+death semaphore until the waiter is gone. ipc_mqueue_set_peek() unlocks the mqueue before its invalid-queue return.
+
+Why: five races in the teardown of a Mach port set registered in a kqueue (dispatch sources on port sets), each a
+darlingserver hang, abort or crash, which takes every process of the device with it:
+- a waiter woken by a message just before the unlink waited on its read semaphore after the unlink's clear_wait(), and the
+  unlink waited for ever for it to die;
+- a port set destroyed while its waiter was about to wait made waitq_assert_wait64() panic ("Invalid waitq");
+- an unlinking thread whose death wait was interrupted destroyed both semaphores and cleared them while the waiter still
+  used them (it then raised a NULL semaphore);
+- ipc_mqueue_set_peek() of an invalid mqueue returned with the mqueue locked;
+- filt_machportdetach() clears kn_mqueue before it unlinks the waitq, so a waiter woken by a message just then peeked a
+  NULL mqueue. Its waitq's mqueue stays valid until the unlink has seen the waiter exit. This one is ours, not upstream's.
+
+Evidence: host test run_kqchan_teardown_test.sh cuts the real kqchan_waitq_waiter_entry() and knote_unlink_waitq() (and
+the new kqchan_waiter_assert_wait()) out of duct-tape/src/kqchan.c and the real ipc_mqueue_set_peek() out of
+ipc_mqueue.c, over a model of XNU waits, wait queues and duct-tape semaphores, with real threads; each scenario can be run
+alone. Before (base D331), each scenario alone: S1 FAIL (unlink still waiting after 5 s), S2 FAIL (the panic), S3 SIGSEGV
+(the waiter raises the cleared death semaphore), S4 FAIL (mqueue left locked), S5 FAIL (the NULL peek; also on D336
+without the imq_from_waitq() change). After, 2 runs of all five: PASS. Deleting the invalid-waitq check fails S2.
+
+Origin: darlinghq/darlingserver affe81f62e450a43f29ee825d698e2c4f55afb8e (merge of #174: 1b18927ff69d, Cristian
+Magherusan-Stanciu, 2026-12-09) and 1b3901ad2387b6ad204ef2ebebd05769a1a47efa
+(Lubos Dolezel, 2026-12-09), GPL-3.0 (kqchan.c) and APSL-2.0 (ipc_mqueue.c). The #173 weak_ptr context is already ours.
+The kn_mqueue peek fix is Frostline's, from our security review.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/kqchan.c      | 48 +++++++++++++++----
+ .../duct-tape/xnu/osfmk/ipc/ipc_mqueue.c      |  1 +
+ 2 files changed, 40 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/kqchan.c b/src/external/darlingserver/duct-tape/src/kqchan.c
+index f8609be..a36f7cc 100644
+--- a/src/external/darlingserver/duct-tape/src/kqchan.c
++++ b/src/external/darlingserver/duct-tape/src/kqchan.c
+@@ -14,7 +14,6 @@ extern void filt_machportdetach(struct knote *kn);
+ extern int filt_machportevent(struct knote *kn, long hint);
+ extern int filt_machporttouch(struct knote *kn, struct kevent_qos_s *kev);
+ extern int filt_machportprocess(struct knote *kn, struct kevent_qos_s *kev);
+-extern int filt_machportpeek(struct knote *kn);
+ 
+ dtape_kqchan_mach_port_t* dtape_kqchan_mach_port_create(dtape_task_t* owning_task, uint32_t port, uint64_t receive_buffer, uint64_t receive_buffer_size, uint64_t saved_filter_flags, dtape_kqchan_mach_port_notification_callback_f notification_callback, void* context, dtape_kqchan_mach_port_context_release_f context_release) {
+ 	dtape_kqchan_mach_port_t* kqchan = malloc(sizeof(dtape_kqchan_mach_port_t));
+@@ -229,24 +228,48 @@ void knote_vanish(struct klist* list, bool make_active) {
+ 	}
+ };
+ 
++// Darling D336 (darlinghq/darlingserver 1b3901a): declares the waiter's intent to wait on the port set's waitq. unlike
++// waitq_assert_wait64(), a waitq that was invalidated in the meantime (the set was destroyed while the waiter was between
++// reading kqchan->waitq and waiting) is not a panic: the waiter is told it was interrupted, and exits. the waitq's memory
++// stays valid until knote_unlink_waitq() has seen the waiter exit, which the set's teardown calls after invalidating it.
++static wait_result_t kqchan_waiter_assert_wait(struct waitq* wq) {
++	wait_result_t result;
++
++	waitq_lock(wq);
++	if (!waitq_valid(wq)) {
++		waitq_unlock(wq);
++		return THREAD_INTERRUPTED;
++	}
++	result = waitq_assert_wait64_locked(wq, IPC_MQUEUE_RECEIVE, THREAD_INTERRUPTIBLE, TIMEOUT_URGENCY_SYS_NORMAL, 0, TIMEOUT_NO_LEEWAY, current_thread());
++	waitq_unlock(wq);
++	return result;
++};
++
+ static void kqchan_waitq_waiter_entry(void* context, wait_result_t wait_result) {
+ 	dtape_kqchan_mach_port_t* kqchan = context;
+ 	struct waitq* wq = NULL;
+ 
+ 	dtape_log_debug("kqchan waitq waiter thread entering");
+ 
+-	while ((wq = kqchan->waitq) != NULL) {
+-		if ((wait_result = waitq_assert_wait64(wq, IPC_MQUEUE_RECEIVE, THREAD_INTERRUPTIBLE, 0)) == THREAD_WAITING) {
++	// Darling D336 (darlinghq/darlingserver affe81f): kqchan->waitq is cleared by knote_unlink_waitq() on another thread
++	while ((wq = __atomic_load_n(&kqchan->waitq, __ATOMIC_SEQ_CST)) != NULL) {
++		if ((wait_result = kqchan_waiter_assert_wait(wq)) == THREAD_WAITING) {
++			if (__atomic_load_n(&kqchan->waitq, __ATOMIC_SEQ_CST) == NULL) {
++				clear_wait(current_thread(), THREAD_INTERRUPTED);
++			}
+ 			wait_result = thread_block(NULL);
+ 		}
+ 
+ 		dtape_log_debug("kqchan waitq waiter thread unblocked with wait result: %d", wait_result);
+ 
+-		if (wait_result == THREAD_INTERRUPTED) {
+-			// a wakeup with "THREAD_INTERRUPTED" indicates we should die
++		if (wait_result == THREAD_INTERRUPTED || __atomic_load_n(&kqchan->waitq, __ATOMIC_SEQ_CST) == NULL) {
++			// a wakeup with "THREAD_INTERRUPTED" or a cleared waitq indicates we should die
+ 			break;
+ 		} else {
+-			if (filt_machportpeek(&kqchan->knote) & FILTER_ACTIVE) {
++			// Darling D336: peek the port set's mqueue that wq belongs to, not kqchan->knote.kn_mqueue. filt_machportdetach()
++			// clears kn_mqueue before it unlinks the waitq, so a waiter woken just then would peek a NULL mqueue; wq's memory
++			// stays valid until knote_unlink_waitq() has seen this thread exit.
++			if (ipc_mqueue_set_peek(imq_from_waitq(wq))) {
+ 				kqchan_invoke_callback(kqchan); // lab 3 0207: was an unchecked call (NULL after disable)
+ 			}
+ 			// wait until it's read
+@@ -293,17 +316,24 @@ int knote_unlink_waitq(struct knote *kn, struct waitq *wq) {
+ 	}
+ 
+ 	// the kernel thread will see this and terminate if it's not currently blocked waiting
+-	kqchan->waitq = NULL;
++	__atomic_store_n(&kqchan->waitq, NULL, __ATOMIC_SEQ_CST);
+ 
+ 	// if the kernel thread *is* currently blocked waiting, wake it up with THREAD_INTERRUPTED (it will know it needs to terminate)
+ 	clear_wait(kqchan->waiter_thread, THREAD_INTERRUPTED);
+ 
++	// Darling D336 (affe81f): if the waiter thread was already woken with THREAD_AWAKENED right before we cleared waitq and
++	// called clear_wait(), it could still enter dtape_semaphore_down_simple(waiter_read_semaphore); wake it so it can observe
++	// waitq == NULL and exit
++	dtape_semaphore_up(kqchan->waiter_read_semaphore);
++
+ 	// now release our reference on the kernel thread
+ 	thread_deallocate(kqchan->waiter_thread);
+ 	kqchan->waiter_thread = NULL;
+ 
+-	// wait for the waiter thread to die
+-	dtape_semaphore_down_simple(kqchan->waiter_death_semaphore);
++	// wait for the waiter thread to die (D336: loop if interrupted, so the semaphores are never destroyed while the waiter
++	// still uses them)
++	while (!dtape_semaphore_down_simple(kqchan->waiter_death_semaphore)) {
++	}
+ 
+ 	// now destroy the waiter thread death semaphore
+ 	dtape_semaphore_destroy(kqchan->waiter_death_semaphore);
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+index 3325a3a..2c86782 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+@@ -1574,6 +1574,7 @@ ipc_mqueue_set_peek(ipc_mqueue_t mq)
+ 	 * have an end-of-life event to deliver.
+ 	 */
+ 	if (!imq_is_valid(mq)) {
++		imq_unlock(mq);   /* Darling D336 (darlinghq/darlingserver affe81f): this return left the mqueue locked */
+ 		return 1;
+ 	}
+ 
+-- 
+2.43.0
+
