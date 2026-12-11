@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -63,25 +64,36 @@ func TestExitCodeStdinAndStreams(t *testing.T) {
 	}
 }
 
+// cancelWhenReady cancels the call at the script's first output: the script prints only once its trap is set, so the
+// SIGINT can never land before the trap, however slowly a loaded box starts the shell.
+type cancelWhenReady struct {
+	cancel context.CancelFunc
+	at     time.Time
+	once   sync.Once
+}
+
+func (w *cancelWhenReady) Write(p []byte) (int, error) {
+	w.once.Do(func() { w.at = time.Now(); w.cancel() })
+	return len(p), nil
+}
+
 func TestCancelSendsSIGINTThenSIGKILLToTheGroup(t *testing.T) {
 	// The script ignores SIGINT, as a hung CLI would: SIGKILL ends it after KillGrace.
-	r := wrapper(t, `trap '' INT; sleep 30 & wait`)
+	r := wrapper(t, `trap '' INT; echo ready; sleep 30 & wait`)
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
-	start := time.Now()
-	res, err := r.Run(ctx, &Request{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Output: "json"})
-	took := time.Since(start)
+	ready := &cancelWhenReady{cancel: cancel}
+	res, err := r.Run(ctx, &Request{Stdout: ready, Stderr: &bytes.Buffer{}, Output: "json"})
+	took := time.Since(ready.at)
 	if err != nil || res.Code != 137 {
 		t.Fatal(res, err)
 	}
 	if took < KillGrace || took > KillGrace+3*time.Second {
-		t.Fatalf("took %v", took)
+		t.Fatalf("took %v from the cancel", took)
 	}
 	// SIGINT alone ends a CLI that honours it, with 130.
-	r = wrapper(t, `trap 'exit 130' INT; sleep 30 & wait`)
+	r = wrapper(t, `trap 'exit 130' INT; echo ready; sleep 30 & wait`)
 	ctx, cancel = context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
-	res, err = r.Run(ctx, &Request{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Output: "json"})
+	res, err = r.Run(ctx, &Request{Stdout: &cancelWhenReady{cancel: cancel}, Stderr: &bytes.Buffer{}, Output: "json"})
 	if err != nil || res.Code != 130 {
 		t.Fatal(res, err)
 	}
