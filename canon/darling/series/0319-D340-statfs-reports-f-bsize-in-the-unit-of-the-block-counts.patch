@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 13:50:35 +0000
+Subject: [PATCH] fix(xnu-emulation): statfs reports f_bsize in the unit of the
+ block counts and f_iosize as the transfer size (D340)
+
+What: statfs_linux_to_bsd() and statfs_linux_to_bsd64() set f_bsize to Linux's f_frsize (its f_bsize when the kernel
+leaves f_frsize 0) and f_iosize to Linux's f_bsize. fstatfs no longer overwrites f_iosize with 512 afterwards, so
+statfs, fstatfs and getfsstat agree.
+
+Why: Linux counts f_blocks, f_bfree and f_bavail in f_frsize units and gives the preferred transfer size as f_bsize;
+macOS counts in f_bsize and gives the transfer size as f_iosize. Copying f_bsize made blocks times f_bsize wrong wherever
+the two differ (NFS and FUSE mounts with a large transfer size), and statfs and getfsstat never set f_iosize, so it kept
+whatever the caller's buffer held. ext4, tmpfs and ZFS report equal sizes, so their f_bsize is unchanged.
+
+Evidence: host test run_statfs_frsize_test.sh cuts both real conversions and the three structures from the tree and
+converts ext4-, ZFS-, NFS-shaped, block-larger-than-transfer and pre-f_frsize statfs results into buffers filled with
+0x7f, with the names getfsstat fills beforehand. Before (base D331), 2 runs: FAIL, 18 checks (f_iosize 0x7f7f7f7f in
+every case; for the NFS shape f_bsize 1 MiB and volume, free and available bytes 256 times too large). After, 2 runs:
+PASS, with gcc and clang-19. Adding a memset, a min(f_frsize, f_bsize) or f_bavail from f_bfree each fails it.
+
+Origin: darlinghq/darling-xnu 8d93222ab114f3deed8736e934ed0ab13c9658da (Cristian Magherusan-Stanciu, 2026-12-06,
+GPL-3.0) for f_bsize. Upstream's conversion already zeroed the structure and set f_iosize before that commit; ours did
+neither, so this patch also sets f_iosize, leaves the zeroing out (our getfsstat fills f_mntfromname and f_fstypename
+before the conversion) and drops fstatfs's 512.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../emulation/src/conversion/stat/common.c           | 12 ++++++++++--
+ .../src/xnu_syscall/bsd/impl/stat/fstatfs.c          |  3 +--
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
+index 46b030f..5dc2995 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
+@@ -93,7 +93,11 @@ void statfs_fstypename_linux_to_bsd(char *name, unsigned long size)
+ void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs* stat)
+ {
+ 	stat->f_type = lstat->f_type;
+-	stat->f_bsize = lstat->f_bsize;
++	/* Darling D340 (darlinghq/darling-xnu 8d93222a): Linux counts f_blocks, f_bfree and f_bavail in f_frsize units (0 on
++	 * kernels that predate the field, where the unit is f_bsize) and gives the preferred transfer size as f_bsize; macOS
++	 * counts in f_bsize and gives the transfer size as f_iosize. */
++	stat->f_bsize = lstat->f_frsize != 0 ? lstat->f_frsize : lstat->f_bsize;
++	stat->f_iosize = lstat->f_bsize;
+ 	stat->f_blocks = lstat->f_blocks;
+ 	stat->f_bfree = lstat->f_bfree;
+ 	stat->f_bavail = lstat->f_bavail;
+@@ -106,7 +110,11 @@ void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs*
+ void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs64* stat)
+ {
+ 	stat->f_type = lstat->f_type;
+-	stat->f_bsize = lstat->f_bsize;
++	/* Darling D340 (darlinghq/darling-xnu 8d93222a): Linux counts f_blocks, f_bfree and f_bavail in f_frsize units (0 on
++	 * kernels that predate the field, where the unit is f_bsize) and gives the preferred transfer size as f_bsize; macOS
++	 * counts in f_bsize and gives the transfer size as f_iosize. */
++	stat->f_bsize = lstat->f_frsize != 0 ? lstat->f_frsize : lstat->f_bsize;
++	stat->f_iosize = lstat->f_bsize;
+ 	stat->f_blocks = lstat->f_blocks;
+ 	stat->f_bfree = lstat->f_bfree;
+ 	stat->f_bavail = lstat->f_bavail;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+index 63cc5dd..1703078 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+@@ -60,8 +60,7 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
+ 	}
+ 
+ 	/* lab 2 C11: match the mount table against the descriptor's host path (the guest fdpath never matched a host mount point
+-	 * except "/"), and name the mount as the guest sees it */
+-	buf->f_iosize = 512;
++	 * except "/"), and name the mount as the guest sees it (f_iosize comes from the conversion, as for statfs: Darling D340) */
+ 	{
+ 		char link[40];
+ 		__simple_sprintf(link, "/proc/self/fd/%d", fd);
+-- 
+2.43.0
+
