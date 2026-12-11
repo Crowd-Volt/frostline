@@ -201,10 +201,12 @@ class Runner(unittest.TestCase):
         go.mkdir(parents=True)
         with (patch.object(mod, 'REPO', self.repo),
               patch.object(mod, 'changed_paths', return_value=['canon/stack/tools/verbs.json']),
+              patch.object(mod, 'cpu_count', return_value=8), patch.object(mod, 'active_checks', return_value=1),
               patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
             run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={
-                'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': '', **mod.GATE_LANES})
+                'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': '', 'FROSTLINE_GO_TEST_P': '4',
+                **mod.GATE_LANES})
 
     def test_code_mode_input_runs_go_gate(self) -> None:
         spec = importlib.util.spec_from_file_location('pr_check_go_code_mode', SRC)
@@ -216,12 +218,13 @@ class Runner(unittest.TestCase):
                               ('canon/stack/tools/frostline_run.py', '1')):   # the broker is also an input of the jail's suite
             with (patch.object(mod, 'REPO', self.repo),
                   patch.object(mod, 'changed_paths', return_value=[changed]),
+                  patch.object(mod, 'cpu_count', return_value=8), patch.object(mod, 'active_checks', return_value=1),
                   patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
                 self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1, changed)
                 run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'],
                                             env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': goru,
                                                  'FROSTLINE_GO_LINT_MODULES': 'stack/tools/goru-worker' if goru == '1' else '',
-                                                 **mod.GATE_LANES})
+                                                 'FROSTLINE_GO_TEST_P': '4', **mod.GATE_LANES})
 
     def test_clean_worktree_runs_the_exact_commit(self):
         self.git('add', '-A')
@@ -291,13 +294,52 @@ class Runner(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.runner_hosts('check-runner,-F')
         hosts = ['a', 'b', 'c']
-        loads = {'a': (3, 2, 3), 'b': (1, 2, 1, 3, 1, 3), 'c': ()}
+        idle = {'cpus': 8, 'load': 1.0}
+        loads = {'a': mod.RunnerLoad((3, 2, 3), **idle), 'b': mod.RunnerLoad((1, 2, 1, 3, 1, 3), **idle), 'c': None}
         with patch.object(mod, 'runner_load', side_effect=loads.__getitem__):
-            self.assertEqual(mod.select_runner(hosts), ('b', 1))
-            loads['a'] = (3, 0, 0)
-            loads['b'] = (0, 0, 0)
-            self.assertEqual(mod.select_runner(hosts), ('a', 2))
+            self.assertEqual(mod.select_runner(hosts)[:2], ('b', 1))
+            loads['a'] = mod.RunnerLoad((3, 0, 0), **idle)
+            loads['b'] = mod.RunnerLoad((0, 0, 0), **idle)
+            self.assertEqual(mod.select_runner(hosts)[:2], ('a', 2))
             self.assertIsNone(mod.select_runner(['c']))
+
+    def test_pool_weighs_each_runners_load_per_cpu_with_its_queue(self) -> None:
+        spec = importlib.util.spec_from_file_location('pr_check_pool_load', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        L = mod.RunnerLoad
+        for loads, want in (
+            # 12-10: check-runner at load 30-44 on 8 CPUs had the shortest queue; check-runner2 (16 CPUs) one busy slot: check-runner2
+            ({'check-runner': L((0, 1, 1), 8, 40.0), 'check-runner2': L((1, 0, 0, 0, 0, 0), 16, 6.0)}, ('check-runner2', 2)),
+            # both free: the one with less load per CPU, whatever the order
+            ({'check-runner': L((0, 0, 0), 8, 6.0), 'check-runner2': L((0, 0, 0, 0, 0, 0), 16, 4.0)}, ('check-runner2', 1)),
+            # a runner a little over its CPUs (load/CPU 1.5) still beats waiting behind a check elsewhere
+            ({'check-runner': L((0, 1, 1), 8, 12.0), 'check-runner2': L((1, 1, 1, 1, 1, 1), 16, 2.0)}, ('check-runner', 1)),
+            # but a queue of one beats a free worktree on a runner at load/CPU 4
+            ({'check-runner': L((0, 1, 1), 8, 32.0), 'check-runner2': L((1, 1, 1, 1, 1, 1), 16, 8.0)}, ('check-runner2', 1)),
+        ):
+            with patch.object(mod, 'runner_load', side_effect=loads.__getitem__):
+                self.assertEqual(mod.select_runner(['check-runner', 'check-runner2'])[:2], want, loads)
+
+    def test_a_check_sent_to_a_runner_over_its_cpus_takes_half_the_workers(self) -> None:
+        spec = importlib.util.spec_from_file_location('pr_check_pool_workers', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        L = mod.RunnerLoad
+        self.assertEqual(mod.runner_workers(L((0, 0, 0), 8, 9.0), {}), {'FROSTLINE_PR_CHECK_WORKERS': '4'})
+        self.assertEqual(mod.runner_workers(L((0, 0, 0), 2, 9.0), {}), {'FROSTLINE_PR_CHECK_WORKERS': '2'})
+        self.assertEqual(mod.runner_workers(L((0, 0, 0), 8, 8.0), {}), {})
+        self.assertEqual(mod.runner_workers(L((0, 0, 0), 0, 9.0), {}), {})
+        self.assertEqual(mod.runner_workers(L((0, 0, 0), 8, 30.0), {'FROSTLINE_PR_CHECK_WORKERS': '6'}), {})
+
+    def test_the_probe_says_each_worktrees_queue_and_the_runners_cpus_and_load(self) -> None:
+        spec = importlib.util.spec_from_file_location('pr_check_probe_load', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for out, want in (('0 1 2\n8 3.5\n', mod.RunnerLoad((0, 1, 2), 8, 3.5)), ('0 1 2\n', mod.RunnerLoad((0, 1, 2), 0, 0.0)),
+                          ('0 1\n8 3.5\n', None), ('0 1 2\n8 x\n', None), ('', None)):
+            with patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=out)):
+                self.assertEqual(mod.runner_load('h'), want, out)
 
     def test_a_pool_with_no_reachable_members_fails_closed(self):
         rc, out = self.check('--runner', 'fake-host,second-host', '--suite', 's',
@@ -330,7 +372,8 @@ class T(unittest.TestCase):
 import os, unittest
 class T(unittest.TestCase):
     def test_workers(self):
-        self.assertEqual(os.environ.get('FROSTLINE_PR_CHECK_WORKERS'), '2')
+        # the check on the runner runs with it; its tests do not inherit it (a fixture check sizes itself)
+        self.assertIsNone(os.environ.get('FROSTLINE_PR_CHECK_WORKERS'))
 ''')
         rc, out = self.check('--runner', 'fake-host', '--suite', 's', FROSTLINE_PR_CHECK_WORKERS='2')
         self.assertEqual(rc, 0, out)

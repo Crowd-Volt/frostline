@@ -19,6 +19,9 @@ from unittest import mock
 
 CI = Path(__file__).resolve().parents[1]
 GATE = CI.parent / 'go/tools/check.py'
+# What check.py reads from its environment: a test names the ones it sets and clears the rest
+GATE_KNOBS = ('FROSTLINE_GO_LINT_MODULES', 'FROSTLINE_GO_TEST_P', 'FROSTLINE_GO_PINS', 'FROSTLINE_GORU_TESTS', 'FROSTLINE_GO_GATE_PARALLEL',
+              'FROSTLINE_KIT_RELEASE', 'FROSTLINE_FUZZ_EXECS')
 
 
 def load(name, path):
@@ -63,11 +66,19 @@ class Plan(Tree):
             self.assertEqual((argv[-1], env['FROSTLINE_GO_PINS']), ('all', '1'), paths)
 
     def test_a_check_with_fixed_workers_holds_the_go_race_run_to_them_too(self):
-        _argv, env = self.plan(['canon/go/domain/x.go'], {'FROSTLINE_PR_CHECK_WORKERS': '2'})
-        self.assertEqual(env['FROSTLINE_GO_TEST_P'], '2')
-        for asked in ({}, {'FROSTLINE_PR_CHECK_WORKERS': '0'}, {'FROSTLINE_PR_CHECK_WORKERS': 'x'}):
-            _argv, env = self.plan(['canon/go/domain/x.go'], asked)
-            self.assertNotIn('FROSTLINE_GO_TEST_P', env, asked)
+        _argv, env = self.plan(['canon/go/domain/x.go'], {'FROSTLINE_PR_CHECK_WORKERS': '3'})
+        self.assertEqual(env['FROSTLINE_GO_TEST_P'], '3')
+        _argv, env = self.plan(['canon/go/domain/x.go'], {'FROSTLINE_PR_CHECK_WORKERS': '3', 'FROSTLINE_GO_TEST_P': '5'})
+        self.assertEqual(env['FROSTLINE_GO_TEST_P'], '5')   # the gate's own knob wins
+
+    def test_by_default_the_go_race_run_shares_the_cpus_with_the_checks_on_the_box(self) -> None:
+        # go's default (-p and -parallel = CPUs under -race) starved the gate's timing tests on a shared runner: nobody sets anything
+        for cpus, checks, want in ((8, 1, '4'), (8, 2, '4'), (8, 3, '2'), (8, 4, '2'), (8, 6, '2'), (16, 1, '8'), (16, 3, '5'),
+                                   (2, 1, '2'), (1, 1, '2')):
+            for asked in ({}, {'FROSTLINE_PR_CHECK_WORKERS': '0'}, {'FROSTLINE_GO_TEST_P': 'x'}):
+                with mock.patch.object(PC, 'cpu_count', return_value=cpus), mock.patch.object(PC, 'active_checks', return_value=checks):
+                    _argv, env = self.plan(['canon/go/domain/x.go'], asked)
+                self.assertEqual(env['FROSTLINE_GO_TEST_P'], want, (cpus, checks, asked))
 
     def test_an_unknown_diff_runs_the_gate_and_the_pins(self):
         _argv, env = self.plan(None, {'FROSTLINE_GO_PINS': '0'})
@@ -323,10 +334,12 @@ class Gate(unittest.TestCase):
             if parallel:
                 self.assertIn('boom', out.getvalue())
 
-    def test_go_test_takes_n_packages_and_n_tests_only_when_asked(self):
-        self.assertEqual(self.G.test_processes({'FROSTLINE_GO_TEST_P': '2'}), ['-p=2', '-parallel=2'])
-        for asked in ({}, {'FROSTLINE_GO_TEST_P': ''}, {'FROSTLINE_GO_TEST_P': '0'}, {'FROSTLINE_GO_TEST_P': '-1'}):
-            self.assertEqual(self.G.test_processes(asked), [], asked)
+    def test_go_test_takes_n_packages_and_n_tests_and_by_default_half_the_cpus(self) -> None:
+        self.assertEqual(self.G.test_processes({'FROSTLINE_GO_TEST_P': '3'}), ['-p=3', '-parallel=3'])
+        for cpus, want in ((8, '4'), (16, '8'), (3, '2'), (1, '2')):
+            with mock.patch.object(self.G, 'cpus', return_value=cpus):
+                for asked in ({}, {'FROSTLINE_GO_TEST_P': ''}, {'FROSTLINE_GO_TEST_P': '0'}, {'FROSTLINE_GO_TEST_P': '-1'}):
+                    self.assertEqual(self.G.test_processes(asked), [f'-p={want}', f'-parallel={want}'], (cpus, asked))
 
     def test_what_the_environment_asks_decides_and_otherwise_memory_and_cpus_do(self):
         with mock.patch.object(self.G, 'cpus', return_value=8):
@@ -352,8 +365,9 @@ class Gate(unittest.TestCase):
                 mock.patch.object(self.G, 'goru_source', return_value=Path('/cache/goru-source-x')), \
                 mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
                 mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
-            if 'FROSTLINE_GO_LINT_MODULES' not in env:
-                os.environ.pop('FROSTLINE_GO_LINT_MODULES', None)   # patch.dict puts it back
+            for knob in GATE_KNOBS:   # the caller's (a release line, a quieter check) are not the test's; patch.dict puts them back
+                if knob not in env:
+                    os.environ.pop(knob, None)
             self.quiet(lambda: self.G.check(mode))
         return ran
 
@@ -482,7 +496,7 @@ class Gate(unittest.TestCase):
         for parallel in ('0', '1'):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
             for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
-                         'go test -race -shuffle=on ./...', 'go test -json -list=^Fuzz ./...'):
+                         'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
 
     def test_only_an_explicit_0_leaves_the_pins_out(self):

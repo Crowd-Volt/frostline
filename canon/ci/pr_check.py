@@ -111,6 +111,7 @@ import time
 import unittest
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -1558,10 +1559,25 @@ def go_plan(env, *, do_lint, do_tests):
         FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **go_test_processes(env))
 
 
+# How many packages, and tests in each, the Go gate's race run takes at once when nothing fixes it: the CPUs shared out among the checks
+# holding a slot on this box, at least GO_TEST_P_MIN, at most half the CPUs (check.py's own default when run alone). go's default
+# (-p and -parallel both = CPUs, all under -race) starved the gate's own timing tests whenever other checks shared the box.
+# MEASURED 2026-12-10 on check-runner (8 CPUs), the race step alone beside 3 other checks whose gates ran at go's default (load 20-38):
+# go's default 907 and 827 s, 3 to 5 timing tests failed and a package hit go test's 10 minute timeout each time; -p=4 802 and 1137 s,
+# 1 to 3 failed; -p=2 1513 s with none, then 1770 s with 3. While the other gates run unbounded, no setting of one gate stops it: the
+# box is what starves, so every check takes its share (4 checks on 8 CPUs: 2 each, about the CPUs in race processes, not 32).
+GO_TEST_P_MIN = 2
+
+
 def go_test_processes(env):
-    """FROSTLINE_PR_CHECK_WORKERS=N holds the Go gate's race run to N as well (check.py FROSTLINE_GO_TEST_P): one knob for a quieter check."""
-    n = fixed_workers(env)
-    return {'FROSTLINE_GO_TEST_P': str(n)} if n else {}
+    """-> {'FROSTLINE_GO_TEST_P': N} for the Go gate's race run (check.py: -p=N -parallel=N). FROSTLINE_GO_TEST_P=N or
+    FROSTLINE_PR_CHECK_WORKERS=N fixes it; otherwise the CPUs over the checks holding a slot now, from GO_TEST_P_MIN to half the CPUs."""
+    asked = env.get('FROSTLINE_GO_TEST_P', '')
+    if asked.isdigit() and int(asked) > 0:
+        return {'FROSTLINE_GO_TEST_P': asked}
+    cpus = cpu_count()
+    n = fixed_workers(env) or max(GO_TEST_P_MIN, min(cpus // 2, cpus // max(1, active_checks())))
+    return {'FROSTLINE_GO_TEST_P': str(n)}
 
 
 def go_verdict(returncode, started):
@@ -2527,6 +2543,7 @@ for i in range(1, count + 1):
     else:
         loads.append(depths.get((os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino), 0))
 print(*loads)
+print(len(os.sched_getaffinity(0)), os.getloadavg()[0])
 '''
 
 
@@ -2538,25 +2555,60 @@ def runner_hosts(value):
     return list(dict.fromkeys(hosts))
 
 
+class RunnerLoad(NamedTuple):
+    depths: tuple    # checks holding or waiting for each worktree's lock
+    cpus: int        # 0: the runner did not say
+    load: float      # its 1-minute load average
+
+    @property
+    def per_cpu(self) -> float:
+        return self.load / self.cpus if self.cpus else 0.0
+
+
 def runner_load(host):
+    """-> RunnerLoad, or None when the runner cannot be asked."""
     remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD)
     try:
         result = subprocess.run([*RUNNER_SSH, host, remote], capture_output=True, text=True, timeout=RUNNER_PROBE_S)
-        loads = tuple(map(int, result.stdout.split())) if result.returncode == 0 else ()
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return ()
-    return loads if len(loads) in (3, 6) and min(loads) >= 0 else ()
+        lines = result.stdout.splitlines() if result.returncode == 0 else []
+        depths = tuple(map(int, lines[0].split())) if lines else ()
+        cpus, load = (int(lines[1].split()[0]), float(lines[1].split()[1])) if len(lines) > 1 else (0, 0.0)
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+    if len(depths) not in (3, 6) or min(depths) < 0 or cpus < 0 or not load >= 0:
+        return None
+    return RunnerLoad(depths, cpus, load)
+
+
+# A pool runner's CPU load weighs as much as its queue (2026-12-10: a check sent to check-runner at load 30-44 on 8 CPUs, the shortest queue,
+# took 3500 s; check-runner2 had one busy slot and runs one in ~800 s). Each unit of load per CPU over RUNNER_BUSY counts as one check queued
+# ahead on every worktree of that runner; equal scores go to the runner with less load per CPU.
+RUNNER_BUSY = 1.0
+
+
+def runner_score(depth: int, load: RunnerLoad) -> tuple[float, float]:
+    return depth + max(0.0, load.per_cpu - RUNNER_BUSY), load.per_cpu
 
 
 def select_runner(hosts):
+    """-> (host, worktree number, RunnerLoad), or None when no runner answers."""
     with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
         loads = list(pool.map(runner_load, hosts))
-    candidates = [(depth, host, number) for host, load in zip(hosts, loads)
-                  for number, depth in enumerate(load, 1)]
+    candidates = [(runner_score(depth, load), host, number, load) for host, load in zip(hosts, loads) if load
+                  for number, depth in enumerate(load.depths, 1)]
     if not candidates:
         return None
-    _, host, number = min(candidates, key=lambda candidate: candidate[0])
-    return host, number
+    _, host, number, load = min(candidates, key=lambda candidate: candidate[0])
+    return host, number, load
+
+
+def runner_workers(load: RunnerLoad, environ: dict[str, str] | None = None) -> dict[str, str]:
+    """FROSTLINE_PR_CHECK_WORKERS for a check sent to a runner whose load is over its CPUs: half of them, at least 2 (merge-captain's
+    rule by hand until 2026-12-10). A caller that set it keeps theirs."""
+    environ = os.environ if environ is None else environ
+    if environ.get('FROSTLINE_PR_CHECK_WORKERS') or not load.cpus or load.load <= load.cpus:
+        return {}
+    return {'FROSTLINE_PR_CHECK_WORKERS': str(max(2, load.cpus // 2))}
 
 
 RUNNER_SCRIPT = r'''
@@ -2823,9 +2875,12 @@ def run_on_runner(host, args, fetch=None, *, allow_local=True):
         selection = select_runner(hosts)
         if selection is None:
             return runner_unavailable(host, 'has no reachable pool members', allow_local)
-        selected, preferred = selection
+        selected, preferred, load = selection
+        extra = runner_workers(load)
+        say(f'{RUNNER_MARK}pool chose {selected} worktree {preferred}: load {load.load:.1f} on {load.cpus} CPUs'
+            + (f', FROSTLINE_PR_CHECK_WORKERS={extra["FROSTLINE_PR_CHECK_WORKERS"]}' if extra else ''))
         return run_on_selected_runner(selected, args, fetch, allow_local=allow_local,
-                                      preferred=preferred, dispatch=dispatch)
+                                      preferred=preferred, dispatch=dispatch, extra_env=extra)
 
 
 def runner_unavailable(host, reason, allow_local):
@@ -2836,7 +2891,8 @@ def runner_unavailable(host, reason, allow_local):
     return 2
 
 
-def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispatch=None):
+def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispatch=None,
+                           extra_env: dict[str, str] | None = None):
     def unavailable(reason):
         return runner_unavailable(host, reason, allow_local)
 
@@ -2864,7 +2920,7 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
         detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
         return unavailable(f'unreachable (git push: {detail})')
     script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
-    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred)] + list(args))
+    remote = ' '.join(runner_env(dict(os.environ, **(extra_env or {}))) + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred)] + list(args))
     p = subprocess.Popen([*RUNNER_SSH, host, remote],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     started = False
@@ -3116,6 +3172,9 @@ def main(argv=None):
             except tools.Broken as e:   # this tree's sources, not the box: a product failure the canary bisects
                 say(f'PR-CHECK FAIL: a test tool built from this tree: {e}. Nothing else was tested.')
                 return 1
+        # this check's own worker count (the caller's, or the pool's for a loaded runner) is not its tests': a fixture check one starts
+        # sizes itself, and the runner tests read exactly what a check forwards
+        test_env = {k: v for k, v in test_env.items() if k != 'FROSTLINE_PR_CHECK_WORKERS'}
         beside = None
         if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None

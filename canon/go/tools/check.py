@@ -207,10 +207,12 @@ def cpus():
 
 
 def test_processes(env):
-    """-> go test flags that hold the race run to N packages and N parallel tests each when FROSTLINE_GO_TEST_P=N, else none
-    (go's default: one per CPU). pr_check sets it from FROSTLINE_PR_CHECK_WORKERS, so a loaded check pool can ask for a quieter run."""
+    """-> go test flags that hold the race run to N packages and N parallel tests in each: FROSTLINE_GO_TEST_P=N (pr_check sets it from
+    the checks sharing the box, or FROSTLINE_PR_CHECK_WORKERS), else half the CPUs, at least 2. Never go's default, one of each per CPU
+    under -race, which starves the gate's own timing tests (pr_check GO_TEST_P_MIN)."""
     n = env.get('FROSTLINE_GO_TEST_P', '')
-    return [f'-p={n}', f'-parallel={n}'] if n.isdigit() and int(n) > 0 else []
+    n = n if n.isdigit() and int(n) > 0 else str(max(2, cpus() // 2))
+    return [f'-p={n}', f'-parallel={n}']
 
 
 def lanes_at_once(env):
