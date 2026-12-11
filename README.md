@@ -51,10 +51,9 @@ macOS runner, then its XCUITests and a scripted agent drive run on a hosted Linu
 
 ## What works
 
-Frostline's main targets are React Native/Expo, SwiftUI, UIKit and Flutter apps, plus web and hybrid apps. Most React
-Native/Expo, SwiftUI, UIKit, web and hybrid apps work today. Flutter, Kotlin Multiplatform and .NET apps launch and respond,
-but fewer of their steps match the Mac. 3D, Metal and games, maps and some other areas are partial and still being worked
-on. The camera has no feed yet.
+Focus on SwiftUI, UIKit and React Native/Expo for everyday UI tests. Most web and hybrid apps also work.
+**Flutter support is a work in progress.** Kotlin Multiplatform, .NET, 3D, Metal, games and maps have partial
+coverage. The camera has no feed yet.
 
 Figures are from 2026-12-07. "Respond" means the app launches and responds to input in both of two launch-ladder runs. "Match" means at
 least 80% of an app's scripted steps match Apple's simulator on a Mac. Board figures are from alpha-4.38.32. React Native
@@ -65,7 +64,7 @@ corpus figures are from alpha-4.38.33.
 | React Native / Expo | works | Board apps: 6 of 6 respond, 5 of 6 match, 89.6% of steps match. A separate corpus of 10 open-source apps (alpha-4.38.33): 10 of 10 reach the right first screen in 8.5–12.7 s, 7 of 10 pass their core flow in both runs with no app-side failure, and none crashed in 26 runs | React Native Skia runtime-effect shaders draw blank. Rocket.Chat (3 runs) and the React Native Skia example (2 runs) crashed during or after board tests. Maps untested. 4 of the 10 corpus apps were built on Linux; the others were built on a Mac |
 | SwiftUI | works | 21 of 21 respond, 14 of 21 match, 81.2% of steps match | The misses include MapKit, material (blur) effects, layout, and live data or failures on the Mac side of the comparison |
 | UIKit | works | 11 of 11 respond, 8 of 11 match, 85.1% of steps match | Text metrics (Runestone), landscape (Moonlight), capture timing |
-| Flutter | partial | 9 of 9 respond, 4 of 9 match, 57.3% of steps match | Most misses look like live data that differs from the Mac reference (inferred, not proven): Hacki, Thunder, Saber. Immich and AppFlowy are capture timing. 5 Flutter app runs crashed during or after the test |
+| Flutter | **Work in progress** | 9 of 9 respond, 4 of 9 match, 57.3% of steps match | Most misses look like live data that differs from the Mac reference (inferred, not proven): Hacki, Thunder, Saber. Immich and AppFlowy are capture timing. 5 Flutter app runs crashed during or after the test |
 | Web and hybrid (Capacitor, Ionic, Tauri, Toga) | works | 7 of 7 respond, 5 of 7 match, 91.1% of steps match | WebGL is off until an app first asks for it |
 | Kotlin Multiplatform, .NET | partial | KMP/Compose: 7 of 7 tested respond, 3 of 8 match. .NET: 2 of 3 respond, 2 of 3 match | Avalonia is not running 10 s after launch. Most KMP misses are live data (inferred). 4 KMP app runs crashed during or after the test |
 | 3D, Metal, games (SceneKit, RealityKit, SpriteKit, Bevy, emulators) | partial | 9 of 12 respond | Metal is drawn in software on the CPU. An app that links only SceneKit falls back to OpenGL and draws wrongly. RealityKit models are missing (VRMKit). Glide's UI tests never start (the accessibility handshake). Some Bevy scenes and a LÖVE game do not draw; RetroArch draws at the wrong scale. Video in a Metal scene can stall at 3x |
