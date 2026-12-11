@@ -33,14 +33,58 @@ type appScreen struct { //nolint:govet // read order
 	// dismissed is the observer's keyboard-dismiss answer, and commands what it was sent.
 	dismissed string
 	commands  []string
+	// covered names the labels the app's hit test says a touch cannot reach, and the view that takes it instead (coveredIDs the
+	// node ids, for identical labels); hitAsks counts the hit tests.
+	covered    map[string]ports.Hit
+	coveredIDs map[observe.NodeID]ports.Hit
+	hitAsks    int
+	// firstAfter and lastAfter are the host times of the first and the last read after the first input.
+	firstAfter, lastAfter time.Time
+}
+
+// guestNodes are the observer's nodes the locator nodes were made from, with ids from 1.
+func guestNodes(nodes []locator.Node) []observe.Node {
+	out := make([]observe.Node, len(nodes))
+	id := observe.NodeID(0)
+	for i := range nodes {
+		n := &nodes[i]
+		id++
+		out[i] = observe.Node{ID: id, Label: n.Label, Text: n.Text, Class: n.Class, Center: []float64{n.Center.X, n.Center.Y},
+			Frame: n.Frame, Visible: yes(), Button: n.Button}
+	}
+	return out
+}
+
+func (a *appScreen) screen() []locator.Node { return a.screens[min(a.sent(), len(a.screens)-1)] }
+
+func (a *appScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
+	a.hitAsks++
+	out := map[observe.NodeID]ports.Hit{}
+	nodes := a.screen()
+	for _, id := range ids {
+		if h, ok := a.coveredIDs[id]; ok {
+			out[id] = h
+		} else if h, ok := a.covered[nodes[id-1].Label]; ok {
+			out[id] = h
+		} else {
+			out[id] = ports.Hit{Hit: yes()}
+		}
+	}
+	return out, nil
 }
 
 func (a *appScreen) Read(context.Context, bool) (ports.Screen, error) {
 	a.reads++
+	if a.sent() > 0 {
+		if a.firstAfter.IsZero() {
+			a.firstAfter = time.Now()
+		}
+		a.lastAfter = time.Now()
+	}
 	if a.fail != nil && a.sent() > 0 {
 		return ports.Screen{}, a.fail
 	}
-	return ports.Screen{Locator: a.screens[min(a.sent(), len(a.screens)-1)], Orientation: model.Portrait,
+	return ports.Screen{Locator: a.screen(), Nodes: guestNodes(a.screen()), Orientation: model.Portrait,
 		Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}, nil
 }
 
@@ -140,7 +184,8 @@ func TestABackThatDoesNotNavigateSaysWhetherTheScreenChanged(t *testing.T) {
 		want    []string
 	}{
 		"nothing changed after a back control": {aboutScreen(), 0, 5, 2,
-			[]string{`"error":"timeout"`, `"screen_changed":false`, `"message":"the screen did not change after one back step"`}},
+			[]string{`"error":"timeout"`, `"screen_changed":false`, `"message":"the screen did not change in `,
+				` s after one back step (a tap on 'Back', then one on the status bar); the back input had been sent: check the screen before you repeat it"`}},
 		"a highlight is no navigation": {aboutScreen(), 11, 15, 2,
 			[]string{`"error":"not-navigated"`, `"screen_changed":true`, `"how":"nav-back+nudge"`, `"changed_share":0.153`}},
 		// An app's only screen: one edge swipe, never a second one, and no nudge.
@@ -220,10 +265,11 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 		"long still": {presents: 1, changed: &long, asked: 1},
 	} {
 		b := newBox(t)
-		// At back's own lengths. Hurried fifty times, its 3 s cap was 60 ms of wall clock, and a loaded runner fitted only 3-11 of
-		// the 12 reads in it (12-11: 1/30 at 20 % of a CPU, 6/30 at 5 %). Unhurried, the presents must outlast one 400 ms quiet
-		// window, or a wait that ignored them would pass: 60 last until ~0.88 s (at 5 % too), inside the 3 s cap.
-		b.realTime = true
+		// At back's own lengths. At the default pace (fifty times shorter) its 3 s cap was 60 ms of wall clock, and a loaded
+		// runner fitted only 3-11 of the 12 reads in it (12-11: 1/30 at 20 % of a CPU, 6/30 at 5 %). At full length the presents
+		// must outlast one 400 ms quiet window, or a wait that ignored them would pass: 60 last until ~0.88 s (at 5 % too), inside
+		// the 3 s cap.
+		b.pace = time.Millisecond // back's own lengths
 		b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}, presents: tc.presents, changed: tc.changed}
 		if got := b.run("one", "key", "back", "--no-settle"); got.outcome.Code != 0 {
 			t.Fatalf("%s: %s", name, got.raw)
@@ -238,3 +284,127 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 }
 
 func (a *appScreen) Backgrounded(context.Context) bool { return a.background }
+
+// checkoutScreen is the team box's 12-08 screen: a full-screen sheet over a stack screen whose "Go back" stays in the tree.
+func checkoutScreen() []locator.Node {
+	back := named("Go back", 38, 92, false)
+	back.Class = "RCTViewComponentView"
+	sheet := named("checkout-sheet-surface", 201, 437, false)
+	sheet.Class, sheet.Frame = "RCTViewComponentView", []float64{0, 0, 402, 874}
+	return []locator.Node{back, named("Tinlicker", 201, 300, false), sheet, named("or Make an offer instead", 201, 796, true)}
+}
+
+// underSheet is the hit test's answer for a node under the checkout sheet (node 3).
+func underSheet() ports.Hit {
+	no, by := false, int64(3)
+	return ports.Hit{Hit: &no, By: &by, ByCls: "RCTViewComponentView"}
+}
+
+// Team box 12-08: `key back` tapped "Go back" under the sheet, the touch went to the sheet, and the call waited 18.4 s before it
+// said the screen did not change. A back control the hit test says no touch reaches is never tapped, and with no other back control
+// the call sends nothing at once and names what covers it.
+func TestABackControlUnderASheetSendsNothingAndNamesTheSheet(t *testing.T) {
+	b := newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{checkoutScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
+	got := b.run("one", "key", "back")
+	if got.outcome.Code == 0 || len(b.sent) != 0 || got.outcome.Started || b.app.hitAsks != 1 {
+		t.Fatalf("%+v %+v, %d plans, %d hit tests, %s", got.outcome, got.outcome.Err, len(b.sent), b.app.hitAsks, got.raw)
+	}
+	for _, want := range []string{`"ok":false`, `"cmd":"key"`, `"error":"occluded"`, `"navigation_inputs":0`, `"how":"nav-back"`,
+		`"label":"Go back"`, `"cls":"RCTViewComponentView"`,
+		`"covered_by":[{"cls":"RCTViewComponentView","frame":[0,0,402,874],"label":"checkout-sheet-surface"}]`,
+		`"message":"the back control 'Go back' is covered by RCTViewComponentView 'checkout-sheet-surface', so a tap there would not reach it; nothing was sent"`,
+		`"next":"frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"`} {
+		has(t, got, want)
+	}
+}
+
+// A covered back control gives way to the next one a touch reaches: the sheet's own Back.
+func TestACoveredBackControlGivesWayToOneATouchReaches(t *testing.T) {
+	b := newBox(t)
+	sheetBack := named("Back", 60, 500, true)
+	b.app = &appScreen{screens: [][]locator.Node{append(checkoutScreen(), sheetBack), generalScreen()},
+		covered: map[string]ports.Hit{"Go back": underSheet()}}
+	got := b.run("one", "key", "back")
+	if got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
+	}
+	has(t, got, `"tap":[60,500],"label":"Back"`)
+	if points := strings.Join(b.points(0), " "); points != "1@60,500 3@60,500" {
+		t.Fatalf("sent %s", points)
+	}
+}
+
+// A step back that changes nothing answers within about two windows of app time (3 s, then 3 s after the nudge), near the tap's
+// own settle budget: it took 18.4 s on the team box (12-08), which reads as a hang.
+func TestABackThatChangesNothingAnswersWithinTwoWindows(t *testing.T) {
+	const pace = 150 * time.Microsecond // one app second is 0.15 s of host time
+	for name, screen := range map[string][]locator.Node{"back control": aboutScreen(), "edge swipe": generalScreen()} {
+		b := newBox(t)
+		b.pace = pace
+		b.app = &appScreen{screens: [][]locator.Node{screen}}
+		got := b.run("one", "key", "back")
+		if got.outcome.Code == 0 || b.app.firstAfter.IsZero() {
+			t.Fatalf("%s: %s", name, got.raw)
+		}
+		// The reads after the input span the waits: two windows are 0.9 s here; the old 3 s + 15 s (or 3 s + 12 s for an edge swipe)
+		// took 2.7 s (2.25 s). The bound leaves room for a loaded host.
+		took := b.app.lastAfter.Sub(b.app.firstAfter)
+		if appS := float64(took) / float64(pace) / 1000; appS > 12 {
+			t.Errorf("%s: answered after %.1f s of app time, want about 6", name, appS)
+		}
+	}
+}
+
+// A --deadline that ends while back waits for the screen is a timeout that names the deadline, never "the screen could not be read".
+func TestADeadlineThatEndsWhileBackWaitsIsATimeout(t *testing.T) {
+	b := newBox(t)
+	b.pace = 500 * time.Microsecond // the first window alone is 1.5 s of host time, past the 1 s deadline
+	b.app = &appScreen{screens: [][]locator.Node{aboutScreen()}}
+	got := b.run("one", "key", "back", "--deadline", "1")
+	if got.outcome.Code != 5 || !got.outcome.Started {
+		t.Fatalf("%+v %+v %s", got.outcome, got.outcome.Err, got.raw)
+	}
+	has(t, got, `"error":"timeout"`)
+	has(t, got, `"message":"the call's deadline passed while back read the screen (the back input had been sent: check the screen before you repeat it)"`)
+}
+
+// A presenter's "Go back" under a sheet and the sheet's own identical "Go back" are two controls, judged apart: the topmost (the
+// sheet's) is tapped when reached, the presenter's when only the sheet's is covered, and neither when both are.
+func TestIdenticalBackControlsAreJudgedApart(t *testing.T) {
+	b := newBox(t)
+	screen := checkoutScreen()
+	own := screen[0] // the same class, label and centre, drawn on the sheet: after it in observation order, so topmost
+	screen = append(screen, own)
+	b.app = &appScreen{screens: [][]locator.Node{screen, generalScreen()}, coveredIDs: map[observe.NodeID]ports.Hit{1: underSheet()}}
+	got := b.run("one", "key", "back")
+	if got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
+	}
+	// The presenter's reachable and the sheet's covered: the sheet's (topmost) gives way to the presenter's.
+	b = newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{screen, generalScreen()}, coveredIDs: map[observe.NodeID]ports.Hit{5: underSheet()}}
+	if got := b.run("one", "key", "back"); got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("sheet's covered: %d plans, %s", len(b.sent), got.raw)
+	}
+	// Both covered: nothing is sent.
+	b = newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{screen}, coveredIDs: map[observe.NodeID]ports.Hit{5: underSheet(), 1: underSheet()}}
+	if got := b.run("one", "key", "back"); len(b.sent) != 0 || !strings.Contains(got.raw, `"error":"occluded"`) {
+		t.Fatalf("both covered: %d plans, %s", len(b.sent), got.raw)
+	}
+}
+
+// The presenter's "Go back" is a button under the sheet; the sheet's own is a plain view (no button role). It is still a choice.
+func TestACoveredBackButtonGivesWayToAReachableControlWithNoButtonRole(t *testing.T) {
+	b := newBox(t)
+	screen := checkoutScreen()
+	screen[0].Button = true
+	own := named("Go back", 38, 92, false)
+	own.Class = "RCTViewComponentView"
+	screen = append(screen, own)
+	b.app = &appScreen{screens: [][]locator.Node{screen, generalScreen()}, coveredIDs: map[observe.NodeID]ports.Hit{1: underSheet()}}
+	if got := b.run("one", "key", "back"); got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
+	}
+}

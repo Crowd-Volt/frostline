@@ -62,7 +62,8 @@ func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ mode
 }
 
 type box struct { //nolint:govet // read order
-	piped   io.Reader // the caller's stdin
+	piped   io.Reader     // the caller's stdin
+	pace    time.Duration // back's host time per app millisecond, when not the default 20 us
 	t       *testing.T
 	store   *fake.Store
 	clock   *fake.Clock
@@ -96,8 +97,6 @@ type box struct { //nolint:govet // read order
 	// and kept in tails, to be run by the test.
 	track bool
 	tails []func(context.Context) *service.Tail
-	// realTime runs `back`'s own waits at their length (no Hurry): a test that counts what fits inside one of them.
-	realTime bool
 }
 
 func newBox(t *testing.T) *box {
@@ -205,8 +204,9 @@ func (b *box) run(id string, argv ...string) *answer {
 		}
 		return admitted, nil
 	}, screens, b.judge)
-	if !b.realTime {
-		verbs.Hurry()
+	verbs.Pace(20 * time.Microsecond) // back's own waits fifty times shorter
+	if b.pace != 0 {
+		verbs.Pace(b.pace)
 	}
 	if b.field != nil {
 		verbs.Virtual()

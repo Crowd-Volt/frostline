@@ -16,20 +16,51 @@ const (
 	NavBarButtonNamed BackKind = "nav-bar-button-named"
 )
 
-// BackTarget selects the topmost preferred visible back control: the one `back` taps. If the tree has none, the caller can
-// send a single edge swipe.
-func BackTarget(nodes []Node) (int, BackKind, bool) {
-	hits, kind := backNodes(nodes)
-	if len(hits) == 0 {
-		return 0, "", false
-	}
-	return hits[len(hits)-1], kind, true
+// BackChoice is one back control `back` may tap and the rule that found it.
+type BackChoice struct {
+	Kind  BackKind
+	Index int
 }
 
-// backNodes is the navigation bar's back item first, then any visible control labelled Back or Go back, then an unnamed and
-// a named bar button at the bar's leading end. The first group that has a member decides, and a group with buttons keeps
-// only them.
+// BackTargets lists the visible back controls in the order `back` prefers them: backGroups' groups in order, in each its buttons
+// and then its other members, topmost first. The first is the one `back` taps (Python's back_nodes); a caller that learns it is
+// covered tries the next. A bar button that only sits where a back item would is a choice only on a screen with no named back
+// control: with one covered, the leading bar item next to it (a menu, a drawer) is no step back. With none, the caller can send a
+// single edge swipe.
+func BackTargets(nodes []Node) []BackChoice {
+	var out []BackChoice
+	for _, group := range backGroups(nodes) {
+		if len(out) != 0 && (group.kind == NavBarButton || group.kind == NavBarButtonNamed) {
+			break
+		}
+		for _, members := range [][]int{group.hits, group.rest} {
+			for k := len(members) - 1; k >= 0; k-- {
+				if !slices.ContainsFunc(out, func(c BackChoice) bool { return c.Index == members[k] }) {
+					out = append(out, BackChoice{Index: members[k], Kind: group.kind})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// backNodes is the first of backGroups: the back controls a screen shows.
 func backNodes(nodes []Node) ([]int, BackKind) {
+	if groups := backGroups(nodes); len(groups) != 0 {
+		return groups[0].hits, groups[0].kind
+	}
+	return nil, ""
+}
+
+// backGroup is one rule's back controls: hits are its buttons when it has any (else every member), rest its other members.
+type backGroup struct {
+	kind       BackKind
+	hits, rest []int
+}
+
+// backGroups are the navigation bar's back item first, then any visible control labelled Back or Go back, then an unnamed and a
+// named bar button at the bar's leading end, leaving out the empty ones. A group with buttons keeps only them.
+func backGroups(nodes []Node) []backGroup {
 	var named, labelled, bare, worded []int
 	for i := range nodes {
 		n := &nodes[i]
@@ -50,25 +81,25 @@ func backNodes(nodes []Node) ([]int, BackKind) {
 			labelled = append(labelled, i)
 		}
 	}
-	for _, group := range []struct {
-		kind BackKind
-		hits []int
-	}{{NavBack, named}, {BackLabel, labelled}, {NavBarButton, bare}, {NavBarButtonNamed, worded}} {
+	var out []backGroup
+	for _, group := range []backGroup{{NavBack, named, nil}, {BackLabel, labelled, nil}, {NavBarButton, bare, nil}, {NavBarButtonNamed, worded, nil}} {
 		if len(group.hits) == 0 {
 			continue
 		}
-		var buttons []int
+		var buttons, rest []int
 		for _, i := range group.hits {
 			if nodes[i].Button {
 				buttons = append(buttons, i)
+			} else {
+				rest = append(rest, i)
 			}
 		}
-		if len(buttons) > 0 {
-			return buttons, group.kind
+		if len(buttons) != 0 {
+			group.hits, group.rest = buttons, rest
 		}
-		return group.hits, group.kind
+		out = append(out, group)
 	}
-	return nil, ""
+	return out
 }
 
 func hasBackWord(name string) bool {

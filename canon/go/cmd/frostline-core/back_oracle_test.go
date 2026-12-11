@@ -117,9 +117,9 @@ func TestBackRulesAgreeWithPython(t *testing.T) {
 	for i := range cases {
 		before, after := read(cases[i].Before), read(cases[i].After)
 		var got backAnswer
-		if index, kind, found := locator.BackTarget(before); found {
-			node := &before[index]
-			got = backAnswer{Kind: string(kind), Label: node.Label, Class: node.Class, Center: []float64{node.Center.X, node.Center.Y}}
+		if choices := locator.BackTargets(before); len(choices) != 0 {
+			node := &before[choices[0].Index]
+			got = backAnswer{Kind: string(choices[0].Kind), Label: node.Label, Class: node.Class, Center: []float64{node.Center.X, node.Center.Y}}
 			if got.Label == "" {
 				got.Label = node.Text
 			}

@@ -13,6 +13,7 @@ import (
 	"frostline/domain/gesture"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/request"
 	"frostline/internal/sampler"
 	"frostline/ports"
@@ -20,7 +21,8 @@ import (
 )
 
 // Back serves `key back`: one navigation step back, never two. It taps the navigation bar's back item, else a visible "Back"
-// control; with none on screen it drags once from the left edge. It succeeds only when the app's whole tree shows another
+// control, skipping one the app's hit test says a touch cannot reach; with none on screen it drags once from the left edge, and with
+// every one covered it sends nothing and says what covers them. It succeeds only when the app's whole tree shows another
 // screen (locator.NavChanged): a highlight, a scroll or a spinner changes pixels and is not success (lab 4 t95). A pop that
 // starts on the tap and completes only on the next input (lab 3 canon1/2) gets a tap on the status bar, which navigates
 // nowhere. The input is sent through the tap's journal and settle; a second edge swipe is never sent (lab 4 L4-0108: it
@@ -32,9 +34,12 @@ func (v *Verbs) Back() *Back { return &Back{verbs: v} }
 
 // The waits, in app time.
 const (
-	backTimeout    = 15.0 // --timeout's default, seconds: how long after the nudge the navigation may take
-	backFirstMS    = 3000 // the step's own change gets this long from the input before the nudge
-	backQuietMS    = 400  // a screen that arrived late is done once nothing was presented for this long
+	// backWindowMS is how long the step's own change gets from the input, and then again from the nudge (or, for an edge swipe, from
+	// the first window's end): a step that changed nothing fails after about two windows, near the tap's own settle budget, never
+	// after the 18 s the old 15 s second window took (team box 12-08). A later look also mistakes more of a screen that changes by
+	// itself for a navigation: an edge swipe on a root screen was answered "navigated" at 7.7 s.
+	backWindowMS   = 3000
+	backQuietMS    = 400 // a screen that arrived late is done once nothing was presented for this long
 	backQuietMaxMS = 3000
 	backReadMS     = 500 // the tree is read again after a present, and at least this often
 
@@ -60,6 +65,7 @@ const (
 	notNavigatedNext = "frostline look   (where you are), then tap the screen's own close/back control (tap NAME)"
 	nothingBackNext  = "frostline look   (what is on this screen)"
 	backTimeoutNext  = "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
+	backCoveredNext  = "frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"
 )
 
 type backTap struct { //nolint:govet // wire key order
@@ -94,6 +100,7 @@ type backReply struct { //nolint:govet // wire key order
 // input had been delivered.
 type backFailure struct { //nolint:govet // read order
 	reply                      *backReply
+	extra                      map[string]any
 	kind, message, next        string
 	class                      service.Class
 	sent, screenChanged, known bool
@@ -111,6 +118,9 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 		if err != nil {
 			return writeTapFailure(call, start, err)
 		}
+	}
+	for key, value := range e.extra {
+		fields[key] = value
 	}
 	if e.known {
 		fields["screen_changed"] = e.screenChanged
@@ -137,19 +147,19 @@ func unreadBack(err error, sent bool) *backFailure {
 	out := &backFailure{kind: "device-failed", class: service.ClassDeviceFailed, sent: sent, message: "the screen could not be read: " + err.Error(),
 		next: "frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"}
 	var read *ports.ReadError
-	if !errors.As(err, &read) {
-		return out
-	}
-	switch read.Kind {
-	case ports.ReadNoSession, ports.ReadRelaunching:
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext
+		out.message = "the call's deadline passed while back read the screen"
+	case !errors.As(err, &read):
+	case read.Kind == ports.ReadNoSession, read.Kind == ports.ReadRelaunching:
 		out.kind, out.class, out.message = "no-session", service.ClassNoSession, "no current device session"
 		out.next = "frostline up NAME   (frostline app list lists the names; frostline status says what is running)"
-	case ports.ReadStale:
+	case read.Kind == ports.ReadStale:
 		out.kind, out.class, out.message = "stale-session", service.ClassStaleSession, "the device session changed while back read the screen"
 		out.next = "frostline status   (the session changed), then repeat"
-	case ports.ReadStalled, ports.ReadTimedOut:
+	case read.Kind == ports.ReadStalled, read.Kind == ports.ReadTimedOut:
 		out.kind, out.class, out.message, out.next = "timeout", service.ClassTimeout, "the observation timed out", backTimeoutNext
-	case ports.ReadNoSocket, ports.ReadFailed:
 	}
 	if sent {
 		out.message += " (the back input had been sent: check the screen before you repeat it)"
@@ -179,17 +189,97 @@ func optional(text string) *string {
 	return &text
 }
 
-// aimBack picks the step back on a screen in display points: the back control's centre, else the drag from the left edge of
-// the interface as the scene is turned.
-func aimBack(screen *ports.Screen) (backAim, error) {
-	if index, kind, found := locator.BackTarget(screen.Locator); found {
-		node := &screen.Locator[index]
-		x, y := node.Center.X, node.Center.Y
-		name := node.Label
-		if name == "" {
-			name = node.Text
+// backCover is a back control a touch cannot reach, and the view that takes the touch instead.
+type backCover struct {
+	by     receiver
+	choice locator.BackChoice
+}
+
+// reachBack picks the back control to tap: the first of locator.BackTargets that the app's hit test does not say is covered (no
+// answer counts as reachable). With back controls on screen and every one covered, it returns the first one's cover instead: a
+// sheet or overlay is on top, and a tap there reaches it, not the control (team box 12-08: `key back` tapped "Go back" under a
+// full-screen checkout sheet and waited 18 s for a screen that could not change). With none, it returns neither.
+func reachBack(ctx context.Context, obs ports.Observer, screen *ports.Screen) (*locator.BackChoice, *backCover) {
+	choices := locator.BackTargets(screen.Locator)
+	if len(choices) == 0 {
+		return nil, nil
+	}
+	view := viewOf(screen)
+	raws := make([]int, len(choices))
+	var pool []int
+	for k := range choices {
+		raws[k] = rawIndex(screen, choices[k].Index)
+		if raws[k] >= 0 {
+			pool = append(pool, raws[k])
 		}
-		return backAim{how: string(kind), steps: tapSteps(x, y),
+	}
+	view.annotate(ctx, obs, pool)
+	var first *backCover
+	for k := range choices {
+		if raws[k] < 0 {
+			return &choices[k], nil
+		}
+		if hit := view.hitOf(raws[k]); hit == nil || *hit {
+			return &choices[k], nil
+		}
+		if first == nil {
+			first = &backCover{choice: choices[k], by: view.receiverOf(raws[k])}
+		}
+	}
+	return nil, first
+}
+
+// rawIndex is the observer's node that locator node k was made from, or -1. The locator keeps the observer's visible, centred
+// nodes in order (validated.Tree.LocatorNodes), so node k is the k-th of them: two identical controls, a presenter's "Go back"
+// under a sheet and the sheet's own, stay two. A screen whose counts or fields disagree answers -1 (no hit test, as before).
+func rawIndex(screen *ports.Screen, k int) int {
+	n := &screen.Locator[k]
+	seen := 0
+	for j := range screen.Nodes {
+		r := &screen.Nodes[j]
+		if r.Visible != nil && !*r.Visible || len(r.Center) != 2 {
+			continue
+		}
+		if seen == k {
+			if r.Center[0] != n.Center.X || r.Center[1] != n.Center.Y || r.Class != n.Class || !n.Secure && (r.Label != n.Label || r.Text != n.Text) {
+				return -1
+			}
+			return j
+		}
+		seen++
+	}
+	return -1
+}
+
+// coveredBack refuses a step back whose every back control is covered: nothing is sent.
+func coveredBack(screen *ports.Screen, cover *backCover) *backFailure {
+	node := &screen.Locator[cover.choice.Index]
+	name := nodeLabel(node)
+	by := cover.by.Class
+	if cover.by.Label != "" {
+		by += " " + observe.PyRepr(cover.by.Label)
+	}
+	return &backFailure{kind: "occluded", class: service.ClassFailed, next: backCoveredNext,
+		message: fmt.Sprintf("the back control %s is covered by %s, so a tap there would not reach it; nothing was sent", observe.PyRepr(name), by),
+		extra: map[string]any{"how": string(cover.choice.Kind), "label": optional(name), "cls": optional(node.Class),
+			"covered_by": []receiver{cover.by}, "navigation_inputs": 0}}
+}
+
+func nodeLabel(node *locator.Node) string {
+	if node.Label != "" {
+		return node.Label
+	}
+	return node.Text
+}
+
+// aimBack picks the step back on a screen in display points: choice's centre, else (with no choice) the drag from the left edge
+// of the interface as the scene is turned.
+func aimBack(screen *ports.Screen, choice *locator.BackChoice) (backAim, error) {
+	if choice != nil {
+		node := &screen.Locator[choice.Index]
+		x, y := node.Center.X, node.Center.Y
+		name := nodeLabel(node)
+		return backAim{how: string(choice.Kind), steps: tapSteps(x, y),
 			tap: &backTap{Tap: [2]json.Number{plainNumber(x), plainNumber(y)}, Label: optional(name), Class: optional(node.Class)}}, nil
 	}
 	edge, points := EdgeDrag(screen.Geometry, screen.Orientation)
@@ -324,14 +414,13 @@ func (v *Verbs) nudge(ctx context.Context, o *opened, width int64) (model.HostDu
 // handle sends one step back and answers when the app shows another screen. options are the `key back` call's.
 func (h *Back) handle(ctx context.Context, request Request, options common) (Reply, error) {
 	options.noSettle = false // back judges the screen it lands on itself
-	limit := backTimeout
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
 	o, early, err := h.verbs.open(ctx, request, options)
 	if err != nil || early != nil {
 		return Reply{Early: early}, err
 	}
-	return h.run(ctx, &o, limit)
+	return h.run(ctx, &o)
 }
 
 // readFailed is a read of the screen that did not answer: an app that exited says so.
@@ -348,7 +437,7 @@ func readFailed(ctx context.Context, o *opened, err error, sent bool) (Reply, er
 	return Reply{}, unreadBack(err, sent)
 }
 
-func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error) {
+func (h *Back) run(ctx context.Context, o *opened) (Reply, error) {
 	call := o.request.Call
 	if o.device.Held != nil {
 		return Reply{}, refusal(`frostline frame resume`,
@@ -366,7 +455,12 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 	if err != nil {
 		return readFailed(ctx, o, err, false)
 	}
-	aim, err := aimBack(&before)
+	choice, covered := reachBack(ctx, obs, &before)
+	if covered != nil {
+		call.Stages.Add("back_read", time.Since(mark))
+		return Reply{}, coveredBack(&before, covered)
+	}
+	aim, err := aimBack(&before, choice)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -384,11 +478,10 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 	device := sent.deviceNS
 	mark = time.Now()
 	// The first look is right after the settle; a screen that is another one only later arrived after it.
-	by, looks, err := step.until(ctx, began.Add(step.app(backFirstMS)))
+	by, looks, err := step.until(ctx, began.Add(step.app(backWindowMS)))
 	nudged := false
 	if err == nil && by == "" {
 		step.repainted(ctx)
-		wait := math.Max(1, limit-float64(backFirstMS)/1000)
 		if aim.how != edgeSwipe {
 			width, _ := before.Geometry.Bounds(model.SpaceDisplay)
 			spent, nudgeErr := h.verbs.nudge(ctx, o, width)
@@ -400,10 +493,10 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 				}
 				return Reply{DeviceNS: device}, nudgeErr
 			}
-			nudged, wait = true, math.Max(1, limit)
+			nudged = true
 		}
 		var more int
-		by, more, err = step.until(ctx, time.Now().Add(step.app(wait*1000)))
+		by, more, err = step.until(ctx, time.Now().Add(step.app(backWindowMS)))
 		looks += more
 	}
 	if err != nil {
@@ -458,7 +551,12 @@ func didNotNavigate(reply *backReply, share float64, how string) *backFailure {
 		out.next = nothingBackNext
 	default:
 		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext
-		out.message = "the screen did not change after one back step"
+		control := "the back control"
+		if reply.backTap != nil && reply.Label != nil {
+			control = observe.PyRepr(*reply.Label)
+		}
+		out.message = fmt.Sprintf("the screen did not change in %s s after one back step (a tap on %s, then one on the status bar); "+
+			"the back input had been sent: check the screen before you repeat it", reply.BackS, control)
 	}
 	return out
 }

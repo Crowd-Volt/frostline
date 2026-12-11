@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// Hurry shortens `back`'s own waits fifty times.
-func (v *Verbs) Hurry() { v.millisecond = 20 * time.Microsecond }
+// Pace runs `back`'s own waits at pace of host time per app millisecond.
+func (v *Verbs) Pace(pace time.Duration) { v.millisecond = pace }
 
 // Virtual runs `type`'s waits in virtual time: a pause advances the clock at once.
 func (v *Verbs) Virtual() {
