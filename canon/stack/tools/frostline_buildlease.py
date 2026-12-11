@@ -22,6 +22,7 @@ import json
 import os
 import select
 import socket
+import sys
 import time
 from typing import Any
 
@@ -36,6 +37,12 @@ GIB = 1 << 30
 
 
 RESTARTED = "no shared-cache build for {name}: the namespace service restarted while it waited (a kit update): `frostline setup` again"
+
+
+def log(text: str) -> None:
+    """one line in the service's journal: every queue, wait, grant, refusal and end of a lease (root 12-10: lab 9 b1's cut had to be
+    inferred from the ceilings)"""
+    print(f"frostline-nsd: build lease: {text}", file=sys.stderr, flush=True)
 
 
 def unbound(name: str, uid: int, cache: bool) -> str | None:
@@ -142,6 +149,8 @@ def op_build_lease(
     )
     told = ""
     held = False  # this worker wrote the lease record (it holds the build lock)
+    ended = "the caller left while it waited"  # why the lease ends, for its journal line (the grant changes it)
+    logged: set[str] = set()  # the states said once in the journal
 
     def say(frame: dict[str, Any]) -> None:
         nonlocal told
@@ -156,6 +165,9 @@ def op_build_lease(
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if "queued" not in logged:
+                    logged.add("queued")
+                    log(f"{name}'s build is queued behind {holder_name()}'s")
                 say(
                     {
                         "state": "queued",
@@ -189,6 +201,12 @@ def op_build_lease(
             free = meminfo("MemAvailable")
             if free >= wanted:
                 break
+            if "waiting" not in logged:
+                logged.add("waiting")
+                log(
+                    f"{name}'s build waits for {wanted / GIB:.1f} GiB free, the box has {free / GIB:.1f} GiB: a waiting build takes"
+                    f" only what is free and cuts no borrower (at most {int(MEMORY_WAIT_S // 60)} minutes)"
+                )
             if time.monotonic() - waited > MEMORY_WAIT_S:
                 raise ARB.refused(
                     f"no shared-cache build for {name}: the box has {free // GIB} GiB free and a build needs {wanted // GIB} GiB "
@@ -237,6 +255,12 @@ def op_build_lease(
                 team
             )  # the holder's ceiling is the lease's now; user.slice follows
         granted = record["ceiling"]
+        ended = "the build gave it back"
+        log(
+            f"granted {name} a ceiling of {granted / GIB:.1f} GiB, borrowing {max(0, granted - share) / GIB:.1f} GiB"
+            + (f" (lending is off: {lean})" if lean else "")
+            + f", after {time.monotonic() - waited:.0f} s of waiting for memory"
+        )
         say(
             {
                 "state": "granted",
@@ -249,6 +273,7 @@ def op_build_lease(
         checked = began = time.monotonic()
         while not gone(peer, conn, TICK_S):
             if time.monotonic() - began > LEASE_MAX_S:
+                ended = f"its {int(LEASE_MAX_S // 60)} minutes passed"
                 return  # the build's own bound has passed: the allowance ends with it
             if time.monotonic() - checked >= CHECK_S:
                 checked = time.monotonic()
@@ -257,11 +282,19 @@ def op_build_lease(
                         peer
                     )  # a member taken off the team loses the lease within a tick
                 except ARB.N.Refused:
+                    ended = f"{name} is no longer a member"
                     return
+    except ARB.N.Refused as e:
+        ended = f"refused: {e}"
+        raise
+    except BaseException as e:
+        ended = f"the worker failed: {type(e).__name__}"
+        raise
     finally:
         if held:
             with contextlib.suppress(OSError):
                 os.unlink(ARB.BUILD_LEASE)
+            log(f"{name}'s lease ended: {ended}")
             ARB.reapply_slices()  # back to its share and what the others leave idle
         os.close(lock)
         os.close(mine)

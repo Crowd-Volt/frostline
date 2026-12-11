@@ -1106,6 +1106,9 @@ BUILD_CEILING = (
 BUILD_NEED = (
     20 * GIB
 )  # free memory a build starts on (MEASURED 17.4 GiB peak for a new key, lab 3, 12-01)
+CUT_STEP = (
+    4 * GIB
+)  # the most a ceiling falls in one pass (lab 9, 12-10: one cut of 17 GiB ended a borrower's whole slice, its manager too)
 
 
 def _read_int(path: str) -> int | None:
@@ -1587,6 +1590,7 @@ def member_ceilings(
     team: dict[str, Any],
     mem_total: int | None = None,
     reserve: dict[int, int] | None = None,
+    raw: dict[str, tuple[int, int, int]] | None = None,
 ) -> dict[str, tuple[int, int, int]]:
     """Every member's (MemoryMax, MemoryLow, TasksMax) now. MemoryLow is its share (slice_limits). The memory lent is what is free under the
     members' cap now (the cap less the return buffer less every member's working set), split once among the members that use memory (a
@@ -1598,7 +1602,13 @@ def member_ceilings(
     counted as used, never lent. RESERVE (default: starting()): memory a member is about to use, counted as used. A build lease's
     ceiling is its holder's while it lives: counted as used and never cut. What accounts that are not members hold under user.slice
     is not free either. No ceiling is under 1 GiB (a paused member's manager and ssh session stay). Nothing is lent while the team
-    bounds are not in force (unbounded): every ceiling is then its share, as fair_shares makes them."""
+    bounds are not in force (unbounded): every ceiling is then its share, as fair_shares makes them.
+    A ceiling falls in steps (root 12-10, lab 9 b1: one cut from 22.4 to 5.6 GiB ended 55 processes, the member's manager among them):
+    at most CUT_STEP a pass, and never under what the member uses (its working set) plus GROW_ROOM. The kernel then reclaims only
+    cache from a cut member; anonymous memory past that floor is ended by user.slice's cap, where a borrowed device's OOM score
+    (OOM_BORROWED) goes first, one device unit at a time. A build that waits takes only what is free (borrowers' cache past the floor
+    among it), never a cut: when that is not enough, the build waits for room (frostline_buildlease). RAW, when given, gets every
+    ceiling before the floor: what an idle owner's cache could still give (reclaim_for_cuts)."""
     if mem_total is None:
         mem_total = memory_total()
     cap = members_cap(mem_total)
@@ -1638,9 +1648,9 @@ def member_ceilings(
     }
     # what other accounts hold under user.slice (an administrator, root's ssh sessions) is not free either
     others = max(0, working_set_at(CGROUP_USERS) - sum(held.values()))
-    free = (
-        cap - return_buffer(cap) - others - sum(used.values()) - sum(waiting.values())
-    )
+    free = cap - return_buffer(cap) - others - sum(used.values())
+    # root 12-10 (a): what a waiting build takes is what is free, never a cut of a borrower: the build waits for the rest
+    free -= min(sum(waiting.values()), max(0, free))
     over = {
         name: 0
         if lease[name] or ws[name] <= GIB
@@ -1661,11 +1671,15 @@ def member_ceilings(
             )  # rounds the cut up: never more than is there
         else:
             mem = low
-        out[name] = (
-            max(min(max(mem, low, GIB), cap), lease[name]),
-            low,
-            tasks,
-        )
+        mem = max(min(max(mem, low, GIB), cap), lease[name])
+        if raw is not None:
+            raw[name] = (mem, low, tasks)
+        now = slice_ceiling(members[name]["uid"])
+        if (
+            now is not None and mem < now
+        ):  # root 12-10 (b): a ceiling falls in steps, never under what the member uses
+            mem = max(mem, min(now, max(now - CUT_STEP, held[name] + GROW_ROOM)))
+        out[name] = (mem, low, tasks)
     return out
 
 
@@ -1992,9 +2006,14 @@ def apply_slices(team: dict[str, Any] | None) -> None:
     # a worker whose service has ended (a restart: KillMode=process keeps it, a rollback among them) only lowers: the service that runs
     # now makes the ceilings, and it may be a kit that does not lend
     retired = N.orphaned()
-    want = member_ceilings(team)
-    if not retired and not unbounded(team) and reclaim_for_cuts(team, want):
-        want = member_ceilings(team)  # what the idle owners gave back is free again
+    raw: dict[str, tuple[int, int, int]] = {}
+    want = member_ceilings(team, raw=raw)
+    # the cuts an idle owner's cache can spare a borrower are the ones before the step floor: that floor holds a cut back, it frees nothing
+    if not retired and not unbounded(team) and reclaim_for_cuts(team, raw or want):
+        raw = {}
+        want = member_ceilings(
+            team, raw=raw
+        )  # what the idle owners gave back is free again
     order = sorted(
         want.items(),
         key=lambda kv: kv[1][0] - (slice_ceiling(team["members"][kv[0]]["uid"]) or 0),
@@ -2006,9 +2025,19 @@ def apply_slices(team: dict[str, Any] | None) -> None:
             now = slice_ceiling(uid)
             mem = mem if now is None else min(mem, now)
         try:
-            changed = apply_slice(uid, name, mem, low, tasks) or changed
+            moved = apply_slice(uid, name, mem, low, tasks)
         except N.Refused as e:
             print(f"frostline-nsd: slices: {e}", file=sys.stderr, flush=True)
+            continue
+        changed = moved or changed
+        if moved and name in raw and raw[name][0] < mem - APPLY_SLACK:
+            print(
+                f"frostline-nsd: slices: {name}'s ceiling falls to {mem / GIB:.2f} GiB, not {raw[name][0] / GIB:.2f} GiB: a ceiling falls"
+                f" at most {CUT_STEP // GIB} GiB a pass and stays {GROW_ROOM // GIB} GiB over what {name} uses"
+                f" ({working_set(uid) / GIB:.2f} GiB)",
+                file=sys.stderr,
+                flush=True,
+            )
     why = unbounded(team) if changed else None
     if why:  # the journal says why the ceilings are shares (REV-2425-r8 LOW-2)
         print(

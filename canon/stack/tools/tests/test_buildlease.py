@@ -4,6 +4,7 @@ Run: python3 -m unittest canon/stack/tools/tests/test_buildlease.py"""
 
 import contextlib
 import fcntl
+import io
 import json
 import os
 import pwd
@@ -11,6 +12,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Generator
 from pathlib import Path
@@ -638,6 +640,109 @@ class Explain(unittest.TestCase):
 
     def test_other_reasons_are_left_alone(self) -> None:
         self.assertEqual(BB.explain("builder exited 1"), "builder exited 1")
+
+
+class Journal(unittest.TestCase):
+    """Root 12-10: every queue, wait, grant, refusal and end of a lease is one line in the service's journal, said once (lab 9 b1's cut
+    had to be inferred from the ceilings)."""
+
+    def test_a_wait_a_grant_and_the_end_are_said_once_each(self) -> None:
+        lines: list[str] = []
+        with (
+            service(available=6 * GIB) as (_, state),
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "waiting")
+            state["available"] = 7 * GIB  # its words change, its journal line does not
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "waiting")
+            state["available"] = 25 * GIB
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
+            sock.close()
+            t.join(5)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn(
+            f"{MYNAME}'s build waits for 20.0 GiB free, the box has 6.0 GiB", lines[0]
+        )
+        self.assertIn("takes only what is free and cuts no borrower", lines[0])
+        self.assertRegex(
+            lines[1],
+            rf"^granted {MYNAME} a ceiling of 22.0 GiB, borrowing [0-9.]+ GiB, after [0-9]+ s of waiting",
+        )
+        self.assertEqual(lines[2], f"{MYNAME}'s lease ended: the build gave it back")
+
+    def test_a_queued_build_names_the_holder_and_a_refusal_says_why_the_lease_ended(
+        self,
+    ) -> None:
+        lines: list[str] = []
+        with (
+            service() as _,
+            second_member(),
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            first, t1, _ = ask()
+            self.assertEqual(proto.recv_frame(first)[0]["state"], "granted")
+            with mock.patch.object(BL, "TICK_S", 0.02):
+                second, t2, _ = ask(uid=ME + 1)
+                self.assertEqual(proto.recv_frame(second)[0]["state"], "queued")
+                time.sleep(0.3)  # many ticks in the queue: said once
+                second.close()
+                t2.join(5)
+            first.close()
+            t1.join(5)
+        self.assertEqual(
+            [line for line in lines if "queued" in line],
+            [f"second's build is queued behind {MYNAME}'s"],
+        )
+        lines.clear()
+        with (
+            service(available=1 * GIB) as _,
+            mock.patch.object(BL, "MEMORY_WAIT_S", 0.2),
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            sock, t, _ = ask()
+            frame = proto.recv_frame(sock)[0]
+            while frame.get("state") == "waiting":
+                frame = proto.recv_frame(sock)[0]
+            t.join(5)
+            sock.close()
+        self.assertRegex(
+            lines[-1],
+            rf"^{MYNAME}'s lease ended: refused: no shared-cache build for {MYNAME}: the box has 1 GiB free",
+        )
+
+    def test_a_caller_that_leaves_while_it_waits_is_said_so(self) -> None:
+        lines: list[str] = []
+        with (
+            service(available=1 * GIB) as _,
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "waiting")
+            sock.close()
+            t.join(5)
+        self.assertEqual(
+            lines[-1], f"{MYNAME}'s lease ended: the caller left while it waited"
+        )
+
+    def test_a_lease_past_its_bound_says_so(self) -> None:
+        lines: list[str] = []
+        with (
+            service() as _,
+            mock.patch.object(BL, "LEASE_MAX_S", 0.2),
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
+            t.join(5)
+            sock.close()
+        self.assertEqual(lines[-1], f"{MYNAME}'s lease ended: its 0 minutes passed")
+
+    def test_the_line_goes_to_the_journal(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            BL.log("x")
+        self.assertEqual(err.getvalue(), "frostline-nsd: build lease: x\n")
 
 
 if __name__ == "__main__":
