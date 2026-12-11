@@ -265,3 +265,5 @@ func (d *anyRequest) Inject(_ context.Context, plan *model.InputPlan, id model.R
 	receipt.Session, receipt.AppEpoch = plan.Session, plan.AppEpoch
 	return model.DeliveredReceipt{Receipt: receipt.Receipt}, nil
 }
+
+func (labelScreens) Backgrounded(context.Context) bool { return false }

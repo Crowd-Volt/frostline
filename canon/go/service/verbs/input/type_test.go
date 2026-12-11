@@ -1035,3 +1035,5 @@ func TestIntoARefSpendsItOnceAndDoesNotReuseItsTree(t *testing.T) {
 		t.Fatalf("the ref's step ran %d times, %d screen reads", spent, b.screenReads)
 	}
 }
+
+func (fieldScreen) Backgrounded(context.Context) bool { return false }

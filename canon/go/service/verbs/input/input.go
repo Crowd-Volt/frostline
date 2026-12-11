@@ -81,6 +81,38 @@ func TapHeld(device string, unplayed bool) error {
 	return &TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
 }
 
+// Backgrounded refuses an input to an app that `device home` sent to the background: the display does not show it, so
+// nothing on it is the app's to act on. Nothing was sent.
+func Backgrounded(device string) error {
+	command := "frostline"
+	if device != "" {
+		command += " --device " + device
+	}
+	f := service.Fail(service.ClassBusy, "the app is in the background (device home): nothing of it is on the screen to act on (nothing was sent)")
+	f.Next = command + " device foreground"
+	return f.WithText("why", "background")
+}
+
+// backgrounded says `device home` holds the device's app in the background. A device whose observer cannot be opened is not:
+// the input's own path then says what is wrong with it.
+func (v *Verbs) backgrounded(ctx context.Context, device string) bool {
+	if v.screens == nil {
+		return false
+	}
+	obs, err := v.screens(ctx, model.DeviceID(device))
+	return err == nil && obs != nil && obs.Backgrounded(ctx)
+}
+
+// foregroundOnly is target refusing a tap of an app that `device home` sent to the background, before the tap is aimed.
+func (v *Verbs) foregroundOnly(target TapTarget) TapTarget {
+	return func(ctx context.Context, call *service.Request) (tapservice.Call, error) {
+		if v.backgrounded(ctx, string(call.Device)) {
+			return tapservice.Call{}, Backgrounded(string(call.Device))
+		}
+		return target(ctx, call)
+	}
+}
+
 // restartFirst refuses an input to a device whose supervisor predates "plan": nothing was sent. The app's relaunch keeps
 // the supervisor, so the device is stopped and started.
 func restartFirst(device string) error {
@@ -401,6 +433,9 @@ func (v *Verbs) open(ctx context.Context, request Request, options common) (o op
 	}
 	if device.Outdated {
 		return opened{}, nil, restartFirst(string(request.Call.Device)) // before anything is asked or sent
+	}
+	if v.backgrounded(ctx, string(request.Call.Device)) {
+		return opened{}, nil, Backgrounded(string(request.Call.Device))
 	}
 	if options.expect != nil {
 		early, err := v.arm(ctx, request, options.expect, &device)

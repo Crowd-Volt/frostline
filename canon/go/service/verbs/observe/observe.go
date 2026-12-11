@@ -91,15 +91,22 @@ func (v *Verbs) Family() service.Family {
 }
 
 // AppGone answers a screen read of a device whose app has exited, before anything is asked of the app: nothing draws and no
-// observer answers, so look, screenshot and ui-tree could only time out (and their next step named each other). ok is false
-// when the read should go on, whatever else may be wrong with it.
+// observer answers, so look, screenshot and ui-tree could only time out (and their next step named each other). It refuses one
+// of an app that `device home` sent to the background too: the display does not show it. ok is false when the read should go
+// on, whatever else may be wrong with it.
 func (v *Verbs) AppGone(ctx context.Context, c *service.Request, verb string) (reply service.Reply, ok bool) {
 	r := v.begin(c, verb)
 	obs, _, opened := v.opened(ctx, c, r, verb)
-	if !opened || !obs.AppExited(ctx) {
+	if !opened {
 		return service.Reply{}, false
 	}
-	return r.failed(appGone("the app exited while the session stayed up")), true
+	if obs.AppExited(ctx) {
+		return r.failed(appGone("the app exited while the session stayed up")), true
+	}
+	if obs.Backgrounded(ctx) {
+		return r.failed(inBackground()), true
+	}
+	return service.Reply{}, false
 }
 
 // ScreenRun reads one device's screen for a call: the body of look, screenshot or ui-tree.

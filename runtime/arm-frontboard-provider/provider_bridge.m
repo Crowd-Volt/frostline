@@ -36,6 +36,10 @@
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #define dladdr cvMemoDladdr
 
+@interface CVFrontBoardHostScene (SceneForeground)   /* host_scene.m: device home / device foreground */
+- (void)followSceneForeground;
+@end
+
 @interface NSObject (CVProviderAPI)
 + (id)defaultContext;
 + (id)mainDisplay;
@@ -476,6 +480,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
     else if(inputs.with_lease)[target followDeviceOrientation];   /* lab 2 C170: every scene (the UI-test target's is a secondary one) */
     if(!e && inputs.with_lease)[target followAppearance];   /* lab 2 t134 */
+    if(!e && inputs.with_lease)[target followSceneForeground];   /* device home / device foreground */
 #endif
     [self record:@{@"event":e?@"host-lease-refused":@"host-lease-reserved",@"errno":@(e),
         @"reason":error.localizedDescription ?: [NSNull null],@"scene_identifier":candidate->sceneIdentifier ?: [NSNull null],

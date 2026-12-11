@@ -60,7 +60,7 @@ func (v *Verbs) WithLabels(finder service.Finder, bar StatusBar) *Verbs {
 
 // TapNative is the tap, ready to register: the Go tap, and a hold the control socket cannot press as a plan of one finger.
 func (v *Verbs) TapNative(runner *tapservice.Runner, target TapTarget, options ...TapOption) service.Native {
-	native := TapNative(runner, target, options...)
+	native := TapNative(runner, v.foregroundOnly(target), options...)
 	native.Handle = v.LabelledTap(v.LongPress(native.Handle))
 	return native
 }

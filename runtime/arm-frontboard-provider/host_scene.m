@@ -1535,7 +1535,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 static fl_dir_watch cvFramesWatch;      /* lab 3 v176: the one /frames watch (frostline.frames-watch, with the quiet tick below) */
 static void CVFramesWatchStart(void);
@@ -1768,6 +1768,47 @@ static long CVReadAppearance(void) {
     });
     long v=CVReadAppearance();
     if (v) @synchronized(self) { _appearancePending=v; }
+}
+/* device home / device foreground: the CLI's Home and its return. The core writes "<0|1> <seq>\n" (tmp then rename) to
+ * CV_SCENE_FOREGROUND_FILE; this host runs C106's path for it (linux_display_host_home: the app scene's settings to foreground
+ * NO or YES, and RunningBoard's visibility state) and answers "foreground=<0|1> seq=<seq> scene=<errno>\n" in
+ * /frames/scene-foreground-status. A file already there when the watch starts is a previous session's: it is not applied. */
+#define CV_SCENE_FOREGROUND_FILE "/frames/scene-foreground"
+typedef int (*cv_host_home_fn)(int,const char *);
+/* 0 or 1, -1 for a record that is not "<0|1> <seq>" */
+static int CVReadSceneForeground(unsigned long long *seq) {
+    int fd=open(CV_SCENE_FOREGROUND_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW); if (fd<0) return -1;
+    char b[48]={0}; ssize_t n=read(fd,b,sizeof(b)-1); close(fd);
+    if (n<3 || (b[0]!='0' && b[0]!='1') || b[1]!=' ') return -1;
+    char *end=NULL; errno=0; unsigned long long v=strtoull(b+2,&end,10);
+    if (errno || end==b+2 || (*end && *end!='\n')) return -1;
+    *seq=v; return b[0]=='1';
+}
+- (void)followSceneForeground {
+    const char *e=getenv("FROSTLINE_LIVE_SCENE_FOREGROUND");
+    if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-scene-foreground off\n"); return; }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.scene-foreground",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_SCENE_FOREGROUND_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickForeground,"scene-foreground",^{
+            struct stat st; if (stat(CV_SCENE_FOREGROUND_FILE,&st)) return;
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            unsigned long long seq=0; int want=CVReadSceneForeground(&seq), rc=EINVAL;
+            if (want>=0) {
+                cv_host_home_fn home=(cv_host_home_fn)dlsym(RTLD_DEFAULT,"linux_display_host_home");
+                rc=home ? home(want,want ? "device-foreground" : "device-home") : ENOSYS;
+            }
+            fprintf(stderr,"frostline-scene-foreground want=%d seq=%llu scene=%d\n",want,seq,rc);
+            char line[96]; int n=snprintf(line,sizeof line,"foreground=%d seq=%llu scene=%d\n",want,seq,rc);
+            int fd=open("/frames/.scene-foreground-status.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+            if (fd>=0) { ssize_t w=write(fd,line,(size_t)n); close(fd);
+                if (w==n) rename("/frames/.scene-foreground-status.tmp","/frames/scene-foreground-status"); }
+        });
+        fprintf(stderr,"frostline-scene-foreground watching %s\n",CV_SCENE_FOREGROUND_FILE);
+    });
 }
 - (void)applyPendingSceneRegions {
     NSString *pending=nil;
@@ -2567,6 +2608,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
+    else if (!strcmp(name,"scene-foreground")) CVSceneFileKick(&cvSceneKickForeground);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -2575,7 +2617,7 @@ static void *CVFramesWatchRun(void *unused) {
         if (fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,CV_FRAMES_WATCH_RECHECK_MS,CVFramesWatchMatch,NULL)==FL_DW_RESCAN) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
-            CVSceneFileKick(&cvSceneKickRegions);
+            CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

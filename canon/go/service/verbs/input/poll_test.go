@@ -57,3 +57,5 @@ func TestAPollWithNoDisplayRecordPausesThePeriod(t *testing.T) {
 		t.Fatalf("virtual time paused %v", paused)
 	}
 }
+
+func (presenter) Backgrounded(context.Context) bool { return false }

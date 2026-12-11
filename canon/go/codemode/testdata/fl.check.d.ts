@@ -75,6 +75,7 @@ interface FrostlineEnvironment extends FrostlineResult { device?: string; interf
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
+interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
@@ -109,6 +110,7 @@ type DeviceAppearanceArguments = { style: Appearance };
 type DeviceOpenUrlArguments = { url: string; wait?: number };
 type DeviceOpenUrlOptions = { wait?: number };
 type DeviceClipboardOptions = { set?: string };
+type DeviceHomeOptions = { for?: number };
 type DeviceListOptions = { all?: boolean };
 type TestXctestArguments = { project: string; target?: string; xctestrun?: string; timeout?: number; junit?: string };
 type TestXctestOptions = { target?: string; xctestrun?: string; timeout?: number; junit?: string };
@@ -139,6 +141,7 @@ type GroupDeviceAppearanceArguments = { style: Appearance };
 type GroupDeviceOpenUrlArguments = { url: string; wait?: number };
 type GroupDeviceOpenUrlOptions = { wait?: number };
 type GroupDeviceClipboardOptions = { set?: string };
+type GroupDeviceHomeOptions = { for?: number };
 
 interface FrostlineDevice {
   up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;
@@ -206,6 +209,8 @@ interface FrostlineDeviceNamespace {
   openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
   clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
   shake(options?: Record<string, never>): FrostlineShake;
+  home(options?: DeviceHomeOptions): FrostlineScene;
+  foreground(options?: Record<string, never>): FrostlineScene;
   list(options?: DeviceListOptions): FrostlineDevices;
 }
 
@@ -260,6 +265,8 @@ interface FrostlineDeviceGroup {
   openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
+  home(options?: GroupDeviceHomeOptions): FrostlineGroupResult<FrostlineScene>;
+  foreground(options?: Record<string, never>): FrostlineGroupResult<FrostlineScene>;
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";

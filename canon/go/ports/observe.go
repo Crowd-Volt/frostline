@@ -124,6 +124,19 @@ type Observer interface {
 	// Ask sends one text command to the app's observer and returns its answer; forget removes the command and its answer once
 	// read. A command that goes unanswered is a *ReadError.
 	Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error)
+	// SetForeground asks the display host to send the app to the background (false: `device home`) or bring it back (true), and
+	// returns what the host did. A host that does not answer within wait is a *ReadError.
+	SetForeground(ctx context.Context, foreground bool, wait time.Duration) (SceneState, error)
+	// Backgrounded says the app is in the background by `device home`: its last request was the background one and the host
+	// carried it out. Anything it cannot read is foreground.
+	Backgrounded(ctx context.Context) bool
+}
+
+// SceneState is the display host's answer to a SetForeground request.
+type SceneState struct {
+	Foreground bool
+	// Errno is what the host's scene update returned: 0 sent, ENOSYS a kit without the path, EAGAIN no scene yet.
+	Errno int
 }
 
 // TextReader reads the text drawn on a frame: Python's OCR, Tesseract on the host.

@@ -88,6 +88,7 @@ interface FrostlineEnvironment extends FrostlineResult { device?: string; interf
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
+interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
@@ -216,6 +217,12 @@ interface FrostlineDeviceNamespace {
   /** Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look(). */
   shake(): FrostlineShake;
   shake(): FrostlineShake;
+  /** Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); flows and XCUITest runs do not check it. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running. */
+  home(options: { for?: number }): FrostlineScene;
+  home(options?: { for?: number }): FrostlineScene;
+  /** Bring the app back from d.device.home(): its scene goes to foreground YES (sceneWillEnterForeground, didBecomeActive: a JS app's AppState turns 'active'). Answers frame_returned once the app presents again. An app already in the foreground stays there. */
+  foreground(): FrostlineScene;
+  foreground(): FrostlineScene;
   /** List devices available to the caller. From an agent session, only this session's devices are listed, each with role (session: its own device; started: one its runs started) and ends (session: its end stops it). A run of no session lists the devices no session owns. */
   list(options: { all?: boolean }): FrostlineDevices;
   list(options?: { all?: boolean }): FrostlineDevices;
@@ -297,6 +304,10 @@ interface FrostlineDeviceGroup {
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   shake(): FrostlineGroupResult<FrostlineShake>;
+  home(options: { for?: number }): FrostlineGroupResult<FrostlineScene>;
+  home(options?: { for?: number }): FrostlineGroupResult<FrostlineScene>;
+  foreground(): FrostlineGroupResult<FrostlineScene>;
+  foreground(): FrostlineGroupResult<FrostlineScene>;
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";

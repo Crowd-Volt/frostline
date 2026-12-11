@@ -265,6 +265,8 @@ VERBS = {
     "device open-url": ("drive", ["T"], {"--inline-png": "F", "--wait": "W"}),
     "device clipboard": ("drive", [], {"--set": "T"}),
     "device shake": ("drive", [], {}),
+    "device home": ("drive", [], {"--for": "N"}),
+    "device foreground": ("drive", [], {}),
     "device appearance": (
         "drive",
         ["W"],

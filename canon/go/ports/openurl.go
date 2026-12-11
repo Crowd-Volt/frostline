@@ -39,6 +39,11 @@ type URLDevice interface {
 	// Ask sends one text command to the app's observer and returns its answer; forget removes the command and its answer once
 	// read. A command that goes unanswered is a *ReadError.
 	Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error)
+	// SetForeground asks the display host to send the app to the background or bring it back (Observer.SetForeground).
+	SetForeground(ctx context.Context, foreground bool, wait time.Duration) (SceneState, error)
+	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
+	// returns to the foreground, and input plans name the context they go to.
+	RetargetInput(ctx context.Context, context uint32) error
 	// Presented is the display's last presentation, false when there is no record yet.
 	Presented(ctx context.Context) (Presented, bool)
 	// AwaitPresent returns when the display presented after count, or when wait has passed (a timeout is not an error).

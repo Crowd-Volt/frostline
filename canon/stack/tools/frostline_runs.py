@@ -905,14 +905,6 @@ def recorded_cgroup(path):
     return rec.get('cgroup') if isinstance(rec, dict) else None
 
 
-def recorded_cgroup_note(path):
-    """the unavailability note from a unit-cgroup.json record (e.g. 'unit killed, counters unavailable'), or None."""
-    rec = _json(path)
-    if isinstance(rec, dict) and not rec.get('cgroup') and isinstance(rec.get('note'), str) and rec['note']:
-        return rec['note']
-    return None
-
-
 def controller_cgroup_path(run_dir):
     """the installed controller's unit-cgroup.json for RUN_DIR (written by ExecStopPost before --collect), or None."""
     if not run_dir:

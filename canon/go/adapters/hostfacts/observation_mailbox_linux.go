@@ -71,21 +71,28 @@ func (t *textSequence) Counter() (int, error) {
 }
 
 // SetCounter replaces the saved number whole.
-func (t *textSequence) SetCounter(n int) error {
-	fd := int(t.dir.Fd())
-	stage := ".text-" + rand.Text()
+func (t *textSequence) SetCounter(n int) error { return writeCounter(t.dir, t.counter, int64(n)) }
+
+// writeCounter replaces one counter file of the device's state folder whole, through a staged file, so a reader sees the old
+// number or the new one.
+func writeCounter(dir *os.File, name string, v int64) error {
+	if !plainName(name) {
+		return errShotDirectory
+	}
+	fd := int(dir.Fd())
+	stage := ".counter-" + rand.Text()
 	staged, err := syscall.Openat(fd, stage, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
-		return fmt.Errorf("stage the text counter: %w", err)
+		return fmt.Errorf("stage the counter %s: %w", name, err)
 	}
 	defer func() { _ = syscall.Unlinkat(fd, stage) }()
 	file := os.NewFile(uintptr(staged), stage)
-	_, writeErr := file.WriteString(strconv.Itoa(n))
+	_, writeErr := file.WriteString(strconv.FormatInt(v, 10))
 	if err = errors.Join(writeErr, file.Close()); err != nil {
-		return fmt.Errorf("stage the text counter: %w", err)
+		return fmt.Errorf("stage the counter %s: %w", name, err)
 	}
-	if err = syscall.Renameat(fd, stage, fd, t.counter); err != nil {
-		return fmt.Errorf("publish the text counter: %w", err)
+	if err = syscall.Renameat(fd, stage, fd, name); err != nil {
+		return fmt.Errorf("publish the counter %s: %w", name, err)
 	}
 	return nil
 }

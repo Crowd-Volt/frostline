@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -164,6 +165,9 @@ func (b *box) run(id string, argv ...string) *answer {
 		}
 		if b.field != nil {
 			return &fieldScreen{field: b.field}, nil
+		}
+		if b.app == nil { // a box that reads no screen: the input's background check finds nothing to read
+			return nil, errNoScreen
 		}
 		b.app.sent = func() int { return len(b.sent) }
 		return b.app, nil
@@ -439,3 +443,5 @@ func (b *box) tracker() func(func(context.Context) *service.Tail) {
 	}
 	return func(run func(context.Context) *service.Tail) { b.tails = append(b.tails, run) }
 }
+
+var errNoScreen = errors.New("this box reads no screen")

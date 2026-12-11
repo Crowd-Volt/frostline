@@ -21,11 +21,12 @@ import (
 // after the first input.
 type appScreen struct { //nolint:govet // read order
 	ports.Observer
-	sent    func() int
-	fail    error
-	screens [][]locator.Node
-	repaint int
-	reads   int
+	background bool // `device home` holds the app in the background
+	sent       func() int
+	fail       error
+	screens    [][]locator.Node
+	repaint    int
+	reads      int
 	// presents is how often the display's count still moves, asked how often it was read.
 	presents, asked int
 	changed         *time.Duration
@@ -231,3 +232,5 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 		}
 	}
 }
+
+func (a *appScreen) Backgrounded(context.Context) bool { return a.background }

@@ -43,6 +43,9 @@ func (v *Verbs) waitFor(ctx context.Context, c *service.Request) (service.Reply,
 	if !ok {
 		return refused, nil
 	}
+	if obs.Backgrounded(ctx) {
+		return r.failed(inBackground()), nil
+	}
 	w := &waiter{run: r, obs: obs, args: args, label: deref(args.Label), gone: flag(args.Gone), contains: flag(args.Contains)}
 	answer, failed := w.wait(ctx)
 	if failed != nil {

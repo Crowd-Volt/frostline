@@ -154,22 +154,6 @@ def _progress(name):   # canon4.10 (fresh-VM K9): one stderr line per stage, so 
     print('frostline setup: stage %s (+%.0f s)' % (name, _t.monotonic() - _T0), file=sys.stderr, flush=True)
 
 
-def _derive(a):
-    """canon4.10: derive this machine's launch inputs from the published layer (installed kit only)."""
-    home = os.environ.get('FROSTLINE_HOME')
-    if not home:
-        return {'derive': 'skipped (lab tree: not an installed kit)'}
-    _progress('derive')
-    env = dict(os.environ, FROSTLINE_CACHE=str(cache_root(a.cache_dir)))
-    argv = [sys.executable, '-B', '-I', str(Path(home) / 'stack/tools/frostline_derive.py')]
-    if a.xctest_platform:
-        argv += ['--xctest-platform', a.xctest_platform]
-    p = subprocess.run(argv, env=env, capture_output=True, text=True)
-    if p.returncode:
-        raise SetupError('derive failed: ' + (p.stderr or p.stdout)[-600:])
-    return json.loads(p.stdout.strip().splitlines()[-1])
-
-
 def cache_root(arg):
     if arg:
         return Path(arg).expanduser().resolve()

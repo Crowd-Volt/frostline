@@ -39,7 +39,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/ref_frame_linux.go:LockRefInput",             // host: opens the host input lock
 		"adapters/hostfacts/ref_frame_linux.go:openDeviceState",          // host: pins the host's device state folders
 		"adapters/hostfacts/observation_mailbox_linux.go:Hold",           // host: opens the device's text lock (O_NOFOLLOW, owner and type checked)
-		"adapters/hostfacts/observation_mailbox_linux.go:SetCounter",     // host: replaces the device's text counter atomically
+		"adapters/hostfacts/observation_mailbox_linux.go:writeCounter",   // host: replaces a counter of the pinned device state folder atomically
 		"adapters/hostfacts/ref_frame_linux.go:readRefDoc",               // host: reads the host-owned frame
 		"adapters/hostfacts/input_held_linux.go:readPlanCounter",         // host: the plan counter in the pinned state folder, O_NOFOLLOW, owner and type checked, 32 bytes
 		"adapters/hostfacts/ref_frame_linux.go:writeRefDoc",              // host: replaces the host-owned frame atomically

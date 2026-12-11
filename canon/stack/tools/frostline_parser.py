@@ -248,7 +248,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -293,6 +293,26 @@ def build_parser(
             "shake",
             help="shake the device (UIKit's shake motion)",
             **ex("frostline device shake   (a development build opens its dev menu)"),
+        )
+        home = group.add_parser(
+            "home",
+            help="send the app to the background, as the Home button does (--for S brings it back)",
+            **ex(
+                "frostline device home   (the app goes to the background; device foreground brings it back)",
+                "frostline device home --for 3   (background, then foreground after 3 s)",
+            ),
+        )
+        home.add_argument(
+            "--for",
+            dest="seconds",
+            type=float,
+            metavar="SECONDS",
+            help="bring the app back after SECONDS (at most 120) and wait for its next frame",
+        )
+        group.add_parser(
+            "foreground",
+            help="bring the app back from device home",
+            **ex("frostline device foreground   (after device home)"),
         )
         import frostline_exec as EXEC
 

@@ -33,32 +33,60 @@ func shot(t *testing.T) []byte {
 
 // fakeDevice is one device of `open-url` and `net probe`: what it was asked, what it answers and how the display moves.
 type fakeDevice struct {
-	clock     *fakeClock // the clock a wait for a presentation moves
-	askErr    error
-	answers   map[string]string
-	observed  map[string]bool
-	session   ports.URLSession
-	asked     []string
-	presented []ports.Presented // one per read; the last stays
-	png       []byte
-	reads     int
-	closed    int
-	scale     int64
-	exited    bool
-
+	askErr      error
+	retargetErr error      // RetargetInput's failure, when it fails
+	sceneErr    error      // SetForeground's failure, when it fails
+	awaitErr    error      // AwaitPresent's failure, when it fails
+	clock       *fakeClock // the clock a wait for a presentation moves
+	answers     map[string]string
+	observed    map[string]bool
+	session     ports.URLSession
+	scenes      []bool // each SetForeground's request, in order
+	png         []byte
+	presented   []ports.Presented // one per read; the last stays
+	retargeted  []uint32          // each RetargetInput's context, in order
+	asked       []string
+	awaitBlock  time.Duration // how long AwaitPresent takes, unless its context ends first
+	reads       int
+	closed      int
+	scale       int64
+	errno       int // the display host's answer to a scene request
+	exited      bool
 	nothingSeen bool
+	sceneBlock  bool // SetForeground waits for its context to end, then fails with it
 }
 
 func (d *fakeDevice) TimeScale() int64 { return max(d.scale, 1) }
 func (d *fakeDevice) Session() ports.URLSession {
 	return d.session
 }
-func (d *fakeDevice) Ask(_ context.Context, verb, argument string, _ time.Duration, _ bool) (json.RawMessage, error) {
+func (d *fakeDevice) Ask(ctx context.Context, verb, argument string, _ time.Duration, _ bool) (json.RawMessage, error) {
 	d.asked = append(d.asked, verb+" "+argument)
+	if err := ctx.Err(); err != nil { // as the mailbox: a done context takes no lock and publishes nothing
+		return nil, err
+	}
 	if d.askErr != nil {
 		return nil, d.askErr
 	}
 	return json.RawMessage(d.answers[verb]), nil
+}
+func (d *fakeDevice) SetForeground(ctx context.Context, foreground bool, _ time.Duration) (ports.SceneState, error) {
+	d.scenes = append(d.scenes, foreground)
+	if d.sceneBlock { // the request is out (published); its answer is waited for until the call is cut off
+		<-ctx.Done()
+		return ports.SceneState{}, ctx.Err()
+	}
+	if d.sceneErr != nil {
+		return ports.SceneState{}, d.sceneErr
+	}
+	return ports.SceneState{Foreground: foreground, Errno: d.errno}, nil
+}
+func (d *fakeDevice) RetargetInput(ctx context.Context, contextID uint32) error {
+	if err := ctx.Err(); err != nil { // the input lock is not waited for on a done context
+		return err
+	}
+	d.retargeted = append(d.retargeted, contextID)
+	return d.retargetErr
 }
 func (d *fakeDevice) Presented(context.Context) (ports.Presented, bool) {
 	if d.nothingSeen || len(d.presented) == 0 {
@@ -68,7 +96,17 @@ func (d *fakeDevice) Presented(context.Context) (ports.Presented, bool) {
 	d.reads++
 	return d.presented[at], true
 }
-func (d *fakeDevice) AwaitPresent(_ context.Context, _ uint64, wait time.Duration) error {
+func (d *fakeDevice) AwaitPresent(ctx context.Context, _ uint64, wait time.Duration) error {
+	if d.awaitBlock > 0 { // a frame wait that takes real time, cut off with its context
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d.awaitBlock):
+		}
+	}
+	if d.awaitErr != nil {
+		return d.awaitErr
+	}
 	if d.clock != nil {
 		d.clock.now = d.clock.now.Add(wait)
 	}
@@ -90,11 +128,10 @@ func (f *fakeFacts) AdminOrigins(context.Context) map[string]struct{} { return f
 func (f *fakeFacts) OwnTailnet(context.Context) ([]string, error)     { return f.own, f.err }
 
 type fakeBrowser struct {
-	refusal  *BrowserRefusal
-	next     string
-	switched []string
-	lineage  [][]string // what each switch's context says Safari takes the place of
-
+	refusal         *BrowserRefusal
+	next            string
+	switched        []string
+	lineage         [][]string // what each switch's context says Safari takes the place of
 	provided, known bool
 }
 
@@ -107,6 +144,7 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string
 
 // netRig is what the two verbs run against: the device the first open gets, the device a switch to Safari leaves up, the host's files.
 type netRig struct {
+	ctx       context.Context // the call's context (nil: the test's)
 	stdin     io.Reader
 	first     *fakeDevice
 	second    *fakeDevice
@@ -171,7 +209,11 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 			handle = native.Handle
 		}
 	}
-	outcome, _ := handle(t.Context(), call)
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = t.Context()
+	}
+	outcome, _ := handle(ctx, call)
 	return out.String(), errs.String(), outcome.Code
 }
 

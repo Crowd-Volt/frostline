@@ -38,7 +38,7 @@ const (
 	oldKitNext = "frostline version   (a kit older than this command: update it)"
 )
 
-// DeviceToolNatives are `device clipboard` and `device shake`. A repeated clipboard read reads again and a repeated set leaves
+// DeviceToolNatives are `device clipboard`, `device shake`, `device home` and `device foreground`. A repeated clipboard read reads again and a repeated set leaves
 // the same text; a repeated shake leaves the app where the first did (its dev menu or undo prompt already up), as a repeated
 // open-url does.
 func (v *Verbs) DeviceToolNatives() []service.Native {
@@ -48,6 +48,8 @@ func (v *Verbs) DeviceToolNatives() []service.Native {
 	return []service.Native{
 		{Name: "device clipboard", Handle: v.clipboard, Repeat: service.Converges},
 		{Name: "device shake", Handle: v.shake, Repeat: service.Converges},
+		{Name: "device home", Handle: v.home, Repeat: service.Converges},
+		{Name: "device foreground", Handle: v.foreground, Repeat: service.Converges},
 	}
 }
 

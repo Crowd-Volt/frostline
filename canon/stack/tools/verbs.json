@@ -136,7 +136,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -333,6 +333,7 @@
     "interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }",
     "interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }",
     "interface FrostlineShake extends FrostlineResult { shaken: true; route: string }",
+    "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null }[]; truncated: boolean }",
     "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }"
    ]
@@ -6979,6 +6980,179 @@
    "routes": {"device-shake": {"cli": ["device", "shake"], "scope": "drive", "pos": [], "flags": {}}},
    "guesses": [{"words": ["shake", "devmenu"], "call": "d.device.shake()"}]
   },
+  "device home": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device home", "help"],
+   "skill": false,
+   "path_verb": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "seconds",
+     "flags": ["--for"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "bring the app back after SECONDS (at most 120) and wait for its next frame",
+     "metavar": "SECONDS",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device home",
+    "description": null,
+    "epilog": "examples:\n  frostline device home   (the app goes to the background; device foreground brings it back)\n  frostline device home --for 3   (background, then foreground after 3 s)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1, 2]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.home",
+    "fanout": true,
+    "doc": "Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); flows and XCUITest runs do not check it. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running.",
+    "keywords": "home button background foreground appstate resume pressKey Home lifecycle",
+    "args": {"for?": "number"},
+    "reply": "FrostlineScene",
+    "route": "device-home",
+    "options": {"for": "seconds"},
+    "overloads": ["options?: { for?: number }"]
+   },
+   "routes": {"device-home": {"cli": ["device", "home"], "scope": "drive", "pos": [], "flags": {"--for": "N"}}},
+   "guesses": [{"words": ["home", "background"], "call": "d.device.home({for: 3}) or d.device.home() then d.device.foreground()"}]
+  },
+  "device foreground": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device foreground", "free"],
+   "skill": false,
+   "path_verb": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device foreground",
+    "description": null,
+    "epilog": "examples:\n  frostline device foreground   (after device home)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.foreground",
+    "fanout": true,
+    "doc": "Bring the app back from d.device.home(): its scene goes to foreground YES (sceneWillEnterForeground, didBecomeActive: a JS app's AppState turns 'active'). Answers frame_returned once the app presents again. An app already in the foreground stays there.",
+    "keywords": "foreground resume return home background appstate active lifecycle",
+    "args": {},
+    "reply": "FrostlineScene",
+    "route": "device-foreground",
+    "overloads": [""]
+   },
+   "routes": {"device-foreground": {"cli": ["device", "foreground"], "scope": "drive", "pos": [], "flags": {}}},
+   "guesses": [{"words": ["foreground", "resume"], "call": "d.device.foreground()"}]
+  },
   "device list": {
    "exposure": "namespace",
    "site": "box",
@@ -9034,7 +9208,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "appearance", "open-url", "clipboard", "shake", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "appearance", "open-url", "clipboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -9065,6 +9239,8 @@
       },
       {"name": "clipboard", "help": "read the device's clipboard, or put text on it", "metavar": "clipboard"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
+      {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
+      {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},
       {"name": "spawn", "help": "run one simulator command-line tool on an up device", "metavar": "spawn"},
       {
        "name": "trust",

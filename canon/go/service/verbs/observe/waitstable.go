@@ -37,6 +37,9 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if obs.AppExited(ctx) {
 		return r.failed(appGone("the app exited while the session stayed up")), nil
 	}
+	if obs.Backgrounded(ctx) {
+		return r.failed(inBackground()), nil
+	}
 	ms, f := r.duration(args.Ms, 1000, "stable for", false, true)
 	if f != nil {
 		return r.failed(f), nil
@@ -149,6 +152,13 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	move.pauses(moved)
 	copyFields(failure, moved)
 	return r.failed(failure), nil
+}
+
+// inBackground refuses a read of an app that `device home` sent to the background: what the display shows is not the app's
+// screen, so a look, a wait or a tap judged on it would be wrong.
+func inBackground() *service.Failure {
+	return fail("busy", "The app is in the background (device home): its screen is not up, so nothing of it can be read or waited for.").
+		With("why", encode("background")).With("next", encode(foregroundNext))
 }
 
 func appGone(message string) *service.Failure {

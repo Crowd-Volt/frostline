@@ -30,29 +30,30 @@ func (c *fakeClock) Clock() Clock {
 // after each read.
 type fakeObserver struct {
 	text       ports.TextReader // the OCR find --drawn asks when no match has ink
+	hitErr     error            // the hit test's failure, when it fails
+	hits       map[observe.NodeID]ports.Hit
 	clock      *fakeClock
 	env        map[string]string // the caller's environment
-	lastAction []byte            // the run's last-action record
-	hits       map[observe.NodeID]ports.Hit
-	hitErr     error              // the hit test's failure, when it fails
+	cells      [][]uint32        // each frame's cells, when the test draws on the cell grid
+	forwards   []string
 	asked      [][]observe.NodeID // the nodes each hit test was asked about
 	screens    []ports.Screen
 	frames     [][]uint32
-	cells      [][]uint32             // each frame's cells, when the test draws on the cell grid
+	lastAction []byte                 // the run's last-action record
 	records    []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
 	pixels     []byte
-	forwards   []string
+	reads      int
 	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
 	readTakes time.Duration
 	// stalls is how many reads, before any other, the observer leaves unanswered for 10 s (the app's main thread is busy).
-	stalls   int
-	age      time.Duration // how long ago the display changed
-	recordAt int
-	reads    int
-	frame    int
-	count    uint64
-	scale    int64
-	exited   bool
+	stalls     int
+	age        time.Duration // how long ago the display changed
+	recordAt   int
+	frame      int
+	count      uint64
+	scale      int64
+	background bool // `device home` sent the app to the background
+	exited     bool
 }
 
 func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{Width: 402, Height: 874} }
@@ -62,6 +63,10 @@ func (o *fakeObserver) AppExited(context.Context) bool { return o.exited }
 func (o *fakeObserver) Ask(context.Context, string, string, time.Duration, bool) (json.RawMessage, error) {
 	return json.RawMessage(`{}`), nil
 }
+func (o *fakeObserver) SetForeground(_ context.Context, foreground bool, _ time.Duration) (ports.SceneState, error) {
+	return ports.SceneState{Foreground: foreground}, nil
+}
+func (o *fakeObserver) Backgrounded(context.Context) bool { return o.background }
 func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	if o.stalls > 0 {
 		o.stalls--

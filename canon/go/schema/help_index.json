@@ -31,6 +31,8 @@
     "device open-url": "open a URL on the device",
     "device rotate": "turn the device",
     "device shake": "shake the device",
+    "device home": "send the app to the background",
+    "device foreground": "bring the app back",
     "device spawn": "run one simulator tool",
     "device trust": "trust a root certificate",
     "device types": "device models and screen sizes",
