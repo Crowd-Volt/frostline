@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 12:55:30 +0000
+Subject: [PATCH] fix(darlingserver): reading or writing a task's memory moves
+ the whole range or fails with KERN_INVALID_ADDRESS (D333)
+
+What: Process::_readOrWriteMemory() (readMemory/writeMemory) succeeds only when process_vm_readv/writev moved every
+byte. A call that moves fewer continues from where it stopped (one call moves at most MAX_RW_COUNT bytes); a call that
+fails or moves nothing ends the transfer, and a short transfer fails with EFAULT. copyinmap()/copyoutmap() answer a failed
+transfer of a task's memory with KERN_INVALID_ADDRESS (was KERN_FAILURE), as XNU's do (osfmk/vm/vm_kern.c).
+
+Why: process_vm_readv/writev stop at the first page they cannot access and return the bytes moved so far without an
+error. The check was only for a negative return, so a short transfer counted as success and the caller used a buffer
+whose tail was never written: a read of a range with an unmapped tail answered KERN_SUCCESS (mach_vm_read_overwrite,
+copyin() of a Mach message body, the RPC reads in call.cpp), and a short write reported success. XNU fails such a copy.
+
+Callers checked (all treat a false/non-success as failure and discard the buffer): copyinmap/copyoutmap (copyin, copyout,
+copyinmsg, copyoutmsg, vm_map_copyin_common, dtape_copyin_memfd, the memory-entry and remap copies in memory.c), and in
+call.cpp the reply-push read, kprintf, the path and string reads and writes, and the group list read and write.
+
+Evidence: host test run_procmem_short_test.sh cuts the real _readOrWriteMemory() out of process.cpp and runs it with the
+real system calls against its own memory over [mapped | unmapped] pages, and the real copyinmap()/copyoutmap() out of
+memory.c over a refusing hook. Before (base D331), 2 runs: FAIL (a read and a write that run into the unmapped page
+succeed). After, 2 runs: PASS (both fail with EFAULT; reads inside the mapping, an empty read and a read that starts
+unmapped are unchanged; copyinmap/copyoutmap answer KERN_INVALID_ADDRESS).
+
+Origin: Frostline (found while porting darlinghq/darlingserver fbcbca3, D332); not an upstream port.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      |  6 ++--
+ src/external/darlingserver/src/process.cpp    | 30 +++++++++++++++----
+ 2 files changed, 28 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index bd203e7..addbc2d 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -845,7 +845,8 @@ kern_return_t copyoutmap(vm_map_t map, void* fromdata, vm_map_address_t toaddr,
+ 		memmove((void*)toaddr, fromdata, length);
+ 		return KERN_SUCCESS;
+ 	} else {
+-		return dtape_hooks->task_write_memory(map->dtape_task->context, toaddr, fromdata, length) ? KERN_SUCCESS : KERN_FAILURE;
++		/* Darling D333: KERN_INVALID_ADDRESS, as XNU's copyoutmap answers a copy it cannot complete */
++		return dtape_hooks->task_write_memory(map->dtape_task->context, toaddr, fromdata, length) ? KERN_SUCCESS : KERN_INVALID_ADDRESS;
+ 	}
+ };
+ 
+@@ -854,7 +855,8 @@ kern_return_t copyinmap(vm_map_t map, vm_map_offset_t fromaddr, void* todata, vm
+ 		memmove(todata, (const void*)fromaddr, length);
+ 		return KERN_SUCCESS;
+ 	} else {
+-		return dtape_hooks->task_read_memory(map->dtape_task->context, fromaddr, todata, length) ? KERN_SUCCESS : KERN_FAILURE;
++		/* Darling D333: KERN_INVALID_ADDRESS, as XNU's copyinmap answers a copy it cannot complete */
++		return dtape_hooks->task_read_memory(map->dtape_task->context, fromaddr, todata, length) ? KERN_SUCCESS : KERN_INVALID_ADDRESS;
+ 	}
+ };
+ 
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index f7d6bcd..c3d51a4 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -398,13 +398,31 @@ bool DarlingServer::Process::_readOrWriteMemory(bool isWrite, uintptr_t remoteAd
+ 		return false;
+ 	}
+ 
+-	local.iov_base = localBuffer;
+-	local.iov_len = length;
+-
+-	remote.iov_base = (void*)remoteAddress;
+-	remote.iov_len = length;
++	// Darling D333: the whole range or nothing. process_vm_readv/writev stop at the first page they cannot access and return the
++	// bytes moved so far without an error, and a short transfer counted as success: the caller then used a buffer whose tail
++	// was never written (a mach_vm_read of a range with an unmapped tail answered KERN_SUCCESS). XNU fails such a copy with
++	// KERN_INVALID_ADDRESS; a short transfer is now EFAULT. The loop continues a transfer the kernel only cut short (one call
++	// moves at most MAX_RW_COUNT bytes); a call that moves nothing, or fails, ends it.
++	size_t done = 0;
++	ssize_t moved = 0;
++	while (done < length) {
++		local.iov_base = static_cast<char*>(localBuffer) + done;
++		local.iov_len = length - done;
++
++		remote.iov_base = (void*)(remoteAddress + done);
++		remote.iov_len = length - done;
++
++		moved = func(id(), &local, 1, &remote, 1, 0);
++		if (moved <= 0) {
++			if (moved == 0) {
++				errno = EFAULT;
++			}
++			break;
++		}
++		done += moved;
++	}
+ 
+-	if (func(id(), &local, 1, &remote, 1, 0) < 0) {
++	if (done < length) {
+ 		int code = errno;
+ 		processMemoryAccessLog.error()
+ 			<< "Failed to "
+-- 
+2.43.0
+

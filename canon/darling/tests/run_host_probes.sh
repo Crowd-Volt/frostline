@@ -40,6 +40,7 @@ probes=(
     run_dserver_eagain_gate_test.sh
     run_dserver_log_open_test.sh
     run_copyin_wrap_test.sh
+    run_procmem_short_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in
