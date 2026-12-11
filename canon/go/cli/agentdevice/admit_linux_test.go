@@ -3,18 +3,23 @@
 package agentdevice
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"frostline/api/local"
 	"frostline/cli/rn"
@@ -48,6 +53,12 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(childEnv); mode != "" {
 		os.Exit(childMain(mode))
 	}
+	if mode := os.Getenv(heldChildEnv); mode != "" {
+		os.Exit(heldChild(mode))
+	}
+	if mode := os.Getenv(heldEnv); mode != "" {
+		os.Exit(heldClient(mode, os.Getenv(connectEnv)))
+	}
 	if addr := os.Getenv(connectEnv); addr != "" {
 		conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp4", addr)
 		if err != nil {
@@ -58,6 +69,70 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// heldEnv makes this test binary a client whose socket a child holds too: the child (heldChildEnv) makes itself
+// non-dumpable, so its /proc/PID/fd cannot be read, and with "nnp" sets NoNewPrivs; the parent connects only then.
+const (
+	heldEnv      = "FROSTLINE_AGENTDEVICE_TEST_HELD"
+	heldChildEnv = "FROSTLINE_AGENTDEVICE_TEST_HELD_CHILD"
+)
+
+func heldClient(mode, addr string) int {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return 3
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 3
+	}
+	sock := os.NewFile(uintptr(fd), "socket")
+	child := exec.CommandContext(context.Background(), os.Args[0]) // #nosec G204 -- this test binary
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, heldEnv+"=") && !strings.HasPrefix(kv, connectEnv+"=") {
+			child.Env = append(child.Env, kv)
+		}
+	}
+	child.Env = append(child.Env, heldChildEnv+"="+mode)
+	child.ExtraFiles = []*os.File{sock}
+	stdin, err1 := child.StdinPipe()
+	stdout, err2 := child.StdoutPipe()
+	if err1 != nil || err2 != nil || child.Start() != nil {
+		return 3
+	}
+	defer func() { _ = stdin.Close(); _ = child.Wait() }()
+	if line, rerr := bufio.NewReader(stdout).ReadString('\n'); rerr != nil || line != "ready\n" {
+		return 4
+	}
+	if cerr := unix.Connect(fd, &unix.SockaddrInet4{Port: int(ap.Port()), Addr: ap.Addr().As4()}); cerr != nil {
+		return 5
+	}
+	conn, err := net.FileConn(sock)
+	if err != nil {
+		return 5
+	}
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.Copy(io.Discard, conn)
+	return 0
+}
+
+// heldChild holds the inherited socket (fd 3) until its stdin closes.
+func heldChild(mode string) int {
+	runtime.LockOSThread()
+	if mode == "nnp" {
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			return 3
+		}
+	}
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return 3
+	}
+	if _, err := os.Stdout.WriteString("ready\n"); err != nil {
+		return 3
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
 }
 
 const ourUID = 1000
@@ -224,6 +299,23 @@ func TestKernelAdmissionRealPeers(t *testing.T) {
 		case <-r.admitted:
 			t.Fatal("the NoNewPrivs peer was admitted")
 		default:
+		}
+	})
+
+	// The child is non-dumpable, so the account cannot read its /proc/PID/fd (with hidepid it is not even listed), and has
+	// NoNewPrivs. Admission does not see it: the readable parent made the socket in its own cgroup and passes, so the
+	// connection is admitted. This pins the rule written at socketHolders (#2604): the boundary is the account, the
+	// socket's cgroup and the secret, not every holder.
+	t.Run("a holder whose open files cannot be read is not seen", func(t *testing.T) {
+		before := len(r.refusals())
+		if err := r.runClient(t, "env", heldEnv+"=nnp"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case c := <-r.admitted:
+			_ = c.Close()
+		default:
+			t.Fatalf("refused: %v", r.refusals()[before:])
 		}
 	})
 

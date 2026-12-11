@@ -21,8 +21,8 @@ import (
 //
 //  1. sock_diag names the socket at the other end by its exact 4-tuple: its uid, inode and the cgroup it was made in.
 //     No answer, another uid or no cgroup id is refused.
-//  2. Every process of this account holding that socket (its /proc/PID/fd) is read through a pidfd, and each must pass
-//     Admission.Admit: same uid, no NoNewPrivs, alive, not inside a device unit. No holder is refused.
+//  2. Every process of this account holding that socket that /proc shows (socketHolders) is read through a pidfd, and
+//     each must pass Admission.Admit: same uid, no NoNewPrivs, alive, not inside a device unit. No holder is refused.
 //  3. The socket's cgroup must be the cgroup of one of those holders: a socket made inside a device and handed out is
 //     refused.
 //  4. A holder whose command line carries the secret ends the launch (ErrSecretLeaked).
@@ -85,6 +85,16 @@ func (k *kernelAdmission) admit(conn net.Conn, secret string) error {
 }
 
 // socketHolders lists the processes of uid that hold socket:[inode] open. Processes of other accounts are not read.
+//
+// It sees only the holders whose /proc/PID/fd the account can read. A non-dumpable process of the account (an ssh client,
+// the core and its launcher, a device's launcher and residents, which also have NoNewPrivs) has an fd folder the account
+// cannot read, and under hidepid=invisible it is not listed at all, so such a holder is not judged (#2604). Refusing it
+// instead would refuse every caller: the core's own processes are always there, and a running device's are non-dumpable
+// with NoNewPrivs (MEASURED on a lab). No unprivileged route tells whether a non-dumpable process holds a socket: its fd
+// folder, fdinfo, kcmp and pidfd_getfd all need ptrace access, which it denies. That is accepted, because the boundary is
+// the account, the socket's cgroup and the secret: any admitted process of the account could relay bytes for anything
+// without handing out its socket, and a socket a device makes is refused by step 3, since no holder that passes Admit is
+// in a device's cgroup.
 func socketHolders(uid, inode uint32) ([]int32, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
