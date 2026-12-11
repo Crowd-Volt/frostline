@@ -1,5 +1,7 @@
 """pr_check's fast pre-check runs gofmt over the changed Go files (a formatting slip reached main through #2028): an unformatted
-file fails it before any queue, vendored and deleted files are not read, and a missing toolchain is CANNOT RUN, never a pass."""
+file fails it before any queue, vendored and deleted files are not read, and a missing toolchain is CANNOT RUN, never a pass. Then
+golangci-lint over the packages those files belong to (a refused test global reached main through #2687): a refusal fails the fast
+check, a linter that cannot run is CANNOT RUN, and a change with no Go file runs no linter."""
 import importlib.util
 import os
 import stat
@@ -54,9 +56,37 @@ class GofmtCheck(unittest.TestCase):
         (self.root / path).parent.mkdir(parents=True, exist_ok=True)
         (self.root / path).write_text(text)
 
-    def fast(self, changed):
-        with patch.object(PC, 'changed_paths', return_value=changed), patch.object(PC, 'fast_tests', return_value=iter(())):
+    def fast(self, changed, lint_rc=0):
+        self.linted = []
+
+        def lint(files):
+            self.linted.append(files)
+            return lint_rc
+        with patch.object(PC, 'changed_paths', return_value=changed), patch.object(PC, 'fast_tests', return_value=iter(())), \
+                patch.object(PC, 'fast_go_lint', side_effect=lint):
             return PC.fast_check([])
+
+    def test_the_changed_go_files_are_linted_and_a_refusal_fails_the_fast_check(self):
+        self.write('canon/go/a/ok.go', 'package a\n')
+        self.write('canon/go/a/ok_test.go', 'package a\n')
+        self.assertEqual(self.fast(['canon/go/a/ok.go', 'canon/go/a/ok_test.go', 'notes.md'], lint_rc=1), 1)
+        self.assertEqual(self.linted, [['canon/go/a/ok.go', 'canon/go/a/ok_test.go']])
+        self.assertTrue(self.said[-1].startswith('PR-CHECK FAIL fast'), self.said)
+        self.assertEqual(self.fast(['canon/go/a/ok_test.go'], lint_rc=2), 2)
+        self.assertEqual(self.fast(['notes.md'], lint_rc=1), 0)
+        self.assertEqual(self.linted, [])
+
+    def test_the_lint_step_says_what_the_linter_said_and_cannot_run_is_never_a_pass(self):
+        refused = SimpleNamespace(returncode=1, stdout='a/x_test.go:3:5: g is a global variable (gochecknoglobals)\n', stderr='')
+        with patch.object(PC.subprocess, 'run', return_value=refused) as run, patch('builtins.print') as printed:
+            self.assertEqual(PC.fast_go_lint(['canon/go/a/x_test.go']), 1)
+        self.assertEqual(run.call_args.args[0][1:], [str(self.root / 'canon/go/tools/check.py'), 'packages', 'canon/go/a/x_test.go'])
+        self.assertIn('PR-CHECK FAIL fast golangci-lint', self.said)
+        self.assertIn('gochecknoglobals', printed.call_args.args[0])
+        for error in (PC.subprocess.TimeoutExpired('check.py', 1), OSError('no python')):
+            with patch.object(PC.subprocess, 'run', side_effect=error):
+                self.assertEqual(PC.fast_go_lint(['canon/go/a/x_test.go']), 2)
+            self.assertIn('CANNOT RUN', self.said[-1])
 
     def test_an_unformatted_changed_go_file_fails_the_fast_check_and_names_it(self):
         self.write('canon/go/a/ok.go', 'package a\n')

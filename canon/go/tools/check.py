@@ -348,24 +348,43 @@ def short_tmpdir():
     raise ValueError('no writable folder with a short path for the goru suite (TMPDIR, /dev/shm, /tmp)')
 
 
-def check(mode):
+def golangci(cache, host):
+    """The pinned golangci-lint, downloaded and checked against its digest the first time."""
+    release = f'golangci-lint-{GOLANGCI}-{host}'
+    return install(cache, release, f'https://github.com/golangci/golangci-lint/releases/download/v{GOLANGCI}/{release}.tar.gz',
+                   CHECKSUMS[host][1], release) / 'golangci-lint'
+
+
+def lint_packages(paths, lint, cache, host, env):
+    """golangci-lint over what the Go files `paths` (repo-relative) belong to, test files included: each of this module's packages
+    alone, a module of LINT_MODULES whole (lint_modules). pr_check --fast runs it: a tests-only Go change merges on the fast gate,
+    and #2687 put a global the linter refuses on main that way (2026-12-11)."""
+    paths = [p for p in paths if p.endswith('.go') and '/testdata/' not in p and '/vendor/' not in p]
+    packages = sorted({'./' + Path(p).parent.relative_to('canon/go').as_posix() for p in paths if p.startswith('canon/go/')})
+    if packages:
+        run(lint, 'run', *packages, env=env)
+    modules = sorted({m for p in paths for m in LINT_MODULES if p.startswith(f'canon/{m}/')})
+    if modules:
+        lint_modules(lint, cache, host, dict(env, FROSTLINE_GO_LINT_MODULES=' '.join(modules)))
+
+
+def check(mode, paths=()):
     host = host_name()
-    lint_sum = CHECKSUMS[host][1]
     cache = cache_dir(os.environ)
     go = toolchain(cache)
     env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
                GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
     for key in ('GOROOT', 'GOOS', 'GOARCH'):
         env.pop(key, None)
+    if mode == 'packages':
+        lint_packages(paths, golangci(cache, host), cache, host, env)
+        return
 
     def lint_lane():
-        release = f'golangci-lint-{GOLANGCI}-{host}'
-        lint = install(cache, release,
-                       f'https://github.com/golangci/golangci-lint/releases/download/v{GOLANGCI}/{release}.tar.gz',
-                       lint_sum, release)
+        lint = golangci(cache, host)
         if mode != 'modules':
-            run(lint / 'golangci-lint', 'run', './...', env=env)
-        lint_modules(lint / 'golangci-lint', cache, host, env)
+            run(lint, 'run', './...', env=env)
+        lint_modules(lint, cache, host, env)
         if mode == 'modules':
             return
         nilaway_step(install_nilaway(cache, host, env), ROOT, env)
@@ -475,9 +494,10 @@ def fuzz(env, execs, override='', at_once=1):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2 or sys.argv[1] not in ('all', 'lint', 'modules', 'tests', 'fuzz'):
-        sys.exit('usage: check.py {all,lint,modules,tests,fuzz}   (modules: lint only the Go modules beside canon/go)')
+    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
+        sys.exit('usage: check.py {all,lint,modules,tests,fuzz} | check.py packages FILE.go...   (modules: lint only the Go modules beside '
+                 'canon/go; packages: lint what the named files, repo-relative, belong to)')
     try:
-        check(sys.argv[1])
+        check(sys.argv[1], sys.argv[2:])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         sys.exit(f'Go gate failed: {exc}')

@@ -1799,6 +1799,10 @@ def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[s
 
 
 FAST_SECONDS = 15
+# golangci-lint over the packages the changed Go files belong to, after the fast tests and outside their FAST_SECONDS: the Go gate's
+# lint is not in the fast check otherwise, and a tests-only Go change merges on it (#2687 put a global the linter refuses on main,
+# 2026-12-11). MEASURED: 18 s for two packages with a warm cache on a loaded box.
+FAST_GO_LINT_SECONDS = 300
 FAST_RATCHETS = {
     'canon/stack/tools': 'test_cli_entrypoint_ratchet',
     'canon/ci': 'test_compatibility_policy',
@@ -1857,6 +1861,24 @@ def gofmt_check(paths, deadline):
         say('PR-CHECK FAIL fast gofmt: ' + (' '.join(unformatted) or result.stderr.strip()[:2000]))
         if unformatted:
             say('  fix: gofmt -w ' + ' '.join(unformatted))
+        return 1
+    return 0
+
+
+def fast_go_lint(go_files):
+    """canon/go/tools/check.py packages over the changed Go files: 0, 1 when the linter refuses one, 2 when it cannot run."""
+    try:
+        result = subprocess.run([sys.executable, str(REPO / 'canon/go/tools/check.py'), 'packages', *go_files], cwd=REPO,
+                                capture_output=True, text=True, timeout=FAST_GO_LINT_SECONDS)
+    except subprocess.TimeoutExpired:
+        say(f'PR-CHECK CANNOT RUN: fast golangci-lint exceeded its {FAST_GO_LINT_SECONDS}s budget')
+        return 2
+    except OSError as e:
+        say(f'PR-CHECK CANNOT RUN: fast golangci-lint: {e}')
+        return 2
+    if result.returncode:
+        say('PR-CHECK FAIL fast golangci-lint')
+        print(result.stdout + result.stderr, end='', flush=True)
         return 1
     return 0
 
@@ -1948,9 +1970,13 @@ def fast_check(suites):
     if deferred:
         say(f'PR-CHECK fast: time budget expired with {len(deferred)} modules left for the full check: '
             + ', '.join(deferred))
+    go_lint = fast_go_lint(go_files) if go_files else 0
+    if go_lint == 2:
+        return 2
+    failed = failed or go_lint == 1
     verdict = 'FAIL' if failed else 'INCOMPLETE' if deferred else 'PASS'
     say(f'PR-CHECK {verdict} fast {time.monotonic() - start:.2f}s '
-        f'(Python files={len(present)}, unittest modules completed={completed}/{len(selected)})')
+        f'(Python files={len(present)}, unittest modules completed={completed}/{len(selected)}, Go files linted={len(go_files)})')
     return 1 if failed else 124 if deferred else 0
 
 
