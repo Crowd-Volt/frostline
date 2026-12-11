@@ -47,6 +47,7 @@ probes=(
     run_errno_map_test.sh
     run_lseek_hole_data_test.sh
     run_statfs_frsize_test.sh
+    run_unix_path_length_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

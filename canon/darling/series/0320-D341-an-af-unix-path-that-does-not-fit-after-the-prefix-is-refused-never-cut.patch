@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 14:37:35 +0000
+Subject: [PATCH] fix(xnu-emulation): an AF_UNIX path that does not fit after
+ the prefix is refused, never cut (D341)
+
+What: sockaddr_fixup_from_bsd() (bind, connect, sendto) writes a PF_LOCAL address with its own buffer the size of
+Linux's sockaddr_un (a 108-byte sun_path) and returns ENAMETOOLONG when the path, expanded below the prefix, does not
+fit there with its NUL. Address lengths follow XNU: above SOCK_MAXADDRLEN (255) ENAMETOOLONG, below the family field
+EINVAL, and an AF_UNIX address with no path EINVAL; the path ends at a NUL or at the given length, whichever comes
+first. sockaddr_fixup_size_from_bsd() no longer depends on the family, so the buffer fits whatever family the guest's
+address holds by the time it is converted, and it stays at most 255 bytes for any length.
+
+Why: the expanded path was copied back into Darwin's 104-byte sun_path with strncpy, so any path longer than 103 bytes
+after the prefix (a guest path of about 72 bytes or more) was cut short silently, and bind or connect used a different
+path from the one the caller named. The guest's length was not checked against the buffer: an AF_UNIX address longer
+than 106 bytes (sizeof(sockaddr_storage) is a common length) was copied past it, and a sun_path with no NUL inside the
+given length was read past its end. Linux takes paths up to 107 bytes, so paths that fit Linux but not Darwin's
+sun_path after the prefix now work instead of being cut.
+
+Evidence: host test run_unix_path_length_test.sh cuts the real sockaddr_fixup_size_from_bsd() and
+sockaddr_fixup_from_bsd() from the tree, models vchroot_expand() as a device's 32-byte prefix, and converts into a
+buffer of garbage larger than the size the callers allocate. Before (base D333), 2 runs: FAIL, 16 checks (expanded
+paths of 104 to 135 bytes come back cut to 103 bytes; an unterminated path gains the buffer's garbage; 128- to 256-byte
+addresses are written past the buffer; lengths of 1, 2 and 256 are converted). After, 2 runs: PASS. Removing any one of
+the new checks, the bound on the path, the larger buffer or the size clamp fails it. XNU reference:
+bsd/kern/uipc_syscalls.c getsockaddr(), bsd/kern/uipc_usrreq.c unp_bind() and unp_connect().
+
+Not changed: sendmsg's msg_name still bypasses this conversion (no prefix expansion), and sockaddr_fixup_from_linux()
+still converts in place in the caller's buffer, so Darwin's 104-byte sun_path stays its limit there.
+
+---
+ .../xnu_syscall/bsd/helper/network/duct.h     |  7 ++
+ .../src/xnu_syscall/bsd/helper/network/duct.c | 67 +++++++++++++------
+ 2 files changed, 54 insertions(+), 20 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/duct.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/duct.h
+index 5bd1a24..8038ed3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/duct.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/duct.h
+@@ -18,6 +18,13 @@ struct sockaddr_fixup
+ 	};
+ };
+ 
++/* What sockaddr_fixup_from_bsd() writes for PF_LOCAL: Linux's sockaddr_un, whose sun_path holds 108 bytes, not 104. */
++struct sockaddr_fixup_local
++{
++	unsigned short linux_family;
++	char sun_path[108];
++};
++
+ unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len);
+ int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len);
+ int sockaddr_fixup_from_linux(struct sockaddr_fixup* out, const void* linux_sockaddr, int linux_sockaddr_len);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/duct.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/duct.c
+index cda4025..b2dcc7a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/duct.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/duct.c
+@@ -1,40 +1,67 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ 
+ #include <sys/socket.h>
++#include <sys/errno.h>
+ 
+ #include <darling/emulation/conversion/network/duct.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
++// XNU's getsockaddr(): longer than SOCK_MAXADDRLEN is ENAMETOOLONG, shorter than the family field EINVAL.
++#define SOCKADDR_FIXUP_BSD_MAX 255
++
++// The size the caller allocates for out. It does not depend on the family, which the guest can change in between.
+ unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len) {
+-	return (((struct sockaddr_fixup*)bsd_sockaddr)->bsd_family == PF_LOCAL) ? sizeof(struct sockaddr_fixup) : bsd_sockaddr_len;
++	(void) bsd_sockaddr;
++	if (bsd_sockaddr_len > (int) sizeof(struct sockaddr_fixup_local) && bsd_sockaddr_len <= SOCKADDR_FIXUP_BSD_MAX)
++		return bsd_sockaddr_len;
++	return sizeof(struct sockaddr_fixup_local);
+ }
+ 
++// out must hold sockaddr_fixup_size_from_bsd() bytes. A PF_LOCAL path is expanded below the prefix into Linux's 108-byte
++// sun_path; one that does not fit with its NUL is refused with ENAMETOOLONG rather than cut short, which would name
++// another socket. (Linux would also take 108 bytes without a NUL; 107 keeps the path a C string.)
+ int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len) {
+-	int ret = bsd_sockaddr_len;
+-
+-	memcpy(out, bsd_sockaddr, bsd_sockaddr_len);
+-
+-	out->linux_family = sfamily_bsd_to_linux(out->bsd_family);
++	const unsigned char* in = (const unsigned char*) bsd_sockaddr;
+ 
+-	if (out->linux_family == LINUX_PF_LOCAL) {
+-		struct vchroot_expand_args vc;
+-		vc.flags = VCHROOT_FOLLOW;
+-		vc.dfd = get_perthread_wd();
++	if (bsd_sockaddr_len > SOCKADDR_FIXUP_BSD_MAX)
++		return -ENAMETOOLONG;
++	if (bsd_sockaddr_len < 2)
++		return -EINVAL;
+ 
+-		strcpy(vc.path, out->sun_path);
+-
+-		ret = vchroot_expand(&vc);
+-		if (ret < 0)
+-			return errno_linux_to_bsd(ret);
+-
+-		strncpy(out->sun_path, vc.path, sizeof(out->sun_path) - 1);
+-		out->sun_path[sizeof(out->sun_path) - 1] = '\0';
+-		ret = sizeof(*out) - sizeof(out->sun_path) + strlen(out->sun_path);
++	if (in[1] != PF_LOCAL) {
++		memcpy(out, bsd_sockaddr, bsd_sockaddr_len);
++		out->linux_family = sfamily_bsd_to_linux(out->bsd_family);
++		return bsd_sockaddr_len;
+ 	}
+ 
+-	return ret;
++	// As XNU's unp_bind() and unp_connect(): no path is EINVAL, and sun_path ends at a NUL or at the given length.
++	if (bsd_sockaddr_len == 2)
++		return -EINVAL;
++
++	struct vchroot_expand_args vc;
++	const char* path = (const char*) in + 2;
++	unsigned long len = 0;
++	while (len < (unsigned long) bsd_sockaddr_len - 2 && path[len] != '\0')
++		len++;
++	memcpy(vc.path, path, len);
++	vc.path[len] = '\0';
++	vc.flags = VCHROOT_FOLLOW;
++	vc.dfd = get_perthread_wd();
++
++	int ret = vchroot_expand(&vc);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	struct sockaddr_fixup_local* local = (struct sockaddr_fixup_local*) out;
++	len = strlen(vc.path);
++	if (len >= sizeof(local->sun_path))
++		return -ENAMETOOLONG;
++
++	local->linux_family = LINUX_PF_LOCAL;
++	memcpy(local->sun_path, vc.path, len + 1);
++	return sizeof(local->linux_family) + len;
+ }
+ 
+ int sockaddr_fixup_from_linux(struct sockaddr_fixup* out, const void* linux_sockaddr, int linux_sockaddr_len) {
+-- 
+2.43.0
+
