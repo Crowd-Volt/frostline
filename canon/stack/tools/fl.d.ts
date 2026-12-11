@@ -93,9 +93,9 @@ interface FrostlineDevices extends FrostlineResult { devices: { device?: string 
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
 interface FrostlineDevice {
-  /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks. */
-  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineLifecycle;
-  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineLifecycle;
+  /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. */
+  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number }): FrostlineLifecycle;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number }): FrostlineLifecycle;
   /** Stop the selected device and release its resources. */
   down(): FrostlineTeardown;
   down(options: Record<string, never>): FrostlineTeardown;
@@ -247,8 +247,8 @@ interface FrostlineArtifactsNamespace {
 
 interface FrostlineGroup {
   readonly members: FrostlineDevice[];
-  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineGroupResult<FrostlineLifecycle>;
-  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }): FrostlineGroupResult<FrostlineLifecycle>;
+  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number }): FrostlineGroupResult<FrostlineLifecycle>;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number }): FrostlineGroupResult<FrostlineLifecycle>;
   down(): FrostlineGroupResult<FrostlineTeardown>;
   down(options: Record<string, never>): FrostlineGroupResult<FrostlineTeardown>;
   relaunch(options: { clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;

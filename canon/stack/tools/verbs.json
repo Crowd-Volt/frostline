@@ -249,7 +249,7 @@
  ],
  "code_mode": {
   "surface": {
-   "saved_check_lifecycle": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
+   "saved_check_lifecycle": "In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
    "several_devices": "Several devices: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps each at once; fl.each(devices, (d, args) => { ... }) runs a script per device in parallel; d.fork() copies the app data to a new device.",
    "helper_keywords": {
     "snapshot": "tree nodes elements rows find visible text diff alerts",
@@ -427,7 +427,7 @@
     "Keep a check: save it as a file on your machine (checks/NAME.ts) and run that file, not a copy of it.",
     "  MCP: execute({file: \"/work/checks/signin.ts\"})   CLI: frostline run checks/signin.ts   CI: frostline up App && frostline run checks/signin.ts",
     "The file's text is sent (up to 64 KiB); the Frostline machine never opens a path on your machine.",
-    "A check passes when its run is ok. In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
+    "A check passes when its run is ok. In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
     "  d.tap({label: \"Sign in\"}); d.wait({label: \"Signed in as demo\", timeout: 20});   // a wait that times out fails the check",
     "Maestro flows (.yaml) run the same way and need their header: appId: <bundle id>, then a --- line."
    ]
@@ -1319,12 +1319,12 @@
    "agent": {
     "path": "up",
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks.",
     "keywords": "launch start open app boot create new device",
-    "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance", "clearState?": "boolean", "requires?": "string"},
+    "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance", "clearState?": "boolean", "requires?": "string", "queue?": "integer"},
     "reply": "FrostlineLifecycle",
     "direct": "up",
-    "overloads": ["app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string }"]
+    "overloads": ["app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number }"]
    },
    "routes": {
     "up": {
@@ -13879,7 +13879,7 @@
    ],
    "cli": {
     "prog": "frostline run",
-    "description": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
+    "description": "In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
     "epilog": "examples:\n  frostline run show --json            the last run of this device\n  frostline run list\n  frostline run checks/look.ts\n  frostline run - --timeout 600 --out-tokens 6000 < long-check.ts",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",

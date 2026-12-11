@@ -79,8 +79,8 @@ interface FrostlineScene extends FrostlineResult { background?: true; foreground
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
-type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string };
-type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string };
+type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
+type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
 type ForkOptions = { name?: string; url?: string; ends?: ForkEnds; wait?: number };
 type RelaunchOptions = { clearState?: boolean };
 type OnArguments = { name: DeviceName };
@@ -119,8 +119,8 @@ type TestFlowOptions = { output?: string; strict?: boolean };
 type ArtifactsListOptions = { cursor?: string; limit?: number };
 type ArtifactsReadArguments = { id: string; range?: { offset?: number; length?: number } };
 type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
-type GroupUpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string };
-type GroupUpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string };
+type GroupUpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
+type GroupUpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
 type GroupRelaunchOptions = { clearState?: boolean };
 type GroupLookOptions = { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean };
 type GroupTapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions };

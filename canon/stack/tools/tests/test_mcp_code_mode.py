@@ -86,6 +86,34 @@ class BrokerRoutes(unittest.TestCase):
                     self.assertTrue(result["truncated"])
                     self.assertEqual(len(result["devices"]), 64)
 
+    def test_up_waits_in_line_when_asked(self) -> None:
+        # the design's d.up({queue: S}) (DESIGN-device-queue.md): an agent on a full team box waits its turn like the CLI's up --queue
+        invoke = mock.Mock(return_value={"ok": True, "state": "ready"})
+        broker = RUN.Broker(invoke, run_id="script", device="d2", journal=False)
+        self.assertTrue(
+            broker.handle(
+                {
+                    "op": "up",
+                    "args": {"app": "alice/Demo", "queue": RUN.MAX_CALL_S - 60},
+                }
+            )["ok"]
+        )
+        invoke.assert_called_with(
+            ["--json", "--device", "d2", "up", "--queue", "240", "alice/Demo"], "script"
+        )
+        # REV-2653 MED-1: one call has MAX_CALL_S (300 s) for the wait and the launch after the grant: a longer wait could only
+        # end in the call's timeout, which ends the run, never in the refusal the script can catch
+        for bad in (RUN.MAX_CALL_S - 59, 300, 1800, 0, -1, "240", True, 240.0):
+            with self.subTest(queue=bad):
+                invoke.reset_mock()
+                out = broker.handle(
+                    {"op": "up", "args": {"app": "alice/Demo", "queue": bad}}
+                )
+                self.assertFalse(out["ok"], out)
+                invoke.assert_not_called()
+        out = broker.handle({"op": "up", "args": {"app": "alice/Demo", "queue": 241}})
+        self.assertIn("up --queue", out["message"])  # says how to wait longer
+
     def test_rejects_flags_paths_and_device_overrides_and_scrubs_errors(self) -> None:
         invoke = mock.Mock(
             return_value={

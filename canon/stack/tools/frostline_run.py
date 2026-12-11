@@ -414,7 +414,7 @@ ARG_KEYS = {
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
     'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
-    'up': 'app minutes appearance clearState requires', 'down': '', 'relaunch': 'clearState',
+    'up': 'app minutes appearance clearState requires queue', 'down': '', 'relaunch': 'clearState',
     'device_list': 'all', 'device_rotate': 'orientation',
     'device_appearance': 'style', 'inspect': '',
 }
@@ -859,8 +859,8 @@ class Broker:
                 if args['appearance'] not in APPEARANCES:
                     raise ValueError('appearance must be light or dark')
                 argv += ['--appearance', args['appearance']]
-            if _flag(args, 'clearState'):
-                argv.append('--clear-state')
+            argv += ['--clear-state'] if _flag(args, 'clearState') else []
+            argv += ['--queue', str(_int(args['queue'], "queue (seconds; a call has %d s and keeps 60 for the launch: wait longer with the CLI's up --queue)" % MAX_CALL_S, 1, MAX_CALL_S - 60))] if 'queue' in args else []
             if 'requires' in args:  # the core checks the names; a refusal is the script's to catch
                 argv += ['--requires', _str(args['requires'], 'requires', 1024)]
             return argv + [app], '', 'device'
