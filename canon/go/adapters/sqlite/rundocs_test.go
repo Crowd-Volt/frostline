@@ -51,12 +51,26 @@ func TestRunDocsRefuseWhatTheTableNeverHolds(t *testing.T) {
 	}
 }
 
-// The table does not grow without bound: past MaxRunDocs the least recently written are forgotten.
+// The table does not grow without bound: past MaxRunDocs the least recently written are forgotten. All but the last few rows are
+// written in one transaction of their own: a put counts the table, so MaxRunDocs puts one by one took 62 s of the race run
+// (2026-12-11). The puts that reach and cross the bound are the store's own.
 func TestRunDocsAreBounded(t *testing.T) {
-	var tick int64
-	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{Now: func() time.Time { tick++; return time.UnixMilli(tick) }})
+	tick := int64(sqlite.MaxRunDocs)
+	path := filepath.Join(t.TempDir(), "s.sqlite")
+	store := open(t, path, sqlite.Options{Now: func() time.Time { tick++; return time.UnixMilli(tick) }})
 	ctx := t.Context()
-	for i := range sqlite.MaxRunDocs + 3 {
+	const byStore = 4
+	raw := rawDB(t, path)
+	tx, err := raw.BeginTx(ctx, nil)
+	must(t, err)
+	for i := range sqlite.MaxRunDocs + 3 - byStore {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_docs (run_id, kind, doc, updated) VALUES (?, ?, '{}', ?)`,
+			fmt.Sprintf("run-%d", i), string(ports.RunLastAction), i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(t, tx.Commit())
+	for i := sqlite.MaxRunDocs + 3 - byStore; i < sqlite.MaxRunDocs+3; i++ {
 		must(t, store.PutRunDoc(ctx, fmt.Sprintf("run-%d", i), ports.RunLastAction, []byte(`{}`)))
 	}
 	for i := range 3 {
