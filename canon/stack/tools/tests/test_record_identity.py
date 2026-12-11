@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -277,9 +278,29 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
                 return child
 
             try:
+                import time
+
+                def wait_for(
+                    what: str, cond: Callable[[], bool], seconds: float
+                ) -> None:
+                    deadline = time.monotonic() + seconds
+                    while not cond():
+                        self.assertIsNone(children[0].poll(), what)
+                        self.assertLess(time.monotonic(), deadline, what)
+                        time.sleep(0.01)
+
                 with patch.object(F.subprocess, "Popen", side_effect=launch):
                     result = F.cmd_record(args, session=state)
                 self.assertTrue(result["ok"], result)
+                self.assertEqual(result["pid"], children[0].pid)
+                # the worker's start (a Python process under a test runner's load) is not what this tests: 60 s bounds a hang only.
+                # At 3 % of a CPU it ran past the 5 s the background parent waits before it answers (12-11: 3.4-5.0 s more), and the
+                # parent then answers ok with the live worker's pid before the worker has published its identity.
+                wait_for(
+                    "the worker publishes its identity",
+                    lambda: (out / "recorder-identity.json").exists(),
+                    60,
+                )
                 self.assertEqual(
                     int((out / "recorder.pid").read_text()), children[0].pid
                 )
@@ -289,16 +310,11 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
                 )
                 # A frames directory is created before capture. This case tests
                 # normal capture, so wait for an actual frame before stopping.
-                import time
-
-                deadline = time.monotonic() + 3
-                while (
-                    not list((out / "frames").glob("*.png"))
-                    and time.monotonic() < deadline
-                ):
-                    self.assertIsNone(children[0].poll())
-                    time.sleep(0.01)
-                self.assertTrue(list((out / "frames").glob("*.png")))
+                wait_for(
+                    "the worker writes a frame",
+                    lambda: bool(list((out / "frames").glob("*.png"))),
+                    3,
+                )
                 # Retrieve after child exit: a parent is responsible for reaping
                 # its own test child, unlike the orphaned production worker.
                 (out / "stop").touch()
