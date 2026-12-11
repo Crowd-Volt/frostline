@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 15:08:47 +0000
+Subject: [PATCH] fix(xnu-emulation): getattrlist's volume sizes count in the
+ block unit, and IOBLOCKSIZE is the transfer size (D344)
+
+What: getattrlist's volume attributes multiply f_blocks, f_bfree and f_bavail by Linux's f_frsize (its f_bsize when the
+kernel leaves f_frsize 0) for ATTR_VOL_SIZE, SPACEFREE, SPACEAVAIL and SPACEUSED, report that unit as MINALLOCATION and
+ALLOCATIONCLUMP, and give Linux's f_bsize (the transfer size) as IOBLOCKSIZE, as XNU's getvolattrlist() gives f_bsize
+and f_iosize. (IOBLOCKSIZE was already f_bsize; it no longer shares the size multiplier.)
+
+Why: Linux counts the blocks in f_frsize units and gives the preferred transfer size as f_bsize. Multiplying by f_bsize
+made the volume and free space too large wherever the two differ (NFS and FUSE mounts with a large transfer size): a
+1 MiB transfer size on 4 KiB blocks reported 256 times the space. ext4, tmpfs and ZFS report equal sizes and do not
+change. This is D340's statfs fix for getattrlist, which computes its sizes from Linux's statfs itself.
+
+Evidence: host test run_getattrlist_vol_sizes_test.sh cuts the real volume-attribute cases and struct linux_statfs64
+from the tree. Before (base D333), 2 runs: FAIL, 6 checks (the NFS shape: sizes and allocation 256 times too large).
+After, 2 runs: PASS. IOBLOCKSIZE from the block unit, or no fallback for a zero f_bsize or f_frsize, each fails it.
+
+---
+ .../xnu_syscall/bsd/helper/xattr/getattrlist_generic.c    | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 79c44b7..e2afe23 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -384,7 +384,11 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 		for (unsigned i = 0; i < sizeof(vol_tab) / sizeof(vol_tab[0]); i++) {
+ 			uint32_t bit = vol_tab[i].bit;
+ 			if (!(got_vol & bit) || !((ret_vol & bit) || packall)) continue;
+-			const uint64_t bs = vsf.f_bsize ? vsf.f_bsize : 4096;
++			/* Linux counts f_blocks, f_bfree and f_bavail in f_frsize units (f_bsize on kernels that leave f_frsize 0) and gives
++			 * the preferred transfer size as f_bsize; XNU's sizes use the block unit and IOBLOCKSIZE the transfer size. Linux
++			 * fills f_frsize since 2.6, so the fallbacks are only defensive. */
++			const uint64_t bs = vsf.f_frsize ? vsf.f_frsize : vsf.f_bsize ? vsf.f_bsize : 4096;
++			const uint64_t io = vsf.f_bsize ? vsf.f_bsize : bs;
+ 			if (ret_vol & bit) switch (bit) {
+ 			case 0x1: PUT32(vsf.f_type); break;                                  /* FSTYPE */
+ 			case 0x2: PUT32(0); break;                                           /* SIGNATURE */
+@@ -392,7 +396,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			case 0x8: PUT64(vsf.f_bfree * bs); break;                            /* SPACEFREE */
+ 			case 0x10: PUT64(vsf.f_bavail * bs); break;                          /* SPACEAVAIL */
+ 			case 0x20: case 0x40: PUT64(bs); break;                              /* MINALLOCATION, ALLOCATIONCLUMP */
+-			case 0x80: PUT32(bs); break;                                         /* IOBLOCKSIZE */
++			case 0x80: PUT32(io); break;                                         /* IOBLOCKSIZE */
+ 			case 0x100: case 0x200: PUT32(vsf.f_files - vsf.f_ffree); break;     /* OBJCOUNT, FILECOUNT */
+ 			case 0x400: PUT32(0); break;                                         /* DIRCOUNT */
+ 			case 0x800: PUT32(vsf.f_files); break;                               /* MAXOBJCOUNT */
+-- 
+2.43.0
+
