@@ -216,7 +216,7 @@ func secureEcho(node *Node, evidence *ActionEvidence, want, ident string, contai
 	if scope.LabelHash != nil && EvidenceDigest(evidence.Salt, label) != *scope.LabelHash {
 		return false
 	}
-	if textMatches(label, want, contains) || want == secureFieldLabel {
+	if textMatches(label, want, contains) || want == SecureFieldLabel {
 		return false
 	}
 	return textMatches(FoldLabel(node.Text), want, contains)

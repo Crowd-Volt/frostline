@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-const secureFieldLabel = "<secure field>"
+// SecureFieldLabel is the label a row of a secure text field carries: its own label, value and placeholder never leave.
+const SecureFieldLabel = "<secure field>"
 
 // LabelMatch is the visible evidence shared by find and wait-for.
 type LabelMatch struct {
@@ -35,7 +36,7 @@ func MatchLabels(nodes []Node, label string, contains bool, opts LabelOptions) [
 			name = node.Text
 		}
 		if node.Secure || node.IsSecure {
-			name = secureFieldLabel
+			name = SecureFieldLabel
 		}
 		out = append(out, LabelMatch{Label: name, Class: node.Class, Process: node.Process,
 			Synthetic: node.Synthetic, Center: slices.Clone(upright.Center), Frame: slices.Clone(upright.Frame),
@@ -45,7 +46,7 @@ func MatchLabels(nodes []Node, label string, contains bool, opts LabelOptions) [
 }
 
 func matchesNode(node *Node, want string, contains bool) bool {
-	secureWanted := strings.EqualFold(want, secureFieldLabel)
+	secureWanted := strings.EqualFold(want, SecureFieldLabel)
 	if secureWanted || node.Secure || node.IsSecure {
 		return secureWanted && (node.Secure || node.IsSecure)
 	}

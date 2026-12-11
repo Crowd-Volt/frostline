@@ -41,7 +41,7 @@ func MatchNodes(nodes []Node, label string, contains bool) []int {
 		if !on(n) {
 			continue
 		}
-		if want == secureFieldLabel {
+		if want == SecureFieldLabel {
 			if n.Secure || n.IsSecure {
 				hits = append(hits, i)
 			}

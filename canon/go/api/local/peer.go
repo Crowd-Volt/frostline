@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"unsafe"
 
+	"golang.org/x/sys/unix"
+
 	"frostline/api/wire"
 	"frostline/internal/devicecg"
 )
@@ -288,4 +290,35 @@ func noNewPrivs(statusPath string) (bool, error) {
 		}
 	}
 	return false, errors.New("peer status has no NoNewPrivs line")
+}
+
+// InspectProcess reads a process that no unix socket's credentials name, the way ReadPeer reads a connector: the holder of a
+// loopback TCP socket the front's agent-device listener accepted (cli/agentdevice). It opens a pidfd first, so every read
+// below names this process; then holds says whether the process still holds what the caller found it by (its socket); then
+// its real and effective ids, every thread's NoNewPrivs and the cgroup are read, and the pidfd is polled. The caller passes
+// the result to Admission.Admit, the same table as the core socket's. Errors mean the kernel could not answer: refuse.
+func InspectProcess(pid int32, holds func() bool) (Peer, error) {
+	if pid <= 0 {
+		return Peer{}, errors.New("peer has no pid")
+	}
+	pidfd, err := unix.PidfdOpen(int(pid), 0)
+	if err != nil {
+		return Peer{}, fmt.Errorf("pidfd_open: %w", err)
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	if !holds() {
+		return Peer{}, errors.New("the process no longer holds the connection")
+	}
+	ids, err := statusIdentity("/proc/" + strconv.Itoa(int(pid)) + "/status")
+	if err != nil {
+		return Peer{}, err
+	}
+	if ids[0] != ids[1] || ids[2] != ids[3] {
+		return Peer{}, errors.New("the peer's real and effective ids differ")
+	}
+	p := Peer{PID: pid, UID: ids[0], GID: ids[2]}
+	if err := inspect(&p, pidfd); err != nil {
+		return Peer{}, err
+	}
+	return p, nil
 }

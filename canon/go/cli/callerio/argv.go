@@ -12,7 +12,7 @@ func SoloServedByFront(tokens []string) (string, bool) {
 		return "", false
 	}
 	switch tokens[0] {
-	case "mcp", "serve", "team", "compare", "version", "--version":
+	case "mcp", "serve", "team", "compare", "agent-device", "version", "--version":
 		return tokens[0], true
 	case "net":
 		if len(tokens) > 1 && tokens[1] == "forward" {

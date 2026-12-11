@@ -15237,6 +15237,12 @@
    "impl": "front",
    "doc": "Run one flow against a base and a head build and compare the two runs."
   },
+  "agent-device": {
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Serve the agent-device daemon protocol on 127.0.0.1 for one device, so an agent-device client drives it."
+  },
   "record analyze": {
    "exposure": "cli-only",
    "site": "caller",

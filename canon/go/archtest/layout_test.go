@@ -105,6 +105,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11525,
 	"cmd/frostline-core/tap_records_linux.go":   699,
+	"cmd/frostline/agentdevice.go":              2377, // `frostline agent-device`: its usage refusals, the front's call path handed to cli/agentdevice, the context check; +153: a launch's watcher (the same verb run again by cli/agentdevice) ends the client's process group
 	"cmd/frostline/compare.go":                  4181,
 	"cmd/frostline/context_info.go":             5567,
 	"cmd/frostline/device.go":                   1332,
@@ -112,7 +113,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4510,
 	"cmd/frostline/forward_context.go":          11327,
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     20685, // +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line)
+	"cmd/frostline/main.go":                     20810, // +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line)
 	"cmd/frostline/mcp.go":                      12554,
 	"cmd/frostline/mcp_remote.go":               3068,
 	"cmd/frostline/mcpbroker_linux.go":          530,

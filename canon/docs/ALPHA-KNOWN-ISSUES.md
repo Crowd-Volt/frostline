@@ -92,6 +92,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - A command or option can be newer on the box than on the laptop: `frostline update` fetches the box's build.
 - The macOS install line has not been run end to end on a Mac yet.
 - If MCP `execute` is refused, a box admin may have turned Code Mode off (`/etc/frostline/run` contains `off`).
+- **The agent-device adapter is new and narrow:** it lets an agent-device client drive one device from the machine your
+  agent runs on (127.0.0.1 only). It serves devices, open, close, snapshot, press/click, fill, type, scroll, back and
+  screenshot; every other agent-device command is refused and runs nothing. Its help page: frostline help agent-device.
 
 ## Behavior that can surprise you
 

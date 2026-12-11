@@ -91,7 +91,7 @@ func BuildRefRows(nodes []Node, opts LabelOptions, scope string, gen uint64) ([]
 			continue
 		}
 		if secure {
-			name = secureFieldLabel
+			name = SecureFieldLabel
 		}
 		name = truncateLabel(name)
 		key := labelKey{name: name, x: int(x), y: int(y)}

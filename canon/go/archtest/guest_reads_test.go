@@ -119,6 +119,11 @@ func hostReadHelper(file, function string) bool {
 		"service/verbs/lifecycle/test.go:openPlain",                      // host: one file of the call's private folder, O_NOFOLLOW|O_NONBLOCK, regular, one link
 		"service/verbs/lifecycle/test.go:sendJunit",                      // host: the JUnit file the test runner published in the call's private folder
 		"service/verbs/lifecycle/test.go:sendTree",                       // host: the evidence files in the call's private folder, regular files only
+		"cli/agentdevice/admit_linux.go:socketHolders",                   // host: the /proc entries of the account's own processes, to find who holds a loopback socket
+		"cli/agentdevice/admit_linux.go:holdsSocket",                     // host: /proc/PID/fd links of one of those processes
+		"cli/agentdevice/admit_linux.go:readCmdline",                     // host: /proc/PID/cmdline of a process holding an adapter connection, for the leaked secret
+		"cli/agentdevice/run.go:privateDir",                              // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
+		"cli/agentdevice/run.go:writeConfig",                             // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
