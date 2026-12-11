@@ -49,6 +49,7 @@ probes=(
     run_statfs_frsize_test.sh
     run_unix_path_length_test.sh
     run_sendmsg_name_test.sh
+    run_posix_spawn_attrs_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

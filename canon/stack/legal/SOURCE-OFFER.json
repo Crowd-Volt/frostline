@@ -483,6 +483,12 @@
    "repository": "darlinghq/darling-xnu",
    "commit": "8d93222ab114f3deed8736e934ed0ab13c9658da",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D343",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "9f7ccf2efdd0ca4d753cbb3ab9125348d3c4d6a1",
+   "licence": "GPL-3.0"
   }
  ]
 }
