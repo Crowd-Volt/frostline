@@ -407,9 +407,11 @@ func TestNoJSONStateOutsideArtifactsRuntimeAndClients(t *testing.T) {
 }
 
 // readOnlyOpen reports an Openat or OpenFile whose flags argument (Openat's third, OpenFile's second) is O_RDONLY OR-ed only with flags
-// that neither write nor create, each named as itself: a read, not a write. Anything else there (a variable, a literal, a call,
-// another operator) is no proof, so the call stays counted.
+// that neither write nor create, each named as itself from os, unix or syscall: a read, not a write. Anything else there (a variable,
+// a literal, a call, another operator, the same name from any other package or value) is no proof, so the call stays counted
+// 
 func readOnlyOpen(callee string, call *ast.CallExpr) bool {
+	flagPackages := map[string]bool{"os": true, "unix": true, "syscall": true}
 	at := map[string]int{"Openat": 2, "openat": 2, "OpenFile": 1, "openFile": 1}
 	i, ok := at[callee]
 	if !ok || len(call.Args) <= i {
@@ -426,6 +428,9 @@ func readOnlyOpen(callee string, call *ast.CallExpr) bool {
 		case *ast.BinaryExpr:
 			return n.Op == token.OR && leaves(n.X) && leaves(n.Y)
 		case *ast.SelectorExpr:
+			if pkg, isIdent := n.X.(*ast.Ident); !isIdent || !flagPackages[pkg.Name] {
+				return false
+			}
 			rdonly = rdonly || n.Sel.Name == "O_RDONLY"
 			return readSafe[n.Sel.Name]
 		}
@@ -453,6 +458,9 @@ func k() { _, _ = unix.Openat(d, "b.json", unix.O_RDONLY|wr, 0o600) }
 func l() { _, _ = os.OpenFile("c.json", os.O_RDONLY|mode, 0o600) }
 func m() { _, _ = unix.Openat(d, "e.json", unix.O_RDONLY|1|0o100, 0o600) }
 const wr = unix.O_WRONLY | unix.O_CREAT
+const O_NOFOLLOW = unix.O_WRONLY | unix.O_CREAT
+func n() { _, _ = unix.Openat(d, "f.json", unix.O_RDONLY|O_NOFOLLOW, 0o600); _, _ = os.OpenFile("g.json", os.O_RDONLY|flags.O_NOFOLLOW, 0o600) }
+func o() { _, _ = unix.Openat(d, "h.json", local.O_RDONLY|unix.O_NOFOLLOW, 0o600); _, _ = os.OpenFile("i.json", syscall.O_RDONLY|syscall.O_CLOEXEC, 0) }
 `
 	file, err := parser.ParseFile(token.NewFileSet(), "p.go", source, parser.SkipObjectResolution)
 	if err != nil {
@@ -460,9 +468,10 @@ const wr = unix.O_WRONLY | unix.O_CREAT
 	}
 	known := jsonNames([]*ast.File{file})
 	known["StatusRecord"] = true // a constant another package declared
-	if got := jsonWrites(file, known); got != 13 {
-		t.Fatalf("json writes = %d, want 13 (a join, a projection, a named constant, a bundle's Text, a Put, a local path, another package's name, "+
-			"an Openat for writing, an OpenFile that creates, and O_RDONLY OR-ed with a variable, a constant, a mode and literals; "+
-			"not a read, a read-only Openat, a .jsonl, or a .txt)", got)
+	if got := jsonWrites(file, known); got != 16 {
+		t.Fatalf("json writes = %d, want 16 (a join, a projection, a named constant, a bundle's Text, a Put, a local path, another package's name, "+
+			"an Openat for writing, an OpenFile that creates, O_RDONLY OR-ed with a variable, a constant, a mode and literals, and a flag named "+
+			"from no flag package: a package-local O_NOFOLLOW, another package's, another value's O_RDONLY; "+
+			"not a read, a read-only Openat or OpenFile from unix, os or syscall, a .jsonl, or a .txt)", got)
 	}
 }
