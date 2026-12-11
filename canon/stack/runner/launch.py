@@ -1956,7 +1956,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     label = os.environ.get('FROSTLINE_DEVICE', '')   # a plain name, as the service wants it, or none
     label = ['--device', label] if label[:1].isalnum() and len(label) <= 64 and all(c.isalnum() or c in '._-' for c in label) else []
     unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
-                  '--stderr', str(ctl / 'worker.stderr'), *label, '--']
+                  '--stderr', str(ctl / 'worker.stderr'), *label,   # a team box: the core's memory figure (frostline_launch supervise)
+                  *(['--reserve', os.environ['FROSTLINE_ADMIT_RESERVE']] if os.environ.get('FROSTLINE_ADMIT_RESERVE') else []), '--']
     # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its
     # arguments and its environment
     unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]

@@ -178,7 +178,7 @@ class _Fl(unittest.TestCase):
         self.FL = FL
         self.p = [mock.patch.object(FL, 'host_cpus', lambda: list(range(8))), mock.patch.object(FL, 'DEVICE', 'd9'),
                   mock.patch.object(FL, '_mem_available_gb', lambda: 20.0), mock.patch.object(FL, '_mem_total_gb', lambda: 31.3),
-                  mock.patch.dict(os.environ, {}, clear=False)]
+                  mock.patch.object(FL.FC, 'team_box', lambda unreadable=True: False), mock.patch.dict(os.environ, {}, clear=False)]
         for x in self.p:
             x.start()
         os.environ.pop('FROSTLINE_MAX_DEVICES', None)
@@ -271,6 +271,48 @@ class CapacityRefusal(_Fl):
         self.assertIn('memory', e.exception.message)
         self.assertEqual((e.exception.extra['limit']['name'], e.exception.extra['limit']['used']), ('memory', 1.2))
         self.assertNotIn('raise', e.exception.extra)   # free memory is raised by stopping something, which next says
+
+    def test_a_team_box_leaves_memory_to_the_share_check(self) -> None:
+        # DESIGN-team-mem F1: on a team box MemAvailable is low while a borrower fills it; an owner's device inside its share must
+        # reach the namespace service's share check (frostline_arbiter.check_room), which decides. The device count still holds.
+        # SEC-2510-12 MED-1 / REV-2510-12 N1: the core hands that check its own figure for the device (FROSTLINE_ADMIT_RESERVE, the
+        # unit's supervise --reserve): the device's need, its own devices still starting, and its build; tagged when uncached.
+        os.environ.pop('FROSTLINE_ADMIT_RESERVE', None)
+        with mock.patch.object(self.FL.FC, 'team_box', lambda unreadable=True: True), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(2)), \
+                mock.patch.object(self.FL, '_mem_available_gb', lambda: 1.2):
+            with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
+                    mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64):
+                self.assertEqual(self.FL.capacity_check()['mem_available_gb'], 1.2)
+                self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], str(4 << 30))   # 1.5 + 1.0 + 2 x 0.75 GiB
+            with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
+                    mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None):
+                self.FL.capacity_check()
+                self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], f'{int(8.5 * 2**30)}:uncached')   # 2.5 + 1.0 + 2 x 2.5
+            with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(8)):
+                with self.assertRaises(self.FL.Fail) as e:
+                    self.FL.capacity_check()
+        self.assertIn('takes 8 devices (8 CPUs)', e.exception.message)
+
+    def test_a_namespace_record_that_cannot_be_read_keeps_the_cores_memory_test(self) -> None:
+        # SEC-2510-12 LOW-1: on a box of one account a corrupt record read "team" and turned off its only memory gate
+        import frostline_config as FCONF
+        team_box = next(vars(x)['temp_original'] for x in self.p if vars(x).get('attribute') == 'team_box')   # setUp stubs it
+        with tempfile.TemporaryDirectory() as d:
+            rec = Path(d, 'userns.json')
+            rec.write_text('{not json')
+            real = Path
+
+            def at(p: str, *rest: str) -> Path:
+                return rec if str(p) == '/etc/frostline/userns.json' and not rest else real(p, *rest)
+            with mock.patch.object(FCONF, 'Path', at):
+                self.assertTrue(team_box())   # a stricter check on a team box still fails closed
+                self.assertFalse(team_box(unreadable=False))
+        with mock.patch.object(self.FL.FC, 'team_box', lambda unreadable=True: unreadable), \
+                mock.patch.object(self.FL, '_mem_available_gb', lambda: 1.2):
+            with self.assertRaises(self.FL.Fail) as e:
+                self.FL.capacity_check()
+        self.assertEqual(e.exception.extra['limit']['name'], 'memory')
 
     def booting(self, n: int, ready: int = 0) -> list:
         ss = self.sessions(n + ready)

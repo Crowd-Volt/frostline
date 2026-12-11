@@ -422,8 +422,11 @@ def check_room(
     name: str,
     entry: dict[str, Any],
     dirpath: str | None = None,
+    reserve: int | None = None,
+    uncached: bool = False,
 ) -> bool:
-    """Refuse a device the member or the box has no room for; True when it runs past the member's share, on borrowed memory."""
+    """Refuse a device the member or the box has no room for; True when it runs past the member's share, on borrowed memory. RESERVE
+    and UNCACHED: the member's core's memory figure for this device (inside_room)."""
     held, box = counts(peer.uid, dirpath)
     if entry["slots"] == 0:
         raise refused(
@@ -448,6 +451,7 @@ def check_room(
         )
     share = share_of(team, entry)
     if held < share["memory_devices"]:
+        inside_room(team, peer.uid, name, reserve, uncached, dirpath)
         return False
     why = unbounded(team, peer.uid)
     if why:
@@ -491,6 +495,61 @@ BORROW_NEED = 2 << 30
 # all passed against the same free memory (DESIGN-team-mem F2). An uncached device takes more (2.3-2.5 GB), and one that has already
 # charged its memory inside the window is counted twice: the figure is the common case, not a bound.
 STARTING_DEVICE = 768 << 20
+# The core's own memory figure for a device it starts (frostline_core.device_budget: DEVICE_RAM_GB 1.5 + RAM_RESERVE_GB 1.0 for a cached
+# device), the least a device inside its share is admitted on. The core sends more for a device without the shared cache (2.5 + 1.0),
+# for its own devices still starting and for a shared-cache build it runs (frostline_launch supervise --reserve).
+DEVICE_RESERVE = 5 << 29  # 2.5 GiB
+
+
+def returnable(team: dict[str, Any], uid: int, root: str | None = None) -> int:
+    """What lowering the other members' ceilings to their shares can hand back: what each holds past its share (a member holding the
+    build lease is left out: its ceiling is the lease's, not its share's)."""
+    users = root or CGROUP_USERS
+    out = 0
+    for e in team["members"].values():
+        if e["uid"] != uid and build_lease_of(e["uid"]) is None:
+            out += max(
+                0,
+                (slice_usage(e["uid"], users) or 0) - share_of(team, e)["memory_share"],
+            )
+    return out
+
+
+def inside_room(
+    team: dict[str, Any],
+    uid: int,
+    name: str,
+    reserve: int | None,
+    uncached: bool,
+    dirpath: str | None = None,
+) -> None:
+    """SEC-2510-12 MED-1, REV-2510-12 N1: a device inside its member's share is admitted without the borrow test (the borrowers' ceilings
+    fall for it, DESIGN-team-mem F1), but only while the box has its memory once those ceilings fall: MemAvailable, plus what the others
+    hold past their shares, less what the others' devices still starting will take, must cover the core's figure for it (RESERVE, its
+    own starting devices and build included; never less than DEVICE_RESERVE and its own starting devices). Memory held outside the members' slices (an
+    administrator's work, scheduled jobs until they run in the members' slices, a box service past its part) is not handed back by
+    lowering a ceiling: without this test such a box admitted devices into a box-wide memory kill."""
+    coming = starting(dirpath, per=STARTING_DEVICE)
+    # REV-SEC-2510-12-delta LOW-1: the floor counts the member's own starting devices too, so a caller of supervise that is not
+    # its core (which puts them in RESERVE) gets no run of admissions against the same MemAvailable
+    need = max(DEVICE_RESERVE + coming.get(uid, 0), reserve or 0)
+    others = sum(n for u, n in coming.items() if u != uid)
+    room = mem_available() + returnable(team, uid) - others
+    if room >= need:
+        return
+    hint = (
+        " A device without the shared cache needs about 4 times the memory of one with it: frostline wait --for cache-ready, then"
+        " the same up."
+        if uncached
+        else " Retry when the box has room (frostline limits)."
+    )
+    raise refused(
+        f"{name}'s device fits its memory share, but the box is short of memory: {max(room, 0) / GIB:.1f} GiB free once the members past"
+        f" their shares give back what they borrowed{' and the devices still starting have theirs' if others else ''},"
+        f" {need / GIB:.1f} GiB needed for this device. The rest is held outside the members' memory (an administrator's work,"
+        f" scheduled jobs or the box's services), which no member's ceiling gives back.{hint}",
+        "slots",
+    )
 
 
 def mem_available() -> int:
@@ -525,6 +584,8 @@ def take_slot(
     device: str | None,
     dirpath: str | None = None,
     lock: str | None = None,
+    reserve: int | None = None,
+    uncached: bool = False,
 ) -> tuple[str, bool]:
     """Reserve a slot for the `supervise` that this worker is about to start (a personal box: recorded, never refused). The reservation is the worker's
     (pid + start time); `slot_child` adds the supervisor once it exists, so a service restart that leaves the supervisor running
@@ -547,7 +608,9 @@ def take_slot(
                         "slots",
                     )
             else:
-                borrowed = check_room(peer, team, found[0], found[1], dirpath)
+                borrowed = check_room(
+                    peer, team, found[0], found[1], dirpath, reserve, uncached
+                )
         d = os.path.join(dirpath, str(peer.uid))
         os.makedirs(d, mode=0o700, exist_ok=True)
         path = os.path.join(d, str(os.getpid()))

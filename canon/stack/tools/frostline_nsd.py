@@ -1896,8 +1896,14 @@ def op_spawn(
     # a team box: the supervisor of a device is a slot, counted for the member and the box under one lock before the fork (ARBITER.md)
     slot = None
     if kind == "supervise":
+        reserve = req.get(
+            "reserve"
+        )  # the core's memory figure for the device (frostline_launch supervise --reserve)
         slot, borrowed = ARB.take_slot(
-            peer, device if isinstance(device, str) else None
+            peer,
+            device if isinstance(device, str) else None,
+            reserve=reserve if type(reserve) is int and 0 < reserve < 1 << 40 else None,
+            uncached=req.get("uncached") is True,
         )
         # the device's processes are ended before a core, a user manager or a box service when memory runs out, and a borrower's first
         # (ARB.OOM_*): its trees copy the supervisor's score

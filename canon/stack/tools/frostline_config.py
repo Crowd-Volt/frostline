@@ -302,17 +302,17 @@ def store_trust() -> ModuleType:
     return _STORE_TRUST[0]
 
 
-def team_box() -> bool:
+def team_box(unreadable: bool = True) -> bool:
     """Whether this box has a team (several accounts share its devices): the namespace service's record inside an account's namespace
     (`team`, written by root: /etc/frostline/team.json itself is not visible there), else the registry on the host. A record that is
-    there and cannot be read says "team": a check that cannot run fails closed."""
+    there and cannot be read says UNREADABLE: "team" for a check that is stricter on a team box, not for one it skips there."""
     try:
         record = Path('/etc/frostline/userns.json')
         if record.exists():
             return bool(json.loads(record.read_text()).get('team', False))
         return Path('/etc/frostline/team.json').exists()
     except (OSError, ValueError, AttributeError):
-        return True
+        return unreadable
 
 
 # ------------------------------------------------------------------------------------------------ app fixtures

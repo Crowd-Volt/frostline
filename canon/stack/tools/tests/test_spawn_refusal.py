@@ -107,6 +107,23 @@ class Run(unittest.TestCase):
         return got
 
 
+class SuperviseReserve(unittest.TestCase):
+    def test_the_cores_memory_figure_reaches_the_service(self) -> None:
+        # SEC-2510-12 MED-1 / REV-2510-12 N1: supervise --reserve BYTES[:uncached] -> the spawn's reserve and uncached fields
+        sent: list[dict[str, Any]] = []
+        with mock.patch.object(
+            FLA, "run_through_service", lambda kind, argv, **f: sent.append(f) or 0
+        ):
+            FLA.op_supervise(["--reserve", "3758096384:uncached", "--", "x"])
+            FLA.op_supervise(["--reserve", "2684354560", "--", "x"])
+            FLA.op_supervise(["--reserve", "-1", "--", "x"])
+            FLA.op_supervise(["--", "x"])
+        self.assertEqual(
+            [(f["reserve"], f["uncached"]) for f in sent],
+            [(3758096384, True), (2684354560, None), (None, None), (None, None)],
+        )
+
+
 class LaunchRefused(Run):
     def test_a_launch_still_starting_is_not_refused(self) -> None:
         self.assertIsNone(FLA.launch_refused(self.rundir))

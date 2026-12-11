@@ -11,6 +11,7 @@ import socket
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -279,6 +280,50 @@ class Who(unittest.TestCase):
         except Exception as e:  # noqa: BLE001  (it passed the checks and went on to fork: not what these tests are about)
             return {"passed": type(e).__name__}
         return {"passed": True}
+
+    def test_a_supervise_hands_the_cores_memory_figure_to_the_share_check(self) -> None:
+        # SEC-2510-12 MED-1: only a whole positive number is passed on as the reserve, and only a literal true as uncached
+        asked: list[dict[str, Any]] = []
+
+        def take(peer: N.Peer, device: str | None, **kw: object) -> tuple[str, bool]:
+            asked.append(kw)
+            raise N.Refused("stop here", "slots")
+
+        with (
+            mock.patch.object(N, "check_kit", lambda req: None),
+            mock.patch.object(
+                N,
+                "account_of",
+                lambda p: (os.getuid(), os.getgid(), "alice", "/home/alice"),
+            ),
+            mock.patch.object(N, "own_state", lambda state, home: "/home/alice/state"),
+            mock.patch.object(N, "ns_alive", lambda uid: True),
+            mock.patch.object(N, "Spawn", lambda *a: types.SimpleNamespace()),
+            mock.patch.object(N.ARB, "take_slot", take),
+        ):
+            for reserve, uncached in (
+                (3 << 30, True),
+                ("3", "yes"),
+                (-5, 1),
+                (1 << 41, None),
+                (True, None),
+            ):
+                self.assertEqual(
+                    self.spawn("supervise", peer(), reserve=reserve, uncached=uncached)[
+                        "code"
+                    ],
+                    "slots",
+                )
+        self.assertEqual(
+            [(k["reserve"], k["uncached"]) for k in asked],
+            [
+                (3 << 30, True),
+                (None, False),
+                (None, False),
+                (None, False),
+                (None, False),
+            ],
+        )
 
     def test_a_device_process_asks_only_for_its_tree_or_as_the_units_only_process(
         self,

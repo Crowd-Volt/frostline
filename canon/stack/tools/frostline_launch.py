@@ -376,8 +376,10 @@ def op_core(args: list[str]) -> int:
 
 
 def op_supervise(args: list[str]) -> int:
-    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr", "device"))
+    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr", "device", "reserve"))
     cwd = abs_opt(opts, "cwd")
+    # the core's memory figure for the device, BYTES or BYTES:uncached (a team box's check_room: arbiter inside_room)
+    reserve, _, cache = opts.get("reserve", "").partition(":")
     try:
         return run_through_service(
             "supervise",
@@ -388,6 +390,8 @@ def op_supervise(args: list[str]) -> int:
             device=opts.get(
                 "device"
             ),  # a label for the team box's slot listing (the service checks it is a plain name)
+            reserve=int(reserve) if reserve.isdigit() and len(reserve) <= 15 else None,
+            uncached=True if cache == "uncached" else None,
         )
     except ServiceRefused as e:
         if cwd:
@@ -497,7 +501,10 @@ def refusal_answer(message: str, code: str | None) -> dict[str, str]:
             "failure_kind": "slots",
             "failure_class": "full",
             "failure_reason": "memory-share",
-            "failure_next": "frostline limits   (your memory share, and what raises it)",
+            "failure_next": "frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of"
+            " the memory)"
+            if "cache-ready" in message
+            else "frostline limits   (your memory share, and what raises it)",
         }
     if message.startswith("this box"):
         return {

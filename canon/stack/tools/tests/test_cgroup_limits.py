@@ -549,6 +549,19 @@ class LaunchExecStopPost(unittest.TestCase):
             for prop in (a for a in cmd if a.startswith('--property=ExecStopPost=')):
                 self.assertIn(launcher + ' enter --', prop)   # systemd runs these outside the namespace: each one joins it first
 
+    def test_the_unit_hands_the_cores_memory_figure_to_its_supervise(self) -> None:
+        # SEC-2510-12 MED-1 / REV-2510-12 N1: a team box's core sets FROSTLINE_ADMIT_RESERVE; the unit's supervise passes it on
+        with tempfile.TemporaryDirectory() as tmp:
+            fl_home, fl_state = Path(tmp) / 'home', Path(tmp) / 'state'
+            launcher = str(fl_home / 'stack/tools/frostline_launch.py')
+            with mock.patch.dict(os.environ, {'FROSTLINE_ADMIT_RESERVE': '3758096384:uncached'}):
+                cmd, _ = self._run_installed_launch(fl_home, fl_state, personal=True)
+            start = cmd[cmd.index(launcher):cmd.index('--', cmd.index(launcher))]
+            self.assertEqual(start[start.index('--reserve') + 1], '3758096384:uncached')
+            os.environ.pop('FROSTLINE_ADMIT_RESERVE', None)
+            cmd, _ = self._run_installed_launch(Path(tmp) / 'home2', fl_state, personal=True)
+            self.assertNotIn('--reserve', cmd)
+
     slots_refusal = ''
 
     def test_a_team_boxs_full_slots_stop_the_launch_before_systemd_run(self) -> None:
