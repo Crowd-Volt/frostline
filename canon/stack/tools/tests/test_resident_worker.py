@@ -501,10 +501,13 @@ class ParkedSupervisor(unittest.TestCase):
         self.assertEqual(p.wait(15), 0)
 
     def test_active_cpu_move_at_handoff_follows_every_2_s(self):
-        # #1184 review 4: a move already active when the worker starts is followed at once and every 2 s, with no new write
+        # #1184 review 4: a move already active when the worker starts is followed at once and every 2 s, with no new write. Three
+        # repins with no write in between are the proof: a worker that follows only a write repins once. Each repin is a step process
+        # (a Python start), run when no other step runs, so on a starved box three did not fit in 9 s (12-10: two, and the fake
+        # supervisor not even parked in 9 s at 2-3 % of a CPU; the 2 s cadence held at 10-20 %). 60 s bounds a hang only.
         SSF.put(self.t / 'state', {'id': 'sid1', 'cpus': [0], 'cpu_budget': {'moved_at': time.time()}})
         p = self.start(T_DEVICE='1')
-        self.assertTrue(wait_for(lambda: self.events().count('step repin') >= 3, 9), self.events())
+        self.assertTrue(wait_for(lambda: self.events().count('step repin') >= 3, 60), self.events())
         (self.t / 'state' / 'stop-sid1').write_text('1')
         self.assertEqual(p.wait(15), 0)
 
