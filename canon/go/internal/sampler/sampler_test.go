@@ -121,16 +121,21 @@ func TestPauseEndsWithItsContext(t *testing.T) {
 }
 
 func TestHeartbeatBeatsUntilItsContextEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	beats := 0
-	sampler.Heartbeat(ctx, sampler.Keepalive, time.Millisecond, func() {
-		beats++
-		if beats == 3 {
-			cancel()
+	// The third beat outlasts the period before it cancels, so a tick is always pending when ctx ends; select then picks the
+	// tick or ctx.Done at random, and a Heartbeat that trusts select beats a fourth time in half the rounds.
+	for round := range 24 {
+		ctx, cancel := context.WithCancel(t.Context())
+		beats := 0
+		sampler.Heartbeat(ctx, sampler.Keepalive, time.Millisecond, func() {
+			beats++
+			if beats == 3 {
+				time.Sleep(3 * time.Millisecond)
+				cancel()
+			}
+		})
+		if beats != 3 {
+			t.Fatalf("round %d: beats %d after the context ended at 3", round, beats)
 		}
-	})
-	if beats != 3 {
-		t.Fatalf("beats %d", beats)
 	}
 }
 

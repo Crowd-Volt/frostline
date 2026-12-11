@@ -156,7 +156,8 @@ func Wake(ctx context.Context, why Reason, period time.Duration, wake func() <-c
 }
 
 // Heartbeat calls beat every period until ctx ends. It is for keepalives and write-behind flushes, where the wait is the time
-// itself and nothing is being polled; why says which. It returns when ctx ends.
+// itself and nothing is being polled; why says which. It returns when ctx ends, and never beats after that: a tick that came
+// due while beat ran, or alongside the cancel, loses to ctx.
 func Heartbeat(ctx context.Context, why Reason, period time.Duration, beat func()) {
 	if why == (Reason{}) {
 		return
@@ -166,6 +167,10 @@ func Heartbeat(ctx context.Context, why Reason, period time.Duration, beat func(
 	for {
 		select {
 		case <-ticker.C:
+			// select picks at random among ready cases, so a pending tick can win over a ctx that already ended.
+			if ctx.Err() != nil {
+				return
+			}
 			beat()
 		case <-ctx.Done():
 			return
