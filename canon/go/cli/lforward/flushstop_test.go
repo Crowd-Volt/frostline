@@ -49,7 +49,11 @@ func TestRunReturnsOnlyAfterTheLastStateWrite(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(wait):
-			t.Fatal("the daemon did not stop")
+			select { // looked at once more, as harness.ended does: a stall of this whole process past wait leaves both ready
+			case <-done:
+			default:
+				t.Fatal("the daemon did not stop" + stacks())
+			}
 		}
 	}
 	if live := store.List("c", "d"); len(live) != 0 {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -206,7 +207,7 @@ func startDaemonOnClock(t *testing.T, target string, timing Timing, clock func()
 	t.Cleanup(func() {
 		h.cancel()
 		if _, ended := h.ended(wait); !ended {
-			t.Error("the daemon did not stop")
+			t.Error("the daemon did not stop" + stacks())
 		}
 	})
 	return h
@@ -222,9 +223,16 @@ func (h *harness) exitWithin(t *testing.T, bound time.Duration) int {
 	t.Helper()
 	code, ended := h.ended(bound)
 	if !ended {
-		t.Fatal("the daemon did not stop")
+		t.Fatal("the daemon did not stop" + stacks())
 	}
 	return code
+}
+
+// stacks is every goroutine's stack, for a daemon that did not stop in time: which wait held it (a state write a loaded runner
+// stalled, 12-08 and 12-09, or a wait of its own) is then in the failure, not guessed from a passing rerun.
+func stacks() string {
+	buf := make([]byte, 1<<20)
+	return "; goroutines:\n" + string(buf[:runtime.Stack(buf, true)])
 }
 
 // ended is the daemon's exit code, if it ends within bound; the code stays for the next look. When the bound passes, done is
