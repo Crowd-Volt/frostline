@@ -62,8 +62,40 @@ var (
 	shapeError  = &shape{req: map[string]member{"code": m(kString), "message": m(kString)},
 		opt: map[string]member{"phase": explicit(kString), "effect": explicit(kString), "data": m(kObject)}}
 	reInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
-	reB64 = regexp.MustCompile(`^"([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?"$`)
 )
+
+// b64Alphabet marks the bytes of standard base64, without the pad.
+var b64Alphabet = func() (a [256]bool) {
+	for _, c := range []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") {
+		a[c] = true
+	}
+	return a
+}()
+
+// isB64 reports whether v is a JSON string of padded standard base64 spelled without escapes: whole groups of four, the
+// last of which may end in "=" or "==". It is the language of `^"([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?"$`
+// in one pass; every stdin, output and chunk byte crosses it twice, and a regexp machine cost 30-50 times the bytes.
+func isB64(v []byte) bool {
+	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return false
+	}
+	s := v[1 : len(v)-1]
+	if len(s)%4 != 0 {
+		return false
+	}
+	if n := len(s); n > 0 && s[n-1] == '=' { // n >= 4 here
+		s = s[:n-1]
+		if s[n-2] == '=' {
+			s = s[:n-2]
+		}
+	}
+	for _, c := range s {
+		if !b64Alphabet[c] {
+			return false
+		}
+	}
+	return true
+}
 
 // typed is a frame shape: its "t" member and the given ones, all required.
 func typed(fields map[string]member) *shape {
@@ -153,7 +185,7 @@ func (r member) check(name string, v []byte) error {
 		}
 	case kAny:
 	case kB64:
-		if !reB64.Match(v) {
+		if !isB64(v) {
 			return bad("padded base64")
 		}
 	case kStrMap:
