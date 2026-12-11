@@ -275,11 +275,36 @@ func launchWorkerMain(args []string) int {
 	return 0
 }
 
-// readAppStdout is the app's stdout (readGuestFile's rules), refused when it is not UTF-8, as Python's read_text() was.
+// readAppStdout is the first appStdoutCut bytes of the app's stdout (#2631: the app writes it, so its size is the app's choice),
+// opened by openRegular's rules (#2605), refused when it is not UTF-8 as the Python worker's strict decode refuses it. Like the
+// Python worker's incremental UTF-8 decoder, it leaves out a trailing sequence the cut made short, and a final ED A0..BF (a
+// surrogate's first two bytes, which that decoder holds back too): the two workers answer alike (test_resident_worker).
 func readAppStdout(run string) ([]byte, error) {
-	b, err := readGuestFile(filepath.Join(run, "app.stdout"), appStdoutMax)
-	if err == nil && !utf8.Valid(b) {
-		err = fmt.Errorf("app.stdout is not UTF-8")
+	path := filepath.Join(run, "app.stdout")
+	fd, err := openRegular(path, syscall.O_RDONLY)
+	if err != nil {
+		return nil, fmt.Errorf("app.stdout: %w", err)
 	}
-	return b, err
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, appStdoutCut))
+	if err != nil {
+		return nil, fmt.Errorf("app.stdout: %w", err)
+	}
+	if n := len(b); n >= 2 && b[n-2] == 0xED && b[n-1] >= 0xA0 && b[n-1] <= 0xBF {
+		b = b[:n-2]
+	} else {
+		for k := 1; k <= utf8.UTFMax-1 && k <= len(b); k++ {
+			if utf8.RuneStart(b[len(b)-k]) {
+				if !utf8.FullRune(b[len(b)-k:]) {
+					b = b[:len(b)-k]
+				}
+				break
+			}
+		}
+	}
+	if !utf8.Valid(b) {
+		return nil, fmt.Errorf("app.stdout is not UTF-8")
+	}
+	return b, nil
 }

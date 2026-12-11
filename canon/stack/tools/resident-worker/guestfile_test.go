@@ -18,16 +18,17 @@ type guestFileReader struct {
 	text  string
 	limit int
 	read  func(dir string) bool
+	cuts  bool // reads the first limit bytes of a larger file (#2631) instead of refusing it
 }
 
 var guestFileReaders = []guestFileReader{
 	{"launchUnits", "launch.stdout", `{"unit": "ios-linux-app-x"}` + "\n", launchStdoutMax, func(dir string) bool {
 		return strings.Join(launchUnits(dir), ",") == "ios-linux-app-x"
-	}},
-	{"readAppStdout", "app.stdout", "/out/demoapp-launch/r/x\n", appStdoutMax, func(dir string) bool {
+	}, false},
+	{"readAppStdout", "app.stdout", "/out/demoapp-launch/r/x\n", appStdoutCut, func(dir string) bool {
 		b, err := readAppStdout(dir)
-		return err == nil && strings.HasPrefix(string(b), "/out/demoapp-launch/r/x\n")
-	}},
+		return err == nil && strings.HasPrefix(string(b), "/out/demoapp-launch/r/x\n") && len(b) <= appStdoutCut
+	}, true},
 }
 
 func TestTheWorkersGuestFileReadersKeepTheRules(t *testing.T) {
@@ -54,7 +55,7 @@ func TestTheWorkersGuestFileReadersKeepTheRules(t *testing.T) {
 		}, false},
 		{"a file over the reader's bound", func(t *testing.T, r guestFileReader, path string) {
 			put2605(t, path, r.text+strings.Repeat("x", r.limit+1-len(r.text)))
-		}, false},
+		}, false}, // a reader that cuts reads its first part: want r.cuts (below)
 		{"a file of another user", func(t *testing.T, r guestFileReader, path string) {
 			put2605(t, path, r.text)
 			old := guestUID
@@ -72,8 +73,9 @@ func TestTheWorkersGuestFileReadersKeepTheRules(t *testing.T) {
 				go func() { got <- r.read(dir) }()
 				select {
 				case read := <-got:
-					if read != c.read {
-						t.Fatalf("%s read %s: %v, want %v", r.name, c.name, read, c.read)
+					want := c.read || r.cuts && c.name == "a file over the reader's bound"
+					if read != want {
+						t.Fatalf("%s read %s: %v, want %v", r.name, c.name, read, want)
 					}
 				case <-time.After(5 * time.Second):
 					if fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0); err == nil {

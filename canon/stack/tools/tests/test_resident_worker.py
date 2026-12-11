@@ -237,7 +237,14 @@ class LaunchWorker(unittest.TestCase):
                                    # #1184 review: Python's escapes and line ends, and its read failure on a non-UTF-8 log
                                    (['printf "%s\\n" "{root}/demoapp-launch/r/R\u00e9\U0001f600<&>"'], 30),
                                    (['printf "x\\r{root}/demoapp-launch/r/C\\x0cy\\n"'], 30),
-                                   (['printf "\\377{root}/demoapp-launch/r/D\\n"'], 30)):
+                                   (['printf "\\377{root}/demoapp-launch/r/D\\n"'], 30),
+                                   # #2631: only the first 64 KiB are read; the cap lands inside a 3-byte character, which
+                                   # is left out rather than failing, and the second path past the cap is never seen
+                                   (['p={root}/demoapp-launch/r/E; echo "$p"; [ $(( (65535 - ${{#p}}) % 3 )) -eq 0 ] && printf x; '
+                                     'yes \u20ac | head -n 30000 | tr -d "\\n"; echo; echo {root}/demoapp-launch/r/F'], 30),
+                                   # SEC-2632 F3: the cap ends on ED A0, a surrogate's first two bytes, which Python holds back
+                                   (['p={root}/demoapp-launch/r/G; echo "$p"; head -c $((65534 - ${{#p}} - 1)) /dev/zero | tr "\\0" x; '
+                                     'printf "\\355\\240tail\\n"; echo {root}/demoapp-launch/r/H'], 30)):
             outs = []
             with tempfile.TemporaryDirectory() as root:
                 for kind in ('python', 'go'):
@@ -257,6 +264,10 @@ class LaunchWorker(unittest.TestCase):
                                  done.read_text().replace(str(run), 'RUN') if done.exists() else None,
                                  (run / 'app.stdout').read_bytes()))
             self.assertEqual(outs[0], outs[1], argv_tail)
+            for first in ('E', 'G'):
+                if f'/r/{first};' in argv_tail[0]:
+                    self.assertEqual(outs[0][0], 0, outs[0][1])
+                    self.assertTrue(outs[0][1].endswith(f'/demoapp-launch/r/{first}"}}\n'), outs[0][1])
 
 
 FAKE_SUPERVISOR = r'''

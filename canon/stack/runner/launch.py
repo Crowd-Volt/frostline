@@ -2065,7 +2065,7 @@ def ksm_plan(tokens, environ=None, ksm_root=None, owner_path=None, team=None, op
 
 
 INSTALLED_WORKER = r'''"""frostline installed launch worker (canon4.10 H13): runs the kit runner with the recorded argv, then records completion."""
-import json, os, re, select, shutil, signal, subprocess, sys, time
+import codecs, json, os, re, select, shutil, signal, subprocess, sys, time
 from contextlib import ExitStack
 from pathlib import Path
 RUN = Path.cwd()
@@ -2245,7 +2245,7 @@ finally:
     if FS is not None:
         FS.stop(svc)
 root = plan['output_root'] + '/demoapp-launch/r/'
-paths = [x for x in (RUN / 'app.stdout').read_text().splitlines() if x.startswith(root)]
+paths = [x for x in codecs.getincrementaldecoder('utf-8')().decode((RUN / 'app.stdout').open('rb').read(65536)).splitlines() if x.startswith(root)]  # #2631 cap
 done = {'kind': plan['kind'], 'actual_native_exit': code, 'app_run': paths[0] if len(paths) == 1 else None}
 (RUN / 'completion.json').write_text(json.dumps(done, indent=2) + '\n')
 print(json.dumps(done), flush=True)

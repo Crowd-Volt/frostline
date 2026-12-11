@@ -48,12 +48,17 @@ else
 fi
 # lab 3 v163: the app run's host-owned control folder R/control/<run name>/ (run.py makes it, mode 0700; no guest write root
 # contains it). The teardown marker and the final-save marker live there, never in the prefix, which the device can write.
-# The app run is named by this launch's controller record (launch.stdout -> controller -> app.stdout; no launch grants it).
+# The app run is named by this launch's controller (app.stdout's first line; no launch grants it). The controller is this
+# launch's own: launch.py names it R/controller-runs/app-h85-I-<unit suffix> from FROSTLINE_LAUNCH_UNIT (launch_names), so
+# no record names another run's. #2631: launch.stdout and app.stdout are host records, read defensively: only when a regular
+# file and not a link, at most 64 KiB within 2 s (a FIFO or a link swapped in after the check cannot hang teardown).
+fl_guest_read(){ [ -f "$1" ] && [ ! -L "$1" ] && timeout -k 1 2 head -c 65536 -- "$1" 2>/dev/null; }
 control_dir(){
-  local ctl app name
-  ctl=$(grep -o '"controller": "[^"]*"' "$RUN/launch.stdout" 2>/dev/null | tail -n 1 | sed 's/^"controller": "//; s/"$//')
-  [ -n "$ctl" ] || return 1
-  app=$(head -n 1 "$ctl/app.stdout" 2>/dev/null)
+  local ctl app name u=${FROSTLINE_LAUNCH_UNIT:-}
+  [[ "$u" =~ ^ios-linux-app-h85-I-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$ ]] || return 1
+  ctl="$R/controller-runs/app-h85-I-${u#ios-linux-app-h85-I-}"
+  [ -d "$R/controller-runs" ] && [ ! -L "$R/controller-runs" ] && [ -d "$ctl" ] && [ ! -L "$ctl" ] || return 1
+  app=$(fl_guest_read "$ctl/app.stdout" | head -n 1)
   name=${app##*/}
   [[ "$name" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$ ]] || return 1
   [ -d "$R/control/$name" ] && [ ! -L "$R/control/$name" ] || return 1
@@ -216,7 +221,7 @@ fi
 [ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" 2>&1 | tail -3
 # canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it
 # printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only.
-for o in $(awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]+$/))} $1=="OWNED_PORTRAIT_FRAME_OBSERVER"{print "ios-linux-opobs85-" substr($2, match($2, /[^/]+$/))}' "$RUN/launch.stdout" 2>/dev/null); do
+for o in $(fl_guest_read "$RUN/launch.stdout" | awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]+$/))} $1=="OWNED_PORTRAIT_FRAME_OBSERVER"{print "ios-linux-opobs85-" substr($2, match($2, /[^/]+$/))}' 2>/dev/null); do
   systemctl --user stop "$o" 2>/dev/null || true
 done
 phase cleanup-done

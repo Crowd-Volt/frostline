@@ -6,13 +6,26 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
 RUN_SH = (ROOT / 'canon/stack/runner/run.sh').read_text()
 NAME = '20261120T150000Z-abcd'
+UNIT = 'ios-linux-app-h85-I-20261120T150000Z-abcdef'   # FROSTLINE_LAUNCH_UNIT; launch.py's controller is app-h85-I-<suffix>
+
+
+def guest_read_fn():
+    m = re.search(r'^fl_guest_read\(\)\{.*\}\n', RUN_SH, re.M)
+    return m.group(0) if m else ''   # absent before #2631: the old control_dir runs alone
+
+
+def observer_stop_loop():
+    m = re.search(r'^for o in \$\(.*?"\$RUN/launch.stdout".*?^done\n', RUN_SH, re.S | re.M)
+    return m.group(0)
 
 
 def control_dir_fn():
@@ -27,17 +40,129 @@ class TeardownMarker(unittest.TestCase):
         self.r = Path(tmp.name)
         self.run = self.r / 'runs/x/run'
         self.run.mkdir(parents=True)
-        self.ctl = self.r / 'demoapp-launch/.local/controller-runs/c1'
-        self.ctl.mkdir(parents=True)
+        self.ctl = self.r / 'controller-runs/app-h85-I-20261120T150000Z-abcdef'   # launch.py's controller for UNIT
+        self.unit = UNIT
+        self.ctl.mkdir(parents=True, mode=0o700)
         (self.run / 'launch.stdout').write_text(json.dumps({'controller': str(self.ctl), 'unit': 'u'}) + '\n')
         self.app = self.r / 'demoapp-launch/r' / NAME
         self.app.mkdir(parents=True)
         (self.ctl / 'app.stdout').write_text('%s\n' % self.app)
 
-    def lookup(self):
-        p = subprocess.run(['bash', '-c', control_dir_fn() + 'control_dir'], capture_output=True, text=True,
-                           env=dict(os.environ, RUN=str(self.run), R=str(self.r)))
-        return p.stdout.strip() if p.returncode == 0 else None
+    def lookup(self, r=None):
+        p = subprocess.Popen(['bash', '-c', guest_read_fn() + control_dir_fn() + 'control_dir'], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                             env=dict(os.environ, RUN=str(self.run), R=r or str(self.r), FROSTLINE_LAUNCH_UNIT=self.unit))
+        try:
+            out, _ = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)   # its own group only: a reader blocked on a FIFO must not outlive the test
+            p.communicate()
+            self.fail('control_dir hung')
+        return out.strip() if p.returncode == 0 else None
+
+    def made(self):
+        (self.r / 'control' / NAME).mkdir(parents=True, mode=0o700)
+        self.assertEqual(self.lookup(), str(self.r / 'control' / NAME))   # the good case, before each planted one
+
+    def assert_refused_fast(self):
+        t0 = time.monotonic()
+        self.assertIsNone(self.lookup())
+        self.assertLess(time.monotonic() - t0, 5.0)
+
+    def test_a_fifo_does_not_hang_teardown(self):
+        """#2631: a FIFO as app.stdout (no writer) used to block head forever"""
+        self.made()
+        f = self.ctl / 'app.stdout'
+        keep = f.read_bytes()
+        f.unlink()
+        os.mkfifo(f)
+        self.assert_refused_fast()
+        f.unlink()
+        f.write_bytes(keep)
+        self.assertEqual(self.lookup(), str(self.r / 'control' / NAME))
+
+    def stop_observers(self):
+        """run.sh's observer stop, with systemctl printing the unit it would stop"""
+        p = subprocess.Popen(['bash', '-c', guest_read_fn() + 'systemctl(){ echo "$3"; }\n' + observer_stop_loop()],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                             env=dict(os.environ, RUN=str(self.run)))
+        try:
+            out, _ = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            self.fail('the observer stop hung')
+        return out.split()
+
+    def test_the_observer_stop_reads_launch_stdout_defensively(self):
+        """SEC-2632 F2: teardown's observer stop read launch.stdout with a bare awk (a FIFO blocked it)"""
+        f = self.run / 'launch.stdout'
+        f.write_text('OBSERVER /x/frames/obs-1\nOWNED_PORTRAIT_FRAME_OBSERVER /y/p-2\n')
+        self.assertEqual(self.stop_observers(), ['ios-linux-obs-obs-1', 'ios-linux-opobs85-p-2'])
+        f.unlink()
+        os.mkfifo(f)
+        t0 = time.monotonic()
+        self.assertEqual(self.stop_observers(), [])
+        self.assertLess(time.monotonic() - t0, 5.0)
+
+    def test_a_link_to_either_file_or_the_controller_is_refused(self):
+        self.made()
+        elsewhere = self.r / 'elsewhere'
+        elsewhere.mkdir()
+        f = self.ctl / 'app.stdout'
+        (elsewhere / f.name).write_bytes(f.read_bytes())
+        f.unlink()
+        f.symlink_to(elsewhere / f.name)
+        self.assert_refused_fast()
+        f.unlink()
+        f.write_bytes((elsewhere / f.name).read_bytes())
+        real = self.r / 'controller-runs/c2'
+        self.ctl.rename(real)
+        self.ctl.symlink_to(real)   # this launch's controller name, but a link to another folder
+        self.assert_refused_fast()
+        self.ctl.unlink()
+        real.rename(self.ctl)
+        runs = self.r / 'controller-runs'
+        runs.rename(self.r / 'cr-real')
+        runs.symlink_to(self.r / 'cr-real')   # controller-runs itself a link
+        self.assert_refused_fast()
+
+    def test_a_planted_controller_cannot_point_at_another_run(self):
+        """#2631, SEC-2632 F1: the controller is this launch's own (FROSTLINE_LAUNCH_UNIT), never a path a record names. A
+        guest folder or another run's controller (each with an app.stdout naming another run whose control folder exists) is
+        not used; nor is a unit name that is not a launch unit's."""
+        self.made()
+        other = '20261120T160000Z-beef'
+        (self.r / 'control' / other).mkdir(mode=0o700)
+        guest = self.r / 'demoapp-launch/.local/controller-runs/c1'   # a folder the device can write
+        sibling = self.r / 'controller-runs/app-h85-I-20261120T160000Z-beef00'   # another run's controller, same state
+        for d in (guest, sibling):
+            d.mkdir(parents=True)
+            (d / 'app.stdout').write_text('%s\n' % (self.r / 'demoapp-launch/r' / other))
+            (self.run / 'launch.stdout').write_text(json.dumps({'controller': str(d), 'unit': 'u'}) + '\n')
+            self.assertEqual(self.lookup(), str(self.r / 'control' / NAME), d)
+        for unit in ('', 'u', UNIT + 'x', 'ios-linux-app-h85-I-../../x', 'ios-linux-obs-20261120T150000Z-abcdef'):
+            self.unit = unit
+            self.assertIsNone(self.lookup(), unit)
+
+    def test_a_state_path_that_is_not_normal_still_finds_it(self):
+        """SEC-2632 F1: FROSTLINE_STATE with a trailing / or a // was refused by the string compare"""
+        self.made()
+        for r in (str(self.r) + '/', str(self.r).replace('/', '//', 1)):
+            found = self.lookup(r)
+            self.assertTrue(found and os.path.samefile(found, self.r / 'control' / NAME), (r, found))
+
+    def test_large_files_are_read_only_to_64_kib(self):
+        big = self.r / 'big'
+        big.write_bytes(b'x' * 70000 + b'\n')
+        out = subprocess.run(['bash', '-c', guest_read_fn() + 'fl_guest_read "$1"', '-', str(big)], capture_output=True,
+                             timeout=20).stdout
+        self.assertEqual(len(out), 65536)
+
+    def test_the_python_worker_reads_app_stdout_capped(self):
+        src = (ROOT / 'canon/stack/runner/launch.py').read_text()
+        self.assertNotIn("(RUN / 'app.stdout').read_text()", src)
+        self.assertIn("(RUN / 'app.stdout').open('rb').read(65536)", src)
 
     def test_found_only_when_the_runner_made_it(self):
         self.assertIsNone(self.lookup())
