@@ -371,7 +371,9 @@ class Matrix(unittest.TestCase):
         with subprocess.Popen(argv, cwd=TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 ready = fake_root / 'grandchild'
-                deadline = time.monotonic() + 5
+                # the matrix's start (its Python, the fake device, the flow and its grandchild) is not what this tests: 60 s bounds a
+                # hang only. It took 8.7 s at 3 % of a CPU, past the 5 s this waited before (12-10); the interrupt below kept its 5 s.
+                deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
                     if ready.exists():
                         break
