@@ -491,8 +491,8 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 92,
-    "digest": "7c7586febd9d5d9891c37b36c2102e0b6d61d91fa981b3e982c6a15d523f9f2e"
+    "count": 93,
+    "digest": "e86a906c47c10c9d9b8858f66b3a61108ed8d6d3f3b095a6b88e5dd16f6d8c50"
    },
    "version": {
     "count": 5,
@@ -1095,8 +1095,8 @@
   },
   "runtime/demoapp-launch/ax_systemwide.m": {
    "offset": {
-    "count": 2,
-    "digest": "f2560f76a22af4be1369d888f45188e62698afcffe9f70b95532d86f68ce8746"
+    "count": 3,
+    "digest": "71130264f073204f262bc32e3dd9d946791093796549c62a05ef6844edeb0663"
    },
    "version": {
     "count": 3,

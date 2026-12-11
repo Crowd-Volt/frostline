@@ -366,6 +366,9 @@ static long CVBundleLaunchOrientation(NSString *bundle) {
 /* lab 2 C98: the scene's CURRENT interface orientation after a runtime rotation, shared with the touch injector in the
  * same DisplayHost (a weak definition in both objects; the linker keeps one). 0 = never rotated (use the launch value). */
 __attribute__((weak)) _Atomic long cv_live_scene_orientation=0;
+/* #2606: the orientation observer service (arm-uis-initialization/listener.m) tells its clients (testmanagerd) once the app's
+ * scene took a new interface orientation, as SpringBoard's FBSOrientationObserver service does; absent when not linked. */
+__attribute__((weak)) void cv_uis_orientation_changed(long orientation);
 /* C98 kill-switch: FROSTLINE_RUNTIME_ROTATION=0 keeps the launch orientation for the scene's lifetime (C90 only). */
 #ifndef CV_DEFAULT_ORIENTATION_MODE
 #define CV_DEFAULT_ORIENTATION_MODE 1   /* C98: SpringBoard's mode for app scenes; UIKit 23F77 -[UIScene _canDynamicallySpecifySupportedInterfaceOrientations] = (mode == 1) */
@@ -1492,6 +1495,7 @@ static void CVApplyLandscapeInsets(id next, long want) {
         CVFrontBoardHostScene *owner=weakSelf;
         fprintf(stderr,"frostline-scene-%s update-completion orientation=%ld error=%s\n",tag,want,
             error ? error.localizedDescription.UTF8String : "none");
+        if (!error && want && cv_uis_orientation_changed) cv_uis_orientation_changed(want);   /* #2606 */
         if (owner) [owner record:@{@"event":event,@"orientation":@(want),@"error":error.localizedDescription ?: [NSNull null]}];
         if (done) done(error);
     });

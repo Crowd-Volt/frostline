@@ -1,7 +1,11 @@
 #import "listener.h"
 #import "initialization.h"
 #include "../arm-display/secondary_open_auth.h"
+#include "../arm-display/screen_geometry.h"   /* SEC-2618 F3: fl_log_due */
 #include <errno.h>
+#include <objc/message.h>   /* #2606: FBSOrientationUpdate init */
+#include <stdatomic.h>
+#include <stdio.h>
 #include <signal.h>   /* lab 2 C154: kill(pid, 0) */
 #include <stdlib.h>   /* lab 3 v134: strtol */
 #include <string.h>
@@ -300,6 +304,85 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 }
 @end
 
+/* #2606: FrontBoard's orientation observer service (com.apple.frontboard.orientation-observer) for the hosted daemons this
+ * listener's open-application endpoint serves. testmanagerd reads the active interface orientation from it
+ * (XCTDOrientationManager -> FBSOrientationObserver, READ from the disassembly of the pinned runtime) and XCTest turns the display-space AX
+ * frames into interface space with that orientation (XCUIApplication.interfaceOrientation, the window frame of a landscape app,
+ * a landscape element's activation point). Unserved, every hosted XCTest read portrait: once the AX hosted conversions turn a
+ * rotated scene's frames onto the display (ax_systemwide.m, #2606) a landscape window read portrait-sized. Server protocol
+ * FBSOrientationServiceServerInterface, all three methods (BoardServices traps on a target that lacks one: MEASURED lab 4, the
+ * first build had two and DisplayHost died with SIGTRAP when testmanagerd connected): requestActiveOrientation (an
+ * FBSOrientationUpdate), requestActiveOrientationCompletion: and registerOrientationInterest:completion: (update, error; nil
+ * update = orientation 0), then pushes to the client's activeOrientationDidUpdate:. The
+ * orientation is the FrontBoard host's live scene orientation (host_scene.m cv_live_scene_orientation, the same weak object the
+ * touch injector reads), else the launch orientation. Off: FROSTLINE_ORIENTATION_OBSERVER=0 (the service is refused as before). */
+@interface NSObject (ArmOrientationObserverPinnedAPI)   /* #2606: BoardServices connection and FBS client selectors */
+- (id)remoteTarget;
+- (void)activeOrientationDidUpdate:(id)update;
+- (void)setInterruptionHandler:(void (^)(id connection))block;
+@end
+__attribute__((weak)) _Atomic long cv_live_scene_orientation = 0;
+static long arm_uis_interface_orientation(void) {
+    long live = atomic_load(&cv_live_scene_orientation);
+    if (live >= 1 && live <= 4) return live;
+    const char *e = getenv("FROSTLINE_SCENE_INTERFACE_ORIENTATION");
+    return (e && e[0] >= '1' && e[0] <= '4' && !e[1]) ? e[0] - '0' : 1;
+}
+static int arm_uis_orientation_observer_on(void) {
+    const char *v = getenv("FROSTLINE_ORIENTATION_OBSERVER");
+    return !(v && !strcmp(v, "0"));
+}
+static NSMutableArray *armOrientationConnections;   /* @synchronized on the class below */
+static NSUInteger armOrientationReserved;   /* slots taken by connections being set up; same lock */
+/* the clients are the device's hosted daemons (testmanagerd keeps one); more than this many live ones are refused */
+#define ARM_ORIENTATION_OBSERVER_MAX 8
+/* SEC-2618 F3: the per-request lines are bounded (fl_log_due: the first 64, then powers of ten); the refusal and connection
+ * records only at 1, 10, 100, ... (fl_record_due), so a connect loop cannot use up record:'s 32 events */
+static _Atomic unsigned long long armOrientationLogN, armOrientationRefusedN, armOrientationConnectionN;
+static int arm_uis_orientation_log_due(void) { return fl_log_due(atomic_fetch_add(&armOrientationLogN, 1) + 1); }
+static unsigned long long armOrientationSequence;
+static id arm_uis_orientation_update(long orientation) {
+    Class updates = NSClassFromString(@"FBSOrientationUpdate");
+    unsigned long long seq; @synchronized([NSObject class]) { seq = ++armOrientationSequence; }
+    id u = [updates alloc];
+    SEL init = NSSelectorFromString(@"initWithOrientation:sequenceNumber:duration:rotationDirection:");
+    if (!u || ![u respondsToSelector:init]) return nil;
+    return ((id (*)(id, SEL, long long, unsigned long long, double, long long))objc_msgSend)(u, init, orientation, seq, 0.0, 0);
+}
+@interface ArmOrientationObserverTarget : NSObject
+@end
+@implementation ArmOrientationObserverTarget
+- (void)requestActiveOrientationCompletion:(void (^)(id, NSError *))completion {
+    long o = arm_uis_interface_orientation();
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer request orientation=%ld\n", o);
+    if (completion) completion(arm_uis_orientation_update(o), nil);
+}
+- (id)requestActiveOrientation {
+    long o = arm_uis_interface_orientation();
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer request-sync orientation=%ld\n", o);
+    return arm_uis_orientation_update(o);
+}
+- (void)registerOrientationInterest:(NSNumber *)interest completion:(void (^)(id, NSError *))completion {
+    long o = arm_uis_interface_orientation();
+    /* the client's value is only logged, as a number (a client string never reaches the log) */
+    long long n = [interest isKindOfClass:[NSNumber class]] ? interest.longLongValue : -1;
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer interest=%lld orientation=%ld\n", n, o);
+    if (completion) completion(arm_uis_orientation_update(o), nil);
+}
+@end
+/* host_scene.m, after it turns the scene (the live orientation is stored first): every observer's client hears the new one */
+__attribute__((visibility("default"))) void cv_uis_orientation_changed(long orientation);
+void cv_uis_orientation_changed(long orientation) {
+    NSArray *conns; @synchronized([ArmOrientationObserverTarget class]) { conns = [armOrientationConnections copy]; }
+    if (!conns.count) return;
+    id update = arm_uis_orientation_update(orientation);
+    for (id c in conns) {
+        id remote = [c respondsToSelector:@selector(remoteTarget)] ? [c remoteTarget] : nil;
+        if (update && [remote respondsToSelector:@selector(activeOrientationDidUpdate:)]) [remote activeOrientationDidUpdate:update];
+    }
+    fprintf(stderr, "frostline-orientation-observer pushed orientation=%ld clients=%lu\n", orientation, (unsigned long)conns.count);
+}
+
 @interface ArmUISOwnedListener : NSObject {
     struct arm_uis_listener_inputs _inputs;
     NSString *_boardServicesPath, *_uikitServicesPath; /* Own deferred getenv-backed paths. */
@@ -337,6 +420,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 - (void)acceptedViewServiceConnection:(id)connection;
 - (mach_port_t)viewServiceSendRight;
 - (BOOL)acceptedDaemonApplicationSupport:(id)connection;   /* lab 2 t58 C160 */
+- (BOOL)acceptedOrientationObserver:(id)connection;   /* #2606 */
 - (void)close;
 - (int)reopen;   /* lab 4 L4-0141 */
 @end
@@ -835,7 +919,8 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
      * (their connections invalidated): an unregistered service is never answered, so a daemon's UIKit blocked forever in
      * -[_UIApplicationConfigurationLoader _loadInitializationContext] (MEASURED fh1: sharingd, +[UIScreen initialize] from
      * +[UIAirDropActivity _thumbnailSize], and the app's share sheet waited on sharingd). The app's own endpoint serves them. */
-    NSArray *refused=@[@"com.apple.uis.applicationSupportService",@"com.apple.frontboard.workspace-service"];
+    NSArray *refused=@[@"com.apple.uis.applicationSupportService",@"com.apple.frontboard.workspace-service",
+        @"com.apple.frontboard.orientation-observer"];   /* #2606: served below unless FROSTLINE_ORIENTATION_OBSERVER=0 */
     NSMutableDictionary *svc=[@{service:@{}} mutableCopy]; for(NSString *r in refused)svc[r]=@{};
     _openRegistration=[domains registerDynamicDomainsFromPlist:@{domain:@{@"Start":@"ManualSession",@"Multiplexing":@"Default",
         @"Services":svc}}];
@@ -856,6 +941,7 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
             /* lab 2 t58 C160: on the UI-test route the hosted UIKit daemon this endpoint is handed to (testmanagerd) gets its
              * own genuine initialization context, as a view service does (C64), instead of an invalidated connection. */
             if(owner&&[r isEqualToString:@"com.apple.uis.applicationSupportService"]&&[owner acceptedDaemonApplicationSupport:connection])return;
+            if(owner&&[r isEqualToString:@"com.apple.frontboard.orientation-observer"]&&[owner acceptedOrientationObserver:connection])return;
             [connection invalidate];
             if(owner)[owner record:@{@"event":@"open-domain-service-refused",@"service":r}];
         }];
@@ -1090,6 +1176,55 @@ static NSUInteger fl_daemon_uis_max(void) {
 }
 static NSMutableArray *c160Targets;
 static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
+- (BOOL)acceptedOrientationObserver:(id)connection {
+    BOOL closed;@synchronized(self){closed=_closed;}
+    if(closed||!arm_uis_orientation_observer_on()||![connection respondsToSelector:@selector(configureConnection:)])return NO;
+    /* SEC-2618 F2: the slot is taken in the same critical section as the count (and given back below if setup fails) */
+    NSUInteger live;BOOL reserved;
+    @synchronized([ArmOrientationObserverTarget class]){
+        if(!armOrientationConnections)armOrientationConnections=[NSMutableArray array];
+        live=armOrientationConnections.count+armOrientationReserved;reserved=live<ARM_ORIENTATION_OBSERVER_MAX;
+        if(reserved)armOrientationReserved++;
+    }
+    if(!reserved){
+        unsigned long long refused=atomic_fetch_add(&armOrientationRefusedN,1)+1;
+        if(fl_record_due(refused))[self record:@{@"event":@"orientation-observer-refused",@"live":@(live),@"refused":@(refused)}];
+        return NO;
+    }
+    Class spec=NSClassFromString(@"FBSOrientationServiceSpecification"),queues=NSClassFromString(@"BSServiceDispatchQueue");
+    BOOL ok=NO,held=YES;
+    @try {
+        /* the genuine interface, copied so the ManualSession domain's AfterHandshake expectation can be set, as
+         * configureOpenConnection: does (the genuine one as is: BoardServices trapped, MEASURED lab 4) */
+        id genuine=[spec respondsToSelector:@selector(interface)]?[spec interface]:nil;
+        id interface=[genuine respondsToSelector:@selector(mutableCopyWithZone:)]?[genuine mutableCopy]:nil;
+        if(![interface respondsToSelector:@selector(setClientMessagingExpectation:)])interface=nil;
+        [interface setClientMessagingExpectation:1];
+        id queue=interface?[queues queueWithName:@"org.frostline.orientation-observer"]:nil;
+        if(interface&&queue){
+            ArmOrientationObserverTarget *target=[ArmOrientationObserverTarget new];
+            __weak id weakConnection=connection;__block BOOL configured=NO;
+            [connection configureConnection:^(id c){
+                [c setInterface:interface];[c setInterfaceTarget:target];[c setQueue:queue];
+                void (^gone)(id)=^(id ignored){(void)ignored;id conn=weakConnection;
+                    if(conn)@synchronized([ArmOrientationObserverTarget class]){[armOrientationConnections removeObjectIdenticalTo:conn];}};
+                [c setInterruptionHandler:gone];[c setInvalidationHandler:gone];configured=YES;
+            }];
+            if(configured){   /* the reserved slot becomes the listed connection, then it is activated (as measured on lab 4) */
+                @synchronized([ArmOrientationObserverTarget class]){armOrientationReserved--;held=NO;[armOrientationConnections addObject:connection];}
+                [connection activate];ok=YES;
+            }
+        }
+    } @catch(NSException *exception){(void)exception;ok=NO;}
+    @synchronized([ArmOrientationObserverTarget class]){
+        if(held)armOrientationReserved--;
+        if(!ok)[armOrientationConnections removeObjectIdenticalTo:connection];
+    }
+    unsigned long long connections=atomic_fetch_add(&armOrientationConnectionN,1)+1;
+    if(fl_record_due(connections))[self record:@{@"event":@"orientation-observer-connection",@"activated":@(ok),
+        @"orientation":@(arm_uis_interface_orientation()),@"connections":@(connections)}];
+    return ok;
+}
 - (BOOL)acceptedDaemonApplicationSupport:(id)connection {
     const char *on=getenv("LINUX_DISPLAY_DAEMON_UIS");
     if(!on||strcmp(on,"1")||!getenv("LINUX_DISPLAY_OPEN_FOR_UIKIT_JOBS"))return NO;
@@ -1275,6 +1410,9 @@ static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
         op=_openSendRight;_openListener=nil;_openActivation=nil;_openRegistration=nil;_openSendRight=MACH_PORT_NULL;}
       NSArray *rf; @synchronized(self){rf=_openRefusers;_openRefusers=nil;} for(id l in rf)[l invalidate];
       for(id c in oc)[c invalidate];[ol invalidate];[oa invalidate];[orr invalidate];
+      /* SEC-2618 F2: the orientation observers' connections go with the endpoint (a reopened listener starts with no slots used) */
+      NSArray *obs; @synchronized([ArmOrientationObserverTarget class]){obs=[armOrientationConnections copy];[armOrientationConnections removeAllObjects];}
+      for(id c in obs)[c invalidate];
       if(MACH_PORT_VALID(op))mach_port_deallocate(mach_task_self(),op); }
     [target invalidate];
     if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);

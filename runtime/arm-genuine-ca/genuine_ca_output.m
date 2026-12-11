@@ -81,10 +81,8 @@ static NSString *readableImage(const char *path) {
 /* lab 2 C119: the scene's current interface orientation (1 Portrait, 2 PortraitUpsideDown, 3 LandscapeRight, 4 LandscapeLeft) for the
  * host tools: /frames/scene-orientation, rewritten (temp + rename) when a scene tree is bound with another orientation (launch, C98
  * runtime rotation). frostline turns screenshots, ui-tree frames and touch coordinates into that orientation. Display unchanged. */
-static volatile int cvAxOrient;   /* parityfix-B r14: read by the AX hit server (defined with it) */
 static void CVGCAPublishOrientation(long long o) {
     static long long last=-1;
-    cvAxOrient=(int)o;
     if(o==last)return;
     int fd=open("/frames/scene-orientation.tmp",O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd<0)return;
@@ -1127,35 +1125,45 @@ int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
  * was {-1,-1}: 27/27 hittable at 1x, 0/27 at 3x (MEASURED lab 3 v133, Runestone). The system-wide server is a separate process
  * (demoapp-launch/ax_systemwide.m), so DisplayHost serves this hit test (the one touch routing uses) on a Unix stream socket:
  * LINUX_DISPLAY_AX_HIT_SOCKET (default /frames/.fl-ax-hit), request {magic, seq, x, y} (display points), answer {magic, seq,
- * rc, context, pid, 0}; rc is cv_gca_hit_test's (0 = context set). Its own thread, up to 8 clients. LINUX_DISPLAY_AX_HIT=0 = off.
+ * rc, context, pid, 0}; rc is cv_gca_hit_test's (0 = context set); #2606 adds the context-orientation request below. Its own
+ * thread, up to 8 clients. LINUX_DISPLAY_AX_HIT=0 = off.
  * Logged: `frostline-axhit` lines (point, rc, context, pid), bounded. */
 #define CV_AXHIT_MAGIC 0x54484146u   /* "FAHT" */
 struct cv_axhit_req{uint32_t magic,seq;double x,y;};
-struct cv_axhit_ans{uint32_t magic,seq;int32_t rc;uint32_t context;int32_t pid;uint32_t pad;};
-static unsigned long long cvAxHitN,cvAxHitTurned;
-static int cv_axhit_due(unsigned long long n){if(n<=64)return 1;while(n>=10&&n%10==0)n/=10;return n==1;}
-/* parityfix-B r14: the app's AX visible points are INTERFACE points (a landscape scene is 874x402, frostline's ui-tree and XCTest's
- * isHittable use them as they are), while the output context this hit test descends into is the fixed PORTRAIT panel the scene
- * layer is rotated onto. A landscape point with x >= the panel width (every element in the right 472 pt of an iPhone landscape
- * screen: Moonlight's alert OK at (511,152)) lies outside the panel: no layer, ENOENT, no context, so XCTest found the element not
- * hittable (MEASURED lab 7: 11 of 11 Moonlight steps; Cancel at x=363 hit by luck). A point that finds no layer as it is is
- * asked again as the interface point it can be: turned onto the panel with the rotation the scene layer carries (the same
- * quarter turn about the panel centre). A point that hits as it is keeps its answer (the keyboard window is hosted unrotated and
- * reports panel points, so a point is ambiguous where both readings land on a layer: the left 402 pt of a landscape screen keep
- * the old, by-luck answer; only the points no panel point can be are fixed). Orientation 1 is untouched.
- * LINUX_DISPLAY_AX_HIT_INTERFACE=0 = off. */
-static int cv_axhit_interface_on(void){static int on=-1;if(on<0){const char *e=getenv("LINUX_DISPLAY_AX_HIT_INTERFACE");on=!(e&&!strcmp(e,"0"));}return on;}
-static volatile int cvAxOrient=1;
-static volatile double cvAxPanelW,cvAxPanelH;
-static int cv_axhit_interface_point(double x,double y,double *px,double *py){
-    int o=cvAxOrient;double W=cvAxPanelW,H=cvAxPanelH;
-    if(o<2||o>4||W<=0||H<=0)return 0;
-    if(o==3){*px=W-y;*py=x;}else if(o==4){*px=y;*py=H-x;}else{*px=W-x;*py=H-y;}   /* the scene layer's angle: +90, -90, 180 */
-    return *px>=0&&*px<W&&*py>=0&&*py<H;
-}
+struct cv_axhit_ans{uint32_t magic,seq;int32_t rc;uint32_t context;int32_t pid;int32_t orientation;};
+static unsigned long long cvAxHitN,cvAxCtxN;
+/* #2606: the orientation a context is drawn at, for the system-wide AX server's hosted conversions (ax_systemwide.m 91503..91506):
+ * on iOS backboardd answers them with the context's layer transform, so a landscape app's frames reach XCTest in DISPLAY space and
+ * XCTest turns them into interface space with the app's interface orientation (MEASURED 12-11 on the Mac simulator: the landscapeLeft
+ * canvas pinch rect {{99.33, 297}, {252, 280}}). Request {CV_AXCTX_MAGIC, seq, x = the context id, y = 0} on the same socket;
+ * answer {magic, seq, rc, context, 0, orientation}: rc 0 and the bound composition's interface orientation for a context it draws
+ * inside the rotated scene layer (or its status-bar twin), 1 for one it hosts on the unrotated panel (cvPanelBound) or in an
+ * unrotated composition, ENOENT for a context it does not host (the AX server keeps the identity). Before, every conversion was
+ * the identity and interface frames went out as display frames, so a landscape pinch was clipped to the portrait display
+ * (pinch 1.58 and a leftover rotation of 0.74 rad, #2606) and the AX hit server had to guess interface points (parityfix-B r14). */
+#define CV_AXCTX_MAGIC 0x43484146u   /* "FAHC" */
+static uint32_t cvHostedBuilt[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBuiltN;static int cvHostedBuiltOrient=1;
+static uint32_t cvHostedBound[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBoundN;static int cvHostedBoundOrient=1;
+static int cv_gca_context_orientation(uint32_t context,int *orientation);   /* defined with cvPanelBound */
+/* SEC-2618 F1: the whole request or answer within CV_AXHIT_DEADLINE_MS, else the client is closed. The server is one thread for
+ * every client: a blocking recv on a client that sent part of a request (or a send to one that never reads its answers) held it,
+ * and with it every hosted conversion XCTest asks (MEASURED by the review on the extracted loop). poll with the time left, as
+ * the AX server's side does (ax_systemwide.m fl_axhit_io); DisplayHost answers in microseconds. Clients are served one after
+ * another, so stalls add up: 7 other clients x (request + answer) x 50 ms stays under the AX server's 1 s patience (SEC-2618
+ * delta R1; 250 ms let 4-7 stalling clients push a good one past it). The clock starts once the request is readable, so load does
+ * not count: 0 of 7,500 asks closed with 32 and 64 busy processes on 16 CPUs (MEASURED 12-11 on the host, the extracted loop). */
+#define CV_AXHIT_DEADLINE_MS 50
 static int cv_axhit_io(int fd,void *buf,size_t len,int out){
-    size_t done=0;char *b=buf;
-    while(done<len){ssize_t r=out?send(fd,b+done,len-done,0):recv(fd,b+done,len-done,0);
+    size_t done=0;char *b=buf;struct timespec t0,t;clock_gettime(CLOCK_MONOTONIC,&t0);
+    while(done<len){
+        clock_gettime(CLOCK_MONOTONIC,&t);
+        long left=CV_AXHIT_DEADLINE_MS-(long)((t.tv_sec-t0.tv_sec)*1000+(t.tv_nsec-t0.tv_nsec)/1000000);
+        if(left<=0)return -1;
+        struct pollfd p={.fd=fd,.events=out?POLLOUT:POLLIN};
+        int pr=poll(&p,1,(int)left);
+        if(pr<0&&errno==EINTR)continue;
+        if(pr<=0)return -1;
+        ssize_t r=out?send(fd,b+done,len-done,0):recv(fd,b+done,len-done,0);
         if(r>0){done+=(size_t)r;continue;}
         if(r<0&&errno==EINTR)continue;
         return -1;}
@@ -1171,16 +1179,21 @@ static void *cv_axhit_main(void *arg){
         for(int i=0;i<n;i++){
             if(!p[i+1].revents){keep[k++]=cl[i];continue;}
             struct cv_axhit_req q;
-            if(cv_axhit_io(cl[i],&q,sizeof q,0)||q.magic!=CV_AXHIT_MAGIC){close(cl[i]);continue;}
+            if(cv_axhit_io(cl[i],&q,sizeof q,0)||(q.magic!=CV_AXHIT_MAGIC&&q.magic!=CV_AXCTX_MAGIC)){close(cl[i]);continue;}
+            if(q.magic==CV_AXCTX_MAGIC){   /* #2606: the orientation a context is drawn at */
+                struct cv_axhit_ans a={.magic=CV_AXCTX_MAGIC,.seq=q.seq,.orientation=1};
+                uint32_t ctx=fl_axctx_request_context(q.x,q.y);
+                a.rc=ctx?cv_gca_context_orientation(ctx,&a.orientation):EINVAL;a.context=ctx;
+                unsigned long long m=__atomic_add_fetch(&cvAxCtxN,1,__ATOMIC_RELAXED);
+                if(fl_log_due(m))fprintf(stderr,"frostline-axctx n=%llu context=%u rc=%d orientation=%d\n",m,ctx,a.rc,a.orientation);
+                if(cv_axhit_io(cl[i],&a,sizeof a,1)){close(cl[i]);continue;}
+                keep[k++]=cl[i];continue;
+            }
             struct cv_axhit_ans a={.magic=CV_AXHIT_MAGIC,.seq=q.seq};uint32_t c=0;int pid=0;
             a.rc=isfinite(q.x)&&isfinite(q.y)?cv_gca_hit_test(q.x,q.y,&c,&pid):EINVAL;
-            if(a.rc==ENOENT&&cv_axhit_interface_on()){double px,py;uint32_t c2=0;int pid2=0;
-                if(cv_axhit_interface_point(q.x,q.y,&px,&py)&&!cv_gca_hit_test(px,py,&c2,&pid2)){a.rc=0;c=c2;pid=pid2;
-                    unsigned long long m2=__atomic_add_fetch(&cvAxHitTurned,1,__ATOMIC_RELAXED);
-                    if(cv_axhit_due(m2))fprintf(stderr,"frostline-axhit interface-point n=%llu x=%.1f y=%.1f -> panel x=%.1f y=%.1f context=%u pid=%d\n",m2,q.x,q.y,px,py,c,pid);}}
             a.context=c;a.pid=pid;
             unsigned long long m=__atomic_add_fetch(&cvAxHitN,1,__ATOMIC_RELAXED);
-            if(cv_axhit_due(m))fprintf(stderr,"frostline-axhit n=%llu x=%.1f y=%.1f rc=%d context=%u pid=%d\n",m,q.x,q.y,a.rc,c,pid);
+            if(fl_log_due(m))fprintf(stderr,"frostline-axhit n=%llu x=%.1f y=%.1f rc=%d context=%u pid=%d\n",m,q.x,q.y,a.rc,c,pid);
             if(cv_axhit_io(cl[i],&a,sizeof a,1)){close(cl[i]);continue;}
             keep[k++]=cl[i];
         }
@@ -1629,15 +1642,28 @@ static pthread_mutex_t cvPanelLock=PTHREAD_MUTEX_INITIALIZER;
 static void cvPanelPublishBuilt(void) {
     pthread_mutex_lock(&cvPanelLock);
     memcpy(cvPanelBound,cvPanelBuilt,sizeof(cvPanelBound));cvPanelBoundN=cvPanelBuiltN;
+    memcpy(cvHostedBound,cvHostedBuilt,sizeof(cvHostedBound));cvHostedBoundN=cvHostedBuiltN;cvHostedBoundOrient=cvHostedBuiltOrient;
     pthread_mutex_unlock(&cvPanelLock);
+}
+static int cv_gca_context_on_unrotated_panel_locked(uint32_t context) {
+    int on=0;
+    for(NSUInteger k=0;k<cvPanelBoundN&&!on;k++)on=context&&cvPanelBound[k]==context;
+    return on;
 }
 __attribute__((visibility("default"))) int cv_gca_context_on_unrotated_panel(uint32_t context);
 int cv_gca_context_on_unrotated_panel(uint32_t context) {
-    int on=0;
     pthread_mutex_lock(&cvPanelLock);
-    for(NSUInteger k=0;k<cvPanelBoundN&&!on;k++)on=context&&cvPanelBound[k]==context;
+    int on=cv_gca_context_on_unrotated_panel_locked(context);
     pthread_mutex_unlock(&cvPanelLock);
     return on;
+}
+static int cv_gca_context_orientation(uint32_t context,int *orientation) {
+    int rc=ENOENT;*orientation=1;
+    pthread_mutex_lock(&cvPanelLock);
+    for(NSUInteger k=0;k<cvHostedBoundN&&rc;k++)if(cvHostedBound[k]==context)rc=0;
+    if(!rc)*orientation=fl_axctx_orientation(cvHostedBoundOrient,cv_gca_context_on_unrotated_panel_locked(context));
+    pthread_mutex_unlock(&cvPanelLock);
+    return rc;
 }
 - (CALayer *)newHostedRootForRecords:(const CVSceneLayerRecord *)records count:(NSUInteger)count bounds:(CGRect)bounds
     scale:(CGFloat)scale error:(NSError **)error {
@@ -1922,7 +1948,6 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
     if(!root){fail(error,ENOMEM,@"No transparent owned portrait root.");return nil;}
     CGRect frame=CGRectMake(geometry.scene_frame.x,geometry.scene_frame.y,geometry.scene_frame.width,geometry.scene_frame.height);
     CGRect bounds=CGRectMake(geometry.scene_bounds.x,geometry.scene_bounds.y,geometry.scene_bounds.width,geometry.scene_bounds.height);
-    cvAxPanelW=frame.size.width;cvAxPanelH=frame.size.height;   /* parityfix-B r14: the portrait panel the AX hit server turns interface points onto */
     [CATransaction begin];
     @try {
         [CATransaction setDisableActions:YES];
@@ -1949,11 +1974,11 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
                 fprintf(stderr,"frostline-scene-rotate orientation=%lld angle=%g bounds=%gx%g\n",(long long)logged,angle,bounds.size.width,bounds.size.height);}
         }
         CALayer *upper=nil;   /* t126: the status-bar contexts, above the overlay (a twin of a rotated scene layer) */
-        cvPanelBuiltN=0;
+        cvPanelBuiltN=0;cvHostedBuiltN=0;cvHostedBuiltOrient=container!=root?(int)geometry.interface_orientation:1;   /* #2606 */
         for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
             if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
-            CALayer *dest=container;
+            CALayer *dest=container;cvHostedBuilt[cvHostedBuiltN++]=ids[order[k]];
             if(fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])) {
                 dest=root;cvPanelBuilt[cvPanelBuiltN++]=ids[order[k]];}
             if(dest==root && container!=root){static double seen;if(seen!=levels[order[k]]){seen=levels[order[k]];fprintf(stderr,"frostline-keyboard-panel level=%.17g hosted on the unrotated root\n",seen);}}
@@ -2772,7 +2797,7 @@ static void *cvCommitProbe(void *unused){
         _portraitPreviousRoot=nil;_portraitMode=NO;_portraitBound=NO;_portraitEpoch=0;_portraitCount=0;
         memset(_portraitRecords,0,sizeof(_portraitRecords));
         _root=nil;_previous=nil;_generation=0;memset(&_child,0,sizeof(_child));
-        cvPanelBuiltN=0;cvPanelPublishBuilt();   /* the next child's contexts are not this one's */
+        cvPanelBuiltN=0;cvHostedBuiltN=0;cvHostedBuiltOrient=1;cvPanelPublishBuilt();   /* the next child's contexts are not this one's */
         _pcSeedHash=0;_pcPendingHash=0;_pcSettle=0;_pcNoop=0;_pcRestEqual=NO;
         memset(_pcLastCommit,0,sizeof(_pcLastCommit));memset(_pcLastId,0,sizeof(_pcLastId));
         cvclk.next=HUGE_VAL;cvclk.due=0;cvclk.miss=0;

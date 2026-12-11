@@ -1,127 +1,181 @@
-"""Wave 3 P0 (#1204 review): XCTest digitizer points in a rotated scene (screen_geometry.h fl_synth_point).
+"""XCTest digitizer points and AX hosted conversions in a rotated scene (screen_geometry.h).
 
-Host-only: the header is compiled with the host C compiler; no Apple frameworks. Checks, in all four interface
-orientations: interior points round-trip between scene and display space, the first and last hittable scene points land
-inside the display's half-open bounds, and malformed or out-of-scene points on every edge are refused.
+#2606: as on iOS, XCTest works in DISPLAY space in every orientation: the system-wide AX server turns a rotated context's frames
+onto the display (fl_axctx_orientation, fl_hosted_turn_rect), XCTest turns them into interface space with the app's interface
+orientation, and its synthesized touches are display points normalized by the portrait display size (fl_synth_point). A touch
+is then delivered in the touched context's space (fl_synth_in_scene, fl_synth_delivered).
+MEASURED 12-11 (Mac, iOS 26.5 simulator, ParityLab multitouch canvas): XCTest's pinch rect in landscapeLeft is
+{{99.33, 297}, {252, 280}} and in landscapeRight {{50.67, 297}, {252, 280}}: the scene rect (297, 50.67, 280, 252) on the display.
+Host-only: the header is compiled with the host C compiler; the Objective-C call sites are checked by wiring tests.
 """
 import ctypes
 import math
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parents[4] / 'runtime/arm-display'   # the header's folder
+RUNTIME = HERE.parent
 W, H = 402.0, 874.0
+CHECK_C = (
+    '#include "screen_geometry.h"\n'
+    'int synth(double nx, double ny, double *out) { return fl_synth_point(nx, ny, &out[0], &out[1]); }\n'
+    'void d2s(long o, double *p) { fl_display_to_scene(o, &p[0], &p[1]); }\n'
+    'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n'
+    'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
+    'int panel_level(double level) { return fl_panel_hosted_level(level); }\n'
+    'int on_panel(int rotated, int upper, double level) { return fl_host_on_unrotated_panel(rotated, upper, level); }\n'
+    'void delivered(long o, int s, double dx, double dy, double *p) { fl_synth_delivered(o, s, dx, dy, &p[0], &p[1]); }\n'
+    'int axctx(int o, int panel) { return fl_axctx_orientation(o, panel); }\n'
+    'void turn(long o, int to_display, int point, double *r) { fl_hosted_turn_rect(o, to_display, point, &r[0], &r[1], &r[2], &r[3]); }\n'
+    'long iface(long d) { return fl_interface_for_device(d); }\n'
+    'unsigned axreq(double x, double y) { return fl_axctx_request_context(x, y); }\n'
+    'int axans(int rc, unsigned asked, unsigned got, int o) { return fl_axctx_answer_orientation(rc, asked, got, o); }\n'
+    'int logdue(unsigned long long n) { return fl_log_due(n); }\n'
+    'int recorddue(unsigned long long n) { return fl_record_due(n); }\n')
 
 
-class SynthPoint(unittest.TestCase):
+def build(cls, prefix):
+    cls.tmp = tempfile.TemporaryDirectory(prefix=prefix)
+    src = Path(cls.tmp.name) / 'check.c'
+    src.write_text(CHECK_C)
+    lib = Path(cls.tmp.name) / 'check.so'
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
+                    str(src), '-o', str(lib)], check=True)
+    cls.lib = ctypes.CDLL(str(lib))
+    P = ctypes.POINTER(ctypes.c_double)
+    cls.lib.synth.argtypes = [ctypes.c_double, ctypes.c_double, P]
+    for f in (cls.lib.d2s, cls.lib.s2d):
+        f.argtypes = [ctypes.c_long, P]
+    cls.lib.in_scene.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_int]
+    cls.lib.panel_level.argtypes = [ctypes.c_double]
+    cls.lib.on_panel.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double]
+    cls.lib.delivered.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_double, ctypes.c_double, P]
+    cls.lib.axctx.argtypes = [ctypes.c_int, ctypes.c_int]
+    cls.lib.turn.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_int, P]
+    cls.lib.iface.argtypes = [ctypes.c_long]
+    cls.lib.iface.restype = ctypes.c_long
+    cls.lib.axreq.argtypes = [ctypes.c_double, ctypes.c_double]
+    cls.lib.axreq.restype = ctypes.c_uint
+    cls.lib.axans.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_int]
+    cls.lib.logdue.argtypes = [ctypes.c_ulonglong]
+    cls.lib.recorddue.argtypes = [ctypes.c_ulonglong]
+
+
+class Lib(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='synth-point-')
-        src = Path(cls.tmp.name) / 'check.c'
-        src.write_text('#include "screen_geometry.h"\n'
-                       'int synth(long o, double nx, double ny, double *out) {\n'
-                       '  return fl_synth_point(o, nx, ny, &out[0], &out[1], &out[2], &out[3]); }\n'
-                       'void d2s(long o, double *p) { fl_display_to_scene(o, &p[0], &p[1]); }\n'
-                       'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n')
-        lib = Path(cls.tmp.name) / 'check.so'
-        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
-                        str(src), '-o', str(lib)], check=True)
-        cls.lib = ctypes.CDLL(str(lib))
-        cls.lib.synth.argtypes = [ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
-        for f in (cls.lib.d2s, cls.lib.s2d):
-            f.argtypes = [ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
+        build(cls, 'synth-')
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def synth(self, o, sx, sy):
-        """sx, sy in scene points; XCTest normalizes them by the portrait display size."""
-        out = (ctypes.c_double * 4)()
-        rc = self.lib.synth(o, sx / W, sy / H, out)
-        return rc, tuple(out)
+    def s2d(self, o, x, y):
+        p = (ctypes.c_double * 2)(x, y)
+        self.lib.s2d(o, p)
+        return p[0], p[1]
+
+    def d2s(self, o, x, y):
+        p = (ctypes.c_double * 2)(x, y)
+        self.lib.d2s(o, p)
+        return p[0], p[1]
+
+    def synth(self, dx, dy):
+        """dx, dy in display points; XCTest normalizes them by the portrait display size"""
+        out = (ctypes.c_double * 2)()
+        rc = self.lib.synth(dx / W, dy / H, out)
+        return rc, (out[0], out[1])
+
+    def turn(self, o, to_display, point, r):
+        a = (ctypes.c_double * 4)(*r)
+        self.lib.turn(o, to_display, point, a)
+        return tuple(a)
 
     @staticmethod
     def scene_size(o):
-        return (H, W) if o >= 3 else (W, H)
+        return (H, W) if o in (3, 4) else (W, H)
 
-    def assert_in_display(self, dx, dy):
-        self.assertTrue(0 <= dx < W and 0 <= dy < H, (dx, dy))
 
-    def test_interior_round_trip_all_orientations(self):
-        for o in (1, 2, 3, 4):
+class SynthPoint(Lib):
+    def test_a_display_point_is_the_point_in_every_orientation(self):
+        for dx, dy in ((W / 2, H / 2), (10, 20), (W - 10, H - 20), (37.5, H - 3.25), (0, 0)):
+            rc, got = self.synth(dx, dy)
+            self.assertEqual(rc, 0, (dx, dy))
+            self.assertAlmostEqual(got[0], dx, places=6)
+            self.assertAlmostEqual(got[1], dy, places=6)
+
+    def test_edges_are_pinned_inside_the_display(self):
+        for dx, dy in ((W, 0), (0, H), (W, H), (W / 2, H)):
+            rc, (x, y) = self.synth(dx, dy)
+            self.assertEqual(rc, 0, (dx, dy))
+            self.assertTrue(0 <= x < W and 0 <= y < H, (x, y))
+            self.assertLess(abs(x - dx) + abs(y - dy), 0.01)
+
+    def test_points_off_the_display_and_malformed_points_are_refused(self):
+        out = (ctypes.c_double * 2)()
+        for nx, ny in ((1.0001, 0.5), (0.5, 1.0001), (-0.0001, 0.5), (0.5, -0.0001), (2.17, 0.23),
+                       (float('nan'), 0.5), (0.5, float('nan')), (float('inf'), 0.5), (-float('inf'), 0.5)):
+            self.assertEqual(self.lib.synth(nx, ny, out), -1, (nx, ny))
+
+    def test_every_landscape_scene_point_is_a_display_point(self):
+        """the old interface reading took nx up to 2.17 in landscape; on the display every scene point is inside [0,1]^2"""
+        for o in (2, 3, 4):
             sw, sh = self.scene_size(o)
-            for sx, sy in ((sw / 2, sh / 2), (10, 20), (sw - 10, sh - 20), (37.5, sh - 3.25)):
-                rc, (dx, dy, qx, qy) = self.synth(o, sx, sy)
-                self.assertEqual(rc, 0, (o, sx, sy))
-                self.assert_in_display(dx, dy)
-                self.assertAlmostEqual(qx, sx, places=6)
-                self.assertAlmostEqual(qy, sy, places=6)
-                p = (ctypes.c_double * 2)(dx, dy)
-                self.lib.d2s(o, p)
-                self.assertAlmostEqual(p[0], sx, places=6)
-                self.assertAlmostEqual(p[1], sy, places=6)
+            for sx, sy in ((0, 0), (sw, sh), (sw / 2, sh / 2), (800 if o >= 3 else 300, 200)):
+                dx, dy = self.s2d(o, sx, sy)
+                self.assertEqual(self.lib.synth(dx / W, dy / H, (ctypes.c_double * 2)()), 0, (o, sx, sy))
 
-    def test_first_and_last_hittable_points_stay_on_the_display(self):
-        for o in (1, 2, 3, 4):
+
+class HostedConversion(Lib):
+    MAC_SCENE = (297.0, 50.67, 280.0, 252.0)                   # the canvas in the landscape scene (874 x 402)
+    MAC_DISPLAY = {3: (99.33, 297.0, 252.0, 280.0), 4: (50.67, 297.0, 252.0, 280.0)}
+
+    def test_which_contexts_turn(self):
+        for o in (2, 3, 4):
+            self.assertEqual(self.lib.axctx(o, 0), o)          # inside the rotated scene layer
+            self.assertEqual(self.lib.axctx(o, 1), 1)          # the keyboard window on the unrotated panel
+        for o in (1, 0, 5, -1):
+            self.assertEqual(self.lib.axctx(o, 0), 1, o)       # an unrotated composition
+
+    def test_the_canvas_reaches_xctest_where_the_mac_has_it(self):
+        for o, want in self.MAC_DISPLAY.items():
+            got = self.turn(o, 1, 0, self.MAC_SCENE)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, places=2, msg=(o, got))
+            back = self.turn(o, 0, 0, got)                     # 91506: the display rect back into the context
+            for g, w in zip(back, self.MAC_SCENE):
+                self.assertAlmostEqual(g, w, places=6, msg=(o, back))
+
+    def test_points_turn_like_the_scene_layer(self):
+        for o in (2, 3, 4):
             sw, sh = self.scene_size(o)
-            for sx, sy in ((0, 0), (sw, 0), (0, sh), (sw, sh), (sw / 2, 0), (sw / 2, sh), (0, sh / 2), (sw, sh / 2)):
-                rc, (dx, dy, qx, qy) = self.synth(o, sx, sy)
-                self.assertEqual(rc, 0, (o, sx, sy))
-                self.assert_in_display(dx, dy)      # was: landscape-right scene (0,0) -> display (402, 0)
-                self.assertTrue(0 <= qx <= sw and 0 <= qy <= sh, (o, qx, qy))
-                self.assertLess(abs(qx - sx) + abs(qy - sy), 0.01, (o, sx, sy, qx, qy))
+            for sx, sy in ((0, 0), (sw, 0), (sw / 3, sh / 5), (sw, sh)):
+                x, y, _, _ = self.turn(o, 1, 1, (sx, sy, 0, 0))
+                self.assertEqual((round(x, 6), round(y, 6)), tuple(round(v, 6) for v in self.s2d(o, sx, sy)), (o, sx, sy))
+                bx, by, _, _ = self.turn(o, 0, 1, (x, y, 0, 0))
+                self.assertAlmostEqual(bx, sx, places=6)
+                self.assertAlmostEqual(by, sy, places=6)
 
-    def test_points_beyond_the_scene_are_refused_on_every_edge(self):
-        for o in (1, 2, 3, 4):
-            sw, sh = self.scene_size(o)
-            for sx, sy in ((sw + 0.25, sh / 2), (sw / 2, sh + 0.25), (-0.25, sh / 2), (sw / 2, -0.25), (sw + 0.25, sh + 0.25)):
-                rc, _ = self.synth(o, sx, sy)
-                self.assertEqual(rc, -1, (o, sx, sy))   # was: up to half a point accepted past the right and bottom edges
-
-    def test_malformed_points_are_refused(self):
-        out = (ctypes.c_double * 4)()
-        for nx, ny in ((float('nan'), 0.5), (0.5, float('nan')), (float('inf'), 0.5), (0.5, float('inf')), (-float('inf'), 0.5)):
-            for o in (1, 3):
-                self.assertEqual(self.lib.synth(o, nx, ny, out), -1, (o, nx, ny))
-
-    def test_unknown_orientation_is_portrait(self):
-        rc, (dx, dy, qx, qy) = self.synth(9, 100, 200)
-        self.assertEqual((rc, round(dx, 6), round(dy, 6)), (0, 100, 200))
+    def test_a_rect_stays_the_same_rect(self):
+        """two opposite corners of the context's rect are two opposite corners of the display rect"""
+        for o in (2, 3, 4):
+            x, y, w, h = self.turn(o, 1, 0, (10, 20, 30, 40))
+            self.assertEqual((round(w, 6), round(h, 6)), (40, 30) if o >= 3 else (30, 40), o)
+            turned = {tuple(round(v, 6) for v in self.s2d(o, cx, cy)) for cx, cy in ((10, 20), (40, 60))}
+            box = {(round(px, 6), round(py, 6)) for px in (x, x + w) for py in (y, y + h)}
+            self.assertEqual(len(turned & box), 2, (o, turned, box))
 
 
-
-class SynthSpace(unittest.TestCase):
+class SynthSpace(Lib):
     """#1752 follow-up: which space a synthesized touch is delivered in (fl_synth_in_scene, fl_panel_hosted_level). MEASURED
-    4.38.32, Moonlight in landscape right: XCTest's tap at scene (163,233) hit the app's own keyboard window, which DisplayHost
-    hosts on the unrotated panel; it got the scene point, read it as a display point and typed "e"."""
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='synth-space-')
-        src = Path(cls.tmp.name) / 'check.c'
-        src.write_text('#include "screen_geometry.h"\n'
-                       'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
-                       'int panel_level(double level) { return fl_panel_hosted_level(level); }\n'
-                       'int on_panel(int rotated, int upper, double level) { return fl_host_on_unrotated_panel(rotated, upper, level); }\n'
-                       'int synth(long o, double nx, double ny, double *out) {\n'
-                       '  return fl_synth_point(o, nx, ny, &out[0], &out[1], &out[2], &out[3]); }\n'
-                       'void d2s(long o, double *p) { fl_display_to_scene(o, &p[0], &p[1]); }\n')
-        lib = Path(cls.tmp.name) / 'check.so'
-        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
-                        str(src), '-o', str(lib)], check=True)
-        cls.lib = ctypes.CDLL(str(lib))
-        cls.lib.in_scene.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_int]
-        cls.lib.panel_level.argtypes = [ctypes.c_double]
-        cls.lib.on_panel.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double]
-        cls.lib.synth.argtypes = [ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
-        cls.lib.d2s.argtypes = [ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+    4.38.32, Moonlight in landscape right: a tap on the app's own keyboard window (hosted on the unrotated panel) got the scene
+    point, read it as a display point and typed "e"."""
 
     def test_the_scene_pids_contexts_take_scene_points_unless_on_the_unrotated_panel(self):
         for o in (2, 3, 4):
@@ -145,65 +199,35 @@ class SynthSpace(unittest.TestCase):
         for level in (0.0, 1.0, 1000.0, 2000.0, 1e8):
             self.assertEqual(self.lib.on_panel(1, 0, level), 0, level)
 
-    def test_moonlight_key_taps_land_where_the_mac_tapped(self):
-        """each context reads the delivered point in its own host's space: it must name the scene point XCTest asked for"""
+    def test_moonlight_key_taps_land_where_the_app_put_the_keys(self):
+        """XCTest taps the display point of a key: its frame in its context's own space, turned by that context's hosted
+        conversion. The app's window draws in the rotated scene (scene points); its keyboard window is hosted on the unrotated
+        panel, so its own space is the display's. Each context must get back the key's point in its own space."""
         o, pid = 3, 42
-        for sx, sy in ((163.0, 233.0), (163.0, 209.0), (603.0, 291.0)):   # board steps 08, 09, 10 (the Mac: -, -, "j")
+        for sx, sy in ((163.0, 233.0), (163.0, 209.0), (603.0, 291.0)):   # scene points (board steps 08, 09, 10)
             for level in (0.0, 1e7):                                    # the app's window, its keyboard window
-                out = (ctypes.c_double * 4)()
-                self.assertEqual(self.lib.synth(o, sx / W, sy / H, out), 0)
-                panel = self.lib.on_panel(o != 1, 0, level)               # where the compositor hosts that context
-                scene = self.lib.in_scene(o, pid, pid, panel)
-                p = (ctypes.c_double * 2)(*((out[2], out[3]) if scene else (out[0], out[1])))
-                if not panel:
-                    self.assertEqual(scene, 1, level)                    # a turned host: delivered in scene space as is
-                else:
-                    self.lib.d2s(o, p)                                    # the unrotated host reads display points
-                self.assertAlmostEqual(p[0], sx, places=6, msg=level)
-                self.assertAlmostEqual(p[1], sy, places=6, msg=level)
+                panel = self.lib.on_panel(1, 0, level)
+                own = self.s2d(o, sx, sy) if panel else (sx, sy)        # the key's point in the context's own space
+                dx, dy = self.turn(self.lib.axctx(o, panel), 1, 1, (own[0], own[1], 0, 0))[:2]   # what XCTest taps
+                self.assertEqual((round(dx, 6), round(dy, 6)), tuple(round(v, 6) for v in self.s2d(o, sx, sy)), level)
+                rc, hit = self.synth(dx, dy)
+                self.assertEqual(rc, 0)
+                p = (ctypes.c_double * 2)()
+                self.lib.delivered(o, self.lib.in_scene(o, pid, pid, panel), hit[0], hit[1], p)
+                self.assertAlmostEqual(p[0], own[0], places=6, msg=level)
+                self.assertAlmostEqual(p[1], own[1], places=6, msg=level)
 
 
-INJECTOR = HERE.parent / 'arm-iohid-transport/iohid_touch_injector.m'
+INJECTOR = RUNTIME / 'arm-iohid-transport/iohid_touch_injector.m'
 
 
-class SynthMultiTouch(unittest.TestCase):
-    """parity-ui-g (12-07): XCUITest multi-contact frames (pinch, rotate, two-finger swipe) in a rotated app. Every finger is an
-    XCTest contact in the scene's interface space normalized by the portrait display size, like a single touch's; the injector
-    read each one as a portrait display point (x*402, y*874) and refused any x or y above 1, which every landscape point past
-    402 wide is. Each finger now goes through fl_synth_point and fl_synth_delivered, in the space fl_synth_in_scene picks for
-    the gesture's context."""
+class SynthMultiTouch(Lib):
+    """XCUITest multi-contact frames (pinch, rotate, two-finger swipe) in a rotated app: every finger is a display point, like a
+    single touch's, delivered in the space fl_synth_in_scene picks for the gesture's context."""
     PID = 42
 
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='synth-multi-')
-        src = Path(cls.tmp.name) / 'check.c'
-        src.write_text('#include "screen_geometry.h"\n'
-                       'int synth(long o, double nx, double ny, double *out) {\n'
-                       '  return fl_synth_point(o, nx, ny, &out[0], &out[1], &out[2], &out[3]); }\n'
-                       'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
-                       'void delivered(long o, int s, double dx, double dy, double *p) { fl_synth_delivered(o, s, dx, dy, &p[0], &p[1]); }\n'
-                       'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n')
-        lib = Path(cls.tmp.name) / 'check.so'
-        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
-                        str(src), '-o', str(lib)], check=True)
-        cls.lib = ctypes.CDLL(str(lib))
-        cls.lib.synth.argtypes = [ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
-        cls.lib.in_scene.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_int]
-        cls.lib.delivered.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
-        cls.lib.s2d.argtypes = [ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    @staticmethod
-    def scene_size(o):
-        return (H, W) if o in (3, 4) else (W, H)
-
     def gestures(self, o):
-        """XCUIElement pinch (two fingers apart from the centre), rotate (two fingers on a circle) and a two-finger swipe across
-        the scene's long side, as frames of scene points"""
+        """XCUIElement pinch, rotate and a two-finger swipe across the scene's long side, as frames of scene points"""
         sw, sh = self.scene_size(o)
         cx, cy = sw / 2, sh / 2
         pinch = [((cx - r, cy), (cx + r, cy)) for r in (20.0, 80.0, 160.0, 0.45 * sw)]
@@ -213,68 +237,272 @@ class SynthMultiTouch(unittest.TestCase):
         return {'pinch': pinch, 'rotate': rotate, 'swipe': swipe}
 
     def deliver(self, o, sx, sy, hit_pid, panel):
-        """one finger as the injector's multi-contact branch handles it: the display point it hit-tests and keeps, and the point
-        its context gets"""
-        out = (ctypes.c_double * 4)()
-        self.assertEqual(self.lib.synth(o, sx / W, sy / H, out), 0, (o, sx, sy))
-        scene = self.lib.in_scene(o, hit_pid, self.PID, panel)
+        """one finger at scene (sx, sy): XCTest sends its display point; the injector hit-tests that and delivers"""
+        dx, dy = self.s2d(o, sx, sy)
+        rc, hit = self.synth(dx, dy)
+        self.assertEqual(rc, 0, (o, sx, sy))
         p = (ctypes.c_double * 2)()
-        self.lib.delivered(o, scene, out[0], out[1], p)
-        return (out[0], out[1]), (p[0], p[1])
+        self.lib.delivered(o, self.lib.in_scene(o, hit_pid, self.PID, panel), hit[0], hit[1], p)
+        return hit, (p[0], p[1]), (dx, dy)
 
     def test_every_finger_of_a_gesture_lands_where_xctest_put_it_in_every_orientation(self):
         for o in (1, 2, 3, 4):
             for name, frames in self.gestures(o).items():
                 for frame in frames:
                     for sx, sy in frame:
-                        want = (ctypes.c_double * 2)(sx, sy)
-                        self.lib.s2d(o, want)
-                        hit, got = self.deliver(o, sx, sy, self.PID, 0)          # the app's own window: scene space
+                        hit, got, want = self.deliver(o, sx, sy, self.PID, 0)    # the app's own window: scene space
                         self.assertAlmostEqual(hit[0], want[0], places=6, msg=(o, name))
                         self.assertAlmostEqual(hit[1], want[1], places=6, msg=(o, name))
                         self.assertAlmostEqual(got[0], sx, places=6, msg=(o, name))
                         self.assertAlmostEqual(got[1], sy, places=6, msg=(o, name))
                         for pid, panel in ((77, 0), (self.PID, 1)):              # a hosted view service; the keyboard panel
-                            _, got = self.deliver(o, sx, sy, pid, panel)
+                            _, got, want = self.deliver(o, sx, sy, pid, panel)
                             self.assertAlmostEqual(got[0], want[0], places=6, msg=(o, name, pid, panel))
                             self.assertAlmostEqual(got[1], want[1], places=6, msg=(o, name, pid, panel))
 
     def test_a_pinch_keeps_its_span_and_axis_in_the_scene(self):
-        """a recognizer reads the fingers' distance and angle: in landscape a horizontal pinch must stay horizontal and keep
-        its span (the old portrait reading squeezed an 874-wide span into 402 or refused it)"""
         for o in (3, 4):
             for a, b in self.gestures(o)['pinch']:
-                _, pa = self.deliver(o, *a, self.PID, 0)
-                _, pb = self.deliver(o, *b, self.PID, 0)
+                _, pa, _ = self.deliver(o, *a, self.PID, 0)
+                _, pb, _ = self.deliver(o, *b, self.PID, 0)
                 self.assertAlmostEqual(abs(pb[0] - pa[0]), abs(b[0] - a[0]), places=6, msg=o)
                 self.assertAlmostEqual(pb[1] - pa[1], 0.0, places=6, msg=o)
 
-    def test_landscape_fingers_past_the_portrait_width_are_taken(self):
-        out = (ctypes.c_double * 4)()
-        for o in (3, 4):
-            self.assertEqual(self.lib.synth(o, 800 / W, 200 / H, out), 0, o)     # nx 1.99: the landscape right half
-            self.assertEqual(self.lib.synth(o, H / W, W / H, out), 0, o)         # the far corner of the landscape scene
-            self.assertEqual(self.lib.synth(o, 200 / W, 403 / H, out), -1, o)    # below the landscape scene: refused
-        for o in (1, 2):
-            self.assertEqual(self.lib.synth(o, 800 / W, 200 / H, out), -1, o)    # beyond a portrait scene: refused
-
-    def test_the_injector_maps_every_finger_as_a_single_contact(self):
-        """the multi-contact branch of cv_iohid_touch_injector_dispatch_decoded uses the same calls (the .m needs the Apple
-        frameworks, so it is not built on the host)"""
+    def test_the_injector_reads_display_points(self):
+        """cv_iohid_touch_injector_dispatch_decoded (the .m needs the Apple frameworks, so it is not built on the host)"""
         src = INJECTOR.read_text()
         start = src.index('if(count>1||synth_multi){')
         multi, single = src[start:src.index('if(count==1)source=', start)], src[src.index('if(count==1)source=', start):]
-        self.assertFalse('x<0||x>1||y<0||y>1' in multi, 'a finger past the portrait width is refused')
-        self.assertFalse('x*=FL_SCREEN_PT_W' in multi, 'a finger is read as a portrait display point')
-        self.assertIn('fl_synth_point(orientation,x,y,&x,&y,&sx,&sy)', multi)
+        self.assertNotIn('LINUX_DISPLAY_SYNTH_ROTATED', src)
+        self.assertIn('long orientation=scene_orientation();', src)
+        self.assertIn('if(fl_synth_point(x,y,&x,&y)){error=ERANGE;goto done;}', multi)
+        self.assertIn('if(fl_synth_point(x,y,&x,&y)){error=ERANGE;goto done;}', single)
         self.assertIn('fl_synth_in_scene(orientation,route.pid,rotated_pid,panel)', multi)
         self.assertIn('fl_synth_delivered(orientation,in_scene,rx[k],ry[k],&f[k].x,&f[k].y)', multi)
         self.assertLess(multi.index('error=router(f[d].x,f[d].y,0,0,&contact)'), multi.index('fl_synth_delivered('))  # hit-test display
         self.assertIn('fl_synth_delivered(orientation,in_scene,x,y,&deliver_x,&deliver_y)', single)
-        # a finger keeps its display point (a later lift is mapped like a live finger), and the offset is added after the mapping
         self.assertIn('synth_finger[sl].x=rx[k];synth_finger[sl].y=ry[k]', multi)
         self.assertLess(multi.index('fl_synth_delivered(orientation,in_scene,rx[k]'), multi.index('f[k].x+=route.dx'))
-        self.assertIn('synth_finger[0].x=x;synth_finger[0].y=y', single)          # slot 0 lifts where the single contact was
+        self.assertIn('synth_finger[0].x=x;synth_finger[0].y=y', single)
+
+
+AXSW = (RUNTIME / 'demoapp-launch/ax_systemwide.m').read_text()
+GCA = (RUNTIME / 'arm-genuine-ca/genuine_ca_output.m').read_text()
+LISTENER = (RUNTIME / 'arm-uis-initialization/listener.m').read_text()
+HOST_SCENE = (RUNTIME / 'arm-frontboard-provider/host_scene.m').read_text()
+
+
+class DisplaySpaceWiring(unittest.TestCase):
+    """#2606: the Objective-C call sites of the display-space contract"""
+
+    def test_the_ax_server_turns_each_context_by_what_displayhost_names(self):
+        conv = AXSW[AXSW.index('static id fl_axsw_hosted_conversion'):AXSW.index('// A bounded check of the per-pid path')]
+        self.assertIn('fl_axsw_context_orientation(items.count >= 2 ? items[1] : nil)', conv)
+        self.assertIn('fl_hosted_turn_rect(orientation, attr == 91503 || attr == 91505, point, &x, &y, &w, &h)', conv)
+        self.assertIn('return fl_axctx_answer_orientation(rc, (uint32_t)c, r.context, r.orientation);', AXSW)
+        self.assertIn('#define FL_AXCTX_MAGIC 0x43484146u', AXSW)
+        self.assertIn('#define CV_AXCTX_MAGIC 0x43484146u', GCA)
+        self.assertIn('int32_t orientation; };', AXSW)
+        self.assertIn('int32_t orientation;};', GCA)
+
+    def test_displayhost_names_the_contexts_of_the_bound_composition(self):
+        self.assertIn('CALayer *dest=container;cvHostedBuilt[cvHostedBuiltN++]=ids[order[k]];', GCA)
+        self.assertIn('cvHostedBuiltOrient=container!=root?(int)geometry.interface_orientation:1;', GCA)
+        self.assertIn('cvHostedBuiltN=0;cvHostedBuiltOrient=1;cvPanelPublishBuilt();', GCA)   # the next child starts empty
+        self.assertIn('fl_axctx_orientation(cvHostedBoundOrient,cv_gca_context_on_unrotated_panel_locked(context))', GCA)
+        server = GCA[GCA.index('static void *cv_axhit_main'):GCA.index('static void cv_axhit_start_once')]
+        self.assertIn('a.rc=ctx?cv_gca_context_orientation(ctx,&a.orientation):EINVAL;', server)
+        self.assertIn('uint32_t ctx=fl_axctx_request_context(q.x,q.y);', server)   # SEC-2618 F4: the tested helper
+        # the AX hit server no longer guesses interface points (parityfix-B r14): the points are display points now
+        self.assertNotIn('cv_axhit_interface_point', GCA)
+        self.assertNotIn('LINUX_DISPLAY_AX_HIT_INTERFACE', GCA)
+
+    def test_testmanagerd_reads_the_interface_orientation(self):
+        self.assertIn('@"com.apple.frontboard.orientation-observer"];', LISTENER)
+        self.assertIn('[r isEqualToString:@"com.apple.frontboard.orientation-observer"]&&[owner acceptedOrientationObserver:connection]',
+                      LISTENER)
+        accept = LISTENER[LISTENER.index('- (BOOL)acceptedOrientationObserver:(id)connection {'):]
+        self.assertIn('NSClassFromString(@"FBSOrientationServiceSpecification")', accept)
+        self.assertIn('[c setInterface:interface];[c setInterfaceTarget:target];[c setQueue:queue];', accept)
+        self.assertIn('[genuine mutableCopy]', accept)                  # ManualSession domain: AfterHandshake, as configureOpenConnection:
+        self.assertIn('[interface setClientMessagingExpectation:1];', accept)
+        self.assertIn('- (void)requestActiveOrientationCompletion:(void (^)(id, NSError *))completion {', LISTENER)
+        # every method of FBSOrientationServiceServerInterface (read from FrontBoardServices' protocol metadata; BoardServices
+        # traps on a target that lacks one), each completion with (update, error)
+        self.assertIn('- (id)requestActiveOrientation {', LISTENER)
+        self.assertIn('- (void)registerOrientationInterest:(NSNumber *)interest completion:(void (^)(id, NSError *))completion {', LISTENER)
+        self.assertEqual(LISTENER.count('completion(arm_uis_orientation_update(o), nil);'), 2)
+        self.assertIn('[remote activeOrientationDidUpdate:update]', LISTENER)
+        self.assertIn('long live = atomic_load(&cv_live_scene_orientation);', LISTENER)
+        self.assertIn('if (!error && want && cv_uis_orientation_changed) cv_uis_orientation_changed(want);', HOST_SCENE)
+
+    def test_the_orientation_observer_is_read_only_and_bounded(self):
+        # security read #2606: a client learns the interface orientation and sets nothing; its interest value is only logged
+        # as a number; live connections are capped; every answer is an orientation from 1 to 4
+        target = LISTENER[LISTENER.index('@implementation ArmOrientationObserverTarget'):]
+        target = target[:target.index('@end')]
+        self.assertEqual(target.count('\n- ('), 3)                       # the three server methods, no setter
+        self.assertNotIn('interest.description', LISTENER)
+        self.assertIn('[interest isKindOfClass:[NSNumber class]] ? interest.longLongValue : -1', target)
+        accept = LISTENER[LISTENER.index('- (BOOL)acceptedOrientationObserver:(id)connection {'):]
+        # SEC-2618 F2: the count and the reservation are one critical section, before any setup
+        self.assertIn('live=armOrientationConnections.count+armOrientationReserved;reserved=live<ARM_ORIENTATION_OBSERVER_MAX;\n'
+                      '        if(reserved)armOrientationReserved++;', accept)
+        self.assertLess(accept.index('if(reserved)armOrientationReserved++;'), accept.index('configureConnection:^'))
+        self.assertIn('if(held)armOrientationReserved--;', accept)                     # given back when setup fails
+        close = LISTENER[LISTENER.index('- (void)close {'):]
+        close = close[:close.index('\n}\n')]
+        self.assertIn('[armOrientationConnections removeAllObjects];}\n      for(id c in obs)[c invalidate];', close)
+        # SEC-2618 F3: every per-request line is bounded, and refusals are counted, not recorded one by one
+        lines = [x for x in target.splitlines() if 'fprintf(stderr, "frostline-orientation-observer' in x]
+        self.assertEqual(len(lines), 3)
+        for x in lines:
+            self.assertIn('if (arm_uis_orientation_log_due()) fprintf(', x)
+        # SEC-2618 delta R2: the refusal and connection records only at 1, 10, 100, ... (record: keeps 32 events in all)
+        self.assertIn('if(fl_record_due(refused))[self record:@{@"event":@"orientation-observer-refused"', accept)
+        self.assertIn('if(fl_record_due(connections))[self record:@{@"event":@"orientation-observer-connection"', accept)
+        method = accept[:accept.index('\n- (BOOL)acceptedDaemonApplicationSupport:')]
+        self.assertEqual(method.count('[self record:'), 2)
+        self.assertIn('#define ARM_ORIENTATION_OBSERVER_MAX 8', LISTENER)
+        self.assertIn('if (live >= 1 && live <= 4) return live;', LISTENER)
+        self.assertIn("return (e && e[0] >= '1' && e[0] <= '4' && !e[1]) ? e[0] - '0' : 1;", LISTENER)
+
+
+class AxContextRequest(Lib):
+    """SEC-2618 F4: the context-orientation request's check (DisplayHost) and the answer's clamp (the AX server)"""
+
+    def test_only_an_integer_context_with_y_zero_is_asked(self):
+        for x, y, want in ((1, 0, 1), (5, 0, 5), (4294967295.0, 0, 4294967295), (5, -0.0, 5),
+                           (0, 0, 0), (-1, 0, 0), (1.5, 0, 0), (4294967296.0, 0, 0), (math.nan, 0, 0),
+                           (math.inf, 0, 0), (-math.inf, 0, 0), (5, 1, 0), (5, math.nan, 0), (5, math.inf, 0)):
+            self.assertEqual(self.lib.axreq(x, y), want, (x, y))
+
+    def test_the_answer_turns_only_for_the_context_asked_and_only_by_1_to_4(self):
+        for rc, asked, got, o, want in ((0, 5, 5, 3, 3), (0, 5, 5, 4, 4), (0, 5, 5, 2, 2), (0, 5, 5, 1, 1),
+                                        (0, 5, 5, 5, 1), (0, 5, 5, 0, 1), (0, 5, 5, -3, 1), (0, 5, 6, 3, 1),
+                                        (2, 5, 5, 3, 1), (110, 5, 5, 3, 1)):
+            self.assertEqual(self.lib.axans(rc, asked, got, o), want, (rc, asked, got, o))
+
+    def test_per_request_lines_are_bounded(self):
+        due = [n for n in range(1, 100001) if self.lib.logdue(n)]
+        self.assertEqual(due, list(range(1, 65)) + [100, 1000, 10000, 100000])
+
+    def test_records_are_rarer_than_lines(self):
+        self.assertEqual([n for n in range(0, 100001) if self.lib.recorddue(n)], [1, 10, 100, 1000, 10000, 100000])
+
+    def test_the_cast_is_never_out_of_range(self):
+        """SEC-2618 delta N1: the request check is built with the float-cast sanitizer, so a request that reaches the uint32_t
+        cast out of range (NaN, the infinities, -1, 2^32) aborts instead of passing by luck on one target"""
+        src = Path(self.tmp.name) / 'cast.c'
+        src.write_text('#include "screen_geometry.h"\n#include <math.h>\n'
+                       'int main(void) { const double x[] = {NAN, INFINITY, -INFINITY, -1, 0, 0.5, 1.5, 4294967296.0, 1e300, -1e300,'
+                       ' 4294967295.0, 1, 5};\n'
+                       ' unsigned long long sum = 0; for (unsigned i = 0; i < sizeof x / sizeof x[0]; i++) sum += fl_axctx_request_context(x[i], 0);\n'
+                       ' return sum == 4294967295ULL + 1 + 5 ? 0 : 3; }\n')
+        exe = Path(self.tmp.name) / 'cast'
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-O1', '-fsanitize=float-cast-overflow', '-fno-sanitize-recover=all',
+                        '-I', str(HERE), str(src), '-o', str(exe), '-lm'], check=True)
+        run = subprocess.run([str(exe)], capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stderr), (0, ''))
+
+
+class AxHitServer(unittest.TestCase):
+    """SEC-2618 F1: DisplayHost's AX hit server (genuine_ca_output.m, the real loop compiled on the host with stub lookups) is one
+    thread for every client. A client that sends part of a request, or never reads its answers, must not block the others:
+    since #2606 every XCTest hosted conversion asks it."""
+
+    @classmethod
+    def setUpClass(cls):
+        start = GCA.index('#define CV_AXHIT_MAGIC')
+        loop = GCA[start:GCA.index('static void cv_axhit_start_once')]
+        cls.tmp = tempfile.TemporaryDirectory(prefix='axhit-', dir='/tmp')   # a short socket path (sun_path is 108 bytes)
+        src = Path(cls.tmp.name) / 'axhit.c'
+        src.write_text(
+            '#define _GNU_SOURCE\n#include <errno.h>\n#include <math.h>\n#include <poll.h>\n#include <pthread.h>\n'
+            '#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n#include <sys/socket.h>\n#include <time.h>\n'
+            '#include <unistd.h>\n#include "screen_geometry.h"\n'
+            '#define fprintf(...) ((void)0)\ntypedef unsigned long NSUInteger;\n#define CVGCAOwnedPortraitMaxLayers 64\n'
+            'static int cv_gca_hit_test(double x, double y, uint32_t *c, int *pid) { (void)x; (void)y; *c = 7; *pid = 42; return 0; }\n'
+            + loop +
+            'static int cv_gca_context_orientation(uint32_t c, int *o) { if (c == 5) { *o = 3; return 0; } return ENOENT; }\n'
+            'int t_start(int fd) { pthread_t t; int rc = pthread_create(&t, NULL, cv_axhit_main, (void *)(intptr_t)fd);'
+            ' if (!rc) pthread_detach(t); return rc; }\n')
+        lib = Path(cls.tmp.name) / 'axhit.so'
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-shared', '-fPIC', '-w', '-I', str(HERE), str(src), '-o', str(lib),
+                        '-lm', '-lpthread'], check=True)
+        cls.lib = ctypes.CDLL(str(lib))
+        cls.path = str(Path(cls.tmp.name) / 's')
+        cls.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        cls.listener.bind(cls.path)
+        cls.listener.listen(8)
+        assert cls.lib.t_start(cls.listener.fileno()) == 0
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()   # the server thread stays in poll on the listener; the process exit ends it
+
+    def client(self):
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.settimeout(2.0)
+        c.connect(self.path)
+        self.addCleanup(c.close)
+        return c
+
+    def ask(self, c, magic, x, y, seq=1):
+        c.sendall(struct.pack('=IIdd', magic, seq, x, y))
+        got = b''
+        while len(got) < 24:
+            part = c.recv(24 - len(got))
+            self.assertTrue(part, 'the server closed the connection')
+            got += part
+        return struct.unpack('=IIiIii', got)
+
+    def test_answers(self):
+        c = self.client()
+        self.assertEqual(self.ask(c, 0x54484146, 10.0, 20.0), (0x54484146, 1, 0, 7, 42, 0))   # hit test
+        self.assertEqual(self.ask(c, 0x43484146, 5.0, 0.0, 2), (0x43484146, 2, 0, 5, 0, 3))   # context orientation
+        self.assertEqual(self.ask(c, 0x43484146, 9.0, 0.0, 3)[2], 2)                           # ENOENT
+        self.assertEqual(self.ask(c, 0x43484146, math.nan, 0.0, 4)[2:6], (22, 0, 0, 1))         # EINVAL, identity
+
+    def test_a_client_that_sends_part_of_a_request_does_not_block_another(self):
+        stalled = self.client()
+        stalled.sendall(b'FAH')
+        time.sleep(0.1)   # the server is reading the stalled request now
+        t0 = time.monotonic()
+        self.assertEqual(self.ask(self.client(), 0x43484146, 5.0, 0.0)[2:6], (0, 5, 0, 3))
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(stalled.recv(1), b'')   # and the stalled client was closed
+
+    def test_stalls_do_not_add_up_past_the_ax_servers_patience(self):
+        """SEC-2618 delta R1: clients are served one after another, so stalls add up. A blocker holds the server while six more
+        clients send part of a request and a good client asks; the good one is served after all six stalls, and must still be
+        answered well inside the AX server's 1 s patience (fl_axhit_io)."""
+        time.sleep(0.3)   # the earlier tests' clients are closed and dropped
+        blocker, *stallers = [self.client() for _ in range(7)]
+        good = self.client()
+        time.sleep(0.3)   # all eight accepted, in this order
+        blocker.sendall(b'FAH')
+        time.sleep(0.01)  # the server is reading the blocker's request now
+        for s in stallers:
+            s.sendall(b'FAH')
+        t0 = time.monotonic()
+        self.assertEqual(self.ask(good, 0x43484146, 5.0, 0.0)[2:6], (0, 5, 0, 3))
+        self.assertLess(time.monotonic() - t0, 0.8)
+
+    def test_a_client_that_never_reads_its_answers_does_not_block_another(self):
+        flood = self.client()
+        flood.setblocking(False)
+        sent = 0
+        try:
+            while sent < 20000:
+                flood.send(struct.pack('=IIdd', 0x54484146, sent, 1.0, 1.0))
+                sent += 1
+        except BlockingIOError:
+            pass
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        self.assertEqual(self.ask(self.client(), 0x54484146, 10.0, 20.0)[2:5], (0, 7, 42))
+        self.assertLess(time.monotonic() - t0, 1.5)
 
 
 class DeviceInterface(unittest.TestCase):

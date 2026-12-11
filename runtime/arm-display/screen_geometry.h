@@ -10,6 +10,7 @@
  * Profiles: canon/stack/devices/<id>.json. */
 #ifndef FROSTLINE_SCREEN_GEOMETRY_H
 #define FROSTLINE_SCREEN_GEOMETRY_H
+#include <stdint.h>
 #include <stdlib.h>
 /* Strict "A,B" parser: two decimal numbers (digits, at most one '.' each, no sign, no spaces). 1 = parsed. */
 static inline int fl__screen_pair(const char *e, double *a, double *b) {
@@ -127,27 +128,30 @@ static inline void fl_scene_to_display(long orientation, double *x, double *y) {
     default: break;
     }
 }
-/* An XCTest digitizer point (normalized by the PORTRAIT display size, in the scene's interface space) to a display point for
- * the hit test and the same point in scene space for delivery. The scene point must lie in [0,sw] x [0,sh] (no slack: an
- * out-of-scene point is refused, returns -1). Both results are then pinned inside the display's half-open bounds
- * [0,W) x [0,H) (a scene edge point maps onto the display edge W or H, which no hit test covers), and the scene point is
- * re-derived from the pinned display point, so both name the same place. */
+/* #2606: a hosted context's point or rect turned between its own (scene) space and the display (to_display) by the orientation
+ * the context is drawn at (fl_axctx_orientation): the AX hosted conversions 91503..91506. A rect keeps its two corners, so it
+ * stays the same rect on the display (width and height swap for a quarter turn). */
+static inline void fl_hosted_turn_rect(long orientation, int to_display, int point, double *x, double *y, double *w, double *h) {
+    double x0 = *x, y0 = *y, x1 = *x + (point ? 0 : *w), y1 = *y + (point ? 0 : *h);
+    if (to_display) { fl_scene_to_display(orientation, &x0, &y0); fl_scene_to_display(orientation, &x1, &y1); }
+    else { fl_display_to_scene(orientation, &x0, &y0); fl_display_to_scene(orientation, &x1, &y1); }
+    *x = x0 < x1 ? x0 : x1; *y = y0 < y1 ? y0 : y1;
+    if (!point) { *w = x1 > x0 ? x1 - x0 : x0 - x1; *h = y1 > y0 ? y1 - y0 : y0 - y1; }
+    else { *x = x0; *y = y0; }
+}
+/* An XCTest digitizer point (normalized by the PORTRAIT display size) to the display point that is hit-tested and kept for a
+ * lift. #2606: XCTest's points are DISPLAY points in every orientation, as on iOS (the hosted conversions turn each context's
+ * frames onto the display, ax_systemwide.m, and XCTest reads the real interface orientation, listener.m); MEASURED 12-11 Mac
+ * simulator, ParityLab canvas in landscapeLeft: the pinch rect {{99.33, 297}, {252, 280}} lies in display space. A point outside
+ * [0,1] x [0,1] is refused (-1); an edge point is pinned inside the display's half-open bounds [0,W) x [0,H), which is what
+ * the hit test covers. */
 #define FL_SYNTH_EDGE_INSET (1.0 / 1024.0)
-static inline int fl_synth_point(long orientation, double nx, double ny, double *display_x, double *display_y,
-                                 double *scene_x, double *scene_y) {
-    if (orientation < 1 || orientation > 4) orientation = 1;
-    double sw = orientation >= 3 ? FL_SCREEN_PT_H : FL_SCREEN_PT_W, sh = orientation >= 3 ? FL_SCREEN_PT_W : FL_SCREEN_PT_H;
-    if (!(nx == nx) || !(ny == ny) || nx < 0 || ny < 0) return -1;   /* NaN (fails every comparison) or negative */
+static inline int fl_synth_point(double nx, double ny, double *display_x, double *display_y) {
+    if (!(nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1)) return -1;   /* NaN fails every comparison; infinite or outside */
     double x = nx * FL_SCREEN_PT_W, y = ny * FL_SCREEN_PT_H;
-    if (!(x <= sw) || !(y <= sh)) return -1;                          /* beyond the scene, or infinite */
-    fl_scene_to_display(orientation, &x, &y);
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
     if (x > FL_SCREEN_PT_W - FL_SYNTH_EDGE_INSET) x = FL_SCREEN_PT_W - FL_SYNTH_EDGE_INSET;
     if (y > FL_SCREEN_PT_H - FL_SYNTH_EDGE_INSET) y = FL_SCREEN_PT_H - FL_SYNTH_EDGE_INSET;
     *display_x = x; *display_y = y;
-    fl_display_to_scene(orientation, &x, &y);
-    *scene_x = x; *scene_y = y;
     return 0;
 }
 /* #1752: the keyboard window's context (UIWindowLevel 1e7; band, as %g prints it) is hosted on DisplayHost's UNROTATED panel in
@@ -162,6 +166,37 @@ static inline int fl_panel_hosted_level(double level) {
 static inline int fl_host_on_unrotated_panel(int rotated, int above_overlay_pass, double level) {
     return rotated && !above_overlay_pass && fl_panel_hosted_level(level);
 }
+/* #2606: the orientation a hosted context is drawn at, for the AX hosted conversions (genuine_ca_output.m, ax_systemwide.m): a
+ * context inside the rotated scene layer is turned by the composition's interface orientation; one on the unrotated panel (the
+ * keyboard window) and every context of an unrotated composition are not (1). */
+static inline int fl_axctx_orientation(int composition_orientation, int on_unrotated_panel) {
+    return on_unrotated_panel || composition_orientation < 2 || composition_orientation > 4 ? 1 : composition_orientation;
+}
+/* #2606: the context id a context-orientation request {x = the context id, y = 0} names (genuine_ca_output.m's AX
+ * hit server): an integer 1..UINT32_MAX with y == 0, else 0 (the server answers EINVAL). The range is checked before the cast,
+ * so NaN, the infinities and out-of-range values never reach it. */
+static inline uint32_t fl_axctx_request_context(double x, double y) {
+    if (!(y == 0) || !(x >= 1 && x <= 4294967295.0)) return 0;
+    uint32_t context = (uint32_t)x;
+    return (double)context == x ? context : 0;
+}
+/* The orientation the system-wide AX server turns a hosted conversion by (ax_systemwide.m): DisplayHost's answer when the
+ * transport worked, it answered for the context asked and the orientation is 1..4; anything else is 1 (the identity). */
+static inline int fl_axctx_answer_orientation(int rc, uint32_t asked, uint32_t answered, int orientation) {
+    return !rc && answered == asked && orientation >= 1 && orientation <= 4 ? orientation : 1;
+}
+/* Records into a small shared buffer (listener.m record:, 32 events in all) are rarer still: 1, 10, 100, ... */
+static inline int fl_record_due(unsigned long long n) {
+    if (!n) return 0;
+    while (n % 10 == 0) n /= 10;
+    return n == 1;
+}
+/* Bounded logging for per-request lines (the AX hit server, the orientation observer): the first 64, then 100, 1000, ... */
+static inline int fl_log_due(unsigned long long n) {
+    if (n <= 64) return 1;
+    while (n >= 10 && n % 10 == 0) n /= 10;
+    return n == 1;
+}
 /* Which space a synthesized (XCTest) touch is delivered in: 1 = the rotated scene's interface space, 0 = display points.
  * A context of the rotated scene's own process takes scene points only when it is drawn inside the rotated scene layer; a
  * context hosted on the unrotated panel (the keyboard window, see above) is in display space, like a hosted view service's
@@ -172,8 +207,8 @@ static inline int fl_synth_in_scene(long orientation, long hit_pid, long scene_p
 }
 /* The point a synthesized contact is delivered at, from its display point (fl_synth_point's, pinned): the scene point when the
  * touched context takes scene space (fl_synth_in_scene), else the display point. One contact and every finger of a multi-contact
- * frame (XCUIElement pinch, rotate, two-finger swipe: parity-ui-g 12-07, they were read as portrait display points) go through
- * fl_synth_point and this, so a gesture's fingers and a tap at the same place land on the same point. */
+ * frame (XCUIElement pinch, rotate, two-finger swipe) go through fl_synth_point and this, so a gesture's fingers and a tap at the
+ * same place land on the same point. */
 static inline void fl_synth_delivered(long orientation, int in_scene, double display_x, double display_y, double *x, double *y) {
     *x = display_x; *y = display_y;
     if (in_scene) fl_display_to_scene(orientation, x, y);
