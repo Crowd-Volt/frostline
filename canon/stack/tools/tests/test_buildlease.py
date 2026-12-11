@@ -569,24 +569,35 @@ class Client(unittest.TestCase):
                 ends.append(t)
                 return mine
 
-            def free_memory() -> None:
-                state["available"] = 30 * GIB
+            def tell(why: str) -> None:
+                # The memory comes free once the build was told it waits for it, not on a clock: a 0.5 s timer fired before a slow first
+                # ask on a loaded check, the build was granted at once and never told (density-5 12-11, a RERUN-PASSED in #2608's check)
+                told.append(why)
+                if "needs 20 GiB free" in why:
+                    state["available"] = 30 * GIB
 
-            timer = threading.Timer(0.5, free_memory)
-            timer.start()
             lease = BB.Lease()
-            with (
-                mock.patch.object(proto, "connect", connect),
-                mock.patch.object(proto, "send_frame", wraps=proto.send_frame) as sent,
-            ):
-                got = lease.acquire(30, told.append)
-                self.assertEqual(sent.call_args_list[0].args[1]["op"], "build.lease")
-                self.assertEqual(sent.call_args_list[0].args[1]["purpose"], "cache")
-            assert got is not None
-            self.assertEqual(got["state"], "granted")
-            self.assertTrue(any("needs 20 GiB free" in w for w in told))
-            lease.release()
-            ends[0].join(5)
+            try:
+                with (
+                    mock.patch.object(proto, "connect", connect),
+                    mock.patch.object(
+                        proto, "send_frame", wraps=proto.send_frame
+                    ) as sent,
+                ):
+                    got = lease.acquire(30, tell)
+                    self.assertEqual(
+                        sent.call_args_list[0].args[1]["op"], "build.lease"
+                    )
+                    self.assertEqual(sent.call_args_list[0].args[1]["purpose"], "cache")
+                assert got is not None
+                self.assertEqual(got["state"], "granted")
+                self.assertTrue(any("needs 20 GiB free" in w for w in told))
+            finally:
+                # even when an assertion fails: a lease still held kept its worker past this box's teardown, and the worker then
+                # unlinked the next test's lease record (the FileNotFoundError and EOF of the shared-cache test in the same check)
+                lease.release()
+                for t in ends:
+                    t.join(5)
             self.assertFalse(os.path.exists(ARB.BUILD_LEASE))
 
     def test_a_build_that_never_gets_its_memory_ends_with_a_message(self) -> None:
