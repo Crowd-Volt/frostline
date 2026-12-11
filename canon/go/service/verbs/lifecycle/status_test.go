@@ -493,3 +493,49 @@ func TestTheStatusHandlerCarriesTheCaptureState(t *testing.T) {
 		}
 	}
 }
+
+// A device `device pause` stopped answers status with the paused mark and the call that resumes it, in JSON and in its lines; a
+// device it did not stop has no mark.
+func TestStatusMarksAPausedDevice(t *testing.T) {
+	t.Parallel()
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	host := fakeHost{
+		session: func(context.Context, string) (ports.StatusSession, error) {
+			return statusSession(t, ready), nil
+		},
+		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+	}
+	for _, paused := range []bool{true, false} {
+		h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
+		h.Paused = func(_ context.Context, device string) bool { return paused && device == "alice" }
+		c := statusCall(t, "alice", "alice")
+		var out statusOut
+		c.Stdout = &out
+		if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+			t.Fatalf("%v %+v", err, o)
+		}
+		var res struct {
+			Paused *struct {
+				Why  string `json:"why"`
+				Next string `json:"next"`
+			} `json:"paused"`
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(out.String()), &res); err != nil || res.State != "ready" {
+			t.Fatalf("%v %q", err, out.String())
+		}
+		if paused != (res.Paused != nil) || paused && (res.Paused.Next != "frostline --device alice device resume" || res.Paused.Why == "") {
+			t.Fatalf("paused %v: %q", paused, out.String())
+		}
+		out.Reset()
+		c.Output = wire.OutputHuman
+		if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+			t.Fatalf("%v %+v", err, o)
+		}
+		if got := strings.Contains(out.String(), "  Next  frostline --device alice device resume"); got != paused ||
+			strings.Contains(out.String(), "  Paused  ") != paused {
+			t.Fatalf("paused %v: %q", paused, out.String())
+		}
+	}
+}

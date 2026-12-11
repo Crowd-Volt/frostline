@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -105,4 +106,15 @@ func (h *Pause) handle(ctx context.Context, c *service.Request, pause bool) (ser
 		}
 		return []string{m.OK + " " + named + " is running again"}
 	})
+}
+
+// pausedMark is the `paused` field of a device that `device pause` stopped, in its `status` answer and its `device list` row: the
+// same field the background build's own pause fills there (why, until), with the call that starts it again.
+func pausedMark(device string) map[string]any {
+	flag := ""
+	if device != "" {
+		flag = "--device " + lifecycle.ShellQuote(device) + " "
+	}
+	return map[string]any{"why": "device pause: its processes are stopped where they are", "until": nil,
+		"next": "frostline " + flag + "device resume"}
 }

@@ -52,7 +52,10 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	Box func() capability.Box
 	// AppSeen keeps when each registry app was last launched and last shown as unused (unused.go); nil: neither is kept, so an
 	// app is shown as unused but never removed as one.
-	AppSeen    ports.AppSeen
+	AppSeen ports.AppSeen
+	// Paused says whether `device pause` stopped the device's processes, for its `status` and `device list` mark; nil: no
+	// pauser, so nothing is marked. An unreadable unit is not paused.
+	Paused     func(ctx context.Context, device string) bool
 	ServiceUID uint32
 }
 

@@ -298,6 +298,9 @@ func HumanLines(m Marks, answer []byte) []string {
 		}
 		lines = append(lines, "  Device  "+device+" ("+o.str("label")+")")
 	}
+	if paused := o.sub("paused"); paused.truthy("next") { // device pause stopped its processes (the background build's own pause has no next)
+		lines = append(lines, "  Paused  "+paused.str("why"), "  Next  "+paused.str("next"))
+	}
 	budget := o.sub("frame_budget")
 	if budget.truthy("active") || budget.truthy("throttled_ms") {
 		ms, _ := budget.num("throttled_ms")

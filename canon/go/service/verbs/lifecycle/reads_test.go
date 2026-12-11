@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -478,4 +479,58 @@ func deviceOf(row any) string {
 	m, _ := row.(map[string]any)
 	d, _ := m["device"].(string)
 	return d
+}
+
+// A device `device pause` stopped carries the paused mark in its `device list` row, with the call that resumes it, and its human
+// line says so. A running device has none, and an ended one is never asked about.
+func TestDeviceListMarksAPausedDevice(t *testing.T) {
+	t.Parallel()
+	paused := `{"id":"s1","device":"d1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	running := `{"id":"s2","device":"d2","state":"ready","prefix":"/s/dn-bbbbbb/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	ended := `{"id":"s3","device":"d3","state":"ended","prefix":"/s/dn-cccccc/p","t_up":900,"t_end":950}`
+	reads := psReads(t, map[string]string{"d1": paused, "d2": running, "d3": ended})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	var mu sync.Mutex
+	var asked []string
+	reads.Paused = func(_ context.Context, device string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, device)
+		return device == "d1"
+	}
+	h := &Devices{Reads: reads}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{"all":true}`)
+	if out, err := h.Handle(t.Context(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	marks := map[string]any{}
+	for _, row := range reply.Devices {
+		if d, ok := row["device"].(string); ok {
+			marks[d] = row["paused"]
+		}
+	}
+	mark, _ := marks["d1"].(map[string]any)
+	if mark["next"] != "frostline --device d1 device resume" || mark["why"] == nil || marks["d2"] != nil || marks["d3"] != nil {
+		t.Fatalf("marks %v\n%s", marks, buf.String())
+	}
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"d1", "d2"}) {
+		t.Fatalf("asked %v: an ended device is never asked", asked)
+	}
+	lines := strings.Join(deviceLines(map[string]any{"devices": []map[string]any{
+		{"device": "d1", "state": "ready", "app": "A.app", "paused": pausedMark("d1")},
+		{"device": "bgcache", "state": "ready", "paused": map[string]any{"why": "an app is starting", "until": nil}},
+	}}), "\n")
+	if !strings.Contains(lines, "ready (paused)") || strings.Count(lines, "(paused)") != 1 {
+		t.Fatalf("%s", lines)
+	}
 }

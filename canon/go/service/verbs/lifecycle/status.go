@@ -67,6 +67,9 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	body = h.withHostRecords(ctx, c, body)
 	body = h.withTrustedRoots(body, device)
+	if read.Found {
+		body = h.withPaused(ctx, body, device)
+	}
 	webgl := ""
 	if read.Found {
 		body, webgl = h.withWebGL(body, sess.Raw)
@@ -252,4 +255,26 @@ func (h *Status) statusMarks(c *service.Request) status.Marks {
 		return status.UnicodeMarks
 	}
 	return h.Marks(c)
+}
+
+// withPaused adds the `paused` mark of a device that `device pause` stopped: its processes are stopped, so the answer's liveness is
+// of processes that do not run until `device resume`.
+func (h *Status) withPaused(ctx context.Context, body []byte, device string) []byte {
+	if h.Paused == nil || device == bgDevice || device == lsDevice || !h.Paused(ctx, device) {
+		return body
+	}
+	var answer map[string]json.RawMessage
+	if json.Unmarshal(body, &answer) != nil || answer == nil {
+		return body
+	}
+	mark, err := json.Marshal(pausedMark(device))
+	if err != nil {
+		return body
+	}
+	answer["paused"] = mark
+	out, err := json.Marshal(answer)
+	if err != nil {
+		return body
+	}
+	return out
 }
