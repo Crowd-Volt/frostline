@@ -791,24 +791,6 @@
     "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
    }
   },
-  "runtime/arm-tpidrro-kernel/compat/mk_arm32_probe.py": {
-   "offset": {
-    "count": 15,
-    "digest": "70a88b0427090844e40df278d81cae970dfc7be3dbee66eeef5cc50d5efee64a"
-   }
-  },
-  "runtime/arm-tpidrro-kernel/harness/tpidrro_kernel.py": {
-   "offset": {
-    "count": 75,
-    "digest": "eef0c1c3728cafac59257f253fe43fc64ba0878434ac51c097223d4225d2e9b0"
-   }
-  },
-  "runtime/arm-tpidrro-kernel/probe/probe.c": {
-   "offset": {
-    "count": 17,
-    "digest": "1db165c5e23b31f1aee31de6efe455129ef26b2569008de756d8a6f0142bacb0"
-   }
-  },
   "runtime/arm-uis-initialization/initialization.m": {
    "offset": {
     "count": 4,

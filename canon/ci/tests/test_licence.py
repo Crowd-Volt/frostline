@@ -18,7 +18,6 @@ GPL3_SHA256 = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
 LICENCE_TOKEN = re.compile(r'\b(0BSD|CC0|MIT|GPL-2\.0|GPLv2|LGPL[-0-9.]*|MPL-2\.0|Apache-2\.0|BSD-[23]-Clause|ISC)\b')
 HEADER_BYTES = 800
 OTHER_LICENCE_DIRS = {
-    'runtime/arm-tpidrro-kernel/': {'GPL-2.0'},
     'runtime/indium-metal/msl/tests/angle-': {'BSD-3-Clause'},
     'runtime/indium-metal/lab/tests/viewport-origin/': {'0BSD'},
     'runtime/indium-metal/msl/': {'0BSD'},

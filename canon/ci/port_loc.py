@@ -283,7 +283,7 @@ LEDGERS = {'R2 SIZE': 'canon/ci/size_ledger.json', 'R3 SWITCH': 'canon/ci/switch
 GOCX = ROOT / 'canon/go/tools'          # the Go counter's module (go/ast; stdlib only), always this checkout's
 SOURCE = {'.py', '.go', '.c', '.h', '.m', '.mm', '.swift', '.sh', '.cpp', '.cc', '.patch', '.diff'}
 TEST_DIRS = {'tests', 'test', 'testdata', 'servicetest', 'domaintest', 'fake'}
-PRODUCT = re.compile(r'^(canon/go/(?!vendor/|tools/|archtest/)|canon/extensions/|runtime/(?!arm-tpidrro-kernel/harness/)'
+PRODUCT = re.compile(r'^(canon/go/(?!vendor/|tools/|archtest/)|canon/extensions/|runtime/'
                      r'|canon/stack/((tools|runner|runtimes|lifecycle|harness|kit|setup|xct|devices)/|[^/]+$))')
 WIRE = re.compile(r'(^|/)(api/wire|adapters/pyruntime)/')
 ENV = r'((?:FROSTLINE|FL)_[A-Z0-9_]{2,})'
