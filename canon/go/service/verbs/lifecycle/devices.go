@@ -51,7 +51,7 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)
-	var rows []map[string]any
+	var rows, kills []map[string]any
 	for _, s := range all {
 		row := h.deviceRow(s, profiles)
 		if role, ends, _ := c.Holds(s.device()); role != "" {
@@ -59,6 +59,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		}
 		for k, v := range extras[s.key] {
 			row[k] = v
+		}
+		if k := memoryKill(s, row, h.now()); k != nil {
+			kills = append(kills, k)
 		}
 		rows = append(rows, row)
 	}
@@ -72,6 +75,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	res := map[string]any{"ok": true, "devices": nonNil(rows), "host_cpus": cpuText(h.HostCPUs()), "live": live}
 	if len(background) > 0 {
 		res["background"] = background
+	}
+	if len(kills) > 0 { // the plain list has no row for these, so it names them
+		res["memory_kills"] = kills
 	}
 	if args == nil || args.All == nil || !*args.All {
 		var shown []map[string]any
@@ -199,6 +205,9 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 		"internal": dname == bgDevice || dname == lsDevice, "state": shown, "orphaned": !s.alive && !terminal(state), "app": app,
 		"device_type": h.deviceType(s, profiles), "prefix": nilIfEmpty(str(s.doc, "prefix")), "run": nilIfEmpty(str(s.doc, "run")),
 		"profile": profile, "cpu_budget": budget}
+	if terminal(state) && strings.HasPrefix(str(s.doc, "reason"), oomReason) {
+		row["out_of_memory"] = true
+	}
 	if h.Usage != nil {
 		up, _ := s.doc["t_up"].(float64)
 		ended, _ := s.doc["ended"].(float64)
@@ -208,6 +217,54 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 		}
 	}
 	return row
+}
+
+// oomReason begins the reason a session takes when the kernel ended its whole device at a memory ceiling (frostline_runs.OOM_REASON).
+const oomReason = "out of memory:"
+
+// memoryKillFor is how long the plain list names a device the kernel ended at a memory ceiling: a session record stays until the
+// device's next up, and an old kill is not news (--all still marks its row).
+const memoryKillFor = 24 * time.Hour
+
+// memoryKill is what the list says of a device the kernel ended at a memory ceiling in the last memoryKillFor: which, its app, when,
+// and the line to run next; nil for any other row. A session with no end time is named with ended null.
+func memoryKill(s *stored, row map[string]any, now time.Time) map[string]any {
+	if row["out_of_memory"] != true || row["internal"] == true {
+		return nil
+	}
+	ended, _ := s.doc["ended"].(float64)
+	if ended > 0 && now.Sub(time.Unix(int64(ended), 0)) > memoryKillFor {
+		return nil
+	}
+	device, _ := row["device"].(string)
+	app := ""
+	if a, ok := s.doc["app"].(map[string]any); ok {
+		app = strings.TrimSuffix(str(a, "app_name"), ".app") // the added app's name (its .app folder's or --name's)
+	}
+	up := "frostline "
+	if device != "" {
+		up += "--device " + lifecycle.ShellQuote(device) + " "
+	}
+	if pasteable(app) {
+		up += "up " + lifecycle.ShellQuote(app)
+	} else {
+		up += "up APP   (frostline app list shows your apps)"
+	}
+	return map[string]any{"device": nilIfEmpty(device), "app": nilIfEmpty(app), "session": row["session"], "ended": positive(ended),
+		"next": "frostline limits   (your memory), then " + up}
+}
+
+// pasteable says a name may go into a line to paste, quoted: not empty, no control character (a newline would end the line on a
+// terminal, an escape would move it), and no leading hyphen (a command would read it as an option).
+func pasteable(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "-") && !strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+func positive(v float64) any {
+	if v > 0 {
+		return v
+	}
+	return nil
 }
 
 func nilIfEmpty(s string) any {
@@ -367,13 +424,32 @@ func deviceLines(res map[string]any) []string {
 		}
 		app, _ := d["app"].(string)
 		state, _ := d["state"].(string)
+		if d["out_of_memory"] == true {
+			state += " (out of memory)"
+		}
 		rows = append(rows, []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])})
 	}
 	if len(rows) > 1 {
 		lines = append(lines, columns(rows)...)
 	}
-	if nl, ok := res["not_listed"].(string); ok && len(devs) > 0 {
+	if nl, ok := res["not_listed"].(string); ok {
 		lines = append(lines, "  "+nl)
+	}
+	kills, _ := res["memory_kills"].([]map[string]any)
+	for _, k := range kills {
+		name, _ := k["device"].(string)
+		if name == "" {
+			name = "solo"
+		}
+		if app, _ := k["app"].(string); app != "" {
+			q := strconv.QuoteToGraphic(app) // a control character is shown escaped, never sent to the terminal
+			name += " (" + q[1:len(q)-1] + ")"
+		}
+		when := ""
+		if ended, ok := k["ended"].(float64); ok {
+			when = " on " + time.Unix(int64(ended), 0).UTC().Format("2006-01-02 15:04") + " UTC"
+		}
+		lines = append(lines, fmt.Sprintf("  Out of memory: %s was ended by the kernel%s, at its memory ceiling. Next: %s", name, when, k["next"]))
 	}
 	bg, _ := res["background"].([]map[string]any)
 	for _, b := range bg {

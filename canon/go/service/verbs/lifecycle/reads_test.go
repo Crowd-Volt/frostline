@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +135,105 @@ func TestDeviceListCarriesWhatPsToldOfEachLiveDevice(t *testing.T) {
 	}
 	if _, has := reply["leftover"]; has {
 		t.Fatalf("the leftover processes are doctor's: %s", buf.String())
+	}
+}
+
+// A device the kernel ended at a memory ceiling in the last day is named by the plain list, which has no row for it: its app, when,
+// and what to run next, quoted for a shell. --all marks its state. An older kill, a down and another account's device are not named.
+func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
+	const why = `"reason":"out of memory: the kernel ended the whole device at a memory ceiling (frostline limits shows yours)"`
+	doc := func(id, dev, app string, ended int, reason string) string {
+		appField := ""
+		if app != "" {
+			name, _ := json.Marshal(app)
+			appField = `"app":{"app_name":` + string(name) + `},`
+		}
+		return `{"id":"` + id + `","device":"` + dev + `","state":"ended",` + reason + `,` + appField + `"prefix":"/s/dn-` + id +
+			`aaaa/p","t_up":1000,"ended":` + strconv.Itoa(ended) + `,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	}
+	docs := map[string]string{
+		"d1": doc("s1", "d1", "Hello $(id).app", 1090, why),
+		"d2": doc("s2", "d2", "Wiki", 1095, `"reason":"down"`),
+		"d3": doc("s3", "d3", "", 0, why),                // no app, no end time
+		"d4": doc("s4", "d4", "-rf\u001b[2J", 1080, why), // a name a shell or a terminal would act on
+	}
+	now := time.Unix(1100, 0)
+	list := func(args string, at time.Time) map[string]any {
+		reads := psReads(t, docs)
+		reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+		reads.HostCPUs = func() []int { return []int{0} }
+		reads.Now = func() time.Time { return at }
+		var buf bytes.Buffer
+		c := call(&buf)
+		c.Args = decoded(t, "device list", args)
+		if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+			t.Fatalf("%v %v", err, out.Err)
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+			t.Fatalf("%v %s", err, buf.String())
+		}
+		return reply
+	}
+	want := []any{
+		map[string]any{"device": "d1", "app": "Hello $(id)", "session": "s1", "ended": 1090.0,
+			"next": "frostline limits   (your memory), then frostline --device d1 up 'Hello $(id)'"},
+		map[string]any{"device": "d3", "app": nil, "session": "s3", "ended": nil,
+			"next": "frostline limits   (your memory), then frostline --device d3 up APP   (frostline app list shows your apps)"},
+		map[string]any{"device": "d4", "app": "-rf\x1b[2J", "session": "s4", "ended": 1080.0,
+			"next": "frostline limits   (your memory), then frostline --device d4 up APP   (frostline app list shows your apps)"},
+	}
+	byDevice := func(v any) []any {
+		rows, _ := v.([]any)
+		slices.SortFunc(rows, func(a, b any) int {
+			da, _ := a.(map[string]any)["device"].(string)
+			db, _ := b.(map[string]any)["device"].(string)
+			return strings.Compare(da, db)
+		})
+		return rows
+	}
+	for _, args := range []string{`{}`, `{"all":true}`} {
+		if got := byDevice(list(args, now)["memory_kills"]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s memory_kills %#v", args, got)
+		}
+	}
+	// a day later d1 and d4 are old news; d3 has no end time to age, so it is still named
+	if got := byDevice(list(`{}`, now.Add(memoryKillFor+time.Minute))["memory_kills"]); len(got) != 1 || deviceOf(got[0]) != "d3" {
+		t.Fatalf("a day later: %#v", got)
+	}
+	rows, _ := list(`{"all":true}`, now)["devices"].([]any)
+	marked := map[string]bool{}
+	for _, r := range rows {
+		if row, _ := r.(map[string]any); row["out_of_memory"] == true {
+			marked[deviceOf(row)] = true
+		}
+	}
+	if !reflect.DeepEqual(marked, map[string]bool{"d1": true, "d3": true, "d4": true}) {
+		t.Fatalf("--all rows %v", rows)
+	}
+	// the human lines: the plain list with no row left, and --all with the rows marked
+	kills := make([]map[string]any, 0, len(want))
+	for _, k := range want {
+		kill, _ := k.(map[string]any)
+		kills = append(kills, kill)
+	}
+	plain := map[string]any{"devices": []map[string]any{}, "not_listed": "4 ended or internal (--all lists them)", "memory_kills": kills}
+	wantLines := []string{
+		"No devices running. Start one: frostline up APP   (frostline app list shows your apps)",
+		"  4 ended or internal (--all lists them)",
+		"  Out of memory: d1 (Hello $(id)) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling. " +
+			"Next: frostline limits   (your memory), then frostline --device d1 up 'Hello $(id)'",
+		"  Out of memory: d3 was ended by the kernel, at its memory ceiling. " +
+			"Next: frostline limits   (your memory), then frostline --device d3 up APP   (frostline app list shows your apps)",
+		"  Out of memory: d4 (-rf\\x1b[2J) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling. " +
+			"Next: frostline limits   (your memory), then frostline --device d4 up APP   (frostline app list shows your apps)",
+	}
+	if got := deviceLines(plain); strings.Join(got, "\n") != strings.Join(wantLines, "\n") {
+		t.Fatalf("plain lines:\n%s", strings.Join(got, "\n"))
+	}
+	all := map[string]any{"devices": []map[string]any{{"device": "d1", "state": "ended", "out_of_memory": true, "app": "Hello $(id)"}}}
+	if got := strings.Join(deviceLines(all), "\n"); !strings.Contains(got, "  d1      ended (out of memory)  Hello $(id)") {
+		t.Fatalf("--all lines:\n%s", got)
 	}
 }
 
@@ -369,4 +471,11 @@ func TestDeviceListIsAnAlignedTable(t *testing.T) {
 		"  Background: shared-cache work, up 1m 40s (it uses CPU beside your devices until it ends by itself)" {
 		t.Fatalf("background: %q", got)
 	}
+}
+
+// deviceOf is the device a reply row names, "" when it is not a row
+func deviceOf(row any) string {
+	m, _ := row.(map[string]any)
+	d, _ := m["device"].(string)
+	return d
 }
