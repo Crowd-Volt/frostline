@@ -29,7 +29,7 @@ func (a *refusingArbiter) TeamAdd(context.Context, string) (arbiter.Member, erro
 	return arbiter.Member{}, a.err
 }
 
-func (a *refusingArbiter) TeamRemove(context.Context, string, bool) (arbiter.Removed, error) {
+func (a *refusingArbiter) TeamRemove(context.Context, string, bool, bool) (arbiter.Removed, error) {
 	a.asked++
 	return arbiter.Removed{}, a.err
 }

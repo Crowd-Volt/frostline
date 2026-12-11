@@ -186,11 +186,11 @@ func TestTypedRequests(t *testing.T) {
 	if err != nil || member.Port != 7401 || member.Pin != strings.Repeat("ab", 32) || member.Serve != ServeActive {
 		t.Fatalf("team.add %+v %v", member, err)
 	}
-	removed, err := c.TeamRemove(ctx, "alice", true)
+	removed, err := c.TeamRemove(ctx, "alice", true, true)
 	if err != nil || removed.Removed != "alice" || removed.Ended.Devices != 2 {
 		t.Fatalf("team.remove %+v %v", removed, err)
 	}
-	if request := drainTo(f, "team.remove"); request["name"] != "alice" || request["force"] != true {
+	if request := drainTo(f, "team.remove"); request["name"] != "alice" || request["force"] != true || request["wait"] != true {
 		t.Fatalf("remove request %v", request)
 	}
 	slots, admin := 3, true
@@ -403,7 +403,7 @@ func TestRootOperationsAreAskedOfTheRootSocketOnly(t *testing.T) {
 	if _, err := c.TeamAdd(ctx5(t), "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.TeamRemove(ctx5(t), "alice", false); err != nil {
+	if _, err := c.TeamRemove(ctx5(t), "alice", false, true); err != nil {
 		t.Fatal(err)
 	}
 	two := 2

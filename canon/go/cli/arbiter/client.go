@@ -20,6 +20,7 @@ const (
 	CodeBadRequest   = "bad-request"
 	CodeForward      = "forward"
 	CodeMemberBusy   = "member-busy"
+	CodeTeamBusy     = "team-busy"
 	CodeNoTeam       = "no-team"
 )
 
@@ -248,10 +249,11 @@ type Removed struct {
 	} `json:"ended"`
 }
 
-// TeamRemove takes name off the team (root). It is refused with CodeMemberBusy while a device is up, unless force.
-func (c *Client) TeamRemove(ctx context.Context, name string, force bool) (Removed, error) {
+// TeamRemove takes name off the team (root). It is refused with CodeMemberBusy while a device is up, unless force. Without wait it is
+// refused with CodeTeamBusy while another team change holds the team lock (a team sync attaching store views); with wait it waits.
+func (c *Client) TeamRemove(ctx context.Context, name string, force, wait bool) (Removed, error) {
 	var out Removed
-	err := c.decodeRoot(ctx, "team.remove", Fields{"name": String(name), "force": Bool(force)}, &out)
+	err := c.decodeRoot(ctx, "team.remove", Fields{"name": String(name), "force": Bool(force), "wait": Bool(wait)}, &out)
 	return out, err
 }
 

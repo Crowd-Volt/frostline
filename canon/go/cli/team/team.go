@@ -35,7 +35,7 @@ const maxTeamSlots = 1000
 type Asker interface {
 	TeamLs(ctx context.Context) (arbiter.Listing, error)
 	TeamAdd(ctx context.Context, name string) (arbiter.Member, error)
-	TeamRemove(ctx context.Context, name string, force bool) (arbiter.Removed, error)
+	TeamRemove(ctx context.Context, name string, force, wait bool) (arbiter.Removed, error)
 	TeamSetMember(ctx context.Context, name string, slots *int, admin *bool) (arbiter.Member, error)
 	TeamSetBox(ctx context.Context, boxSlots int, first string) (int, error)
 	TeamEnroll(ctx context.Context, name, action, value string) (json.RawMessage, error)
@@ -348,7 +348,12 @@ func sinceText(t arbiter.Instant) string {
 }
 
 func (r *run) remove(ctx context.Context, call *teamCall) int {
-	removed, err := r.asker.TeamRemove(ctx, call.name, call.force)
+	removed, err := r.asker.TeamRemove(ctx, call.name, call.force, false)
+	var busy *arbiter.Refusal
+	if errors.As(err, &busy) && busy.Code == arbiter.CodeTeamBusy { // REV-SEC-2532 L3: say why it waits, then wait
+		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: waiting: %s\n", call.name, busy.Message)
+		removed, err = r.asker.TeamRemove(ctx, call.name, call.force, true)
+	}
 	if err != nil {
 		return r.failed(err, "remove", call.name)
 	}

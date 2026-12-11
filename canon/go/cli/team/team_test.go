@@ -35,6 +35,8 @@ type fakeArbiter struct {
 	devices []arbiter.Device
 	listing arbiter.Listing
 	member  arbiter.Member
+	// teamBusy: a remove asked without waiting is refused, as while a team sync holds the team lock
+	teamBusy bool
 }
 
 func newFakeArbiter() *fakeArbiter {
@@ -64,7 +66,11 @@ func (f *fakeArbiter) TeamAdd(_ context.Context, name string) (arbiter.Member, e
 	return m, f.note("add %s", name)
 }
 
-func (f *fakeArbiter) TeamRemove(_ context.Context, name string, force bool) (arbiter.Removed, error) {
+func (f *fakeArbiter) TeamRemove(_ context.Context, name string, force, wait bool) (arbiter.Removed, error) {
+	if f.teamBusy && !wait {
+		f.calls = append(f.calls, "remove "+name+" refused: team busy")
+		return arbiter.Removed{}, &arbiter.Refusal{Code: arbiter.CodeTeamBusy, Message: "a team sync holds the team lock"}
+	}
 	var r arbiter.Removed
 	r.Removed, r.Ended.Devices, r.Problems = name, 2, f.left
 	return r, f.note("remove %s force=%t", name, force)
@@ -125,6 +131,21 @@ func TestTeamRemoveSaysWhatItLeftBehind(t *testing.T) {
 		if said := out.String() + errOut.String(); !strings.Contains(said, "still mounted: /v/1005") || !strings.Contains(out.String(), "alice") {
 			t.Fatalf("%q", said)
 		}
+	}
+}
+
+// REV-SEC-2532 L3: a remove that must wait for a team sync says so, then waits for it.
+func TestTeamRemoveSaysItWaitsForATeamSync(t *testing.T) {
+	env, fake, out, errOut := newEnv(t, 0)
+	fake.teamBusy = true
+	if code := runTeam(env, false, "remove", "alice"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, errOut)
+	}
+	if !strings.Contains(errOut.String(), "team remove alice: waiting: a team sync holds the team lock") {
+		t.Fatalf("%q", errOut.String())
+	}
+	if got := strings.Join(fake.calls, "; "); got != "remove alice refused: team busy; remove alice force=false" {
+		t.Fatalf("calls %q", got)
 	}
 }
 

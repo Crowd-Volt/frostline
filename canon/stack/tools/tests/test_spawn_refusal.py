@@ -53,8 +53,8 @@ def arbiter_says(
         mock.patch.object(ARB, "share_of", return_value=share),
         mock.patch.object(ARB, "unbounded", return_value=None),  # the team bounds hold
         mock.patch.object(
-            ARB, "borrow_room", return_value=1 << 30
-        ),  # the box is short too
+            ARB, "borrow_terms", return_value=(1 << 30, 1 << 30, 1 << 30)
+        ),  # the box is short too (check_room reads the three terms, not their minimum)
     ):
         try:
             ARB.check_room(N.Peer(os.getpid(), 1001, 1001, -1), team, "rowan", entry)

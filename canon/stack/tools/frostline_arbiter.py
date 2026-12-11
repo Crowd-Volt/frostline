@@ -16,6 +16,7 @@ the member with no capability.
 """
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -461,9 +462,10 @@ def check_room(
             " install.sh --team again (frostline limits)",
             "slots",
         )
-    room = borrow_room(
+    terms = borrow_terms(
         share["box_memory"], share["memory_cap"], peer.uid, dirpath=dirpath
     )
+    room = min(terms)
     if room >= BORROW_NEED:
         return True  # past its share, on memory nobody uses now: the kernel takes it back first when its owners need it
     fits, members = share["memory_devices"], share["members"]
@@ -474,14 +476,27 @@ def check_room(
         if young
         else ""
     )
+    if room == terms[2] and room < min(terms[:2]):
+        # REV-SEC-2532 L2: the member's own ceiling is the bound. The box may show memory available: the other members' shares hold it,
+        # cached files included, and what an owner holds inside its share is not lent (F3)
+        short = (
+            f"the other members' shares hold the rest of the box, cached files included (what a member holds inside its share is not"
+            f" lent): {max(room, 0) / GIB:.1f} GiB is left under {name}'s ceiling,"
+        )
+        thrash, when = "", "the other members use less"
+    else:
+        short = f"the box is short: {max(room, 0) / GIB:.1f} GiB free to borrow,"
+        thrash, when = " More would thrash.", "the box has room"
+    building = build_note()
+    if building:  # root 12-10 (lab 9 canary-lite): memory a build holds comes back when it ends; an owner's use does not
+        thrash, when = f"{thrash} {building}", "the shared-cache build ends"
     raise refused(
         f"{name}'s memory share ({share['memory_share'] / GIB:.1f} GiB: {entry['slots']} of {share['total_slots']} device slots"
         f" among {members} member{'s' if members != 1 else ''} of the box's {share['box_memory'] / GIB:.1f} GiB) holds"
-        f" at most {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up, and the box is short:"
-        f" {max(room, 0) / GIB:.1f} GiB free to borrow, {BORROW_NEED / GIB:.0f} GiB needed{back}. More would thrash. That bound is for"
-        " light apps; a large app with live content can need about 4.5 GiB a device. Retry when the box has room, or an"
-        " administrator gives it more: sudo frostline team remove NAME for a member that runs no devices, or team set"
-        f" {name} --slots N (frostline limits)",
+        f" at most {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up, and {short}"
+        f" {BORROW_NEED / GIB:.0f} GiB needed{back}.{thrash} That bound is for light apps; a large app with live content can need about 4.5 GiB"
+        f" a device. Retry when {when}, or an administrator gives it more: sudo frostline team remove NAME for a member that runs no"
+        f" devices, or team set {name} --slots N (frostline limits)",
         "slots",
     )
 
@@ -568,11 +583,18 @@ def borrow_room(
     and what the others leave idle). The box terms are less STARTING_DEVICE for every device of the box still starting. The member's
     own term is less BORROW_NEED for each of its own: member_ceilings counted each of them as that much used, so its ceiling already
     holds that room for them."""
+    return min(borrow_terms(box, cap, uid, root, dirpath))
+
+
+def borrow_terms(
+    box: int, cap: int, uid: int, root: str | None = None, dirpath: str | None = None
+) -> tuple[int, int, int]:
+    """borrow_room's three terms: (the box's available memory, the room under user.slice, the room under the member's own ceiling)"""
     users = root or CGROUP_USERS
     coming = starting(dirpath, per=STARTING_DEVICE)
     box_coming = sum(coming.values())
     own = (slice_ceiling(uid, users) or cap) - (slice_usage(uid, users) or 0)
-    return min(
+    return (
         mem_available() - (box - cap) - box_coming,
         cap - (slice_usage_at(users) or 0) - box_coming,
         own - coming.get(uid, 0) // STARTING_DEVICE * BORROW_NEED,
@@ -1384,6 +1406,26 @@ def build_wait_of(uid: int) -> int:
     return 0
 
 
+def build_note() -> str:
+    """what the box's shared-cache build holds now, for a refusal ("" when none runs or waits): that memory comes back when the build
+    ends, so the member retries then (a build's lease lasts at most 30 minutes, its wait for memory at most 25)"""
+    try:
+        with open(BUILD_LEASE) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(rec, dict) or not _alive(rec.get("pid"), rec.get("start")):
+        return ""
+    who = rec.get("name") if isinstance(rec.get("name"), str) else "a member"
+    if type(rec.get("ceiling")) is int and rec["ceiling"]:
+        what = f"holds up to {rec['ceiling'] / GIB:.0f} GiB until it ends (a build runs at most 30 minutes)"
+    elif type(rec.get("need")) is int:
+        what = f"waits for {rec['need'] / GIB:.0f} GiB (at most 25 minutes, then it runs at most 30)"
+    else:
+        return ""
+    return f"{who}'s shared-cache build {what}: that memory comes back when it ends, not as an owner's use."
+
+
 def devices_of(uid: int, dirpath: str | None = None) -> list[str]:
     """The names of what the account runs now (a chore of the runtime is named as one)."""
     return sorted(
@@ -1552,7 +1594,8 @@ def member_ceilings(
     the shortfall is taken from the members over their share, in proportion to how far over they are: their ceilings fall under what they
     hold, and the kernel reclaims, then ends one of THEIR processes, in their own slice (no swap: anonymous memory past a ceiling ends a
     process). Nothing a member does to its own processes' scores moves that. A ceiling is never lower than the share: what runs inside its
-    share is never ended by a ceiling. RESERVE (default: starting()): memory a member is about to use, counted as used. A build lease's
+    share is never ended by a ceiling. What a member holds inside its share (its memory.current up to the share, cold cache included) is
+    counted as used, never lent. RESERVE (default: starting()): memory a member is about to use, counted as used. A build lease's
     ceiling is its holder's while it lives: counted as used and never cut. What accounts that are not members hold under user.slice
     is not free either. No ceiling is under 1 GiB (a paused member's manager and ssh session stay). Nothing is lent while the team
     bounds are not in force (unbounded): every ceiling is then its share, as fair_shares makes them."""
@@ -1575,7 +1618,19 @@ def member_ceilings(
     ws = {name: held[name] + reserve.get(m["uid"], 0) for name, m in members.items()}
     # a build lease's room is its holder's while it lives: counted as used, never cut
     lease = {name: build_lease_of(m["uid"]) or 0 for name, m in members.items()}
-    used = {name: max(ws[name], lease[name]) for name in members}
+    # what a member holds inside its share is its own, cold cache included: lent, it is reclaimed from the owner under its low when a
+    # borrower fills user.slice (lab 12-10, DESIGN-team-mem §7). Cache past the share is still lent: the kernel drops it first
+    inside = {
+        name: min(
+            _read_int(
+                os.path.join(CGROUP_USERS, f"user-{m['uid']}.slice", "memory.current")
+            )
+            or 0,
+            limits[name][1],
+        )
+        for name, m in members.items()
+    }
+    used = {name: max(ws[name], inside[name], lease[name]) for name in members}
     # a build that waits for its memory: what it needs is not free for anyone else (its holder's ceiling is not raised for it)
     waiting = {
         name: max(0, build_wait_of(m["uid"]) - used[name])
@@ -1821,6 +1876,114 @@ def fair_shares() -> None:
         )
 
 
+# REV-SEC-2532 M1 (root 12-10): what an idle owner holds inside its share is counted as used (F3), cold cache included, and nothing
+# reclaims that cache while the member does nothing. A `team sync` after a kit switch, or one big read, can then cut a borrower under
+# what it holds and end its processes. Before a borrower's ceiling falls under what it needs, the idle owners' cache goes first:
+# memory.reclaim on their slices (no swap: cached files only), no more than the cut needs, and no more than RECLAIM_PASS a pass. An
+# owner with a device up, or a build lease, keeps its cache: that protection is F3's purpose.
+RECLAIM_PASS = 4 * GIB
+PROC_MEMINFO = "/proc/meminfo"
+
+
+def _reclaim(base: str, amount: int) -> None:
+    """Ask the kernel to reclaim AMOUNT bytes from the cgroup BASE, cached files only (swappiness=0; a kernel without that key is asked
+    plainly only when the box has no swap, where reclaim can take nothing else). EAGAIN, less reclaimed than asked, is no error."""
+    fd = os.open(
+        os.path.join(base, "memory.reclaim"), os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    )
+    try:
+        try:
+            os.write(fd, f"{amount} swappiness=0".encode())
+        except OSError as e:
+            if e.errno == errno.EAGAIN:
+                return
+            if e.errno != errno.EINVAL or _swap_total():
+                raise
+            with contextlib.suppress(BlockingIOError):
+                os.write(fd, str(amount).encode())
+    finally:
+        os.close(fd)
+
+
+def _swap_total() -> int:
+    """SwapTotal of /proc/meminfo in bytes (unknown counts as swap: then nothing is reclaimed without swappiness=0)"""
+    try:
+        with open(PROC_MEMINFO) as f:
+            return next(
+                int(line.split()[1]) << 10
+                for line in f
+                if line.startswith("SwapTotal:")
+            )
+    except (OSError, ValueError, IndexError, StopIteration):
+        return 1
+
+
+def reclaim_for_cuts(
+    team: dict[str, Any],
+    want: dict[str, tuple[int, int, int]],
+    dirpath: str | None = None,
+) -> dict[str, int]:
+    """Reclaim the idle owners' cache that would cut a borrower (M1 above). A cut is a borrower's ceiling (over its share now) that
+    WANT lowers under what it needs: its working set plus GROW_ROOM, never more than it has now. The cuts' sum, bounded by RECLAIM_PASS
+    and by the idle owners' cache inside their shares, is taken from those owners in proportion to that cache (and with it any cache
+    past a share, which the kernel drops first anyway and which helps nobody's ceiling). Idle: no device of its own up, no build lease,
+    not cut itself. Returns the bytes each owner gave back (measured); a failed write is logged, and the ceilings then fall as they would
+    have. The caller holds SLICES_LOCK."""
+    members = team["members"]
+    need, cut = 0, []
+    for name, m in members.items():
+        now, mem = slice_ceiling(m["uid"]), want[name][0]
+        if now is None or mem >= now - APPLY_SLACK:
+            continue  # its ceiling does not fall (a ceiling never falls under the share: one that falls was lent)
+        keep = min(now, working_set(m["uid"]) + GROW_ROOM)
+        if keep > mem:
+            need, cut = need + keep - mem, [*cut, name]
+    if not need:
+        return {}
+    busy = {
+        e.get("uid")
+        for e in _entries_read(dirpath)
+        if e.get("device") not in INTERNAL_DEVICES
+    }
+    cache: dict[str, tuple[int, int]] = {}
+    for name, m in members.items():
+        if name in cut or m["uid"] in busy or build_lease_of(m["uid"]):
+            continue
+        base = os.path.join(CGROUP_USERS, f"user-{m['uid']}.slice")
+        cur, low = _read_int(os.path.join(base, "memory.current")) or 0, want[name][1]
+        inside = min(cur, low) - working_set_at(base)
+        if inside > APPLY_SLACK:
+            cache[name] = (inside, max(0, cur - low))
+    total = sum(c for c, _ in cache.values())
+    goal = min(need, total, RECLAIM_PASS)
+    if goal <= 0:
+        return {}
+    gave: dict[str, int] = {}
+    for name, (inside, past) in cache.items():
+        base = os.path.join(CGROUP_USERS, f"user-{members[name]['uid']}.slice")
+        before = _read_int(os.path.join(base, "memory.current")) or 0
+        try:
+            _reclaim(base, goal * inside // total + past)
+        except OSError as e:
+            print(
+                f"frostline-nsd: slices: reclaiming {name}'s idle cache failed: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+        gave[name] = max(
+            0, before - (_read_int(os.path.join(base, "memory.current")) or before)
+        )
+    mib = 1 << 20
+    print(
+        f"frostline-nsd: slices: reclaimed {sum(gave.values()) // mib} MiB of idle members' cache"
+        f" ({', '.join(f'{n} {g // mib} MiB' for n, g in sorted(gave.items()))}) before cutting {', '.join(cut)}:"
+        f" the cut needed {need // mib} MiB, a pass takes at most {RECLAIM_PASS // mib} MiB",
+        file=sys.stderr,
+        flush=True,
+    )
+    return gave
+
+
 def apply_slices(team: dict[str, Any] | None) -> None:
     """every member's ceiling and share, then user.slice's (the caller holds SLICES_LOCK); a failure is logged and the next tick tries
     again. Ceilings that fall go first, so a member's raised one never meets another's not yet lowered."""
@@ -1829,8 +1992,11 @@ def apply_slices(team: dict[str, Any] | None) -> None:
     # a worker whose service has ended (a restart: KillMode=process keeps it, a rollback among them) only lowers: the service that runs
     # now makes the ceilings, and it may be a kit that does not lend
     retired = N.orphaned()
+    want = member_ceilings(team)
+    if not retired and not unbounded(team) and reclaim_for_cuts(team, want):
+        want = member_ceilings(team)  # what the idle owners gave back is free again
     order = sorted(
-        member_ceilings(team).items(),
+        want.items(),
         key=lambda kv: kv[1][0] - (slice_ceiling(team["members"][kv[0]]["uid"]) or 0),
     )
     changed = False
@@ -2048,8 +2214,17 @@ def op_team_remove(
         raise refused(
             "an account name is lowercase letters, digits, - and _", "bad-name"
         )
-    force = bool(req.get("force"))
-    with locked(TEAM_LOCK):
+    force, wait = bool(req.get("force")), req.get("wait", True)
+    if type(wait) is not bool:
+        raise refused("wait is true or false", "bad-request")
+    # REV-SEC-2532 L3: a team sync holds the lock while it attaches a member's store view (up to 300 s a member). Asked with wait false,
+    # a held lock is refused at once, so the command can say it waits before it asks again (with wait true)
+    with locked(TEAM_LOCK, wait) as got:
+        if not got:
+            raise refused(
+                "a team change holds the team lock (a team sync keeps it while it attaches a member's store view, up to 300 s a member)",
+                "team-busy",
+            )
         team = load_team()
         if team is None or name not in team["members"]:
             raise refused(f"{name} is not on this team", "no-such-member")
@@ -2261,21 +2436,28 @@ def op_team_sync(
             skipped.append(name)
             continue
         # the member's view of the shared store: made again when the store was (the installer rebuilds it after a teardown, and a view of
-        # an older store is not mounted); idempotent while it is there
-        try:
-            attached = root_run(
-                [
-                    "/usr/bin/python3",
-                    "-B",
-                    os.path.join(N.HERE, "frostline_store.py"),
-                    "attach",
-                    "--account",
-                    name,
-                ],
-                300,
-            )
-        except N.Refused:
-            attached = None  # a hang or a failure of one member's mount is that member's: the others still get their units
+        # an older store is not mounted); idempotent while it is there. Membership is read again and the view made under the lock
+        # `team remove` holds while it takes the entry out: a remove that came after this sync began never has its view mounted again
+        # after its teardown (it waits for this one attach, then detaches)
+        with locked(TEAM_LOCK):
+            now = load_team()
+            if now is None or (now["members"].get(name) or {}).get("uid") != e["uid"]:
+                skipped.append(name)
+                continue
+            try:
+                attached = root_run(
+                    [
+                        "/usr/bin/python3",
+                        "-B",
+                        os.path.join(N.HERE, "frostline_store.py"),
+                        "attach",
+                        "--account",
+                        name,
+                    ],
+                    300,
+                )
+            except N.Refused:
+                attached = None  # a hang or a failure of one member's mount is that member's: the others still get their units
         if attached is None or attached.returncode:
             skipped.append(name)
             continue
