@@ -290,7 +290,9 @@ class StopBackgroundJob(unittest.TestCase):
         ) as worker:
             try:
                 assert worker.stdout is not None
-                self.assertTrue(select.select([worker.stdout], [], [], 2)[0], 'old worker never took the lock')
+                # the old worker is this test's own Python process: 30 s only bounds a hang (2 s did not cover its start on a loaded
+                # check runner, 12-10), and nothing of the stop is timed by it
+                self.assertTrue(select.select([worker.stdout], [], [], 30)[0], 'old worker never took the lock')
                 self.assertEqual(worker.stdout.readline().strip(), 'locked')
                 _, status = os.waitpid(worker.pid, os.WUNTRACED)
                 self.assertTrue(os.WIFSTOPPED(status))
