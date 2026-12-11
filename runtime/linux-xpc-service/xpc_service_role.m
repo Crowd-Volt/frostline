@@ -35,46 +35,40 @@ extern void fxs_xpc_connection_activate(xpc_connection_t c) __asm__("_xpc_connec
 #define FXS_MACH_SERVICE_LISTENER (1 << 0)
 #define FXS_LOG(fmt, ...) do { fprintf(stderr, "frostline-xpcservice pid=%d " fmt "\n", getpid(), ##__VA_ARGS__); fflush(stderr); } while (0)
 
-static int32_t fxs_main_index(void) {
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const struct mach_header *h = _dyld_get_image_header(i);
-        if (h && h->filetype == MH_EXECUTE) return (int32_t)i;
-    }
-    return -1;
-}
-
-/* lab 4 L4-0003 wkb_rebind: every pointer slot in __got/__auth_got/__la_symbol_ptr/__nl_symbol_ptr of the matching images
- * that holds the resolved address of `old` is rewritten to `replacement` (dyld_sim does not apply an inserted image's
- * __interpose tuples to other images' binds: MEASURED lab 4 l4-wk6). suffix NULL = the main executable only. */
-static int fxs_rebind(const char *suffix, const void *old, const void *replacement) {
+/* lab 4 L4-0003 wkb_rebind: every pointer slot in __got/__auth_got/__la_symbol_ptr/__nl_symbol_ptr of an image that holds
+ * the resolved address of `old` is rewritten to `replacement` (dyld_sim does not apply an inserted image's __interpose tuples to
+ * other images' binds: MEASURED lab 4 l4-wk6). */
+static int fxs_rebind_image(const struct mach_header *mh0, intptr_t slide, const char *name, const void *old, const void *replacement) {
     int changed = 0;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (suffix ? (!name || strlen(name) < strlen(suffix) || strcmp(name + strlen(name) - strlen(suffix), suffix)) : (int32_t)i != fxs_main_index()) continue;
-        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
-        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
-        const struct load_command *lc = (const void *)(mh + 1);
-        for (uint32_t c = 0; c < mh->ncmds; c++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
-            if (lc->cmd != LC_SEGMENT_64) continue;
-            const struct segment_command_64 *seg = (const void *)lc;
-            const struct section_64 *sec = (const void *)(seg + 1);
-            for (uint32_t k = 0; k < seg->nsects; k++, sec++) {
-                if (strcmp(sec->sectname, "__got") && strcmp(sec->sectname, "__auth_got") &&
-                    strcmp(sec->sectname, "__la_symbol_ptr") && strcmp(sec->sectname, "__nl_symbol_ptr")) continue;
-                void **slots = (void **)(sec->addr + slide);
-                for (uint64_t j = 0; j < sec->size / sizeof(void *); j++) {
-                    if (slots[j] != old) continue;
-                    uintptr_t page = (uintptr_t)&slots[j] & ~(uintptr_t)(getpagesize() - 1);
-                    kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)page, (vm_size_t)getpagesize(), 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-                    if (kr) kr = vm_protect(mach_task_self(), (vm_address_t)page, (vm_size_t)getpagesize(), 0, VM_PROT_READ | VM_PROT_WRITE);
-                    if (kr) { FXS_LOG("rebind %s %s slot %p protect kr=%d", name, sec->sectname, (void *)&slots[j], kr); continue; }
-                    slots[j] = (void *)replacement;
-                    changed++;
-                }
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
+    if (!mh || mh->magic != MH_MAGIC_64) return 0;
+    const struct load_command *lc = (const void *)(mh + 1);
+    for (uint32_t c = 0; c < mh->ncmds; c++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_SEGMENT_64) continue;
+        const struct segment_command_64 *seg = (const void *)lc;
+        const struct section_64 *sec = (const void *)(seg + 1);
+        for (uint32_t k = 0; k < seg->nsects; k++, sec++) {
+            if (strcmp(sec->sectname, "__got") && strcmp(sec->sectname, "__auth_got") &&
+                strcmp(sec->sectname, "__la_symbol_ptr") && strcmp(sec->sectname, "__nl_symbol_ptr")) continue;
+            void **slots = (void **)(sec->addr + slide);
+            for (uint64_t j = 0; j < sec->size / sizeof(void *); j++) {
+                if (slots[j] != old) continue;
+                uintptr_t page = (uintptr_t)&slots[j] & ~(uintptr_t)(getpagesize() - 1);
+                kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)page, (vm_size_t)getpagesize(), 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                if (kr) kr = vm_protect(mach_task_self(), (vm_address_t)page, (vm_size_t)getpagesize(), 0, VM_PROT_READ | VM_PROT_WRITE);
+                if (kr) { FXS_LOG("rebind %s %s slot %p protect kr=%d", name ? name : "?", sec->sectname, (void *)&slots[j], kr); continue; }
+                slots[j] = (void *)replacement;
+                changed++;
             }
         }
     }
     return changed;
+}
+/* Whether an image is the one SUFFIX names (NULL = the main executable). */
+static int fxs_image_is(const struct mach_header *mh, const char *name, const char *suffix) {
+    if (!suffix) return mh && mh->filetype == MH_EXECUTE;
+    size_t n = name ? strlen(name) : 0, k = strlen(suffix);
+    return n >= k && !strcmp(name + n - k, suffix);
 }
 
 typedef void (*fxs_xpc_handler_t)(xpc_connection_t);
@@ -165,47 +159,79 @@ static void fxs_xpc_service_main(fxs_xpc_handler_t handler) {
 }
 static void fxs_xpc_get_instance(unsigned char *uuid) { if (uuid) memset(uuid, 0, 16); }
 
-static void fxs_rebind_all(void) {
-    const void *gi = dlsym(RTLD_DEFAULT, "xpc_get_instance");
-    if (gi) {
-        int e = fxs_rebind("/BoardServices.framework/BoardServices", gi, (const void *)&fxs_xpc_get_instance) +
-                fxs_rebind("/ExtensionFoundation.framework/ExtensionFoundation", gi, (const void *)&fxs_xpc_get_instance) +
-                fxs_rebind("/Foundation.framework/Foundation", gi, (const void *)&fxs_xpc_get_instance);
-        if (e) FXS_LOG("xpc_get_instance rebound slots=%d (null instance)", e);
+/* The libxpc entry points a service job's images must reach through us, and the images whose binds hold them (NULL = the main
+ * executable). lab 2 C95: an extension job (RunningBoard extension launch) reaches xpc_main through PlugInKit's PKService. */
+static struct fxs_target {
+    const char *symbol; const void *replacement;
+    int main;                       /* the main executable's binds too */
+    const char *images[5];          /* image path suffixes, NULL-terminated */
+    const void *old; int slots;     /* the resolved libxpc address (NULL = not yet), slots rewritten so far */
+} fxs_targets[] = {
+    {.symbol = "xpc_get_instance", .replacement = (const void *)&fxs_xpc_get_instance,
+     .images = {"/BoardServices.framework/BoardServices", "/ExtensionFoundation.framework/ExtensionFoundation",
+                "/Foundation.framework/Foundation", NULL}},
+    {.symbol = "xpc_connection_create_bs_service_listener", .replacement = (const void *)&fxs_bs_service_listener,
+     .images = {"/BoardServices.framework/BoardServices", NULL}},
+    {.symbol = "xpc_main", .replacement = (const void *)&fxs_xpc_service_main, .main = 1,
+     .images = {"/Foundation.framework/Foundation", "/ExtensionFoundation.framework/ExtensionFoundation",
+                "/BoardServices.framework/BoardServices", "/PlugInKit.framework/PlugInKit", NULL}},
+};
+#define FXS_TARGETS (sizeof(fxs_targets) / sizeof(fxs_targets[0]))
+
+static int fxs_rebind_into(struct fxs_target *t, const struct mach_header *mh, intptr_t slide, const char *name, int first) {
+    int main = t->main && fxs_image_is(mh, name, NULL), hit = main;
+    for (int k = 0; !hit && t->images[k]; k++) hit = fxs_image_is(mh, name, t->images[k]);
+    int changed = hit ? fxs_rebind_image(mh, slide, name, t->old, t->replacement) : 0;
+    if (changed) {
+        t->slots += changed;
+        FXS_LOG("%s rebound slots=%d (total %d) in %s%s", t->symbol, changed, t->slots, main ? "the main executable" : name,
+                first ? " (first pass over the loaded images)" : "");
     }
-    const void *bs = dlsym(RTLD_DEFAULT, "xpc_connection_create_bs_service_listener");
-    if (bs) {
-        int f = fxs_rebind("/BoardServices.framework/BoardServices", bs, (const void *)&fxs_bs_service_listener);
-        if (f) FXS_LOG("xpc_connection_create_bs_service_listener rebound slots=%d", f);
-    }
-    {   /* +[BSServicesConfiguration activateXPCService] ends in libxpc's xpc_main (its GOT slot is not reached by the rebind) */
-        static _Atomic int swapped;
-        Class bsc = objc_getClass("BSServicesConfiguration");
-        Method m = bsc ? class_getClassMethod(bsc, sel_registerName("activateXPCService")) : NULL;
-        if (m && !atomic_exchange(&swapped, 1)) {
-            method_setImplementation(m, imp_implementationWithBlock(^(id self) {
-                (void)self;
-                FXS_LOG("+[BSServicesConfiguration activateXPCService] -> main queue (listener on the reserved name: %d)",
-                        atomic_load(&fxs_bs_listener_made));
-                if (!atomic_load(&fxs_bs_listener_made)) fxs_xpc_service_main(NULL);
-                /* L4-0033: the genuine method ends in xpc_main, which activates the service's listener. */
-                if (fxs_bs_main_listener) { fxs_xpc_connection_activate(fxs_bs_main_listener); FXS_LOG("bs listener activated"); }
-                fxs_run_service_loop();
-            }));
-            FXS_LOG("+[BSServicesConfiguration activateXPCService] replaced");
-        }
-    }
-    const void *orig = dlsym(RTLD_DEFAULT, "xpc_main");
-    if (!orig) return;
-    int a = fxs_rebind(NULL, orig, (const void *)&fxs_xpc_service_main);
-    int b = fxs_rebind("/Foundation.framework/Foundation", orig, (const void *)&fxs_xpc_service_main);
-    int c = fxs_rebind("/ExtensionFoundation.framework/ExtensionFoundation", orig, (const void *)&fxs_xpc_service_main);
-    int d = fxs_rebind("/BoardServices.framework/BoardServices", orig, (const void *)&fxs_xpc_service_main);
-    /* lab 2 C95: an extension job (RunningBoard extension launch) reaches xpc_main through PlugInKit's PKService */
-    int e = fxs_rebind("/PlugInKit.framework/PlugInKit", orig, (const void *)&fxs_xpc_service_main);
-    if (a + b + c + d + e) FXS_LOG("xpc_main rebound main=%d Foundation=%d ExtensionFoundation=%d BoardServices=%d PlugInKit=%d", a, b, c, d, e);
+    return changed;
 }
-static void fxs_image_added(const struct mach_header *mh, intptr_t slide) { (void)mh; (void)slide; fxs_rebind_all(); }
+/* An image's install name from its own LC_ID_DYLIB (NULL for the main executable): no search of the loaded images, as dladdr
+ * would do for every dyld cache image under dyld_sim. */
+static const char *fxs_install_name(const struct mach_header *mh0) {
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
+    if (!mh || mh->magic != MH_MAGIC_64) return NULL;
+    const struct load_command *lc = (const void *)(mh + 1);
+    for (uint32_t c = 0; c < mh->ncmds; c++, lc = (const void *)((const char *)lc + lc->cmdsize))
+        if (lc->cmd == LC_ID_DYLIB) return (const char *)lc + ((const struct dylib_command *)lc)->dylib.name.offset;
+    return NULL;
+}
+static void fxs_swap_activate_xpc_service(void) {
+    /* +[BSServicesConfiguration activateXPCService] ends in libxpc's xpc_main (its GOT slot is not reached by the rebind) */
+    static _Atomic int swapped;
+    Class bsc = objc_getClass("BSServicesConfiguration");
+    Method m = bsc ? class_getClassMethod(bsc, sel_registerName("activateXPCService")) : NULL;
+    if (m && !atomic_exchange(&swapped, 1)) {
+        method_setImplementation(m, imp_implementationWithBlock(^(id self) {
+            (void)self;
+            FXS_LOG("+[BSServicesConfiguration activateXPCService] -> main queue (listener on the reserved name: %d)",
+                    atomic_load(&fxs_bs_listener_made));
+            if (!atomic_load(&fxs_bs_listener_made)) fxs_xpc_service_main(NULL);
+            /* L4-0033: the genuine method ends in xpc_main, which activates the service's listener. */
+            if (fxs_bs_main_listener) { fxs_xpc_connection_activate(fxs_bs_main_listener); FXS_LOG("bs listener activated"); }
+            fxs_run_service_loop();
+        }));
+        FXS_LOG("+[BSServicesConfiguration activateXPCService] replaced");
+    }
+}
+/* dyld calls this once for every image loaded before registration, then once per new image. Only the added image is rebound
+ * (parity-ui-f profile, DocumentManager view service: rebinding every target image on every add walked all ~1200 images 9 times
+ * per add, plus a search for the main executable per image, 0.62 s of its 0.72 s initializer phase). A target that resolves for
+ * the first time gets one pass over every image loaded so far, so an image added before its symbol resolved is not missed. */
+static void fxs_image_added(const struct mach_header *mh, intptr_t slide) {
+    fxs_swap_activate_xpc_service();
+    const char *name = fxs_install_name(mh);
+    for (size_t t = 0; t < FXS_TARGETS; t++) {
+        struct fxs_target *x = &fxs_targets[t];
+        if (x->old) fxs_rebind_into(x, mh, slide, name, 0);
+        else if ((x->old = dlsym(RTLD_DEFAULT, x->symbol)))
+            for (uint32_t i = 0, count = _dyld_image_count(); i < count; i++)
+                fxs_rebind_into(x, _dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i), _dyld_get_image_name(i), 1);
+    }
+}
 
 /* lab 2 C95 (diagnostic): an extension job that aborts says why. Apple's assertions leave their message in an image's
  * __DATA,__crash_info (crashreporter annotations) before abort(); the SIGABRT handler prints those messages and the
