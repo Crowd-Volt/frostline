@@ -67,6 +67,12 @@ class NoSession(unittest.TestCase):
         s = {'state': 'ended', 'reason': 'down', 'app': {'display': 'helloswiftui', 'source': '/var/lib/frostline/apps/Hello.app'}}
         self.assertEqual(ERR.no_session(s, False)[1]['next'], 'frostline up Hello')
 
+    def test_up_line_quotes_the_name_for_a_shell(self) -> None:
+        for display, want in (('Hello App', "frostline up 'Hello App'"), ('$(id)', "frostline up '$(id)'"),
+                              ('x; id #', "frostline up 'x; id #'")):
+            s = {'state': 'ended', 'reason': 'down', 'app': {'display': display}}
+            self.assertEqual(ERR.no_session(s, False)[1]['next'], want)
+
     def test_app_gone(self):
         msg, x = ERR.app_gone({'app': APP, 'run': '/r/s1'})
         self.assertIn('Hello is not running: its process exited while the session stayed up (run record /r/s1)', msg)

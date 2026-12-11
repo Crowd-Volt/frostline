@@ -32,7 +32,8 @@ class UpNotFound(unittest.TestCase):
     def test_the_hint_comes_from_the_name_asked_for(self):
         names = ['Hello', 'NetNewsWire', 'T3Code', 'Ice Cubes']
         self.assertEqual(ERR.up_not_found_next('helo', names), 'frostline up Hello   (the added app with the closest name)')
-        self.assertIn('frostline up "Ice Cubes"', ERR.up_not_found_next('icecubes', names))
+        self.assertIn("frostline up 'Ice Cubes'", ERR.up_not_found_next('icecubes', names))
+        self.assertIn("frostline up '$(id)x'", ERR.up_not_found_next('$(id)', ['$(id)x']))   # quoted as shlex.quote does
         n = ERR.up_not_found_next('MyCounter', names)                 # F18: built by flb, was "frostline up Hello"
         self.assertNotIn('up Hello', n)
         self.assertIn('frostline app list', n)

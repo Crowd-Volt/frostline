@@ -722,7 +722,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
 		return "", cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
-			map[string]any{"next": "frostline app add " + selected + "   (replace it with this build), then the same up again; or rename the .app bundle"})
+			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
 	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
 	if err != nil {

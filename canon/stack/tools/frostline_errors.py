@@ -6,6 +6,7 @@ to run."""
 import json
 import os
 import pwd
+import shlex
 import stat
 import sys
 import time
@@ -38,10 +39,8 @@ def _longer(mins, limit=None):
 
 
 def _up_line(s, device=None, minutes=None):
-    name = _app_name(s) or 'NAME'
-    if ' ' in name:
-        name = '"%s"' % name
-    return 'frostline %sup %s%s' % ('--device %s ' % device if device else '', name, ' --minutes %d' % minutes if minutes else '')
+    name = shlex.quote(_app_name(s) or 'NAME')   # a display name comes from the app's own Info.plist
+    return 'frostline %sup %s%s' % ('--device %s ' % shlex.quote(device) if device else '', name, ' --minutes %d' % minutes if minutes else '')
 
 
 def no_session(s, alive, device=None, limit=None):
@@ -85,7 +84,7 @@ def up_not_found_next(target, names):
     close = difflib.get_close_matches(str(target).lower(), list(low), 1, 0.6)
     if close:
         n = low[close[0]]
-        return 'frostline up %s   (the added app with the closest name)' % (n if ' ' not in n else '"%s"' % n)
+        return 'frostline up %s   (the added app with the closest name)' % shlex.quote(n)
     return ('frostline app list   (the added apps; none is called %s). An app built with flb is not added: flb run %s starts it'
             % (target, target))
 

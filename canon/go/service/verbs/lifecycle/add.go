@@ -274,11 +274,7 @@ func addLines(m status.Marks, o map[string]any) []string {
 	if display == "" {
 		display = name
 	}
-	quoted := name
-	if strings.Contains(name, " ") {
-		b, _ := json.Marshal(name)
-		quoted = string(b)
-	}
+	quoted := quoteName(name) // the name is the .app folder's or --name's, pasted into a shell
 	if unchanged, _ := o["unchanged"].(bool); unchanged {
 		return append([]string{m.OK + " " + display + " is already added from this build; kept as it is  (frostline app add --force copies it again)"},
 			append(jsLoopLines(o), "  Launch it:  frostline up "+quoted)...)
@@ -316,9 +312,8 @@ func addLines(m status.Marks, o map[string]any) []string {
 		if len(msg) > 160 {
 			msg = msg[:160]
 		}
-		nameJSON, _ := json.Marshal(name)
 		lines = append(lines, m.Warn+" The warm-up launch did not reach a first screen: "+msg,
-			"  Next:  frostline up "+string(nameJSON)+"   (then frostline autopsy)")
+			"  Next:  frostline up "+quoted+"   (then frostline autopsy)")
 	}
 	lines = append(lines, copiesLines(o)...)
 	lines = append(lines, jsLoopLines(o)...)
@@ -342,14 +337,8 @@ func bakedJS(res map[string]any, path string) {
 		"add": "frostline app add DEV_BUILD.app --name " + dev, "next": "frostline rn up " + dev}
 }
 
-// quoteName is an app name as a command line takes it: quoted when it has a space.
-func quoteName(name string) string {
-	if !strings.Contains(name, " ") {
-		return name
-	}
-	b, _ := json.Marshal(name)
-	return string(b)
-}
+// quoteName is an app name as a command line takes it: quoted as shlex.quote does.
+func quoteName(name string) string { return lifecycle.ShellQuote(name) }
 
 // jsLoopLines is the one line that points a baked-JS build at rn up, from the reply's own steps.
 func jsLoopLines(o map[string]any) []string {

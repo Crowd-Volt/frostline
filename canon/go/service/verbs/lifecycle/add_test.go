@@ -325,9 +325,19 @@ func TestHumanLines(t *testing.T) {
 	res["warm"] = json.RawMessage(`{"ok":false,"message":"no first frame"}`)
 	res["name"] = "my app"
 	got = strings.Join(addLines(status.UnicodeMarks, res), "\n")
-	if !strings.Contains(got, "! The warm-up launch did not reach a first screen: no first frame") || !strings.HasSuffix(got, `  Launch it:  frostline up "my app"`) {
+	if !strings.Contains(got, "! The warm-up launch did not reach a first screen: no first frame") || !strings.HasSuffix(got, `  Launch it:  frostline up 'my app'`) {
 		t.Fatalf("lines:\n%s", got)
 	}
+	res["name"] = "$(id)" // a .app folder's name or --name, pasted into a shell: quoted as shlex.quote does
+	got = strings.Join(addLines(status.UnicodeMarks, res), "\n")
+	if !strings.Contains(got, "  Next:  frostline up '$(id)'   (then frostline autopsy)") || !strings.HasSuffix(got, "  Launch it:  frostline up '$(id)'") {
+		t.Fatalf("lines:\n%s", got)
+	}
+	res["unchanged"] = true
+	if got = strings.Join(addLines(status.UnicodeMarks, res), "\n"); !strings.HasSuffix(got, "  Launch it:  frostline up '$(id)'") {
+		t.Fatalf("unchanged lines:\n%s", got)
+	}
+	delete(res, "unchanged")
 	if got := addLines(status.UnicodeMarks, map[string]any{"name": "Probe", "display": "SheetProbe", "unchanged": true}); got[0] != "✓ SheetProbe is already added from this build; kept as it is  (frostline app add --force copies it again)" {
 		t.Fatalf("unchanged: %q", got)
 	}

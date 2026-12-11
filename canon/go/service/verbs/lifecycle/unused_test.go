@@ -392,3 +392,12 @@ func TestAnUpgradeDoesNotMakeAnOldAppUnused(t *testing.T) {
 		t.Fatalf("marked %v %+v", got, apps[0].Unused)
 	}
 }
+
+// The unused-app note and its next line quote the app's name for a shell: a name may carry $( ) (AppNameError allows it).
+func TestTheUnusedLinesQuoteTheNameForAShell(t *testing.T) {
+	t.Parallel()
+	a := &lifecycle.App{Name: "$(id)", Unused: &lifecycle.UnusedApp{Days: 20, ExpiresAt: unusedNow()}}
+	if got := unusedLine(a); !strings.Contains(got, "(frostline up '$(id)' keeps it)") {
+		t.Fatalf("%q", got)
+	}
+}

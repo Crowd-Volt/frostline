@@ -3,6 +3,7 @@ package logs
 import (
 	"encoding/json"
 	"fmt"
+	"frostline/domain/lifecycle"
 	"math"
 	"path"
 	"strings"
@@ -67,14 +68,11 @@ func upLine(name, device string, minutes int) string {
 	if name == "" {
 		name = "NAME"
 	}
-	if strings.Contains(name, " ") {
-		name = `"` + name + `"`
-	}
 	line := "frostline "
 	if device != "" {
-		line += "--device " + device + " "
+		line += "--device " + lifecycle.ShellQuote(device) + " "
 	}
-	line += "up " + name
+	line += "up " + lifecycle.ShellQuote(name) // a display name comes from the app's own Info.plist
 	if minutes != 0 {
 		line += fmt.Sprintf(" --minutes %d", minutes)
 	}

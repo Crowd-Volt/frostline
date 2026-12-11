@@ -67,7 +67,7 @@ func (r *Reads) markUnused(ctx context.Context, apps []lifecycle.App, warn bool)
 			}
 		}
 		a.Unused = &lifecycle.UnusedApp{Days: int(now.Sub(since) / (24 * time.Hour)), Since: utcSecond(since),
-			ExpiresAt: utcSecond(warned.Add(noticeFor)), Next: "frostline up " + a.Name + "   (an up keeps it)"}
+			ExpiresAt: utcSecond(warned.Add(noticeFor)), Next: "frostline up " + lifecycle.ShellQuote(a.Name) + "   (an up keeps it)"}
 	}
 	if len(first) > 0 && r.AppSeen != nil {
 		_ = r.AppSeen.PutAppWarned(ctx, first, now) //nolint:errcheck // not recorded: shown again next time, see above
@@ -160,7 +160,7 @@ func unusedNames(apps []lifecycle.App) []string {
 // unusedLine is the app list's note on an unused app.
 func unusedLine(a *lifecycle.App) string {
 	return fmt.Sprintf("  not launched for %d days: an app add after %s removes it   (frostline up %s keeps it)",
-		a.Unused.Days, a.Unused.ExpiresAt.UTC().Format("2006-01-02 15:04Z"), a.Name)
+		a.Unused.Days, a.Unused.ExpiresAt.UTC().Format("2006-01-02 15:04Z"), lifecycle.ShellQuote(a.Name))
 }
 
 // expired is what an add did with the account's unused apps: the ones it removed (told at least noticeFor ago), the ones a live
