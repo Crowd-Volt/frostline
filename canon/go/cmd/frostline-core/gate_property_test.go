@@ -107,7 +107,6 @@ func newGateBox(t *testing.T) *gateBox {
 // without it the call is refused as a usage error before it reaches any gate.
 func (g *gateBox) send(t *testing.T, verb string, c *wire.Call) reply {
 	t.Helper()
-	w := dial(t, g.sock)
 	var files []*os.File
 	args := map[string]any{}
 	if err := json.Unmarshal(c.Args, &args); err != nil {
@@ -133,6 +132,7 @@ func (g *gateBox) send(t *testing.T, verb string, c *wire.Call) reply {
 	raw, err := json.Marshal(args)
 	must(t, err)
 	c.Args = raw
+	w := dial(t, g.sock) // after the fixtures: the core gives a connection CallReadLimit (5 s) to send its call frame
 	must(t, w.Send(*c, files...))
 	for _, f := range files {
 		_ = f.Close()

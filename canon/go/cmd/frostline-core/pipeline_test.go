@@ -165,48 +165,48 @@ func callNative(t *testing.T, sock, name string) reply {
 		body = `{}`
 	}
 	c := call(name, device, body, nil)
-	w := dial(t, sock)
+	// The call and its descriptor are made before the dial: the core gives a connection CallReadLimit (5 s) to send its call frame,
+	// and on a loaded check box making the fixture file between the dial and the send took longer (sendmsg: broken pipe).
+	var fixture string
 	switch name {
 	case "app add", "test": // an app folder's or the test products' tar comes in a descriptor
-		input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
-		must(t, err)
+		fixture = fixtureFile(t, "app-*.tar", "")
 		c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
 		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
 		if name == "test" {
 			c.Args = json.RawMessage(`{"action":"xctest","target":"/caller/Products/run.xctestrun"}`)
 			c.FDs = []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}
 		}
-		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
-		must(t, err)
-		must(t, w.Send(c, ro))
-		_ = ro.Close()
-		_ = input.Close()
 	case "state push": // a file comes in a descriptor
-		input, err := os.CreateTemp(t.TempDir(), "push-*.bin")
-		must(t, err)
+		fixture = fixtureFile(t, "push-*.bin", "")
 		c.Args = json.RawMessage(`{"app":"Demo","source":"/caller/f"}`)
 		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}
-		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
-		must(t, err)
-		must(t, w.Send(c, ro))
-		_ = ro.Close()
-		_ = input.Close()
 	case "gesture": // the paths file of a multitouch comes in a descriptor
-		input, err := os.CreateTemp(t.TempDir(), "gesture-*.json")
-		must(t, err)
-		_, err = input.WriteString(`[[[0,10,10],[300,20,20]]]`)
-		must(t, err)
+		fixture = fixtureFile(t, "gesture-*.json", `[[[0,10,10],[300,20,20]]]`)
 		c.Args = json.RawMessage(`{"kind":"multitouch","values":["/caller/gesture.json"]}`)
 		c.FDs = []wire.FDSpec{{Name: "values-0", Kind: wire.FDInFile}}
-		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
-		must(t, err)
-		must(t, w.Send(c, ro))
-		_ = ro.Close()
-		_ = input.Close()
-	default:
-		must(t, w.Send(c))
 	}
+	var files []*os.File
+	if fixture != "" {
+		ro, err := os.Open(fixture) //nolint:gosec // a fixture of this test
+		must(t, err)
+		defer func() { _ = ro.Close() }()
+		files = append(files, ro)
+	}
+	w := dial(t, sock)
+	must(t, w.Send(c, files...))
 	return collect(t, w)
+}
+
+// fixtureFile is a new file of the test holding text.
+func fixtureFile(t *testing.T, pattern, text string) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), pattern)
+	must(t, err)
+	_, err = f.WriteString(text)
+	must(t, err)
+	must(t, f.Close())
+	return f.Name()
 }
 
 // Every verb the core registers goes through the one pipeline: a call-log row (or none, for the verbs calllog does not keep), one
