@@ -24,7 +24,6 @@ OTHER_LICENCE_DIRS = {
     'runtime/indium-metal/census/': {'0BSD'},
     'runtime/indium-metal/lab/': {'0BSD'},
     'canon/darling/tests/': {'0BSD'},
-    'canon/valtools/indium-metal-lab/': {'0BSD'},
     'canon/valtools/lab3-v58/fixture/': {'MIT'},
     'canon/stack/scoreboard/fixtures/': {'CC0'},
 }

@@ -22,7 +22,7 @@ draft for legal review.
      runtime/indium-metal/msl/make-metallib.py (0BSD; "the LICENSE file at the root" in its header is Indium's);
      test fixtures that WebKit's ANGLE (BSD-3-Clause) generated: runtime/indium-metal/msl/tests/angle-*.metal;
      Frostline files that their header marks with a permissive licence: 0BSD in runtime/indium-metal/msl,
-     runtime/indium-metal/census, runtime/indium-metal/lab, canon/darling/tests and canon/valtools/indium-metal-lab;
+     runtime/indium-metal/census, runtime/indium-metal/lab and canon/darling/tests;
      MIT in canon/valtools/lab3-v58/fixture; CC0 for the content in canon/stack/scoreboard/fixtures.
 
 2. The Darling fork (the "core")
