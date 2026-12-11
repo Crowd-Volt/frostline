@@ -74,7 +74,7 @@ func (g *Gate) Room(ctx context.Context) (*ports.SlotRefusal, error) {
 	}
 	refusal := &ports.SlotRefusal{
 		Message: status.Why, Held: status.Held, Slots: status.Slots, BoxHeld: status.BoxHeld, BoxSlots: status.BoxSlots,
-		Scope: "member",
+		Scope: "member", Queued: status.Queued, Queueable: status.Queueable,
 	}
 	if status.Slots > 0 && status.Held < status.Slots {
 		refusal.Scope = "box"

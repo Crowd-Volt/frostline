@@ -315,18 +315,9 @@ class Readers(unittest.TestCase):
         self.app.joinpath('result.json').unlink()
         self.assertEqual(FRU.run_limits(self.run, str(self.app)), [])
 
-    def test_only_result_and_unit_cgroup_json_carry_the_counters(self):
-        cg = {'cgroup': {'files': {'pids.events': 'max 1\n', 'pids.peak': '50', 'pids.max': '64'}}}
-        (self.run / 'result.json').write_text(json.dumps(cg))
-        (self.run / 'other.json').write_text(json.dumps(cg))
-        (self.run / 'stderr.log').write_text('quiet\n')
-        files = [self.run / 'result.json', self.run / 'other.json', self.run / 'stderr.log']
-        self.assertEqual([r['name'] for r in FRU.cgroup_rows_of_files(files)], ['unit-pids'])
-        self.assertEqual(FRU.cgroup_rows_of_files([]), [])
-
     def test_a_result_json_that_is_not_json_is_ignored(self):
         (self.run / 'result.json').write_text('not json')
-        self.assertEqual(FRU.cgroup_rows_of_files([self.run / 'result.json']), [])
+        self.assertIsNone(FRU.recorded_cgroup(self.run / 'result.json'))
         self.assertEqual(FRU.cgroup_rows({'files': None}), [])
 
     def test_a_result_json_that_is_not_an_object_is_ignored_everywhere(self):
@@ -334,7 +325,6 @@ class Readers(unittest.TestCase):
         for text in ('[]', '["cgroup"]', '"cgroup"', '12', 'null', 'true'):
             (self.app / 'result.json').write_text(text)
             self.assertEqual(FRU.run_limits(self.run, str(self.app)), [], text)
-            self.assertEqual(FRU.cgroup_rows_of_files([self.app / 'result.json']), [], text)
             self.assertIsNone(FRU.recorded_cgroup(self.app / 'result.json'), text)
 
 
@@ -686,8 +676,6 @@ class LaunchExecStopPost(unittest.TestCase):
 
         def fake_run(cmd, **kw):
             captured.append(list(cmd))
-            if cmd[1:2] == ['slots'] and self.slots_refusal:   # the launcher client asked the arbiter for a device slot
-                return subprocess.CompletedProcess(cmd, 3, '', self.slots_refusal)
             return subprocess.CompletedProcess(cmd, 0, '', '')
 
         ns = self._launch_ns(fl_home, fl_state, fake_run, personal)
@@ -769,16 +757,25 @@ class LaunchExecStopPost(unittest.TestCase):
             cmd, _ = self._run_installed_launch(Path(tmp) / 'home2', fl_state, personal=True)
             self.assertNotIn('--reserve', cmd)
 
-    slots_refusal = ''
-
-    def test_a_team_boxs_full_slots_stop_the_launch_before_systemd_run(self) -> None:
+    def test_up_queue_passes_its_bound_to_the_supervise_and_the_units_bound(self) -> None:
+        """`up --queue S`: the unit's supervise waits in line up to S (FROSTLINE_ADMIT_QUEUE) and the unit's RuntimeMaxSec grows by S;
+        without it the argv is today's. The deleted `LAUNCHER slots` precheck (an op that no longer exists) is never run."""
         with tempfile.TemporaryDirectory() as tmp:
-            fl_home, fl_state = Path(tmp) / 'home', Path(tmp) / 'state'
-            self.slots_refusal = 'alice already runs 2 devices, the limit for this account'
-            self.addCleanup(setattr, self, 'slots_refusal', '')
-            with self.assertRaises(SystemExit) as caught:
-                self._run_installed_launch(fl_home, fl_state, personal=True)
-            self.assertIn('the limit for this account', str(caught.exception))
+            fl_state = Path(tmp) / 'state'
+            launcher = str(Path(tmp) / 'home' / 'stack/tools/frostline_launch.py')
+            with mock.patch.dict(os.environ, {'FROSTLINE_ADMIT_QUEUE': '600'}):
+                cmd, _ = self._run_installed_launch(Path(tmp) / 'home', fl_state, personal=True)
+            start = cmd[cmd.index(launcher):cmd.index('--', cmd.index(launcher))]
+            self.assertEqual(start[start.index('--queue') + 1], '600')
+            self.assertIn(f'--property=RuntimeMaxSec={1620 + 600}', cmd)
+            for bad in ('0', '1801', 'x', '-5'):
+                with mock.patch.dict(os.environ, {'FROSTLINE_ADMIT_QUEUE': bad}):
+                    cmd, _ = self._run_installed_launch(Path(tmp) / ('home-' + bad), fl_state, personal=True)
+                self.assertNotIn('--queue', cmd, bad)
+            os.environ.pop('FROSTLINE_ADMIT_QUEUE', None)
+            cmd, _ = self._run_installed_launch(Path(tmp) / 'home2', fl_state, personal=True)
+            self.assertNotIn('--queue', cmd)
+            self.assertIn('--property=RuntimeMaxSec=1620', cmd)
 
     def test_installed_launch_systemd_run_argv_carries_literal_exec_stop_post(self):
         with tempfile.TemporaryDirectory() as tmp:

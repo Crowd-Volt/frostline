@@ -6,6 +6,7 @@ booting", autopsy: timeout). The unit's launcher now leaves the refusal in the l
 supervisor's wait for the first UI fails the session with it (here), and `up` answers with the class its own slot check gives."""
 
 import ast
+import contextlib
 import json
 import os
 import sys
@@ -347,3 +348,299 @@ class UpAnswer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Queued(Run):
+    """`up --queue` (ARBITER.md "The queue"): while the unit's supervise waits in line, the launcher leaves its place in the
+    controller (spawn-queued.json) and the supervisor shows it in the record, with the first-UI clock stopped until the grant"""
+
+    def place(self, **counts: object) -> None:
+        (self.ctl / FLA.QUEUED_FILE).write_text(
+            json.dumps({**counts, "t": time.time()})
+        )
+
+    def test_the_place_in_line_is_read_with_its_counts_only(self) -> None:
+        self.assertIsNone(FLA.launch_queued(self.rundir))  # not queued
+        self.place(
+            position=2,
+            ahead=1,
+            waiting=3,
+            box_held=4,
+            box_slots=4,
+            waited_s=7,
+            note="x",
+            held=True,
+        )
+        got = FLA.launch_queued(self.rundir)
+        assert got is not None
+        self.assertEqual(
+            {k: v for k, v in got.items() if k != "t"},
+            {
+                "position": 2,
+                "ahead": 1,
+                "waiting": 3,
+                "box_held": 4,
+                "box_slots": 4,
+                "waited_s": 7,
+            },
+        )
+
+    def test_a_refused_or_started_launch_is_not_in_line(self) -> None:
+        self.place(position=1)
+        self.refuse(BOX)  # the wait ran out: the refusal is the answer
+        self.assertIsNone(FLA.launch_queued(self.rundir))
+        (self.ctl / FLA.REFUSAL_FILE).unlink()
+        (self.ctl / "worker.stderr").write_text("")  # granted: the worker started
+        self.assertIsNone(FLA.launch_queued(self.rundir))
+
+    def test_the_namespace_side_writes_only_the_counts(self) -> None:
+        FLA.op_queued(
+            [
+                str(self.ctl),
+                json.dumps(
+                    {"position": 1, "ahead": 0, "message": "x" * 50, "box_slots": "4"}
+                ),
+            ]
+        )
+        doc = json.loads((self.ctl / FLA.QUEUED_FILE).read_text())
+        self.assertEqual(set(doc), {"position", "ahead", "t"})
+        for bad in (
+            [str(self.ctl)],
+            ["rel", "{}"],
+            [str(self.ctl), "[1]"],
+            [str(self.ctl), "not json"],
+            [str(self.ctl), "{" + " " * FLA.REFUSAL_MAX + "}"],
+        ):
+            with self.assertRaises(FLA.Refused, msg=bad):
+                FLA.op_queued(bad)
+        link = self.rundir / "link"
+        link.symlink_to(self.ctl)
+        with self.assertRaises(OSError):  # never through a link
+            FLA.op_queued([str(link), "{}"])
+
+    def test_the_launcher_writes_every_change_of_place_and_no_repeat(self) -> None:
+        # lab 10, 12-11: two grants a second apart; a change dropped by a rate limit left the place shown 10 s stale
+        entered: list[list[str]] = []
+        with mock.patch.object(
+            FLA,
+            "run_through_service",
+            lambda kind, argv, **f: entered.append(argv) or 0,
+        ):
+            write = FLA.queued_writer(str(self.ctl))
+            for waited, position, held in (
+                (1, 3, 2),
+                (2, 3, 2),
+                (2, 2, 1),
+                (2, 2, 2),
+                (3, 1, 2),
+                (13, 1, 2),
+            ):
+                write(
+                    {
+                        "position": position,
+                        "waited_s": waited,
+                        "box_held": held,
+                        "box_slots": 2,
+                    }
+                )
+        self.assertEqual(
+            [
+                (json.loads(a[-1])["position"], json.loads(a[-1])["box_held"])
+                for a in entered
+            ],
+            [(3, 2), (2, 1), (2, 2), (1, 2)],
+        )
+        self.assertEqual({a[-3] for a in entered}, {"_queued"})
+
+    def test_a_service_call_puts_back_the_signals_and_descriptors_it_took(self) -> None:
+        # REV-2646 #3: queued_writer calls the service from inside a waiting supervise; a stop while it waits must still end it
+        import signal
+        import socket
+
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+
+        def service() -> None:
+            FLA.proto.recv_frame(theirs)
+            FLA.proto.send_frame(theirs, {"ok": True})
+            FLA.proto.send_frame(theirs, {"exit": 0})
+
+        before = {sig: signal.getsignal(sig) for sig in FLA.FORWARD}
+        fds = os.listdir("/proc/self/fd")
+        worker = threading.Thread(target=service, daemon=True)
+        worker.start()
+        with (
+            mock.patch.object(FLA.proto, "connect", lambda timeout: ours),
+            mock.patch.object(FLA.ctypes, "CDLL"),
+        ):
+            self.assertEqual(FLA.run_through_service("enter", ["/bin/true"]), 0)
+        worker.join(10)
+        self.assertEqual({sig: signal.getsignal(sig) for sig in FLA.FORWARD}, before)
+        self.assertEqual(
+            len(os.listdir("/proc/self/fd")), len(fds) - 1
+        )  # its own socket closed, and no pipe left
+
+    def test_a_side_call_holds_a_stop_signal_for_this_process_not_the_side_tool(
+        self,
+    ) -> None:
+        # REV-2646-delta LOW-1: a SIGTERM while a progress write runs must still end the waiting supervise, and the side tool's
+        # own end (here a signal) is never raised on it
+        import signal
+        import socket
+
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        main = threading.get_ident()
+        got: list[int] = []
+        during: list[int] = []
+        frames: list[dict[str, Any]] = []
+
+        def service() -> None:
+            frames.append(FLA.proto.recv_frame(theirs)[0])
+            signal.pthread_kill(
+                main, signal.SIGUSR1
+            )  # to the waiting process, during the side call
+            time.sleep(0.2)
+            during.extend(got)  # SEC-2646 N3: held while the side call runs
+            FLA.proto.send_frame(theirs, {"ok": True})
+            FLA.proto.send_frame(
+                theirs, {"signal": int(signal.SIGTERM)}
+            )  # the side tool died of a signal
+            theirs.settimeout(2)
+            with contextlib.suppress(OSError, EOFError, FLA.proto.ProtocolError):
+                frames.append(
+                    FLA.proto.recv_frame(theirs)[0]
+                )  # a forwarded signal would come here
+
+        old = signal.signal(signal.SIGUSR1, lambda n, _f: got.append(n))
+        self.addCleanup(signal.signal, signal.SIGUSR1, old)
+        worker = threading.Thread(target=service, daemon=True)
+        worker.start()
+        with (
+            mock.patch.object(FLA.proto, "connect", lambda timeout: ours),
+            mock.patch.object(FLA.ctypes, "CDLL"),
+            mock.patch.object(FLA, "finish") as finish,
+        ):
+            code = FLA.run_beside("enter", ["/bin/true"])
+        worker.join(10)
+        self.assertEqual(code, 2)  # no exit code: not this process's end
+        finish.assert_not_called()
+        self.assertEqual(during, [])  # held for the call
+        self.assertEqual(
+            got, [signal.SIGUSR1]
+        )  # delivered once the call ended, to this process's own handler
+        self.assertEqual(len(frames), 1)  # the spawn request only: nothing forwarded
+        self.assertFalse(
+            signal.pthread_sigmask(signal.SIG_BLOCK, []) & set(FLA.FORWARD)
+        )
+
+    def test_supervise_passes_its_wait_to_the_service(self) -> None:
+        sent: list[dict[str, Any]] = []
+        with mock.patch.object(
+            FLA, "run_through_service", lambda kind, argv, **f: sent.append(f) or 0
+        ):
+            for q in ("600", "1", "0", "-5", "x", "99999999"):
+                FLA.op_supervise(["--queue", q, "--", "x"])
+            FLA.op_supervise(["--", "x"])
+        self.assertEqual(
+            [f["queue"] for f in sent], [600, 1, None, None, None, None, None]
+        )
+        self.assertIsNone(
+            sent[-1]["on_queued"]
+        )  # no controller (--cwd): nothing to write the place to
+
+    def turn(
+        self, s: dict[str, Any], deadline: float
+    ) -> tuple[float, list[dict[str, Any]]]:
+        updates: list[dict[str, Any]] = []
+
+        # the supervisor's update merges into its record, as supervisor_merge does
+        def update(**kw: object) -> None:
+            s.update(kw)
+            updates.append(kw)
+
+        return FLA.queue_turn(s, self.rundir, update, deadline), updates
+
+    def test_the_first_ui_clock_waits_while_in_line_and_the_record_keeps_the_wait(
+        self,
+    ) -> None:
+        s: dict[str, Any] = {"ui_timeout": 300, "queue_s": 600}
+        old = time.time() + 5  # the first-UI wait had 5 s left
+        self.place(position=2, ahead=1, waiting=2, box_held=4, box_slots=4, waited_s=40)
+        deadline, updates = self.turn(s, old)
+        self.assertGreaterEqual(
+            deadline, time.time() + 299
+        )  # the clock starts again from now
+        self.assertEqual(updates[0]["queue"]["position"], 2)
+        self.assertGreaterEqual(updates[0]["queue"]["waited_s"], 40)
+        deadline2, updates = self.turn(s, deadline)
+        self.assertEqual(updates, [])  # the same place: no write
+        self.place(position=1, ahead=0, waiting=1, box_held=4, box_slots=4, waited_s=55)
+        _, updates = self.turn(s, deadline2)
+        self.assertEqual(updates[0]["queue"]["position"], 1)
+        (self.ctl / "worker.stderr").write_text("")  # granted
+        deadline3, updates = self.turn(s, deadline2)
+        self.assertEqual(deadline3, deadline2)  # from the grant the first-UI clock runs
+        self.assertEqual((s["queue"]["granted"], s["queue"]["position"]), (True, None))
+        self.assertGreaterEqual(
+            s["queue"]["waited_s"], 55
+        )  # the session's bound adds it (frostline_core bound_end)
+        _, updates = self.turn(s, deadline3)
+        self.assertEqual(updates, [])  # granted once
+
+    def test_a_spawn_granted_at_once_says_granted_with_no_wait(self) -> None:
+        # lifecycle leaveLine reads `granted`: a launch that never queued must still say it, or a gone caller stops a device
+        s: dict[str, Any] = {"ui_timeout": 300, "queue_s": 600}
+        (self.ctl / "worker.stdout").write_text("")
+        deadline, updates = self.turn(s, 77.0)
+        self.assertEqual(deadline, 77.0)
+        self.assertEqual(
+            (s["queue"]["granted"], s["queue"]["waited_s"], s["queue"]["position"]),
+            (True, 0, None),
+        )
+        self.assertEqual(self.turn(s, 77.0), (77.0, []))  # once
+
+    def test_a_place_left_past_its_bound_does_not_hold_the_clock(self) -> None:
+        # REV-2646 #5: a launcher that died leaves its last place; past until+60 the first-UI clock runs again
+        s: dict[str, Any] = {"ui_timeout": 300, "queue_s": 600}
+        self.place(
+            position=1, waiting=1, box_held=2, box_slots=2, until=int(time.time()) - 61
+        )
+        self.assertEqual(self.turn(s, 55.0), (55.0, []))
+        self.place(
+            position=1, waiting=1, box_held=2, box_slots=2, until=int(time.time()) + 30
+        )
+        deadline, updates = self.turn(s, 55.0)
+        self.assertGreater(deadline, time.time() + 200)
+        self.assertEqual(updates[0]["queue"]["position"], 1)
+
+    def test_the_wait_counts_from_when_it_entered_the_line(self) -> None:
+        # REV-2646 #9: the record's waited_s grows with the clock between writes, and the grant keeps it to the grant
+        s: dict[str, Any] = {"ui_timeout": 300, "queue_s": 600}
+        (self.ctl / FLA.QUEUED_FILE).write_text(
+            json.dumps({"position": 2, "waited_s": 10, "t": time.time() - 20})
+        )
+        _, updates = self.turn(s, 1.0)
+        self.assertIn(updates[0]["queue"]["waited_s"], (30, 31))
+        since = s["queue"]["since"]
+        self.assertAlmostEqual(since, time.time() - 30, delta=2)
+        (self.ctl / "worker.stderr").write_text("")
+        self.turn(s, 1.0)
+        self.assertTrue(s["queue"]["granted"])
+        self.assertIn(s["queue"]["waited_s"], (30, 31))
+
+    def test_a_launch_never_in_line_changes_nothing(self) -> None:
+        s: dict[str, Any] = {"ui_timeout": 300, "queue_s": 600}
+        self.assertEqual(self.turn(s, 123.0), (123.0, []))
+        self.assertNotIn("queue", s)
+
+    def test_the_bound_counts_from_the_grant(self) -> None:
+        # the three places the supervisor sets bound_end add the record's waited_s (absent: nothing)
+        src = (TOOLS / "frostline_core.py").read_text()
+        self.assertEqual(
+            src.count(
+                "+ s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)"
+            ),
+            3,
+        )
+        self.assertNotIn("+ s['app_seconds'])", src)

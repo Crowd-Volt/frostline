@@ -41,6 +41,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from typing import NoReturn
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -76,6 +77,19 @@ class ServiceRefused(Refused):
 # at once (lab 7, 12-07: the arbiter refused 4 of 8 concurrent launches and each `up` waited its whole 300 s for a worker).
 REFUSAL_FILE = "spawn-refused.json"
 REFUSAL_MAX = 2000
+# `up --queue`: while the spawn waits in line, its progress, for the core's supervisor (the record's `queue`; ARBITER.md "The queue")
+QUEUED_FILE = "spawn-queued.json"
+QUEUED_KEYS = (
+    "position",
+    "ahead",
+    "waiting",
+    "box_held",
+    "box_slots",
+    "held",
+    "slots",
+    "waited_s",
+    "until",
+)
 
 
 def inside_namespace(record: str = RECORD) -> bool:
@@ -197,7 +211,13 @@ class Notify:
             pass
 
 
-def run_through_service(kind: str, argv: list[str], **fields: object) -> int:
+def run_through_service(
+    kind: str,
+    argv: list[str],
+    on_queued: Callable[[dict[str, object]], None] | None = None,
+    side: bool = False,
+    **fields: object,
+) -> int:
     ctypes.CDLL(None).prctl(
         4, 0, 0, 0, 0
     )  # PR_SET_DUMPABLE 0: this stand-in is in the unit's cgroup but not in its namespaces
@@ -234,14 +254,34 @@ def run_through_service(kind: str, argv: list[str], **fields: object) -> int:
             },
             [0, 1, 2] + list(range(3, 3 + nfds)),
         )
+        queue = fields.get("queue")
+        if (
+            type(queue) is int
+        ):  # the service answers at once and then on every change, or every 10 s, while the spawn waits in line
+            sock.settimeout(queue + 60)
         reply, _ = proto.recv_frame(sock)
+        while isinstance(reply.get("queued"), dict):
+            if on_queued is not None:
+                on_queued(reply["queued"])
+            reply, _ = proto.recv_frame(sock)
         if not reply.get("ok"):
             raise ServiceRefused(str(reply.get("err", "refused")), reply.get("code"))
+        if (
+            side
+        ):  # run_beside: no forwarding, and the side tool's end is not this process's
+            sock.settimeout(SIDE_S)
+            msg, _ = proto.recv_frame(sock)
+            code = msg.get("exit")
+            return code if isinstance(code, int) else 2
         sock.settimeout(None)
         wake_r, wake_w = os.pipe()
         os.set_blocking(wake_w, False)
-        for sig in FORWARD:
-            signal.signal(sig, lambda n, _f: os.write(wake_w, bytes([n])))
+        # REV-2646 #3: a call inside a waiting `supervise` (queued_writer) must leave that process's signals and descriptors as
+        # they were, or a stop while it waits in line goes into a pipe no one reads
+        handlers = {
+            sig: signal.signal(sig, lambda n, _f: os.write(wake_w, bytes([n])))
+            for sig in FORWARD
+        }
         try:
             while True:
                 watched = [sock, wake_r] + ([notify.sock] if notify else [])
@@ -260,8 +300,29 @@ def run_through_service(kind: str, argv: list[str], **fields: object) -> int:
                         ) from e
                     return finish(msg)
         finally:
+            for sig, old in handlers.items():
+                signal.signal(sig, old)
+            os.close(wake_r)
+            os.close(wake_w)
             if notify:
                 notify.close()
+
+
+SIDE_S = 30.0  # a side tool's whole run (a write of one small file)
+
+
+def run_beside(kind: str, argv: list[str]) -> int:
+    """A side tool for a process that still waits for something else (queued_writer while its supervise waits in line,
+    record_refusal): stop signals stay blocked for the call and reach this process's own disposition after it, never the
+    side tool; the side tool's end status is only its exit code (REV-2646-delta LOW-1: forwarded, a SIGTERM that came as the
+    tool ended was lost, and the supervise waited on to SIGKILL). The mask defers a stop, it does not save one: the waiting
+    supervise has no forwarders yet, so an unmasked stop would end it at once too; held, it waits for the call's bounds
+    (connect and answer 60 s, then SIDE_S), within systemd's 90 s stop timeout in practice"""
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, FORWARD)
+    try:
+        return run_through_service(kind, argv, side=True)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
 
 
 def finish(msg: dict[str, object]) -> int:
@@ -376,14 +437,21 @@ def op_core(args: list[str]) -> int:
 
 
 def op_supervise(args: list[str]) -> int:
-    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr", "device", "reserve"))
+    opts, rest = parse_opts(
+        args, ("cwd", "stdout", "stderr", "device", "reserve", "queue")
+    )
     cwd = abs_opt(opts, "cwd")
     # the core's memory figure for the device, BYTES or BYTES:uncached (a team box's check_room: arbiter inside_room)
     reserve, _, cache = opts.get("reserve", "").partition(":")
+    queue = opts.get(
+        "queue", ""
+    )  # `up --queue`: seconds to wait in line for a slot (the service clamps it)
     try:
         return run_through_service(
             "supervise",
             rest,
+            on_queued=queued_writer(cwd) if cwd else None,
+            queue=int(queue) if queue.isdigit() and 0 < int(queue) <= 86400 else None,
             cwd=cwd,
             stdout=abs_opt(opts, "stdout"),
             stderr=abs_opt(opts, "stderr"),
@@ -399,13 +467,48 @@ def op_supervise(args: list[str]) -> int:
         raise
 
 
+def queued_writer(controller: str) -> Callable[[dict[str, object]], None]:
+    """The spawn's progress in line into the launch's controller (spawn-queued.json), through the same `enter` as record_refusal:
+    on every change of place or count, never the same counts twice (the service's 10 s heartbeat; the supervisor adds the time
+    waited itself). A change is never held back: lab 10, 12-11, a 2 s limit dropped one and the place shown was 10 s stale. Best
+    effort: the wait goes on whatever the write does."""
+    last_key: list[tuple[object, ...]] = []
+
+    def write(progress: dict[str, object]) -> None:
+        doc = {k: progress.get(k) for k in QUEUED_KEYS if type(progress.get(k)) is int}
+        # only what `up` shows: the line's own count and the bound change nothing there
+        key = tuple(
+            doc.get(k) for k in QUEUED_KEYS if k not in ("waited_s", "waiting", "until")
+        )
+        if last_key == [key]:
+            return
+        last_key[:] = [key]
+        # in this process: the service runs `enter` for a unit's only live process, which this waiting supervise is (a child
+        # would be a second one, and refused); beside the wait, so a stop signal still ends this supervise
+        with contextlib.suppress(Refused, OSError, proto.ProtocolError, EOFError):
+            run_beside(
+                "enter",
+                [
+                    "/usr/bin/python3",
+                    "-B",
+                    "-I",
+                    os.path.realpath(__file__),
+                    "_queued",
+                    controller,
+                    json.dumps(doc),
+                ],
+            )
+
+    return write
+
+
 def record_refusal(controller: str, refusal: ServiceRefused) -> None:
     """The refusal into the launch's controller, where the core's supervisor reads it. This process is outside the account's
     namespace, where the controller is not at that path, so the write is a kit tool the service runs in it (`enter`, which a unit's
     first process may ask for while it is the unit's only process, as its ExecStopPost does). Best effort: the unit's journal has
     the refusal anyway, and the core sees the unit end without a worker."""
     try:
-        code = run_through_service(
+        code = run_beside(
             "enter",
             [
                 "/usr/bin/python3",
@@ -418,7 +521,7 @@ def record_refusal(controller: str, refusal: ServiceRefused) -> None:
                 str(refusal)[:REFUSAL_MAX],
             ],
         )
-    except (Refused, OSError) as e:
+    except (Refused, OSError, EOFError, proto.ProtocolError) as e:
         print(f"frostline-launch: the refusal was not recorded: {e}", file=sys.stderr)
         return
     if code:
@@ -435,33 +538,14 @@ def launch_refused(run: object) -> dict[str, object] | None:
     existed (the service opens worker.stdout and worker.stderr in that child only): no worker runs and none will (lab 7, 12-07:
     four refused `up`s each waited 300 s for one). A worker that ran and ended is the core's own wait's to judge. A slot refusal
     gets the class and next step `up`'s own slot check gives (go/service/verbs/lifecycle/slots.go)."""
-    if not isinstance(run, (str, os.PathLike)):
+    found = _unstarted_controller(run)
+    if found is None:
         return None
-    launched: dict[str, object] = {}
-    try:
-        with open(os.path.join(os.fspath(run), "run", "launch.stdout"), "rb") as f:
-            for line in f.read(1 << 20).decode(errors="replace").splitlines():
-                if line.startswith('{"controller"'):
-                    with contextlib.suppress(ValueError):
-                        launched = json.loads(line)
-    except OSError:
-        return None
-    ctl, unit = launched.get("controller"), launched.get("unit")
-    if not isinstance(ctl, str) or not ctl.startswith("/"):
-        return None
+    ctl, unit = found
 
     def read(name: str) -> object:
-        try:
-            with open(os.path.join(ctl, name), "rb") as f:
-                return json.loads(f.read(1 << 16))
-        except (OSError, ValueError):
-            return None
+        return _controller_doc(ctl, name)
 
-    if any(  # the supervise child existed: a worker ran, and nothing it wrote is the service's refusal
-        os.path.lexists(os.path.join(ctl, n))
-        for n in ("worker.stdout", "worker.stderr", "completion.json")
-    ):
-        return None
     doc = read(REFUSAL_FILE)
     if isinstance(doc, dict) and isinstance(doc.get("message"), str) and doc["message"]:
         message = doc["message"][:REFUSAL_MAX]
@@ -490,6 +574,113 @@ def launch_refused(run: object) -> dict[str, object] | None:
     )
     message = f"the launch unit ended{f' ({how})' if how else ''} before its worker started ({journal} says why)"
     return {"reason": message, "refusal_code": None, **refusal_answer(message, None)}
+
+
+def _launch_controller(run: object) -> tuple[str, object] | None:
+    """(controller, unit) the launch's RUN/run/launch.stdout names, else None"""
+    if not isinstance(run, (str, os.PathLike)):
+        return None
+    launched: dict[str, object] = {}
+    try:
+        with open(os.path.join(os.fspath(run), "run", "launch.stdout"), "rb") as f:
+            for line in f.read(1 << 20).decode(errors="replace").splitlines():
+                if line.startswith('{"controller"'):
+                    with contextlib.suppress(ValueError):
+                        launched = json.loads(line)
+    except OSError:
+        return None
+    ctl, unit = launched.get("controller"), launched.get("unit")
+    if not isinstance(ctl, str) or not ctl.startswith("/"):
+        return None
+    return ctl, unit
+
+
+def _worker_started(ctl: str) -> bool:
+    """the service opened worker.stdout or worker.stderr in the supervise child: a worker ran"""
+    return any(
+        os.path.lexists(os.path.join(ctl, n))
+        for n in ("worker.stdout", "worker.stderr", "completion.json")
+    )
+
+
+def _unstarted_controller(run: object) -> tuple[str, object] | None:
+    """(controller, unit) of a launch whose unit's supervise child has not started (RUN/run/launch.stdout names them), else None:
+    once the service opened worker.stdout or worker.stderr in that child, a worker ran and nothing there is the service's word"""
+    found = _launch_controller(run)
+    return None if found is None or _worker_started(found[0]) else found
+
+
+def _controller_doc(ctl: str, name: str) -> object:
+    try:
+        with open(os.path.join(ctl, name), "rb") as f:
+            return json.loads(f.read(1 << 16))
+    except (OSError, ValueError):
+        return None
+
+
+def launch_queued(run: object) -> dict[str, object] | None:
+    """(the core's supervisor, `up --queue`) the spawn's place in line while its unit's supervise waits for a device slot
+    (spawn-queued.json, the counts of QUEUED_KEYS and when they were written), else None: not queued, refused, or started"""
+    found = _unstarted_controller(run)
+    if found is None:
+        return None
+    doc = _controller_doc(found[0], QUEUED_FILE)
+    if not isinstance(doc, dict) or isinstance(
+        _controller_doc(found[0], REFUSAL_FILE), dict
+    ):
+        return None
+    out: dict[str, object] = {k: doc[k] for k in QUEUED_KEYS if type(doc.get(k)) is int}
+    if isinstance(doc.get("t"), (int, float)):
+        out["t"] = doc["t"]
+    return out
+
+
+def queue_turn(
+    s: dict[str, object], run: object, update: Callable[..., object], deadline: float
+) -> float:
+    """(the core's supervisor, `up --queue`) while the launch's unit waits in line, the record's `queue` says its place (on a change,
+    or every 10 s of waiting) and the first-UI clock does not run: -> the first-UI deadline, from now while in line. Once the
+    unit's worker started the record says `granted`, with how long it waited (`waited_s`, 0 when it never did): the session's
+    bound counts from the grant, and an `up` whose caller goes stops only a launch not granted yet (lifecycle leaveLine)."""
+    now, queue = time.time(), s.get("queue")
+    seen = queue if isinstance(queue, dict) else None
+    if seen is not None and seen.get("granted"):  # once: nothing to read again
+        return deadline
+    doc = launch_queued(run)
+    if doc is None:
+        found = _launch_controller(run)
+        if found is not None and _worker_started(found[0]):
+            since = seen.get("since") if seen is not None else None
+            waited = (
+                max(0, round(now - since)) if isinstance(since, (int, float)) else 0
+            )  # REV-2646 #9: to the grant
+            update(
+                queue={
+                    **(seen or {}),
+                    "granted": True,
+                    "position": None,
+                    "ahead": None,
+                    "waited_s": waited,
+                }
+            )
+        return deadline
+    until = doc.get("until")
+    if (
+        isinstance(until, int) and now > until + 60
+    ):  # REV-2646 #5: a place left behind by a launcher that died
+        return deadline
+    t, before = doc.pop("t", now), doc.get("waited_s")
+    t = t if isinstance(t, (int, float)) else now
+    since = t - (before if type(before) is int else 0)  # when it entered the line
+    doc["since"], doc["waited_s"] = round(since, 1), max(0, int(now - since))
+    if (
+        seen is None
+        or {**doc, "waited_s": 0} != {**seen, "waited_s": 0}
+        or doc["waited_s"] - (w if type(w := seen.get("waited_s")) is int else 0) >= 10
+    ):
+        update(queue=doc)
+    ui = s.get("ui_timeout")
+    return max(deadline, now + (ui if isinstance(ui, (int, float)) and ui > 0 else 300))
 
 
 def refusal_answer(message: str, code: str | None) -> dict[str, str]:
@@ -524,20 +715,44 @@ def refusal_answer(message: str, code: str | None) -> dict[str, str]:
 
 
 def op_refusal(args: list[str]) -> int:
-    """(in the account's namespace) CONTROLLER CODE MESSAGE -> CONTROLLER/spawn-refused.json, written whole (a temporary file
-    renamed in the folder), never through a link."""
+    """(in the account's namespace) CONTROLLER CODE MESSAGE -> CONTROLLER/spawn-refused.json"""
     if len(args) != 3 or not args[0].startswith("/") or "\0" in args[0]:
         raise Refused("usage: _refusal CONTROLLER CODE MESSAGE")
+    write_controller(
+        args[0],
+        REFUSAL_FILE,
+        {"code": args[1] or None, "message": args[2][:REFUSAL_MAX], "t": time.time()},
+    )
+    return 0
+
+
+def op_queued(args: list[str]) -> int:
+    """(in the account's namespace) CONTROLLER JSON -> CONTROLLER/spawn-queued.json: the counts of QUEUED_KEYS only"""
+    if (
+        len(args) != 2
+        or not args[0].startswith("/")
+        or "\0" in args[0]
+        or len(args[1]) > REFUSAL_MAX
+    ):
+        raise Refused("usage: _queued CONTROLLER JSON")
+    try:
+        got = json.loads(args[1])
+    except ValueError as e:
+        raise Refused("usage: _queued CONTROLLER JSON") from e
+    if not isinstance(got, dict):
+        raise Refused("usage: _queued CONTROLLER JSON")
+    doc: dict[str, object] = {k: got[k] for k in QUEUED_KEYS if type(got.get(k)) is int}
+    write_controller(args[0], QUEUED_FILE, doc | {"t": time.time()})
+    return 0
+
+
+def write_controller(controller: str, name: str, doc: dict[str, object]) -> None:
+    """CONTROLLER/NAME, written whole (a temporary file renamed in the folder), never through a link"""
     folder = os.open(
-        args[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        controller, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     )
     try:
-        doc = {
-            "code": args[1] or None,
-            "message": args[2][:REFUSAL_MAX],
-            "t": time.time(),
-        }
-        tmp = f".{REFUSAL_FILE}.{os.getpid()}"
+        tmp = f".{name}.{os.getpid()}"
         fd = os.open(
             tmp,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -546,10 +761,9 @@ def op_refusal(args: list[str]) -> int:
         )
         with os.fdopen(fd, "w") as f:
             f.write(json.dumps(doc) + "\n")
-        os.replace(tmp, REFUSAL_FILE, src_dir_fd=folder, dst_dir_fd=folder)
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
     finally:
         os.close(folder)
-    return 0
 
 
 def op_enter(args: list[str]) -> int:
@@ -648,6 +862,8 @@ def main(argv: list[str]) -> int:
             return op_tree(args)
         if op == "_refusal":
             return op_refusal(args)
+        if op == "_queued":
+            return op_queued(args)
         raise Refused(f"unknown operation {op}")
     except Refused as e:
         print(f"frostline-launch: refused: {e}", file=sys.stderr)

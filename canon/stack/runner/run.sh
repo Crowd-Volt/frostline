@@ -159,7 +159,11 @@ echo "prefix=$PREFIX build_sha=$BUILD_SHA"
 # canon4.19 r1: launch.stdout exists before the monitor starts, so the monitor waits for THIS launch's own run (launch.stdout ->
 # controller -> app.stdout) and never adopts the newest run of another launch (the background cache build) in the gap
 : > "$RUN/launch.stdout"
-python3 -B "$STACK/tools/monitor.py" "$PREFIX" "$RUN" "$BOUND" > "$RUN/monitor.stdout" 2> "$RUN/monitor.stderr" &
+# `up --queue` (ARBITER.md "The queue"): the launch may first wait in line for a team box's device slot, up to FROSTLINE_ADMIT_QUEUE
+# seconds, so the monitor's backstop grows by as much (the session's own bound counts from the grant: frostline_core)
+case "${FROSTLINE_ADMIT_QUEUE:-}" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]) QUEUE_S=$((10#$FROSTLINE_ADMIT_QUEUE)) ;; *) QUEUE_S=0 ;; esac
+[ "$QUEUE_S" -le 1800 ] || QUEUE_S=0
+python3 -B "$STACK/tools/monitor.py" "$PREFIX" "$RUN" "$(awk -v b="$BOUND" -v q="$QUEUE_S" 'BEGIN { print b + q }')" > "$RUN/monitor.stdout" 2> "$RUN/monitor.stderr" &
 MPID=$!
 # canon4.6 H08: wait for the monitor's first row (was a fixed 1 s sleep)
 for i in $(seq 1 40); do grep -q monitor-start "$RUN/timeline.jsonl" 2>/dev/null && break; sleep 0.05; done

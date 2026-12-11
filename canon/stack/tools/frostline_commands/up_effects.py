@@ -319,6 +319,7 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
     plan.apply_defaults(a)  # after the recipe: caller > recipe > default
     readiness = plan.readiness(a.timeout, getattr(a, "ui_timeout", None))
     budget = readiness.seconds
+    budget += max(min(getattr(a, "queue", 0) or 0, 1800), 0)  # up --queue
     if readiness.warning:
         print(readiness.warning, file=sys.stderr)
     if (
@@ -730,6 +731,7 @@ def stage_launch(
         "recipe_sha256": hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         "sigtrace": bool(a.sigtrace),
         "ui_timeout": float(getattr(a, "ui_timeout", None) or 300),
+        "queue_s": max(min(getattr(a, "queue", 0) or 0, 1800), 0) or None,  # --queue
     }
     if device_type_info:
         s["device_type"] = device_type_info
@@ -1059,6 +1061,7 @@ def start_supervisor(
         and (saved := host._webgl_saved((s.get("app") or {}).get("bundle_id")))
     ):
         env["FROSTLINE_WEBGL_SAVED"] = saved
+    env["FROSTLINE_ADMIT_QUEUE"] = str(s.get("queue_s") or "")  # runner/launch.py
     if host.DEVICE:
         env["FROSTLINE_DEVICE"] = (
             host.DEVICE

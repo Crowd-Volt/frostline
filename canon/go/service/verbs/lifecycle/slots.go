@@ -60,7 +60,9 @@ func slotFields(f *service.Failure, r *ports.SlotRefusal) {
 // slotRoom is the precheck of a launch on a team box: nil when there is room (or no team, or the arbiter cannot be asked: its
 // spawn enforces the limit), else the refusal. A device that is up already takes no new slot, so a repeat `up` of it is the launch's
 // own answer (busy or already), not this one.
-func (h *Up) slotRoom(ctx context.Context, tgt ports.RunAs) *service.Failure {
+//
+// queue (`up --queue`): a refusal the line can wait out is no refusal here; the launch goes on and its supervise waits its turn.
+func (h *Up) slotRoom(ctx context.Context, tgt ports.RunAs, queue bool) *service.Failure {
 	if h.Slots == nil {
 		return nil
 	}
@@ -73,10 +75,18 @@ func (h *Up) slotRoom(ctx context.Context, tgt ports.RunAs) *service.Failure {
 	if err != nil {
 		return nil //nolint:nilerr // a gate that cannot answer is no refusal: the supervisor's spawn enforces the limit
 	}
-	if refusal == nil {
+	if refusal == nil || queue && refusal.Queueable {
 		return nil
 	}
-	return slotRefusal(refusal)
+	f := slotRefusal(refusal)
+	if refusal.Queueable && f.Class != service.ClassPermission {
+		f.Next += "; or frostline up APP --queue   (wait in line for a slot, your turn among the members"
+		if refusal.Queued > 0 {
+			f.Next += fmt.Sprintf(": %d already waiting", refusal.Queued)
+		}
+		f.Next += ")"
+	}
+	return f
 }
 
 // withPressure adds the arbiter's memory-pressure warning to the answer of an `up` that worked: a team member's slice that sat at its

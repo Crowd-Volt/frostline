@@ -1948,23 +1948,23 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     cgroup_post = [_ns_stop_post(LAUNCHER, value) for value in cgroup_post]
     # no_new_privs for the whole unit: the core's admission tells a device process from the account's own by it
     unit_paths = ['--property=NoNewPrivileges=yes']
-    # a team box counts a device against its member's and the box's slots: ask now so `up` says no before it prepares anything;
-    # the supervise below is where the service enforces it (two ups pass this together: the refused one fails at once, ARBITER.md)
-    room = subprocess.run([LAUNCHER, 'slots'], capture_output=True, text=True, timeout=30)
-    if room.returncode == 3:
-        raise SystemExit('frostline: ' + (room.stderr.strip() or 'no free device slot'))
+    # a team box counts a device against its member's and the box's slots at the supervise below (`up` asked slot.status first);
+    # `up --queue`: the supervise waits in line for one, up to FROSTLINE_ADMIT_QUEUE seconds, and the unit's bound grows by as much
+    queue = os.environ.get('FROSTLINE_ADMIT_QUEUE', '')
+    queue = int(queue) if queue.isdigit() and 0 < int(queue) <= 1800 else 0
     label = os.environ.get('FROSTLINE_DEVICE', '')   # a plain name, as the service wants it, or none
     label = ['--device', label] if label[:1].isalnum() and len(label) <= 64 and all(c.isalnum() or c in '._-' for c in label) else []
     unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
                   '--stderr', str(ctl / 'worker.stderr'), *label,   # a team box: the core's memory figure (frostline_launch supervise)
-                  *(['--reserve', os.environ['FROSTLINE_ADMIT_RESERVE']] if os.environ.get('FROSTLINE_ADMIT_RESERVE') else []), '--']
+                  *(['--reserve', os.environ['FROSTLINE_ADMIT_RESERVE']] if os.environ.get('FROSTLINE_ADMIT_RESERVE') else []),
+                  *(['--queue', str(queue)] if queue else []), '--']
     # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its
     # arguments and its environment
     unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
                 + ['--', worker_script, *worker_args])
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
-         '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
+         '--property=RuntimeMaxSec=%d' % (max(1620, args.app_seconds + 240) + queue), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=OOMPolicy=kill'] + unit_paths + cgroup_post + extra + unit_cmd,
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)

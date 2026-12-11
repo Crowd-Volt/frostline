@@ -36,6 +36,8 @@ type Up struct {
 	ups *launches
 	// Saved is the account's snapshots (nil on a box that keeps none): an agent's up --from may not name another session's.
 	Saved ports.SavedData
+	// Stopper is down's: an `up --queue` whose caller went away while its launch waited in line asks that launch to stop (nil: none).
+	Stopper ports.Stopper
 	Reads
 }
 
@@ -269,7 +271,7 @@ func bootSpec(a *schema.UpArgs) ports.BootSpec {
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
 		Idle: a.Idle, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
 		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
-		Posture: a.Posture, Profile: a.Profile,
+		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue,
 		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
 		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
 		Target: a.Target, TimeScale: a.TimeScale, Timeout: a.Timeout, Timezone: a.Timezone, UITimeout: a.UiTimeout, Variant: a.Variant,
@@ -316,7 +318,8 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	pending := h.ups.begin(string(c.Device), began)
 	defer h.ups.finish(pending, false)
-	if f := h.slotRoom(ctx, tgt); f != nil {
+	queued := args.Queue != nil && *args.Queue > 0 // `--queue 0` waits in no line, as the launch reads it
+	if f := h.slotRoom(ctx, tgt, queued); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
 	secrets, err := launchSecrets(c.LaunchSecrets)
@@ -386,6 +389,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		key = begun.Device
 	}
 	running, transient := h.follow(ctx, key, &begun, h.progress(c, args))
+	if ctx.Err() != nil && queued {
+		h.leaveLine(context.WithoutCancel(ctx), tgt, key, begun.Session)
+	}
 	spec.Secrets = nil // the launch has read them
 	// `auto`, or a plain up whose launch moved to a free device (reserve_launch, L4-0232 c), was the launch's to resolve:
 	// the answer is read on the device it took (REVIEW-1799 N1, REV-2495)
@@ -401,6 +407,22 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
 	}
 	return h.answerUp(c, started, h.withPressure(ctx, answer))
+}
+
+// leaveLine ends an `up --queue` launch whose caller went away before the launch was granted its slot, while it staged or waited in
+// line: the launch is the ticket, and a device granted later would
+// be nobody's. A launch already granted keeps booting, as every up's does; `--no-wait` never gets here (its ticket is the caller's
+// by intent, until `down`).
+func (h *Up) leaveLine(ctx context.Context, tgt ports.RunAs, key, session string) {
+	if h.Stopper == nil || session == "" {
+		return
+	}
+	cur := h.read(ctx, key)
+	if cur == nil || str(cur.doc, "id") != session || queueGranted(cur.doc) || str(cur.doc, "state") == "ready" {
+		return
+	}
+	why := "the up that waited in line for a device slot ended"
+	_, _ = h.Stopper.Ask(ctx, tgt, ports.StopSpec{Session: session, Why: why}, session) //nolint:errcheck // best effort: the bound ends it anyway
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
@@ -481,7 +503,7 @@ func (h *Up) follow(ctx context.Context, key string, st *ports.Launch, prog *lau
 			doc = cur.doc
 		}
 		verdict := pollVerdict(doc, st.Session, running)
-		prog.look(h.now(), str(doc, "state"))
+		prog.look(h.now(), str(doc, "state"), queuePlace(doc))
 		confirming := false
 		if until, ok := doc["ready_confirm_until"].(float64); ok && str(doc, "id") == st.Session {
 			confirming = unixSeconds(h.now()) < until+0.5

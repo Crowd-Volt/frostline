@@ -141,8 +141,12 @@ type SlotStatus struct {
 	BoxSlots int       `json:"box_slots"`
 	// MemoryDevices is the most devices a slot is given for in the caller's memory share, an upper bound for light apps (0: a service
 	// that does not say).
-	MemoryDevices int  `json:"memory_devices,omitempty"`
-	Free          bool `json:"free"`
+	MemoryDevices int `json:"memory_devices,omitempty"`
+	// Queued is how many launches wait in line on the box (`up --queue`; a count, no member named).
+	Queued int  `json:"queued,omitempty"`
+	Free   bool `json:"free"`
+	// Queueable: the refusal is a cap or memory that a device's end can free, so `up --queue` may wait in line for it.
+	Queueable bool `json:"queueable,omitempty"`
 }
 
 // Pressure is the slice's report: Warn is the one plain line the service words when the slice sat at its memory limit and stalled

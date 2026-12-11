@@ -215,8 +215,8 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	t0 := time.Unix(1_800_000_000, 0)
 	var tty strings.Builder
 	p := newLaunchProgress(&tty, true, "Demo", t0)
-	p.look(t0.Add(2*time.Second), "booting")
-	p.look(t0.Add(3*time.Second), "launching")
+	p.look(t0.Add(2*time.Second), "booting", "")
+	p.look(t0.Add(3*time.Second), "launching", "")
 	p.done()
 	want := "\r\x1b[K  ⠙ Launching Demo  Preparing the device · 2 s\r\x1b[K  ⠹ Launching Demo  Starting iOS · 3 s\r\x1b[K"
 	if tty.String() != want {
@@ -225,15 +225,15 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	var plain strings.Builder
 	q := newLaunchProgress(&plain, false, "Demo", t0)
 	for _, sec := range []int{1, 14, 15, 20, 24, 25, 40} {
-		q.look(t0.Add(time.Duration(sec)*time.Second), "launching")
+		q.look(t0.Add(time.Duration(sec)*time.Second), "launching", "")
 	}
-	q.look(t0.Add(65*time.Second), "")
+	q.look(t0.Add(65*time.Second), "", "")
 	q.done()
 	if want := "frostline up: starting iOS, 15 s so far\nfrostline up: starting iOS, 25 s so far\nfrostline up: starting iOS, 40 s so far\nfrostline up: checking the install, 1m 05s so far\n"; plain.String() != want {
 		t.Fatalf("not a terminal: %q\nwant %q", plain.String(), want)
 	}
 	var none *launchProgress
-	none.look(t0, "booting") // a call with nowhere to say it
+	none.look(t0, "booting", "") // a call with nowhere to say it
 	none.done()
 	if newLaunchProgress(nil, true, "Demo", t0) != nil {
 		t.Fatal("no stderr, no progress")

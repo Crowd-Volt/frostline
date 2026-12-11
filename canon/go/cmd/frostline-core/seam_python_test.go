@@ -414,7 +414,7 @@ var companions = map[string][]string{
 func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 	t.Helper()
 	values := map[string]string{
-		"--minutes": "5", "--timeout": "5", "--ui-timeout": "5", "--deadline": "30", "--time-scale": "2", "--location": "37.33,-122.03", "--requires": "keychain",
+		"--minutes": "5", "--timeout": "5", "--ui-timeout": "5", "--deadline": "30", "--queue": "30", "--time-scale": "2", "--location": "37.33,-122.03", "--requires": "keychain",
 		"--status-bar-time": "9:41", "--app": "Demo", "--secret-env": "SEAM_TOKEN", "--secret-arg": "SEAM_TOKEN", "--cpus": "auto",
 		"--app-arg": "-seam=1", "--name": "-Seam", "--label": "-x y", "--idle": "none", "--standby-idle": "60", "--from": "other",
 		"--fixture-route": "a.example.com=127.0.0.1:9", "--language": "en", "--locale": "en_US", "--timezone": "UTC",

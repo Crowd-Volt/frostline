@@ -1171,5 +1171,143 @@ class AloneInItsUnit(unittest.TestCase):
             os.waitpid(pid, 0)
 
 
+class QueueProgress(unittest.TestCase):
+    """`up --queue`: the waiting worker's view of its caller (ARBITER.md "The queue")"""
+
+    def test_a_caller_that_stops_reading_is_gone_within_the_send_bound(self) -> None:
+        # REV-2646 #1: a launcher that never reads its frames must not hold the root worker, and its ticket, past the bound
+        import threading
+
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        pidfd = os.pidfd_open(os.getpid())
+        self.addCleanup(os.close, pidfd)
+        peer = N.Peer(os.getpid(), os.getuid(), os.getgid(), pidfd)
+        result: list[int] = []
+
+        def flood() -> None:
+            waiting = N.queue_progress(a, peer)
+            for i in range(
+                1, 1_000_000
+            ):  # every frame a change: the place moves on each turn
+                frame = {
+                    "position": i % 7 + 1,
+                    "waiting": i,
+                    "box_held": 2,
+                    "box_slots": 2,
+                    "held": 0,
+                    "slots": 4,
+                }
+                if not waiting(frame):
+                    result.append(i)
+                    return
+
+        with (
+            mock.patch.object(N, "QUEUE_SEND_S", 0.3),
+            mock.patch.object(N.ARB, "QUEUE_TICK_S", 0.0005),
+        ):
+            worker = threading.Thread(target=flood, daemon=True)
+            worker.start()
+            worker.join(60)
+        self.assertFalse(
+            worker.is_alive(),
+            "the worker is stuck sending to a caller that does not read",
+        )
+        self.assertTrue(
+            result and result[0] > 10, result
+        )  # it sent until the caller's buffer was full
+
+    def test_a_caller_whose_process_ended_is_gone_with_its_connection_open(
+        self,
+    ) -> None:
+        import subprocess
+
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        child = subprocess.Popen(["/bin/sleep", "60"])
+        pidfd = os.pidfd_open(child.pid)
+        self.addCleanup(os.close, pidfd)
+        peer = N.Peer(child.pid, os.getuid(), os.getgid(), pidfd)
+        frame = {
+            "position": 1,
+            "waiting": 1,
+            "box_held": 2,
+            "box_slots": 2,
+            "held": 0,
+            "slots": 4,
+        }
+        with mock.patch.object(N.ARB, "QUEUE_TICK_S", 0.01):
+            waiting = N.queue_progress(a, peer)
+            self.assertTrue(waiting(frame))
+            child.kill()  # this test's own child, by its Popen handle
+            child.wait()
+            self.assertFalse(
+                waiting(frame)
+            )  # b, the connection, is still open: the pidfd said it
+
+    def test_the_wait_a_caller_asks_for_is_clamped(self) -> None:
+        cases: list[tuple[object, float | None]] = [
+            (600, 600.0),
+            (1, 1.0),
+            (2.5, 2.5),
+            (99999, ARB.QUEUE_MAX_S),
+            (float("inf"), ARB.QUEUE_MAX_S),
+        ]
+        cases += [
+            (0, None),
+            (-5, None),
+            (float("nan"), None),
+            (True, None),
+            (False, None),
+            ("600", None),
+            (None, None),
+            ([600], None),
+        ]
+        self.assertEqual(
+            [N.queue_seconds(q) for q, _ in cases], [want for _, want in cases]
+        )
+
+    def test_a_caller_that_reads_keeps_its_place(self) -> None:
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        pidfd = os.pidfd_open(os.getpid())
+        self.addCleanup(os.close, pidfd)
+        peer = N.Peer(os.getpid(), os.getuid(), os.getgid(), pidfd)
+        with mock.patch.object(N.ARB, "QUEUE_TICK_S", 0.001):
+            waiting = N.queue_progress(a, peer)
+            for i in range(1, 5):
+                self.assertTrue(
+                    waiting(
+                        {
+                            "position": i,
+                            "waiting": 4,
+                            "box_held": 2,
+                            "box_slots": 2,
+                            "held": 0,
+                            "slots": 4,
+                        }
+                    )
+                )
+                frame, _ = N.proto.recv_frame(b)
+                self.assertEqual(frame["queued"]["position"], i)
+            self.assertIsNone(a.gettimeout())  # the connection's own timeout is back
+            b.close()
+            self.assertFalse(
+                waiting(
+                    {
+                        "position": 9,
+                        "waiting": 4,
+                        "box_held": 2,
+                        "box_slots": 2,
+                        "held": 0,
+                        "slots": 4,
+                    }
+                )
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,7 +22,7 @@ var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "
 type launchProgress struct {
 	begun, last time.Time
 	w           io.Writer
-	app         string
+	app, place  string
 	frame       int
 	tty, drawn  bool
 }
@@ -47,23 +47,74 @@ func phase(state string) string {
 	return "Checking the install"
 }
 
-// look draws one look at the record (state) taken at now.
-func (p *launchProgress) look(now time.Time, state string) {
+// queuePlace is an `up --queue` launch's place in line from the record's `queue` ("" once granted, or when it does not wait): counts
+// only, never who holds the slots or waits.
+func queuePlace(doc map[string]any) string {
+	q, _ := doc["queue"].(map[string]any)
+	if q == nil {
+		return ""
+	}
+	if granted, _ := q["granted"].(bool); granted {
+		return ""
+	}
+	held, slots := intOf(q["box_held"]), intOf(q["box_slots"])
+	if pos := intOf(q["position"]); pos > 0 {
+		return fmt.Sprintf("Waiting for a device slot: %s in line (%d of %d in use)", ordinal(pos), held, slots)
+	}
+	return fmt.Sprintf("Waiting for a device slot: your own limit is reached (%d of %d); in line once one of your devices ends",
+		intOf(q["held"]), intOf(q["slots"]))
+}
+
+// queueGranted says the launch's unit was given its slot (the supervisor marks it once the worker starts, waited in line or not).
+func queueGranted(doc map[string]any) bool {
+	q, _ := doc["queue"].(map[string]any)
+	granted, _ := q["granted"].(bool)
+	return granted
+}
+
+func intOf(v any) int {
+	f, _ := v.(float64)
+	return int(f)
+}
+
+func ordinal(n int) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return fmt.Sprintf("%d%s", n, suffix)
+}
+
+// look draws one look at the record (state, and an `up --queue` launch's place in line) taken at now.
+func (p *launchProgress) look(now time.Time, state, place string) {
 	if p == nil {
 		return
 	}
 	elapsed := now.Sub(p.begun)
+	where := phase(state)
+	if place != "" {
+		where = place
+	}
 	if p.tty {
 		p.frame++
 		p.drawn = true
-		_, _ = fmt.Fprintf(p.w, "\r\x1b[K  %s Launching %s  %s · %s", spinner[p.frame%len(spinner)], p.app, phase(state), status.HumanTime(elapsed.Seconds()))
+		_, _ = fmt.Fprintf(p.w, "\r\x1b[K  %s Launching %s  %s · %s", spinner[p.frame%len(spinner)], p.app, where, status.HumanTime(elapsed.Seconds()))
 		return
 	}
-	if elapsed < progressQuiet || (!p.last.IsZero() && now.Sub(p.last) < progressEvery) {
+	moved := place != p.place // a new place in line is said at once
+	p.place = place
+	if !moved && (elapsed < progressQuiet || (!p.last.IsZero() && now.Sub(p.last) < progressEvery)) {
 		return
 	}
 	p.last = now
-	where := phase(state) // mid-sentence: only the first letter is lowered, so iOS stays iOS
+	// mid-sentence: only the first letter is lowered, so iOS stays iOS
 	_, _ = fmt.Fprintf(p.w, "frostline up: %s, %s so far\n", strings.ToLower(where[:1])+where[1:], status.HumanTime(elapsed.Seconds()))
 }
 

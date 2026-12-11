@@ -1222,6 +1222,20 @@
      "reach": "none"
     },
     {
+     "name": "queue",
+     "flags": ["--queue"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "a team box whose device slots are full: wait in line up to S seconds for one (default 600, at most 1800) instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP",
+     "metavar": "S",
+     "const": 600,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -1295,7 +1309,8 @@
        43,
        44,
        45,
-       46
+       46,
+       47
       ]
      }
     ],
@@ -1344,7 +1359,8 @@
       "--timezone": "W",
       "--secrets": "PI",
       "--secret-env": "T+",
-      "--secret-arg": "W+"
+      "--secret-arg": "W+",
+      "--queue": "N:1800"
      },
      "writes": true,
      "admin_flags": {"--from": "W", "--take-over-data": "F", "--variant": "W"}

@@ -1085,17 +1085,6 @@ def cgroup_rows(cgroup, source='result.json'):
         return []
 
 
-def cgroup_rows_of_files(paths):
-    """rows from every result.json and unit-cgroup.json among PATHS (doctor's discovered files)."""
-    out = []
-    for p in paths:
-        base = os.path.basename(str(p))
-        if base not in ('result.json', 'unit-cgroup.json'):
-            continue
-        out.extend(cgroup_rows(recorded_cgroup(p), source=base))
-    return out
-
-
 def run_limits(run_dir, app_run=None, frames=None, cache=None):
     """the limits a run hit or came near, for run show, status and doctor: [] when none. cache = a file outside the run
     record (status keeps one per session, so a live device's logs are read once, not on every call)"""

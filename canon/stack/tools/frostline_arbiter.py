@@ -47,6 +47,15 @@ DEFAULT_BOX_SLOTS = 24
 DEFAULT_MEMBER_SLOTS = 6
 SLOTS_DIR = os.path.join(proto.RUN_DIR, "slots")
 SLOT_LOCK = os.path.join(proto.RUN_DIR, "slots.lock")
+QUEUE_DIR = os.path.join(
+    proto.RUN_DIR, "queue"
+)  # the waiting `supervise` spawns (`up --queue`): queue/<uid>/<worker pid>
+QUEUE_DEFAULT_S = 600
+QUEUE_MAX_S = 1800  # the service clamps a client's bound to this, whatever it sends
+QUEUE_PER_MEMBER = 4
+QUEUE_PER_BOX = 64
+QUEUE_GRACE_S = 60.0  # a ticket this long past its bound is out of line whatever its worker does (REV-2646 #1)
+QUEUE_TICK_S = 1.0  # how often a waiting worker looks again (under SLOT_LOCK) and checks that its caller is still there
 TEAM_LOCK = os.path.join(proto.RUN_DIR, "team.lock")
 CLEANUP_TIMER = "frostline-gc.timer"  # the daily cleanup of the member's own state; install.sh enables only its account's
 MEMBER_UNITS = (
@@ -417,6 +426,14 @@ def share_of(team: dict[str, Any], entry: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def member_full(name: str, held: int) -> str:
+    """the refusal of a member at its own cap"""
+    return (
+        f"{name} already runs {held} device{'s' if held != 1 else ''}, the limit for this account"
+        " (`frostline down` one, or ask an administrator to raise it: sudo frostline team set NAME --slots N)"
+    )
+
+
 def check_room(
     peer: PeerLike,
     team: dict[str, Any],
@@ -435,11 +452,7 @@ def check_room(
             "slots",
         )
     if held >= entry["slots"]:
-        raise refused(
-            f"{name} already runs {held} device{'s' if held != 1 else ''}, the limit for this account"
-            " (`frostline down` one, or ask an administrator to raise it: sudo frostline team set NAME --slots N)",
-            "slots",
-        )
+        raise refused(member_full(name, held), "slots")
     if team["box_slots"] == 0:
         raise refused(
             "this box takes no devices (its limit is 0): sudo frostline team box --slots N",
@@ -608,10 +621,16 @@ def take_slot(
     lock: str | None = None,
     reserve: int | None = None,
     uncached: bool = False,
+    queue: float | None = None,
+    waiting: Callable[[dict[str, Any]], bool] | None = None,
+    qdir: str | None = None,
 ) -> tuple[str, bool]:
     """Reserve a slot for the `supervise` that this worker is about to start (a personal box: recorded, never refused). The reservation is the worker's
     (pid + start time); `slot_child` adds the supervisor once it exists, so a service restart that leaves the supervisor running
-    still counts it. The flag: the device runs past the member's share, on borrowed memory (recorded in the slot too)."""
+    still counts it. The flag: the device runs past the member's share, on borrowed memory (recorded in the slot too).
+    QUEUE (`up --queue`, seconds): a refusal for a cap or memory that a device's end can free files a ticket instead, and this
+    worker waits in line for its turn (wait_in_line); WAITING is called about every QUEUE_TICK_S with the ticket's progress and
+    answers False when the caller is gone."""
     team, found = require_member(peer)
     name = (
         found[0] if found else pwd.getpwuid(peer.uid).pw_name
@@ -619,8 +638,10 @@ def take_slot(
     if device is not None and not DEVICE_RE.match(device):
         raise refused("a device label is a plain name")
     dirpath = dirpath or SLOTS_DIR
+    lock = lock or SLOT_LOCK
     borrowed = False
-    with locked(lock or SLOT_LOCK):
+    ticket = None
+    with locked(lock):
         if team is not None and found is not None:
             if device in INTERNAL_DEVICES:
                 # a chore of the runtime is not a slot, but it is not free either: one at a time, and none for a paused member
@@ -630,24 +651,30 @@ def take_slot(
                         "slots",
                     )
             else:
-                borrowed = check_room(
-                    peer, team, found[0], found[1], dirpath, reserve, uncached
-                )
-        d = os.path.join(dirpath, str(peer.uid))
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        path = os.path.join(d, str(os.getpid()))
-        _write_entry(
-            path,
-            {
-                "uid": peer.uid,
-                "member": name,
-                "pid": os.getpid(),
-                "start": N.start_time(os.getpid()),
-                "unit": _unit_of(peer.cgroup),
-                "device": device,
-                "since": int(time.time()),
-                "borrowed": borrowed,
-            },
+                try:
+                    line_ahead(team, peer.uid, dirpath, qdir, queued=queue is not None)
+                    borrowed = check_room(
+                        peer, team, found[0], found[1], dirpath, reserve, uncached
+                    )
+                except N.Refused as e:
+                    if queue is None or not queueable(e, team, found[1]):
+                        raise
+                    ticket = file_ticket(peer, found[0], device, queue, str(e), qdir)
+        if ticket is None:
+            path = _record_slot(peer, name, device, borrowed, dirpath)
+    if ticket is not None:
+        path, borrowed = wait_in_line(
+            peer,
+            team,
+            found,
+            device,
+            ticket,
+            waiting,
+            dirpath,
+            lock,
+            reserve,
+            uncached,
+            qdir,
         )
     if team is not None and found is not None and device not in INTERNAL_DEVICES:
         with contextlib.suppress(
@@ -655,6 +682,358 @@ def take_slot(
         ):  # the tick makes them within 30 s anyway
             reapply_slices()  # the slot just written counts as used (starting): a borrower's ceiling falls before this device needs the room
     return path, borrowed
+
+
+def _record_slot(
+    peer: PeerLike, name: str, device: str | None, borrowed: bool, dirpath: str
+) -> str:
+    """(under SLOT_LOCK) the slot table's entry for this worker"""
+    d = os.path.join(dirpath, str(peer.uid))
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    path = os.path.join(d, str(os.getpid()))
+    _write_entry(
+        path,
+        {
+            "uid": peer.uid,
+            "member": name,
+            "pid": os.getpid(),
+            "start": N.start_time(os.getpid()),
+            "unit": _unit_of(peer.cgroup),
+            "device": device,
+            "since": int(time.time()),
+            "borrowed": borrowed,
+        },
+    )
+    return path
+
+
+# ---- the queue (`up --queue`): a refused `supervise` waits in line in its own worker ----------------------------------------------
+# The worker that would have refused files a ticket and waits, holding the launcher's connection: the ticket, the wait and the later
+# slot are one connection, so a caller that is gone (pidfd, EOF) or a bound that passes drops the ticket and nothing is ever granted to
+# a dead caller. Every decision is taken under SLOT_LOCK. Order: members take turns. Round k holds each member's k-th oldest waiting
+# ticket; within a round, the member served from the line longest ago goes first (QUEUE_DIR/turns, one grant number a member), then
+# the oldest ticket. A ticket whose member is at its own cap waits without blocking anyone.
+
+
+def queueable(e: Exception, team: dict[str, Any], entry: dict[str, Any]) -> bool:
+    """a refusal a device's end can lift: a cap or memory, not a cap of 0 (a paused member, a box that takes no devices)"""
+    return (
+        getattr(e, "code", None) == "slots"
+        and entry["slots"] > 0
+        and team["box_slots"] > 0
+    )
+
+
+def _tickets(qdir: str | None = None) -> list[dict[str, Any]]:
+    """(under SLOT_LOCK) every live ticket; a ticket whose worker is gone (that pid with another start time) is removed on the way"""
+    out: list[dict[str, Any]] = []
+    qdir = qdir or QUEUE_DIR
+    try:
+        uids = os.listdir(qdir)
+    except FileNotFoundError:
+        return out
+    for u in uids:
+        d = os.path.join(qdir, u)
+        if not os.path.isdir(d):
+            continue
+        for n in os.listdir(d):
+            if not n.isdigit():  # a ticket being written (.new) is not read
+                continue
+            path = os.path.join(d, n)
+            try:
+                with open(path) as f:
+                    t = json.load(f)
+            except (OSError, ValueError):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+                continue
+            if (
+                not isinstance(t, dict)
+                or not _alive(t.get("pid"), t.get("start"))
+                or type(t.get("seq")) is not int
+            ):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+                continue
+            until = t.get("until")
+            if isinstance(until, (int, float)) and time.time() > until + QUEUE_GRACE_S:
+                continue  # REV-2646 #1: past its bound, out of line even if its worker is stuck (its own finally removes it)
+            t["path"] = path
+            out.append(t)
+    return out
+
+
+def in_line(
+    team: dict[str, Any],
+    tickets: list[dict[str, Any]],
+    held: dict[int, int],
+    me: str | None = None,
+    now: float | None = None,
+    turns: dict[int, int] | None = None,
+) -> list[dict[str, Any]]:
+    """the tickets that may take a free slot, in their turn: round k is each member's k-th oldest waiting ticket, and within a round
+    the member whose last grant from the line is oldest (TURNS: uid -> grant number, none = never) goes first, then the oldest
+    ticket. A member that keeps one fresh ticket waiting still waits behind a member served before it. A member at
+    its own cap waits out of line (it blocks nobody), and so does another ticket that had its turn but not the memory in the last
+    few ticks (it tries again; ME, a ticket's own path, always counts)"""
+    turns = turns or {}
+    caps = {e["uid"]: e["slots"] for e in team["members"].values()}
+    now = time.time() if now is None else now
+    index: dict[int, int] = {}
+    ranked = []
+    for t in sorted(tickets, key=lambda t: t["seq"]):
+        uid = t["uid"]
+        if held.get(uid, 0) >= caps.get(uid, 0):
+            continue
+        stuck = t.get("stuck")
+        if (
+            t["path"] != me
+            and isinstance(stuck, (int, float))
+            and now - stuck < 3 * QUEUE_TICK_S
+        ):
+            continue
+        ranked.append(((index.get(uid, 0), turns.get(uid, 0), t["seq"]), t))
+        index[uid] = index.get(uid, 0) + 1
+    return [t for _, t in sorted(ranked, key=lambda r: r[0])]
+
+
+def _held(dirpath: str | None) -> tuple[dict[int, int], int]:
+    held: dict[int, int] = {}
+    live = [e for e in _entries(dirpath) if e.get("device") not in INTERNAL_DEVICES]
+    for e in live:
+        if type(uid := e.get("uid")) is int:
+            held[uid] = held.get(uid, 0) + 1
+    return held, len(live)
+
+
+def _turns(qdir: str | None = None) -> dict[int, int]:
+    """(under SLOT_LOCK) each member's last grant from the line, as a box-wide grant number"""
+    try:
+        with open(os.path.join(qdir or QUEUE_DIR, "turns")) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(got, dict):
+        return {}
+    return {int(k): v for k, v in got.items() if k.isdigit() and type(v) is int}
+
+
+def _turn_taken(qdir: str | None, uid: int, members: set[int]) -> None:
+    """(under SLOT_LOCK) UID had a grant from the line: it goes last in every round until the others had theirs. Only MEMBERS'
+    (uids in the registry) are kept: a new member given a removed one's uid starts as never served"""
+    turns = {k: v for k, v in _turns(qdir).items() if k in members}
+    turns[uid] = max(turns.values(), default=0) + 1
+    _write_entry(
+        os.path.join(qdir or QUEUE_DIR, "turns"), {str(k): v for k, v in turns.items()}
+    )
+
+
+def line_ahead(
+    team: dict[str, Any],
+    uid: int,
+    dirpath: str | None = None,
+    qdir: str | None = None,
+    queued: bool = False,
+) -> None:
+    """Refuse a spawn that would take a slot the line is owed: while tickets wait, a free slot is theirs first, so a retry loop without
+    --queue cannot jump the line (a queued newcomer files a ticket and takes its turn)."""
+    tickets = _tickets(qdir)
+    if not tickets:
+        return
+    held, box = _held(dirpath)
+    waiting = len(in_line(team, tickets, held, turns=_turns(qdir)))
+    free = team["box_slots"] - box
+    if waiting and free <= waiting:
+        hint = "" if queued else " (`frostline up --queue` waits its turn)"
+        raise refused(
+            f"this box has {max(free, 0)} free device slot{'s' if free != 1 else ''} and {waiting} launch{'es' if waiting != 1 else ''}"
+            f" waiting in line for one{hint}",
+            "slots",
+        )
+
+
+def file_ticket(
+    peer: PeerLike,
+    name: str,
+    device: str | None,
+    queue: float,
+    why: str,
+    qdir: str | None = None,
+) -> dict[str, Any]:
+    """(under SLOT_LOCK) this worker's ticket, at most QUEUE_PER_MEMBER a member, QUEUE_PER_BOX a box, one a (member, device)"""
+    qdir = qdir or QUEUE_DIR
+    tickets = _tickets(qdir)
+    mine = [t for t in tickets if t["uid"] == peer.uid]
+    if len(mine) >= QUEUE_PER_MEMBER:
+        raise refused(
+            f"{why} ({name} already has {len(mine)} launches waiting in line, the most a member may)",
+            "slots",
+        )
+    if device is not None and any(t.get("device") == device for t in mine):
+        raise refused(
+            f"{why} (a launch of device {device} already waits in line)", "slots"
+        )
+    if len(tickets) >= QUEUE_PER_BOX:
+        raise refused(
+            f"{why} ({len(tickets)} launches already wait in line, the most this box takes)",
+            "slots",
+        )
+    os.makedirs(qdir, mode=0o700, exist_ok=True)
+    seq = max([t["seq"] for t in tickets] + [_last_seq(qdir)]) + 1
+    _write_entry(os.path.join(qdir, "seq"), {"seq": seq})
+    now = time.time()
+    d = os.path.join(qdir, str(peer.uid))
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    t = {
+        "uid": peer.uid,
+        "member": name,
+        "pid": os.getpid(),
+        "start": N.start_time(os.getpid()),
+        "seq": seq,
+        "device": device,
+        "since": now,
+        "until": now + max(0.0, min(float(queue), QUEUE_MAX_S)),
+        "why": why,
+    }
+    t["path"] = os.path.join(d, str(os.getpid()))
+    _write_entry(t["path"], {k: v for k, v in t.items() if k != "path"})
+    return t
+
+
+def _ticket_set(path: str, **fields: float) -> None:
+    """(under SLOT_LOCK) fields of a waiting ticket, read and written whole (another worker's ticket among them)"""
+    try:
+        with open(path) as f:
+            t = json.load(f)
+    except (OSError, ValueError):
+        return
+    if isinstance(t, dict):
+        _write_entry(path, t | fields)
+
+
+def _last_seq(qdir: str) -> int:
+    try:
+        with open(os.path.join(qdir, "seq")) as f:
+            v = json.load(f).get("seq")
+        return v if type(v) is int else 0
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def wait_in_line(
+    peer: PeerLike,
+    team: dict[str, Any] | None,
+    found: tuple[str, dict[str, Any]] | None,
+    device: str | None,
+    ticket: dict[str, Any],
+    waiting: Callable[[dict[str, Any]], bool] | None,
+    dirpath: str,
+    lock: str,
+    reserve: int | None,
+    uncached: bool,
+    qdir: str | None,
+) -> tuple[str, bool]:
+    """Wait for the ticket's turn; then the slot is this worker's as take_slot would have made it. The ticket is gone however this
+    ends: granted, the caller gone, the bound passed (refused with the last reason and the time waited)."""
+    assert team is not None and found is not None
+    why = ticket["why"]
+    try:
+        while True:
+            with locked(lock):
+                team = load_team()
+                entry = None if team is None else team["members"].get(found[0])
+                if team is None or entry is None or entry["uid"] != peer.uid:
+                    raise refused(
+                        f"{found[0]} is no longer a member of this team box",
+                        "not-member",
+                    )
+                if (
+                    entry["slots"] <= 0 or team["box_slots"] <= 0
+                ):  # REV-2646 #7: no wait lifts a cap of 0
+                    raise refused(
+                        f"{found[0]} may not run devices on this box now (its cap or the box's is 0): ask an administrator",
+                        "slots",
+                    )
+                tickets = _tickets(qdir)
+                held, box = _held(dirpath)
+                line = in_line(
+                    team, tickets, held, me=ticket["path"], turns=_turns(qdir)
+                )
+                pos = next(
+                    (i for i, t in enumerate(line) if t["path"] == ticket["path"]), None
+                )
+                free = team["box_slots"] - box
+                if pos is not None and pos < free:
+                    try:
+                        borrowed = check_room(
+                            peer, team, found[0], entry, dirpath, reserve, uncached
+                        )
+                    except N.Refused as e:
+                        if not queueable(e, team, entry):
+                            raise
+                        why = str(
+                            e
+                        )  # the box has a slot but not the memory, or the member's share: wait on, out of the
+                        _ticket_set(
+                            ticket["path"], stuck=time.time()
+                        )  # others' way for a few ticks (in_line)
+                    else:
+                        with contextlib.suppress(OSError):
+                            os.unlink(ticket["path"])
+                        _turn_taken(  # the member had its turn: the others go first in each round
+                            qdir, peer.uid, {e["uid"] for e in team["members"].values()}
+                        )
+                        return _record_slot(
+                            peer, found[0], device, borrowed, dirpath
+                        ), borrowed
+                now = time.time()
+                progress = {
+                    "position": None if pos is None else pos + 1,
+                    "ahead": None if pos is None else pos,
+                    "waiting": len(line),
+                    "box_held": box,
+                    "box_slots": team["box_slots"],
+                    "held": held.get(peer.uid, 0),
+                    "slots": entry["slots"],
+                    "waited_s": round(now - ticket["since"]),
+                    "until": int(ticket["until"]),
+                }
+                if now >= ticket["until"]:
+                    if (
+                        held.get(peer.uid, 0) >= entry["slots"]
+                    ):  # SEC-2646 N1: what held it at the end, its own cap
+                        why = member_full(found[0], held.get(peer.uid, 0))
+                    raise refused(
+                        f"{why} (waited {progress['waited_s']} s in line)", "slots"
+                    )
+            if waiting is None:
+                time.sleep(QUEUE_TICK_S)
+            elif not waiting(progress):
+                raise refused("the launch that waited in line is gone", "gone")
+    finally:
+        with (
+            locked(lock),
+            contextlib.suppress(OSError),
+        ):  # REV-2646 #6: under the lock, as every other ticket write
+            os.unlink(ticket["path"])
+
+
+def queued_rows(
+    everyone: bool, uid: int, qdir: str | None = None, lock: str | None = None
+) -> list[dict[str, Any]]:
+    with locked(lock or SLOT_LOCK):
+        tickets = _tickets(qdir)
+    return [
+        {
+            "member": t.get("member"),
+            "uid": t["uid"],
+            "device": t.get("device"),
+            "since": int(t.get("since", 0)),
+            "seq": t["seq"],
+        }
+        for t in sorted(tickets, key=lambda t: t["seq"])
+        if everyone or t["uid"] == uid
+    ]
 
 
 def _unit_of(cgroup: str) -> str:
@@ -743,9 +1122,16 @@ def op_slot_status(
             )
         out["pressure"] = pressure
     try:
+        with locked(SLOT_LOCK):
+            line_ahead(team, peer.uid)
         check_room(peer, team, name, entry)
     except N.Refused as e:
-        out.update(free=False, code=e.code, why=str(e))
+        out.update(
+            free=False, code=e.code, why=str(e), queueable=queueable(e, team, entry)
+        )
+    out["queued"] = len(
+        queued_rows(True, peer.uid)
+    )  # launches waiting in line on the box (a count: no member is named)
     return out
 
 
@@ -795,7 +1181,7 @@ def op_devices_list(
                 "kind": "device",
             }
         )
-    return {"ok": True, "devices": rows}
+    return {"ok": True, "devices": rows, "queued": queued_rows(everyone, peer.uid)}
 
 
 def serve_state(pw: pwd.struct_passwd) -> str:

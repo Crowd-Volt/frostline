@@ -849,6 +849,7 @@ WARM_CLAIM_OK = (
     "no_recipe",
     "standby",
     "standby_idle",
+    "queue",  # a claim takes the standby's own slot: nothing waits in line
     "help",
 )
 # environment that changes no launch (who calls, how the CLI prints, the pool's own knobs)

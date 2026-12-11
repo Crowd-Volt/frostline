@@ -1030,6 +1030,9 @@ func awaitedDeadline(start time.Time, requestedMS int64, verb *Verb, args Args, 
 		if own, ok := askedDownTimeout(args); ok {
 			deadline = later(deadline, start.Add(own+downGrace))
 		}
+		if wait, ok := upQueueWait(args); ok {
+			deadline = deadline.Add(wait) // the wait in line is not the launch's own time
+		}
 	}
 	if verb.Impl != ImplGo || requestedMS > 0 || deadline.IsZero() ||
 		!slices.ContainsFunc(args.Flags(), func(flag string) bool { return strings.HasPrefix(flag, "--expect-") }) {
@@ -1055,6 +1058,18 @@ func conditionWaitTimeout(args Args) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Duration(min(s, float64(wire.MaxDeadline)/1000) * float64(time.Second)), true
+}
+
+// upQueueMax is the longest an `up --queue S` waits in line for a team box's device slot (the service clamps S to it too).
+const upQueueMax = 1800
+
+// upQueueWait is the wait in line an `up --queue S` may spend before its launch starts.
+func upQueueWait(args Args) (time.Duration, bool) {
+	u, ok := TypedArguments(args).(*schema.UpArgs)
+	if !ok || u == nil || u.Queue == nil || *u.Queue <= 0 {
+		return 0, false
+	}
+	return time.Duration(min(*u.Queue, upQueueMax)) * time.Second, true
 }
 
 // downGrace is the room a `down --timeout S` call gets past S for the steps around the waits (the last check of `--all`).

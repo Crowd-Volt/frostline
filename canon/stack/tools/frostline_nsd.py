@@ -2026,11 +2026,14 @@ def op_spawn(
         reserve = req.get(
             "reserve"
         )  # the core's memory figure for the device (frostline_launch supervise --reserve)
+        queue = queue_seconds(req.get("queue"))
         slot, borrowed = ARB.take_slot(
             peer,
             device if isinstance(device, str) else None,
             reserve=reserve if type(reserve) is int and 0 < reserve < 1 << 40 else None,
             uncached=req.get("uncached") is True,
+            queue=queue,
+            waiting=queue_progress(conn, peer) if queue else None,
         )
         # the device's processes are ended before a core, a user manager or a box service when memory runs out, and a borrower's first
         # (ARB.OOM_*): its trees copy the supervisor's score
@@ -2099,6 +2102,55 @@ def op_spawn(
                 except OSError:
                     pass
     return None
+
+
+QUEUE_SEND_S = 5.0  # a queued spawn's progress frame that cannot be sent in this long: its caller stopped reading
+
+
+def queue_seconds(queue: object) -> float | None:
+    """`up --queue`: the seconds a launch may wait in line for a slot (ARBITER.md "The queue"), at most QUEUE_MAX_S; None: no queue
+    (absent, 0, negative, NaN, a bool or not a number)"""
+    if isinstance(queue, (int, float)) and not isinstance(queue, bool) and queue > 0:
+        return float(min(queue, ARB.QUEUE_MAX_S))
+    return None
+
+
+def queue_progress(conn: socket.socket, peer: Peer) -> Callable[[dict[str, Any]], bool]:
+    """A waiting `supervise`'s view of its caller: each turn of the wait sends the ticket's progress when it changed (and every 10 s,
+    which also keeps the launcher's read alive), then waits a tick for the caller to go (its process ends or it closes the
+    connection). False: the caller is gone, and the ticket with it."""
+    import frostline_buildlease as BLS
+
+    last: dict[str, Any] = {"key": None, "t": 0.0}
+
+    def waiting(progress: dict[str, Any]) -> bool:
+        key = tuple(
+            progress.get(k)
+            for k in ("position", "waiting", "box_held", "box_slots", "held", "slots")
+        )
+        now = time.monotonic()
+        if key != last["key"] or now - last["t"] >= 10:
+            # REV-2646 #1: a caller that stops reading must not hold this worker, and its ticket, past the bound: a frame
+            # that cannot go out in QUEUE_SEND_S means the caller is gone (a launcher reads every frame at once)
+            old = conn.gettimeout()
+            conn.settimeout(QUEUE_SEND_S)
+            try:
+                proto.send_frame(conn, {"queued": progress})
+            except OSError:  # socket.timeout is an OSError
+                return False
+            finally:
+                conn.settimeout(old)
+            last.update(key=key, t=now)
+        if BLS.gone(peer, conn, ARB.QUEUE_TICK_S):
+            return False
+        rest = ARB.QUEUE_TICK_S - (time.monotonic() - now)
+        if (
+            rest > 0
+        ):  # a caller that sent bytes makes the select return at once: the tick stays a tick
+            time.sleep(rest)
+        return True
+
+    return waiting
 
 
 def relay(conn: socket.socket, pid: int, watch: int) -> dict[str, Any]:
@@ -2202,11 +2254,17 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
             if reply is not None:
                 proto.send_frame(conn, reply)
         except Refused as e:
-            proto.send_frame(
-                conn,
-                {"ok": False, "err": str(e), "code": e.code}
-                | ({"kind": e.kind} if hasattr(e, "kind") else {}),
-            )
+            if (
+                e.code != "gone"
+            ):  # a queued caller that went (or stopped reading) is sent nothing: nothing would read it
+                # bounded like a place in line: after a wait, a caller's buffer may be full
+                conn.settimeout(QUEUE_SEND_S)
+                with contextlib.suppress(OSError):
+                    proto.send_frame(
+                        conn,
+                        {"ok": False, "err": str(e), "code": e.code}
+                        | ({"kind": e.kind} if hasattr(e, "kind") else {}),
+                    )
         except (EOFError, proto.ProtocolError, OSError, BrokenPipeError):
             pass
         except Exception as e:  # noqa: BLE001  (a bug in a worker never reaches the service or another caller)

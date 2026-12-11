@@ -98,6 +98,7 @@ type BootSpec struct {
 	NoWarm          *bool    `json:"no_warm,omitempty"`
 	Posture         *string  `json:"posture,omitempty"`
 	Profile         *string  `json:"profile,omitempty"`
+	Queue           *int64   `json:"queue,omitempty"` // up --queue: seconds to wait in line for a team box's device slot
 	Scale           *int64   `json:"scale,omitempty"`
 	Sigtrace        *bool    `json:"sigtrace,omitempty"`
 	Slots           *int64   `json:"slots,omitempty"`

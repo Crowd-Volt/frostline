@@ -198,6 +198,7 @@ RECORD = Command[RecordArgs, Host, Result](
 
 
 CAPTURE_COMMANDS = (RECORD,)
+QUEUE_HELP = "a team box whose device slots are full: wait in line up to S seconds for one (default 600, at most 1800) instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
 
 
 # Conditions
@@ -2149,6 +2150,9 @@ class UpArgs:
         metavar="N",
         help="with --cpus auto: split the host into at least N blocks; with share: size the pools for N devices (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)",
         convert=int,
+    )
+    queue: int | None = flag(
+        None, "--queue", nargs="?", const=600, metavar="S", convert=int, help=QUEUE_HELP
     )
     dev_overlay: str | None = None
     _member_app_snapshot: str | None = None

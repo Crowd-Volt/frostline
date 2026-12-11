@@ -15,6 +15,10 @@ type SlotRefusal struct {
 	Slots    int
 	BoxHeld  int
 	BoxSlots int
+	// Queued is how many launches wait in line on the box; Queueable says `up --queue` may wait in line instead of this refusal
+	// (a cap or memory a device's end frees, not a cap of 0).
+	Queued    int
+	Queueable bool
 }
 
 // SlotGate is the question `up` asks before it does any work: could this account start one more device now? The enforcement stays
