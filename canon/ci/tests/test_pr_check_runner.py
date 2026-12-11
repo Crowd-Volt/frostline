@@ -16,6 +16,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 SRC = Path(os.environ.get('FL_PR_CHECK_SRC') or Path(__file__).resolve().parents[1] / 'pr_check.py')
+_spec = importlib.util.spec_from_file_location('pr_check_forwarded', SRC)
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+# What a check forwards to a runner comes from its caller's environment (merge-captain sets FROSTLINE_PR_CHECK_WORKERS, the canary
+# FROSTLINE_PORT_RANGE, a release line FROSTLINE_KIT_RELEASE): the tests here clear all of it and name what they forward.
+FORWARDED = _mod.RUNNER_FORWARD_ENV
 
 FAKE_SSH = r'''#!/bin/sh
 # ssh [-o X]... HOST COMMAND: runs COMMAND here with the runner's HOME; FL_FAKE_SSH_DOWN=1 is a host that cannot be reached
@@ -92,7 +98,7 @@ class Runner(unittest.TestCase):
                         FROSTLINE_PR_CHECK_DURATIONS_CACHE=str(self.root / 'cache.json'),
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
         for k in ('FROSTLINE_PR_CHECK_SLOT_HELD', 'FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR', 'FROSTLINE_PR_CHECK_RUNNER',
-                  'FROSTLINE_PR_CHECK_ON_RUNNER', 'FROSTLINE_PR_CHECK_SPLIT_S', 'FROSTLINE_PR_CHECK_REQUIRE_RUNNER'):
+                  'FROSTLINE_PR_CHECK_ON_RUNNER', 'FROSTLINE_PR_CHECK_SPLIT_S', 'FROSTLINE_PR_CHECK_REQUIRE_RUNNER', *FORWARDED):
             self.env.pop(k, None)
 
     def git(self, *args, cwd=None):
@@ -103,10 +109,8 @@ class Runner(unittest.TestCase):
         return subprocess.run(['git', 'status', '--porcelain'], cwd=self.repo, capture_output=True, text=True, env=self.env).stdout
 
     def check(self, *args, **env):
-        # a check run by the canary has FROSTLINE_PORT_RANGE set, and forwards it: the tests here name what they forward
-        base = {k: v for k, v in self.env.items() if k != 'FROSTLINE_PORT_RANGE'}
         r = subprocess.run([sys.executable, '-B', str(self.repo / 'canon/ci/pr_check.py')] + list(args), cwd=self.repo,
-                           env=dict(base, **env), capture_output=True, text=True, timeout=180)
+                           env=dict(self.env, **env), capture_output=True, text=True, timeout=180)
         return r.returncode, r.stdout + r.stderr
 
     def test_the_check_runs_on_the_runner_with_the_worktree_as_it_is(self):
