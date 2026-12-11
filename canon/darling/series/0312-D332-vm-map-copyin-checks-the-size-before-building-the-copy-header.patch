@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 12:47:27 +0000
+Subject: [PATCH] fix(darlingserver): vm_map_copyin checks the size before
+ building the copy header (D332)
+
+What: vm_map_copyin_common() refuses, with KERN_INVALID_ARGUMENT and before anything is allocated, a size that wraps
+sizeof(struct vm_map_copy) + len or a range that wraps the address space. The check sits before the zero-copy branch.
+
+Why: the kernel buffer path allocates sizeof(struct vm_map_copy) + len with the caller's 64-bit len (mach_vm_read_overwrite,
+mach_vm_copy and mach_vm_remap pass 64-bit sizes; mach_vm_read refuses one over 32 bits first). A len near 2^64 wrapped that sum to a block
+smaller than the 32-byte copy header, and the header was written into it before the copy was tried, so the server wrote
+past the block. The zero-copy branch (lab 2 C36) refuses such a size with KERN_NOT_SUPPORTED, which fell through to the
+same malloc. Upstream has no zero-copy branch; ours needs the check ahead of it.
+
+Evidence: host test run_copyin_wrap_test.sh cuts the real vm_map_copyin_common() out of duct-tape/src/memory.c and
+runs it over a model of its callees whose copyinmap() reports a header written past the block, or a copy larger than it.
+Before (base D331), 2 runs: FAIL (the 32-byte header written into a 16-byte block); without the model's padding glibc
+aborts ("malloc(): corrupted top size"). After, 2 runs: all eight cases pass (wrapping sizes from a task and from kernel_map,
+the smallest wrapping size, a wrapping range, the same sizes at address 0 where only the size check can refuse them, the
+largest size that does not wrap, and a plain small read that still succeeds). Removing either half of the check fails
+the test.
+
+Origin: darlinghq/darlingserver fbcbca3b7ed3f483ce6168874bfd174f624c30fa (Logan Shire, 2026-12-10, GPL-3.0): the same
+check, placed before our zero-copy branch. Its guest test (tests/copyin-size-overflow.*) is not taken; the host test
+above covers the function.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/duct-tape/src/memory.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index bd203e7..9ea0852 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1204,6 +1204,14 @@ kern_return_t vm_map_copyin_common(vm_map_t src_map, vm_map_address_t src_addr,
+ 
+ 	kern_return_t kr;
+ 
++	/* Darling D332 (darlinghq/darlingserver fbcbca3): check the size before building the copy. The kernel buffer below is
++	 * sizeof(struct vm_map_copy) + len with the caller's 64-bit len, so a len near 2^64 wrapped the sum to a block smaller than
++	 * the header written into it next. A size that wraps that sum, or a range that wraps the address space, is refused here,
++	 * before the zero-copy branch (which refuses such a size with KERN_NOT_SUPPORTED and so fell through to this malloc). */
++	if (len > SIZE_MAX - sizeof(struct vm_map_copy) || src_addr + len < src_addr) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
+ 	/* lab 2 C36: a large range becomes pages of a sealed memfd (referenced when the range already maps one, else copied once
+ 	 * into a new one), which the receiver maps copy-on-write; see dtape_copyin_memfd. */
+ 	if (dtape_ool_zerocopy && !vm_kernel_map_is_kernel(src_map) && len >= DTAPE_OOL_ZEROCOPY_MIN) {
+-- 
+2.43.0
+
