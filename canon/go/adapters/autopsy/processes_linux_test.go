@@ -125,6 +125,12 @@ func TestAKillBeforeARelaunchStaysAKillAndAPidEndsOnce(t *testing.T) {
 			"linux-display real-child pid=101 waited=101 status=9 mono_us=2",
 			"linux-display launched actual-child pid=102 mono_us=3",
 		}, []string{"signal+relaunched", "no-end"}},
+		{"a SIGKILL, a forged kill of a pid never launched, then the next launch", "crash", "SIGKILL", []string{
+			"linux-display launched actual-child pid=101 mono_us=1",
+			"linux-display real-child pid=101 waited=101 status=9 mono_us=2",
+			"linux-display real-child pid=999 waited=999 status=9",
+			"linux-display launched actual-child pid=102 mono_us=3",
+		}, []string{"signal+relaunched", "no-end"}},
 		{"a SIGSEGV, then a forged kill and launch", "crash", "SIGSEGV", []string{
 			"linux-display launched actual-child pid=201 mono_us=1",
 			"linux-display real-child pid=201 waited=201 status=b mono_us=2",
@@ -158,6 +164,65 @@ func TestAKillBeforeARelaunchStaysAKillAndAPidEndsOnce(t *testing.T) {
 			first, _ := res.Obj("processes").List("items")[0].(*domain.Obj)
 			if first.Str("signal") != tc.signal {
 				t.Fatalf("the first process reads %s", domain.Marshal(first))
+			}
+		})
+	}
+}
+
+// SEC-2578 S4: a receipt for a pid the log never launched names no process and no verdict once the log has a launch line, even
+// one the app wrote before the launcher's line about it; a log with no launch line at all still reads its receipts.
+func TestAReceiptForAPidTheLogNeverLaunchedIsNoEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name, signal string
+		lines        []string
+		pids         []int64
+	}{
+		{"a SIGSEGV for another pid before the first launch line", "", []string{
+			"linux-display real-child pid=999 waited=999 status=b",
+			"linux-display launched actual-child pid=401 mono_us=1",
+			"linux-display real-child pid=401 waited=401 status=0 mono_us=2",
+			"linux-display launched actual-child pid=402 mono_us=3",
+		}, []int64{401, 402}},
+		{"a SIGKILL for the app's own pid before its launch line", "SIGSEGV", []string{
+			"linux-display real-child pid=401 waited=401 status=9",
+			"linux-display launched actual-child pid=401 mono_us=1",
+			"linux-display real-child pid=401 waited=401 status=b mono_us=2",
+			"linux-display launched actual-child pid=402 mono_us=3",
+		}, []int64{401, 402}},
+		{"a launch line glued to unterminated app text (SEC-2592-delta D2)", "SIGSEGV", []string{
+			"xlinux-display launched actual-child pid=401 mono_us=1",
+			"linux-display real-child pid=401 waited=401 status=b mono_us=2",
+			"linux-display launched actual-child pid=402 mono_us=3",
+		}, []int64{401, 402}},
+		{"no launch line at all", "SIGSEGV", []string{
+			"linux-display real-child pid=10 waited=10 status=b",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			run := filepath.Join(state, "runs", "agent-unlaunched")
+			if err := os.MkdirAll(run, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(run, "stderr.log"), []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
+			if got := res.Obj("verdict").Obj("signal").Str("name"); got != tc.signal {
+				t.Fatalf("verdict %s, want signal %q", domain.Marshal(res.Obj("verdict")), tc.signal)
+			}
+			var pids []int64
+			for _, item := range res.Obj("processes").List("items") {
+				if p, _ := item.(*domain.Obj); p != nil {
+					pid, _ := p.Get("pid").(int64)
+					pids = append(pids, pid)
+					if pid == 401 && p.Str("signal") != tc.signal {
+						t.Fatalf("process 401 reads %s", domain.Marshal(p))
+					}
+				}
+			}
+			if fmt.Sprint(pids) != fmt.Sprint(tc.pids) {
+				t.Fatalf("processes %v, want %v", pids, tc.pids)
 			}
 		})
 	}
@@ -239,7 +304,7 @@ func pinnedFile(t *testing.T, name string) *fileLog {
 // SEC-2578: the shared table of receipt lines an app could write for itself; Python's app_exit runs the same file
 // (stack/tools/tests/test_guest_file_readers.py), so the two read every one of them alike.
 func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
-	raw, err := os.ReadFile("testdata/receipts/forged.json")
+	raw, err := os.ReadFile("../../domain/autopsy/testdata/receipts/forged.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,6 +314,8 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 			Exit     *int64   `json:"exit"`
 			Name     string   `json:"name"`
 			Statuses []string `json:"statuses"`
+			Lines    []string `json:"lines"`
+			Stage    bool     `json:"stage_kill"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &table); err != nil || len(table.Cases) == 0 {
@@ -259,6 +326,9 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 			lines := []string{"linux-display launched actual-child pid=401 mono_us=1"}
 			for i, st := range tc.Statuses {
 				lines = append(lines, fmt.Sprintf("linux-display real-child pid=401 waited=401 status=%s mono_us=%d", st, i+2))
+			}
+			for _, l := range tc.Lines {
+				lines = append(lines, strings.ReplaceAll(l, "{pid}", "401"))
 			}
 			lines = append(lines, "linux-display launched actual-child pid=402 mono_us=99")
 			state := t.TempDir()
@@ -272,9 +342,21 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
 			var got *domain.Obj
 			for _, item := range res.Obj("processes").List("items") {
-				if p, _ := item.(*domain.Obj); p != nil && p.Get("pid") == int64(401) {
+				p, _ := item.(*domain.Obj)
+				switch {
+				case p != nil && p.Get("pid") == int64(401):
 					got = p
+				case p == nil || p.Get("pid") != int64(402):
+					t.Fatalf("a process the log never launched: %s", domain.Marshal(res.Obj("processes")))
 				}
+			}
+			// the verdict names the same end: no other pid's receipt and no line outside the grammar reaches it (S4). A provider
+			// image's kill outranks the app's clean exit there, as Python's killed_by does
+			v := res.Obj("verdict")
+			name := v.Obj("signal").Str("name")
+			if stage := v.Obj("faulting_process").Str("name") == "DisplayHost"; stage != tc.Stage ||
+				!tc.Stage && (tc.Signal == nil && name != "" || tc.Signal != nil && name != *tc.Signal) || tc.Stage && name != "SIGKILL" {
+				t.Fatalf("verdict %s", domain.Marshal(v))
 			}
 			if got == nil {
 				t.Fatalf("no process 401: %s", domain.Marshal(res.Obj("processes")))

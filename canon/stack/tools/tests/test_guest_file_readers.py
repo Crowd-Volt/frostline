@@ -197,22 +197,130 @@ class AppExitReader(unittest.TestCase):
         # statuses are no end, and none of them raises
         table = (
             Path(__file__).resolve().parents[3]
-            / "go/adapters/autopsy/testdata/receipts/forged.json"
+            / "go/domain/autopsy/testdata/receipts/forged.json"
         )
         p = self.pid
         for case in json.loads(table.read_text())["cases"]:
-            (self.app_run / "stderr.log").write_text(
-                "".join(
-                    f"linux-display real-child pid={p} waited={p} status={st} mono_us={i}\n"
-                    for i, st in enumerate(case["statuses"])
-                )
+            lines = [
+                f"linux-display real-child pid={p} waited={p} status={st} mono_us={i}"
+                for i, st in enumerate(case.get("statuses", []))
+            ] + [line.replace("{pid}", str(p)) for line in case.get("lines", [])]
+            (self.app_run / "stderr.log").write_bytes(
+                "".join(line + "\n" for line in lines).encode()
             )
             ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
             self.assertEqual(
-                (ev.get("exit_signal"), ev.get("exit_status")),
-                (case["signal"], case["exit"]),
+                (
+                    ev.get("exit_signal"),
+                    ev.get("exit_status"),
+                    ev.get("killed_by") == "render-watchdog",
+                ),
+                (case["signal"], case["exit"], case.get("stage_kill", False)),
                 case["name"],
             )
+
+    def test_the_launcher_patterns_are_the_shared_grammar(self) -> None:
+        # SEC-2578 S4: Go's autopsy checks its patterns against the same spec (TestTheLauncherPatternsAreTheSharedGrammar)
+        spec = json.loads(
+            (
+                Path(__file__).resolve().parents[3]
+                / "go/domain/autopsy/testdata/receipts/grammar.json"
+            ).read_text()
+        )["patterns"]
+        ours = {
+            "launched": FRU.LAUNCHED,
+            "real_child": FRU.REAL_CHILD_EXIT,
+            "stage_image": FRU.STAGE_IMAGE_EXIT,
+        }
+        self.assertEqual(sorted(spec), sorted(ours))
+        for name, rx in ours.items():
+            self.assertEqual(rx.pattern.decode(), spec[name], name)
+            self.assertEqual(rx.flags & re.M, re.M, name)
+
+    def test_a_clean_end_settles_only_after_the_reap(self) -> None:
+        # SEC-2578 I-b: the app can write status=0 for itself before it dies; until a read after the reap, the end stays open and
+        # the real receipt the launcher writes after its waitpid still decides it
+        p = self.pid
+        log = self.app_run / "stderr.log"
+        forged = f"linux-display real-child pid={p} waited={p} status=0\n"
+        log.write_text(forged)
+        ev = FRU.app_exit({**self.s, "app_exit": {}}, p)
+        self.assertEqual((ev.get("exit_status"), ev.get("settled")), (0, None))
+        log.write_text(
+            forged + f"linux-display real-child pid={p} waited={p} status=b\n"
+        )
+        ev = FRU.app_exit({**self.s, "app_exit": ev}, p)
+        self.assertEqual(
+            (ev.get("exit_signal"), "exit_status" in ev, ev.get("settled")),
+            ("SIGSEGV", False, True),
+        )
+        log.write_text(forged)
+        ev = FRU.app_exit({**self.s, "app_exit": {}}, p, reaped_before=True)
+        self.assertEqual((ev.get("exit_status"), ev.get("settled")), (0, True))
+        log.write_text("")  # a settled end is not read again
+        self.assertEqual(FRU.app_exit({**self.s, "app_exit": ev}, p), ev)
+
+    def test_a_window_cut_mid_line_reads_the_receipt_go_reads(self) -> None:
+        # SEC-2592 S4-4: the 128 KiB window can start mid-line. The patterns are not anchored to a line's start, so a receipt at the
+        # end of the cut line reads as Go reads the whole line (here a forged SIGKILL first), however far before it the cut falls;
+        # only a cut inside the receipt itself hides it, a receipt from before the window (grammar.json)
+        p = self.pid
+        forged = f"linux-display real-child pid={p} waited={p} status=9\n"
+        real = f"linux-display real-child pid={p} waited={p} status=b\n"
+        filler = "f" * 99 + "\n"
+        log = self.app_run / "stderr.log"
+        self.assertEqual(len(forged.encode()), len(forged))
+        for gap, signal in ((0, "SIGKILL"), (40, "SIGKILL"), (-20, "SIGSEGV")):
+            n = (
+                FRU.TAIL_BYTES - (len(forged) + gap) - len(real)
+            )  # the cut falls gap bytes before the forged receipt
+            body = filler * (n // 100) + ("h" * (n % 100 - 1) + "\n" if n % 100 else "")
+            log.write_text("junk " + "g" * 200 + forged + body + real)
+            ev = FRU.app_exit({**self.s, "app_exit": {}}, p)
+            self.assertEqual(ev.get("exit_signal"), signal, gap)
+
+    def test_pid_reaped_reads_a_zombie_as_not_reaped(self) -> None:
+        # SEC-2578 I-b: the host's check that the launcher's waitpid ran: a zombie is not reaped until its parent waits for it
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                with open(f"/proc/{child}/stat") as f:
+                    if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                        break
+                time.sleep(0.01)
+            self.assertFalse(FRU.pid_reaped(child))
+        finally:
+            os.waitpid(child, 0)
+        self.assertTrue(FRU.pid_reaped(child))
+        self.assertFalse(FRU.pid_reaped(os.getpid()))
+
+    def test_an_unstamped_launch_bounds_the_abort_reason(self) -> None:
+        # density-5: the launcher's line has no stamp on an older kit; an earlier launch's fatal line is still not this abort's
+        p = self.pid
+        (self.app_run / "stderr.log").write_text(
+            "Fatal error: an earlier launch's words\n"
+            f"linux-display launched actual-child pid={p}\n"
+            f"frostline-abort pid={p} caller=x frames=x mono_us=2\n"
+        )
+        self.assertNotIn("abort_reason", FRU.app_exit(self.s, p, scrub=lambda b: b))
+        (self.app_run / "stderr.log").write_text(
+            "Fatal error: an earlier launch's words\n"
+            f"linux-display launched actual-child pid={p}\nFatal error: its own\n"
+            f"frostline-abort pid={p} caller=x frames=x mono_us=2\n"
+        )
+        self.assertEqual(
+            FRU.app_exit(self.s, p, scrub=lambda b: b)["abort_reason"],
+            "Fatal error: its own",
+        )
+
+    def test_an_exit_recorded_before_stays_when_the_log_has_no_receipt(self) -> None:
+        p = self.pid
+        (self.app_run / "stderr.log").write_text("no receipt here\n")
+        ev = FRU.app_exit({**self.s, "app_exit": {"pid": p, "exit_status": 1}}, p)
+        self.assertEqual((ev.get("exit_status"), ev.get("settled")), (1, None))
 
     def test_watchdog_lines_with_huge_numbers_read_as_no_kill(self) -> None:
         # SEC-2578-delta D1: int() raises past 4,300 digits; a stage or budget line the app wrote with one never reaches it

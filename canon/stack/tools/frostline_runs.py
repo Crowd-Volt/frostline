@@ -399,17 +399,23 @@ def server_death_line(d):
                                            ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
 
 
-REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]{1,16})(?: mono_us=\d+)?$', re.M)   # the launcher's stamp
+# SEC-2578 S4: the launcher's lines about the app's processes, in the one grammar Go autopsy compiles too
+# (go/domain/autopsy/testdata/receipts/grammar.json, its rules and the forged.json cases both sides run)
+LAUNCHED = re.compile(rb'linux-display launched actual-child pid=([1-9][0-9]{0,9})(?: mono_us=[0-9]{1,20})?\r*$', re.M)
+REAL_CHILD_EXIT = re.compile(rb'linux-display real-child pid=([1-9][0-9]{0,9}) waited=(-?[0-9]{1,10}) status=([0-9a-f]{1,16})'
+                             rb'(?: mono_us=[0-9]{1,20})?\r*$', re.M)   # the launcher's waitpid receipt
 APP_ABORT = re.compile(rb'^frostline-abort pid=(\d+) ', re.M)   # the runtime's abort hook: the pid that called abort()
 # density-5: an app's last words before abort(), as autopsy reads them: libc++abi's or ObjC's uncaught exception, Swift, a JS runtime
 LAST_WORDS = re.compile(rb'^[^\n]{0,256}?(?:libc\+\+abi: terminating|Terminating app due to uncaught exception|Fatal error: '
                         rb'|Unhandled JS Exception: )[^\n]*$', re.M)
 # dj-field B14: DisplayHost's provider image ended by a SIGKILL nobody outside sent (killed=0) = its own render watchdog
 # (display.c FIRST_FRAME_KERNEL_WATCHDOG); display.c logs the budget it armed when host pressure moved it.
-# lab 3 device A/B (2026-11-23): the line carries more fields after killed= (mono_us=...), so the anchor allows them
-STAGE_IMAGE_EXIT = re.compile(rb'^linux-display bootstrap-stage image pid=(\d{1,10}) waited=(-?\d{1,10}) status=([0-9a-f]{1,16}) killed=(\d+)(?: [^\n]*)?$', re.M)
+# lab 3 device A/B (2026-11-23): the launcher's mono_us= stamp follows killed=
+STAGE_IMAGE_EXIT = re.compile(rb'linux-display bootstrap-stage image pid=([1-9][0-9]{0,9}) waited=(-?[0-9]{1,10}) status=([0-9a-f]{1,16})'
+                              rb' killed=([0-9]{1,10})(?: mono_us=[0-9]{1,20})?\r*$', re.M)
 WATCHDOG_BUDGET = re.compile(rb'^linux-display render-watchdog budget=(\d{1,10})s base=(\d{1,10})s stall=(\d{1,10})%$', re.M)
 WATCHDOG_BASE_S = 25
+TAIL_BYTES = 128 << 10   # how much of the end of stderr.log app_exit reads
 
 
 def wait_end(hexstatus: bytes) -> tuple | None:
@@ -511,16 +517,28 @@ def dead_app_pid(s):
     return pid if state in (['Z'], ['X']) and below_session(s, pid) else None
 
 
-def app_exit(s, pid, scrub=None):
-    """Read bounded evidence for this PID. Only the waitpid receipt gives an exit status."""
+def pid_reaped(pid: int) -> bool:
+    """whether PID is gone from the kernel: reaped by its parent (a zombie still has /proc/PID)"""
+    return not os.path.exists('/proc/%d' % pid)
+
+
+def app_exit(s, pid, scrub=None, reaped_before=False):
+    """Read bounded evidence for this PID. Only the waitpid receipt gives an exit status. REAPED_BEFORE: the caller saw PID
+    reaped before an earlier read of this log, so the launcher's receipt, written right after its waitpid, is in it now.
+
+    SEC-2578 I-b: the app shares that log and can write status=0 for itself before it dies. A failed end is final at once (of
+    a pid's receipts the first failed one wins, so no later line changes it); a clean one is recorded but `settled` only on a
+    read after the reap, and until then every read looks again."""
     exit_ = dict(s.get('app_exit') or {})
     if exit_.get('pid') != pid:
         exit_ = {'pid': pid, 'observed_at': _iso(time.time())}
-    known = 'exit_status' in exit_ or 'exit_signal' in exit_
-    if not s.get('app_run') or (known and 'killed_by' in exit_):
+    settled = exit_.get('settled') is True
+    if not s.get('app_run') or (settled and 'killed_by' in exit_):
         return exit_
     log = Path(s['app_run']) / 'stderr.log'
-    raw = read_guest_file(log, 128 << 10, tail=True)   # a guest symlink/FIFO reads as empty
+    # a guest symlink/FIFO reads as empty. SEC-2592 S4-4: a window that starts mid-line is read from its cut: the patterns are not
+    # anchored to a line's start, so a receipt in the cut line is the one Go reads in the whole line, and the cut invents none
+    raw = read_guest_file(log, TAIL_BYTES, tail=True)
     if not raw:   # no receipt, and no host file leaked into log_tail: an empty log keeps [], a refused one says so
         why = guest_file_refusal(log)
         if scrub and (why or os.path.lexists(log)):
@@ -532,10 +550,14 @@ def app_exit(s, pid, scrub=None):
     elif STAGE_IMAGE_EXIT.search(raw):   # the provider image's end is logged: not the watchdog. No line yet = ask again later
         exit_['killed_by'] = None
     # SEC-2571 N1, SEC-2578 S2: the app can write receipt lines itself; its end is the first failed one (autopsy's rule)
-    ends = [] if known else [e for r in REAL_CHILD_EXIT.finditer(raw) if r[1] == r[2] == str(pid).encode() and (e := wait_end(r[3]))]
+    ends = [] if settled else [e for r in REAL_CHILD_EXIT.finditer(raw) if r[1] == r[2] == str(pid).encode() and (e := wait_end(r[3]))]
     end = next((e for e in ends if e != ('exit', 0)), ends[0] if ends else None)
-    if end:
+    if end:   # the receipts decide again on every read until settled: a later failed one outranks a clean one recorded before
+        exit_.pop('exit_signal', None)
+        exit_.pop('exit_status', None)
         exit_['exit_signal' if end[0] == 'signal' else 'exit_status'] = end[1]
+        if end != ('exit', 0) or reaped_before:
+            exit_['settled'] = True
     if any(m[1] == str(pid).encode() for m in APP_ABORT.finditer(raw)) and 'exit_status' not in exit_:
         exit_.setdefault('exit_signal', 'SIGABRT')
     if scrub:   # the whole tail is scrubbed before anything is quoted: a secret that spans lines is redacted in all of it
@@ -555,7 +577,7 @@ def abort_reason(clean: bytes, pid: int) -> str | None:
     if not aborts:
         return None
     end = aborts[-1].start()
-    launched = max(0, clean.rfind(b'launched actual-child pid=%d ' % pid, 0, end))
+    launched = max((m.end() for m in LAUNCHED.finditer(clean, 0, end) if m[1] == str(pid).encode()), default=0)
     words = list(LAST_WORDS.finditer(clean, launched, end))
     if not words:
         return None

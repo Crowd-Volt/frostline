@@ -78,6 +78,15 @@ func py(pattern string) *regexp.Regexp {
 	return regexp.MustCompile(b.String())
 }
 
+// The launcher's lines about the app's processes (runtime/arm-display/linux_child.c), in the one grammar Python's
+// frostline_runs compiles too: domain/autopsy/testdata/receipts/grammar.json holds the patterns and their rules, and both sides
+// test against it and run its forged.json cases. They match the line as read, before any stamp is taken off.
+var (
+	rxLaunched   = regexp.MustCompile(`linux-display launched actual-child pid=([1-9][0-9]{0,9})(?: mono_us=[0-9]{1,20})?\r*$`)
+	rxRealChild  = regexp.MustCompile(`linux-display real-child pid=([1-9][0-9]{0,9}) waited=(-?[0-9]{1,10}) status=([0-9a-f]{1,16})(?: mono_us=[0-9]{1,20})?\r*$`)
+	rxStageImage = regexp.MustCompile(`linux-display bootstrap-stage image pid=([1-9][0-9]{0,9}) waited=(-?[0-9]{1,10}) status=([0-9a-f]{1,16}) killed=([0-9]{1,10})(?: mono_us=[0-9]{1,20})?\r*$`)
+)
+
 // The patterns of the logs the runtime writes (frostline_autopsy._RX).
 var (
 	rxNativeFault = py(`darling:\s+native-fault\s+tid=(\d{1,18})\s+signal=(\d{1,18})\s+code=(-?\d{1,18})\s+pc=0x([0-9A-Fa-f]{1,16})\s+lr=0x([0-9A-Fa-f]{1,16})`)
@@ -87,12 +96,9 @@ var (
 	rxExitTrace   = py(`darling:\s+exit-trace\s+status=(\d{1,18})\s+tid=(\d{1,18})\s+pc=0x([0-9A-Fa-f]{1,16})`)
 	rxAbortReason = py(`darling:\s+abort-reason\s+kind=(\S+)(?:\s+pid=(\d{1,18}))?\s+ns=(\d{1,18})\s+code=(\S+)\s+flags=(\S+)\s+reason=(.*)$`)
 	rxFlAbort     = py(`frostline-abort\s+pid=(\d{1,18})\s+caller=(\S+)(?:\s+frames=(\S+))?`)
-	rxRealChild   = py(`linux-display\s+real-child\s+pid=(\d{1,18})\s+waited=(-?\d{1,18})\s+status=([0-9a-fA-F]{1,16})`)
-	rxStageImage  = py(`linux-display\s+bootstrap-stage\s+image\s+pid=(\d{1,18})\s+waited=(-?\d{1,18})\s+status=([0-9a-fA-F]{1,16})\s+killed=(\d{1,18})`)
 	rxServerDied  = py(`^frostline-server-died pid=(\d{1,18}) status=(-?\d{1,18}) signal=(\S+) generation=\d{1,18} t=[0-9.]+s teardown=(True|False)$`)
 	rxDaemonSpawn = py(`^linux-display\s+daemon-spawn\s+tag=(\S+)\s+pid=(\d{1,18})`)
 	rxDaemonReap  = py(`^linux-display\s+daemon-reaped\s+idx=(\d{1,18})\s+(?:tag=(\S+)\s+)?waited=(-?\d{1,18})\s+status=([0-9a-fA-F]{1,16})`)
-	rxLaunched    = py(`linux-display\s+launched\s+actual-child\s+pid=(\d{1,18})`)
 	rxLdFatal     = py(`linux-display\s+fatal\s+(\S+?)(?:=(-?\d{1,18}))?\s*$`)
 	rxXpcBad      = py(`(?i)\b1102\b|unknown service|not found|invalid|failed`)
 	rxXpc1102a    = py(`(?i)\bbootstrap[_ ]look[_ ]?up(?:\s+of)?\s*(?:\(\s*)?["']?([A-Za-z][A-Za-z0-9_.\-]{2,})["']?`)

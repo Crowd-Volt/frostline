@@ -116,6 +116,50 @@ class TextTimeoutNext(unittest.TestCase):
             self.assertEqual(F._record_dead_app(s, lambda **kw: updates.append(kw)), 4242)
         self.assertEqual(updates, [{'app_exit': {'pid': 4242, 'read_error': 'OverflowError', 'verified': True}}])
 
+    def test_a_clean_line_the_app_wrote_before_it_died_never_hides_the_real_end(self) -> None:
+        # SEC-2578 I-b: the recorder sees the app's pid die (a zombie) before the launcher's waitpid writes the real receipt; a
+        # status=0 the app wrote for itself is recorded open, and the real SIGSEGV after the reap still decides its end
+        import frostline_runs as FRU
+        run = Path(scratch_dir(prefix='fl-ttn-reap-'))
+        log = run / 'stderr.log'
+        receipt = 'linux-display real-child pid=4242 waited=4242 status=%s\n'
+        sess: dict = {'id': 's1', 'state': 'ready', 'app_run': str(run)}
+        reaped = [False]
+        sleeps = []
+
+        def record() -> dict:
+            def update(**kw: object) -> None:
+                sess.update(kw)
+            with mock.patch.object(F, 'read_session_raw', side_effect=lambda: dict(sess)), \
+                    mock.patch.object(FRU, 'dead_app_pid', return_value=4242), \
+                    mock.patch.object(FRU, 'pid_reaped', side_effect=lambda pid: reaped[0]), \
+                    mock.patch.object(F, 'app_exit_scrubber', return_value=None), \
+                    mock.patch.object(F.time, 'sleep', side_effect=lambda t: sleeps.append(t) or (on_sleep[0] and on_sleep[0]())):
+                F._record_dead_app(dict(sess), update)
+            got = sess.get('app_exit')
+            return got if isinstance(got, dict) else {}
+
+        on_sleep = [None]
+        log.write_text(receipt % '0')   # the app's own line, the pid not reaped yet
+        got = record()
+        self.assertEqual((got.get('exit_status'), got.get('settled'), sleeps), (0, None, []))
+        log.write_text(receipt % '0' + receipt % 'b')   # reaped, and the launcher's receipt is there
+        reaped[0] = True
+        got = record()
+        self.assertEqual((got.get('exit_signal'), 'exit_status' in got, got.get('settled')), ('SIGSEGV', False, True))
+
+        sess.pop('app_exit')   # reaped, the launcher's receipt a moment behind the first read: the second read finds it
+        log.write_text(receipt % '0')
+        on_sleep[0] = lambda: log.write_text(receipt % '0' + receipt % 'b')
+        got = record()
+        self.assertEqual((got.get('exit_signal'), got.get('settled'), sleeps), ('SIGSEGV', True, [0.1]))
+
+        sess.pop('app_exit')   # a real clean exit settles on the read after the reap
+        log.write_text(receipt % '0')
+        on_sleep[0] = None
+        got = record()
+        self.assertEqual((got.get('exit_status'), got.get('settled')), (0, True))
+
 
 if __name__ == '__main__':
     unittest.main()

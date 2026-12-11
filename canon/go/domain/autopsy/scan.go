@@ -107,6 +107,7 @@ type exitEvent struct {
 	pid                int64
 	line               int
 	hasPC, hasPID      bool
+	unlaunched         bool // a receipt read before the log's first launch line, for a pid not launched yet
 }
 
 type fatalLine struct {
@@ -200,6 +201,7 @@ type evidence struct {
 	oomHits       []cgroupHit
 	pidsHits      []cgroupHit
 	total         int
+	launchSeen    bool // the log has a launch line (rxLaunched)
 }
 
 type cgroupHit struct {
@@ -390,6 +392,27 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 		return
 	}
 
+	// 0) The launcher's lines, first: they match as read (rawLine; the shared grammar takes the stamp and a CRLF end itself) and are
+	// anchored at the line's end, so no real line is both one of them and any pattern below. The app can leave text shaped like an
+	// abort or a limit hit unterminated and crash: the receipt glued to it must still be read before that text claims the line
+	// 
+	if m := rxLaunched.FindStringSubmatch(rawLine); m != nil {
+		e.pidTags[m[1]] = "app"
+		e.launchSeen = true
+		e.appLaunched(st, atoi64(m[1]), disp, ln)
+		return
+	}
+	if m := rxRealChild.FindStringSubmatch(rawLine); m != nil {
+		e.realChild(st, m, line, disp, ln)
+		return
+	}
+	if m := rxStageImage.FindStringSubmatch(rawLine); m != nil {
+		if m[1] == m[2] { // a failed waitpid (waited=-errno) says nothing about the process
+			e.exits = append(e.exits, &exitEvent{who: "DisplayHost", pid: atoi64(m[1]), hasPID: true, status: decodeWaitStatus(m[3]), file: disp, line: ln, excerpt: line})
+		}
+		return
+	}
+
 	// 1) frostline-limit-hit
 	if at := strings.Index(line, limits.Mark); at >= 0 {
 		if row, ok := limits.ParseLine([]byte(line[at:])); ok {
@@ -513,30 +536,6 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 	if m := rxDaemonSpawn.FindStringSubmatch(line); m != nil && runnerWritten {
 		e.pidTags[m[2]], e.runnerPIDTags[m[2]] = m[1], m[1]
 		e.spawns[m[1]] = append(e.spawns[m[1]], pathLine{file: disp, text: m[2], line: ln})
-		return
-	}
-	if m := rxLaunched.FindStringSubmatch(line); m != nil {
-		e.pidTags[m[1]] = "app"
-		e.appLaunched(st, atoi64(m[1]), disp, ln)
-		return
-	}
-	if m := rxRealChild.FindStringSubmatch(line); m != nil {
-		ws := decodeWaitStatus(m[3])
-		ex := &exitEvent{who: "app", pid: atoi64(m[1]), hasPID: true, status: ws, file: disp, line: ln, excerpt: line}
-		e.exits = append(e.exits, ex)
-		// A pid is reaped once, and the app can write a receipt line of its own while it runs: of a pid's receipts the first failed
-		// one is its end, whatever came before or after it, so a clean line the app wrote never hides how it died.
-		if !ws.ended() { // a stopped or continued status, or none: no end of anything (Python's wait_end agrees)
-			return
-		}
-		if p := e.appProcess(ex.pid, disp, ln); p.exit == nil || ws.failed() && !p.exit.status.failed() {
-			p.exit, p.exitCode, st.lastExit = ex, nil, p
-			e.appEnded(p, "exit", &ws, disp, ln)
-		}
-		return
-	}
-	if m := rxStageImage.FindStringSubmatch(line); m != nil {
-		e.exits = append(e.exits, &exitEvent{who: "DisplayHost", pid: atoi64(m[1]), hasPID: true, status: decodeWaitStatus(m[3]), file: disp, line: ln, excerpt: line})
 		return
 	}
 	if m := rxDaemonReap.FindStringSubmatch(line); m != nil && runnerWritten {

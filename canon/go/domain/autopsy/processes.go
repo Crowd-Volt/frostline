@@ -21,6 +21,7 @@ type appProc struct {
 	reasonLocked bool
 	launched     bool
 	relaunched   bool // the app was launched again after this process's SIGKILL
+	byReceipt    bool // started by a receipt read before the log's first launch line
 }
 
 // failed says whether the process ended badly.
@@ -75,6 +76,68 @@ func (e *evidence) appEnded(p *appProc, end string, ws *waitStatus, file string,
 	}
 }
 
+// realChild is the launcher's waitpid receipt of an app pid (rxRealChild's match m), read by the rules of the shared grammar
+// (domain/autopsy/testdata/receipts/grammar.json). A pid is reaped once, and the app can write a receipt line of its own while
+// it runs: of a pid's receipts the first failed one is its end, whatever came before or after it, so a clean line the app wrote
+// never hides how it died. A receipt for a pid the log never launched is no process's end once the log has any
+// launch line: one before the first launch line waits for finishProcesses to say.
+func (e *evidence) realChild(st *scanState, m []string, line, file string, ln int) {
+	if m[1] != m[2] { // a failed waitpid (waited=-errno) says nothing about the process
+		return
+	}
+	pid := atoi64(m[1])
+	p := e.procByPID[pid]
+	launched := p != nil && p.launched
+	if !launched && e.launchSeen {
+		return
+	}
+	ws := decodeWaitStatus(m[3])
+	ex := &exitEvent{who: "app", pid: pid, hasPID: true, status: ws, file: file, line: ln, excerpt: line, unlaunched: !launched}
+	e.exits = append(e.exits, ex)
+	if !ws.ended() { // a stopped or continued status, or none: no end of anything (Python's wait_end agrees)
+		return
+	}
+	if p == nil {
+		p = e.appProcess(pid, file, ln)
+		p.byReceipt = true
+	}
+	if p.exit == nil || ws.failed() && !p.exit.status.failed() {
+		p.exit, p.exitCode, st.lastExit = ex, nil, p
+		e.appEnded(p, "exit", &ws, file, ln)
+	}
+}
+
+// dropUnlaunchedReceipts takes back what receipts read before the log's first launch line said about pids it never launched.
+func (e *evidence) dropUnlaunchedReceipts() {
+	if !e.launchSeen {
+		return // an old log with no launch line at all: its receipts are all it has
+	}
+	exits := e.exits[:0]
+	for _, ex := range e.exits {
+		if !ex.unlaunched {
+			exits = append(exits, ex)
+		}
+	}
+	e.exits = exits
+	for _, p := range e.procs {
+		if p.byReceipt && !p.launched {
+			e.forgetProc(p)
+		}
+	}
+}
+
+// forgetProc takes a process out of the answer.
+func (e *evidence) forgetProc(p *appProc) {
+	delete(e.procByPID, p.pid)
+	procs := e.procs[:0]
+	for _, q := range e.procs {
+		if q != p {
+			procs = append(procs, q)
+		}
+	}
+	e.procs = procs
+}
+
 // appLaunched starts the process a launch line names. The app process this log saw end last by SIGKILL is marked relaunched: a
 // relaunch (each launchApp of a flow) stops the app with SIGKILL and launches it again, but the log cannot tell that kill from an
 // OOM kill or anyone else's, nor from a line the app wrote itself, so the mark changes no verdict: the end stays a signal.
@@ -83,6 +146,9 @@ func (e *evidence) appLaunched(st *scanState, pid int64, file string, line int) 
 		prev.relaunched = true
 	}
 	st.curApp, st.pendingReason, st.lastExit = pid, "", nil
+	if p := e.procByPID[pid]; p != nil && p.byReceipt && !p.launched {
+		e.forgetProc(p) // a receipt before its own launch line: not the launcher's
+	}
 	e.appProcess(pid, file, line).launched = true
 }
 
@@ -116,6 +182,7 @@ func (e *evidence) appAbort(st *scanState, pid int64, procHint, file string, lin
 
 // finishProcesses lets the native faults that name an app pid end their process.
 func (e *evidence) finishProcesses() {
+	e.dropUnlaunchedReceipts()
 	for _, nf := range e.nativeFaults {
 		if !nf.hasPID {
 			continue

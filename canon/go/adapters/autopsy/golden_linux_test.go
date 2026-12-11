@@ -85,7 +85,10 @@ func deliberate() map[string]string {
 	const long = "a long log's tail, the line across its head's edge and its middle's process lines are read"
 	const procs = "the logs launched the app more than once: processes lists how each launch ended (the verdict is the recorded one)"
 	const reason = "the abort's reason is the app's own fatal line just before it"
-	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason}
+	// SEC-2592 S4-2: a NUL the app wrote first hid every launcher line after it, its crash receipt too
+	const nul = "a log the app writes into is read whatever its bytes; Python skipped one with a NUL in its first 512 bytes"
+	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason,
+		"missing-and-partial-artifacts-graceful-01": nul, "lines-crlf-and-binary": nul}
 	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
 		out[c] = long
 	}

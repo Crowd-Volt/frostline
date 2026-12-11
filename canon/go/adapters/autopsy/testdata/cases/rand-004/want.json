@@ -93,8 +93,8 @@
    ]
   },
   "processes": {
-   "total": 3,
-   "returned": 3,
+   "total": 2,
+   "returned": 2,
    "items": [
     {
      "pid": 103,
@@ -105,16 +105,6 @@
      "relaunched": null,
      "file": "c.crash",
      "line": 2
-    },
-    {
-     "pid": 105,
-     "end": "crash",
-     "signal": "SIGSEGV",
-     "exit_code": null,
-     "reason": null,
-     "relaunched": null,
-     "file": "sigtrace.txt",
-     "line": 46
     },
     {
      "pid": 109,

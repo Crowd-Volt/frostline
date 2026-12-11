@@ -264,6 +264,34 @@ class SupervisorBuffer(unittest.TestCase):
                 json.loads(out.getvalue()), {"event": "app-exit", "retry": True}
             )
 
+    def test_an_app_exit_step_is_done_only_on_a_settled_end(self) -> None:
+        # SEC-2578 I-b: a clean end read before the reap is not settled; the worker asks again when stderr.log changes (the real
+        # receipt), and a settled end, failed or clean, ends the asking
+        sid = f"s-step-done-{os.getpid()}"
+        for app_exit, done in (
+            ({"pid": 7, "exit_status": 0}, False),
+            ({}, False),
+            ({"pid": 7, "exit_status": 0, "settled": True}, True),
+            ({"pid": 7, "exit_signal": "SIGSEGV", "settled": True}, True),
+        ):
+            out = io.StringIO()
+            with (
+                mock.patch.object(F.SS, "hold"),
+                mock.patch.object(
+                    F,
+                    "read_session_raw",
+                    side_effect=[
+                        {"id": sid, "state": "ready"},
+                        {"id": sid, "app_exit": app_exit},
+                    ],
+                ),
+                mock.patch.object(F, "_record_dead_app") as record,
+                contextlib.redirect_stdout(out),
+            ):
+                self.assertEqual(F._supervise_step(sid, "app-exit:7"), 0)
+            self.assertEqual(record.call_args.kwargs, {"known_pid": 7})
+            self.assertEqual(json.loads(out.getvalue()).get("done"), done, app_exit)
+
     def test_the_buffer_is_bounded_and_keeps_state_changes_over_progress(self) -> None:
         with session_store() as store:
             SS.write("d1", dict(id="s"))

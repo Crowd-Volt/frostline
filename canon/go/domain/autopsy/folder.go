@@ -370,12 +370,12 @@ func (r *Root) ReadLines(rel string) []Line {
 	defer f.Close() //nolint:errcheck // a read-only file
 	size := f.Size()
 	if size > maxFileBytes {
-		return r.streamLines(f, size)
+		return r.streamLines(f, rel, size)
 	}
 	buf := make([]byte, min(int64(maxFileBytes+1), size+readSlack))
 	got, _ := f.ReadAt(buf, 0)
 	raw := buf[:got]
-	if bytes.IndexByte(raw[:min(len(raw), 512)], 0) >= 0 {
+	if looksBinary(rel, raw[:min(len(raw), 512)]) {
 		return nil
 	}
 	if len(raw) > maxFileBytes {
@@ -399,12 +399,12 @@ func (r *Root) ReadLines(rel string) []Line {
 }
 
 // streamLines is ReadLines for a log longer than maxFileBytes: one linear pass through a bounded buffer.
-func (r *Root) streamLines(f File, size int64) []Line {
+func (r *Root) streamLines(f File, rel string, size int64) []Line {
 	r.budget.Truncated = true // the middle is read for its process lines only
 	end := min(size, maxLogStreamBytes)
 	tailStart := size - tailSliceBytes
 	br := bufio.NewReaderSize(io.NewSectionReader(f, 0, end), streamBufBytes)
-	if peek, _ := br.Peek(512); bytes.IndexByte(peek, 0) >= 0 {
+	if peek, _ := br.Peek(512); looksBinary(rel, peek) {
 		return nil
 	}
 	k := &lineSink{b: r.budget}
@@ -462,6 +462,17 @@ func (r *Root) streamLines(f File, size int64) []Line {
 		}
 	}
 	return k.pairs
+}
+
+// looksBinary says a file is not text: a NUL in its head, the first 512 bytes. A log the app writes into (stderr.log and the other .log,
+// .stderr and .out files) is read whatever its bytes: one NUL the app wrote first would otherwise hide every launcher line after it,
+// its crash receipt too.
+func looksBinary(rel string, head []byte) bool {
+	base := strings.ToLower(baseName(rel))
+	if filePriority(rel) == 0 || hasSuffixAny(base, []string{".log", ".stderr", ".out"}) {
+		return false
+	}
+	return bytes.IndexByte(head, 0) >= 0
 }
 
 // lineSink keeps the lines ReadLines returns, and the private-key state that runs across them: a key's body is never kept, even

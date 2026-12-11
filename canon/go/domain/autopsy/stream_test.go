@@ -132,3 +132,30 @@ func TestBufferSizedLinesStopAtTheBudget(t *testing.T) {
 		t.Fatalf("read %d MiB of %d-byte lines past the budget", g.read>>20, streamBufBytes-1)
 	}
 }
+
+// SEC-2592 S4-2: a NUL the app wrote first, within the 512 bytes a file is sniffed by, no longer hides a log's lines: the launcher's
+// receipt after it is read, in a log read whole and in one streamed. A file that is not a log is still left out as binary.
+func TestANulTheAppWroteFirstHidesNoLogLine(t *testing.T) {
+	receipt := "linux-display real-child pid=7 waited=7 status=b"
+	for _, size := range []int64{4000, 3_000_000} {
+		g := func() *genLog {
+			return &genLog{body: []byte(strings.Repeat("f", 99) + "\n"), size: size,
+				marks: map[int64][]byte{0: []byte("x\x00\n"), size - 100: []byte(receipt + "\n")}}
+		}
+		now := time.Unix(0, 0)
+		budget := func() *Budget { return &Budget{Now: func() time.Time { return now }, Deadline: now.Add(time.Minute)} }
+		// stderr.log by its log priority; the .stderr, .out and .log names by their suffix alone.
+		for _, name := range []string{"stderr.log", "app.stderr", "app.out", "provider.log"} {
+			found := false
+			for _, l := range NewRoot(oneLog{g()}, budget()).ReadLines(name) {
+				found = found || l.Text == receipt
+			}
+			if !found {
+				t.Fatalf("size %d: the receipt after the NUL in %s was not read", size, name)
+			}
+		}
+		if lines := NewRoot(oneLog{g()}, budget()).ReadLines("frames.bin"); lines != nil {
+			t.Fatalf("size %d: a binary file read as %d lines", size, len(lines))
+		}
+	}
+}
