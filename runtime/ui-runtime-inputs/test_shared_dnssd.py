@@ -78,17 +78,19 @@ class SharedDNSSDTests(unittest.TestCase):
             and 'source_guard.py' not in ast.unparse(n)
             and "'--allow-output'" in ast.unparse(n))
         child_state = dict(APP_LIMITS=[], os=os, guest_guard=TOOL / 'arm-cpu-query/source_guard.py', overlay_mode=False, msl_requests=None,
-            run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'], xct=None)
+            run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'], xct=None,
+            args=types.SimpleNamespace(child_env=[]), indium_cache_grant=lambda out_root, child_env: [])   # SEC-H2: no R/tmp root
         code = compile(ast.Module(body=[assignment], type_ignores=[]), '<app-argv-only>', 'exec')
         # `test --same-path-rw` adds exactly the folders its XCTest config names to this launch's grants.
         writable = dict(child_state, xct={'writable': ['/state/device-io/test-1/same-0']})
         exec(code, writable)
         self.assertEqual([writable['argv'][i+1] for i, word in enumerate(writable['argv']) if word == '--allow-output'],
-            [str(self.run), str(self.tmp), '/state/device-io/test-1/same-0', str(self.namespace)])
+            [str(self.run), '/state/device-io/test-1/same-0', str(self.namespace)])
         exec(code, child_state)
         argv = child_state['argv']
         child_roots = [argv[i+1] for i, word in enumerate(argv) if word == '--allow-output']
-        self.assertEqual(child_roots, list(map(str, (self.run, self.tmp, self.namespace))))
+        self.assertEqual(child_roots, list(map(str, (self.run, self.namespace))))
+        self.assertNotIn(str(self.tmp), child_roots)   # SEC-H2: the core and the tools stage in R/tmp
         self.assertNotIn(str(self.out), child_roots)
         allows = lambda p, roots: any(Path(p).is_relative_to(Path(root)) for root in roots)
         self.assertFalse(allows(self.out / 'ready.json', child_roots))

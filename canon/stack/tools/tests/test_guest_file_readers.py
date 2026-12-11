@@ -695,11 +695,6 @@ RAW_READ_ALLOWED = {
         "(run / 'frames-logs' / '.resident-state.json').read_text()",
     ): "RUN/frames-logs: the host-owned run record",
     (
-        "frostline_demand.py",
-        "_create_page",
-        "os.open(str(Path(frames) / PAGE), os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 436)",
-    ): "a writer (O_CREAT|O_EXCL|O_NOFOLLOW); writers are sec-h2-writer's",
-    (
         "frostline_gc.py",
         "_result_tail",
         "os.open(Path(record_dir) / 'result.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
@@ -719,6 +714,11 @@ RAW_READ_ALLOWED = {
         "convert",
         "open(out / 'frames.raw', 'wb')",
     ): "the recorder's own output folder",
+    (
+        "frostline_record.py",
+        "convert",
+        "open(out / 'frames.raw', 'xb')",
+    ): "the recorder's own output folder (O_EXCL copy after the take's name was swapped)",
     (
         "frostline_runs.py",
         "keep_helper_logs",

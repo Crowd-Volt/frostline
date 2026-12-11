@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from _names import RUNNER_PY
+from _names import GUEST_HELPERS, RUNNER_PY, guest_helper_ns
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE.parents[3] / RUNNER_PY
@@ -21,7 +21,7 @@ def load():
     src = RUNNER.read_text()
     tree = ast.parse(src)
     want = {'SpilledList', 'VIEW_SPILL_KEYS', 'VIEW_SPILL_MIN', 'VIEW_SPILL_FILE', 'VIEW_SPILL_KEPT', 'spill_view_lists', 'restore_view_lists',
-            'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill', '_spill_removal'}
+            'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill', '_spill_removal'} | GUEST_HELPERS
     nodes = []
     for n in tree.body:
         if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in want:
@@ -30,7 +30,7 @@ def load():
             nodes.append(n)
     compact = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'compact')
     switch = {}
-    ns = {'os': os, 'json': json, 'hashlib': hashlib, 'Path': Path, 'fl_switch': lambda name, default='1': switch.get(name, default)}
+    ns = {**guest_helper_ns(), 'os': os, 'json': json, 'hashlib': hashlib, 'Path': Path, 'fl_switch': lambda name, default='1': switch.get(name, default)}
     exec(compile(ast.Module(nodes + [compact], []), str(RUNNER), 'exec'), ns)
     return ns, switch
 
@@ -87,9 +87,9 @@ class ViewSpill(ViewSpillBase):
     def test_a_symlink_in_the_way_is_not_followed(self):
         (self.dir / 'victim').write_text('keep')
         os.symlink(self.dir / 'victim', self.dir / self.ns['VIEW_SPILL_FILE'])
-        with self.assertRaises(OSError):
-            self.ns['spill_view_lists'](self.view, self.dir)
+        self.ns['spill_view_lists'](self.view, self.dir)   # SEC-H2: the link is replaced by the spill, never written through
         self.assertEqual((self.dir / 'victim').read_text(), 'keep')
+        self.assertFalse((self.dir / self.ns['VIEW_SPILL_FILE']).is_symlink())
 
     def test_result_json_keeps_its_elided_counts(self):
         view = self.ns['spill_view_lists'](self.view, self.dir)

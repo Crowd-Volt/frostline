@@ -82,6 +82,7 @@ import label_coverage   # lab 4 L4-0105
 import diskaware   # lab 4 L4-0128: cold-launch gate, flow-first order, IO sampler
 import drawn   # lab 4 L4-0138 (TRIAGE #35): a pass needs drawn content
 import buildvariant   # lab 4 L4-0139: xcode vs linux-built bundles of one app
+from secret_sweep import read_regular, replace_regular   # SEC-H2: run-folder files by descriptor, never through a link
 
 R = Path('/run/ios-linux-lab-1000')
 ENV = dict(os.environ, OS_ACTIVITY_MODE='disable')
@@ -2298,12 +2299,16 @@ def scrub_secrets(paths, secrets, stats=None):
     hits = 0
     for root in paths:
         # L4-0149: every row's session dir is scrubbed since canon4.26, so its frames and images (no text) are not read
+        anchor = Path(root) if os.path.isdir(root) else Path(root).parent
         for p in _scrub_files(root, stats):
             try:
                 # L4-0149: a log is where the observer wrote field text: logs are checked up to 1 GiB (other files 64 MiB)
-                if p.stat().st_size > ((1 << 30) if p.suffix == '.log' else (64 << 20)):
+                limit = (1 << 30) if p.suffix == '.log' else (64 << 20)
+                if p.lstat().st_size > limit:
                     continue
-                b = p.read_bytes()
+                b, st = read_regular(anchor, p, limit + 1)   # SEC-H2: the app could have put a link or FIFO at any name
+                if len(b) > limit:
+                    continue
             except FileNotFoundError:
                 continue
             except OSError:
@@ -2317,7 +2322,9 @@ def scrub_secrets(paths, secrets, stats=None):
             if new != b:
                 hits += 1
                 try:
-                    p.write_bytes(new)
+                    if os.geteuid() != 0 and (st.st_uid != os.geteuid() or not st.st_mode & 0o200):
+                        raise PermissionError(p)   # a read-only log stays as it is: the replace would not need its write bit
+                    replace_regular(anchor, p, new, st)
                 except OSError:   # L4-0151: readable, not ours to rewrite (a root- or service-owned log)
                     stats['no_write'].append(str(p))
     return hits

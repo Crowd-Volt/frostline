@@ -35,6 +35,8 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
+import frostline_openat as OA
+
 type PathLike = str | os.PathLike[str]
 type Box = tuple[int, int, int, int]
 type Activity = dict[str, Any]
@@ -92,8 +94,49 @@ def _open_regular(path: PathLike, flags: int) -> int:
     return fd
 
 
+def _frames_dir(frames: PathLike) -> int:
+    """FRAMES (<root>/p/frames) opened by descriptor from the guest root; OSError when there is no such folder or a link is
+    on the way."""
+    if len(Path(frames).parents) < 2:  # no session frames folder: nothing to open
+        raise OSError(errno.ENOENT, "no frames folder", str(frames))
+    return OA.dir_beneath(Path(frames).parents[1], frames)
+
+
+def _open_in_frames(frames: PathLike, name: str, flags: int) -> int:
+    """_open_regular of NAME in FRAMES, the folder opened by descriptor from the guest root (<root>/p/frames): a guest that renames
+    frames/ or p/ and puts a link in its place is refused (OSError), never written or read through. SEC-2525 follow-up."""
+    d = _frames_dir(frames)
+    try:
+        fd = os.open(
+            name,
+            flags
+            | os.O_NOFOLLOW
+            | os.O_CLOEXEC
+            | os.O_NONBLOCK
+            | getattr(os, "O_NOCTTY", 0),
+            dir_fd=d,
+        )
+    finally:
+        os.close(d)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(
+                errno.EINVAL, "not a regular file", os.path.join(frames, name)
+            )
+        if (
+            flags & os.O_ACCMODE != os.O_RDONLY
+            and (st.st_nlink != 1 or st.st_uid != os.getuid())
+        ):  # SEC-2525-delta L1: a hard link to another file of the account is not the page
+            raise OSError(errno.EPERM, "not the page", os.path.join(frames, name))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _open_page(frames: PathLike) -> int:
-    return _open_regular(Path(frames) / PAGE, os.O_RDWR)
+    return _open_in_frames(frames, PAGE, os.O_RDWR)
 
 
 PAGE_SIZE = 4096
@@ -124,17 +167,22 @@ def _ahead(a: int, b: int) -> bool:
 def _create_page(frames: PathLike, want: int) -> int | None:
     """the page is gone (unlinked or replaced by a guest) while DisplayHost runs demand mode: recreate it, so the request is
     heard once DisplayHost looks again (it re-checks the path about once a second). None: this process cannot write there."""
-    try:
-        fd = os.open(
-            str(Path(frames) / PAGE),
-            os.O_RDWR
-            | os.O_CREAT
-            | os.O_EXCL
-            | os.O_NOFOLLOW
-            | os.O_CLOEXEC
-            | os.O_NONBLOCK,
-            0o664,
-        )
+    try:  # SEC-H2: by the folder's descriptor from the guest root (<root>/p/frames), never into a folder swapped in
+        d = _frames_dir(frames)
+        try:
+            fd = os.open(
+                PAGE,
+                os.O_RDWR
+                | os.O_CREAT
+                | os.O_EXCL
+                | os.O_NOFOLLOW
+                | os.O_CLOEXEC
+                | os.O_NONBLOCK,
+                0o664,
+                dir_fd=d,
+            )
+        finally:
+            os.close(d)
     except OSError:
         return None
     try:
@@ -230,7 +278,7 @@ def _activity(frames: PathLike) -> tuple[Activity | None, bool]:
     """(record, torn): the record, or None with torn=True when a writer was mid-update on every try (it is there; ask again)
     and torn=False when there is none (an older kit, not written yet, foreign)"""
     try:
-        fd = _open_regular(Path(frames) / PRESENT, os.O_RDONLY)
+        fd = _open_in_frames(frames, PRESENT, os.O_RDONLY)
     except OSError:
         return None, False
     try:
@@ -265,7 +313,7 @@ def stats(frames: PathLike) -> dict[str, int] | None:
     """{rendered, unchanged, requests}: how DisplayHost has answered this device's frame requests so far, or None (an older
     DisplayHost, not written yet, torn)"""
     try:
-        fd = _open_regular(Path(frames) / PRESENT, os.O_RDONLY)
+        fd = _open_in_frames(frames, PRESENT, os.O_RDONLY)
     except OSError:
         return None
     try:

@@ -21,18 +21,18 @@ class TextTimeoutNext(unittest.TestCase):
     def run_cmd(self, taken):
         fr = Path(scratch_dir(prefix='fl-ttn-fr-'))
         counter = {'text': 5}
-        real_rename = os.rename
+        real_write = F.OA.write_beneath
 
-        def fake_rename(src, dst):
-            real_rename(src, dst)
+        def fake_write(anchor: Path, path: Path, data: bytes, mode: int = 0o666) -> None:
+            real_write(anchor, path, data, mode)
             if taken:   # the observer picks it up and never answers
-                real_rename(dst, str(dst)[:-len('.txt')] + '.taken')
+                os.rename(path, str(path)[:-len('.txt')] + '.taken')
         with mock.patch.object(F, 'frames', return_value=fr), \
                 mock.patch.object(F, 'STATE', fr), \
                 mock.patch.object(F, 'counter_get', side_effect=lambda s, k: counter[k]), \
                 mock.patch.object(F, 'counter_set', side_effect=lambda s, k, v: counter.__setitem__(k, v)), \
                 mock.patch.object(F, 'app_pid', return_value=1234), \
-                mock.patch.object(F.os, 'rename', side_effect=fake_rename):
+                mock.patch.object(F.OA, 'write_beneath', side_effect=fake_write):
             with self.assertRaises(F.Fail) as cm:
                 F.text_cmd({}, 'tree', timeout=0.05)
         return cm.exception

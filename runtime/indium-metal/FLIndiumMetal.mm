@@ -65,7 +65,7 @@ static void fl_limit_hit(std::atomic<unsigned long long> &hits, const char *name
 static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0, fl_layer_on = 0;
 static int fl_webgl_mode = 0;   // 1: WebKit's GPU helper, WebGL (fl_webgl_init)
 static void fl_webgl_refuse(const char *what, const char *detail);
-// lab 3 v77 (L3-0392, diagnostic): FROSTLINE_INDIUM_PASSLOG=<host file under the state's tmp/> waits until that file exists,
+// lab 3 v77 (L3-0392, diagnostic): FROSTLINE_INDIUM_PASSLOG=<host file in the app's run folder> waits until that file exists,
 // then logs the next FROSTLINE_INDIUM_PASSLOG_N (default 400) lines: every command buffer, render pass (targets, actions,
 // clear colours, pipelines with their blend state, fragment textures, draw counts), blit and new texture. Off when unset.
 static const char *fl_plog_path; static std::atomic<long> fl_plog_left{400}; static std::atomic<int> fl_plog_state{0};
@@ -1872,7 +1872,7 @@ static NSData *fl_host_read(fl_hostio *h, NSString *p) {
 // for the same input by the same translator. Entries are written to <name>.<pid>.tmp and renamed into place (atomic
 // on one filesystem): concurrent devices on one state never read a partial entry, and two writers of one entry write
 // the same bytes. Iridium checks every entry it loads (format, sizes, checksum); a bad one is a miss and is replaced.
-// The files are written with the host's libc (the app can only write its container and the state's tmp/).
+// The files are written with the host's libc (the app can only write its container, its run folder and the state's tmp/flindium-cache).
 static NSString *fl_cache_dir;
 static std::string fl_cache_ident;
 static std::atomic<long> fl_cache_hits{0}, fl_cache_stores{0}, fl_cache_store_errors{0};
@@ -1951,7 +1951,7 @@ static void fl_cache_install(void) {
     Iridium::setTranslationCache(c);
     FLLOG("translation cache %s (layer %s)", fl_cache_dir.UTF8String, uuid.c_str());
 }
-// lab 3 v45 (diagnostic): FROSTLINE_INDIUM_DUMP_DIR=<host dir under the state's tmp/> writes the first
+// lab 3 v45 (diagnostic): FROSTLINE_INDIUM_DUMP_DIR=<host dir in the app's run folder> writes the first
 // FROSTLINE_INDIUM_DUMP_FRAMES (default 16) presented drawables as raw rows: present-<n>-<w>x<h>-<rowbytes>-<bgra|rgba>.raw
 static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, bool bgra, CGDataProviderRef dp) {
     static const char *dir = getenv("FROSTLINE_INDIUM_DUMP_DIR");

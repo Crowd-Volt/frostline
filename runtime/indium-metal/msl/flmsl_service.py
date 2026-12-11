@@ -225,8 +225,9 @@ def serve_once(msl_dir, state, home):
     proc, cache = start(msl_dir, state, home, log=None)
     try:
         key = request_key(PROBE, {})
-        tmp = cache / 'req' / ('%s.json.%d.tmp' % (key, os.getpid()))
-        tmp.write_text(json.dumps({'source': PROBE, 'macros': {}}))
+        tmp = cache / 'req' / ('%s.json.%s.tmp' % (key, os.urandom(6).hex()))   # SEC-H2: req/ is a guest write root: never through
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644), 'w') as f:   # a link
+            f.write(json.dumps({'source': PROBE, 'macros': {}}))
         os.rename(tmp, cache / 'req' / (key + '.json'))
         t0 = time.time()
         while time.time() - t0 < 60:

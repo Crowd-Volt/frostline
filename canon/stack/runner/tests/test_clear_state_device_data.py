@@ -13,6 +13,8 @@ import threading
 import unittest
 from pathlib import Path
 
+from _names import GUEST_HELPERS, guest_helper_ns
+
 RUN_PY = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
 SRC = RUN_PY.read_text()
 TRUSTD = 'private/var/protected/trustd'
@@ -21,10 +23,10 @@ TRUSTD = 'private/var/protected/trustd'
 def load():
     tree = ast.parse(SRC)
     want = {'KEEP_GENERATIONS', 'prune_old_generations', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_note_archive', 'archive_dir',
-            '_open_archive', '_rm_contents', 'DEVICE_CACHES', 'carry_device_data'}
+            '_open_archive', '_rm_contents', 'DEVICE_CACHES', 'carry_device_data'} | GUEST_HELPERS
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in want)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) in want for t in n.targets))]
-    ns = {'Path': Path, 'contextlib': contextlib, 'os': os, 'shutil': shutil, 'stat': stat, 'threading': threading}
+    ns = {**guest_helper_ns(), 'Path': Path, 'contextlib': contextlib, 'os': os, 'shutil': shutil, 'stat': stat, 'threading': threading}
     exec(compile(ast.Module(body=body, type_ignores=[]), 'run.py', 'exec'), ns)
     return ns
 

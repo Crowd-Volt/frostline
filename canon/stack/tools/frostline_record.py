@@ -30,6 +30,7 @@ native. Native 2x/3x needs DisplayHost phase 2 (lab 3)."""
 import argparse
 import bisect
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -47,7 +48,9 @@ import time
 import zlib
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+import frostline_openat as OA  # SEC-H2: frames/ is below a guest write root: written and removed by descriptor
 
 MAGIC = 0x52504c46   # 'FLPR'
 HDR = struct.Struct('<IIQQQddIIII')   # magic, version, seq, count, present_ns, render_media, present_media, w, h, scale, reserved
@@ -1094,6 +1097,85 @@ def complete_identity(out):
 NATIVE_SWITCH, NATIVE_RAW, NATIVE_IDX, NATIVE_DONE = 'frostline-native-record', 'native-rec.raw', 'native-rec.idx', 'native-rec.done'
 
 
+class TakeDir:
+    """SEC-2525 A1: the native take's folder is below the app's run folder, a guest write root (DisplayHost, which writes it, runs in the
+    guest's Landlock domain): the guest can rename it and put a link or a FIFO at any name in it. Every file in it is reached through this
+    folder's descriptor, opened below its parent one O_NOFOLLOW step at a time, O_NOFOLLOW|O_NONBLOCK, regular files only."""
+
+    def __init__(self, path: "str | os.PathLike[str]", create: bool = False) -> None:
+        self.path, self._fd = Path(path), -1
+        if create:
+            self._open(create=True)
+
+    def _open(self, create: bool = False) -> None:
+        parent = OA.dir_beneath(self.path.parent, self.path.parent)
+        try:
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(self.path.name, 0o770, dir_fd=parent)
+            self._fd = os.open(self.path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+            if create:
+                os.fchmod(self._fd, 0o770)
+        finally:
+            os.close(parent)
+
+    @property
+    def fd(self) -> int:
+        """the folder's descriptor, opened on first use (a stream can be set up before the take makes the folder)"""
+        if self._fd < 0:
+            self._open()
+        return self._fd
+
+    def osopen(self, name: str, flags: int) -> int:
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=self.fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError(errno.EINVAL, 'not a regular file', str(self.path / name))
+        os.set_blocking(fd, True)
+        return fd
+
+    def open(self, name: str, mode: str = 'rb') -> "IO[Any]":
+        flags = {'rb': os.O_RDONLY, 'r+b': os.O_RDWR}[mode]
+        return open(self.path / name, mode, opener=lambda _p, _f: self.osopen(name, flags))
+
+    def lstat(self, name: str) -> "os.stat_result | None":
+        try:
+            st = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        except OSError:
+            return None
+        return st if stat.S_ISREG(st.st_mode) else None
+
+    def exists(self, name: str) -> bool:
+        return self.lstat(name) is not None
+
+    def size(self, name: str) -> int:
+        st = self.lstat(name)
+        if st is None:
+            raise FileNotFoundError(errno.ENOENT, 'no regular file', str(self.path / name))
+        return st.st_size
+
+    def unlink(self, name: str) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=self.fd)
+
+    def remove(self) -> None:
+        """the take's files, then the folder itself (by its parent's descriptor)"""
+        for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
+            with contextlib.suppress(OSError):
+                self.unlink(f)
+        with contextlib.suppress(OSError):
+            parent = OA.dir_beneath(self.path.parent, self.path.parent)
+            try:
+                os.rmdir(self.path.name, dir_fd=parent)
+            finally:
+                os.close(parent)
+
+    def close(self) -> None:
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
+
+
 # ------------------------------------------------------------------------------------- a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md)
 # The switch above is a FILE; the device writes raw frames for as long as it exists. A recorder killed with kill -9 never removes it, so the
 # device went on writing (MEASURED by canon: 3.4 GB in 14 s) until the session ended, in a folder no gc looked at. Tools-only half (the device
@@ -1130,7 +1212,7 @@ def host_recorder_pid(name):
 def switch_host(switch):
     """the scratch folder a switch file points at (as the host sees it), or None"""
     try:
-        words = Path(switch).read_text().split(None, 1)
+        words = OA.read_beneath(Path(switch).parents[2], switch, 4096).decode(errors='replace').split(None, 1)
         path = words[1].strip()
     except (OSError, IndexError):
         return None
@@ -1149,9 +1231,7 @@ def reap_switch(frames_dir, own_pid=None):
     if pid is not None and (pid == own_pid or proc_alive(pid)):
         return None
     try:
-        switch.unlink()
-    except FileNotFoundError:
-        pass
+        OA.unlink_beneath(switch.parents[2], switch)
     except OSError:
         return None
     return host
@@ -1169,7 +1249,7 @@ def watch_switch(pid, started, frames_dir, host, poll=0.25, limit=None):
     cur = switch_host(switch)
     if cur is not None and Path(cur).resolve() == Path(host).resolve():
         try:
-            switch.unlink()
+            OA.unlink_beneath(switch.parents[2], switch)
             return True
         except OSError:
             return False
@@ -1189,7 +1269,15 @@ def spawn_watchdog(pid, frames_dir, host):
 
 
 def native_orphans(tmp_dir, remove=False):
-    """the scratch folders of native takes whose recorder is gone: [{path, bytes, age_s}]; with remove, they are removed"""
+    """the scratch folders of native takes whose recorder is gone: [{path, bytes, age_s}]; with remove, they are removed. TMP_DIR is one
+    folder or several"""
+    out = []
+    for one in ([tmp_dir] if isinstance(tmp_dir, (str, os.PathLike)) else tmp_dir):
+        out += _native_orphans_in(one, remove)
+    return out
+
+
+def _native_orphans_in(tmp_dir: "str | os.PathLike[str]", remove: bool) -> "list[dict[str, Any]]":
     out, now = [], time.time()
     try:
         names = sorted(os.listdir(tmp_dir))
@@ -1212,8 +1300,13 @@ def native_orphans(tmp_dir, remove=False):
         except OSError:
             age = None
         rec = {'path': str(path), 'bytes': size, 'age_s': age}
-        if remove:
-            shutil.rmtree(path, ignore_errors=True)
+        if remove:   # by the folder's descriptor: a link the guest put in it (or at its name) is removed, never followed
+            with contextlib.suppress(OSError):
+                parent = OA.dir_beneath(tmp_dir, tmp_dir)
+                try:
+                    shutil.rmtree(name, dir_fd=parent)
+                finally:
+                    os.close(parent)
             rec['removed'] = not path.exists()
         out.append(rec)
     return out
@@ -1326,7 +1419,8 @@ class FrameStream:
         self.release = release   # punch holes over consumed frames (off by default: see RELEASE_NOTE)
         self.raw_released = bool(release)
         self.pace = pace   # present_ns (device clock) -> host CLOCK_MONOTONIC ns, or None: write each frame when it is read
-        self.host, self.out, self.mode, self.ts_n, self.interval_ns = Path(host), Path(out), mode, ts_n, interval_ns
+        self.td = host if isinstance(host, TakeDir) else TakeDir(host)   # SEC-2525 A1: the take folder by descriptor
+        self.host, self.out, self.mode, self.ts_n, self.interval_ns = self.td.path, Path(out), mode, ts_n, interval_ns
         self.cmd, self.behind_limit, self.nice = cmd, behind_limit, nice
         self.w = self.h = self.scale = None
         self.all_rows, self.kept_rows, self.pending = [], [], []   # idx rows (tokens): every ok row, the encoded ones, the waiting ones
@@ -1381,12 +1475,11 @@ class FrameStream:
 
     # ------------------------------------------------------------------ threads
     def _read(self):
-        idx = self.host / NATIVE_IDX
         pos, buf = 0, b''
         while True:
             chunk = b''
             try:
-                with open(idx, 'rb') as f:
+                with self.td.open(NATIVE_IDX) as f:
                     f.seek(pos)
                     chunk = f.read(1 << 20)
             except OSError:
@@ -1443,7 +1536,7 @@ class FrameStream:
         fd = getattr(self, '_rawfd', None)
         if fd is None:
             try:
-                self._rawfd = fd = os.open(self.host / NATIVE_RAW, os.O_RDWR)
+                self._rawfd = fd = self.td.osopen(NATIVE_RAW, os.O_RDWR)
             except OSError:
                 self._rawfd = fd = -1
         if fd >= 0 and self.w:
@@ -1480,7 +1573,7 @@ class FrameStream:
                     self.t_first = time.monotonic()
                 fd = getattr(self, '_rawfd', None)
                 if fd is None or fd < 0:
-                    self._rawfd = fd = os.open(self.host / NATIVE_RAW, os.O_RDWR if self.release else os.O_RDONLY)
+                    self._rawfd = fd = self.td.osopen(NATIVE_RAW, os.O_RDWR if self.release else os.O_RDONLY)
                 data = os.pread(fd, frame, j * frame)
                 if len(data) != frame:
                     self.failed += 1
@@ -1528,7 +1621,7 @@ class FrameStream:
         they are what counts; released, it is the video (or the PNGs at a measured average)"""
         if not self.release:
             try:
-                return (self.host / NATIVE_RAW).stat().st_size
+                return self.td.size(NATIVE_RAW)
             except OSError:
                 return 0
         try:
@@ -1557,7 +1650,7 @@ class FrameStream:
             out['error'] = self.error
         if raw_path:
             try:
-                out['raw_disk_bytes_at_end'] = os.stat(raw_path).st_blocks * 512
+                out['raw_disk_bytes_at_end'] = os.stat(os.path.basename(raw_path), dir_fd=self.td.fd, follow_symlinks=False).st_blocks * 512
             except OSError:
                 pass
         return out
@@ -1573,6 +1666,7 @@ class NativeRecorder(_LiveClock):
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
         self.fr, self.host, self.out = Path(frames_dir), Path(host_dir), Path(out)
+        self._td = None   # SEC-2525 A1: the take folder by descriptor (TakeDir), made by run()
         self.control_out = Path(control_out) if control_out else self.out
         self.seconds, self.scale, self.raw, self.max_mb = min(float(seconds), MAX_SECONDS), int(scale), raw, max_mb
         self.ts_n, self.ts_epoch = (int(time_scale[0]), time_scale[1]) if time_scale else (1, None)
@@ -1597,34 +1691,34 @@ class NativeRecorder(_LiveClock):
     def _switch(self, on):
         sw = self.fr / NATIVE_SWITCH
         if not on:
-            try:
-                sw.unlink()
-            except FileNotFoundError:
-                pass
+            OA.unlink_beneath(sw.parents[2], sw)
             return
-        tmp = self.fr / ('.%s.%d' % (NATIVE_SWITCH, os.getpid()))
-        tmp.write_text('%d %s\n' % (self.scale, '/Volumes/SystemRoot' + str(self.host.resolve())))
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, sw)
+        text = '%d %s\n' % (self.scale, '/Volumes/SystemRoot' + str(self.host.resolve()))
+        OA.write_beneath(sw.parents[2], sw, text.encode(), 0o644)
 
     def _present(self):
         h = read_header(self.fr / 'display.present')
         return (h['count'], h['present_ns']) if h else (None, None)
 
+    @property
+    def td(self) -> TakeDir:
+        if self._td is None:
+            self._td = TakeDir(self.host)
+        return self._td
+
     def _idx_frames(self):
         """frame lines DisplayHost has written so far (the header and the end line are not frames)"""
         try:
-            with open(self.host / NATIVE_IDX, 'rb') as f:
+            with self.td.open(NATIVE_IDX) as f:
                 return sum(1 for l in f if l[:1].isdigit())
         except OSError:
             return 0
 
     @ends_its_progress
     def run(self):
-        self.host.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.host, 0o770)
+        self._td = TakeDir(self.host, create=True)
         for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
-            (self.host / f).unlink(missing_ok=True)
+            self.td.unlink(f)
         self.out.mkdir(parents=True, exist_ok=True)
         # DisplayHost looks at the switch only when it presents a frame, at most every 100 ms of device time (x N wall under
         # --time-scale): a still screen opens nothing until something moves, and closes nothing until the next frame. The take
@@ -1686,7 +1780,7 @@ class NativeRecorder(_LiveClock):
                     reason = 'session-ended'
                     break
                 try:
-                    written = self.fs.bytes_out() if self.fs else (self.host / NATIVE_RAW).stat().st_size
+                    written = self.fs.bytes_out() if self.fs else self.td.size(NATIVE_RAW)
                     if written > self.max_mb * 1e6:
                         reason = 'max_mb'
                         break
@@ -1708,9 +1802,9 @@ class NativeRecorder(_LiveClock):
             self.refresh_clock(force=True)
             self.ended_ns = self.dev_ns()
         t1 = time.monotonic() + 2 + 3 * poll
-        while not (self.host / NATIVE_DONE).exists() and time.monotonic() < t1:
+        while not self.td.exists(NATIVE_DONE) and time.monotonic() < t1:
             time.sleep(0.1)
-        closed = (self.host / NATIVE_DONE).exists()
+        closed = self.td.exists(NATIVE_DONE)
         c1 = self._present()[0]
         if self.fs:   # the take is over: encode what waits (a backlog is drained, not dropped), then close the encoder
             drained = self.fs.finish(self.stream_cfg.get('drain_s', 120.0), tick=lambda behind: live.update(
@@ -1763,10 +1857,8 @@ class NativeRecorder(_LiveClock):
             f.unlink(missing_ok=True)
 
     def _cleanup(self):
-        for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
-            (self.host / f).unlink(missing_ok=True)
         try:
-            self.host.rmdir()
+            self.td.remove()
         except OSError:
             pass
 
@@ -1780,7 +1872,7 @@ class NativeRecorder(_LiveClock):
         mode = cfg.get('mode', 'fast')
         k = 1 if first else 0
         cmd = cfg.get('cmd') or (lambda w, h: encoder_command(mode, w, h, self.out, self.ts_n, start_number=k))
-        self.fs = FrameStream(self.host, self.out, mode, self.ts_n, self.interval_ns, cmd=cmd,
+        self.fs = FrameStream(self.td, self.out, mode, self.ts_n, self.interval_ns, cmd=cmd,
                               behind_limit=cfg.get('behind_limit', BEHIND_LIMIT), pace=self._host_ns_of_dev, release=bool(cfg.get('release')))
         first_bgra = None
         if first and mode == 'fast':   # the screen as the take began is video frame 0
@@ -1791,11 +1883,14 @@ class NativeRecorder(_LiveClock):
         self.fs.start(first_bgra)
 
     def convert(self, first=None, present0: tuple[int | None, int | None]=(None, None), streamed: FrameStream | None=None):
-        idx = self.host / NATIVE_IDX
-        lines = idx.read_text().splitlines() if idx.exists() else []
+        td = self.td
+        lines = []
+        if td.exists(NATIVE_IDX):
+            with td.open(NATIVE_IDX) as f:
+                lines = f.read().decode(errors='replace').splitlines()
         rows = good = []
         sel, n_good_all = [], 0
-        raw = self.host / NATIVE_RAW
+        raw = NATIVE_RAW   # a name in the take folder (td), never a path: SEC-2525 A1
         if streamed is not None and streamed.w:   # frames were encoded as they arrived: the rows come from the stream
             w, h, sc = streamed.w, streamed.h, streamed.scale
             rows = streamed.all_rows
@@ -1811,7 +1906,7 @@ class NativeRecorder(_LiveClock):
             w, h, sc = int(hdr['w']), int(hdr['h']), int(hdr['scale'])
             rows = [l.split() for l in lines[1:] if l and not l.startswith('end') and len(l.split()) >= 6]
             good = [r for r in rows if len(r) >= 6 and r[5] == '1']
-            size = raw.stat().st_size if raw.exists() else 0
+            size = td.size(raw) if td.exists(raw) else 0
             if size != w * h * 4 * len(good):
                 good = good[:size // (w * h * 4)]   # a take cut by a full disk: keep the whole frames
             self.cap_dropped = 0
@@ -1866,13 +1961,13 @@ class NativeRecorder(_LiveClock):
             if first:   # frame 0, then DisplayHost's frames, in one file
                 with open(out / 'frames.raw', 'wb') as dst:
                     dst.write(f0.read_bytes())
-                    if raw.exists() and good and capped:
-                        with open(raw, 'rb') as src:
+                    if td.exists(raw) and good and capped:
+                        with td.open(raw) as src:
                             for j in sel:
                                 src.seek(j * frame)
                                 dst.write(src.read(frame))
-                    elif raw.exists() and good:
-                        with open(raw, 'rb') as src:
+                    elif td.exists(raw) and good:
+                        with td.open(raw) as src:
                             left = len(good) * frame
                             while left > 0:
                                 b = src.read(min(left, 1 << 24))
@@ -1881,15 +1976,22 @@ class NativeRecorder(_LiveClock):
                                 dst.write(b)
                                 left -= len(b)
                 f0.unlink(missing_ok=True)
-            elif raw.exists() and capped:
-                with open(raw, 'rb') as src, open(out / 'frames.raw', 'wb') as dst:
+            elif td.exists(raw) and capped:
+                with td.open(raw) as src, open(out / 'frames.raw', 'wb') as dst:
                     for j in sel:
                         src.seek(j * frame)
                         dst.write(src.read(frame))
-            elif raw.exists():
-                with open(raw, 'r+b') as f:
+            elif td.exists(raw):
+                with td.open(raw, 'r+b') as f:
                     f.truncate(len(good) * frame)   # whole frames only (a take cut while DisplayHost was writing)
-                os.replace(raw, out / 'frames.raw')
+                    kept = os.fstat(f.fileno())
+                    os.replace(raw, out / 'frames.raw', src_dir_fd=td.fd)
+                    moved = os.lstat(out / 'frames.raw')
+                    if (moved.st_dev, moved.st_ino) != (kept.st_dev, kept.st_ino):   # the guest swapped the name: copy what we opened
+                        (out / 'frames.raw').unlink()
+                        f.seek(0)
+                        with open(out / 'frames.raw', 'xb') as dst:
+                            shutil.copyfileobj(f, dst, 1 << 24)
         elif good:
             (out / 'frames').mkdir(exist_ok=True)
             ff = ffmpeg()
@@ -1898,7 +2000,7 @@ class NativeRecorder(_LiveClock):
                                       '-frames:v', str(len(good)), '-start_number', str(k), '-vf', PNG_SRGB_VF, '-compression_level', '1',
                                       '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')], stdin=subprocess.PIPE)
                 try:
-                    with open(raw, 'rb') as src:
+                    with td.open(raw) as src:
                         for j in sel:
                             src.seek(j * frame)
                             p.stdin.write(src.read(frame))
@@ -1912,13 +2014,15 @@ class NativeRecorder(_LiveClock):
                 if p.wait():
                     raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % p.returncode)
             elif ff:
-                rc = subprocess.run([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h), '-i',
-                                     str(raw), '-frames:v', str(len(good)), '-start_number', str(k), '-vf', PNG_SRGB_VF, '-compression_level', '1',
-                                     '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')], stdin=subprocess.DEVNULL).returncode
+                with td.open(raw) as src:   # ffmpeg reads the descriptor we opened, never the name
+                    rc = subprocess.run([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h), '-i',
+                                         '/dev/fd/%d' % src.fileno(), '-frames:v', str(len(good)), '-start_number', str(k), '-vf', PNG_SRGB_VF,
+                                         '-compression_level', '1', '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')],
+                                        stdin=subprocess.DEVNULL, pass_fds=(src.fileno(),)).returncode
                 if rc:
                     raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % rc)
             else:
-                with open(raw, 'rb') as f:
+                with td.open(raw) as f:
                     m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
                     for j in range(len(good)):
                         src_j = sel[j] if capped else j

@@ -202,10 +202,13 @@ original_open=os.open
 if mode=='race':
     original_builtin_open=builtins.open
     def replace_target(path):
-        if Path(path)==target and target.is_file():
+        if os.path.realpath(path)==os.path.realpath(target) and target.is_file():
             target.unlink(); os.mkfifo(target)
     def replaced_open(path, flags, *args, **kwargs):
-        replace_target(path)
+        if kwargs.get('dir_fd') is not None and not os.path.isabs(path):   # an open by the folder's descriptor (SEC-2525)
+            replace_target(os.path.join(os.readlink('/proc/self/fd/%d' % kwargs['dir_fd']), path))
+        else:
+            replace_target(path)
         return original_open(path,flags,*args,**kwargs)
     def replaced_builtin_open(path, *args, **kwargs):
         replace_target(path)

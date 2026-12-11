@@ -9,16 +9,18 @@ import time
 import unittest
 from pathlib import Path
 
+from _names import GUEST_HELPERS, guest_helper_ns
+
 SRC = (Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py').read_text()
 
 
 def load():
     tree = ast.parse(SRC)
     want = {'KEEP_GENERATIONS', 'prune_old_generations', '_tree_bytes', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_note_archive',
-            'archive_dir', '_open_archive', '_rm_contents', 'copy_state_from'}
+            'archive_dir', '_open_archive', '_rm_contents', 'copy_state_from'} | GUEST_HELPERS
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in want)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) in want for t in n.targets))]
-    ns = {'Path': Path, 'os': os, 'shutil': shutil, 'stat': stat, 'threading': threading}
+    ns = {**guest_helper_ns(), 'Path': Path, 'os': os, 'shutil': shutil, 'stat': stat, 'threading': threading}
     exec(compile(ast.Module(body=body, type_ignores=[]), 'run.py', 'exec'), ns)
     return ns
 

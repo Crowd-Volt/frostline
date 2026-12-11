@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -277,15 +278,65 @@ with open(sys.argv[1], 'rb'):
         for name in ('System-x-v2.csstore', 'SystemDataOnly-System-x-v2.csstore'):
             (lsdb / name).write_bytes(b'system only')
             (kept / name).write_bytes(b'system + app')
-        pairs = runner.standby_lsd_store_stage(lsdb, sorted(kept.iterdir()))
+        pairs = runner.standby_lsd_store_stage(self.users.parent, lsdb, sorted(kept.iterdir()))
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system only'})
         return lsdb, pairs
+
+    def test_lsd_store_stage_never_writes_through_what_the_guest_left(self):
+        # SEC-2525 F3: the staged names are in the device's prefix; a link or FIFO the guest planted there is replaced, never
+        # written or chmodded through, and a linked store directory is refused
+        lsdb = self.users.parent / 'lsd'
+        kept = self.users.parent / 'kept'
+        lsdb.mkdir()
+        kept.mkdir()
+        (kept / 'System-x-v2.csstore').write_bytes(b'system + app')
+        (kept / 'SystemDataOnly-System-x-v2.csstore').write_bytes(b'data')
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'canary'
+        outside.write_bytes(b'canary')
+        os.chmod(outside, 0o600)
+        (lsdb / '.claim-System-x-v2.csstore').symlink_to(outside)
+        os.mkfifo(lsdb / '.claim-SystemDataOnly-System-x-v2.csstore')
+        old_umask = os.umask(0o077)   # SEC-2525-delta T2: the 0660 comes from fchmod, not from the box's umask (002 here)
+        try:
+            pairs = runner.standby_lsd_store_stage(self.users.parent, lsdb, sorted(kept.iterdir()))
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(outside.read_bytes(), b'canary')
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o600)
+        for staged, _live in pairs:
+            st = staged.lstat()
+            self.assertTrue(stat.S_ISREG(st.st_mode))
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o660)
+        self.assertEqual(sorted(staged.read_bytes() for staged, _live in pairs), [b'data', b'system + app'])
+        linked = self.users.parent / 'linked'
+        linked.symlink_to(outside.parent)
+        with self.assertRaises(OSError):
+            runner.standby_lsd_store_stage(self.users.parent, linked, sorted(kept.iterdir()))
+        self.assertEqual(sorted(p.name for p in outside.parent.iterdir()), ['canary'])
+
+    def test_the_claim_install_never_renames_through_a_swapped_store_folder(self):
+        # SEC-2525-delta T2: the install renames by the lsd folder's descriptor below the guest root; a by-path rename would
+        # follow a link the guest put in place of the folder and rename the names it finds there
+        parent = self.holder('securityd')
+        lsdb, pairs = self.lsd_store()
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for tmp, live in pairs:
+            (outside / tmp.name).write_bytes(b'canary staged')
+            (outside / live.name).write_bytes(b'canary live')
+        before = {p.name: p.read_bytes() for p in outside.iterdir()}
+        lsdb.rename(lsdb.with_name('lsd.away'))
+        lsdb.symlink_to(outside)
+        with self.assertRaises(OSError):
+            runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd', 'lsd'}, lsd_store=pairs,
+                                         lsd_anchor=self.users.parent)
+        self.assertEqual({p.name: p.read_bytes() for p in outside.iterdir()}, before)
 
     def test_kept_lsd_store_goes_in_without_a_home_exchange(self):
         # lab 3 v196: a claim with no saved data still freezes the tree for the LaunchServices store; home holders stay up
         parent = self.holder('securityd')
         lsdb, pairs = self.lsd_store()
-        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd', 'lsd'}, lsd_store=pairs)
+        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd', 'lsd'}, lsd_store=pairs,
+                                                           lsd_anchor=self.users.parent)
         self.assertTrue(installed)
         self.assertEqual(jobs, {})
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system + app'})
@@ -297,7 +348,8 @@ with open(sys.argv[1], 'rb'):
         # lab 3 v196: the device host's ui prewarm starts lsd in a standby left 60 s; it must not keep (and later save) the old store
         parent = self.holder('lsd')
         lsdb, pairs = self.lsd_store()
-        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'lsd'}, lsd_store=pairs)
+        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'lsd'}, lsd_store=pairs,
+                                                           lsd_anchor=self.users.parent)
         self.assertTrue(installed)
         self.assertEqual(list(jobs.values()), ['lsd'])
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system + app'})
@@ -306,7 +358,8 @@ with open(sys.argv[1], 'rb'):
     def test_running_lsd_without_relaunch_keeps_the_registration(self):
         parent = self.holder('lsd')
         lsdb, pairs = self.lsd_store()
-        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd'}, lsd_store=pairs)
+        jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd'}, lsd_store=pairs,
+                                                           lsd_anchor=self.users.parent)
         self.assertFalse(installed)
         self.assertEqual(jobs, {})
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system only'})

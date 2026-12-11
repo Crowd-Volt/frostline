@@ -9,9 +9,12 @@ secrets.json; TapLedger's seed credentials) and the local part of e-mail shaped 
 by '<redacted>'. Files over 64 MiB and Mach-O/ELF binaries are skipped (the logs are text). One JSON line on stdout with counts
 only: files scanned, files changed, matches, per root.
 """
+import contextlib
+import errno
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -19,6 +22,57 @@ SHAPE = re.compile(rb'Fl-[A-Za-z0-9_-]{12,}')
 BINARY_MAGIC = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\x7fELF', b'\x89PNG')
 SKIP_SUFFIX = ('.o', '.dylib', '.png', '.jpg', '.car', '.a', '.so', '.zst', '.gz', '.tar', '.xz', '.sqsh')
 MAX = 64 << 20
+
+
+def beneath(root, path):
+    """SEC-H2: (fd of PATH's folder, PATH's name), each folder below ROOT opened without following a link: an app can swap any
+    folder of its run directory for a link before or while a sweep walks it"""
+    root, path = Path(root), Path(path)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in path.parent.relative_to(root).parts:
+            fd, old = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd), fd
+            os.close(old)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, path.name
+
+
+def read_regular(root, path, limit):
+    """(at most LIMIT bytes, os.stat) of the regular file PATH below ROOT: no link followed, no FIFO waited on"""
+    d, name = beneath(root, path)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=d)
+    finally:
+        os.close(d)
+    with open(fd, 'rb') as f:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file', str(path))
+        return f.read(limit), st
+
+
+def replace_regular(root, path, data, st):
+    """PATH below ROOT replaced by DATA, with ST's mode and owner: a new O_EXCL temp beside it, renamed over the name by the folder's
+    fd, so a link the app put at either name is replaced, never written through"""
+    d, name = beneath(root, path)
+    tmp = '.%s.sweep-%s' % (name, os.urandom(6).hex())
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
+        try:
+            with open(fd, 'wb') as f:
+                f.write(data)
+                os.fchmod(fd, st.st_mode & 0o7777)
+                with contextlib.suppress(OSError):
+                    os.fchown(fd, st.st_uid, st.st_gid)
+            os.replace(tmp, name, src_dir_fd=d, dst_dir_fd=d)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=d)
+            raise
+    finally:
+        os.close(d)
 
 
 def load_values(paths):
@@ -65,8 +119,10 @@ def sweep(roots, values, dry=False, skip_newer_s=0):
                     if st.st_size > MAX or not os.path.isfile(p):
                         out['skipped_binary_or_big'] += 1
                         continue
-                    with open(p, 'rb') as f:
-                        b = f.read()
+                    b, st = read_regular(root, p, MAX + 1)   # SEC-H2: the file itself, by descriptor (never a link's target)
+                    if len(b) > MAX:
+                        out['skipped_binary_or_big'] += 1
+                        continue
                 except OSError:
                     continue
                 if b[:4] in BINARY_MAGIC:
@@ -86,15 +142,7 @@ def sweep(roots, values, dry=False, skip_newer_s=0):
                     r['matches'] += n
                     r['files_changed'] += 1
                     if not dry:
-                        tmp = p + '.sweep-%d' % os.getpid()
-                        with open(tmp, 'wb') as f:
-                            f.write(new)
-                        os.chmod(tmp, st.st_mode & 0o7777)
-                        try:
-                            os.chown(tmp, st.st_uid, st.st_gid)
-                        except OSError:
-                            pass
-                        os.replace(tmp, p)
+                        replace_regular(root, p, new, st)
         out['roots'][str(root)] = r
         for k in ('files_scanned', 'files_changed', 'matches'):
             out[k] += r[k]

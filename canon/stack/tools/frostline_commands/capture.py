@@ -369,17 +369,12 @@ def _record(
                 "--region is not supported with --native",
                 next="frostline record DIR --native --seconds 5",
             )
+        # SEC-2525 A1: DisplayHost (inside the guest's Landlock domain) writes the take in the app's run folder, a guest write root
+        # (R/tmp no longer is); the recorder reaches it only by descriptor (frostline_record.TakeDir)
         raw_dir = (
-            host.R / "tmp" / f"native-rec-{os.getpid()}-{int(time.time())}"
-        )  # DisplayHost's write boundary (Landlock)
-        try:
-            (host.R / "tmp").mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            raise host.Fail(
-                "permission",
-                f"cannot use the state tmp dir for the native take: {e}",
-                next="frostline doctor",
-            ) from e
+            host.guest_root(host.frames(s))
+            / f"native-rec-{os.getpid()}-{int(time.time())}"
+        )
         nscale = 0 if a.scale == "native" else int(a.scale)
 
         def first_frame() -> (

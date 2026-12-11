@@ -23,6 +23,13 @@ from xml.sax.saxutils import escape, quoteattr
 import sys   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
+import frostline_openat as OA   # noqa: E402  SEC-H2: app_run is a guest write root
+
+
+def _xct_stop(app_run: Path) -> None:
+    """app_run/xct-stop as a new empty file renamed over the name by the run folder's fd: a link or FIFO the app put there is replaced,
+    never followed (Path.touch opened it through the link and updated the target)"""
+    OA.write_beneath(app_run, Path(app_run) / 'xct-stop', b'')
 APPS_ROOT = FC.resolve().apps
 STACK = Path(__file__).resolve().parent.parent
 HELPER_JSON = STACK / 'xct' / 'helper.json'
@@ -935,13 +942,13 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
             # on lab 3); stopping without looking again cut it off and its results vanished. Keep watching if it started.
             txt = logs(app_run)
             if not st_incomplete(txt):
-                (app_run / 'xct-stop').touch(); return 'suite'
+                _xct_stop(app_run); return 'suite'
         if wanted and cases_done(txt, wanted):
             done_at = done_at or time.time()
             if time.time() - done_at >= CASES_DONE_GRACE_S:
                 if log:
                     log(f'every selected case has its result and no suite line came in {CASES_DONE_GRACE_S:.0f}s: suite over')
-                (app_run / 'xct-stop').touch()
+                _xct_stop(app_run)
                 return 'suite'
         else:
             done_at = None
@@ -962,7 +969,7 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
                 gone = gone or time.time()
                 if time.time() - gone >= 3:
                     if log: log('test process %d exited before its suite ended' % child)
-                    (app_run / 'xct-stop').touch(); return 'exit'
+                    _xct_stop(app_run); return 'exit'
         lines = [l for l in txt.splitlines() if l.startswith(("Test Case '", "Test Suite '"))]
         acts = ACTIVITY.findall(txt)
         cur = (len(acts), lines[-1] if lines else None)   # lab 3 v46: Swift Testing lines move the clock too
@@ -974,11 +981,11 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
             hung = cur[1] if cur[1] and "' started." in cur[1] and not SUITE_DONE.search(txt) else None
             open_st = st_open(txt) if st_incomplete(txt) else None   # a started Swift Testing run that went quiet
             if hung or open_st is not None:
-                (app_run / 'xct-stop').touch()
+                _xct_stop(app_run)
                 if log: log('test-hang-stop after %ds: %s' % (test_hang, hung or 'Swift Testing run, open: ' + (', '.join(open_st[:4]) or '-')))
                 return 'test-hang'
         if launched and time.time() - launched > stall and not lines and not acts:
-            (app_run / 'xct-stop').touch(); return 'stall'
+            _xct_stop(app_run); return 'stall'
         time.sleep(2)
     return 'bound'
 

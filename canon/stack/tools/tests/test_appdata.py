@@ -44,11 +44,11 @@ def _runner_geo_caches():
         return None
     tree = ast.parse(src.read_text())
     names = {'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_stat_at', '_copy_fd', '_write_all', '_sig', '_cost',
-             '_cache_use'}
+             '_cache_use', 'guest_dir', 'guest_root'}   # SEC-H2: the prefix is opened from its guest write root
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
-            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '').startswith('DEVICE_CACHE') for t in n.targets))]
+            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '').startswith(('DEVICE_CACHE', '_GDIR')) for t in n.targets))]
     ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib, 'sqlite3': sqlite3,
-          'stat': stat, 'secrets': secrets}
+          'stat': stat, 'secrets': secrets, 'errno': errno}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(src), 'exec'), ns)
     return ns['geo_caches']
 

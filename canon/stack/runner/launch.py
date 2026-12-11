@@ -769,7 +769,7 @@ def main():
     flags += ['--uitarget-indium-metal'] if ut_indium else []
     # lab 3 v51 L3-0290: the layer's shader caches persist in the state, shared by every device: Iridium's translations
     # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
-    # compiled pipeline code). The state's tmp/ is the only host directory an app may write (sandbox + Landlock). Habo,
+    # compiled pipeline code). tmp/flindium-cache is the one folder of the state's tmp/ an app may write. Habo,
     # lab 3 (M): newLibrary 1.39 s -> 3 ms, first frame readback 0.78 -> 0.05 s. noshadercache = off (translate every launch).
     # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
     # retired as the default: with the layer on it stands aside for the layer's device, which now draws those Skia canvases (MEASURED

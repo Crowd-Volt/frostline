@@ -35,7 +35,7 @@ COMMON = frozenset(
     frostline_commands frostline_commands.defaults frostline_commands.host
     frostline_config frostline_core frostline_demand frostline_devices frostline_errors
     frostline_frame frostline_guard frostline_human frostline_maestro frostline_markers
-    frostline_open_url frostline_posture frostline_project frostline_type_secret
+    frostline_open_url frostline_openat frostline_posture frostline_project frostline_type_secret
     frostline_sessions frostline_ui frostline_names frostline_corecall functools genericpath gettext grp hashlib heapq io
     ipaddress itertools json json.decoder json.encoder json.scanner keyword locale lzma
     marshal math ntpath operator os os.path pathlib posix posixpath pwd re re._casefix

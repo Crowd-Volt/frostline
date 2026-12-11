@@ -18,6 +18,15 @@ ROOT = Path(os.environ.get('ARM_RUNTIME_OUTPUT_ROOT') or '/run/ios-linux-lab-100
 GUARD_SHA = '5940a8fcdc28e8b5e67cdc4851eea06ef28dd3343681a58462a9382513e7690c'
 
 
+def write_new(out, name, text):
+    """SEC-H2: OUT/NAME as a new O_EXCL temp renamed over the name. The confined mdnsd can write OUT (--allow-output): a link or FIFO
+    it put at either name is replaced, never written through."""
+    tmp = out / ('.%s.%s.tmp' % (name, os.urandom(6).hex()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    with open(fd, 'w') as f:
+        f.write(text)
+    os.replace(tmp, out / name)
+
 
 def host_cpus():
     """canon4.11 P118 (fresh-VM K2): the CPU list for helper steps: FROSTLINE_APP_CPUS (run.sh exports launch.py's app set),
@@ -288,9 +297,8 @@ def main():
                           'mode': stat.S_IMODE(socket_stat.st_mode), 'uid': socket_stat.st_uid})
             # canon4.23: written whole, then renamed: the runner polls for ready.json and reads it at once (it read an empty
             # file once: c423r1-sb1 horizoncamera first try, JSONDecodeError, the launch died before first UI)
-            (args.out / '.ready.json.tmp').write_text(json.dumps({'socket_ready': True, 'network_qualified': False,
-                 'pid': child.pid, 'physical_uds': str(socket_path)}, indent=2) + '\n')
-            os.replace(args.out / '.ready.json.tmp', args.out / 'ready.json')
+            write_new(args.out, 'ready.json', json.dumps({'socket_ready': True, 'network_qualified': False,
+                      'pid': child.pid, 'physical_uds': str(socket_path)}, indent=2) + '\n')
             _park(args, record, child, start, before, binary, socket_path, pid_path)   # returns only when not parked
             try:
                 record['exit'] = _wait_child(child, max(0.1, start + args.seconds - time.monotonic()))
@@ -356,7 +364,7 @@ def _finish(args, record, child, before, binary, build, socket_path, pid_path):
     if _LATE_TERM:
         record['sigterm_during_finish'] = list(_LATE_TERM)
     result = args.out / 'result.json'
-    result.write_text(json.dumps(record, indent=2) + '\n')
+    write_new(args.out, 'result.json', json.dumps(record, indent=2) + '\n')
     print(json.dumps({'record': str(result), 'sha256': sha(result), 'lifecycle_complete': record['lifecycle_complete'],
                       'native_DNS_SD_compatibility': False}), flush=True)
 

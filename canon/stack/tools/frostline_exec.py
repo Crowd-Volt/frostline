@@ -14,10 +14,12 @@ PROGRAM not found.
 
 --same-path HOST[=GUEST] shows the folder HOST inside the device at its own path (or at GUEST). PROGRAM is a path inside the
 device: a runtime path (/usr/..., /System/...) or a file below one of these folders. The tool may write the device prefix and
-the state's tmp/, and the folders too with --same-path-rw (Landlock, the launch's own write boundary).
+the app's run folder, and the folders too with --same-path-rw (Landlock, the launch's own write boundary; SEC-H2: not the
+state's tmp/, only its tmp/flindium-cache with indiummetal).
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -29,10 +31,11 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import frostline_openat as OA
 import frostline_sessions as SS
 
 EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
@@ -283,6 +286,148 @@ def auto_guest(host_path):
     return '/' + AUTO_PREFIX + hashlib.sha256(str(host_path).encode()).hexdigest()[:16]
 
 
+# SEC-H2: the prefix is below the guest's write root, so the app can swap any folder in it for a link. Every name an exec makes,
+# opens or removes there (lock files, the .made record, the links and the folders it makes) is reached by descriptor from that
+# root (frostline_openat), never through a link the app put there. The one exception is the kit's own top-level links
+# (tmp -> private/tmp, var -> private/var, etc -> private/etc): a path through one of them is walked from private/<x> instead,
+# and only while that link still reads exactly private/<x>.
+STOCK_LINKS = ('tmp', 'var', 'etc')
+
+
+def _through_link(prefix: Path | str, path: Path | str, why: str) -> ExecError:
+    shown = Path(path)
+    with contextlib.suppress(ValueError):
+        shown = Path('/', Path(path).relative_to(prefix))
+    return ExecError(EXIT_EXEC, '%s: the path goes through a link (%s)' % (shown, why))
+
+
+def _stock_walk(prefix: Path | str, folder: Path) -> Path:
+    """FOLDER, with a leading tmp, var or etc of the prefix replaced by private/<x> when that entry is the kit's stock link"""
+    try:
+        parts = folder.relative_to(prefix).parts
+    except ValueError:
+        return folder
+    if not parts or parts[0] not in STOCK_LINKS:
+        return folder
+    top, stock = parts[0], 'private/' + parts[0]
+    pd = OA.dir_beneath(Path(prefix).parent, prefix)
+    try:
+        st = os.stat(top, dir_fd=pd, follow_symlinks=False)
+        if not stat.S_ISLNK(st.st_mode):
+            return folder   # a real folder: walked like any other
+        target = os.readlink(top, dir_fd=pd)
+    except FileNotFoundError:
+        return folder
+    finally:
+        os.close(pd)
+    if target != stock:
+        raise _through_link(prefix, folder, '/%s -> %s, not the stock %s' % (top, target, stock))
+    return Path(prefix, stock, *parts[1:])
+
+
+@contextlib.contextmanager
+def _in(prefix: Path | str, path: Path | str) -> Generator[tuple[int, str]]:
+    """(fd of PATH's folder, reached from the guest root that holds PREFIX, PATH's name); the fd is closed on exit"""
+    folder = Path(path).parent
+    try:
+        d = OA.dir_beneath(Path(prefix).parent, _stock_walk(prefix, folder))
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise _through_link(prefix, folder, 'a link below the device root') from None
+        raise
+    try:
+        yield d, Path(path).name
+    finally:
+        os.close(d)
+
+
+def _lstat(prefix: Path | str, path: Path | str) -> os.stat_result | None:
+    """os.lstat of PATH by descriptor; None when it or a folder above it is missing, or a folder above it is a file. Any other
+    failure (a link in a folder above it, no access) is refused with its errno, never read as there or not there."""
+    try:
+        with _in(prefix, path) as (d, name):
+            return os.stat(name, dir_fd=d, follow_symlinks=False)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        raise _refused('cannot check %s' % path, error) from None
+
+
+def _lexists(prefix: Path | str, path: Path | str) -> bool:
+    return _lstat(prefix, path) is not None
+
+
+def _islink(prefix: Path | str, path: Path | str) -> bool:
+    return stat.S_ISLNK(getattr(_lstat(prefix, path), 'st_mode', 0))
+
+
+def _readlink(prefix: Path | str, path: Path | str) -> str:
+    with _in(prefix, path) as (d, name):
+        return os.readlink(name, dir_fd=d)
+
+
+def _unlink(prefix: Path | str, path: Path | str) -> None:
+    with _in(prefix, path) as (d, name):
+        os.unlink(name, dir_fd=d)
+
+
+def _rmdir(prefix: Path | str, path: Path | str) -> None:
+    with _in(prefix, path) as (d, name):
+        os.rmdir(name, dir_fd=d)
+
+
+def _mkdir(prefix: Path | str, path: Path | str, mode: int = 0o755) -> None:
+    with _in(prefix, path) as (d, name):
+        os.mkdir(name, mode, dir_fd=d)
+
+
+def _symlink(prefix: Path | str, target: str, path: Path | str) -> None:
+    with _in(prefix, path) as (d, name):
+        os.symlink(target, name, dir_fd=d)
+
+
+def _lock_open(prefix: Path | str, path: Path | str) -> int:
+    """a lock file under the prefix's .frostline-exec, made when missing (the folder too)"""
+    with _in(prefix, Path(path).parent) as (d, name), contextlib.suppress(FileExistsError):
+        os.mkdir(name, 0o700, dir_fd=d)
+    with _in(prefix, path) as (d, name):
+        return os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=d)
+
+
+def _read_made(prefix: Path | str, record: Path) -> list[str] | None:
+    """the folders a --same-path run made (its .made record), or None when there is none; a record that is not a list of
+    names (the guest can rewrite it) is refused"""
+    try:
+        made = json.loads(OA.read_beneath(Path(prefix).parent, record, 1 << 20))
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        made = None
+    if not isinstance(made, list) or not all(isinstance(d, str) and '\0' not in d for d in made):
+        raise ExecError(EXIT_EXEC, '%s: not a list of folder names (the device changed it)' % record)
+    return made
+
+
+def _refused(what: str, error: OSError) -> ExecError:
+    """an OSError as a clean refusal that names its errno (no traceback)"""
+    return ExecError(EXIT_EXEC, '%s: %s%s (%s)' % (what, (str(error.filename) + ': ') if error.filename else '',
+                                                  errno.errorcode.get(error.errno, error.errno), error.strerror))
+
+
+def _enter_all(owner: 'Maps | SamePaths', what: str, enter: Callable[[], None]) -> 'Maps | SamePaths':
+    """OWNER's links taken by ENTER (under the maps mutex); on a refusal the links it took are given back and an OSError is
+    refused cleanly"""
+    try:
+        enter()
+    except BaseException as error:
+        with contextlib.suppress(OSError, ExecError):
+            owner.__exit__(None, None, None)
+        if isinstance(error, OSError):
+            raise _refused(what, error) from None
+        raise
+    return owner
+
+
 class Maps:
     """A host folder (the headless test's bundle) as a link PREFIX/GUEST -> /Volumes/SystemRoot/HOST. A per-GUEST lock file
     held shared by every run using it; the link is removed only when nobody holds it (all under one prefix mutex). The last
@@ -313,7 +458,7 @@ class Maps:
             if any(g[1:] == name for _, g in self.items):
                 continue   # taken below in the normal way
             try:
-                lk = os.open(lf, os.O_RDWR | os.O_CLOEXEC)
+                lk = _lock_open(self.prefix, lf)
             except OSError:
                 continue
             try:
@@ -323,40 +468,42 @@ class Maps:
                 continue   # in use
             link = self.prefix / name
             try:
-                if link.is_symlink() and os.readlink(link).startswith(SYSTEM_ROOT + '/'):
-                    link.unlink()
+                if _islink(self.prefix, link) and _readlink(self.prefix, link).startswith(SYSTEM_ROOT + '/'):
+                    _unlink(self.prefix, link)
                     swept.append('/' + name)
-                lf.unlink()
-            except OSError:
+                _unlink(self.prefix, lf)
+            except (OSError, ExecError):
                 pass
             os.close(lk)
         return swept
 
     def _mutex(self):
-        self.lockdir.mkdir(mode=0o700, exist_ok=True)
-        fd = os.open(self.lockdir / 'maps.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = _lock_open(self.prefix, self.lockdir / 'maps.lock')
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fd
 
     def __enter__(self):
-        if not self.items:
-            return self
+        return _enter_all(self, '--map', self._enter) if self.items else self
+
+    def _enter(self) -> None:
         m = self._mutex()
         try:
             self.swept = self._sweep()
             for hp, guest in self.items:
                 link, target = self.prefix / guest[1:], SYSTEM_ROOT + str(hp)
-                lk = os.open(self.lockdir / (guest[1:] + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-                if not os.path.lexists(link):
-                    os.symlink(target, link)
-                elif not link.is_symlink() or os.readlink(link) != target:
+                lk = _lock_open(self.prefix, self.lockdir / (guest[1:] + '.lock'))
+                try:
+                    if not _lexists(self.prefix, link):
+                        _symlink(self.prefix, target, link)
+                    elif not _islink(self.prefix, link) or _readlink(self.prefix, link) != target:
+                        raise ExecError(EXIT_EXEC, 'the device already has %s' % guest)
+                    fcntl.flock(lk, fcntl.LOCK_SH)
+                except BaseException:
                     os.close(lk)
-                    raise ExecError(EXIT_EXEC, 'the device already has %s' % guest)
-                fcntl.flock(lk, fcntl.LOCK_SH)
+                    raise
                 self.held.append((lk, link))
         finally:
             os.close(m)
-        return self
 
     def __exit__(self, *exc):
         if not self.held:
@@ -364,16 +511,17 @@ class Maps:
         m = self._mutex()
         try:
             for lk, link in self.held:
-                fcntl.flock(lk, fcntl.LOCK_UN)
                 try:
+                    fcntl.flock(lk, fcntl.LOCK_UN)
                     fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if link.is_symlink():
-                        link.unlink()
+                    if _islink(self.prefix, link):
+                        _unlink(self.prefix, link)
                     # every open of a lock file is under this mutex, so nobody can be about to lock this one
-                    (self.lockdir / (link.name + '.lock')).unlink()
-                except OSError:
+                    _unlink(self.prefix, self.lockdir / (link.name + '.lock'))
+                except (OSError, ExecError):
                     pass   # another exec still uses it
-                os.close(lk)
+                finally:
+                    os.close(lk)
         finally:
             os.close(m)
         return False
@@ -394,7 +542,7 @@ def unheld(lock: int) -> bool:
     return True
 
 
-SAME_REFUSE = ('/Volumes', '/System', '/usr', '/bin', '/sbin', '/Library', '/Applications', '/dev', '/private/var/db')
+SAME_REFUSE = ('/Volumes', '/System', '/usr', '/bin', '/sbin', '/Library', '/Applications', '/dev', '/private/var/db', '/var/db')
 
 
 class SamePaths:
@@ -421,8 +569,7 @@ class SamePaths:
         self.lockdir = self.prefix / '.frostline-exec'
 
     def _mutex(self):
-        self.lockdir.mkdir(mode=0o700, exist_ok=True)
-        fd = os.open(self.lockdir / 'maps.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = _lock_open(self.prefix, self.lockdir / 'maps.lock')
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fd
 
@@ -435,8 +582,9 @@ class SamePaths:
         return r == str(self.prefix) or r.startswith(str(self.prefix) + '/')
 
     def __enter__(self):
-        if not self.items:
-            return self
+        return _enter_all(self, '--same-path', self._enter) if self.items else self
+
+    def _enter(self) -> None:
         m = self._mutex()
         try:
             for hp, guest in self.items:
@@ -448,31 +596,41 @@ class SamePaths:
                 if not self._inside(anc):
                     raise ExecError(EXIT_EXEC, '--same-path %s: %s leads out of the device' % (guest, '/' + str(anc.relative_to(self.prefix))))
                 key = self._key(guest)
-                lk = os.open(self.lockdir / (key + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-                record = self.lockdir / (key + '.made')
-                before = json.loads(record.read_text()) if record.exists() else None
-                if before is not None and link.is_symlink() and os.readlink(link) != target and unheld(lk):
-                    os.unlink(link)   # a run killed before it could take its link away left it (VERIFY-2137 C1)
-                if os.path.lexists(link):
-                    cur = os.readlink(link) if link.is_symlink() else None
-                    if cur != target:
-                        os.close(lk)
-                        raise ExecError(EXIT_EXEC, '--same-path %s: the device already has %s%s' % (
-                            guest, guest, (' (a link to %s)' % cur) if cur else ''))
-                else:
-                    made, d = [], link.parent
-                    while not os.path.lexists(d):
-                        made.append(d)
-                        d = d.parent
-                    for d in reversed(made):
-                        os.mkdir(d, 0o755)
-                    os.symlink(target, link)
-                    record.write_text(json.dumps(list(dict.fromkeys([str(x) for x in made] + (before or [])))))
-                fcntl.flock(lk, fcntl.LOCK_SH)
+                lk = _lock_open(self.prefix, self.lockdir / (key + '.lock'))
+                try:
+                    self._take(lk, guest, link, target, key)
+                except OSError as error:
+                    os.close(lk)
+                    raise _refused('--same-path %s' % guest, error) from None
+                except BaseException:
+                    os.close(lk)
+                    raise
                 self.held.append((lk, link, key))
         finally:
             os.close(m)
-        return self
+
+    def _take(self, lk: int, guest: str, link: Path, target: str, key: str) -> None:
+        """GUEST's link, under the maps mutex: made (and the folders above it) or found already pointing at TARGET"""
+        record = self.lockdir / (key + '.made')
+        before = _read_made(self.prefix, record)
+        if before is not None and _islink(self.prefix, link) and _readlink(self.prefix, link) != target and unheld(lk):
+            _unlink(self.prefix, link)   # a run killed before it could take its link away left it (VERIFY-2137 C1)
+        if _lexists(self.prefix, link):
+            cur = _readlink(self.prefix, link) if _islink(self.prefix, link) else None
+            if cur != target:
+                raise ExecError(EXIT_EXEC, '--same-path %s: the device already has %s%s' % (
+                    guest, guest, (' (a link to %s)' % cur) if cur else ''))
+        else:
+            made, d = [], link.parent
+            while not _lexists(self.prefix, d):
+                made.append(d)
+                d = d.parent
+            for d in reversed(made):
+                _mkdir(self.prefix, d)
+            _symlink(self.prefix, target, link)
+            OA.write_beneath(self.prefix.parent, record,
+                             json.dumps(list(dict.fromkeys([str(x) for x in made] + (before or [])))).encode())
+        fcntl.flock(lk, fcntl.LOCK_SH)
 
     def __exit__(self, *exc):
         if not self.held:
@@ -480,23 +638,30 @@ class SamePaths:
         m = self._mutex()
         try:
             for lk, link, key in self.held:
-                fcntl.flock(lk, fcntl.LOCK_UN)
                 try:
+                    fcntl.flock(lk, fcntl.LOCK_UN)
                     fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if link.is_symlink():
-                        link.unlink()
+                    if _islink(self.prefix, link):
+                        _unlink(self.prefix, link)
                     made = self.lockdir / (key + '.made')
-                    if made.exists():
-                        for d in json.loads(made.read_text()):   # deepest first; only directories that are empty again
+                    try:
+                        dirs = _read_made(self.prefix, made)
+                    except ExecError:
+                        dirs = []   # a record the guest rewrote removes no folder; the record itself goes
+                    if dirs is not None:
+                        for d in dirs:   # deepest first; only directories that are empty again, and only in the prefix
                             try:
-                                os.rmdir(d)
-                            except OSError:
+                                if not Path(d).is_relative_to(self.prefix) or '..' in Path(d).parts:
+                                    break   # a .made the guest rewrote: nothing outside the prefix, by name or by ..
+                                _rmdir(self.prefix, d)
+                            except (OSError, ExecError):
                                 break
-                        made.unlink()
-                    (self.lockdir / (key + '.lock')).unlink()
-                except OSError:
+                        _unlink(self.prefix, made)
+                    _unlink(self.prefix, self.lockdir / (key + '.lock'))
+                except (OSError, ExecError):
                     pass   # another exec still uses it
-                os.close(lk)
+                finally:
+                    os.close(lk)
         finally:
             os.close(m)
         return False
