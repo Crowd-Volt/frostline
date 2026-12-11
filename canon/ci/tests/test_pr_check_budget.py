@@ -202,17 +202,34 @@ class Budget(unittest.TestCase):
             self.skipTest('no /dev/shm here')
         self.assertEqual(PC.fs_type('/dev/shm'), 'tmpfs')
 
-    def test_tree_bytes_counts_logical_size_even_under_compression_or_lazy_blocks(self):
-        # Deterministic on every filesystem (tmpfs, ext4, ZFS): a hole-only sparse file allocates < 1 MiB of blocks
-        # (0 on tmpfs, 1 metadata sector on ZFS), so an allocated-blocks-only formula fails while max(st_size, st_blocks*512) charges 4 MiB.
-        p = self.tmp / 'sparse'
-        with open(p, 'wb') as f:
-            f.truncate(4 << 20)
-        self.assertLess(os.lstat(p).st_blocks * 512, 1 << 20)
-        (self.tmp / 'small').write_bytes(b'x')
+    def sparse_kit(self):
+        # test_floors.py truncates a 3 GB kit.tar: its holes take no disk, and the scratch cap is about disk. No more real data
+        # than 64 KiB is written, so this stays far under any slot's budget.
+        sparse = self.tmp / 'kit.tar'
+        with open(sparse, 'wb') as f:
+            f.truncate(3 << 30)
+            f.seek(1 << 30)
+            f.write(os.urandom(64 << 10))   # some real bytes in the middle, as an archive's header would be
+        return sparse
+
+    def test_tree_bytes_counts_the_blocks_a_file_takes_not_a_sparse_file_s_apparent_size(self):
+        from unittest import mock
+        sparse = self.sparse_kit()
         largest = [0, 'no file']
-        self.assertGreaterEqual(PC.tree_bytes(str(self.tmp), largest), 4 << 20)
-        self.assertEqual(largest, [4 << 20, str(p)])
+        with mock.patch.object(PC, 'fs_type', return_value='ext4'):
+            total = PC.tree_bytes(str(self.tmp), largest)
+        self.assertLess(total, 16 << 20)   # with its apparent size it was over 3 GB
+        self.assertEqual(largest[1], str(sparse))
+        self.assertLess(largest[0], 16 << 20)
+
+    def test_tree_bytes_counts_the_apparent_size_where_blocks_show_up_late(self):
+        # on ZFS a file's blocks show up about 5 s after it was written: there the cap counts what was written at once
+        from unittest import mock
+        sparse = self.sparse_kit()
+        largest = [0, 'no file']
+        with mock.patch.object(PC, 'fs_type', return_value='zfs'):
+            self.assertGreaterEqual(PC.tree_bytes(str(self.tmp), largest), 3 << 30)
+        self.assertEqual(largest, [3 << 30, str(sparse)])
 
     def test_status_timeout_still_cleans_scratch_and_keeps_original_result(self):
         from unittest import mock

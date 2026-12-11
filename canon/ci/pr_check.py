@@ -2072,18 +2072,25 @@ def fs_type(path):
     return kind
 
 
+# File systems whose st_blocks lag the bytes written (ZFS shows them at its next TXG sync, about 5 s after even a sync(2),
+# MEASURED 2026-12-11; btrfs with compression likewise): there a file counts by its apparent size too.
+LAZY_BLOCKS_FS = ('zfs', 'btrfs')
+
+
 def tree_bytes(path, largest=None):
-    """Scratch usage in bytes: max(st_size, st_blocks * 512) per entry, matching lane_run.py.
-    On ZFS, repetitive bytes compress and st_blocks updates lazily on TXG sync; logical size therefore counts
-    immediately, which also means sparse holes count toward SCRATCH_MAX (the same cap semantics as lane_run.py).
+    """Scratch usage in bytes: the disk the entries take, st_blocks * 512 each. A sparse file's holes take none: a test that
+    truncates a 3 GB file and writes a few blocks (canon/stack/tools/tests/test_floors.py) is no 3 GB of scratch, and counting
+    its apparent size failed a check in a 1 GB slot (2026-12-11). On a LAZY_BLOCKS_FS file system, max(st_size, st_blocks * 512),
+    so bytes written a moment ago count at once (and holes count there too).
     largest: a [bytes, path] that is given the largest file seen, when it is larger than what it holds."""
+    lazy = fs_type(path) in LAZY_BLOCKS_FS
     total = 0
     for root, dirs, files in os.walk(path):
         for f in files + dirs:
             try:
                 full = os.path.join(root, f)
                 st = os.lstat(full)
-                size = max(st.st_size, st.st_blocks * 512)
+                size = max(st.st_size, st.st_blocks * 512) if lazy else st.st_blocks * 512
                 total += size
                 if largest is not None and size > largest[0] and stat.S_ISREG(st.st_mode):
                     largest[:] = size, full
