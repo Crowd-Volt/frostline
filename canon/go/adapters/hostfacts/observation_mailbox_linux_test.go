@@ -124,7 +124,14 @@ func TestCommandSkipsANameTheGuestTook(t *testing.T) {
 func TestCommandWaitsForAWholeAnswer(t *testing.T) {
 	mailbox, folder := newMailbox(t)
 	go func() { // a result written in place, in two writes
-		time.Sleep(20 * time.Millisecond)
+		// only once the command is published: a result already there takes number 1, and the command becomes 2
+		// (TestCommandSkipsANameTheGuestTook). A fixed 20 ms let a starved Command publish late: a stall on command 2 (12-11).
+		for range 30000 { // 30 s bounds a hang only
+			if _, err := os.Stat(filepath.Join(folder, "frostline-text-cmd-1.txt")); err == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 		file, _ := os.Create(filepath.Join(folder, "frostline-text-result-1.json")) //nolint:gosec // a test folder
 		_, _ = file.WriteString(`{"status":`)
 		_ = file.Sync()
