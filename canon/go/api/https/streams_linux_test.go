@@ -282,28 +282,51 @@ func TestStdinWaitsForTheResponse(t *testing.T) {
 }
 
 // A PUT whose stream serve refused is resent by the transport at once, without spending the upload's retry budget.
+//
+// Go's HTTP/2 server also closes a connection whose first SETTINGS frame it has not read within 2 s (firstSettingsTimeout,
+// not configurable). Before any stream is read, so no PUT on that connection reached serve. The PUTs already written on it
+// fail with "unexpected EOF" or "connection reset", which the transport cannot tell from a lost answer; in use the upload's
+// retry budget covers them. MEASURED on an 8-CPU lab at load 263: 2 of 960 runs failed, each with exactly one such line
+// in the server log. Such a round says nothing about refused streams, so it is run again (at most twice); any other
+// failed PUT fails the test.
 func TestRefusedPutIsResent(t *testing.T) {
 	const n = 3 * MaxStreams
-	b := newBurstHarness(t, 4*MaxStreams)
-	b.client.streams = make(chan struct{}, 4*MaxStreams) // no slots, so the burst outruns serve's SETTINGS
-	b.client.retry = nil                                 // no budget: only the transport's own resend can save a PUT
-	dir := t.TempDir()
-	errs := make(chan error, n)
-	for i := range n {
-		data := randomBytes(t, 4096)
-		f, err := os.Create(fmt.Sprintf("%s/blob%d", dir, i))
-		if err != nil {
-			t.Fatal(err)
+	for try := 1; ; try++ {
+		b := newBurstHarness(t, 4*MaxStreams)
+		b.client.streams = make(chan struct{}, 4*MaxStreams) // no slots, so the burst outruns serve's SETTINGS
+		b.client.retry = nil                                 // no budget: only the transport's own resend can save a PUT
+		dir := t.TempDir()
+		errs := make(chan error, n)
+		for i := range n {
+			data := randomBytes(t, 4096)
+			f, err := os.Create(fmt.Sprintf("%s/blob%d", dir, i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				_, err := b.client.put(context.Background(), f, Digest(sha256.Sum256(data)), int64(len(data)), 0)
+				errs <- err
+			}()
 		}
-		if _, err := f.Write(data); err != nil {
-			t.Fatal(err)
+		var failed []error
+		for range n {
+			if err := <-errs; err != nil {
+				failed = append(failed, err)
+			}
 		}
-		go func() {
-			_, err := b.client.put(context.Background(), f, Digest(sha256.Sum256(data)), int64(len(data)), 0)
-			errs <- err
-		}()
+		if len(failed) == 0 {
+			return
+		}
+		if try < 3 && b.httpLog.contains("timeout waiting for SETTINGS frames") {
+			t.Logf("try %d: %d of %d PUTs failed after Go's server dropped a connection it had not read (first: %v); again",
+				try, len(failed), n, failed[0])
+			continue
+		}
+		t.Fatalf("%d of %d calls failed, first: %v", len(failed), n, failed[0])
 	}
-	collect(t, errs, n)
 }
 
 // A frame sent while an attempt's replay is pending goes after the replay, never ahead of the call frame.

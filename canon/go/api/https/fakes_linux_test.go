@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -219,7 +220,9 @@ type harness struct {
 	client *Client
 	server *httptest.Server
 	log    *bytes.Buffer
-	pin    Pin
+	// httpLog is what Go's HTTP server logged (TLS handshakes, HTTP/2 connection errors), as httptest would print it.
+	httpLog *lockedLog
+	pin     Pin
 }
 
 type harnessOpts struct {
@@ -264,7 +267,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	if o.token == "" {
 		o.token = "secret-token"
 	}
-	h := &harness{core: &fakeCore{t: t, script: o.script}, blobs: newMemBlobs(t), log: &bytes.Buffer{}, pin: id.Pin}
+	h := &harness{core: &fakeCore{t: t, script: o.script}, blobs: newMemBlobs(t), log: &bytes.Buffer{}, httpLog: &lockedLog{}, pin: id.Pin}
 	if o.auth == nil {
 		o.auth = testTokens(o.grant)
 	}
@@ -290,6 +293,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 		handler = o.wrap(handler)
 	}
 	h.server = httptest.NewUnstartedServer(handler)
+	h.server.Config.ErrorLog = log.New(io.MultiWriter(os.Stderr, h.httpLog), "", log.LstdFlags)
 	// Run serve's own HTTP/2 settings and timeouts, not httptest's defaults. Protocols stays open to HTTP/1 here so the
 	// handler's own HTTP/2 guard can be tested (TestHTTP1Refused).
 	h.server.Config.HTTP2 = hs.HTTP2
@@ -334,6 +338,24 @@ func (l *lockedWriter) Write(b []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(b)
+}
+
+// lockedLog is a log that a test reads while the server still writes it.
+type lockedLog struct {
+	b  bytes.Buffer
+	mu sync.Mutex
+}
+
+func (l *lockedLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(b) //nolint:wrapcheck // a bytes.Buffer never fails
+}
+
+func (l *lockedLog) contains(s string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bytes.Contains(l.b.Bytes(), []byte(s))
 }
 
 func testCall(device wire.DeviceID, fds ...wire.FDSpec) *wire.Call {
