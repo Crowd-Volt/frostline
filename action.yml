@@ -1,0 +1,26 @@
+name: Set up Frostline
+description: Install a specific Frostline release on an Arm64 Linux runner for iOS simulator tests.
+inputs:
+  version:
+    description: Exact kit release tag. Defaults to the action tag for versioned releases.
+    required: false
+    default: ''
+  xctest-platform:
+    description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
+    required: false
+    default: ''
+  token:
+    description: Read-only GitHub token for release downloads
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Verify and install Frostline
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        FL_ACTION_REF: ${{ github.action_ref }}
+        FL_TAG: ${{ inputs.version }}
+        FL_PLATFORM: ${{ inputs.xctest-platform }}
+      run: bash "$GITHUB_ACTION_PATH/canon/ci/examples/ios-on-linux/setup.sh"
