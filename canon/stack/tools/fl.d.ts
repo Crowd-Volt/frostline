@@ -88,6 +88,7 @@ interface FrostlineEnvironment extends FrostlineResult { device?: string; interf
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
+interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -217,6 +218,12 @@ interface FrostlineDeviceNamespace {
   /** Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look(). */
   shake(): FrostlineShake;
   shake(): FrostlineShake;
+  /** Pause the device: all of its processes (the app, its display and daemons) stop where they are, through systemd's freezer. Memory and the device's slot are kept, and the session's --minutes bound keeps running. While paused, calls that need the device running (look, tap, relaunch, up and the like) are refused with the resume line; status, logs, device list and down still answer. d.device.resume() starts it again where it stopped. */
+  pause(): FrostlinePause;
+  pause(): FrostlinePause;
+  /** Resume a paused device: its processes start again where they stopped. Timers that came due while it was paused fire at once, and a network peer may have closed its connection meanwhile. */
+  resume(): FrostlinePause;
+  resume(): FrostlinePause;
   /** Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); flows and XCUITest runs do not check it. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running. */
   home(options: { for?: number }): FrostlineScene;
   home(options?: { for?: number }): FrostlineScene;
@@ -304,6 +311,10 @@ interface FrostlineDeviceGroup {
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   shake(): FrostlineGroupResult<FrostlineShake>;
+  pause(): FrostlineGroupResult<FrostlinePause>;
+  pause(): FrostlineGroupResult<FrostlinePause>;
+  resume(): FrostlineGroupResult<FrostlinePause>;
+  resume(): FrostlineGroupResult<FrostlinePause>;
   home(options: { for?: number }): FrostlineGroupResult<FrostlineScene>;
   home(options?: { for?: number }): FrostlineGroupResult<FrostlineScene>;
   foreground(): FrostlineGroupResult<FrostlineScene>;

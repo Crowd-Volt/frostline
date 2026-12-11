@@ -60,6 +60,23 @@ type ForkSource struct {
 	UID          uint32
 }
 
+// liveHolds are the units this core holds still for a fork now (unit folder -> *held), from just before the freeze to the end of
+// the thaw's first try: a unit whose cgroup.freeze is set and that is not one of them is stopped by something else (a pause, or a
+// fork's thaw that gave up), and a pause or resume answers for it (Pauser).
+var liveHolds sync.Map //nolint:gochecknoglobals // one core's holds: the fork source and the pauser are separate values
+
+// unitLocks are the units' freeze locks (unit folder -> *sync.Mutex), one per core process.
+var unitLocks sync.Map //nolint:gochecknoglobals // one lock per unit for the whole core: the fork source and the pauser are separate values
+
+// lockUnit takes the unit's freeze lock: Hold and Pauser.Pause each read the unit's state and then freeze it, and two of them
+// interleaved would let a fork's release thaw a pause. It returns the unlock.
+func lockUnit(unit string) func() {
+	held, _ := unitLocks.LoadOrStore(unit, &sync.Mutex{})
+	mu, _ := held.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 var _ ports.ForkSource = (*ForkSource)(nil)
 
 // NewForkSource is the fork source of the core's own state.
@@ -90,6 +107,7 @@ func (f *ForkSource) Hold(ctx context.Context, device model.DeviceID, maxHold ti
 	if session.Prefix.IsZero() {
 		return nil, &ports.ErrForkSource{Why: "the device's session record names no prefix"}
 	}
+	defer lockUnit(unit)()
 	if frozen, readErr := os.ReadFile(filepath.Join(unit, "cgroup.freeze")); readErr != nil || strings.TrimSpace(string(frozen)) != "0" { //nolint:gosec // the unit's own cgroup file
 		return nil, &ports.ErrForkSource{Why: "the device is held still by something else (a freeze that is not this fork's): it cannot be forked now"}
 	}
@@ -97,11 +115,12 @@ func (f *ForkSource) Hold(ctx context.Context, device model.DeviceID, maxHold ti
 	if systemd != systemdRunning && systemd != systemdUnknown {
 		return nil, &ports.ErrForkSource{Why: "systemd holds the device's unit " + systemd + ": it cannot be forked now"}
 	}
-	h := &held{unit: unit, bg: context.WithoutCancel(ctx), state: f.State, uid: f.UID}
+	h := &held{unit: unit, bg: context.WithoutCancel(ctx), state: f.State, uid: f.UID, fork: f}
 	if h.note, err = writeHoldNote(f.State, f.UID, unit, systemd); err != nil { // no note, no freeze: a core that died now would leave it frozen for good
 		return nil, fmt.Errorf("note the hold: %w", err)
 	}
 	h.started = time.Now() // the hold is the freeze: the note's sync is before it
+	liveHolds.Store(unit, h)
 	if err = freezeUnit(unit, true); err != nil {
 		_ = h.thaw() //nolint:contextcheck // a half-applied write leaves nothing frozen; its retry is the hold's (h.bg)
 		return nil, err
@@ -443,16 +462,19 @@ type held struct {
 	bg      context.Context // the hold's call, without its end: a thaw retried after the call returns
 	err     error
 	timer   *time.Timer
-	root    *os.File // the pinned live home the copy reads through; nil before it is open
-	unit    string
-	note    string // the hold's note (see forkHoldsDir), removed once the unit is thawed
-	state   string // the state folder that holds the note
-	home    string // root as a path: /proc/self/fd/N/.
-	took    time.Duration
-	mu      sync.Mutex
-	uid     uint32
-	done    bool
-	expired bool
+	root    *os.File    // the pinned live home the copy reads through; nil before it is open
+	fork    *ForkSource // asks systemd whether a pause owns the unit's freeze now (a thaw retried in the background)
+	// reflects is whether systemd showed this hold's own raw freeze (noteReflects): nil before it was asked or when it could not say
+	reflects *bool
+	unit     string
+	note     string // the hold's note (see forkHoldsDir), removed once the unit is thawed
+	state    string // the state folder that holds the note
+	home     string // root as a path: /proc/self/fd/N/.
+	took     time.Duration
+	mu       sync.Mutex
+	uid      uint32
+	done     bool
+	expired  bool
 }
 
 func (h *held) Home() string { return h.home }
@@ -465,10 +487,12 @@ func (h *held) noteReflects(f *ForkSource) {
 	if state == systemdUnknown {
 		return
 	}
+	reflects := state != systemdRunning
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reflects = &reflects
 	if !h.done {
-		markHoldNote(h.state, h.uid, h.note, state != systemdRunning)
+		markHoldNote(h.state, h.uid, h.note, reflects)
 	}
 }
 
@@ -488,6 +512,7 @@ func (h *held) expire() {
 // in the background, apart from the copy and its caller, and the note stays until one is confirmed (a core that ends first
 // thaws the unit at its next start).
 func (h *held) thaw() error {
+	defer liveHolds.CompareAndDelete(h.unit, h) // the hold ends here: a unit still frozen after this try is no longer the fork's
 	err := freezeUnit(h.unit, false)
 	if err == nil {
 		dropHoldNote(h.state, h.uid, h.note)
@@ -496,17 +521,37 @@ func (h *held) thaw() error {
 	go func() {
 		ctx, cancel := context.WithTimeout(h.bg, thawRetryFor)
 		defer cancel()
-		_ = sampler.Until(ctx, sampler.Retry, 100*time.Millisecond, func(context.Context) (bool, error) {
-			info, statErr := os.Stat(h.unit)
-			gone := statErr != nil || !info.IsDir()
-			if gone || freezeUnit(h.unit, false) == nil {
-				dropHoldNote(h.state, h.uid, h.note)
-				return true, nil
-			}
-			return false, nil
-		})
+		_ = sampler.Until(ctx, sampler.Retry, 100*time.Millisecond, func(ctx context.Context) (bool, error) { return h.thawOnce(ctx), nil })
 	}()
 	return err
+}
+
+// thawOnce is one try of a thaw retried in the background, under the unit's freeze lock (a pause's check-then-freeze is never
+// between its read and its write). It is done when the unit is gone, thawed, or frozen by a pause since: a write of an earlier
+// try that landed unconfirmed let a pause freeze the unit through systemd, and that freeze is not this hold's to undo. systemd
+// "frozen" is a pause's only when systemd did not show this hold's own raw freeze (systemd 255 does not; holdNote.systemdFrozeSince).
+func (h *held) thawOnce(ctx context.Context) bool {
+	defer lockUnit(h.unit)()
+	gone := true
+	if info, statErr := os.Stat(h.unit); statErr == nil {
+		gone = !info.IsDir()
+	}
+	if gone || h.pausedOver(ctx) || freezeUnit(h.unit, false) == nil {
+		dropHoldNote(h.state, h.uid, h.note)
+		return true
+	}
+	return false
+}
+
+// pausedOver says a pause owns the unit's freeze now: systemd says frozen, and it did not show this hold's own freeze.
+func (h *held) pausedOver(ctx context.Context) bool {
+	h.mu.Lock()
+	reflects := h.reflects
+	h.mu.Unlock()
+	if h.fork == nil || reflects == nil || *reflects {
+		return false
+	}
+	return h.fork.systemdState(ctx, filepath.Base(h.unit)) == systemdFrozen
 }
 
 // Release implements ports.Held.
@@ -626,4 +671,10 @@ func lockHeld(path string) bool {
 		return false
 	}
 	return true
+}
+
+// heldByFork says a fork of this core holds the unit still now (liveHolds).
+func heldByFork(unit string) bool {
+	_, held := liveHolds.Load(unit)
+	return held
 }

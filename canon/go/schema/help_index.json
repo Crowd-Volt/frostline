@@ -29,6 +29,8 @@
     "device clipboard": "read or set the clipboard",
     "device list": "devices, apps and time left",
     "device open-url": "open a URL on the device",
+    "device pause": "stop the device where it is",
+    "device resume": "start a paused device again",
     "device rotate": "turn the device",
     "device shake": "shake the device",
     "device home": "send the app to the background",

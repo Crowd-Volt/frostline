@@ -80,6 +80,13 @@ type Call struct {
 	Stops bool
 	// Ends: the call tears the device down (down): it does not wait for a running launch.
 	Ends bool
+	// Alone: no call that reaches into the device runs beside it (device pause stops every process of it, so a read beside it
+	// would run out its deadline against a stopped app). The device's loop refuses it busy while a Shared call that reaches the
+	// device runs or waits there (it waits for a running input and ends its watch as any Stops call does), and refuses busy
+	// every call that reaches the device and arrives while it runs.
+	Alone bool
+	// Reaches: the call reaches into the device's processes (a paused device refuses it): what an Alone call does not run beside.
+	Reaches bool
 }
 
 // Limits bound one device.
@@ -102,6 +109,8 @@ const (
 	QueueFull Busy = "queue-full"
 	Wedged    Busy = "wedged"
 	InboxFull Busy = "inbox-full"
+	// Occupied: an Alone call met another call on the device, or a call met a running Alone one.
+	Occupied Busy = "occupied"
 )
 
 // CallPhase is one call's phase on its device.

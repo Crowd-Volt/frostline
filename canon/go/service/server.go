@@ -132,7 +132,9 @@ type Config struct {
 	AgentSessions AgentSessions
 	// Reads is the host the read stage looks at: the session of a device (readgate.go). Without it a verb that declares
 	// Native.ReadsSession is refused at start.
-	Reads    ReadHost
+	Reads ReadHost
+	// Pause refuses a call that needs its device running while the device is paused (pause.go); nil refuses none.
+	Pause    *PauseGate
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
 	// Natives is every Go verb, registered once (native.go). The manifest says which verbs Go serves; NewServer refuses a
@@ -763,6 +765,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 			return
 		}
 	}
+	if f := s.pausedRefusal(&verb, w); f != nil { // a paused device's processes are stopped: a call that needs them never waits
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, f)
+		return
+	}
 	if verb.Name == "up" || verb.Name == "relaunch" {
 		if w.RunOwnerOnly && len(w.FDs) > 0 {
 			step(CeRefused)
@@ -886,6 +893,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 			return
 		}
 		defer place.finish()
+		// A pause may have run while the call waited for its slot or its turn: the gate asked at admission is asked again (a
+		// pause and a resume forget the device, so this is the host's answer now, not the cache's).
+		if f := s.pausedRefusal(&verb, w); f != nil {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, f)
+			return
+		}
 	}
 	step(CeQueued)
 	if err := c.send(wire.Accepted{Call: id}); err != nil {
@@ -1008,7 +1022,8 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 // deviceCallOf is the call as its device's actor sees it.
 func deviceCallOf(id wire.CallID, verb *Verb, sub string, p principal.Principal, class Share, deadline time.Time) device.Call {
 	return device.Call{ID: string(id), Sender: senderOf(p), Class: class, Deadline: deadline, Screen: settlesFirst(verb),
-		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name), Stops: stopsSettle(verb.Name, sub), Ends: verb.Name == "down"}
+		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name), Stops: stopsSettle(verb.Name, sub), Ends: verb.Name == "down",
+		Alone: verb.Name == "device pause", Reaches: PauseApplies(verb)}
 }
 
 const (

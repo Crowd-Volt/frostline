@@ -75,6 +75,7 @@ interface FrostlineEnvironment extends FrostlineResult { device?: string; interf
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
+interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -209,6 +210,8 @@ interface FrostlineDeviceNamespace {
   openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
   clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
   shake(options?: Record<string, never>): FrostlineShake;
+  pause(options?: Record<string, never>): FrostlinePause;
+  resume(options?: Record<string, never>): FrostlinePause;
   home(options?: DeviceHomeOptions): FrostlineScene;
   foreground(options?: Record<string, never>): FrostlineScene;
   list(options?: DeviceListOptions): FrostlineDevices;
@@ -265,6 +268,8 @@ interface FrostlineDeviceGroup {
   openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
+  pause(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
+  resume(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   home(options?: GroupDeviceHomeOptions): FrostlineGroupResult<FrostlineScene>;
   foreground(options?: Record<string, never>): FrostlineGroupResult<FrostlineScene>;
 }

@@ -142,8 +142,42 @@ func (m *admission) deliver(a *actor) {
 		m.verdict <- verdict{refused: device.QueueFull} // the device refuses a second call with one id; so does its loop
 		return
 	}
+	if a.occupied(m.call) {
+		m.verdict <- verdict{refused: device.Occupied}
+		return
+	}
 	a.waiting[m.call.ID] = m
 	a.apply(device.Admit{Call: m.call})
+}
+
+// occupied says the call may not join the device's calls. An Alone call (device pause) may not when a Shared call that reaches
+// the device runs or waits there, or when a call it would wait for (a running input or launch, as any Stops call waits) may run
+// past the pause's own deadline: the pause would hold the device's other calls off and then give up. A call that reaches the
+// device may not join while an Alone call is on it.
+func (a *actor) occupied(call device.Call) bool {
+	for _, calls := range []map[string]*admission{a.running, a.waiting} {
+		for _, other := range calls {
+			if call.Reaches && other.call.Alone {
+				return true
+			}
+			if call.Alone && other.call.Reaches && other.call.Class == device.Shared && !other.call.Stops {
+				return true
+			}
+		}
+	}
+	if !call.Alone || call.Deadline.IsZero() {
+		return false
+	}
+	for id, other := range a.running {
+		if a.tails[id] != nil {
+			continue // an input whose settle watch runs: the pause ends the watch (a Stops call), it does not wait it out
+		}
+		waitsFor := other.call.Class == device.Exclusive || other.call.Stops
+		if waitsFor && (other.call.Deadline.IsZero() || other.call.Deadline.After(call.Deadline)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m event) deliver(a *actor) {
@@ -336,6 +370,9 @@ func busyAnswer(reason device.Busy, id wire.DeviceID) *Failure {
 		return busy(string(reason), "device "+string(id)+" is wedged by a call that did not end; it takes calls again when that call ends")
 	case device.InboxFull:
 		return busy(string(reason), "device "+string(id)+" is taking too many calls at once; nothing was sent")
+	case device.Occupied:
+		return busy(string(reason), "device "+string(id)+" is pausing, has calls running that a pause would stop under them, or "+
+			"runs a call longer than a pause may wait; nothing was sent: retry when they end")
 	case device.QueueFull:
 	}
 	return limitRefusal(string(device.QueueFull), fmt.Sprintf("device %s already has its limit of calls queued (%d, %d of them one account's); nothing was sent", id, QueueBound, MaxPerUIDPerDevice),

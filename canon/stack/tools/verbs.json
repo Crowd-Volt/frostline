@@ -136,7 +136,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -333,6 +333,7 @@
     "interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }",
     "interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }",
     "interface FrostlineShake extends FrostlineResult { shaken: true; route: string }",
+    "interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null }[]; truncated: boolean }",
     "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }"
@@ -7011,6 +7012,165 @@
    "routes": {"device-shake": {"cli": ["device", "shake"], "scope": "drive", "pos": [], "flags": {}}},
    "guesses": [{"words": ["shake", "devmenu"], "call": "d.device.shake()"}]
   },
+  "device pause": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 30,
+    "serve_scope": ["drive"]
+   },
+   "authz": {"stops_settle": true},
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device pause", "help"],
+   "skill": false,
+   "path_verb": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device pause",
+    "description": null,
+    "epilog": "examples:\n  frostline device pause",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.pause",
+    "fanout": true,
+    "doc": "Pause the device: all of its processes (the app, its display and daemons) stop where they are, through systemd's freezer. Memory and the device's slot are kept, and the session's --minutes bound keeps running. While paused, calls that need the device running (look, tap, relaunch, up and the like) are refused with the resume line; status, logs, device list and down still answer. d.device.resume() starts it again where it stopped.",
+    "keywords": "pause freeze suspend stop cpu idle hold",
+    "args": {},
+    "reply": "FrostlinePause",
+    "route": "device-pause",
+    "overloads": [""]
+   },
+   "routes": {"device-pause": {"cli": ["device", "pause"], "scope": "drive", "pos": [], "flags": {}}},
+   "guesses": [{"words": ["suspend"], "call": "d.device.pause()"}]
+  },
+  "device resume": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 30,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device resume", "help"],
+   "skill": false,
+   "path_verb": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device resume",
+    "description": null,
+    "epilog": "examples:\n  frostline device resume",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.resume",
+    "fanout": true,
+    "doc": "Resume a paused device: its processes start again where they stopped. Timers that came due while it was paused fire at once, and a network peer may have closed its connection meanwhile.",
+    "keywords": "resume unpause thaw continue",
+    "args": {},
+    "reply": "FrostlinePause",
+    "route": "device-resume",
+    "overloads": [""]
+   },
+   "routes": {"device-resume": {"cli": ["device", "resume"], "scope": "drive", "pos": [], "flags": {}}},
+   "guesses": [{"words": ["unpause", "thaw"], "call": "d.device.resume()"}]
+  },
   "device home": {
    "exposure": "namespace",
    "site": "box",
@@ -9253,7 +9413,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "appearance", "open-url", "clipboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "pause", "resume", "appearance", "open-url", "clipboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -9272,6 +9432,12 @@
        "help": "turn the device; the app's interface follows if the app supports it",
        "metavar": "rotate"
       },
+      {
+       "name": "pause",
+       "help": "stop the device's processes where they are; memory is kept",
+       "metavar": "pause"
+      },
+      {"name": "resume", "help": "start a paused device's processes again where they stopped", "metavar": "resume"},
       {
        "name": "appearance",
        "help": "switch the running device to light or dark, like simctl ui appearance; it survives relaunch",

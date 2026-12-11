@@ -36,6 +36,7 @@ var hostPrograms = map[string]string{
 	"cli/local/namespace.go":                "the namespace launcher, then the caller's own words",
 	"cli/rn/proxy_peer.go":                  "systemctl",
 	"adapters/hostfacts/fork_linux.go":      "systemctl (show FreezerState)",
+	"adapters/hostfacts/pause_linux.go":     "systemctl (freeze, thaw: device pause and device resume)",
 	"cli/rn/push_fs.go":                     "the project's exporter and compiler",
 	"cli/team/owner_units.go":               "systemctl",
 	"codemode/typecheck/compiler_linux.go":  "systemd-run, then the front's private jail, which becomes the kit's TypeScript compiler",

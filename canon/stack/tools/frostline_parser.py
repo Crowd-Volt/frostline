@@ -248,7 +248,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -260,6 +260,11 @@ def build_parser(
         leaf(group, "DEVICE_TYPES", "types")
         leaf(group, "CLAIM", "claim")
         leaf(group, "ROTATE", "rotate")
+        for name, text in (
+            ("pause", "stop the device's processes where they are; memory is kept"),
+            ("resume", "start a paused device's processes again where they stopped"),
+        ):
+            group.add_parser(name, help=text, **ex(f"frostline device {name}"))
         import frostline_posture as POSTURE
 
         POSTURE.add_appearance_parser(group, legacy_examples, duration)

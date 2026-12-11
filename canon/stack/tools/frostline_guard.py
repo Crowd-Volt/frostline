@@ -58,7 +58,7 @@ DEFAULT_S = {
     'device claim': 30, 'doctor': 300, 'autopsy': 30, 'report': 600, 'app remove': 120, 'state clear': 120,
     'state list': 300, 'state save': 300, 'state restore': 300, 'state rm': 300, 'device trust': 120, 'device untrust': 120,
     'tap': 60, 'swipe': 60, 'gesture': 60, 'key': 60,
-    'type': 120, 'device rotate': 60, 'state push': 600, '_prewarm': 300,
+    'type': 120, 'device rotate': 60, 'device pause': 30, 'device resume': 30, 'state push': 600, '_prewarm': 300,
     'app add': None, 'device spawn': None, 'test': None, 'flow': None, 'record': None, '_ls-prep': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_runtime': None, '_test-step': None, '_record-capture': None,
 }
 GENERIC_S = 300

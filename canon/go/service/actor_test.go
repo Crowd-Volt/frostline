@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -523,4 +524,105 @@ func TestAnInputWaitsForTheLaunch(t *testing.T) {
 	} else {
 		p.finish()
 	}
+}
+
+// device pause (an Alone call) runs beside no call that reaches the device: with a read on the device (look, wait, a flow) the
+// pause is refused busy, and a call that reaches the device and arrives while the pause runs is refused busy too, so nothing
+// runs beside a pause and then against a stopped app. A call that does not reach the device (status, device list on the
+// account's lane) runs beside it.
+func TestAnAloneCallRunsBesideNoCallThatReachesTheDevice(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	reaching := func(class device.Class, uid uint32) device.Call {
+		c := dcall(class, uid, true)
+		c.Reaches = true
+		return c
+	}
+	alone := func() device.Call {
+		c := reaching(Exclusive, 1000)
+		c.Alone, c.Stops = true, true
+		return c
+	}
+	look := mustAdmit(t, d, "d1", reaching(Shared, 1000))
+	_, err := d.admit(t.Context(), "d1", alone(), noCancel)
+	if err == nil || err.Code != wire.CodeBusy || string(err.Data) != `{"reason":"occupied"}` || !strings.Contains(err.Message, "nothing was sent") {
+		t.Fatalf("a pause beside a running read: %v", err)
+	}
+	look.finish()
+	settled(t, d, func(v device.View) bool { return len(v.Running) == 0 && len(v.Waiting) == 0 })
+	pause := mustAdmit(t, d, "d1", alone())
+	for _, c := range []device.Call{reaching(Shared, 1000), reaching(Exclusive, 1001), alone()} {
+		if _, err := d.admit(t.Context(), "d1", c, noCancel); err == nil || err.Code != wire.CodeBusy {
+			t.Fatalf("a call that reaches the device beside a running pause: %v", err)
+		}
+	}
+	mustAdmit(t, d, "d1", dcall(Shared, 1000, false)).finish() // status: it does not reach the device
+	mustAdmit(t, d, "d2", reaching(Shared, 1000)).finish()     // another device is not affected
+	pause.finish()
+	settled(t, d, func(v device.View) bool { return len(v.Running) == 0 })
+	mustAdmit(t, d, "d1", reaching(Shared, 1000)).finish()
+}
+
+// device pause as the catalog declares it, after a tap: it ends the tap's settle watch and runs once the tap's call ends, as down
+// does; behind an input that may run past the pause's own deadline it is refused busy at once, not left holding the device's
+// other calls off until it gives up.
+func TestAPauseAfterATapEndsItsWatchAndAPauseBehindALongerInputIsRefused(t *testing.T) {
+	t.Parallel()
+	manifest, err := ManifestFromSchema(catalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pause, ok := manifest.Lookup("device pause")
+	tapVerb, tapOK := manifest.Lookup("tap")
+	if !ok || !tapOK || tapVerb.Guard.DefaultDeadlineS == nil || pause.Guard.DefaultDeadlineS == nil {
+		t.Fatal("no device pause or tap, with their deadlines, in the catalog")
+	}
+	d, _ := testDevices(t)
+	now := time.Now()
+	seconds := func(s *float64) time.Duration { return time.Duration(*s * float64(time.Second)) }
+	pauseCall := func(id string) device.Call {
+		return deviceCallOf(wire.CallID(id), &pause, "", principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(pause.Guard.DefaultDeadlineS)))
+	}
+	input := func(deadline time.Time) device.Call {
+		c := dcall(Exclusive, 1000, true)
+		c.Deadline, c.Reaches = deadline, true
+		return c
+	}
+	// the tap as the catalog sends it, with its own default deadline (past the pause's): its watch is live, so the pause ends it
+	tap := mustAdmit(t, d, "d1", deviceCallOf("t1", &tapVerb, "", principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(tapVerb.Guard.DefaultDeadlineS))))
+	if !now.Add(seconds(tapVerb.Guard.DefaultDeadlineS)).After(now.Add(seconds(pause.Guard.DefaultDeadlineS))) {
+		t.Fatal("the tap's default deadline is no longer past the pause's: this test no longer covers a watch that outlasts a pause")
+	}
+	stopped := make(chan struct{})
+	tap.tailBegan(func() { close(stopped) })
+	got := make(chan *turn, 1)
+	go func() {
+		place, aerr := d.admit(t.Context(), "d1", pauseCall("p1"), noCancel)
+		if aerr != nil {
+			t.Errorf("the pause after a tap: %v", aerr)
+		}
+		got <- place
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pause did not end the tap's watch")
+	}
+	tap.tailEnded(nil)
+	tap.finish()
+	select {
+	case place := <-got:
+		if place == nil {
+			t.Fatal("no turn")
+		}
+		place.finish()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pause never ran after the tap")
+	}
+	settled(t, d, func(v device.View) bool { return len(v.Running) == 0 && len(v.Waiting) == 0 })
+	long := mustAdmit(t, d, "d1", input(now.Add(time.Minute)))
+	if _, aerr := d.admit(t.Context(), "d1", pauseCall("p2"), noCancel); aerr == nil || aerr.Code != wire.CodeBusy || string(aerr.Data) != `{"reason":"occupied"}` {
+		t.Fatalf("a pause behind an input that outlasts it: %v", aerr)
+	}
+	long.finish()
 }

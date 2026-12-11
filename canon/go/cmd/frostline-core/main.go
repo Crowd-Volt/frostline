@@ -76,6 +76,7 @@ func switching(lock string) error {
 
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
+	pause    service.PauseGate
 	owners   hostfacts.StateBook
 	r        *pyruntime.Runner
 	blobs    *blobStore
@@ -184,6 +185,7 @@ func serve(args []string) error {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
 		Release: func(p principal.Principal, shas []string) { blobs.releaseParked(p.UID, shas) }, SettleHold: hostfacts.SettleHolder(*state),
+		Pause: &bridge.pause,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	families, closeNatives, err := coreFamilies(ctx, bridge, store, &cat, ownAccount(account, uid),
@@ -409,6 +411,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	}
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
 	deps.Fork = hostfacts.NewForkSource(state, uid, bridge.owners)
+	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
 			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign))}},

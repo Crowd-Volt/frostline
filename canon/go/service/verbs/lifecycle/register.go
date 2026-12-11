@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/render"
@@ -86,8 +87,12 @@ type Deps struct {
 	Record *Record
 	Flow   *Flow
 	// Fork is the running device a fork holds and copies: nil leaves the verb unregistered.
-	Fork  ports.ForkSource
-	stats *Stats
+	Fork ports.ForkSource
+	// Pause pauses and resumes a device: nil leaves device pause and device resume unregistered. PauseGate is the server's
+	// pause gate (service.Config.Pause): it asks Pause whether a device is paused, and both verbs make it forget the device.
+	Pause     ports.DevicePauser
+	PauseGate *service.PauseGate
+	stats     *Stats
 	// WaitScreen is the share of `wait` that reads the screen (the observe family's); see Wait.Screen.
 	WaitScreen service.Part
 }
@@ -134,6 +139,17 @@ func (d *Deps) Family() service.Family {
 	if device, ok := host.State.(ports.DeviceSettings); ok { // the runtime that reads a device also sets its appearance and orientation
 		verbs = append(verbs, (&Settings{Reads: reads, Device: device}).Natives()...)
 	}
+	if d.Pause != nil {
+		pause := &Pause{Reads: reads, Pauser: d.Pause}
+		if d.PauseGate != nil {
+			pause.Forget = d.PauseGate.Forget
+			forgetOnDown(verbs, d.PauseGate.Forget)
+			d.PauseGate.Paused = func(ctx context.Context, device string) (bool, error) {
+				return d.Pause.Paused(ctx, model.DeviceID(device))
+			}
+		}
+		verbs = append(verbs, pause.Natives()...)
+	}
 	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions) }
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
@@ -151,5 +167,20 @@ func (d *Deps) Family() service.Family {
 func (d *Deps) StatsHandle() service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		return d.stats.Handle(ctx, c)
+	}
+}
+
+// forgetOnDown makes down forget what the pause gate knew of its device: a down then an up of the same name within the gate's
+// 2 s would otherwise find the stopped device's answer.
+func forgetOnDown(verbs []service.Native, forget func(device string)) {
+	for i := range verbs {
+		if verbs[i].Name != "down" {
+			continue
+		}
+		handle := verbs[i].Handle
+		verbs[i].Handle = func(ctx context.Context, c *service.Request) (service.Reply, error) {
+			defer forget(string(c.Device))
+			return handle(ctx, c)
+		}
 	}
 }

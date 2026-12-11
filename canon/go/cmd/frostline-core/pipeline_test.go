@@ -129,8 +129,8 @@ func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRun
 	return sock, runs, logs
 }
 
-// walkBoxWith is walkBox writing the call log to runs.
-func walkBoxWith(t *testing.T, natives *service.Natives, runs *walkRuns) (sock string, logs *lockedBuffer) {
+// walkBoxWith is walkBox writing the call log to runs; each with changes the server's config before it starts.
+func walkBoxWith(t *testing.T, natives *service.Natives, runs *walkRuns, with ...func(*service.Config)) (sock string, logs *lockedBuffer) {
 	t.Helper()
 	uid, _ := me(t)
 	cat := catalog()
@@ -146,9 +146,13 @@ func walkBoxWith(t *testing.T, natives *service.Natives, runs *walkRuns) (sock s
 	maps.Copy(decoders, service.NativeDecoders(cat))
 	state := t.TempDir()
 	logs = &lockedBuffer{}
-	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(uid, "test"),
+	cfg := &service.Config{Admission: local.NewAdmission(uid, "test"),
 		Reads: newStatusDeps("", state, testOwners(t)), Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
-		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))})
+		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))}
+	for _, change := range with {
+		change(cfg)
+	}
+	srv, err := service.NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,4 +586,61 @@ func logValue(name string) string {
 		return strconv.Quote(name)
 	}
 	return name
+}
+
+// A paused device's screen verb is refused at admission with the resume line, and its handler never runs; down still reaches
+// its handler. The gate is the server's own (serveCall), so a verb added later is held to it without a line of its own.
+func TestAPausedDeviceIsRefusedAtAdmission(t *testing.T) {
+	t.Parallel()
+	ran := make(chan string, 4)
+	natives := stubbed(productionNatives(t), func(_ context.Context, req *service.Request) (service.Reply, error) {
+		ran <- string(req.Verb)
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	gate := &service.PauseGate{Paused: func(_ context.Context, device string) (bool, error) { return device == "d1", nil }}
+	sock, _ := walkBoxWith(t, natives, &walkRuns{}, func(c *service.Config) { c.Pause = gate })
+	r := callNative(t, sock, "tap")
+	if r.exit == nil || r.exit.Error == nil || !strings.Contains(r.exit.Error.Message, "d1 is paused") ||
+		!strings.Contains(r.exit.Error.Message, "nothing was done") {
+		t.Fatalf("tap on a paused device: %+v", r.exit)
+	}
+	if !strings.Contains(string(r.exit.Error.Data), "device resume") {
+		t.Errorf("the refusal names no resume: %s", r.exit.Error.Data)
+	}
+	if r := callNative(t, sock, "down"); r.exit == nil || r.exit.Error != nil {
+		t.Fatalf("down on a paused device: %+v", r.exit)
+	}
+	if got := <-ran; got != "down" {
+		t.Fatalf("the first handler that ran was %s, not down", got)
+	}
+}
+
+// A pause that ends between a call's admission and its turn (the call waited for its slot or for the device) still refuses it:
+// the gate is asked again at the turn, and a pause forgets what the gate knew, so the second answer is the host's.
+func TestACallPausedWhileItWaitedIsRefusedAtItsTurn(t *testing.T) {
+	t.Parallel()
+	ran := make(chan string, 4)
+	natives := stubbed(productionNatives(t), func(_ context.Context, req *service.Request) (service.Reply, error) {
+		ran <- string(req.Verb)
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	var asked atomic.Int32
+	gate := &service.PauseGate{}
+	gate.Paused = func(_ context.Context, device string) (bool, error) {
+		if asked.Add(1) == 1 { // at admission: running, and a pause of d1 ends before the call's turn
+			gate.Forget(device)
+			return false, nil
+		}
+		return true, nil
+	}
+	sock, _ := walkBoxWith(t, natives, &walkRuns{}, func(c *service.Config) { c.Pause = gate })
+	r := callNative(t, sock, "tap")
+	if r.exit == nil || r.exit.Error == nil || !strings.Contains(r.exit.Error.Message, "d1 is paused") || asked.Load() != 2 {
+		t.Fatalf("a tap paused while it waited: %+v (asked %d)", r.exit, asked.Load())
+	}
+	select {
+	case verb := <-ran:
+		t.Fatalf("%s ran on a paused device", verb)
+	default:
+	}
 }
