@@ -5,7 +5,6 @@ needed); the real x264 path is proved on a device.
 Run: python3 -m unittest canon/stack/tools/tests/test_record_stream.py"""
 import json
 import os
-import statistics
 import sys
 import tempfile
 import textwrap
@@ -159,17 +158,27 @@ class Stream(unittest.TestCase):
         self.assertEqual(written, [1_080_000_000] + [ns + round(REC.PACE_DELAY_S * 1e9) for ns in stamps[1:]])
 
     def test_each_frame_is_written_a_fixed_delay_after_it_was_presented(self):
-        """over real processes: never early, and not held for long. The exact write time of every frame is the virtual-clock test above;
-        here the arrival at the encoder also pays for the encoder's start and the box's scheduling, so the 1 s of room is the typical
-        frame's, and the slowest frame has 3 s (one took 1.167 s on a loaded box, against a bound of 1.12 s on every frame)."""
-        self.take(frames=60)
+        """over real processes: never early, and never held longer than the delay. The exact write time of every frame is the virtual-clock
+        test above. Here the arrival at the encoder bounds it from below; from above, the hold is what the writer itself chose (its
+        sleeps: on a starved box every frame is already late, and none is held). The arrival also pays for the encoder process's start
+        and its reads of the pipe: on a loaded check runner the median frame arrived 1.2-1.9 s after its present (12-10), so no wall
+        bound on arrival tells a held frame from a busy box."""
+        held, sleep = [], REC.time.sleep
+
+        def feed_sleep(seconds: float) -> None:
+            if sys._getframe(1).f_code.co_name == '_feed':   # noqa: SLF001 - the writer's own holds, not the reader's polls
+                held.append(seconds)
+            sleep(seconds)
+        clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith('__')})
+        clock.sleep = feed_sleep
+        with mock.patch.object(REC, 'time', clock):
+            self.take(frames=60)
         rows = [r for r in json.loads((self.out / 'frames.json').read_text())['frames'] if not r.get('before_start')]
         arrive = [float(x) for x in (self.out / 'arrivals.txt').read_text().split()][1:]
         self.assertEqual(len(rows), len(arrive))
         lags = [a - r['present_ns'] / 1e9 for a, r in zip(arrive, rows)]
         self.assertGreater(min(lags), REC.PACE_DELAY_S - 0.01)   # never early: the delay is what keeps a burst's spacing
-        self.assertLess(statistics.median(lags), REC.PACE_DELAY_S + 1.0)
-        self.assertLess(max(lags), REC.PACE_DELAY_S + 3.0)
+        self.assertLessEqual(max(held, default=0), REC.PACE_DELAY_S)   # never held past it: a later frame is written at once
 
     def test_released_only_when_asked_and_counted_against_max_mb_when_not(self):
         summ = self.take(frames=30, release=False)
