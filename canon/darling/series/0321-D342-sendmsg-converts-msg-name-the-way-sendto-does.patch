@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 14:49:58 +0000
+Subject: [PATCH] fix(xnu-emulation): sendmsg converts msg_name the way sendto
+ does (D342)
+
+What: sendmsg passes msg_name through sockaddr_fixup_from_bsd(), as sendto does: an AF_UNIX path is expanded below the
+prefix (or refused with ENAMETOOLONG when it does not fit), any non-zero length is checked as XNU's getsockaddr()
+checks it, and the Linux msg_namelen is the converted length. A NULL msg_name means no address whatever
+msg_namelen says, as in XNU. A msg_name with msg_namelen 0 stays "no address" as before (XNU answers EINVAL), so callers
+that leave a buffer in msg_name on a connected socket keep working.
+
+Why: sendmsg copied msg_name into a stack buffer of msg_namelen bytes and only swapped the family. An AF_UNIX datagram
+sent with sendmsg therefore went to the unexpanded path while sendto, bind and connect use the expanded one; a huge
+msg_namelen overflowed the stack (the caller's own process crashes); and a NULL msg_name with a non-zero msg_namelen left
+the Linux msg_name unset while passing the length on.
+
+Evidence: host test run_sendmsg_name_test.sh cuts the real sys_sendmsg_nocancel(), sockaddr_fixup_size_from_bsd() and
+sockaddr_fixup_from_bsd() from the tree and captures the Linux sendmsg call. Before (D341), 2 runs: FAIL, 6 checks (the
+AF_UNIX path is not expanded; a path too long after the prefix is sent; NULL msg_name keeps msg_namelen 16; names of 1
+and 2 bytes are sent; msg_namelen 0x7fffffff crashes with SIGSEGV). After, 2 runs: PASS. Removing the NULL check, the error return or the int clamp fails it.
+
+---
+ .../src/xnu_syscall/bsd/impl/network/sendmsg.c | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+index 964cca8..7b5850f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -42,19 +42,25 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ 	struct linux_cmsghdr* lchdr = NULL;
+ 	struct bsd_sockaddr* xname;
+ 
++	// As sendto: the address goes through the same conversion (an AF_UNIX path is expanded below the prefix, the length
++	// is checked). XNU ignores msg_namelen when msg_name is NULL. A msg_name with msg_namelen 0 stays "no address" as
++	// before (XNU answers EINVAL), so callers that leave a buffer in msg_name on a connected socket keep working.
+ 	if (msg->msg_name != NULL && msg->msg_namelen > 0)
+ 	{
+-		struct sockaddr_fixup* saddr = __builtin_alloca(msg->msg_namelen);
+-		memcpy(saddr, msg->msg_name, msg->msg_namelen);
+-		saddr->linux_family = sfamily_bsd_to_linux(saddr->bsd_family);
++		// the conversion answers ENAMETOOLONG above 255 bytes (SOCK_MAXADDRLEN); 256 keeps a huge length an int above it
++		int namelen = msg->msg_namelen > 256 ? 256 : (int) msg->msg_namelen;
++		struct sockaddr_fixup* saddr = __builtin_alloca(sockaddr_fixup_size_from_bsd(msg->msg_name, namelen));
++		ret = sockaddr_fixup_from_bsd(saddr, msg->msg_name, namelen);
++		if (ret < 0)
++			return ret;
+ 		lmsg.msg_name = saddr;
++		lmsg.msg_namelen = ret;
+ 	}
+-	else if (msg->msg_namelen == 0)
++	else
+ 	{
+ 		lmsg.msg_name = NULL;
++		lmsg.msg_namelen = 0;
+ 	}
+-
+-	lmsg.msg_namelen = msg->msg_namelen;
+ 	lmsg.msg_iov = msg->msg_iov;
+ 	lmsg.msg_iovlen = msg->msg_iovlen;
+ 
+-- 
+2.43.0
+
