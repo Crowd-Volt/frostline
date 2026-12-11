@@ -214,12 +214,16 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 		asked    int
 	}{
 		// Every present starts the quiet time again, so the count is read past the last one.
-		"still presenting": {presents: 12, asked: 12},
+		"still presenting": {presents: 60, asked: 60},
 		"just drawn":       {presents: 1, asked: 2},
 		// Quiet for an hour already: the one read of the count before the wait is all.
 		"long still": {presents: 1, changed: &long, asked: 1},
 	} {
 		b := newBox(t)
+		// At back's own lengths. Hurried fifty times, its 3 s cap was 60 ms of wall clock, and a loaded runner fitted only 3-11 of
+		// the 12 reads in it (12-11: 1/30 at 20 % of a CPU, 6/30 at 5 %). Unhurried, the presents must outlast one 400 ms quiet
+		// window, or a wait that ignored them would pass: 60 last until ~0.88 s (at 5 % too), inside the 3 s cap.
+		b.realTime = true
 		b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}, presents: tc.presents, changed: tc.changed}
 		if got := b.run("one", "key", "back", "--no-settle"); got.outcome.Code != 0 {
 			t.Fatalf("%s: %s", name, got.raw)
