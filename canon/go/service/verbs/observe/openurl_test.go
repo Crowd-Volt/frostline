@@ -107,13 +107,14 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string
 
 // netRig is what the two verbs run against: the device the first open gets, the device a switch to Safari leaves up, the host's files.
 type netRig struct {
-	stdin   io.Reader
-	first   *fakeDevice
-	second  *fakeDevice
-	facts   *fakeFacts
-	browser *fakeBrowser
-	clock   *fakeClock
-	opened  int
+	stdin     io.Reader
+	first     *fakeDevice
+	second    *fakeDevice
+	facts     *fakeFacts
+	browser   *fakeBrowser
+	clock     *fakeClock
+	openTakes time.Duration // how far opening the device moves the clock
+	opened    int
 }
 
 func newRig(first *fakeDevice) *netRig {
@@ -157,6 +158,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser,
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
+			r.clock.now = r.clock.now.Add(r.openTakes)
 			if r.opened > 1 && r.second != nil {
 				r.second.clock = r.clock
 				return r.second, nil

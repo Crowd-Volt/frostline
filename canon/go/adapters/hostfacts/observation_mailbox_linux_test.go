@@ -7,12 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"frostline/adapters/ax"
 	"frostline/adapters/guest"
@@ -348,5 +350,67 @@ func TestForgottenCommandLeavesNoTextAndRunsNothingLate(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(folder, "frostline-text-*-2.*"))
 	if len(left) != 0 {
 		t.Fatalf("files of the forgotten claimed command stayed: %v", left)
+	}
+
+	// claimed and answered in time: the answer (the clipboard's text) does not stay either
+	answered := filepath.Join(folder, "frostline-text-cmd-3")
+	go func() {
+		for range 500 {
+			if os.Rename(answered+".txt", answered+".taken") == nil {
+				_ = os.WriteFile(filepath.Join(folder, "frostline-text-result-3.json"), []byte(`{"status":"ok","text":"s3cret"}`), 0o600)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	if reply, err := mailbox.Exchange(context.Background(), "pasteboard-read", "1", 2*time.Second, true); err != nil ||
+		!strings.Contains(string(reply), "s3cret") {
+		t.Fatalf("an answered command: %s, %v", reply, err)
+	}
+	if left, _ = filepath.Glob(filepath.Join(folder, "frostline-text-*-3.*")); len(left) != 0 {
+		t.Fatalf("files of the answered command stayed: %v", left)
+	}
+	if left, _ = filepath.Glob(filepath.Join(folder, ".frostline-text-*")); len(left) != 0 {
+		t.Fatalf("a staging file (the swapped-out text) stayed: %v", left)
+	}
+}
+
+// forget removes a claimed command's claim before its answer: the observer takes back an answer it renamed in
+// once the claim is gone, so with the answer removed first, one renamed in between would see its claim and stay.
+func TestForgetRemovesTheClaimBeforeTheAnswer(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	watch, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
+	if err != nil {
+		t.Skipf("no inotify here: %v", err)
+	}
+	defer func() { _ = syscall.Close(watch) }()
+	if _, err = syscall.InotifyAddWatch(watch, folder, syscall.IN_DELETE); err != nil {
+		t.Fatal(err)
+	}
+	claimed := filepath.Join(folder, "frostline-text-cmd-1")
+	go func() {
+		for range 500 {
+			if os.Rename(claimed+".txt", claimed+".taken") == nil {
+				_ = os.WriteFile(filepath.Join(folder, "frostline-text-result-1.json"), []byte(`{"status":"ok","text":"s3cret"}`), 0o600)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	if _, err = mailbox.Exchange(context.Background(), "pasteboard-read", "1", 2*time.Second, true); err != nil {
+		t.Fatalf("an answered command: %v", err)
+	}
+	var removed []string
+	buf := make([]byte, 64<<10)
+	n, _ := syscall.Read(watch, buf)
+	for off := 0; n > 0 && off+syscall.SizeofInotifyEvent <= n; {
+		event := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[off])) //nolint:gosec // the kernel's event layout
+		name := buf[off+syscall.SizeofInotifyEvent : off+syscall.SizeofInotifyEvent+int(event.Len)]
+		removed = append(removed, strings.TrimRight(string(name), "\x00"))
+		off += syscall.SizeofInotifyEvent + int(event.Len)
+	}
+	claim, answer := slices.Index(removed, "frostline-text-cmd-1.taken"), slices.Index(removed, "frostline-text-result-1.json")
+	if claim < 0 || answer < 0 || claim > answer {
+		t.Fatalf("forget removed %v: the claim must go before the answer", removed)
 	}
 }

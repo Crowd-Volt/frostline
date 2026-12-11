@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -92,18 +93,16 @@ func (v *Verbs) clipboard(ctx context.Context, c *service.Request) (service.Repl
 	if !ok {
 		return r.failed(fail("usage", "invalid device clipboard arguments")), nil
 	}
-	// the first line is the wall-clock millisecond after which the observer drops the command
-	deadline := strconv.FormatInt(r.clock.Now().Add(clipboardExpiry).UnixMilli(), 10)
-	verb, argument, text := "pasteboard-read", deadline, ""
+	verb, argument, text := "pasteboard-read", "", ""
 	if args.Set != nil {
 		var f *service.Failure
 		if text, f = clipboardText(*args.Set, c.Stdin); f != nil {
 			return r.failed(f), nil
 		}
-		verb, argument = "pasteboard-write", deadline+"\n"+strconv.Itoa(len(text))+"\n"+text // the observer refuses a command cut short
+		verb, argument = "pasteboard-write", strconv.Itoa(len(text))+"\n"+text // the observer refuses a command cut short
 	}
 	var answer clipboardAnswer
-	if reply, done := v.askObserver(ctx, c, r, "device clipboard", verb, argument, &answer); done {
+	if reply, done := v.askObserver(ctx, c, r, "device clipboard", verb, argument, true, &answer); done {
 		return reply, nil
 	}
 	out := newObject().set("ok", true)
@@ -127,7 +126,7 @@ func (v *Verbs) shake(ctx context.Context, c *service.Request) (service.Reply, e
 		Status string `json:"status"`
 		Route  string `json:"route"`
 	}
-	if reply, done := v.askObserver(ctx, c, r, "device shake", "shake", "", &answer); done {
+	if reply, done := v.askObserver(ctx, c, r, "device shake", "shake", "", false, &answer); done {
 		return reply, nil
 	}
 	route, _ := guestText(&answer.Route, 64)
@@ -135,8 +134,12 @@ func (v *Verbs) shake(ctx context.Context, c *service.Request) (service.Reply, e
 }
 
 // askObserver sends one command to the app's observer and decodes its answer into into. done is true when the call is over:
-// the reply then says why (no device, an app that exited, an observer that did not answer or did not run the command).
-func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, name, verb, argument string, into any) (service.Reply, bool) {
+// the reply then says why (no device, an app that exited, an observer that did not answer or did not run the command). An
+// expiring command's first line is the wall-clock millisecond after which the observer drops it, counted from once the device
+// is open, so opening it does not use up the observer's time.
+func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, name, verb, argument string, expiring bool,
+	into any,
+) (service.Reply, bool) {
 	device, refused, ok := v.openedURL(ctx, c, r, name)
 	if !ok {
 		return refused, true
@@ -146,12 +149,20 @@ func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, nam
 		session := device.Session()
 		return r.failed(urlAppGone(&session)), true
 	}
+	if expiring {
+		deadline := strconv.FormatInt(r.clock.Now().Add(clipboardExpiry).UnixMilli(), 10)
+		if argument != "" {
+			deadline += "\n"
+		}
+		argument = deadline + argument
+	}
 	reply, err := device.Ask(ctx, verb, argument, toolWait, true) // forget: the clipboard's text does not stay in the device's folder
 	if err != nil {
-		return r.failed(readFailure(err)), true
+		return r.failed(expiringFailure(err, name, expiring)), true
 	}
 	var status struct {
 		Status string `json:"status"`
+		Ran    bool   `json:"ran"`
 	}
 	if json.Unmarshal(reply, &status) != nil || json.Unmarshal(reply, into) != nil {
 		return r.failed(fail("unsupported", "The app's observer did not answer "+name+".").With("next", encode(oldKitNext))), true
@@ -160,6 +171,13 @@ func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, nam
 	case "ok":
 	case "unsupported":
 		return r.failed(fail("unsupported", "This iOS runtime's UIKit has no entry for "+name+".")), true
+	case "expired": // the main thread was busy past the deadline; the answer carries no text
+		if status.Ran {
+			return r.failed(fail("timeout", "The app's main thread finished "+name+" after its deadline, so its answer was dropped; it may "+
+				"have taken effect.").With("next", encode("frostline wait --still   (then try again)"))), true
+		}
+		return r.failed(fail("timeout", "The app's main thread took "+name+" after its deadline; nothing was done.").
+			With("next", encode("frostline wait --still   (then try again)"))), true
 	case "length-mismatch":
 		return r.failed(fail("device-failed", "The app's observer received the text cut short; nothing was put on the clipboard.")), true
 	default:
@@ -169,6 +187,23 @@ func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, nam
 		return r.failed(readFailure(err)), true
 	}
 	return service.Reply{}, false
+}
+
+// expiringFailure is readFailure, but a stalled expiring command says what became of it: one the main thread had not started
+// is dropped once the claim goes, and one it had started may still take effect.
+func expiringFailure(err error, name string, expiring bool) *service.Failure {
+	var read *ports.ReadError
+	if !expiring || !errors.As(err, &read) || read == nil || read.Kind != ports.ReadStalled || read.State == "no-pickup" {
+		return readFailure(err)
+	}
+	f := stallFailure(read)
+	if read.State == "queued" || read.State == "blocked" {
+		f.Message = "The app's main thread did not start " + name + " in time (busy or blocked); it is dropped, and nothing was done."
+	} else {
+		f.Message = "The app's main thread started " + name + " but did not finish in time; it may have taken effect."
+	}
+	f.Set("next", encode("frostline wait --still   (then try again)"))
+	return f
 }
 
 // guestText is text the app wrote, cut to at most limit bytes on a character boundary (the observer cuts it already; a guest
@@ -226,11 +261,12 @@ func clipboardHuman(reply *object) string {
 	return text
 }
 
-// printable is text with its control characters, all but newline and tab, written as \u escapes.
+// printable is text with its control characters, all but newline and tab, and its bidirectional controls (which reorder what
+// a terminal shows) written as \u escapes.
 func printable(text string) string {
 	var b strings.Builder
 	for _, r := range text {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
 			b.WriteString(fmt.Sprintf("\\u%04x", r))
 			continue
 		}

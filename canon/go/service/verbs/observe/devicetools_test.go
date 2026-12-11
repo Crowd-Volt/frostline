@@ -4,6 +4,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/ports"
 )
@@ -134,6 +135,12 @@ func TestClipboardReadPrintsTheTextToAPerson(t *testing.T) {
 			"xy\n(cut at 64 KiB of 70000 bytes)\n"},
 		"image only": {`{"status":"ok","text":null,"types":["public.png"],"has_images":true}`, "✓ device clipboard holds no text (types: public.png)\n"},
 		"empty":      {`{"status":"ok","text":null,"types":[]}`, "✓ device clipboard is empty\n"},
+		// an 8-bit CSI, a carriage return and a right-to-left override cannot move or reorder the terminal either
+		"c1":  {`{"status":"ok","text":"a\u009b2Jb","text_bytes":5,"truncated":false,"types":[]}`, "a\\u009b2Jb\n"},
+		"cr":  {`{"status":"ok","text":"paid\rDUE","text_bytes":8,"truncated":false,"types":[]}`, "paid\\u000dDUE\n"},
+		"rlo": {`{"status":"ok","text":"a\u202eb","text_bytes":5,"truncated":false,"types":[]}`, "a\\u202eb\n"},
+		"type names": {`{"status":"ok","text":null,"types":["public.\u001b[2Jpng"],"has_images":true}`,
+			"✓ device clipboard holds no text (types: public.\\u001b[2Jpng)\n"},
 	}
 	for name, c := range cases {
 		if got := newRig(toolDevice(map[string]string{"pasteboard-read": c.answer})).serveHuman(t, "device clipboard", `{}`); got != c.want {
@@ -143,6 +150,55 @@ func TestClipboardReadPrintsTheTextToAPerson(t *testing.T) {
 	set := toolDevice(map[string]string{"pasteboard-write": `{"status":"ok","change_count":2}`})
 	if got := newRig(set).serveHuman(t, "device clipboard", `{"set":"hidden"}`); got != "✓ device clipboard\n" {
 		t.Fatalf("a set printed %q: it never repeats the text", got)
+	}
+}
+
+// The observer's time for a clipboard command counts from once the device is open: opening it does not use it up.
+func TestClipboardDeadlineCountsFromTheOpenDevice(t *testing.T) {
+	t.Parallel()
+	device := toolDevice(map[string]string{"pasteboard-read": `{"status":"ok","text":"x","types":[]}`})
+	rig := newRig(device)
+	rig.openTakes = 3 * time.Second
+	rig.serve(t, "device clipboard", `{}`)
+	if len(device.asked) != 1 || device.asked[0] != "pasteboard-read 1010000" { // opened at 1003 s, plus clipboardExpiry
+		t.Fatalf("asked %q", device.asked)
+	}
+}
+
+// A clipboard command the app's main thread took after its deadline says so, never that the observer is not running, and
+// whether it may have taken effect.
+func TestLateClipboardCommandSaysItExpired(t *testing.T) {
+	t.Parallel()
+	read := toolDevice(map[string]string{"pasteboard-read": `{"n":1,"status":"expired","ran":false}`})
+	got := newRig(read).serve(t, "device clipboard", `{}`)
+	if got.flag("ok") || got.str("error") != "timeout" || !strings.Contains(got.str("message"), "nothing was done") ||
+		got.body["text"] != nil || !strings.Contains(got.str("next"), "try again") {
+		t.Fatalf("an expired read: %s", got.stdout)
+	}
+	set := toolDevice(map[string]string{"pasteboard-write": `{"n":1,"status":"expired","ran":true}`})
+	got = newRig(set).serve(t, "device clipboard", `{"set":"hidden"}`)
+	if got.flag("ok") || got.str("error") != "timeout" || !strings.Contains(got.str("message"), "may have taken effect") ||
+		strings.Contains(got.stdout, "hidden") {
+		t.Fatalf("a set that ran late: %s", got.stdout)
+	}
+}
+
+// A clipboard command the main thread had not finished when the core stopped waiting says what became of it.
+func TestStalledClipboardCommandSaysWhatBecameOfIt(t *testing.T) {
+	t.Parallel()
+	for state, want := range map[string]string{"walking": "may have taken effect", "queued": "nothing was done", "blocked": "nothing was done",
+		"no-pickup": "not running"} {
+		device := toolDevice(nil)
+		device.askErr = &ports.ReadError{Kind: ports.ReadStalled, State: state, WaitedMS: 8000}
+		got := newRig(device).serve(t, "device clipboard", `{"set":"hidden"}`)
+		if got.flag("ok") || got.str("error") != "timeout" || !strings.Contains(got.str("message"), want) || got.str("read_state") != state {
+			t.Errorf("%s: %s", state, got.stdout)
+		}
+	}
+	shake := toolDevice(nil) // not an expiring command: the read's own wording
+	shake.askErr = &ports.ReadError{Kind: ports.ReadStalled, State: "walking", WaitedMS: 8000}
+	if got := newRig(shake).serve(t, "device shake", `{}`); strings.Contains(got.str("message"), "taken effect") {
+		t.Fatalf("a shake: %s", got.stdout)
 	}
 }
 

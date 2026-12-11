@@ -62,6 +62,44 @@ func TestPublishWritesWholeAndRefusesATakenName(t *testing.T) {
 	}
 }
 
+func TestSwapReplacesOnlyANameThatIsThere(t *testing.T) {
+	dir, folder := openTemp(t)
+	ctx := context.Background()
+	name := filepath.Join(folder, "frostline-text-cmd-1.txt")
+	if swapped, err := dir.Swap(ctx, "frostline-text-cmd-1.txt", []byte("expired\n")); swapped || err != nil {
+		t.Fatalf("a missing name: swapped %v, %v", swapped, err)
+	}
+	if entries, _ := os.ReadDir(folder); len(entries) != 0 {
+		t.Fatalf("a swap of a missing name made it or left its staging file: %v", entries)
+	}
+	if err := os.WriteFile(name, []byte("pasteboard-write\ns3cret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if swapped, err := dir.Swap(ctx, "frostline-text-cmd-1.txt", []byte("expired\n")); !swapped || err != nil {
+		t.Fatalf("a name that is there: swapped %v, %v", swapped, err)
+	}
+	if got, _ := os.ReadFile(name); string(got) != "expired\n" { //nolint:gosec // a test folder
+		t.Fatalf("swapped in %q", got)
+	}
+	if entries, _ := os.ReadDir(folder); len(entries) != 1 {
+		t.Fatalf("the replaced file (its text) stayed: %v", entries)
+	}
+	// a link in the name's place is replaced, never written through
+	target := filepath.Join(t.TempDir(), "outside")
+	if err := os.Symlink(target, filepath.Join(folder, "frostline-text-cmd-2.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if swapped, err := dir.Swap(ctx, "frostline-text-cmd-2.txt", []byte("x")); !swapped || err != nil {
+		t.Fatalf("a link: swapped %v, %v", swapped, err)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("swap wrote through a link")
+	}
+	if _, err := dir.Swap(ctx, "../x", nil); !errors.Is(err, ErrEscape) {
+		t.Fatalf("an escaping name: %v", err)
+	}
+}
+
 func TestExistsSeesLinksAndNeverFollowsThem(t *testing.T) {
 	dir, folder := openTemp(t)
 	ctx := context.Background()

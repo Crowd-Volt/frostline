@@ -34,27 +34,9 @@ func (d *Directory) Publish(ctx context.Context, name string, body []byte) error
 	if err != nil {
 		return fmt.Errorf("access guest directory descriptor: %w", err)
 	}
-	stage := ".frostline-text-" + rand.Text()
-	path, err := syscall.BytePtrFromString(stage)
+	stage, err := d.stage(conn, body)
 	if err != nil {
-		return ErrEscape
-	}
-	var fd int
-	var openErr error
-	if ctlErr := conn.Control(func(dir uintptr) {
-		fd, openErr = openat2(int(dir), path, openHow{flags: syscall.O_WRONLY | syscall.O_CREAT | syscall.O_EXCL | syscall.O_CLOEXEC,
-			mode: 0o600, resolve: resolveGuest})
-	}); ctlErr != nil {
-		return fmt.Errorf("access guest directory descriptor: %w", ctlErr)
-	}
-	if openErr != nil {
-		return fmt.Errorf("stage guest file: %w", openErr)
-	}
-	staged := os.NewFile(uintptr(fd), stage)
-	_, writeErr := staged.Write(body)
-	if closeErr := errors.Join(writeErr, staged.Close()); closeErr != nil {
-		d.unlinkStage(conn, stage)
-		return fmt.Errorf("stage guest file: %w", closeErr)
+		return err
 	}
 	var renameErr error
 	if ctlErr := conn.Control(func(dir uintptr) {
@@ -71,6 +53,67 @@ func (d *Directory) Publish(ctx context.Context, name string, body []byte) error
 		return fmt.Errorf("publish guest file: %w", renameErr)
 	}
 	return nil
+}
+
+// Swap puts body under name only while name is there, in one step (RENAME_EXCHANGE): the name is never missing in between,
+// so an observer claiming names in order sees no gap, and a name it already claimed (renamed away) is not made again. It
+// says whether name was there; the file it replaced is removed.
+func (d *Directory) Swap(ctx context.Context, name string, body []byte) (bool, error) {
+	if !validName(name) || !utf8.Valid(body) || len(body) > MaxPublishBytes {
+		return false, ErrEscape
+	}
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("swap guest file: %w", err)
+	}
+	conn, err := d.file.SyscallConn()
+	if err != nil {
+		return false, fmt.Errorf("access guest directory descriptor: %w", err)
+	}
+	stage, err := d.stage(conn, body)
+	if err != nil {
+		return false, err
+	}
+	defer d.unlinkStage(conn, stage) // after the exchange it holds what name held
+	var swapErr error
+	if ctlErr := conn.Control(func(dir uintptr) {
+		swapErr = unix.Renameat2(int(dir), stage, int(dir), name, unix.RENAME_EXCHANGE)
+	}); ctlErr != nil {
+		return false, fmt.Errorf("access guest directory descriptor: %w", ctlErr)
+	}
+	switch {
+	case swapErr == nil:
+		return true, nil
+	case errors.Is(swapErr, syscall.ENOENT):
+		return false, nil
+	}
+	return false, fmt.Errorf("swap guest file: %w", swapErr)
+}
+
+// stage writes body under a private random name made without following links, and returns the name.
+func (d *Directory) stage(conn syscall.RawConn, body []byte) (string, error) {
+	stage := ".frostline-text-" + rand.Text()
+	path, err := syscall.BytePtrFromString(stage)
+	if err != nil {
+		return "", ErrEscape
+	}
+	var fd int
+	var openErr error
+	if ctlErr := conn.Control(func(dir uintptr) {
+		fd, openErr = openat2(int(dir), path, openHow{flags: syscall.O_WRONLY | syscall.O_CREAT | syscall.O_EXCL | syscall.O_CLOEXEC,
+			mode: 0o600, resolve: resolveGuest})
+	}); ctlErr != nil {
+		return "", fmt.Errorf("access guest directory descriptor: %w", ctlErr)
+	}
+	if openErr != nil {
+		return "", fmt.Errorf("stage guest file: %w", openErr)
+	}
+	staged := os.NewFile(uintptr(fd), stage)
+	_, writeErr := staged.Write(body)
+	if closeErr := errors.Join(writeErr, staged.Close()); closeErr != nil {
+		d.unlinkStage(conn, stage)
+		return "", fmt.Errorf("stage guest file: %w", closeErr)
+	}
+	return stage, nil
 }
 
 func (d *Directory) unlinkStage(conn syscall.RawConn, stage string) {

@@ -93,8 +93,9 @@ func (m *Mailbox) Command(ctx context.Context, verb, argument string, wait time.
 	return m.Exchange(ctx, verb, argument, wait, false)
 }
 
-// Exchange is Command; with forget the command and its result are removed once the wait ends, however it ends, so what a
-// reply says (a field's text) does not stay in the guest's folder.
+// Exchange is Command; with forget the command and its result are removed once the wait ends, however it ends. An answer the
+// observer writes after that stays in the guest's folder, unless the command is one the observer writes through its claim
+// check (a clipboard command); the command's own text never stays, since the observer empties the claim once it has read it.
 func (m *Mailbox) Exchange(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
 	watch, err := m.Dir.Watch()
 	if err != nil {
@@ -150,16 +151,18 @@ func (m *Mailbox) HostedCommand(ctx context.Context, pid int, verb, argument str
 
 // forget removes command n and its result. An unclaimed command is not removed but made inert: the observer claims commands
 // strictly in order, so a missing number would stall its channel, and the command's text (a clipboard's, a field's) must not
-// stay behind or be run once the caller has given up. It becomes "expired", which the observer drops unanswered. A claimed
-// command's files go; the observer runs nothing and writes no answer for a command whose claim is gone.
+// stay behind or be run once the caller has given up. It is swapped for "expired" in one step, which the observer drops
+// unanswered; a command the observer claims meanwhile is not made again. A claimed command's files go. What the observer
+// does with a claimed command depends on the command: a clipboard command is dropped once its claim is gone or its deadline
+// has passed, but any other (typing among them) runs once it has been picked up.
 func (m *Mailbox) forget(ctx context.Context, n int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	cmd := textName("cmd", n, ".txt")
-	if err := m.Dir.Unlink(ctx, cmd); err == nil { // it was there, unclaimed (Remove would not say)
-		_ = m.Dir.Publish(ctx, cmd, []byte(ExpiredVerb+"\n"))
+	if swapped, _ := m.Dir.Swap(ctx, textName("cmd", n, ".txt"), []byte(ExpiredVerb+"\n")); swapped {
 		return
 	}
+	// The claim goes before the answer: the observer removes an answer it renamed in once its claim is gone, so an answer
+	// written after the claim's removal is taken back, and one written before it is removed here.
 	for _, name := range []string{textName("cmd", n, ".taken"), textName("cmd", n, ".started"), textName("result", n, ".json")} {
 		_ = m.Dir.Remove(ctx, name)
 	}
