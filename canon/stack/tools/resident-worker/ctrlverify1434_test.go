@@ -256,17 +256,35 @@ func TestACorruptedPageIsRepairedWhileWaiting(t *testing.T) {
 	dh := startDisplayHost(t, f.frames, 402*874*4)
 	dh.silent.Store(true)
 	p := capParams(t, f, 2000)
+	corrupted := make(chan string, 1)
 	go func() {
-		time.Sleep(60 * time.Millisecond)
+		// the guest corrupts the request once the capture has made it: a fixed sleep could land first, and the guest would then
+		// create the page itself (the capture's create then finds it there: an `unavailable` answer, not the repair under test)
+		path := filepath.Join(f.frames, demandPage)
+		for end := time.Now().Add(time.Second); ; time.Sleep(2 * time.Millisecond) {
+			if b, err := os.ReadFile(path); err == nil && len(b) >= 32 && binary.LittleEndian.Uint64(b[8:]) != 0 {
+				break
+			}
+			if time.Now().After(end) {
+				corrupted <- "the capture made no request within 1 s"
+				dh.silent.Store(false)
+				return
+			}
+		}
 		page := make([]byte, 4096)
 		binary.LittleEndian.PutUint64(page[0:], uint64(demandMagic)|1<<32) // a valid magic, a want of 0, a wrong check
 		binary.LittleEndian.PutUint64(page[24:], 99)
-		_ = os.WriteFile(filepath.Join(f.frames, demandPage), page, 0o664)
+		err := os.WriteFile(path, page, 0o664)
 		dh.silent.Store(false)
+		corrupted <- fmt.Sprintf("corrupted at %s (write error %v)", time.Now().Format("15:04:05.000"), err)
 	}()
 	r, fd := captureCall(t, f, 2, p)
 	if fd < 0 {
-		t.Fatalf("the corrupted request was never repaired: %v", r)
+		// say what the fake DisplayHost and the page held, so a failure on a loaded runner names its cause
+		page, _ := os.ReadFile(filepath.Join(f.frames, demandPage))
+		served, rec, torn := servedOf(f.frames)
+		t.Fatalf("the corrupted request was never repaired: %v; at %s the page's words %x, served %d (record %v, torn %v), silent %v, %s",
+			r, time.Now().Format("15:04:05.000"), page[:min(len(page), 32)], served, rec, torn, dh.silent.Load(), <-corrupted)
 	}
 	_ = syscall.Close(fd)
 }
