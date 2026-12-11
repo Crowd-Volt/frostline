@@ -7,6 +7,14 @@
   python3 seal.py snapshot        keep the current recipe, receipt and both trees' git tree ids under receipts/
                                   (run before a reseal; seal then carries the validation runs over when nothing that
                                   ran changed)
+  python3 seal.py runtime-base DIR [SETUP]
+                                  write stack/runtime-base.json for the runtime `frostline setup` made in DIR (its
+                                  receipt.json must say complete); SETUP defaults to DIR.setup.json when that exists
+
+FROSTLINE_INFRA_ROOT (seal only): the folder the shared launch infrastructure is pinned from. Unset, it is the build lab's
+shared folder (the lab recipe). A build from the repository alone sets it to the provider tree's runtime/ folder: the
+same files from the tree, under the runner name the tree uses, and without the two lab-only files (LAB_ONLY), which no tree
+has. The kit builder reads the same variable for the helper folders it vendors (make_kit412.py V10).
 
 core.json is the recipe: the frostline-canon3 core (libsystem_kernel + darlingserver built from the canon3 Darling
 series), the canon3 provider/observer tree (every UI source the runner compiles), the lab runner entry points, the
@@ -25,15 +33,19 @@ STACK = Path(__file__).resolve().parent
 C = STACK.parent
 RECIPE = STACK / 'core.json'
 RECEIPT = STACK / 'receipt.json'
+LAUNCH = STACK / 'launch.sh'
 SNAPSHOTS = STACK / 'receipts'
 CORE = C / 'core/core.json'
 DARLING = C / 'darling'
 PROVIDER = C / 'frostline'
-SHARED = Path('/run/ios-linux-lab-1000/tool/fastloop-app5-taskBfix/runtime-verdict10')
-INFRASTRUCTURE = [
+LAB_SHARED = Path('/run/ios-linux-lab-1000/tool/fastloop-app5-taskBfix/runtime-verdict10')
+SHARED = Path(os.environ.get('FROSTLINE_INFRA_ROOT') or LAB_SHARED)
+# pinned only when the infrastructure is the lab's own folder: the lab's stage observer, and the admission helper that never
+# landed on main (root ruling 12-07; canon/ci/tests/test_no_incremental_admission.py), which no tree has
+LAB_ONLY = [] if os.environ.get('FROSTLINE_INFRA_ROOT') else [
     '/run/ios-linux-lab-1000/fastloop-fix1-stage/launch-observed-app5-3.py',
-    str(SHARED / 'demoapp-launch/run.py'),
-    str(SHARED / 'arm-workqueue/incremental_admission.py'),
+    str(SHARED / 'arm-workqueue/incremental_admission.py')]
+INFRASTRUCTURE = LAB_ONLY[:1] + [str(SHARED / 'demoapp-launch/run.py')] + LAB_ONLY[1:] + [   # the lab recipe's order
     str(SHARED / 'arm-workqueue/inputs.json'),
     str(SHARED / 'arm-cpu-query/workspace.py'),
     str(SHARED / 'arm-cpu-query/source_guard.py'),
@@ -378,6 +390,54 @@ def git(repo, *args):
     return subprocess.run(['git', *args], cwd=repo, capture_output=True, text=True, check=True, env=env).stdout.strip()
 
 
+def base_commit(repo):
+    """The commit a tree's series starts after: its `base` tag, else its one root commit. A tree from a release source
+    (one commit, or a base commit and the series on it) has no tag and needs none; two root commits are refused."""
+    tagged = subprocess.run(['git', 'rev-parse', '--verify', '-q', 'base^{commit}'], cwd=repo, capture_output=True, text=True)
+    if tagged.returncode == 0:
+        return tagged.stdout.strip()
+    roots = git(repo, 'rev-list', '--max-parents=0', 'HEAD').split()
+    if len(roots) != 1:
+        raise SystemExit('seal: %s has no base tag and %d root commits; tag its base' % (repo, len(roots)))
+    return roots[0]
+
+
+def tree_record(repo):
+    """a source tree's recipe entry: its head, tree id, base commit and the subjects of the series on that base"""
+    base = base_commit(repo)
+    return {'path': str(repo), 'head': git(repo, 'rev-parse', 'HEAD'), 'tree': git(repo, 'rev-parse', 'HEAD^{tree}'),
+            'base': base, 'series': git(repo, 'log', '--reverse', '--format=%s', base + '..HEAD').splitlines()}
+
+
+def launch_record():
+    """the lab launch script's entry. The lab must have it; a tree build (FROSTLINE_INFRA_ROOT) has none and seals
+    seal.py alone, and verify then refuses a launch.sh that appears."""
+    if not LAUNCH.is_file():
+        if not os.environ.get('FROSTLINE_INFRA_ROOT'):
+            raise SystemExit('seal: %s is missing; only a tree build (FROSTLINE_INFRA_ROOT) seals without it' % LAUNCH)
+        return {'command': None, 'sha256': None, 'seal_sha256': sha(STACK / 'seal.py')}
+    return {'command': str(STACK / 'launch.sh') + ' <N> [flow|session] [VARIANT] [CENSUS]', 'sha256': sha(LAUNCH),
+            'seal_sha256': sha(STACK / 'seal.py')}
+
+
+def runtime_base_config(runtime, setup=None):
+    """stack/runtime-base.json for a runtime folder `frostline setup` wrote: its receipt must be complete, and a setup
+    record, when there is one, must name that receipt."""
+    runtime = Path(runtime).resolve()
+    layer = json.loads((runtime / 'receipt.json').read_text())
+    if layer.get('complete') is not True:
+        raise SystemExit('seal: %s/receipt.json does not say complete' % runtime)
+    if setup is None and runtime.with_name(runtime.name + '.setup.json').is_file():
+        setup = runtime.with_name(runtime.name + '.setup.json')
+    cfg = {'path': str(runtime)}
+    if setup is not None:
+        setup = Path(setup).resolve()
+        if json.loads(setup.read_text()).get('receipt_sha256') != sha(runtime / 'receipt.json'):
+            raise SystemExit('seal: %s names another receipt than %s/receipt.json' % (setup, runtime))
+        cfg['setup'] = str(setup)
+    return cfg
+
+
 def _runtime_base():
     """canon4.8 H10 (lab 2 wave 1b P77 format): the sealed genuine RuntimeRoot base layer named by
     stack/runtime-base.json ({path, setup}); its receipt pins every entry against the full 23F77 manifest."""
@@ -440,18 +500,14 @@ def build():
                  'build_receipt': {'path': str(receipt), 'sha256': sha(receipt)},
                  'libsystem_kernel_sha256': core['build']['artifacts']['src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib']['sha256'],
                  'darlingserver_sha256': core['build']['artifacts']['src/external/darlingserver/darlingserver']['sha256']},
-        'darling_tree': {'path': str(DARLING), 'head': git(DARLING, 'rev-parse', 'HEAD'), 'tree': git(DARLING, 'rev-parse', 'HEAD^{tree}'),
-                         'base': git(DARLING, 'rev-parse', 'base'),
-                         'series': git(DARLING, 'log', '--reverse', '--format=%s', 'base..HEAD').splitlines()},
-        'provider_tree': {'path': str(PROVIDER), 'head': git(PROVIDER, 'rev-parse', 'HEAD'), 'tree': git(PROVIDER, 'rev-parse', 'HEAD^{tree}'),
-                          'base': git(PROVIDER, 'rev-parse', 'base'),
-                          'series': git(PROVIDER, 'log', '--reverse', '--format=%s', 'base..HEAD').splitlines()},
+        'darling_tree': tree_record(DARLING),
+        'provider_tree': tree_record(PROVIDER),
         'runner': _runner('run.py'),
         'runner_files': tree(STACK / 'runner'),
         'tools_files': tree(STACK / 'tools'),
         'harness_files': tree(STACK / 'harness'),   # canon4.11 H13: lab app fixtures (stack/harness)
-        'launch': {'command': str(STACK / 'launch.sh') + ' <N> [flow|session] [VARIANT] [CENSUS]', 'sha256': sha(STACK / 'launch.sh'),
-                   'seal_sha256': sha(STACK / 'seal.py')},
+        # the lab launch script is the lab's own; a tree without it seals seal.py alone (verify then refuses one that appears)
+        'launch': launch_record(),
         'additions': {'path': str(additions), 'receipt_sha256': sha(additions / 'receipt.json'), 'kind': added.get('kind'),
                       'resources': len(added.get('resources') or []), 'files': len(tree(additions)),
                       'use': 'gate closed (launch.sh VARIANT glassoff)'},
@@ -524,7 +580,10 @@ def verify():
         check(STACK / 'tools' / rel, digest)
     for rel, digest in recipe.get('harness_files', {}).items():   # canon4.11 H13
         check(STACK / 'harness' / rel, digest)
-    check(STACK / 'launch.sh', recipe['launch']['sha256'])
+    if recipe['launch'].get('sha256') is not None:
+        check(LAUNCH, recipe['launch']['sha256'])
+    elif LAUNCH.exists():
+        problems.append('not sealed: ' + str(LAUNCH))
     check(STACK / 'seal.py', recipe['launch']['seal_sha256'])
     check(Path(recipe['additions']['path']) / 'receipt.json', recipe['additions']['receipt_sha256'])
     if 'additions_glass' in recipe:
@@ -652,6 +711,11 @@ def main():
             helper.flush()
     if command == 'snapshot':
         snapshot()
+        return 0
+    if command == 'runtime-base' and len(sys.argv) in (3, 4):
+        cfg = runtime_base_config(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None)
+        (STACK / 'runtime-base.json').write_text(json.dumps(cfg) + '\n')
+        print('runtime-base', cfg['path'])
         return 0
     if command == 'attest':
         sealed = json.loads(RECEIPT.read_text())

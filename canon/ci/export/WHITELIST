@@ -35,12 +35,14 @@ canon/ci/tests/test_darling_timer_rearm.py
 canon/ci/tests/test_darling_vm_deallocate.py
 canon/ci/tests/test_export.py
 canon/ci/tests/test_kit_core_record.py
+canon/ci/tests/test_kit_no_apple_files.py
 canon/ci/tests/test_licence.py
 canon/ci/tests/test_live_time_page_capability.py
 canon/ci/tests/test_no_incremental_admission.py
 canon/ci/tests/test_normalize_headers.py
 canon/ci/tests/test_port_loc.py
 canon/ci/tests/test_port_loc_ledgers.py
+canon/ci/tests/test_public_bootstrap.py
 canon/ci/tests/test_pr_check.py
 canon/ci/tests/test_pr_check_budget.py
 canon/ci/tests/test_pr_check_go_gate.py
@@ -56,6 +58,9 @@ canon/ci/tests/test_workflows.py
 canon/remote/
 canon/extensions/rn/
 canon/darling/base.json
+# the base's 5-file o2 delta (Darling source: the fork + the runtime patch chains + this = the canon base tree fe09137b,
+# BOOTSTRAP-public.md section 2)
+canon/darling/base-o2-overrides.diff
 canon/darling/build_canon3.py
 canon/darling/darling_series.py
 canon/darling/export_split.sh
@@ -194,6 +199,9 @@ canon/stack/xct/
 # canon/valtools/common/scrub-words.json; FINDINGS-REVIEWED cannot accept a key
 canon/valtools/paritylab/app/
 runtime/arm-ca-fixture/
+# runtime/arm-bootstrap: the whole folder; the core build from the fork's pinned commit (the Darling chain in BOOTSTRAP-public.md) and
+# the closure helpers every kit vendors (infra/runtime-verdict10/arm-bootstrap)
+runtime/arm-bootstrap/
 # runtime/arm-cpu-query: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
 runtime/arm-cpu-query/
 # runtime/arm-display: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
@@ -201,12 +209,18 @@ runtime/arm-display/
 runtime/arm-dnssd/
 runtime/arm-frontboard-provider/
 runtime/arm-genuine-ca/
+# runtime/arm-hello: the whole folder; its 24 Darling patches and hello_build.py are steps of the Darling base replay
+# (BOOTSTRAP-public.md). It holds source only: no binary, no frozen tool copy and no observed/ (test_export_rules checks)
+runtime/arm-hello/
 runtime/arm-hid-delivery/
 # runtime/arm-inputs: only the extract verifier the kit ships (infra/runtime-verdict10/arm-inputs); acquire.py, the maintainers' one-time Mac export, stays private
 runtime/arm-inputs/verify_extract.py
 runtime/arm-iohid-transport/
 runtime/arm-keyboard-service/
 runtime/arm-uis-initialization/
+# runtime/arm-workqueue: the whole folder; every kit vendors it (infra/runtime-verdict10/arm-workqueue), and its patches/ are part
+# of the Darling base the core is built from
+runtime/arm-workqueue/
 # runtime/demoapp-launch: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
 runtime/demoapp-launch/
 runtime/linux-daemon-diag/
@@ -218,6 +232,8 @@ runtime/linux-webkit-bridge/
 runtime/linux-xpc-service/
 runtime/map-host/
 runtime/sim-framebuffer-stub/
+# runtime/ui-frame-probe: the whole folder; every kit vendors it (infra/runtime-verdict10/ui-frame-probe)
+runtime/ui-frame-probe/
 runtime/ui-runtime-inputs/
 runtime/indium-metal/msl/BUFFER-REFLECTION.md
 runtime/indium-metal/msl/MATH-AUDIT.md

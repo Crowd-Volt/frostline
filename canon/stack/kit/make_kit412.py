@@ -14,7 +14,9 @@ from pathlib import Path
 
 C = Path('/run/ios-linux-lab-1000/frostline-canon3')
 LABR = Path('/run/ios-linux-lab-1000')
-V10 = LABR / 'tool/fastloop-app5-taskBfix/runtime-verdict10'
+# the vendored launch infrastructure: the build lab's shared folder, or (FROSTLINE_INFRA_ROOT, as seal.py) the provider tree's
+# runtime/ folder for a build from the repository alone
+V10 = Path(os.environ.get('FROSTLINE_INFRA_ROOT') or LABR / 'tool/fastloop-app5-taskBfix/runtime-verdict10')
 # the build lab's work tree: the build runs as the lab's account, and its home holds the pinned inputs below (no account name in
 # the source, so the public tree reads the same files)
 LAB_WORK = Path(os.path.expanduser('~')) / 'work/ios-linux-lab'
@@ -81,6 +83,39 @@ def put(rel, src=None, text=None, mode=0o644):
         shutil.copyfile(src, d)
     os.chmod(d, mode)
     return d
+
+
+def apple_sourced(setup):
+    """the files setup/tools.json records as downloaded from apple.com: {'files': names under SETUP, 'sha256': digests}.
+    Apple's files never ship in a kit; `frostline setup` fetches each from Apple on the user's machine."""
+    from urllib.parse import urlsplit
+    tools = json.loads((setup / 'tools.json').read_text()) if (setup / 'tools.json').is_file() else {}
+    out = {'files': set(), 'sha256': set()}
+    for v in (tools.get('tools') or {}).values():
+        host = (urlsplit(str(v.get('url', ''))).hostname or '') if isinstance(v, dict) else ''
+        if host == 'apple.com' or host.endswith('.apple.com'):
+            if v.get('file'):
+                out['files'].add(str(v['file']))
+            if v.get('sha256'):
+                out['sha256'].add(str(v['sha256']))
+    return out
+
+
+def setup_kit_files(setup):
+    """(name under SETUP, path) of every setup file the kit carries: no byte code, no vendor tree, nothing from apple.com"""
+    apple = apple_sourced(setup)['files']
+    out = []
+    for p in sorted(setup.rglob('*')):
+        rel = p.relative_to(setup)
+        if p.is_file() and '__pycache__' not in rel.parts and 'vendor' not in rel.parts and str(rel) not in apple:
+            out.append((str(rel), p))
+    return out
+
+
+def apple_sourced_in_kit(files, apple):
+    """the staged kit files (name -> sha256) that are a file recorded as Apple's, by digest or by setup name"""
+    return sorted(n for n, h in files.items()
+                  if h in apple['sha256'] or (n.startswith('stack/setup/') and n[len('stack/setup/'):] in apple['files']))
 
 
 def stage_setup_vendor(setup, include_ipsw=False):
@@ -158,6 +193,16 @@ def put_runner_entrypoints():
     return entries
 
 
+def infra_root_problem(recipe, v10):
+    """None when the recipe sealed the infrastructure this build vendors (V10), else why not: a seal made with
+    FROSTLINE_INFRA_ROOT set and a build without it (or the reverse) would ship helpers the recipe never pinned."""
+    want = str(v10 / 'demoapp-launch/run.py')
+    if want in ((recipe.get('shared_infrastructure') or {}).get('files') or {}):
+        return None
+    return ('the recipe pins no %s: seal and build with the same FROSTLINE_INFRA_ROOT (set for a tree build, unset for the lab)'
+            % want)
+
+
 def sub(text, pairs, what):
     for a, b in pairs:
         assert text.count(a) == 1, (what, a[:90], text.count(a))
@@ -166,6 +211,9 @@ def sub(text, pairs, what):
 
 
 recipe_lab = json.loads((S / 'core.json').read_text())
+_problem = infra_root_problem(recipe_lab, V10)
+if _problem:
+    raise SystemExit('make_kit: ' + _problem)
 if STAGE.exists():
     shutil.rmtree(STAGE)
 STAGE.mkdir(parents=True)
@@ -361,9 +409,8 @@ if _cat['unstaged_partial']:
           % ', '.join(_cat['unstaged_partial']), file=sys.stderr)
 for _n in _cat['files']:
     put('stack/runtimes/' + _n, S / 'runtimes' / _n)
-for p in sorted((S / 'setup').rglob('*')):
-    if p.is_file() and '__pycache__' not in p.parts and 'vendor' not in p.parts:
-        put('stack/setup/' + str(p.relative_to(S / 'setup')), p)
+for _rel, _p in setup_kit_files(S / 'setup'):
+    put('stack/setup/' + _rel, _p)
 stage_setup_vendor(S / 'setup', args.include_ipsw)
 for p in sorted((S / 'rnskia').rglob('*')):
     if p.is_file():
@@ -450,12 +497,35 @@ put('core/fastloop-build-receipt.template.json', text=json.dumps(
 
 # 4. vendored launch infrastructure (Frostline code + metadata, unchanged unless noted)
 V10_DIRS = ['arm-workqueue', 'arm-cpu-query', 'arm-dnssd', 'ui-frame-probe', 'ui-runtime-inputs', 'arm-inputs', 'arm-bootstrap']
-SKIP = ('.log', '.stdout', '.stderr', '.gz', '.png', '.pyc', '.rgba')
-V10_FILES = []
-for d in V10_DIRS:   # whole helper directories (Frostline code, patches, JSON pins); run artefacts skipped
-    for p in sorted((V10 / d).rglob('*')):
-        if p.is_file() and not p.name.endswith(SKIP) and '__pycache__' not in p.parts and p.name != '.gitignore':
-            V10_FILES.append(str(p.relative_to(V10)))
+
+
+def vendored_infra_files(v10, from_tree):
+    """The helper files the kit vendors, relative to V10: whole helper directories (Frostline code, patches, JSON pins), run
+    artefacts skipped. A kit built from the tree (FROSTLINE_INFRA_ROOT) is a kit that can go public: of arm-inputs it vendors
+    only the extract verifier, never acquire.py (the maintainers' one-time Mac export; root 12-11). The lab's own kits vendor
+    the whole folder as before."""
+    skip = ('.log', '.stdout', '.stderr', '.gz', '.png', '.pyc', '.rgba')
+    only = {'arm-inputs': ('verify_extract.py',)} if from_tree else {}
+    out = []
+    for d in V10_DIRS:
+        for p in sorted((v10 / d).rglob('*')):
+            if p.is_file() and not p.name.endswith(skip) and '__pycache__' not in p.parts and p.name != '.gitignore':
+                if d not in only or str(p.relative_to(v10 / d)) in only[d]:
+                    out.append(str(p.relative_to(v10)))
+    return out
+
+
+def tree_kit_inputs(text, from_tree):
+    """ui-runtime-inputs/inputs.py as a kit vendors it. tool() hashes the arm-inputs helpers on every run (the runner's
+    runtime-after verify); a kit built from the tree ships the verifier only, so its copy stops naming acquire.py."""
+    if not from_tree:
+        return text
+    return sub(text, [("             HERE.parent / 'arm-inputs/acquire.py', HERE.parent / 'arm-bootstrap/closure.py',\n",
+                       "             HERE.parent / 'arm-bootstrap/closure.py',   # tree kit: the verifier only, no acquire.py\n")],
+               'inputs tree')
+
+
+V10_FILES = vendored_infra_files(V10, bool(os.environ.get('FROSTLINE_INFRA_ROOT')))
 for rel in V10_FILES:
     put('infra/runtime-verdict10/' + rel, V10 / rel)
 (STAGE / 'infra/runtime-verdict10/demoapp-launch').mkdir(parents=True, exist_ok=True)
@@ -478,6 +548,7 @@ put('infra/runtime-verdict10/ui-frame-probe/run.py', text=u)
 i = (V10 / 'ui-runtime-inputs/inputs.py').read_text()
 i = sub(i, [("    commit = subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()\n",
              "    commit = os.environ.get('FROSTLINE_PROVIDER_HEAD') or subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()   # canon4.10 kit\n")], 'inputs')
+i = tree_kit_inputs(i, bool(os.environ.get('FROSTLINE_INFRA_ROOT')))
 put('infra/runtime-verdict10/ui-runtime-inputs/inputs.py', text=i)
 for rel in ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
             'arm-bootstrap/closure.py'):
@@ -696,6 +767,9 @@ files = {}
 for p in sorted(STAGE.rglob('*')):
     if p.is_file():
         files[str(p.relative_to(STAGE))] = sha(p)
+_apple = apple_sourced_in_kit(files, apple_sourced(S / 'setup'))
+if _apple:
+    raise SystemExit('make_kit: Apple files never ship in a kit (frostline setup fetches them): %s' % ', '.join(_apple))
 content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 kit['kit'] = {'recipe_content_sha256': content, 'frostline_overlay_version': content, 'files': len(files)}
 put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')

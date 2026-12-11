@@ -23,6 +23,12 @@
     "digest": "7dd3f862460d191aa64f9abc738fcb73a883bae32c5b733d73f5a342ee644a11"
    }
   },
+  "canon/stack/kit/build_xct_helper.sh": {
+   "version": {
+    "count": 2,
+    "digest": "aef2c4122d8e85b80584b6ae29b8f7635894d443af0a4925d905652006c71600"
+   }
+  },
   "canon/stack/kit/install.sh": {
    "offset": {
     "count": 1,

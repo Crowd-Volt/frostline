@@ -1,0 +1,314 @@
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 7d9bf00..7cac7f8 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -311,6 +311,17 @@ void DarlingServer::Call::Checkin::processCall() {
+ 	_sendReply(code);
+ };
+ 
++void DarlingServer::Call::S2CHelperRegister::processCall() {
++	int code = -ESRCH;
++	if (auto thread = _thread.lock()) {
++		if (auto process = thread->process()) {
++			process->registerS2CHelperThread(thread);
++			code = 0;
++		}
++	}
++	_sendReply(code);
++};
++
+ void DarlingServer::Call::Checkout::processCall() {
+ 	int code = 0;
+ 
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index d33d65e..5edd724 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -583,28 +583,63 @@ std::shared_ptr<DarlingServer::Thread> DarlingServer::Process::_pickS2CThread(vo
+ 		return nullptr;
+ 	}
+ 
+-	// if we're the process for the current thread (i.e. we're the current process), use the current thread
+-	if (currentProcess().get() == this) {
+-		return Thread::currentThread();
++	// Variant P: preserve the legacy in-band shortcut only for a real client
++	// thread that is currently making its own call. Kernel microthreads belong
++	// to the kernel process even while impersonating a client, and threads with
++	// no active call cannot service an in-band S2C request on their own socket.
++	auto current = Thread::currentThread();
++	if (current && currentProcess().get() == this && current->activeCall()) {
++		return current;
+ 	}
+ 
+-	// otherwise, pick any thread to perform the call
++	// All other cases prefer the explicitly registered helper: kernel
++	// microthreads (including kqchan impersonation), a real client thread with
++	// no active call, and execution with no current client thread. The helper
++	// parks in a raw Linux wait with S2C unblocked and never owns an application
++	// lock or RPC. Clients without the extension keep the fallback below.
++	{
++		std::shared_lock lock(_rwlock);
++		auto helper = _s2cHelperThread.lock();
++		if (helper)
++			return helper;
++	}
+ 
++	// A kqchan read runs in a kernel microthread while impersonating the client
++	// that is synchronously waiting for the kqchan reply. Do not pick that
++	// impersonated thread when falling back for clients without a helper.
++	auto impersonated = current ? current->impersonatingThread() : nullptr;
++	if (impersonated && impersonated->process().get() != this)
++		impersonated = nullptr;
+ 	std::shared_ptr<Thread> thread = nullptr;
++	std::shared_ptr<Thread> fallback = nullptr;
+ 
+ 	{
+ 		std::shared_lock lock(_rwlock);
+ 		for (auto& [id, weakThread]: _threads) {
+-			thread = weakThread.lock();
+-			if (thread) {
++			auto candidate = weakThread.lock();
++			if (!candidate || candidate == impersonated)
++				continue;
++			if (!fallback)
++				fallback = candidate;
++			if (candidate->activeCall()) {
++				thread = candidate;
+ 				break;
+ 			}
+ 		}
+ 	}
++	if (!thread)
++		thread = fallback;
+ 
+ 	return thread;
+ };
+ 
++void DarlingServer::Process::registerS2CHelperThread(std::shared_ptr<Thread> thread) {
++	if (!thread || thread->process().get() != this)
++		return;
++	std::unique_lock lock(_rwlock);
++	_s2cHelperThread = thread;
++}
++
+ std::string DarlingServer::Process::executablePath() const {
+ 	std::shared_lock lock(_rwlock);
+ 	return _executablePath;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index 5955cc3..37e5596 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -12,6 +12,7 @@
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
++#include <darling/emulation/linux_premigration/signal/sigexc.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+@@ -300,8 +301,11 @@ void __dserver_rpc_hooks_printf(const char* format, ...);
+ #define dserver_rpc_hooks_atomic_save_t sigset_t
+ 
+ static void dserver_rpc_hooks_atomic_begin(dserver_rpc_hooks_atomic_save_t* atomic_save) {
+-	// block standard unix signals (not real-time signals, though)
++	/* The S2C handler performs interrupt_enter on this same per-thread socket.
++	 * Do not let it nest a second receive inside an in-flight RPC; the signal
++	 * remains pending and is delivered by atomic_end after the reply. */
+ 	sigset_t set = 0x7fffffff;
++	set |= (1ull << (SIGNAL_S2C-1));
+ 	sys_sigprocmask(SIG_BLOCK, &set, atomic_save);
+ };
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 7459246..e26a95e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -15,6 +15,53 @@
+ #define __PTHREAD_EXPOSE_INTERNALS__ 1
+ #include <pthread/priority_private.h>
+ 
++#ifndef VARIANT_DYLD
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darlingserver/rpc.h>
++/* A process-wide VM S2C target must not inherit a transiently blocked S2C
++ * signal or depend on any Darwin wait/RPC. The only RPC this thread performs
++ * is its one-time explicit registration; afterwards it parks forever in a raw
++ * Linux futex wait. */
++static int wl_s2c_helper_state;
++static int wl_s2c_helper_futex;
++
++static void wl_s2c_helper_unblock(void) {
++    uint64_t set=1ull<<(35-1);
++    __linux_syscall(__NR_rt_sigprocmask,1,(long)&set,0,sizeof(set),0,0);
++}
++
++static void *wl_s2c_helper(void *unused) {
++    (void)unused;
++    wl_s2c_helper_unblock();
++    if(dserver_rpc_s2c_helper_register()!=0) {
++        __atomic_store_n(&wl_s2c_helper_state,-1,__ATOMIC_RELEASE);
++        __linux_syscall(__NR_futex,(long)&wl_s2c_helper_state,129,0x7fffffff,0,0,0);
++        return NULL;
++    }
++    __atomic_store_n(&wl_s2c_helper_state,2,__ATOMIC_RELEASE);
++    __linux_syscall(__NR_futex,(long)&wl_s2c_helper_state,129,0x7fffffff,0,0,0);
++    wl_s2c_helper_unblock();
++    for(;;)__linux_syscall(__NR_futex,(long)&wl_s2c_helper_futex,128,0,0,0,0);
++}
++
++static void wl_s2c_helper_ensure(void) {
++    int expected=0;
++    if(!__atomic_compare_exchange_n(&wl_s2c_helper_state,&expected,1,0,
++            __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
++    pthread_t thread;
++    int error=pthread_create(&thread,NULL,wl_s2c_helper,NULL);
++    if(error) {__atomic_store_n(&wl_s2c_helper_state,-1,__ATOMIC_RELEASE);return;}
++    pthread_detach(thread);
++    /* Do not let the first native pump proceed until the server can actually
++     * select the helper. pthread_create only makes it runnable; without this
++     * raw-futex registration barrier an ordinary thread can win the race and
++     * become the first S2C target. */
++    while(__atomic_load_n(&wl_s2c_helper_state,__ATOMIC_ACQUIRE)==1)
++        __linux_syscall(__NR_futex,(long)&wl_s2c_helper_state,128,1,0,0,0);
++}
++#endif
++
+ /* The default workqueue kqueue has a process-lifetime event pump. Real native
+  * kevent64 records are delivered to libpthread's registered kevent callback.
+  * Workloops and stack-data/message-copyout semantics remain unsupported. */
+@@ -98,6 +145,8 @@ static long measured_kevent_qos(int kq,const struct kevent_qos_s *changes,int nc
+ #ifdef VARIANT_DYLD
+     return -ENOSYS;
+ #else
++    /* Register the dedicated S2C target before any ordinary workqueue pump. */
++    wl_s2c_helper_ensure();
+     const unsigned supported=KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_WORKQ;
+     if (flags & ~supported) return -ENOTSUP;
+     if (data_out || (available && *available)) return -ENOTSUP;
+@@ -156,9 +205,6 @@ static long measured_kevent_qos(int kq,const struct kevent_qos_s *changes,int nc
+  * PTHREAD_FEATURE_WORKLOOP announces these direct requests, so clients register
+  * their real workloop callback; it does not assert full Darwin workloop parity. */
+ #ifndef VARIANT_DYLD
+-#include <darling/emulation/common/base.h>
+-#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-#include <darlingserver/rpc.h>
+ /* Stable per-process workloop IDs: a deleted request note does not retire
+  * the dynamic workloop record. Keep a finite pool large enough for the real
+  * app workload; this is capacity, not reclamation or scheduler parity. */
+@@ -233,6 +279,14 @@ static struct wl_record *wl_find(uint64_t id) {
+     for(int i=0;i<WL_LIMIT;i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
+     return NULL;
+ }
++static int wl_native_needed(const struct kevent_qos_s *input,int nchanges,
++        unsigned flags,int nevents) {
++    for(int i=0;i<nchanges;i++)
++        if(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
++           input[i].filter==EVFILT_READ || input[i].filter==EVFILT_WRITE)return 1;
++    /* ERROR_EVENTS suppresses the synchronous native copyout. */
++    return !(flags&KEVENT_FLAG_ERROR_EVENTS) && nevents>0;
++}
+ /* Pinned kern_event.c filt_wlupdate: compare the actual userspace word,
+  * learn a current-task thread from its port name, and end only the caller's
+  * ownership (including on ESTALE). The low two borrowed bits are restored
+@@ -1059,17 +1113,36 @@ static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,in
+      * continuation path. Reject unsupported multi-wait batches before changes. */
+     for(int i=0;i<nchanges;i++)if(input[i].filter==EVFILT_WORKLOOP &&
+         (input[i].fflags&NOTE_WL_SYNC_WAIT) && !(input[i].flags&EV_DELETE) && i!=nchanges-1)return -ENOTSUP;
++    /* The helper is created before either the shared or native pump exists. */
++    wl_s2c_helper_ensure();
+     struct wl_sync_record *waiter=NULL;
+     int count=0,failure=0;
+     unsigned long left=data_size;
++    int had_native=0;
+     struct wl_record *gated=NULL;
++retry_locked:
+     os_unfair_lock_lock(&wl_lock);
+     struct wl_record *w=wl_find(id);
+     if(((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST) && !w) ||
+        ((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST) && w)) {
+         failure=w?EEXIST:ENOENT;goto unlock;
+     }
+-    if(w && w->native_created) {os_unfair_lock_lock(&w->native_gate);gated=w;}
++    had_native=w && w->native_created;
++    if(had_native && wl_native_needed(input,nchanges,flags,nevents)) {
++        /* A native-created record is pinned by wl_release_if_unused, so w
++         * remains allocated while wl_lock is dropped. Never make an
++         * unrelated workloop wait behind this per-record gate. */
++        os_unfair_lock_unlock(&wl_lock);
++        os_unfair_lock_lock(&w->native_gate);
++        os_unfair_lock_lock(&wl_lock);
++        if(wl_find(id)!=w || !w->native_created) {
++            os_unfair_lock_unlock(&wl_lock);
++            os_unfair_lock_unlock(&w->native_gate);
++            gated=NULL;
++            goto retry_locked;
++        }
++        gated=w;
++    }
+     if(!wl_pump_started) {
+         pthread_t thread;int err=pthread_create(&thread,NULL,wl_pump,NULL);
+         if(err) {failure=err;goto unlock;}
+@@ -1085,7 +1158,10 @@ static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,in
+         }
+     }
+     w=wl_find(id);
+-    if(w && w->native_created) {
++    /* An existing native backend was gated above if this call needs it. If a
++     * native change created the backend in this call, no pump can own its gate
++     * yet, so taking it under wl_lock cannot block. */
++    if(w && w->native_created && (gated || !had_native)) {
+         if(!gated) {os_unfair_lock_lock(&w->native_gate);gated=w;}
+         if(!(flags&KEVENT_FLAG_ERROR_EVENTS) && count<nevents) {
+             struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];struct timespec zero={0,0};
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
+index c1b2d50..09ad54b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
+@@ -5,25 +5,39 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
++#include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
+-#define XATTR_NOFOLLOW	1
++#define XATTR_NOFOLLOW 1
+ 
+ long sys_setxattr(const char* path, const char* name, const void* value,
+ 		unsigned long size, unsigned int pos, int options)
+ {
+ 	int ret;
++	struct vchroot_expand_args vc;
++	char linux_name[256];
+ 
++	if (!path || !name)
++		return -EFAULT;
+ 	if (pos != 0)
+ 		return -ERANGE;
++	__SIZE_TYPE__ name_length = __builtin_strlen(name);
++	if (name_length > sizeof(linux_name) - 6)
++		return -ERANGE;
++	__builtin_memcpy(linux_name, "user.", 5);
++	__builtin_memcpy(linux_name + 5, name, name_length + 1);
++
++	vc.flags = (options & XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
++	vc.dfd = get_perthread_wd();
++	__builtin_strcpy(vc.path, path);
++	ret = vchroot_expand(&vc);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
+ 
+ 	if (options & XATTR_NOFOLLOW)
+-	{
+-		ret = LINUX_SYSCALL(__NR_lsetxattr, path, name, value, size);
+-	}
++		ret = LINUX_SYSCALL(__NR_lsetxattr, vc.path, linux_name, value, size, 0);
+ 	else
+-	{
+-		ret = LINUX_SYSCALL(__NR_setxattr, path, name, value, size);
+-	}
++		ret = LINUX_SYSCALL(__NR_setxattr, vc.path, linux_name, value, size, 0);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
