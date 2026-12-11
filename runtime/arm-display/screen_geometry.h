@@ -161,4 +161,12 @@ static inline int fl_host_on_unrotated_panel(int rotated, int above_overlay_pass
 static inline int fl_synth_in_scene(long orientation, long hit_pid, long scene_pid, int on_unrotated_panel) {
     return orientation != 1 && scene_pid > 0 && hit_pid == scene_pid && !on_unrotated_panel;
 }
+/* The point a synthesized contact is delivered at, from its display point (fl_synth_point's, pinned): the scene point when the
+ * touched context takes scene space (fl_synth_in_scene), else the display point. One contact and every finger of a multi-contact
+ * frame (XCUIElement pinch, rotate, two-finger swipe: parity-ui-g 12-07, they were read as portrait display points) go through
+ * fl_synth_point and this, so a gesture's fingers and a tap at the same place land on the same point. */
+static inline void fl_synth_delivered(long orientation, int in_scene, double display_x, double display_y, double *x, double *y) {
+    *x = display_x; *y = display_y;
+    if (in_scene) fl_display_to_scene(orientation, x, y);
+}
 #endif

@@ -609,7 +609,12 @@ void cv_iohid_touch_injector_set_router(cv_iohid_router router) { atomic_store(&
  * (kIOHIDEventFieldDigitizerIdentity), and the frame goes out through the same make_multitouch the CLI's multitouch plans use
  * (finger index 2 + slot, one BKS path per finger), routed once at the gesture's first touch-down. A contact that is missing
  * from a frame is lifted where it was last seen. Before, any frame with two children was refused (ENOTSUP), so pinch and
- * rotate reached no recognizer (ParityLab multitouch-gestures, MEASURED t128). */
+ * rotate reached no recognizer (ParityLab multitouch-gestures, MEASURED t128).
+ * parity-ui-g (12-07): in a rotated app every finger is one XCTest contact like a single touch's: its point is in the scene's
+ * interface space normalized by the portrait display size, so each goes through fl_synth_point (the display point is hit-tested
+ * and kept for a lift; a landscape point past 402 wide normalizes above 1 and is no longer refused), and the gesture's context
+ * takes the same space a single touch there would (fl_synth_in_scene, fl_synth_delivered). Before, each finger was read as a
+ * portrait display point. */
 extern uint32_t IOHIDEventGetType(CVTouchEventRef);
 extern double IOHIDEventGetFloatValue(CVTouchEventRef,uint32_t);
 extern long IOHIDEventGetIntegerValue(CVTouchEventRef,uint32_t);
@@ -650,8 +655,17 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
         struct cv_iohid_route route={0};uint64_t ticks=mach_absolute_time();char stage[96]={0};
         if(type==11){
             CFArrayRef children=IOHIDEventGetChildren(source);CFIndex count=children?CFArrayGetCount(children):0;
+            /* Wave 3 P0 (geo-safe-area-live): after a runtime rotation XCTest's points arrive in the scene's interface space,
+             * normalized by the portrait display size. MEASURED 4.37.11: a tap on a landscape-left button centred at
+             * (437,348) arrived as x=1.0875 y=0.3986 and was refused (ERANGE), so no XCUITest tap reached a rotated app.
+             * The point is hit-tested at its display position (the inverse of the CLI plans' C90 map) and delivered in scene
+             * space, as CLI taps are; for one contact and for every finger of a multi-contact frame alike. Off:
+             * LINUX_DISPLAY_SYNTH_ROTATED=0 (display points, the old behaviour). */
+            static int rotatedOff=-1;
+            if(rotatedOff<0){const char *v=getenv("LINUX_DISPLAY_SYNTH_ROTATED");rotatedOff=v&&!strcmp(v,"0");}
+            long orientation=rotatedOff?1:scene_orientation();
             if(count>1||synth_multi){
-                /* lab 4 t129: one multi-contact frame (see above). raw[] are interface points before the route offset. */
+                /* lab 4 t129: one multi-contact frame (see above). rx[], ry[] are display points (parity-ui-g), before the route offset. */
                 if(count>CV_MAX_FINGERS){error=ENOTSUP;goto done;}
                 if(!synth_multi&&synth_alert_modal()){error=0;goto done;}   /* an alert is modal: the gesture reaches no app */
                 struct cv_finger f[CV_MAX_FINGERS];uint32_t n=0,seen=0,downs=0;double rx[CV_MAX_FINGERS],ry[CV_MAX_FINGERS];
@@ -660,9 +674,9 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                 }
                 for(CFIndex c=0;c<(count?count:1);++c){
                     CVTouchEventRef child=count?(CVTouchEventRef)CFArrayGetValueAtIndex(children,c):source;
-                    double x=IOHIDEventGetFloatValue(child,(11<<16)|0),y=IOHIDEventGetFloatValue(child,(11<<16)|1);
-                    if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1){error=ERANGE;goto done;}
-                    x*=FL_SCREEN_PT_W;y*=FL_SCREEN_PT_H;
+                    double x=IOHIDEventGetFloatValue(child,(11<<16)|0),y=IOHIDEventGetFloatValue(child,(11<<16)|1),sx,sy;
+                    /* parity-ui-g: x, y become the finger's display point (hit test, lift); delivered below once routed */
+                    if(!isfinite(x)||!isfinite(y)||fl_synth_point(orientation,x,y,&x,&y,&sx,&sy)){error=ERANGE;goto done;}
                     long identity=IOHIDEventGetIntegerValue(child,CV_FIELD_DIGITIZER_IDENTITY);
                     BOOL on=IOHIDEventGetIntegerValue(child,CV_FIELD_DIGITIZER_TOUCH)!=0;
                     int slot=-1;
@@ -691,7 +705,17 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                 }
                 route=contact;
                 if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
-                for(uint32_t k=0;k<n;++k){f[k].x+=route.dx;f[k].y+=route.dy;}
+                /* parity-ui-g: every finger of the frame takes the space of the gesture's one routed context, chosen as for a single contact */
+                long rotated_pid=cv_display_scene_foreground_pid?cv_display_scene_foreground_pid():0;
+                int panel=orientation!=1&&context_on_unrotated_panel(route.context_id);
+                int in_scene=fl_synth_in_scene(orientation,route.pid,rotated_pid,panel);
+                if(orientation!=1&&downs&&rows<256)
+                    fprintf(stderr,"frostline-synth-input rotated-multitouch orientation=%ld fingers=%u display=%.1f,%.1f pid=%ld scene_pid=%ld panel=%d space=%s\n",
+                            orientation,n,f[0].x,f[0].y,route.pid,rotated_pid,panel,in_scene?"scene":"display");
+                for(uint32_t k=0;k<n;++k){
+                    fl_synth_delivered(orientation,in_scene,rx[k],ry[k],&f[k].x,&f[k].y);
+                    f[k].x+=route.dx;f[k].y+=route.dy;
+                }
                 phase=(int)f[0].phase;
                 char stage_m[96]={0};
                 event=make_multitouch(route.context_id,f,n,ticks,initial,cv_iohid_transport_registry_id(route.transport),stage_m,sizeof(stage_m));
@@ -711,14 +735,6 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             }
             if(count==1)source=(CVTouchEventRef)CFArrayGetValueAtIndex(children,0);
             double x=IOHIDEventGetFloatValue(source,(11<<16)|0),y=IOHIDEventGetFloatValue(source,(11<<16)|1);
-            /* Wave 3 P0 (geo-safe-area-live): after a runtime rotation XCTest's point arrives in the scene's interface space,
-             * normalized by the portrait display size. MEASURED 4.37.11: a tap on a landscape-left button centred at
-             * (437,348) arrived as x=1.0875 y=0.3986 and was refused here (ERANGE), so no XCUITest tap reached a rotated app.
-             * The point is hit-tested at its display position (the inverse of the CLI plans' C90 map) and delivered in scene
-             * space, as CLI taps are. Off: LINUX_DISPLAY_SYNTH_ROTATED=0 (display points, the old behaviour). */
-            static int rotatedOff=-1;
-            if(rotatedOff<0){const char *v=getenv("LINUX_DISPLAY_SYNTH_ROTATED");rotatedOff=v&&!strcmp(v,"0");}
-            long orientation=rotatedOff?1:scene_orientation();
             /* #1204 review: the scene point must lie inside the rotated scene (no slack), and both the hit-test (display) point and
              * the delivered (scene) point are pinned inside the display's half-open bounds (screen_geometry.h fl_synth_point). */
             double scene_x=0,scene_y=0;
@@ -753,7 +769,9 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             if(orientation!=1 && phase==0 && rows<256)
                 fprintf(stderr,"frostline-synth-input rotated orientation=%ld scene=%.1f,%.1f display=%.1f,%.1f pid=%ld scene_pid=%ld panel=%d space=%s\n",
                         orientation,scene_x,scene_y,x,y,route.pid,rotated_pid,panel,in_scene?"scene":"display");
-            event=make_touch(route.context_id,(in_scene?scene_x:x)+route.dx,(in_scene?scene_y:y)+route.dy,phase,ticks,initial,
+            double deliver_x,deliver_y;fl_synth_delivered(orientation,in_scene,x,y,&deliver_x,&deliver_y);
+            synth_finger[0].x=x;synth_finger[0].y=y;   /* parity-ui-g: where slot 0 lifts if this contact becomes several */
+            event=make_touch(route.context_id,deliver_x+route.dx,deliver_y+route.dy,phase,ticks,initial,
                              cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
                              IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS),   /* C157: XCTest's own radius */
                              (uint32_t)IOHIDEventGetIntegerValue(source,CV_FIELD_DIGITIZER_EVENT_MASK)&CV_DIGITIZER_FLAG_BITS);

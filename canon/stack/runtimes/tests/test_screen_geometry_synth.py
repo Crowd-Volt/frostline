@@ -5,6 +5,7 @@ orientations: interior points round-trip between scene and display space, the fi
 inside the display's half-open bounds, and malformed or out-of-scene points on every edge are refused.
 """
 import ctypes
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -160,6 +161,120 @@ class SynthSpace(unittest.TestCase):
                     self.lib.d2s(o, p)                                    # the unrotated host reads display points
                 self.assertAlmostEqual(p[0], sx, places=6, msg=level)
                 self.assertAlmostEqual(p[1], sy, places=6, msg=level)
+
+
+INJECTOR = HERE.parent / 'arm-iohid-transport/iohid_touch_injector.m'
+
+
+class SynthMultiTouch(unittest.TestCase):
+    """parity-ui-g (12-07): XCUITest multi-contact frames (pinch, rotate, two-finger swipe) in a rotated app. Every finger is an
+    XCTest contact in the scene's interface space normalized by the portrait display size, like a single touch's; the injector
+    read each one as a portrait display point (x*402, y*874) and refused any x or y above 1, which every landscape point past
+    402 wide is. Each finger now goes through fl_synth_point and fl_synth_delivered, in the space fl_synth_in_scene picks for
+    the gesture's context."""
+    PID = 42
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='synth-multi-')
+        src = Path(cls.tmp.name) / 'check.c'
+        src.write_text('#include "screen_geometry.h"\n'
+                       'int synth(long o, double nx, double ny, double *out) {\n'
+                       '  return fl_synth_point(o, nx, ny, &out[0], &out[1], &out[2], &out[3]); }\n'
+                       'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
+                       'void delivered(long o, int s, double dx, double dy, double *p) { fl_synth_delivered(o, s, dx, dy, &p[0], &p[1]); }\n'
+                       'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n')
+        lib = Path(cls.tmp.name) / 'check.so'
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
+                        str(src), '-o', str(lib)], check=True)
+        cls.lib = ctypes.CDLL(str(lib))
+        cls.lib.synth.argtypes = [ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        cls.lib.in_scene.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_int]
+        cls.lib.delivered.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        cls.lib.s2d.argtypes = [ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    @staticmethod
+    def scene_size(o):
+        return (H, W) if o in (3, 4) else (W, H)
+
+    def gestures(self, o):
+        """XCUIElement pinch (two fingers apart from the centre), rotate (two fingers on a circle) and a two-finger swipe across
+        the scene's long side, as frames of scene points"""
+        sw, sh = self.scene_size(o)
+        cx, cy = sw / 2, sh / 2
+        pinch = [((cx - r, cy), (cx + r, cy)) for r in (20.0, 80.0, 160.0, 0.45 * sw)]
+        rotate = [((cx - 100 * math.cos(a), cy - 100 * math.sin(a)), (cx + 100 * math.cos(a), cy + 100 * math.sin(a)))
+                  for a in (0.0, 0.4, 0.8, 1.2)]
+        swipe = [((x, cy - 30), (x, cy + 30)) for x in (0.1 * sw, 0.5 * sw, 0.9 * sw)]
+        return {'pinch': pinch, 'rotate': rotate, 'swipe': swipe}
+
+    def deliver(self, o, sx, sy, hit_pid, panel):
+        """one finger as the injector's multi-contact branch handles it: the display point it hit-tests and keeps, and the point
+        its context gets"""
+        out = (ctypes.c_double * 4)()
+        self.assertEqual(self.lib.synth(o, sx / W, sy / H, out), 0, (o, sx, sy))
+        scene = self.lib.in_scene(o, hit_pid, self.PID, panel)
+        p = (ctypes.c_double * 2)()
+        self.lib.delivered(o, scene, out[0], out[1], p)
+        return (out[0], out[1]), (p[0], p[1])
+
+    def test_every_finger_of_a_gesture_lands_where_xctest_put_it_in_every_orientation(self):
+        for o in (1, 2, 3, 4):
+            for name, frames in self.gestures(o).items():
+                for frame in frames:
+                    for sx, sy in frame:
+                        want = (ctypes.c_double * 2)(sx, sy)
+                        self.lib.s2d(o, want)
+                        hit, got = self.deliver(o, sx, sy, self.PID, 0)          # the app's own window: scene space
+                        self.assertAlmostEqual(hit[0], want[0], places=6, msg=(o, name))
+                        self.assertAlmostEqual(hit[1], want[1], places=6, msg=(o, name))
+                        self.assertAlmostEqual(got[0], sx, places=6, msg=(o, name))
+                        self.assertAlmostEqual(got[1], sy, places=6, msg=(o, name))
+                        for pid, panel in ((77, 0), (self.PID, 1)):              # a hosted view service; the keyboard panel
+                            _, got = self.deliver(o, sx, sy, pid, panel)
+                            self.assertAlmostEqual(got[0], want[0], places=6, msg=(o, name, pid, panel))
+                            self.assertAlmostEqual(got[1], want[1], places=6, msg=(o, name, pid, panel))
+
+    def test_a_pinch_keeps_its_span_and_axis_in_the_scene(self):
+        """a recognizer reads the fingers' distance and angle: in landscape a horizontal pinch must stay horizontal and keep
+        its span (the old portrait reading squeezed an 874-wide span into 402 or refused it)"""
+        for o in (3, 4):
+            for a, b in self.gestures(o)['pinch']:
+                _, pa = self.deliver(o, *a, self.PID, 0)
+                _, pb = self.deliver(o, *b, self.PID, 0)
+                self.assertAlmostEqual(abs(pb[0] - pa[0]), abs(b[0] - a[0]), places=6, msg=o)
+                self.assertAlmostEqual(pb[1] - pa[1], 0.0, places=6, msg=o)
+
+    def test_landscape_fingers_past_the_portrait_width_are_taken(self):
+        out = (ctypes.c_double * 4)()
+        for o in (3, 4):
+            self.assertEqual(self.lib.synth(o, 800 / W, 200 / H, out), 0, o)     # nx 1.99: the landscape right half
+            self.assertEqual(self.lib.synth(o, H / W, W / H, out), 0, o)         # the far corner of the landscape scene
+            self.assertEqual(self.lib.synth(o, 200 / W, 403 / H, out), -1, o)    # below the landscape scene: refused
+        for o in (1, 2):
+            self.assertEqual(self.lib.synth(o, 800 / W, 200 / H, out), -1, o)    # beyond a portrait scene: refused
+
+    def test_the_injector_maps_every_finger_as_a_single_contact(self):
+        """the multi-contact branch of cv_iohid_touch_injector_dispatch_decoded uses the same calls (the .m needs the Apple
+        frameworks, so it is not built on the host)"""
+        src = INJECTOR.read_text()
+        start = src.index('if(count>1||synth_multi){')
+        multi, single = src[start:src.index('if(count==1)source=', start)], src[src.index('if(count==1)source=', start):]
+        self.assertFalse('x<0||x>1||y<0||y>1' in multi, 'a finger past the portrait width is refused')
+        self.assertFalse('x*=FL_SCREEN_PT_W' in multi, 'a finger is read as a portrait display point')
+        self.assertIn('fl_synth_point(orientation,x,y,&x,&y,&sx,&sy)', multi)
+        self.assertIn('fl_synth_in_scene(orientation,route.pid,rotated_pid,panel)', multi)
+        self.assertIn('fl_synth_delivered(orientation,in_scene,rx[k],ry[k],&f[k].x,&f[k].y)', multi)
+        self.assertLess(multi.index('error=router(f[d].x,f[d].y,0,0,&contact)'), multi.index('fl_synth_delivered('))  # hit-test display
+        self.assertIn('fl_synth_delivered(orientation,in_scene,x,y,&deliver_x,&deliver_y)', single)
+        # a finger keeps its display point (a later lift is mapped like a live finger), and the offset is added after the mapping
+        self.assertIn('synth_finger[sl].x=rx[k];synth_finger[sl].y=ry[k]', multi)
+        self.assertLess(multi.index('fl_synth_delivered(orientation,in_scene,rx[k]'), multi.index('f[k].x+=route.dx'))
+        self.assertIn('synth_finger[0].x=x;synth_finger[0].y=y', single)          # slot 0 lifts where the single contact was
 
 
 if __name__ == '__main__':
