@@ -133,13 +133,16 @@ func TestCommandWaitsForAWholeAnswer(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		file, _ := os.Create(filepath.Join(folder, "frostline-text-result-1.json")) //nolint:gosec // a test folder
+		// a reader sees the first half at once, with no fsync (one took up to 209 ms beside a -race -p=8 run at load 36 on 8 CPUs)
 		_, _ = file.WriteString(`{"status":`)
-		_ = file.Sync()
 		time.Sleep(30 * time.Millisecond)
 		_, _ = file.WriteString(`"ok"}`)
 		_ = file.Close()
 	}()
-	reply, err := mailbox.Command(context.Background(), "tree", "", 2*time.Second)
+	// The writer is a goroutine of this test: like the fake observer (newMailbox), it gets as long as it needs, and the wait bounds a
+	// hang only. A pass returns at the whole answer. 2 s was a budget for this process's own goroutine, and under -race -p=8 it ran
+	// out before the writer was done (12-11, #2427's check: "did not pick it up in 2s").
+	reply, err := mailbox.Command(context.Background(), "tree", "", 30*time.Second)
 	if err != nil || string(reply) != `{"status":"ok"}` {
 		t.Fatalf("%s %v", reply, err)
 	}
