@@ -387,6 +387,22 @@ class Gate(unittest.TestCase):
             self.quiet(lambda: self.G.check(mode))
         return ran
 
+    def test_lanes_one_after_the_other_run_go_pins_beside_lint_and_the_race_run_alone_after_both(self):
+        calls, real = [], self.G.run_lanes
+
+        def spy(lanes, parallel):
+            calls.append(([lane.__name__ for lane in lanes], parallel))
+            return real(lanes, parallel)
+        with mock.patch.object(self.G, 'run_lanes', side_effect=spy):
+            ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'})
+        self.assertEqual(calls[:2], [(['lint_lane', 'pins_lane'], True), (['test_lane'], False)])
+        race = next(i for i, r in enumerate(ran) if r.startswith('go test -race'))
+        self.assertLess(max(i for i, r in enumerate(ran) if 'go-pins.sh' in r or 'golangci-lint run ./...' in r), race)
+        with mock.patch.object(self.G, 'run_lanes', side_effect=spy):
+            calls.clear()
+            self.gate({'FROSTLINE_GO_GATE_PARALLEL': '1'})
+        self.assertEqual(calls[0], (['lint_lane', 'pins_lane', 'test_lane'], True))
+
     def test_the_lint_lane_lints_only_the_modules_pr_check_names_and_builds_goru_only_for_goru_worker(self):
         for named, linted in (('', ()), ('valtools/labctl', ('valtools/labctl',)), ('stack/tools/goru-worker', ('stack/tools/goru-worker',)),
                               ('stack/tools/goru-worker valtools/abtool', ('stack/tools/goru-worker', 'valtools/abtool'))):

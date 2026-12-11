@@ -448,8 +448,17 @@ def check(mode, paths=()):
         lanes.append(lint_lane)
     if mode in ('all', 'tests'):
         lanes += [pins_lane, test_lane]
-    run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
-    run_lanes(lanes, parallel)
+    if parallel or test_lane not in lanes:
+        run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
+        run_lanes(lanes, parallel)
+    else:
+        # go-pins (0.1 GiB) beside the lint lane, then the race run alone: the two big steps stay apart (memory above), and the
+        # pins no longer wait for lint nor take CPU from the race run's timing tests. MEASURED 2026-12-11, post-merge on the check
+        # pool: lint about 50 s, then go-pins 80 s, then the race run, all on the Go gate's critical path.
+        first = [lane for lane in lanes if lane is not test_lane]
+        run.say('Go gate: ' + ('lint and go-pins at the same time, ' if len(first) > 1 else '') + 'then the tests\n')
+        run_lanes(first, len(first) > 1)
+        run_lanes([test_lane], False)
     if mode in ('all', 'tests', 'fuzz'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
 
