@@ -588,6 +588,12 @@ class FlowArgs:
         metavar="FILE",
         help="a suite: a previous run's summary.json; its flow times put the longest flows first",
     )
+    adopt_up: bool = flag(
+        False,
+        "--adopt-up",
+        action="store_true",
+        help="a suite: a device of yours that is already up and ready (this job started it during its build) is moved to the app's new build with relaunch --app, or taken down and up again, instead of being refused as busy. Pass it only in the job that started those devices",
+    )
     _member_app_snapshot: str | None = None
 
 

@@ -8311,6 +8311,20 @@
      "reach": "none"
     },
     {
+     "name": "adopt_up",
+     "flags": ["--adopt-up"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "a suite: a device of yours that is already up and ready (this job started it during its build) is moved to the app's new build with relaunch --app, or taken down and up again, instead of being refused as busy. Pass it only in the job that started those devices",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -8338,7 +8352,7 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
      }
     ],
     "mutex": []

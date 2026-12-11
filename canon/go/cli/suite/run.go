@@ -52,6 +52,9 @@ type Up struct {
 	Code    int     `json:"exit"`
 	Seconds float64 `json:"seconds"`
 	Tries   int     `json:"tries"`
+	// Relaunched: the device was already up and ready (a CI job may start the suite's devices during its build) and was moved
+	// to the app's build added since, with `relaunch --app`, instead of a new device.
+	Relaunched bool `json:"relaunched,omitempty"`
 }
 
 // Attempt is one call of a flow.
@@ -169,7 +172,9 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 		for i := range n {
 			name := DevicePrefix + fmt.Sprint(i+1)
 			started = append(started, name)
-			go func() { ups <- upDone{bringUp(ctx, env, name, o.App, filepath.Join(o.Output, "up-"+name+".log")), i} }()
+			go func() {
+				ups <- upDone{bringUp(ctx, env, name, o.App, o.AdoptUp, filepath.Join(o.Output, "up-"+name+".log")), i}
+			}()
 		}
 		for range n {
 			d := <-ups
@@ -232,7 +237,11 @@ func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Ro
 
 // bringUp starts one device with the app. An up the box refuses as busy (a launch it cannot run beside the others) is tried again
 // after a pause. Its progress goes to log, not the terminal: the ups run at once, and their progress lines do not name the device.
-func bringUp(ctx context.Context, env Env, device, app, log string) Up {
+// With adopt (--adopt-up), a device that is already up and ready (a CI job may start the suite's devices during its build, on the
+// build it added last time; `up` refuses it as busy with the device's own session) is moved to the build the app's name has now with
+// `relaunch --app`, which keeps its device host; a relaunch it refuses (no device host, or a build that needs a new session) means a
+// `down` and a new up. Without it, such a device is busy like any other: tried again, then failed.
+func bringUp(ctx context.Context, env Env, device, app string, adopt bool, log string) Up {
 	up := Up{Device: device}
 	progress := io.Discard
 	file, err := os.Create(log) // #nosec G304 -- a file in the caller's own results folder
@@ -247,8 +256,26 @@ func bringUp(ctx context.Context, env Env, device, app, log string) Up {
 		pause = 15 * time.Second
 	}
 	retry := sampler.Steps(sampler.Retry, pause)
+	downed := false
 	for up.Tries = 1; ; up.Tries++ {
 		up.Code, last = env.Call(ctx, device, []string{"up", app, "--minutes", upMinutes}, progress)
+		if adopt && up.Code != 0 && liveOn(last, device) {
+			if downed { // a down that answered done, and the device still up: never run flows on the build it started with
+				up.Code, last = 1, []byte(`{"ok":false,"message":"the device was still up with an earlier build after its down"}`)
+				break
+			}
+			up.Code, last = env.Call(ctx, device, []string{"relaunch", "--app", app}, progress)
+			if up.Code == 0 || ctx.Err() != nil {
+				up.Relaunched = up.Code == 0
+				break
+			}
+			env.Say(fmt.Sprintf("up %s: it was already up, and relaunch --app refused the new build (%s); down, then up", device, clip(message(last), 200)))
+			if up.Code, last = env.Call(ctx, device, []string{"down", "--wait"}, progress); up.Code != 0 || ctx.Err() != nil {
+				break
+			}
+			downed = true
+			continue
+		}
 		if up.Code == 0 || up.Tries >= upAttempts || !busy(last) || ctx.Err() != nil {
 			break
 		}
@@ -256,13 +283,33 @@ func bringUp(ctx context.Context, env Env, device, app, log string) Up {
 		_ = retry.Wait(ctx)
 	}
 	up.Seconds = seconds(env.Now().Sub(t0))
-	if up.Code != 0 {
+	switch {
+	case up.Code != 0:
 		up.Error = message(last)
 		env.Say(fmt.Sprintf("up %s: exit %d %s", device, up.Code, up.Error))
-	} else {
+	case up.Relaunched:
+		env.Say(fmt.Sprintf("up %s: %.1f s (it was already up: relaunched on the app's new build)", device, up.Seconds))
+	default:
 		env.Say(fmt.Sprintf("up %s: %.1f s", device, up.Seconds))
 	}
 	return up
+}
+
+// liveOn says an up was refused as busy because device itself is up and ready: its own session holds it.
+func liveOn(last []byte, device string) bool {
+	type holder struct {
+		Device string `json:"device"`
+		State  string `json:"state"`
+	}
+	var answer struct {
+		Error   string   `json:"error"`
+		Session string   `json:"session"`
+		Holders []holder `json:"holders"`
+	}
+	if json.Unmarshal(last, &answer) != nil || answer.Error != "busy" || answer.Session == "" {
+		return false
+	}
+	return slices.ContainsFunc(answer.Holders, func(h holder) bool { return h.Device == device && h.State == "ready" })
 }
 
 // flowOut is the folder of a flow's results.

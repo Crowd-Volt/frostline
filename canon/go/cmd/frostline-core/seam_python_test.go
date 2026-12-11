@@ -547,11 +547,12 @@ func TestTheXCTestCommandLinesReachTheRealPythonStep(t *testing.T) { //nolint:pa
 
 // coreAlone are the flag lines the core answers itself, before any step, each with why.
 var coreAlone = map[string]string{
-	"test flow --secrets": "--secrets is for .json flows, which run on the caller's machine: a YAML flow is refused it",
-	"test flow --devices": "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --config":  "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --pin":     "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --timings": "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --secrets":  "--secrets is for .json flows, which run on the caller's machine: a YAML flow is refused it",
+	"test flow --devices":  "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --config":   "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --pin":      "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --timings":  "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --adopt-up": "a suite runs in the front (cli/suite): the core refuses its flags",
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.

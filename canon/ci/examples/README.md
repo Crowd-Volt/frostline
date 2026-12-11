@@ -61,10 +61,19 @@ guard in its own `if`.
    For a remote device context, run the fixtures on the job runner and use `frostline net forward PORT` for each port the app needs.
 2. Get the app's simulator build from the producer run, restore the execute bits on its Mach-O files (zip drops
    them) and `frostline app add` it. If the pull request only changes JavaScript, bundle that into the build here with
-   the app's own tooling.
-3. Run `frostline test flow .maestro --app NAME --config FILE --devices N --env-file ... --output OUT`. The devices
-   (`suite-1` .. `suite-N`, all of the runner's own account) come up at once, and each runs flows as soon as its
-   own up is done; the flows run in parallel, the longest first, each on the device that frees first. Flows are chosen
+   the app's own tooling. On a persistent runner that kept the build it added last time (a one-job throwaway VM has
+   none, and there an early `up` only answers not found), and only when `frostline app list` shows NAME, the devices
+   can already come up on that build while the new one builds: start `frostline --device suite-I up NAME --dev
+   --minutes 60` for each I from 1 to N in the background at the top of the job, let them finish, then
+   `frostline app add BUILD --name NAME --no-warm` (the warm-up is a launch of its own that waits for the whole box,
+   so with the devices up it only waits and gives up).
+3. Run `frostline test flow .maestro --app NAME --config FILE --devices N --env-file ... --output OUT --adopt-up`
+   (`--adopt-up` only when step 2 started the devices early). The devices (`suite-1` .. `suite-N`, all of the
+   runner's own account) come up at once, and each runs flows as soon as its own up is done. With `--adopt-up`, a
+   device that is already up and ready is moved to the build `app add` filed last, with `relaunch --app NAME`; one
+   that refuses that (it started without the device host) is taken down and brought up again. Without it, such a
+   device is busy and its up fails: nothing tells a device this job started apart from one another job of the same
+   account is using. The flows run in parallel, the longest first, each on the device that frees first. Flows are chosen
    as Maestro chooses them (`flows:` globs, `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the
    suite folder (`../common/login.yaml`), never outside it. `--pin GLOB` runs flows that share fixture state one after
    another on the first healthy device (a pin's retry runs on another; it orders flows the config chooses; a pin that

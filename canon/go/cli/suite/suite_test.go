@@ -121,10 +121,15 @@ type fakeBox struct {
 	onUp    func(device string)
 	upDelay map[string]time.Duration // device -> how long its up takes, outside the lock so other devices' calls go on
 	running map[string]bool
-	calls   [][]string
-	mu      sync.Mutex
-	busyUps int
-	overlap bool
+	// live: devices already up with the app (a CI job's devices started during its build); a down ends one unless stuck
+	live     map[string]bool
+	relaunch map[string]int // device -> the exit code of its relaunch --app
+	starting map[string]int // device -> how many of its ups are refused because its own session is still starting
+	calls    [][]string
+	mu       sync.Mutex
+	busyUps  int
+	overlap  bool
+	stuck    bool // a down answers done and leaves the device up
 }
 
 func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Writer) (int, []byte) {
@@ -151,8 +156,28 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 		if code := b.upCodes[device]; code != 0 {
 			return code, []byte(`{"ok":false,"message":"up failed"}`)
 		}
+		if b.starting[device] > 0 {
+			b.starting[device]--
+			return 3, []byte(`{"error":"busy","holders":[{"device":"` + device + `","state":"starting"}],"session":"agent-1-` + device + `"}`)
+		}
+		if b.live[device] { // the box's answer to an up of a device already up (4.38.34.1, captured on a lab)
+			return 3, []byte(`{"cmd":"up","device":"` + device + `","error":"busy","holders":[{"device":"` + device +
+				`","app":"X","state":"ready"}],"message":"X is already running on device ` + device + `","ok":false,"session":"agent-1-` + device + `"}`)
+		}
+		return 0, []byte(`{"ok":true}`)
+	case "relaunch":
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if code := b.relaunch[device]; code != 0 {
+			return code, []byte(`{"ok":false,"error":"usage","message":"relaunch --app needs the device host"}`)
+		}
 		return 0, []byte(`{"ok":true}`)
 	case "down":
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !b.stuck {
+			delete(b.live, device)
+		}
 		return 0, []byte(`{"ok":true}`)
 	}
 	file := filepath.Base(args[2])
@@ -681,5 +706,232 @@ func TestAnInterruptedUpExitsInterrupted(t *testing.T) {
 	code, s := runCall(ctx, t, &suite.Options{Dir: flatTree(t, 2), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 1}, call)
 	if code != 130 || len(s.Ups) != 1 || s.Ups[0].Code != 1 {
 		t.Fatalf("exit %d ups %+v", code, s.Ups)
+	}
+}
+
+// With --adopt-up, a device that is already up with the app (a CI job starts the suite's devices during its build, before it adds
+// the new build) is moved to the app's new build with relaunch --app before it takes a flow; one whose relaunch is refused is taken down and
+// brought up again; one still up after its down takes no flow.
+func TestADeviceAlreadyUpIsMovedToTheNewBuildBeforeItsFlows(t *testing.T) {
+	dir := tree(t)
+	for _, c := range []struct {
+		relaunch map[string]int
+		name     string
+		want     []string // suite-2's calls before its first flow (all of them when it takes none)
+		live     []string
+		stuck    bool
+	}{
+		{name: "relaunched", want: []string{"up", "relaunch"}, live: []string{"suite-1", "suite-2"}},
+		{name: "relaunch refused", relaunch: map[string]int{"suite-2": 2}, want: []string{"up", "relaunch", "down", "up"},
+			live: []string{"suite-1", "suite-2"}},
+		{name: "still up after its down", relaunch: map[string]int{"suite-2": 2}, stuck: true,
+			want: []string{"up", "relaunch", "down", "up", "down"}, live: []string{"suite-1"}}, // no flow, then the suite's own down at the end
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := &fakeBox{live: map[string]bool{"suite-1": true, "suite-2": true}, relaunch: c.relaunch, stuck: c.stuck}
+			o := &suite.Options{Dir: dir, App: "X", Config: filepath.Join(dir, "config.yaml"), Output: filepath.Join(t.TempDir(), "out"), Devices: 2,
+				AdoptUp: true}
+			code, s := runSuite(t, b, o)
+			if code != 0 || s.Totals["passed"] != 3 || !slices.Equal(s.Live, c.live) {
+				t.Fatalf("exit %d live %v summary %+v", code, s.Live, s)
+			}
+			var before []string
+			for _, call := range b.calls {
+				if call[0] != "suite-2" {
+					continue
+				}
+				if call[1] == "test" {
+					break
+				}
+				before = append(before, call[1])
+				if call[1] == "down" && len(before) < len(c.want) && !slices.Equal(call, []string{"suite-2", "down", "--wait"}) {
+					t.Errorf("down call %v, want down --wait", call)
+				}
+				if call[1] == "relaunch" && (len(call) != 4 || call[2] != "--app" || call[3] != "X") {
+					t.Errorf("relaunch call %v", call)
+				}
+			}
+			if !slices.Equal(before, c.want) {
+				t.Errorf("suite-2 before its flows: %v, want %v", before, c.want)
+			}
+			if up := s.Ups[1]; up.Relaunched != (c.name == "relaunched") || (c.stuck && up.Code == 0) {
+				t.Errorf("suite-2's up %+v", up)
+			}
+			if !s.Ups[0].Relaunched {
+				t.Errorf("suite-1's up %+v: not relaunched", s.Ups[0])
+			}
+		})
+	}
+}
+
+// A device whose own session is still starting is not moved: its up is tried again as any busy up is.
+func TestADeviceStillStartingIsWaitedForNotRelaunched(t *testing.T) {
+	dir := tree(t)
+	b := &fakeBox{starting: map[string]int{"suite-1": 1}}
+	o := &suite.Options{Dir: dir, App: "X", Config: filepath.Join(dir, "config.yaml"), Output: filepath.Join(t.TempDir(), "out"), Devices: 1, AdoptUp: true}
+	code, s := runSuite(t, b, o)
+	if code != 0 || len(s.Ups) != 1 || s.Ups[0].Tries != 2 || s.Ups[0].Relaunched {
+		t.Fatalf("exit %d ups %+v", code, s.Ups)
+	}
+	for _, c := range b.calls {
+		if c[1] == "relaunch" || c[1] == "down" && c[0] == "suite-1" && c[len(c)-1] == "--wait" {
+			t.Errorf("call %v", c)
+		}
+	}
+}
+
+// Only a busy up whose own session holds this device, ready, is a device to relaunch: a busy answer with no session (every device
+// in use) or naming another device is retried as busy, never relaunched or taken down.
+func TestABusyUpOfAnotherKindIsNotRelaunched(t *testing.T) {
+	for _, c := range []struct{ name, answer string }{
+		{"no session", `{"error":"busy","holders":[{"device":"suite-1","state":"ready"}]}`},
+		{"another device", `{"error":"busy","holders":[{"device":"suite-9","state":"ready"}],"session":"agent-1-suite-9"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls [][]string
+			refused := false
+			call := func(_ context.Context, device string, args []string, _ io.Writer) (int, []byte) {
+				calls = append(calls, append([]string{device}, args...))
+				if args[0] == "up" && !refused {
+					refused = true
+					return 3, []byte(c.answer)
+				}
+				return 0, []byte(`{"ok":true}`)
+			}
+			dir := tree(t)
+			o := &suite.Options{Dir: dir, App: "X", Config: filepath.Join(dir, "config.yaml"), Output: filepath.Join(t.TempDir(), "out"), Devices: 1,
+				AdoptUp: true}
+			code, s := runCall(t.Context(), t, o, call)
+			if code != 0 || s.Ups[0].Tries != 2 || s.Ups[0].Relaunched {
+				t.Fatalf("exit %d ups %+v", code, s.Ups)
+			}
+			for _, k := range calls[:2] {
+				if k[1] != "up" {
+					t.Errorf("calls %v: want two ups first", calls)
+				}
+			}
+		})
+	}
+}
+
+// Without --adopt-up a device that is already up and ready is busy like any other, as before the takeover existed: its up is tried
+// again and fails, and it is never relaunched or taken down (with --wait) and never takes a flow. Nothing tells a device this job
+// started apart from one another job of the same account is using, so the takeover is only for the job that asked for it.
+func TestADeviceAlreadyUpIsNotTakenOverWithoutAdoptUp(t *testing.T) {
+	dir := tree(t)
+	b := &fakeBox{live: map[string]bool{"suite-1": true}}
+	o := &suite.Options{Dir: dir, App: "X", Config: filepath.Join(dir, "config.yaml"), Output: filepath.Join(t.TempDir(), "out"), Devices: 1}
+	code, s := runSuite(t, b, o)
+	if code == 0 || len(s.Ups) != 1 || s.Ups[0].Code == 0 || s.Ups[0].Relaunched || s.Ups[0].Tries != 13 {
+		t.Fatalf("exit %d ups %+v", code, s.Ups)
+	}
+	ups := 0
+	for _, c := range b.calls {
+		switch {
+		case c[1] == "up":
+			ups++
+		case c[1] == "relaunch" || c[1] == "test" || slices.Equal(c, []string{"suite-1", "down", "--wait"}):
+			t.Errorf("call %v without --adopt-up", c)
+		}
+	}
+	if ups != 13 {
+		t.Errorf("%d ups, want 13 (the busy retries)", ups)
+	}
+}
+
+// --adopt-up is a suite's flag: it makes the call a suite, and the parsed options carry it.
+func TestAdoptUpIsASuiteFlag(t *testing.T) {
+	dir := tree(t)
+	o, isSuite, err := suite.Parse([]string{dir, "--app", "X", "--adopt-up"}, dir)
+	if err != nil || !isSuite || !o.AdoptUp {
+		t.Fatalf("suite %v err %v options %+v", isSuite, err, o)
+	}
+	if o, _, _ := suite.Parse([]string{dir, "--app", "X"}, dir); o.AdoptUp {
+		t.Fatal("AdoptUp without the flag")
+	}
+	if _, isSuite, err := suite.Parse([]string{filepath.Join(dir, "e2e", "buy.yaml"), "--adopt-up"}, dir); !isSuite || err == nil {
+		t.Fatalf("a flow file with --adopt-up: suite %v err %v", isSuite, err)
+	}
+}
+
+// A relaunch that ends because the run was interrupted is neither a refusal nor a reason for a down: the device's up ends there,
+// with no "refused the new build" line and no down --wait (the suite's own down at the end still runs).
+func TestAnInterruptedRelaunchIsNotTakenDown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var mu sync.Mutex
+	var calls [][]string
+	var said []string
+	call := func(_ context.Context, device string, args []string, _ io.Writer) (int, []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, append([]string{device}, args...))
+		switch args[0] {
+		case "up":
+			return 3, []byte(`{"error":"busy","holders":[{"device":"` + device + `","state":"ready"}],"session":"agent-1-` + device + `"}`)
+		case "relaunch":
+			cancel()
+			return 130, []byte(`{"ok":false,"error":"interrupted","message":"interrupted"}`)
+		}
+		return 0, []byte(`{"ok":true}`)
+	}
+	dir := tree(t)
+	o := &suite.Options{Dir: dir, App: "X", Config: filepath.Join(dir, "config.yaml"), Output: filepath.Join(t.TempDir(), "out"), Devices: 1, AdoptUp: true}
+	flows, err := suite.Select(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	say := func(line string) { mu.Lock(); said = append(said, line); mu.Unlock() }
+	code, s, err := suite.Run(ctx, o, flows, suite.Env{Call: call, Say: say, Now: time.Now, UpPause: time.Millisecond})
+	if err != nil || code != 130 || len(s.Ups) != 1 || s.Ups[0].Code == 0 || s.Ups[0].Relaunched {
+		t.Fatalf("exit %d err %v ups %+v", code, err, s.Ups)
+	}
+	for _, c := range calls {
+		if slices.Equal(c, []string{"suite-1", "down", "--wait"}) || c[1] == "test" {
+			t.Errorf("call %v after an interrupted relaunch", c)
+		}
+	}
+	for _, line := range said {
+		if strings.Contains(line, "refused the new build") {
+			t.Errorf("said %q for an interrupted relaunch", line)
+		}
+	}
+}
+
+// A down --wait the box refuses (after a refused relaunch) fails the device: no second up and no flow on it.
+func TestARefusedDownFailsTheDevice(t *testing.T) {
+	var mu sync.Mutex
+	var calls [][]string
+	call := func(_ context.Context, device string, args []string, _ io.Writer) (int, []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, append([]string{device}, args...))
+		switch {
+		case args[0] == "up":
+			return 3, []byte(`{"error":"busy","holders":[{"device":"` + device + `","state":"ready"}],"session":"agent-1-` + device + `"}`)
+		case args[0] == "relaunch":
+			return 2, []byte(`{"ok":false,"error":"usage","message":"relaunch --app needs the device host"}`)
+		case args[0] == "down" && len(args) > 1:
+			return 1, []byte(`{"ok":false,"message":"the device did not stop"}`)
+		}
+		return 0, []byte(`{"ok":true}`)
+	}
+	dir := tree(t)
+	o := &suite.Options{Dir: dir, App: "X", Config: filepath.Join(dir, "config.yaml"), Output: filepath.Join(t.TempDir(), "out"), Devices: 1, AdoptUp: true}
+	code, s := runCall(t.Context(), t, o, call)
+	if code == 0 || len(s.Ups) != 1 || s.Ups[0].Code == 0 || s.Ups[0].Error != "the device did not stop" {
+		t.Fatalf("exit %d ups %+v", code, s.Ups)
+	}
+	ups := 0
+	for _, c := range calls {
+		if c[1] == "up" {
+			ups++
+		}
+		if c[1] == "test" {
+			t.Errorf("flow call %v on a device whose down was refused", c)
+		}
+	}
+	if ups != 1 {
+		t.Errorf("%d ups, want 1: calls %v", ups, calls)
 	}
 }

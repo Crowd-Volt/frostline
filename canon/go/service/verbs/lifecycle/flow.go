@@ -154,8 +154,8 @@ func flowProblem(args *schema.TestFlowArgs) string {
 		return "the flow is not inside the folder it was sent with"
 	case deref0(args.Secrets) != "":
 		return "--secrets is for .json flows, which run on your machine; a YAML flow takes --env-file"
-	case args.Devices != nil || args.Config != nil || args.Timings != nil || len(args.Pin) != 0:
-		return "--devices, --config, --pin and --timings run a folder of flows, which the frostline command does: frostline test flow DIR --devices N"
+	case args.Devices != nil || args.Config != nil || args.Timings != nil || len(args.Pin) != 0 || (args.AdoptUp != nil && *args.AdoptUp):
+		return "--devices, --config, --pin, --timings and --adopt-up run a folder of flows, which the frostline command does: frostline test flow DIR --devices N"
 	}
 	return ""
 }

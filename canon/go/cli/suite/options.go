@@ -27,6 +27,10 @@ type Options struct {
 	Pass    []string // flags every flow call gets as given (--strict, -e, --env-file, ...)
 	Devices int
 	DryRun  bool
+	// AdoptUp: a device that is already up and ready is moved to the app's new build (relaunch --app, else down and up) instead of
+	// being refused as busy. Off unless asked: nothing tells a device this job started apart from one another job of the same
+	// account is using.
+	AdoptUp bool
 }
 
 // Error is a suite call that cannot start, with its exit code (2: usage).
@@ -44,10 +48,11 @@ var (
 	valued = map[string]bool{"--output": true, "--failure-as": true, "--flow-root": true, "--app": true, "--status-bar-time": true,
 		"--secrets": true, "--variant": true, "--env": true, "--env-file": true, "--app-id": true, "--deadline": true, "--devices": true,
 		"--config": true, "--pin": true, "--timings": true}
-	switches = map[string]bool{"--dry-run": true, "--observe": true, "--strict": true, "--live": true, "--no-fixtures": true, "--help": true}
-	passed   = map[string]bool{"--status-bar-time": true, "--variant": true, "--env": true, "--env-file": true, "--app-id": true,
+	switches = map[string]bool{"--dry-run": true, "--observe": true, "--strict": true, "--live": true, "--no-fixtures": true, "--help": true,
+		"--adopt-up": true}
+	passed = map[string]bool{"--status-bar-time": true, "--variant": true, "--env": true, "--env-file": true, "--app-id": true,
 		"--deadline": true, "--strict": true}
-	suiteOnly  = []string{"--devices", "--config", "--pin", "--timings"}
+	suiteOnly  = []string{"--devices", "--config", "--pin", "--timings", "--adopt-up"}
 	notInSuite = map[string]string{"--failure-as": "each flow's picture is in its folder under --output", "--flow-root": "the suite folder is every flow's root",
 		"--secrets": "a YAML flow takes --env-file", "--live": "--live is for .json flows", "--no-fixtures": "--no-fixtures is for .json flows",
 		"--observe": "--observe is for one flow"}
@@ -140,7 +145,7 @@ func Parse(words []string, cwd string) (Options, bool, *Error) {
 	}
 	o := Options{Dir: absolute(positionals[0], cwd), Devices: 1}
 	if info, err := os.Stat(o.Dir); err != nil || !info.IsDir() {
-		return Options{}, true, usage("--devices, --config, --pin and --timings run a folder of flows; %s is not a folder", positionals[0])
+		return Options{}, true, usage("--devices, --config, --pin, --timings and --adopt-up run a folder of flows; %s is not a folder", positionals[0])
 	}
 	for _, f := range flags {
 		if f.value == "\x00" {
@@ -168,6 +173,8 @@ func Parse(words []string, cwd string) (Options, bool, *Error) {
 			o.Pins = append(o.Pins, f.value)
 		case f.name == "--dry-run":
 			o.DryRun = true
+		case f.name == "--adopt-up":
+			o.AdoptUp = true
 		case passed[f.name] && switches[f.name]:
 			o.Pass = append(o.Pass, f.name)
 		case f.name == "--env-file":
