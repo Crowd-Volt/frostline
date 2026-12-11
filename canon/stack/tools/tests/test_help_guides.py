@@ -111,6 +111,12 @@ class MediaTopic(unittest.TestCase):
         for word in ('photos', 'videos', 'contacts', 'media'):
             self.assertIn('state push', CU.VERB_HINTS[word], word)
 
+    def test_uninstall_names_the_app_verb_and_the_installer(self) -> None:
+        """first-hour 12-11: a new user's `frostline uninstall` was sent to `app remove` only; removing Frostline is the installer's"""
+        import frostline_cliux as CU
+        self.assertIn('frostline app remove NAME', CU.VERB_HINTS['uninstall'])
+        self.assertIn('install.sh --uninstall', CU.VERB_HINTS['uninstall'])
+
 
     def test_help_refuses_an_option_it_does_not_take(self) -> None:
         """canary r24: `help --no-such-option-fl` answered the catalog (ok, rc 0), so the preflight's wrong-call check went red"""

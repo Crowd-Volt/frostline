@@ -383,9 +383,10 @@ class CoreService(unittest.TestCase):
         self.assertIn(
             f'doit "Release the Frostline core switch lock" rm -f {LOCK}', INSTALL
         )
-        # a refused switch (store crossing) is before the hold: it has no lock to give back
-        self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 2)
-        self.assertIn(f"/etc/systemd/user/frostline-readahead.service {LOCK}", INSTALL)
+        # a refused switch (store crossing) is before the hold: it has no lock to give back (the third is uninstall's)
+        self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 3)
+        uninstall = INSTALL[pos("uninstall_account() {") :]
+        self.assertIn(f"rm -f {LOCK}", uninstall[: uninstall.index("\n}\n")])
 
     def test_an_upgrade_restarts_a_serve_that_is_on_and_uninstall_removes_it(
         self,
@@ -396,15 +397,17 @@ class CoreService(unittest.TestCase):
         # try-restart: a serve the owner never switched on stays off
         self.assertIn(f"user_ctl try-restart frostline-serve.service {brokers}", units)
         self.assertNotIn("enable frostline-serve", INSTALL)
-        gone = INSTALL[pos('if [ "$MODE" = uninstall ]; then') :]
-        gone = gone[: gone.index("exit 0")]
+        # uninstall disables and removes each of the account's units (test_install_uninstall runs it)
+        listed = INSTALL[pos("ACCOUNT_UNITS='") :]
+        listed = listed[
+            len("ACCOUNT_UNITS='") : listed.index("'", len("ACCOUNT_UNITS='"))
+        ].split()
         for name in (
             "frostline-serve.service",
             "frostline-mcp-broker.socket",
             "frostline-forward-broker.socket",
         ):
-            self.assertIn(f"/etc/systemd/user/{name}", gone)
-        self.assertIn("user_ctl disable --now frostline-serve.service", gone)
+            self.assertIn(name, listed)
 
     def test_the_socket_unit_is_the_accounts_alone(self) -> None:
         unit = (KIT / "systemd/frostline-core.socket").read_text()

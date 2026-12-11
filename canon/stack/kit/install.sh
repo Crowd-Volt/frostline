@@ -4,6 +4,7 @@
 #   sudo ./install.sh                      show what it will do, ask once, install for the account that ran sudo
 #   sudo ./install.sh --yes                the same without the question (CI, scripts, agents)
 #   ./install.sh --check                   report only; changes nothing (no sudo needed)
+#   sudo ./install.sh --uninstall          stop the account's devices and remove its Frostline user units (INSTALL.md "Uninstall")
 #
 # Frostline runs as YOU. There is no service user and no sudo rule: the core is a systemd user service (lingering on) of the
 # account that installed it, its state is ~/.local/state/frostline, and its socket is $XDG_RUNTIME_DIR/frostline/core.sock. Root is
@@ -187,19 +188,30 @@ if [ -e /etc/frostline/user ] || [ -e /etc/sudoers.d/frostline ] || [ -e /etc/sy
 OLD_TEAM=0
 if { [ "$OLD_LAYOUT" = 1 ] && getent group frostline-users >/dev/null 2>&1; } \
    || { [ -f /etc/frostline/team-migration.started ] && [ -f /etc/frostline/team-migration.json ]; }; then OLD_TEAM=1; fi
+# uninstall_account: the account's own Frostline stops and its user units go. Its devices first (the app units and their helper
+# scopes, the shared-cache device too), then each unit by itself: `systemctl disable --now A B C` is all or nothing, and one name
+# this layout never had (frostline-ns.service) left every unit enabled and the core running with its unit file gone (first-hour,
+# fresh VM 12-11). What stays is named, with where INSTALL.md removes it.
+ACCOUNT_UNITS='frostline-core.socket frostline-core.service frostline-gc.timer frostline-gc.service frostline-readahead.service
+  frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service frostline-forward-broker.socket frostline-forward-broker.service'
+uninstall_account() {
+  local u left
+  user_ctl stop 'ios-linux-app-*.service' 'frostline-helper-*.scope' >/dev/null 2>&1 || true
+  for u in $ACCOUNT_UNITS; do user_ctl disable --now "$u" >/dev/null 2>&1 || true; done
+  user_ctl kill frostline-core.service >/dev/null 2>&1 || true   # KillMode=process: a stop leaves its workers (readahead, a supervisor) running
+  for u in $ACCOUNT_UNITS; do rm -f "/etc/systemd/user/$u"; done
+  rm -f /etc/frostline/core-switch.lock
+  user_ctl daemon-reload >/dev/null 2>&1 || true
+  left=$(user_ctl list-units --no-legend --plain --state=active 'frostline-*' 'ios-linux-app-*' 2>/dev/null | awk '{printf "%s ", $1}') || left=''
+  echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"
+  [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
+  echo "install.sh: these stay; INSTALL.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
+    "/etc/frostline, the kits ($PREFIX, ${PREFIX}-kits), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
+    "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, lingering for $ACCOUNT and the account frostline-extract."
+}
 if [ "$MODE" = uninstall ]; then
   [ "$(id -u)" = 0 ] || { echo "install.sh --uninstall must run as root: sudo bash install.sh --uninstall" >&2; exit 2; }
-  user_ctl disable --now frostline-core.socket frostline-core.service frostline-gc.timer frostline-readahead.service frostline-ns.service >/dev/null 2>&1 || true
-  rm -f /etc/systemd/user/frostline-core.socket /etc/systemd/user/frostline-core.service /etc/systemd/user/frostline-gc.service \
-    /etc/systemd/user/frostline-gc.timer /etc/systemd/user/frostline-readahead.service /etc/frostline/core-switch.lock
-  # the account's serve (`frostline serve invite`) and its brokers go with the core: nothing of theirs may keep listening
-  user_ctl disable --now frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service \
-    frostline-forward-broker.socket frostline-forward-broker.service >/dev/null 2>&1 || true
-  rm -f /etc/systemd/user/frostline-serve.service /etc/systemd/user/frostline-mcp-broker.socket /etc/systemd/user/frostline-mcp-broker.service \
-    /etc/systemd/user/frostline-forward-broker.socket /etc/systemd/user/frostline-forward-broker.service
-  user_ctl daemon-reload >/dev/null 2>&1 || true
-  echo "install.sh: the core's user units are removed for $ACCOUNT"
-  echo "install.sh: the kit ($PREFIX, ${PREFIX}-kits), your state ($STATE), /usr/local/bin/frostline and the account frostline-extract stay; remove them by hand for a full uninstall."
+  uninstall_account
   exit 0
 fi
 # run from the installed kit (PREFIX/install/install.sh), to add to it or to resume: that kit

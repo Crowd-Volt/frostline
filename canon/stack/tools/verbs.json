@@ -9106,7 +9106,7 @@
     ],
     "mutex": []
    },
-   "guesses": [{"words": ["uninstall"], "cli": "frostline app remove NAME"}]
+   "guesses": [{"words": ["uninstall"], "cli": "frostline app remove NAME   (an app; Frostline itself: sudo bash /opt/frostline/install/install.sh --uninstall)"}]
   },
   "state": {
    "exposure": "cli-only",

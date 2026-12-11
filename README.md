@@ -97,6 +97,7 @@ What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOW
 | install and run a first app | [INSTALL.md](INSTALL.md), then [the quickstart](canon/docs/ALPHA-QUICKSTART.md) |
 | know what does not work yet | [known issues and limits](canon/docs/ALPHA-KNOWN-ISSUES.md) |
 | move to a fixed release or roll back | [canon/docs/ALPHA-UPDATE.md](canon/docs/ALPHA-UPDATE.md) |
+| remove Frostline | [INSTALL.md §7](INSTALL.md#7-uninstall) |
 | run your XCTest or XCUITest bundles | [canon/docs/TESTING.md](canon/docs/TESTING.md); recording and tests under a slowed clock: [TIME-SCALE.md](canon/docs/TIME-SCALE.md) |
 | set up or move the iOS runtime | [canon/docs/SETUP.md](canon/docs/SETUP.md) |
 | drive a box from your laptop, or develop React Native | [canon/remote/SERVE.md](canon/remote/SERVE.md), [canon/extensions/rn/README.md](canon/extensions/rn/README.md) |
