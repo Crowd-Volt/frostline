@@ -45,7 +45,7 @@ func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 			nh := startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
 				return js, nil, n
 			})
-			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, answerMs))
 			capErr(t, r, fd, "device-failed", "native-size")
 			noNativeFiles(t, f.frames, <-nh.seen)
 		})
@@ -56,7 +56,7 @@ func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 	f := newFixture(t)
 	f.startScreen(t, 4, 8)
 	startNativeHost(t, f.frames, okAnswer(12, 24))
-	r, fd := captureCall(t, f, 2, nativeParams(t, f, 0, 3000))
+	r, fd := captureCall(t, f, 2, nativeParams(t, f, 0, answerMs))
 	if fd < 0 {
 		t.Fatalf("scale 0 (the app's 3x) refused: %v", r)
 	}
@@ -105,7 +105,7 @@ func TestNativeFramesFollowTheGuestReadRules(t *testing.T) {
 				mk(src, filepath.Join(f.frames, fmt.Sprintf("frostline-native-shot-%d.bgra", n)))
 				return map[string]any{"ok": true, "w": 402, "h": 874}, nil, n
 			})
-			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, answerMs))
 			capErr(t, r, fd, "device-failed", "frame-file")
 		})
 	}
@@ -114,7 +114,7 @@ func TestNativeFramesFollowTheGuestReadRules(t *testing.T) {
 	startNativeHost(t, f.frames, okAnswer(402, 874))
 	defer func() { copyHook = nil }()
 	copyHook = func() { copyHook = nil; relaunch(t, f) }
-	r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+	r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, answerMs))
 	capErr(t, r, fd, "unavailable", "")
 }
 
@@ -123,7 +123,7 @@ func TestConcurrentNativeCapturesAreSerialized(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
 	startNativeHost(t, f.frames, okAnswer(402, 874))
-	p := nativeParams(t, f, 1, 4000)
+	p := nativeParams(t, f, 1, answerMs)
 	var wg sync.WaitGroup
 	results := make([]bool, 2)
 	for i := range 2 {
@@ -192,7 +192,7 @@ func TestNativeLaneIsFencedSealedAndLeakFree(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
 	startNativeHost(t, f.frames, okAnswer(402, 874))
-	p := nativeParams(t, f, 1, 2000)
+	p := nativeParams(t, f, 1, answerMs)
 	q := map[string]any{"epoch": "0123456789abcdef0123456789abcdef", "generation": p["generation"], "timeout_ms": 500,
 		"native": map[string]any{"scale": 1}}
 	r, fd := captureCall(t, f, 2, q)

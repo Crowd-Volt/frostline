@@ -72,6 +72,12 @@ func startNativeHost(t *testing.T, frames string, answer func(nonce, scale int) 
 	return h
 }
 
+// answerMs is the capture's wait in a test that waits for the fake DisplayHost's answer, not for the timeout: the longest the
+// protocol takes (frame.capture's timeout_ms is at most 5000). The answer ends the call as soon as it comes, so a passing test
+// does not wait longer; only an answer that never comes does. 2000 ms was not enough on a starved check runner, even for an
+// answer with no pixels to write (12-10, "fraction": "DisplayHost did not answer the native capture in time").
+const answerMs = 5000
+
 func nativeParams(t *testing.T, f *fixture, scale, ms int) map[string]any {
 	p := capParams(t, f, ms)
 	p["native"] = map[string]any{"scale": scale}
@@ -96,7 +102,7 @@ func TestNativeCaptureReturnsTheRenderForItsNonce(t *testing.T) {
 	nh := startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
 		return map[string]any{"ok": true, "w": w, "h": h}, px, n
 	})
-	r, fd := captureCall(t, f, 2, nativeParams(t, f, 2, 3000))
+	r, fd := captureCall(t, f, 2, nativeParams(t, f, 2, answerMs))
 	res, ok := r["result"].(map[string]any)
 	if !ok || fd < 0 {
 		t.Fatalf("%v fd=%d", r, fd)
@@ -161,7 +167,7 @@ func TestNativeCaptureRefusesABadAnswer(t *testing.T) {
 			f := newFixture(t)
 			f.start(t)
 			nh := startNativeHost(t, f.frames, c.answer)
-			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
+			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, answerMs))
 			if fd >= 0 {
 				_ = syscall.Close(fd)
 				t.Fatal("a bad answer was delivered")
