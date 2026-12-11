@@ -3,9 +3,11 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"frostline/api/wire"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service/authz"
 	"frostline/session"
@@ -43,9 +45,14 @@ const custodyRule = "custody"
 // custodyRefusal is why an agent's call may not run, or nil. The check is keyed on the call being an agent's (RunOwnerOnly: every
 // process under `frostline mcp` and every Code Mode inner call, whatever origin marker also came with it; REVIEW-2006 G1, G2), not
 // on the origin label. Such a call acts for one agent session (wire.Call.Session; none for a run started outside one). It may reach
-// its own session's devices and any device of the account no other agent session owns (the skill's d.on("b"): another device of
-// yours), never a device another agent session owns, and never every device at once. The check reads the call's device and every
-// device its arguments name, for every verb: no verb opts out, and a handler never runs on a call it refuses.
+// its own session's devices and any named device of the account no other agent session owns (the skill's d.on("b"): another
+// device of yours), never a device another agent session owns, and never every device at once. The session started without
+// --device (named "", "solo" or its store key @solo, by the call or by an argument) is the person's: an agent session's call
+// reaches it only while that session names it (frostline mcp --device solo), and so never starts it either; a call of no agent
+// session (the person's own `frostline run` from a shell) reaches it while no agent session names it, as any device no agent
+// session owns (soloRefusal). That check runs for every verb but the few that never touch a device (deviceFree). The agent book
+// keeps the session under its reserved name, solo (bookName). The check reads the call's device and every device its arguments
+// name, for every verb: no verb opts out, and a handler never runs on a call it refuses.
 //
 // Threat model: this confines an agent limited to MCP execute, which sets no environment and starts no process. The session and
 // the markers come from the caller's environment, so a shell-capable agent of the same account is not isolated by it; that is
@@ -55,7 +62,12 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 		return nil
 	}
 	devices := []string{}
-	if w.Device != "" {
+	// callSolo: the call's own device is the session started without --device ("solo" itself reaches here only on up, which the
+	// device name check then refuses); argSolo: an argument names it; byArgument: the verb names the device it touches by an argument.
+	callSolo, argSolo, byArgument := false, false, false
+	if soloName(string(w.Device)) {
+		callSolo = !DeviceFree(verb.Name)
+	} else {
 		devices = append(devices, string(w.Device))
 	}
 	if len(verb.Reaches) > 0 {
@@ -85,9 +97,19 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 			case schema.ReachSession:
 				devices = append(devices, session.DeviceOf(session.ID(value)))
 			case schema.ReachDevice: // a fork's new device too (fork NAME)
-				devices = append(devices, value)
+				byArgument = byArgument || namesByArgument(verb.Name, reach.Arg, args)
+				if soloName(value) {
+					argSolo = true
+				} else {
+					devices = append(devices, value)
+				}
 			case schema.ReachNone, schema.ReachSnapshot:
 			}
+		}
+	}
+	if argSolo || callSolo && !byArgument {
+		if d := s.soloRefusal(w); d != nil {
+			return d
 		}
 	}
 	for _, device := range devices {
@@ -111,6 +133,84 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 	return nil
 }
 
+// deviceFree are the verbs that never touch a device, the only ones an agent's call naming no device runs without the check of
+// the session started without --device: every other verb, a new one too, is checked. Each says why it is free.
+var deviceFree = map[string]bool{ //nolint:gochecknoglobals // a fixed table
+	"version":      true, // the kit's own version and licence
+	"device types": true, // the catalog of device types the kit can start
+	"device list":  true, // a listing an agent's call sees only its own session's rows of (Caller.Holds)
+	"device claim": true, // names its device by session (reach: session), which the check above reads
+	"app add":      true, // the account's app library, not a device
+	"app list":     true, // the account's app library
+	"app remove":   true, // the account's app library
+	"_blob":        true, // the content-addressed upload store
+	"_enroll":      true, // the account's enrolment
+}
+
+// deviceArgument are the verbs that, in the actions listed, name the device they touch by an argument, not by the call's device:
+// such a call naming no device reaches the device its argument names, which the check reads (solo names included), not the
+// session started without --device. A Code Mode step's own store call reads its device's record this way (`device appearance`).
+// Their other actions use that argument for something else (a run, a count, a cursor), so they keep the call device's check.
+var deviceArgument = map[string]struct { //nolint:gochecknoglobals // a fixed table
+	arg     string
+	actions []string
+}{"_session": {arg: "device", actions: []string{"get", "put", "merge"}}}
+
+// namesByArgument says whether verb's argument arg names the device the call touches, for the action args give (deviceArgument).
+func namesByArgument(verb, arg string, args map[string]json.RawMessage) bool {
+	by, ok := deviceArgument[verb]
+	if !ok || by.arg != arg {
+		return false
+	}
+	var action string
+	return json.Unmarshal(args["action"], &action) == nil && slices.Contains(by.actions, action)
+}
+
+// DeviceFree says whether verb never touches a device (deviceFree): the custody tests read the same table.
+func DeviceFree(verb string) bool { return deviceFree[verb] }
+
+// DeviceFreeVerbs are deviceFree's verbs, sorted: a test holds each to be a verb the core serves.
+func DeviceFreeVerbs() []string { return slices.Sorted(maps.Keys(deviceFree)) }
+
+// soloName says whether a device name names the session started without --device: none, its reserved name, or its store key.
+func soloName(device string) bool {
+	return device == "" || device == ports.SoloDevice || device == soloStoreKey
+}
+
+// soloStoreKey is the session store's key of the session started without --device (hostfacts.SoloSessionKey).
+const soloStoreKey = "@solo"
+
+// soloRefusal is why a call of an agent (RunOwnerOnly) may not reach the session started without --device, or nil. An agent
+// session's call reaches it only while that session names it (frostline mcp --device solo: role "session" in the book; an agent
+// never starts it, so it never holds it as started). A call of no agent session is the person's own script run from a shell (every
+// MCP and serve path carries a session), which reaches it while no agent session names it, as on a device no session owns.
+func (s *Server) soloRefusal(w *wire.Call) *authz.Denial {
+	if w.Session == "" && s.ownerless(ports.SoloDevice) {
+		return nil
+	}
+	if w.Session != "" && s.cfg.AgentSessions != nil {
+		if role, _ := s.cfg.AgentSessions.Holding(session.ID(w.Session), ports.SoloDevice); role == "session" {
+			return nil
+		}
+	}
+	mine := "this call belongs to no agent session, and an agent session names it"
+	if w.Session != "" {
+		mine = "this call is agent session " + w.Session + "'s, which does not name it"
+	}
+	return &authz.Denial{Rule: custodyRule,
+		Message: "the device started without --device (solo) is the person's, and " + mine + ": an agent acts only on its own session's devices",
+		Next:    "use d for your own device, or d.on(\"NAME\") with a named device no other agent session owns; to give an agent that device, the person starts its server with frostline mcp --device solo"}
+}
+
+// bookName is device's name in the agent session book: the session started without --device is kept under its reserved name,
+// solo, which no device can take (authz.DeviceNameError) and which the session store reads as that session.
+func bookName(device string) string {
+	if device == "" {
+		return ports.SoloDevice
+	}
+	return device
+}
+
 // startedByAnother says whether device is one an agent session's run started (a claim that holds), the kind a person frees.
 func (s *Server) startedByAnother(device string) bool {
 	if s.cfg.AgentSessions == nil || session.IsSessionDevice(device) {
@@ -126,6 +226,7 @@ func (s *Server) startedByAnother(device string) bool {
 
 // holding is how caller's session holds device (AgentSessions.Holding); a call of no session holds every device no session owns.
 func (s *Server) holding(device, caller string) (role, ends string, mine bool) {
+	device = bookName(device)
 	if caller == "" {
 		return "", "", s.ownerless(device)
 	}
@@ -149,6 +250,8 @@ func (s *Server) claim(caller string, started *session.Started) error {
 	if s.cfg.AgentSessions == nil || caller == "" {
 		return nil
 	}
+	started.Name = bookName(started.Name)
+	started.Owned = started.Name == ports.SoloDevice                     // never an agent's started device: only re-checked as its session's (soloRefusal)
 	return s.cfg.AgentSessions.ClaimStarted(session.ID(caller), started) //nolint:wrapcheck // the store's words are the refusal's
 }
 
@@ -157,7 +260,7 @@ func (s *Server) markUsed(device, caller string) error {
 	if s.cfg.AgentSessions == nil {
 		return nil
 	}
-	return s.cfg.AgentSessions.MarkUsed(device, session.ID(caller)) //nolint:wrapcheck // the store's own words
+	return s.cfg.AgentSessions.MarkUsed(bookName(device), session.ID(caller)) //nolint:wrapcheck // the store's own words
 }
 
 // launched settles caller's claim of device with the run its launch made (AgentSessions.Launched).
@@ -165,7 +268,7 @@ func (s *Server) launched(device, caller, run string) error {
 	if s.cfg.AgentSessions == nil || caller == "" {
 		return nil
 	}
-	return s.cfg.AgentSessions.Launched(session.ID(caller), device, run) //nolint:wrapcheck // the store's own words
+	return s.cfg.AgentSessions.Launched(session.ID(caller), bookName(device), run) //nolint:wrapcheck // the store's own words
 }
 
 // release ends every agent session's ended claim of device a person's call wrote (AgentSessions.Release).
@@ -173,7 +276,7 @@ func (s *Server) release(device string) error {
 	if s.cfg.AgentSessions == nil {
 		return nil
 	}
-	return s.cfg.AgentSessions.Release(device) //nolint:wrapcheck // the store's own words
+	return s.cfg.AgentSessions.Release(bookName(device)) //nolint:wrapcheck // the store's own words
 }
 
 // foreign says whether an agent session other than caller owns device and caller does not own it too. An a-ID is its named

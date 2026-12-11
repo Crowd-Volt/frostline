@@ -193,7 +193,16 @@ func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string
 	if failed := c.MarkUsed(device); failed != nil { // every launch, a person's too: a session whose device starts is not unused
 		return false, "", failed
 	}
-	if device == "" || device == "auto" || !c.RunOwnerOnly || c.Session == "" {
+	if device == "auto" || !c.RunOwnerOnly || c.Session == "" {
+		return false, "", nil
+	}
+	if device == "" {
+		// the session started without --device: custody let this agent session through because it names it. The claim only
+		// checks that again under the account's claims lock (a session that stopped naming it since is refused) and records
+		// nothing: it is never an agent's started device, so its session's end leaves it up.
+		if _, f = c.ClaimStarted(device, false); f != nil {
+			return false, "", f
+		}
 		return false, "", nil
 	}
 	if r := h.read(ctx, device); r != nil && !terminal(str(r.doc, "state")) {
@@ -413,6 +422,12 @@ type record struct {
 }
 
 func (h *Up) read(ctx context.Context, key string) *record {
+	if h.Sessions == nil { // a handler's test that reads no record
+		return nil
+	}
+	if key == "" {
+		key = soloKey // the session started without --device, as every lifecycle read keys it
+	}
 	raw, found, err := h.Sessions.Get(ctx, key)
 	if err != nil || !found {
 		return nil

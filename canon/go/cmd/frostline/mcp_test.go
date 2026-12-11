@@ -217,3 +217,51 @@ func TestServedExecuteRunsTheFrontAsAnMCPChild(t *testing.T) {
 		t.Fatalf("child saw %q; response %s", data, stdout.String())
 	}
 }
+
+// An MCP agent session's execute always names a device: its own a-ID when the connection names none (frostline mcp --session),
+// never no device, so the core's rule for the session started without --device (custody.go soloRefusal) never meets an agent's
+// normal path. A connection that names solo (frostline mcp --device solo) makes that session the agent session's own.
+func TestAnMCPSessionsExecuteAlwaysNamesItsDevice(t *testing.T) {
+	dir := t.TempDir()
+	self := filepath.Join(dir, "frostline")
+	err := os.WriteFile(self, []byte(recordingFront), 0o700) // #nosec G306 -- a test executable
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(session.Env, "")
+	t.Setenv("FROSTLINE_MCP_CHILD", "")
+	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 2"}}}` + "\n"
+	for _, connect := range []struct {
+		id, device, owned string
+		argv              []string
+	}{
+		{"agent3", "a-agent3", "", []string{"mcp", "--session", "agent3"}},
+		{"agent4", "solo", "solo", []string{"--device", "solo", "mcp", "--session", "agent4"}},
+	} {
+		record := filepath.Join(t.TempDir(), "record.txt")
+		t.Setenv("RECORD", record)
+		state := t.TempDir()
+		app, stdout, stderr := mcpApp(t, state, self, requests)
+		if code := app.run(t.Context(), connect.argv); code != 0 {
+			t.Fatalf("%v: serve %d %s", connect.argv, code, stderr.String())
+		}
+		data, err := os.ReadFile(record) // #nosec G304 -- test file
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "argv=--json --device " + connect.device + " run - --lang js --mcp-images\n"; !strings.HasPrefix(string(data), want) ||
+			!strings.Contains(stdout.String(), `"isError":false`) {
+			t.Fatalf("%v: child saw %q, want %q; response %s", connect.argv, data, want, stdout.String())
+		}
+		if connect.owned == "" {
+			continue
+		}
+		store, err := session.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if role, _ := store.Holding(session.ID(connect.id), connect.owned); role != "session" {
+			t.Fatalf("%v: the session does not hold %s: role %q", connect.argv, connect.owned, role)
+		}
+	}
+}

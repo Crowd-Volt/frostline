@@ -41,7 +41,9 @@ var MCPPage = argparse.Page{
 		}},
 		{Title: "Sessions", Text: "One connection is one agent session with its own device (a-ID). Until the grace ends, " +
 			"its devices and the app data its runs made are its own. Then its devices go down and that app data is cleared; " +
-			"snapshots it saved stay. A person takes a session's device from a shell with frostline --device NAME up APP."},
+			"snapshots it saved stay. A person takes a session's device from a shell with frostline --device NAME up APP. " +
+			"The device you start without --device (solo) is yours: an agent reaches it only through a server started with " +
+			"--device solo, which shares your live session with that agent, and so does any serve token not pinned to devices."},
 		{Title: "Install", Text: "install writes the frostline server into each agent's user config (~/.claude.json or under " +
 			"CLAUDE_CONFIG_DIR, ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code. " +
 			"It asks nothing and prints a line per file (--diff: diffs). " +

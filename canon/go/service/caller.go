@@ -125,7 +125,7 @@ func (c *Caller) SetShare(share func() Limit) { c.share = share }
 // the account's claims lock, and the keeper waits on this call. A failure to record is said, never fatal to the write: the claim
 // then lasts until its session ends.
 func (c *Caller) PersonWrote(device string) error {
-	if c.RunOwnerOnly || c.Session != "" || c.release == nil || device == "" {
+	if c.RunOwnerOnly || c.Session != "" || c.release == nil { // "" is the session started without --device (custody.go bookName)
 		return nil
 	}
 	return c.release(device)
@@ -139,7 +139,7 @@ func (c *Caller) LeaveCustody() { c.claim, c.launched = nil, nil }
 // failed, whose claim is dropped so the name is not held (REVIEW-2017 K1, K2). A failure to record is said, never fatal to the
 // launch: the claim then lapses after its launch window.
 func (c *Caller) Launched(device, run string) error {
-	if !c.RunOwnerOnly || c.Session == "" || c.launched == nil || device == "" {
+	if !c.RunOwnerOnly || c.Session == "" || c.launched == nil { // "" is the session started without --device (custody.go bookName)
 		return nil
 	}
 	return c.launched(device, c.Session, run)
@@ -164,11 +164,16 @@ func (c *Caller) Claim(started *session.Started) *Failure {
 	if f := c.MarkUsed(device); f != nil {
 		return f
 	}
-	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil || device == "" {
+	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil { // "" is the session started without --device (custody.go bookName)
 		return nil
 	}
 	if err := c.claim(c.Session, started); errors.Is(err, session.ErrOwned) {
 		return CustodyFailure(c, "device "+device)
+	} else if errors.Is(err, session.ErrNotNamed) { // the session started without --device, which this session stopped naming
+		f := Fail(ClassPermission, "the device started without --device (solo) is the person's, and agent session "+c.Session+
+			" does not name it: an agent acts only on its own session's devices")
+		f.Next = "use d for your own device; to give an agent that device, the person starts its server with frostline mcp --device solo"
+		return f.WithText("refused_by", custodyRule)
 	} else if err != nil {
 		return Fail(ClassSession, "agent session "+c.Session+" could not record device "+device+" as its own: "+err.Error())
 	}

@@ -156,7 +156,10 @@ type Started struct {
 	Launch string `json:"launch,omitempty"`
 	// Found says the device held saved app data before the claim (a person's, or another session's that was left): the session's
 	// end leaves that data where it is and clears only data the claim's own run made (REVIEW-2008c N1).
-	Found   bool    `json:"found,omitempty"`
+	Found bool `json:"found,omitempty"`
+	// Owned asks ClaimStarted only to check, under the account's claims lock, that the session owns the device already, and to
+	// record nothing: the session started without --device, which an agent session reaches only while it names it.
+	Owned   bool    `json:"-"`
 	Created float64 `json:"created"`
 }
 
@@ -624,6 +627,10 @@ func (s *Store) Holding(id ID, device string) (role, ends string) {
 // ErrOwned is a claim on a device another agent session owns.
 var ErrOwned = refuse("the device belongs to another agent session: an agent starts only devices no other session owns")
 
+// ErrNotNamed is an owned-only claim (Started.Owned) of a device the session does not own: the session started without --device,
+// which an agent session reaches only while it names it.
+var ErrNotNamed = refuse("this agent session does not name the device: it reaches it only while it names it")
+
 // ErrTooMany is a claim past MaxStarted.
 var ErrTooMany = refuse("this agent session holds %d started devices: down some before it starts another", MaxStarted)
 
@@ -644,6 +651,17 @@ func (s *Store) Claim(id ID, device string, found bool) error {
 func (s *Store) ClaimStarted(id ID, started *Started) error {
 	started.Launch = ""
 	device := started.Name
+	if started.Owned {
+		unlock, err := s.claims()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if !slices.Contains(s.Owners(device), id) {
+			return ErrNotNamed
+		}
+		return nil
+	}
 	if _, named := NamedOwner(device); named || device == "" {
 		if owners := s.Owners(device); len(owners) > 0 && !slices.Contains(owners, id) {
 			return ErrOwned
