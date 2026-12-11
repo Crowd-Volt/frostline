@@ -168,9 +168,9 @@ func runChild(ctx context.Context, o *Options, base, secret string, say func(str
 		say("%v", err)
 		return 127
 	}
-	// The client and everything it starts share a new process group, the client's own pid. Every exit path signals that exact
-	// group, and the watcher does when this adapter dies without running any code. The context ends the client:
-	// SIGTERM to the group first, SIGKILL to the client after a grace period.
+	// The client and everything it starts share the watcher's process group, made before the client starts (group.go). Every
+	// exit path signals that exact group, and the watcher does when this adapter dies without running any code.
+	// The context ends the client: SIGTERM to the group first, SIGKILL to the client after a grace period.
 	watch, err := startWatcher(ctx, o.Env)
 	if err != nil {
 		say("start the watcher that ends the client's processes with this adapter: %v", err)
@@ -178,24 +178,26 @@ func runChild(ctx context.Context, o *Options, base, secret string, say func(str
 	}
 	defer watch.close()
 	cmd := exec.CommandContext(ctx, path, o.Command[1:]...) // #nosec G204 -- the person's own command, as they typed it after --
-	cmd.Cancel = func() error { signalGroup(cmd.Process.Pid, syscall.SIGTERM); return nil }
+	pgid := watch.pgid
+	cmd.Cancel = func() error { signalGroup(pgid, syscall.SIGTERM); return nil }
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = childEnvironment(o.Env, base, secret)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	childAttributes(cmd)
-	tty := childGroup(cmd)
+	tty := childGroup(cmd, pgid)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 	if err := cmd.Start(); err != nil {
+		// Go's child takes the terminal's foreground before its exec, so an exec that fails (ENOEXEC, EACCES) left it there
+		restoreForeground(tty)
 		say("start %s: %v", o.Command[0], err)
 		return 127
 	}
-	pgid := cmd.Process.Pid
 	defer signalGroup(pgid, syscall.SIGTERM) // anything the client left behind ends with the launch
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	if err := watch.watch(pgid); err != nil {
+	if err := watch.started(); err != nil {
 		say("the watcher that ends the client's processes did not start: %v", err)
 		signalGroup(pgid, syscall.SIGKILL)
 		<-exited

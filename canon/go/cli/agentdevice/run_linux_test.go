@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -371,5 +372,200 @@ func TestClientGroupEndsWhenTheAdapterIsKilled(t *testing.T) {
 			_ = syscall.Kill(pid, syscall.SIGKILL) // this test's own sleep
 			t.Fatalf("process %d of the client outlived the killed adapter", pid)
 		}
+	}
+}
+
+// openTerminal opens a fresh pseudo-terminal and returns its terminal end (the master stays open until the test ends); it skips
+// the test where there is none.
+func openTerminal(t *testing.T) *os.File {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skipf("no pseudo-terminal here: %v", err)
+	}
+	t.Cleanup(func() { _ = master.Close() })
+	if err = unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil { // #nosec G115 -- a descriptor
+		t.Skipf("cannot unlock the pseudo-terminal: %v", err)
+	}
+	number, err := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPTN) // #nosec G115 -- a descriptor
+	if err != nil {
+		t.Skipf("cannot name the pseudo-terminal: %v", err)
+	}
+	slave, err := os.OpenFile("/dev/pts/"+strconv.Itoa(number), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skipf("cannot open the pseudo-terminal: %v", err)
+	}
+	t.Cleanup(func() { _ = slave.Close() })
+	return slave
+}
+
+// On a terminal the client's group (the watcher's) holds the foreground, so the client reads the terminal and gets Ctrl-C as it
+// would without the adapter, and an adapter killed outright still ends everything the client started. A shell is the session
+// leader and stays up, so no hangup ends the client's processes in the watcher's place.
+func TestOnATerminalTheClientHoldsTheForegroundAndEndsWithAKilledAdapter(t *testing.T) {
+	slave := openTerminal(t)
+	dir := t.TempDir()
+	grandchild, child, stat, adapterPid := filepath.Join(dir, "grandchild"), filepath.Join(dir, "child"), filepath.Join(dir, "stat"),
+		filepath.Join(dir, "adapter")
+	client := `awk '{print $5, $8}' /proc/$$/stat > "$2"; echo $PPID > "$3"; sleep 600 & echo $! > "$0"; echo $$ > "$1"; exec sleep 601`
+	leader := exec.CommandContext(t.Context(), "sh", "-c", `"$0" "$@"; exec sleep 600`, os.Args[0], "sh", "-c", client,
+		grandchild, child, stat, adapterPid) // #nosec G204 -- the test binary
+	leader.Env = append(os.Environ(), compatEnv+"=1")
+	leader.Stdin = slave
+	leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = leader.Process.Kill(); _ = leader.Wait() }) // the exact session leader this test started
+	pids := []int{readPid(t, grandchild), readPid(t, child)}
+	adapter := readPid(t, adapterPid)
+	var pgrp, foreground int
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(stat) // #nosec G304 -- this test's own file
+		if n, _ := fmt.Sscan(string(data), &pgrp, &foreground); n == 2 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if pgrp != foreground || pgrp == pids[1] || pgrp <= 1 {
+		t.Fatalf("the client is in group %d, the terminal's foreground is %d, the client is %d: want the watcher's group in front", pgrp,
+			foreground, pids[1])
+	}
+	if err := syscall.Kill(adapter, syscall.SIGKILL); err != nil { // the exact adapter the session leader started for this test
+		t.Fatal(err)
+	}
+	for _, pid := range pids {
+		if !gone(t, pid, groupGoneLimit) {
+			_ = syscall.Kill(pid, syscall.SIGKILL) // this test's own sleep
+			t.Fatalf("process %d of the client outlived the killed adapter", pid)
+		}
+	}
+}
+
+// The fix itself: the watcher ends its group when the adapter's end of the pipe closes, whether or not the adapter
+// said the client started. An adapter killed between starting the client and that line looks exactly like this: a client in
+// the watcher's group, a pipe closed with nothing written. Main's watcher read that as "no client ran" and ended nothing.
+func TestAWatcherNeverToldTheClientStartedStillEndsItsGroup(t *testing.T) {
+	dir := t.TempDir()
+	grandchild, child := filepath.Join(dir, "grandchild"), filepath.Join(dir, "child")
+	watch, err := startWatcher(t.Context(), os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", `sleep 600 & echo $! > "$0"; echo $$ > "$1"; exec sleep 601`,
+		grandchild, child) // #nosec G204 -- this test's own script and files
+	if tty := childGroup(cmd, watch.pgid); tty != -1 {
+		t.Fatalf("the client was given terminal %d", tty)
+	}
+	if err := cmd.Start(); err != nil {
+		watch.close()
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	pids := []int{readPid(t, grandchild), readPid(t, child)}
+	watch.close() // never started(): the adapter died in the gap
+	for _, pid := range pids {
+		if !gone(t, pid, groupGoneLimit) {
+			for _, own := range pids {
+				_ = syscall.Kill(own, syscall.SIGKILL) // this test's own sleeps
+			}
+			t.Fatalf("process %d of a client the watcher was never told about outlived the closed pipe", pid)
+		}
+	}
+	<-exited
+}
+
+// ignoresTerm reports whether pid ignores SIGTERM, from the SigIgn mask in /proc/PID/status.
+func ignoresTerm(t *testing.T, pid int) bool {
+	t.Helper()
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if mask, ok := strings.CutPrefix(line, "SigIgn:"); ok {
+			bits, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
+			return err == nil && bits&(1<<(uint(syscall.SIGTERM)-1)) != 0
+		}
+	}
+	return false
+}
+
+// The watcher's SIGTERM is a request; its SIGKILL after groupGrace is what ends a member that ignores it.
+func TestAClientProcessIgnoringSIGTERMEndsAfterTheGrace(t *testing.T) {
+	dir := t.TempDir()
+	grandchild, child := filepath.Join(dir, "grandchild"), filepath.Join(dir, "child")
+	adapter := exec.CommandContext(t.Context(), os.Args[0], "sh", "-c", `trap "" TERM; sleep 600 & echo $! > "$0"; echo $$ > "$1"; exec sleep 601`,
+		grandchild, child) // #nosec G204 -- the test binary
+	adapter.Env = append(os.Environ(), compatEnv+"=1")
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pids := []int{readPid(t, grandchild), readPid(t, child)}
+	for _, pid := range pids {
+		if !ignoresTerm(t, pid) {
+			t.Fatalf("process %d of the client does not ignore SIGTERM: this test would not reach the SIGKILL", pid)
+		}
+	}
+	_ = adapter.Process.Kill() // SIGKILL to the exact adapter this test started
+	_ = adapter.Wait()
+	killed := time.Now()
+	if gone(t, pids[0], time.Second) {
+		t.Fatalf("process %d ignores SIGTERM yet ended within 1 s of the adapter's death, before the grace", pids[0])
+	}
+	for _, pid := range pids {
+		if !gone(t, pid, groupGoneLimit) {
+			for _, own := range pids {
+				_ = syscall.Kill(own, syscall.SIGKILL) // this test's own sleeps: they ignore SIGTERM
+			}
+			t.Fatalf("process %d ignoring SIGTERM outlived the watcher's grace", pid)
+		}
+	}
+	t.Logf("a SIGTERM-ignoring group ended %.2f s after the adapter's death (grace %s)", time.Since(killed).Seconds(), groupGrace)
+}
+
+// foregroundAfterLaunch runs a launch of client on a fresh terminal, from a session leader that is a shell without job
+// control (it never takes the terminal back itself), and returns the leader's group and the terminal's foreground group as
+// the leader sees them right after the adapter returned.
+func foregroundAfterLaunch(t *testing.T, client ...string) (pgrp, foreground int) {
+	t.Helper()
+	slave := openTerminal(t)
+	stat := filepath.Join(t.TempDir(), "stat")
+	args := append([]string{"-c", `"$@"; awk '{print $5, $8}' /proc/$$/stat > "$0.tmp" && mv "$0.tmp" "$0"; exec sleep 600`, stat, os.Args[0]},
+		client...)
+	leader := exec.CommandContext(t.Context(), "sh", args...) // #nosec G204 -- the test binary
+	leader.Env = append(os.Environ(), compatEnv+"=1")
+	leader.Stdin = slave
+	leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = leader.Process.Kill(); _ = leader.Wait() }) // the exact session leader this test started
+	for deadline := time.Now().Add(groupGoneLimit); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		data, err := os.ReadFile(stat) // #nosec G304 -- this test's own file
+		if n, _ := fmt.Sscan(string(data), &pgrp, &foreground); err == nil && n == 2 {
+			return pgrp, foreground
+		}
+	}
+	t.Fatal("the session leader never got its terminal's foreground after the launch")
+	return 0, 0
+}
+
+// The client's group holds the foreground while it runs; the adapter gives the terminal back once it ends.
+func TestOnATerminalTheForegroundComesBackAfterTheClientExits(t *testing.T) {
+	if pgrp, foreground := foregroundAfterLaunch(t, "true"); pgrp != foreground {
+		t.Fatalf("after the launch the terminal's foreground is group %d, not the shell's %d", foreground, pgrp)
+	}
+}
+
+// Go's child takes the foreground before its exec, so a client that cannot be executed must not keep it.
+func TestOnATerminalTheForegroundComesBackWhenTheClientCannotBeExecuted(t *testing.T) {
+	garbage := filepath.Join(t.TempDir(), "garbage")
+	err := os.WriteFile(garbage, []byte{0x7f, 0, 1, 2, 3}, 0o700) // #nosec G306 -- an executable, which the exec refuses
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pgrp, foreground := foregroundAfterLaunch(t, garbage); pgrp != foreground {
+		t.Fatalf("after a client exec that failed the terminal's foreground is group %d, not the shell's %d", foreground, pgrp)
 	}
 }
