@@ -61,7 +61,7 @@ func (g *ReadGate) Read(ctx context.Context, device string) ReadAccess {
 func (g *ReadGate) Admit(ctx context.Context, c *Request) {
 	device := string(c.Device)
 	if device == "" {
-		device = "solo"
+		device = ports.SoloDevice
 	}
 	access := g.Read(ctx, device)
 	c.Read = &access

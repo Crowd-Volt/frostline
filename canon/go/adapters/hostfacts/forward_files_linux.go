@@ -66,14 +66,10 @@ func (f *Forwards) Address(device string) string {
 // liveSession is the id of the device's session when it is up (frostline_core._forward_session): its record is not over and its
 // supervisor runs. An unreadable record is no session.
 func (f *Forwards) liveSession(ctx context.Context, device string) string {
-	key := device
-	if key == "" {
-		key = SoloSessionKey
-	}
 	if f.Book == nil {
 		return ""
 	}
-	doc, found, err := f.Book.SessionDoc(ctx, key)
+	doc, found, err := f.Book.SessionDoc(ctx, storeKey(device))
 	if err != nil || !found {
 		return ""
 	}

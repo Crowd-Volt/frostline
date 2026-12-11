@@ -37,11 +37,7 @@ func (h *StatusReads) ReadStatusSession(ctx context.Context, device string) (Sta
 	if h.Sessions == nil {
 		return StatusSession{}, ErrNoSessionBook
 	}
-	key := device
-	if device == "solo" {
-		key = SoloSessionKey
-	}
-	raw, found, err := h.Sessions.SessionDoc(ctx, key)
+	raw, found, err := h.Sessions.SessionDoc(ctx, storeKey(device))
 	if err != nil {
 		return StatusSession{}, fmt.Errorf("read host status session: %w", err)
 	}
@@ -53,7 +49,7 @@ func (h *StatusReads) ReadStatusSession(ctx context.Context, device string) (Sta
 		return StatusSession{}, errStatusSession
 	}
 	session.Raw = raw
-	if session.ID == "" || session.State == "" || session.PID < 0 || session.Device != device && (device != "solo" || session.Device != "") ||
+	if session.ID == "" || session.State == "" || session.PID < 0 || session.Device != device && (device != ports.SoloDevice || session.Device != "") ||
 		session.ID == "." || session.ID == ".." || strings.ContainsAny(session.ID, "/\x00") ||
 		session.Run != filepath.Join(h.State, "runs", session.ID) {
 		return StatusSession{}, errStatusSession

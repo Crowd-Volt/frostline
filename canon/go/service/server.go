@@ -678,6 +678,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)))
 		return
 	}
+	if w.Device == ports.SoloDevice && verb.Name != "up" {
+		// status names the session started without --device "solo", and clients pass that name back. From here on the call
+		// has one name for that session, as a call that names no device: custody, the box lane, the session store key and
+		// every device-keyed book below see "" (a second name would get its own lane and keys for the same device). up keeps
+		// the name, and the device name check refuses it as reserved.
+		w.Device = ""
+	}
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and a Code Mode call is checked for custody below (custody.go).
 	if forwardStepRefused(w.Origin, verb.Name) {

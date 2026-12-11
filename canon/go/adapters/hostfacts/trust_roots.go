@@ -11,6 +11,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/internal/statelayout"
+	"frostline/ports"
 )
 
 // maxRootFile bounds the read of one development root (a certificate is a few KiB; trust_roots.MAX_DEVICE_ROOTS bounds how many).
@@ -23,7 +24,7 @@ const maxRootFile = 1 << 20
 func TrustedRoots(state string) func(device string) []lifecycle.TrustedRoot {
 	return func(device string) []lifecycle.TrustedRoot {
 		base := state
-		if device != "" && device != "solo" {
+		if device != "" && device != ports.SoloDevice {
 			base = statelayout.DeviceRoot(state, device)
 		}
 		dir := filepath.Join(base, "trust", "roots")

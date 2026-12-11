@@ -33,6 +33,14 @@ func TestReadControlSessionReadsTheStore(t *testing.T) {
 	if _, err := ReadControlSession(t.Context(), state, uid, "other", store); !errors.Is(err, ErrNoControlSession) {
 		t.Fatalf("a session file was read: %v", err)
 	}
+	// The session started without --device is read under the solo key whether the caller names it "" or "solo", as status
+	// reads it; a record stored under the literal key "solo" is not that session.
+	solo := book{sessions: map[string][]byte{SoloSessionKey: record, "solo": []byte(`{"id":"literal","state":"ready"}`)}}
+	for _, name := range []model.DeviceID{"", "solo"} {
+		if session, err := ReadControlSession(t.Context(), state, uid, name, solo); err != nil || session.ID != "named" {
+			t.Fatalf("solo session as %q: %+v %v", name, session, err)
+		}
+	}
 	if _, err := ReadControlSession(t.Context(), state, uid, device, nil); !errors.Is(err, ErrNoSessionBook) {
 		t.Fatalf("no store: %v", err)
 	}

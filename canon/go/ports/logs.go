@@ -11,6 +11,10 @@ import (
 // SoloSession is the key of the solo session in the sessions LogHost.Sessions lists.
 const SoloSession = "@solo"
 
+// SoloDevice is the name the verbs give the session started without --device: status reports it, and a call that names it
+// means that session. It is reserved: no device can be up under it.
+const SoloDevice = "solo"
+
 // LogFile is one log pinned for reading at offsets. It reads no further than the size it had when it was opened; a log that grows
 // afterwards is read by the next call.
 type LogFile interface {

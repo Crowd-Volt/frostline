@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"frostline/ports"
 	"frostline/schema"
 )
 
@@ -61,6 +62,9 @@ func DeviceNameError(name string, allowAuto bool) string {
 		return ""
 	case name == "auto":
 		return "--device auto is for up; name the device"
+	case name == ports.SoloDevice:
+		return "solo is reserved: it names the session started without --device (run up with no --device for that one), " +
+			"so name the device something else"
 	case !deviceRE.MatchString(name):
 		return fmt.Sprintf("device must match %s: at most %d characters (got %d), starting with an ASCII letter or digit; "+
 			"the rest may also include hyphens", "[0-9A-Za-z][0-9A-Za-z-]{0,15}", 16, len([]rune(name)))

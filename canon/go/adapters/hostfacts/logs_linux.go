@@ -51,12 +51,10 @@ func (h *LogReads) StateDir() string { return h.State }
 
 // Session is the stored record of a device ("solo" for the solo session).
 func (h *LogReads) Session(ctx context.Context, device string) ([]byte, error) {
-	key := device
-	if device == "solo" {
-		key = SoloSessionKey
-	} else if !deviceRE.MatchString(device) {
+	if !deviceRE.MatchString(device) {
 		return nil, fmt.Errorf("device name %q", device)
 	}
+	key := storeKey(device)
 	if h.Book == nil {
 		return nil, ErrNoSessionBook
 	}

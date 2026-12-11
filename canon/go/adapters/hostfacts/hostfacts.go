@@ -29,6 +29,15 @@ type OwnerBook interface {
 // SoloSessionKey is the session store's key of the solo session (adapters/sqlite SoloSession).
 const SoloSessionKey = "@solo"
 
+// storeKey is the session store key of device: the solo key for the session started without --device, which callers name ""
+// or "solo" (ports.SoloDevice), else the device name.
+func storeKey(device string) string {
+	if device == "" || device == ports.SoloDevice {
+		return SoloSessionKey
+	}
+	return device
+}
+
 // SessionBook is the box's one session authority: the core's SQLite store. A device's session record is never read from a
 // file in the state tree (device code can read that tree).
 type SessionBook interface {

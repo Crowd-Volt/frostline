@@ -104,19 +104,17 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 	return session, nil
 }
 
-// sessionRecord returns the bytes of the session store's record for device (the solo record when it is empty). The record is
-// never read from a file in the state tree: device code can read that tree. ErrNoControlSession means there is none.
+// sessionRecord returns the bytes of the session store's record for device (the solo record when it is "" or "solo", as status
+// reads it). The record is never read from a file in the state tree: device code can read that tree. ErrNoControlSession means
+// there is none.
 func sessionRecord(ctx context.Context, book SessionBook, device model.DeviceID) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("read session: %w", err)
 	}
-	key := SoloSessionKey
-	if device != "" {
-		if !deviceRE.MatchString(string(device)) {
-			return nil, &model.InvalidValue{Field: "control device name"}
-		}
-		key = string(device)
+	if device != "" && !deviceRE.MatchString(string(device)) {
+		return nil, &model.InvalidValue{Field: "control device name"}
 	}
+	key := storeKey(string(device))
 	if book == nil {
 		return nil, ErrNoSessionBook
 	}
