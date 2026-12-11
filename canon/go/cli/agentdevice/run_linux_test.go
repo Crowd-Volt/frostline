@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -289,6 +290,38 @@ func gone(t *testing.T, pid int, limit time.Duration) bool {
 			continue
 		}
 		return err == nil && n == 1
+	}
+}
+
+// gone waits its whole limit through signals. poll(2) is never restarted after a signal handler, and under load Go's own
+// preemption signal (SIGURG) or a SIGCHLD lands on the polling thread: TestClientGroupEndsWhenTheAdapterIsKilled failed in 0.09 s
+// of its 30 s limit (#2609's check, 12-11), "outlived" read from an EINTR.
+func TestGoneWaitsThroughSignals(t *testing.T) {
+	sleeper := exec.CommandContext(t.Context(), "sleep", "1")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = sleeper.Wait() }() // this test's own child
+	tids, result := make(chan int, 1), make(chan bool, 1)
+	go func() {
+		runtime.LockOSThread() // the signals below go to the thread that polls
+		defer runtime.UnlockOSThread()
+		tids <- unix.Gettid()
+		result <- gone(t, sleeper.Process.Pid, 10*time.Second)
+	}()
+	tid, start := <-tids, time.Now()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case ok := <-result:
+			if !ok || time.Since(start) < 500*time.Millisecond {
+				t.Fatalf("gone = %v after %s, want true once the 1 s sleep ends", ok, time.Since(start))
+			}
+			return
+		case <-tick.C:
+			_ = unix.Tgkill(os.Getpid(), tid, unix.SIGURG) // the runtime's preemption signal: harmless to the process
+		}
 	}
 }
 
