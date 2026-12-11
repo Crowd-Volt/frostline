@@ -23,7 +23,7 @@ func intp(n int64) *int64 { return &n }
 // decodeWaitStatus is _decode_wait_status for a hex wait(2) status.
 func decodeWaitStatus(hexstr string) waitStatus {
 	st, err := strconv.ParseInt(hexstr, 16, 64)
-	if err != nil {
+	if err != nil || st > 0xffff { // a wait status is 16 bits: a longer one is a line the app wrote
 		return waitStatus{}
 	}
 	switch {
@@ -33,6 +33,9 @@ func decodeWaitStatus(hexstr string) waitStatus {
 		return waitStatus{stopped: intp(st >> 8 & 0xff)}
 	}
 	sig := st & 0x7f
+	if sig > 64 { // 0xffff is a continued process, no end: no signal is numbered past 64
+		return waitStatus{}
+	}
 	return waitStatus{signal: sig, signame: signalName(sig), core: st&0x80 != 0}
 }
 
@@ -53,6 +56,9 @@ func signalName(n int64) string {
 
 // failed is whether a process ended in a signal or with a status other than zero.
 func (w waitStatus) failed() bool { return w.signal != 0 || w.exitCode != nil && *w.exitCode != 0 }
+
+// ended is whether the status is a process's end: a signal or an exit code, not a stop, a continue or no status.
+func (w waitStatus) ended() bool { return w.signal != 0 || w.exitCode != nil }
 
 type faultSym struct {
 	image  string
@@ -517,8 +523,13 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 		ws := decodeWaitStatus(m[3])
 		ex := &exitEvent{who: "app", pid: atoi64(m[1]), hasPID: true, status: ws, file: disp, line: ln, excerpt: line}
 		e.exits = append(e.exits, ex)
-		if p := e.appProcess(ex.pid, disp, ln); p.exit == nil { // a pid is reaped once: a second receipt is no new end
-			p.exit, st.lastExit = ex, p
+		// A pid is reaped once, and the app can write a receipt line of its own while it runs: of a pid's receipts the first failed
+		// one is its end, whatever came before or after it, so a clean line the app wrote never hides how it died.
+		if !ws.ended() { // a stopped or continued status, or none: no end of anything (Python's wait_end agrees)
+			return
+		}
+		if p := e.appProcess(ex.pid, disp, ln); p.exit == nil || ws.failed() && !p.exit.status.failed() {
+			p.exit, p.exitCode, st.lastExit = ex, nil, p
 			e.appEnded(p, "exit", &ws, disp, ln)
 		}
 		return

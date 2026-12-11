@@ -97,8 +97,8 @@
    ]
   },
   "processes": {
-   "total": 6,
-   "returned": 6,
+   "total": 5,
+   "returned": 5,
    "items": [
     {
      "pid": 105,
@@ -109,16 +109,6 @@
      "relaunched": null,
      "file": "b.gdb",
      "line": 10
-    },
-    {
-     "pid": 100,
-     "end": "exit",
-     "signal": null,
-     "exit_code": null,
-     "reason": null,
-     "relaunched": null,
-     "file": "b.gdb",
-     "line": 11
     },
     {
      "pid": 101,

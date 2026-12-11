@@ -104,6 +104,18 @@ class TextTimeoutNext(unittest.TestCase):
             out = F.text_cmd({'app': {'display': 'Hello'}, 'run': '/r/s1'}, 'open-url', 'x:', timeout=8)
         self.assertEqual(out, {'ok': True, 'late': True})
 
+    def test_a_log_that_breaks_the_reader_never_stops_the_recorder(self) -> None:
+        # SEC-2578 S3: the supervisor's loop records an app's end through app_exit; a line the app shaped to make the reader raise
+        # is logged once and recorded as unread, never an exception out of the loop
+        import frostline_runs as FRU
+        s = {'id': 's1', 'state': 'ready', 'app_run': '/r/a'}
+        updates = []
+        with mock.patch.object(F, 'read_session_raw', return_value=s), mock.patch.object(FRU, 'dead_app_pid', return_value=4242), \
+                mock.patch.object(FRU, 'app_exit', side_effect=OverflowError('C int')), \
+                mock.patch.object(F, 'app_exit_scrubber', return_value=None):
+            self.assertEqual(F._record_dead_app(s, lambda **kw: updates.append(kw)), 4242)
+        self.assertEqual(updates, [{'app_exit': {'pid': 4242, 'read_error': 'OverflowError', 'verified': True}}])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -80,6 +80,16 @@ class NoSession(unittest.TestCase):
         self.assertEqual(msg, f'Hello is not running: it aborted: {words} (run record /r/s1)')
         self.assertEqual((x['why'], x['abort_reason']), ('app-exited', words))
 
+    def test_a_watchdog_kill_keeps_the_abort_it_came_with(self):
+        # SEC-2571 N2: a watchdog line the app could have written does not drop the abort reason from the step's error
+        words = 'Fatal error: the real reason'
+        gone = {'why': 'app-exited', 'killed_by': 'render-watchdog', 'what': 'w', 'next': 'n',
+                'app_exit': {'pid': 7, 'exit_signal': 'SIGKILL', 'abort_reason': words}}
+        with mock.patch('frostline_runs.app_gone', lambda s, scrub=None: gone):
+            msg, x = ERR.app_gone({'app': APP, 'run': '/r/s1'}, scrub=lambda b: b)
+        self.assertEqual(msg, 'Hello is not running: w (run record /r/s1)')
+        self.assertEqual((x['killed_by'], x['abort_reason']), ('render-watchdog', words))
+
 
 class Others(unittest.TestCase):
     def test_verify_names_the_first_file(self):

@@ -398,7 +398,7 @@ def server_death_line(d):
                                            ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
 
 
-REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)(?: mono_us=\d+)?$', re.M)   # the launcher's stamp
+REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]{1,16})(?: mono_us=\d+)?$', re.M)   # the launcher's stamp
 APP_ABORT = re.compile(rb'^frostline-abort pid=(\d+) ', re.M)   # the runtime's abort hook: the pid that called abort()
 # density-5: an app's last words before abort(), as autopsy reads them: libc++abi's or ObjC's uncaught exception, Swift, a JS runtime
 LAST_WORDS = re.compile(rb'^[^\n]{0,256}?(?:libc\+\+abi: terminating|Terminating app due to uncaught exception|Fatal error: '
@@ -406,17 +406,30 @@ LAST_WORDS = re.compile(rb'^[^\n]{0,256}?(?:libc\+\+abi: terminating|Terminating
 # dj-field B14: DisplayHost's provider image ended by a SIGKILL nobody outside sent (killed=0) = its own render watchdog
 # (display.c FIRST_FRAME_KERNEL_WATCHDOG); display.c logs the budget it armed when host pressure moved it.
 # lab 3 device A/B (2026-11-23): the line carries more fields after killed= (mono_us=...), so the anchor allows them
-STAGE_IMAGE_EXIT = re.compile(rb'^linux-display bootstrap-stage image pid=(\d+) waited=(-?\d+) status=([0-9a-f]+) killed=(\d+)(?: [^\n]*)?$', re.M)
-WATCHDOG_BUDGET = re.compile(rb'^linux-display render-watchdog budget=(\d+)s base=(\d+)s stall=(\d+)%$', re.M)
+STAGE_IMAGE_EXIT = re.compile(rb'^linux-display bootstrap-stage image pid=(\d{1,10}) waited=(-?\d{1,10}) status=([0-9a-f]{1,16}) killed=(\d+)(?: [^\n]*)?$', re.M)
+WATCHDOG_BUDGET = re.compile(rb'^linux-display render-watchdog budget=(\d{1,10})s base=(\d{1,10})s stall=(\d{1,10})%$', re.M)
 WATCHDOG_BASE_S = 25
+
+
+def wait_end(hexstatus: bytes) -> tuple | None:
+    """SEC-2578: a receipt's wait status as ('signal', name) or ('exit', code), as autopsy decodes it; None for a status no process
+    ends with (stopped, continued, past 16 bits), which the guest could have written and os.W* would overflow on."""
+    status = int(hexstatus, 16)
+    if status > 0xffff:
+        return None
+    if os.WIFSIGNALED(status) and 1 <= os.WTERMSIG(status) <= 64:
+        try:
+            return ('signal', signal.Signals(os.WTERMSIG(status)).name)
+        except ValueError:
+            return ('signal', 'signal %d' % os.WTERMSIG(status))
+    return ('exit', os.WEXITSTATUS(status)) if os.WIFEXITED(status) else None
 
 
 def watchdog_kill(raw: bytes) -> dict | None:
     """the render watchdog's kill in this stderr tail, or None: {budget_s, stall_pct} from the last budget line before the kill
     (no line = the calm 25 s budget). Only a provider image that died by SIGKILL its launcher did not send counts."""
     for m in reversed(list(STAGE_IMAGE_EXIT.finditer(raw or b''))):
-        status = int(m[3], 16)
-        if m[1] != m[2] or m[4] != b'0' or not os.WIFSIGNALED(status) or os.WTERMSIG(status) != signal.SIGKILL:
+        if m[1] != m[2] or m[4] != b'0' or wait_end(m[3]) != ('signal', 'SIGKILL'):
             continue
         budgets = list(WATCHDOG_BUDGET.finditer(raw, 0, m.start()))
         last = budgets[-1] if budgets else None
@@ -517,19 +530,11 @@ def app_exit(s, pid, scrub=None):
         exit_.update(killed_by='render-watchdog', watchdog=k)
     elif STAGE_IMAGE_EXIT.search(raw):   # the provider image's end is logged: not the watchdog. No line yet = ask again later
         exit_['killed_by'] = None
-    for receipt in [] if known else reversed(list(REAL_CHILD_EXIT.finditer(raw))):
-        if receipt[1] != str(pid).encode() or receipt[1] != receipt[2]:
-            continue
-        status = int(receipt[3], 16)
-        if os.WIFSIGNALED(status):
-            number = os.WTERMSIG(status)
-            try:
-                exit_['exit_signal'] = signal.Signals(number).name
-            except ValueError:
-                exit_['exit_signal'] = 'signal %d' % number
-        elif os.WIFEXITED(status):
-            exit_['exit_status'] = os.WEXITSTATUS(status)
-        break
+    # SEC-2571 N1, SEC-2578 S2: the app can write receipt lines itself; its end is the first failed one (autopsy's rule)
+    ends = [] if known else [e for r in REAL_CHILD_EXIT.finditer(raw) if r[1] == r[2] == str(pid).encode() and (e := wait_end(r[3]))]
+    end = next((e for e in ends if e != ('exit', 0)), ends[0] if ends else None)
+    if end:
+        exit_['exit_signal' if end[0] == 'signal' else 'exit_status'] = end[1]
     if any(m[1] == str(pid).encode() for m in APP_ABORT.finditer(raw)) and 'exit_status' not in exit_:
         exit_.setdefault('exit_signal', 'SIGABRT')
     if scrub:   # the whole tail is scrubbed before anything is quoted: a secret that spans lines is redacted in all of it
@@ -577,11 +582,12 @@ def app_gone(s, alive=None, scrub=None):
     if 'exit_status' in exit_:
         how = 'exit status %d' % exit_['exit_status']
     detail = ' (%s)' % how if how else ''
-    if exit_.get('killed_by') == 'render-watchdog':
-        return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
-                'what': f"the app (pid {pid}) exited while the session stayed up{detail}: {watchdog_text(exit_['watchdog'])}",
-                'next': WATCHDOG_NEXT}
     aborted = ': it aborted: %s' % exit_['abort_reason'] if exit_.get('abort_reason') else ''
+    if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort
+        also = "; the app's own log also says it aborted: %s" % exit_['abort_reason'] if aborted else ''
+        return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
+                'what': f"the app (pid {pid}) exited while the session stayed up{detail}: {watchdog_text(exit_['watchdog'])}{also}",
+                'next': WATCHDOG_NEXT}
     return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s%s' % (pid, detail, aborted),
             'app_exit': exit_,
             'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '

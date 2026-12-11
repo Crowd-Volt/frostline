@@ -357,7 +357,7 @@ type Line struct {
 
 // ReadLines returns the complete, bounded lines of a log with exact line numbers, a private key's lines left out. A log up to
 // maxFileBytes is read whole. A longer one is read once, front to back, never past maxLogStreamBytes: every line of its head and tail
-// windows, and between them only the lines that mark a process's start or end (lifecycleLine), at most maxMiddleLines of them. An app
+// windows, and between them only the lines that mark a process's start or end (lifecycleLine), at most maxMiddleLines of them and maxMiddleBytes in all. An app
 // process that aborted in the middle of a long run is still seen, and memory stays at the reader's buffer and the lines kept.
 func (r *Root) ReadLines(rel string) []Line {
 	if !r.budget.TimeLeft() {
@@ -408,17 +408,26 @@ func (r *Root) streamLines(f File, size int64) []Line {
 		return nil
 	}
 	k := &lineSink{b: r.budget}
-	var off int64
+	// The time budget is checked every 1024 lines and every longLineCheckBytes read, counted across lines, so neither many short
+	// lines nor a few long ones (one line can be the whole log) outlast it.
+	var off, checked int64
+	timeLeft := func() bool {
+		checked = off
+		return r.budget.TimeLeft()
+	}
 	for n := 1; ; n++ {
-		if n%1024 == 0 && !r.budget.TimeLeft() {
+		if (n%1024 == 0 || off-checked >= longLineCheckBytes) && !timeLeft() {
 			break
 		}
 		start := off
 		line, err := br.ReadSlice('\n')
 		long := false
-		for errors.Is(err, bufio.ErrBufferFull) { // longer than the buffer: the whole line is left out, as an over-long line is
+		for errors.Is(err, bufio.ErrBufferFull) { // longer than the buffer: the whole line is left out
 			long = true
 			off += int64(len(line))
+			if off-checked >= longLineCheckBytes && !timeLeft() {
+				return k.pairs
+			}
 			line, err = br.ReadSlice('\n')
 		}
 		off += int64(len(line))
@@ -437,9 +446,14 @@ func (r *Root) streamLines(f File, size int64) []Line {
 		case window:
 			k.add(line, n, true)
 		default:
-			keep := lifecycleLine(line) && k.middle < maxMiddleLines
+			keep := lifecycleLine(line)
+			if keep && (k.middle >= maxMiddleLines || len(line) > maxMiddleLineBytes || k.middleBytes+len(line) > maxMiddleBytes) {
+				keep = false // the middle's lines are bounded in number and in bytes; what is left out is counted
+				r.budget.TruncatedLines++
+			}
 			if keep {
 				k.middle++
+				k.middleBytes += len(line)
 			}
 			k.add(line, n, keep)
 		}
@@ -453,10 +467,11 @@ func (r *Root) streamLines(f File, size int64) []Line {
 // lineSink keeps the lines ReadLines returns, and the private-key state that runs across them: a key's body is never kept, even
 // where only some of the lines around it are.
 type lineSink struct {
-	b          *Budget
-	pairs      []Line
-	middle     int
-	privateKey bool
+	b           *Budget
+	pairs       []Line
+	middle      int
+	middleBytes int
+	privateKey  bool
 }
 
 func (k *lineSink) add(raw []byte, n int, keep bool) {

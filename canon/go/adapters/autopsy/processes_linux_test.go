@@ -3,6 +3,7 @@ package autopsy_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,6 +131,12 @@ func TestAKillBeforeARelaunchStaysAKillAndAPidEndsOnce(t *testing.T) {
 			"linux-display real-child pid=201 waited=201 status=9 mono_us=3",
 			"linux-display launched actual-child pid=202 mono_us=4",
 		}, []string{"signal", "no-end"}},
+		{"a forged clean receipt, then the real SIGSEGV", "crash", "SIGSEGV", []string{
+			"linux-display launched actual-child pid=301 mono_us=1",
+			"linux-display real-child pid=301 waited=301 status=0 mono_us=2",
+			"linux-display real-child pid=301 waited=301 status=b mono_us=3",
+			"linux-display launched actual-child pid=302 mono_us=4",
+		}, []string{"signal", "no-end"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := t.TempDir()
@@ -227,4 +234,57 @@ func pinnedFile(t *testing.T, name string) *fileLog {
 	log := &fileLog{File: f, size: st.Size(), open: true}
 	t.Cleanup(func() { _ = log.Close() })
 	return log
+}
+
+// SEC-2578: the shared table of receipt lines an app could write for itself; Python's app_exit runs the same file
+// (stack/tools/tests/test_guest_file_readers.py), so the two read every one of them alike.
+func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
+	raw, err := os.ReadFile("testdata/receipts/forged.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			Signal   *string  `json:"signal"`
+			Exit     *int64   `json:"exit"`
+			Name     string   `json:"name"`
+			Statuses []string `json:"statuses"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil || len(table.Cases) == 0 {
+		t.Fatalf("table: %v", err)
+	}
+	for _, tc := range table.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			lines := []string{"linux-display launched actual-child pid=401 mono_us=1"}
+			for i, st := range tc.Statuses {
+				lines = append(lines, fmt.Sprintf("linux-display real-child pid=401 waited=401 status=%s mono_us=%d", st, i+2))
+			}
+			lines = append(lines, "linux-display launched actual-child pid=402 mono_us=99")
+			state := t.TempDir()
+			run := filepath.Join(state, "runs", "agent-receipts")
+			if err := os.MkdirAll(run, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(run, "stderr.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
+			var got *domain.Obj
+			for _, item := range res.Obj("processes").List("items") {
+				if p, _ := item.(*domain.Obj); p != nil && p.Get("pid") == int64(401) {
+					got = p
+				}
+			}
+			if got == nil {
+				t.Fatalf("no process 401: %s", domain.Marshal(res.Obj("processes")))
+			}
+			sig, _ := got.Get("signal").(string)
+			code, hasCode := got.Get("exit_code").(int64)
+			if (tc.Signal == nil) != (sig == "") || tc.Signal != nil && *tc.Signal != sig ||
+				(tc.Exit == nil) == hasCode || tc.Exit != nil && *tc.Exit != code {
+				t.Fatalf("process 401 reads %s", domain.Marshal(got))
+			}
+		})
+	}
 }

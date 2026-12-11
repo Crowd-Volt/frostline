@@ -22,6 +22,9 @@ const (
 	tailSliceBytes     = 1792 << 10
 	maxLogStreamBytes  = 512 << 20 // a longer log is read up to here, its middle for process lines only
 	maxMiddleLines     = 4096
+	maxMiddleLineBytes = 2 << 10 // a process line is 100-300 bytes; an abort's frame list stays well under this
+	maxMiddleBytes     = 1 << 20 // the middle lines kept, in all: memory stays bounded whatever the lines' bytes decode to
+	longLineCheckBytes = 1 << 20 // how often a line longer than the buffer checks the time budget while it is skipped
 	streamBufBytes     = 64 << 10
 	maxLineBytes       = 8 << 10
 	maxJSONDepth       = 64

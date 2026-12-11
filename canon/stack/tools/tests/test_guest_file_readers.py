@@ -5,6 +5,7 @@ replace any of these names. Before this fix frostline_runs.app_exit read the sym
 (a host-file read, MEASURED on a device) and blocked forever on a FIFO.
 Run: python3 -m unittest canon.stack.tools.tests.test_guest_file_readers"""
 
+import json
 import os
 import re
 import stat
@@ -178,6 +179,84 @@ class AppExitReader(unittest.TestCase):
         )
         self.assertEqual(
             FRU.app_exit(self.s, p, scrub=lambda b: b)["abort_reason"], line[:240]
+        )
+
+    def test_a_failed_receipt_beats_a_clean_one_in_either_order(self) -> None:
+        # SEC-2571 N1: the app can write a clean receipt line for itself while it runs; how it died still shows, as autopsy reads it
+        p = self.pid
+        clean = f"linux-display real-child pid={p} waited={p} status=0 mono_us=1\n"
+        segv = f"linux-display real-child pid={p} waited={p} status=b mono_us=2\n"
+        for log in (clean + segv, segv + clean):
+            (self.app_run / "stderr.log").write_text(log)
+            ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
+            self.assertEqual(ev.get("exit_signal"), "SIGSEGV", log)
+            self.assertNotIn("exit_status", ev)
+
+    def test_forged_receipts_read_as_autopsy_reads_them(self) -> None:
+        # SEC-2578: the table Go's autopsy runs too (TestForgedReceiptsReadAsPythonReadsThem); stopped, continued and over-long
+        # statuses are no end, and none of them raises
+        table = (
+            Path(__file__).resolve().parents[3]
+            / "go/adapters/autopsy/testdata/receipts/forged.json"
+        )
+        p = self.pid
+        for case in json.loads(table.read_text())["cases"]:
+            (self.app_run / "stderr.log").write_text(
+                "".join(
+                    f"linux-display real-child pid={p} waited={p} status={st} mono_us={i}\n"
+                    for i, st in enumerate(case["statuses"])
+                )
+            )
+            ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
+            self.assertEqual(
+                (ev.get("exit_signal"), ev.get("exit_status")),
+                (case["signal"], case["exit"]),
+                case["name"],
+            )
+
+    def test_watchdog_lines_with_huge_numbers_read_as_no_kill(self) -> None:
+        # SEC-2578-delta D1: int() raises past 4,300 digits; a stage or budget line the app wrote with one never reaches it
+        big = "9" * 5000
+        stage = f"linux-display bootstrap-stage image pid={big} waited={big} status=9 killed=0\n"
+        budget = f"linux-display render-watchdog budget={big}s base=25s stall={big}%\n"
+        real = "linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0\n"
+        self.assertIsNone(FRU.watchdog_kill(stage.encode()))
+        self.assertEqual(
+            (FRU.watchdog_kill((budget + real).encode()) or {}).get("budget_s"), 25
+        )
+
+    def test_a_watchdog_line_past_16_bits_is_no_kill(self) -> None:
+        # SEC-2578 S3: os.WIFSIGNALED overflowed on a stage line the app wrote; it is no watchdog kill, and nothing raises
+        for st in ("80000009", "10000000009"):
+            raw = f"linux-display bootstrap-stage image pid=7 waited=7 status={st} killed=0\n".encode()
+            self.assertIsNone(FRU.watchdog_kill(raw), st)
+        self.assertIsNotNone(
+            FRU.watchdog_kill(
+                b"linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0\n"
+            )
+        )
+
+    def test_a_watchdog_line_keeps_the_abort_beside_it(self) -> None:
+        # SEC-2571 N2: the watchdog's line is in the app's own log, so the app could write it; its abort reason is kept with it
+        p = self.pid
+        (self.app_run / "stderr.log").write_text(
+            f"linux-display launched actual-child pid={p} mono_us=1\nFatal error: the real reason\n"
+            f"frostline-abort pid={p} caller=x frames=x mono_us=2\n"
+            "linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0 mono_us=3\n"
+        )
+        ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
+        self.assertEqual(
+            (ev["killed_by"], ev["abort_reason"]),
+            ("render-watchdog", "Fatal error: the real reason"),
+        )
+        gone = FRU.app_gone(
+            {**self.s, "state": "ended", "reason": "app exited", "app_exit": ev}
+        )
+        self.assertIn("render watchdog", gone["what"])
+        self.assertTrue(
+            gone["what"].endswith(
+                "; the app's own log also says it aborted: Fatal error: the real reason"
+            )
         )
 
     def test_a_secret_across_lines_is_redacted_in_the_abort_reason(self) -> None:

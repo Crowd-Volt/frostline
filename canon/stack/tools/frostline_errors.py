@@ -111,9 +111,9 @@ def app_gone(s, device=None, scrub=None):
     except Exception:
         gone = None
     reason = ((gone or {}).get('app_exit') or {}).get('abort_reason')
-    if gone and gone.get('killed_by'):   # a kill of ours first: the app's own lines can claim an abort
+    if gone and gone.get('killed_by'):   # the watchdog's line first, and an abort the app's log also has with it (SEC-2571 N2)
         return (f"{app} is not running: {gone['what']} (run record {(s or {}).get('run')})",
-                {'why': 'app-exited', 'killed_by': gone['killed_by'], 'run': (s or {}).get('run'), 'next': gone['next']})
+                {'why': 'app-exited', 'killed_by': gone['killed_by'], 'run': (s or {}).get('run'), 'next': gone['next'], 'abort_reason': reason})
     if reason:   # density-5: the abort's reason, bounded and scrubbed, instead of "frostline autopsy" to find it
         return ('%s is not running: it aborted: %s (run record %s)' % (app, reason, (s or {}).get('run')),
                 {'why': 'app-exited', 'abort_reason': reason, 'run': (s or {}).get('run'),
