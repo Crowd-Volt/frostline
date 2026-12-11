@@ -27,6 +27,10 @@ GOLANGCI = '2.6.2'
 # Executions per fuzz target (about 40,000 a second on an idle core pair): a PR gate (~1 s idle), the release check (~30 s idle),
 # and the nightly `check.py fuzz` (~5 min idle, where long fuzzing belongs).
 FUZZ_EXECS = {'pr': 50_000, 'release': 1_500_000, 'nightly': 10_000_000}
+# FROSTLINE_KIT_RELEASE=1 is the post-merge check's way to ask for the whole gate (every lane, pins and the jail's suite) on main,
+# where pr_check's diff is empty; the release driver and preflight name a release (alpha-4.38.35). Only a named release fuzzes
+# at the release count: the post-merge check paid 258 s for it on the check pool (6 targets, 1.5M each, 2026-12-11).
+FULL_GATE_ONLY = '1'
 # The lint lane and the test lane run at once only when the memory they can reach holds both. MEASURED 2026-11-26 on
 # lab-check2 (arm64, 16 CPUs), each step alone, memory the kernel cannot reclaim (anon + shmem + kernel, 0.5 s samples):
 # golangci-lint 2.10 GiB, nilaway 2.28 GiB, go test -race ./... 1.67 GiB, go-pins 0.11 GiB, go vet 0.29 GiB. The lint lane
@@ -413,9 +417,20 @@ def check(mode):
     run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
     run_lanes(lanes, parallel)
     if mode in ('all', 'tests', 'fuzz'):
-        budget = 'nightly' if mode == 'fuzz' else 'release' if env.get('FROSTLINE_KIT_RELEASE') else 'pr'
-        fuzz(env, FUZZ_EXECS[budget], override=env.get('FROSTLINE_FUZZ_EXECS', ''),
-             at_once=max(1, cpus() // 4) if parallel else 1)
+        fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
+
+
+def fuzz_budget(env, mode):
+    """'nightly' for `check.py fuzz`, 'release' for a named release (FROSTLINE_KIT_RELEASE other than FULL_GATE_ONLY), else 'pr'."""
+    release = env.get('FROSTLINE_KIT_RELEASE', '')
+    return 'nightly' if mode == 'fuzz' else 'release' if release and release != FULL_GATE_ONLY else 'pr'
+
+
+def fuzz_at_once(env):
+    """How many targets fuzz at the same time once the lanes are done: the race run's processes (test_processes, the CPUs this
+    check may use), two workers a target (-parallel=2). The lanes run one after the other under pr_check, but the fuzz comes after
+    all of them, so it may use what the race run used; one at a time left most of it idle (258 s at the release count)."""
+    return max(1, int(test_processes(env)[0].removeprefix('-p=')) // 2)
 
 
 def fuzz(env, execs, override='', at_once=1):

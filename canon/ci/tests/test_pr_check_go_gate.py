@@ -521,6 +521,14 @@ class Gate(unittest.TestCase):
                              [('-fuzz=^Fuzz%s$' % n, '-fuzztime=1234x', '-parallel=2', 'p/%d' % i)
                               for i, n in enumerate('ABCDE')], at_once)
 
+    def test_only_a_named_release_fuzzes_at_the_release_count_and_the_targets_share_the_race_runs_cpus(self):
+        for env, mode, want in (({}, 'all', 'pr'), ({'FROSTLINE_KIT_RELEASE': '1'}, 'all', 'pr'),
+                                ({'FROSTLINE_KIT_RELEASE': 'alpha-4.38.35'}, 'all', 'release'),
+                                ({'FROSTLINE_KIT_RELEASE': '1'}, 'fuzz', 'nightly'), ({}, 'fuzz', 'nightly')):
+            self.assertEqual(self.G.fuzz_budget(env, mode), want, (env, mode))
+        for p, want in (('1', 1), ('2', 1), ('5', 2), ('8', 4)):
+            self.assertEqual(self.G.fuzz_at_once({'FROSTLINE_GO_TEST_P': p}), want, p)
+
     def test_nilaway_is_built_once_for_one_module_graph_and_again_when_it_changes(self):
         root, cache = self.tmp / 'go', self.tmp / 'cache'
         (root / 'tools').mkdir(parents=True), cache.mkdir()
