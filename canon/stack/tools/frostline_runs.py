@@ -20,6 +20,7 @@ import signal
 import stat
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 INTERNAL = ('prewarm-', 'bgcache-', 'prewarm-order-', 'lsprep-', 'cache-')   # the kit's own launches, not the caller's
@@ -398,6 +399,10 @@ def server_death_line(d):
 
 
 REAL_CHILD_EXIT = re.compile(rb'^linux-display real-child pid=(\d+) waited=(\d+) status=([0-9a-f]+)(?: mono_us=\d+)?$', re.M)   # the launcher's stamp
+APP_ABORT = re.compile(rb'^frostline-abort pid=(\d+) ', re.M)   # the runtime's abort hook: the pid that called abort()
+# density-5: an app's last words before abort(), as autopsy reads them: libc++abi's or ObjC's uncaught exception, Swift, a JS runtime
+LAST_WORDS = re.compile(rb'^[^\n]{0,256}?(?:libc\+\+abi: terminating|Terminating app due to uncaught exception|Fatal error: '
+                        rb'|Unhandled JS Exception: )[^\n]*$', re.M)
 # dj-field B14: DisplayHost's provider image ended by a SIGKILL nobody outside sent (killed=0) = its own render watchdog
 # (display.c FIRST_FRAME_KERNEL_WATCHDOG); display.c logs the budget it armed when host pressure moved it.
 # lab 3 device A/B (2026-11-23): the line carries more fields after killed= (mono_us=...), so the anchor allows them
@@ -525,10 +530,31 @@ def app_exit(s, pid, scrub=None):
         elif os.WIFEXITED(status):
             exit_['exit_status'] = os.WEXITSTATUS(status)
         break
-    if scrub:
-        lines = scrub(raw).decode('utf-8', 'replace').splitlines()
+    if any(m[1] == str(pid).encode() for m in APP_ABORT.finditer(raw)) and 'exit_status' not in exit_:
+        exit_.setdefault('exit_signal', 'SIGABRT')
+    if scrub:   # the whole tail is scrubbed before anything is quoted: a secret that spans lines is redacted in all of it
+        clean = scrub(raw)
+        reason = abort_reason(clean, pid)
+        if reason:
+            exit_['abort_reason'] = reason
+        lines = clean.decode('utf-8', 'replace').splitlines()
         exit_['log_tail'] = [line[:300] for line in lines if line.strip()][-4:]
     return exit_
+
+
+def abort_reason(clean: bytes, pid: int) -> str | None:
+    """density-5: the app's last words, the fatal line after pid's launch and before its abort, from an already scrubbed tail. The
+    guest wrote them: a control or format character (an escape, CR, a bidi override) shows as '?', then the line is cut to 240."""
+    aborts = [m for m in APP_ABORT.finditer(clean) if m[1] == str(pid).encode()]
+    if not aborts:
+        return None
+    end = aborts[-1].start()
+    launched = max(0, clean.rfind(b'launched actual-child pid=%d ' % pid, 0, end))
+    words = list(LAST_WORDS.finditer(clean, launched, end))
+    if not words:
+        return None
+    text = words[-1][0].decode('utf-8', 'replace')
+    return ''.join('?' if unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') else c for c in text).strip()[:240] or None
 
 
 def app_gone(s, alive=None, scrub=None):
@@ -555,7 +581,8 @@ def app_gone(s, alive=None, scrub=None):
         return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
                 'what': f"the app (pid {pid}) exited while the session stayed up{detail}: {watchdog_text(exit_['watchdog'])}",
                 'next': WATCHDOG_NEXT}
-    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s' % (pid, detail),
+    aborted = ': it aborted: %s' % exit_['abort_reason'] if exit_.get('abort_reason') else ''
+    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s%s' % (pid, detail, aborted),
             'app_exit': exit_,
             'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '
                     'then frostline relaunch'}

@@ -70,14 +70,15 @@ func (v *Verbs) withThreads(ctx context.Context, c *service.Request, l *logsCall
 }
 
 func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name string) (*object, []string, *service.Failure) {
-	run, _, f := l.runArg(ctx, name)
+	run, saved, f := l.runArg(ctx, name)
 	if f != nil {
 		return nil, nil, f.With("next", encode("frostline run list"))
 	}
-	req, f := l.autopsyRequest(ctx, run, name == "")
+	req, f := l.autopsyRequest(ctx, run, saved, name == "")
 	if f != nil {
 		return nil, nil, f
 	}
+	defer closeAppLog(req)
 	req.Human = l.c.Reply == wire.ReplyText && l.c.Output == wire.OutputHuman
 	if err := l.c.Commit(); err != nil {
 		return nil, nil, fail("permission", "autopsy authorization changed")
@@ -88,7 +89,11 @@ func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name
 // autopsyRequest is the question to the engine about a run the core has resolved and checked: what `autopsy` and the crash section of
 // `report` both ask, so both answer from one analysis. unnamed says the caller named no run: the device's own run then also names the
 // forwards that went down.
-func (l *logsCall) autopsyRequest(ctx context.Context, run string, unnamed bool) (*ports.AutopsyRequest, *service.Failure) {
+//
+// saved is the run's session record as runArg found it. For a run that is not the device's live session it names the app-run folder
+// of the run's recorded launch and its device: the app's log there is pinned through the guest door, as `logs --native --run` pins it
+// under the same grant, for the engine to read, and the answer names the run's own device instead of the caller's.
+func (l *logsCall) autopsyRequest(ctx context.Context, run string, saved *record, unnamed bool) (*ports.AutopsyRequest, *service.Failure) {
 	current, _, f := l.currentSession(ctx)
 	if f != nil {
 		return nil, f
@@ -102,11 +107,27 @@ func (l *logsCall) autopsyRequest(ctx context.Context, run string, unnamed bool)
 		if unnamed {
 			req.ForwardDir = l.forwardDir(state)
 		}
+	} else if saved != nil && path.Base(path.Clean(saved.Run)) == run {
+		if !saved.AppRun.IsZero() {
+			if log, err := l.Logs.Open(ctx, saved.AppRun, "stderr.log"); err == nil {
+				req.AppLog = log
+			}
+		}
+		if saved.Device != "" {
+			req.Device = saved.Device
+		}
 	}
-	if saved, found, err := l.Logs.RunDoc(ctx, run, ports.RunSession); err == nil && found {
-		req.Saved = saved
+	if doc, found, err := l.Logs.RunDoc(ctx, run, ports.RunSession); err == nil && found {
+		req.Saved = doc
 	}
 	return req, nil
+}
+
+// closeAppLog closes the app log autopsyRequest pinned, once the engine has read it.
+func closeAppLog(req *ports.AutopsyRequest) {
+	if req.AppLog != nil {
+		_ = req.AppLog.Close()
+	}
 }
 
 // ask puts the question to the engine: its answer, or the failure a refusal, an error or a missing tool is.

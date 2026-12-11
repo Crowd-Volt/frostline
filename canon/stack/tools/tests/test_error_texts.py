@@ -71,6 +71,15 @@ class NoSession(unittest.TestCase):
         self.assertIn('Hello is not running: its process exited while the session stayed up (run record /r/s1)', msg)
         self.assertIn('frostline relaunch', x['next'])
 
+    def test_app_gone_quotes_the_abort(self):
+        # density-5: the step that met a dead app says why it died instead of sending the caller to autopsy for it
+        words = 'libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined'
+        gone = {'why': 'app-exited', 'app_exit': {'pid': 7, 'exit_signal': 'SIGABRT', 'abort_reason': words}}
+        with mock.patch('frostline_runs.app_gone', lambda s, scrub=None: gone):
+            msg, x = ERR.app_gone({'app': APP, 'run': '/r/s1'}, scrub=lambda b: b)
+        self.assertEqual(msg, f'Hello is not running: it aborted: {words} (run record /r/s1)')
+        self.assertEqual((x['why'], x['abort_reason']), ('app-exited', words))
+
 
 class Others(unittest.TestCase):
     def test_verify_names_the_first_file(self):

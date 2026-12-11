@@ -59,6 +59,32 @@
     }
    ]
   },
+  "processes": {
+   "total": 2,
+   "returned": 2,
+   "items": [
+    {
+     "pid": 101,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 1
+    },
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 2
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 1,
    "returned": 1,

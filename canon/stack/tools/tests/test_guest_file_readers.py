@@ -133,6 +133,68 @@ class AppExitReader(unittest.TestCase):
         self.assertEqual(ev.get("exit_signal"), "SIGSEGV")  # status 0xb = SIGSEGV
         self.assertIn("last line", ev.get("log_tail", []))
 
+    def test_an_abort_names_its_own_last_words_scrubbed(self) -> None:
+        # density-5: a flow relaunches the app per launchApp; the reason is the fatal line after this pid's launch and before its
+        # abort, never an earlier launch's, and never read out without the scrubber
+        p = self.pid
+        (self.app_run / "stderr.log").write_text(
+            "linux-display launched actual-child pid=11 mono_us=1\nFatal error: an earlier launch's words\n"
+            f"linux-display launched actual-child pid={p} mono_us=2\n"
+            "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined, expected an Object\n"
+            "Error: Value is undefined, expected an Object\n"
+            f"frostline-abort pid={p} caller=libc++abi.dylib+0x147d0 frames=x mono_us=3\n"
+        )
+        ev = FRU.app_exit(
+            self.s, p, scrub=lambda b: b.replace(b"JSError", b"[redacted]")
+        )
+        self.assertEqual(ev["exit_signal"], "SIGABRT")
+        self.assertEqual(
+            ev["abort_reason"],
+            "libc++abi: terminating due to uncaught exception of type "
+            "facebook::jsi::[redacted]: Value is undefined, expected an Object",
+        )
+        self.assertNotIn("abort_reason", FRU.app_exit(self.s, p))
+        self.assertNotIn(
+            "abort_reason", FRU.app_exit(self.s, 11, scrub=lambda b: b)
+        )  # pid 11 has no abort line
+
+    def test_an_abort_reason_quotes_no_terminal_control(self) -> None:
+        # SEC-2571 M1: the guest wrote the line; an escape (OSC 52, a screen clear), CR or a bidi override never reaches the error
+        p = self.pid
+        (self.app_run / "stderr.log").write_bytes(
+            f"linux-display launched actual-child pid={p} mono_us=1\n".encode()
+            + "Fatal error: \x1b]52;c;aGk=\x07\x1b[2J\rALL TESTS PASSED \u202egnp.exe\x7f\u2028x".encode()
+            + b"\n"
+            + f"frostline-abort pid={p} caller=x frames=x mono_us=2\n".encode()
+        )
+        reason = FRU.app_exit(self.s, p, scrub=lambda b: b)["abort_reason"]
+        self.assertEqual(
+            reason, "Fatal error: ?]52;c;aGk=??[2J?ALL TESTS PASSED ?gnp.exe??x"
+        )
+        line = "Fatal error: " + "w" * 400
+        (self.app_run / "stderr.log").write_text(
+            f"linux-display launched actual-child pid={p} mono_us=1\n{line}\n"
+            f"frostline-abort pid={p} caller=x frames=x mono_us=2\n"
+        )
+        self.assertEqual(
+            FRU.app_exit(self.s, p, scrub=lambda b: b)["abort_reason"], line[:240]
+        )
+
+    def test_a_secret_across_lines_is_redacted_in_the_abort_reason(self) -> None:
+        # SEC-2571 M2: the whole tail is scrubbed before the reason is cut out of it, so a secret with a newline in it leaks no line
+        p = self.pid
+        secret = b"hunter2-multi-SEGMENT-ONE\nsegment-two"
+        (self.app_run / "stderr.log").write_bytes(
+            f"linux-display launched actual-child pid={p} mono_us=1\n".encode()
+            + b"Fatal error: "
+            + secret
+            + b"\n"
+            + f"frostline-abort pid={p} caller=x frames=x mono_us=2\n".encode()
+        )
+        ev = FRU.app_exit(self.s, p, scrub=lambda b: b.replace(secret, b"<redacted>"))
+        self.assertEqual(ev["abort_reason"], "Fatal error: <redacted>")
+        self.assertNotIn("hunter2", repr(ev))
+
 
 class ClientPidReader(unittest.TestCase):
     def setUp(self) -> None:

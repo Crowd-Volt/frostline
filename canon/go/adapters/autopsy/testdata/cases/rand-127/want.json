@@ -74,6 +74,112 @@
     }
    ]
   },
+  "processes": {
+   "total": 10,
+   "returned": 10,
+   "items": [
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 5
+    },
+    {
+     "pid": 104,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 6
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 10
+    },
+    {
+     "pid": 100,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 13
+    },
+    {
+     "pid": 107,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 17
+    },
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 19
+    },
+    {
+     "pid": 101,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 33
+    },
+    {
+     "pid": 108,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 39
+    },
+    {
+     "pid": 102,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 54
+    },
+    {
+     "pid": 105,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 24
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 23,
    "returned": 23,

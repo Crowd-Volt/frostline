@@ -82,6 +82,82 @@
     }
    ]
   },
+  "processes": {
+   "total": 7,
+   "returned": 7,
+   "items": [
+    {
+     "pid": 102,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 9
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 13
+    },
+    {
+     "pid": 107,
+     "end": "abort",
+     "signal": "SIGABRT",
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 49
+    },
+    {
+     "pid": 100,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 20
+    },
+    {
+     "pid": 105,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 25
+    },
+    {
+     "pid": 104,
+     "end": "signal",
+     "signal": "SIGKILL",
+     "exit_code": null,
+     "reason": null,
+     "relaunched": true,
+     "file": "a.lldb",
+     "line": 39
+    },
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "a.lldb",
+     "line": 51
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 2,
    "returned": 2,

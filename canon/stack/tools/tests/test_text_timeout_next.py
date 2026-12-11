@@ -54,5 +54,56 @@ class TextTimeoutNext(unittest.TestCase):
         self.assertIn('frostline relaunch', e.extra['next'])
 
 
+    def test_an_app_that_dies_ends_the_wait(self) -> None:
+        # density-5: an app that aborted while its command waited cost the flow step the whole 12 s; now the wait ends within half a
+        # second of its process going away, and the step says the app is gone
+        import subprocess
+        import time
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        fr = Path(scratch_dir(prefix='fl-ttn-dead-'))
+        counter = {'text': 5}
+        with mock.patch.object(F, 'frames', return_value=fr), mock.patch.object(F, 'STATE', fr), \
+                mock.patch.object(F, 'counter_get', side_effect=lambda s, k: counter[k]), \
+                mock.patch.object(F, 'counter_set', side_effect=lambda s, k, v: counter.__setitem__(k, v)), \
+                mock.patch.object(F, 'app_pid', side_effect=[dead.pid, None]), \
+                mock.patch.object(F, 'app_exit_scrubber', return_value=None), \
+                mock.patch.object(F, '_raise_if_app_exited', return_value=None):
+            t0 = time.monotonic()
+            with self.assertRaises(F.Fail) as cm:
+                F.text_cmd({'app': {'display': 'Hello'}, 'run': '/r/s1'}, 'open-url', 'x:', timeout=8)
+        self.assertEqual(cm.exception.kind, 'gone')
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_a_result_written_as_the_app_exits_still_counts(self) -> None:
+        # SEC-2571 L5: the result is read once more after the app's process is seen gone
+        import subprocess
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        fr = Path(scratch_dir(prefix='fl-ttn-late-'))
+        counter = {'text': 5}
+        seen_gone = []
+        exists = os.path.exists
+
+        def checked(path: str) -> bool:
+            if path == f'/proc/{dead.pid}':
+                seen_gone.append(path)
+            return exists(path)
+
+        def receipt(result: Path, limit: int) -> dict:
+            if not seen_gone:
+                raise OSError('not yet')
+            return {'ok': True, 'late': True}
+        with mock.patch.object(F, 'frames', return_value=fr), mock.patch.object(F, 'STATE', fr), \
+                mock.patch.object(F, 'counter_get', side_effect=lambda s, k: counter[k]), \
+                mock.patch.object(F, 'counter_set', side_effect=lambda s, k, v: counter.__setitem__(k, v)), \
+                mock.patch.object(F, 'app_pid', return_value=dead.pid), \
+                mock.patch.object(F, '_control_receipt', side_effect=receipt), \
+                mock.patch.object(F.os.path, 'exists', side_effect=checked), \
+                mock.patch.object(F, '_raise_if_app_exited', return_value=None):
+            out = F.text_cmd({'app': {'display': 'Hello'}, 'run': '/r/s1'}, 'open-url', 'x:', timeout=8)
+        self.assertEqual(out, {'ok': True, 'late': True})
+
+
 if __name__ == '__main__':
     unittest.main()

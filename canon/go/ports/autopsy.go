@@ -17,6 +17,10 @@ type AutopsyRequest struct {
 	// Saved is the core's copy of the run's own session record (ports.RunSession), nil when the store has none: a run of an older
 	// kit left it as RUN/session.json instead, which the engine reads then.
 	Saved []byte
+	// AppLog is the app's own log (stderr.log) in the app-run folder of the run's recorded launch, for a run that is not the
+	// device's live session: pinned through the guest door (LogHost.Open), the way `frostline logs --native --run` reads it. nil when
+	// the record names no launch or the log could not be pinned. The engine only reads it; the caller closes it.
+	AppLog LogFile
 	// Secrets are the known secret values the answer redacts.
 	Secrets [][]byte
 	// Human asks for the readable lines too.

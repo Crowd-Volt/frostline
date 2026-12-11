@@ -52,10 +52,25 @@ type caseSpec struct {
 // of how fast a box is.
 const recordSeconds = 120
 
-// deliberate are the cases the Go engine answers differently from the Python engine on purpose, and what is different.
+// deliberate are the cases the Go engine answers differently from the Python engine on purpose, and what is different; want.json
+// holds Go's answer for each (AUTOPSY_REWRITE_DELIBERATE=1 go test -run TestCorpus rewrites them, and only them).
 func deliberate() map[string]string {
-	const app = "the app's own fields of the session record are dropped when the answer is still over its 128 KiB bound (Python left it over); want.json holds Go's answer"
-	return map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app}
+	const app = "the app's own fields of the session record are dropped when the answer is still over its 128 KiB bound (Python left it over)"
+	// density-5 (an app abort in the middle of a 10 MB log of 13 launches read as "ok"): a log over 2 MiB is read in one bounded pass,
+	// every line of its head and tail windows and the process lines of its middle; Python lost the line across the head's edge and
+	// read only the head of a log over 4 MiB
+	const long = "a long log's tail, the line across its head's edge and its middle's process lines are read"
+	const procs = "the logs launched the app more than once: processes lists how each launch ended (the verdict is the recorded one)"
+	const reason = "the abort's reason is the app's own fatal line just before it"
+	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason}
+	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
+		out[c] = long
+	}
+	for _, c := range []string{"rand-004", "rand-005", "rand-011", "rand-013", "rand-018", "rand-049", "rand-054", "rand-067", "rand-074",
+		"rand-086", "rand-122", "rand-127", "rand-144", "rand-145", "rand-151"} {
+		out[c] = procs
+	}
+	return out
 }
 
 func TestCorpus(t *testing.T) {
@@ -96,6 +111,16 @@ func runCase(t *testing.T, dir, name string) {
 		res := got.Obj().Obj("result")
 		if n := len(domain.Marshal(res)); n > 128<<10 {
 			t.Fatalf("%s: the answer is %d bytes, over its bound", name, n)
+		}
+		if os.Getenv("AUTOPSY_REWRITE_DELIBERATE") == "1" {
+			var pretty bytes.Buffer
+			if err := json.Indent(&pretty, domain.Marshal(got.Obj()), "", " "); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "want.json"), append(pretty.Bytes(), '\n'), 0o644); err != nil { //nolint:gosec // test data
+				t.Fatal(err)
+			}
+			return
 		}
 	}
 	if diff := firstDiff("", got.Obj(), want); diff != "" {

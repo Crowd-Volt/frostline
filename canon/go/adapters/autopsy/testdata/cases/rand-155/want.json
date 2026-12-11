@@ -26,7 +26,7 @@
    },
    "exit_code": 134,
    "fault_address": null,
-   "abort_reason": null,
+   "abort_reason": "Fatal error: ünïcode   sp ace",
    "faulting_process": {
     "name": "app",
     "pid": 103,

@@ -102,17 +102,22 @@ FLOW_UNSUPPORTED_NEXT = ('frostline test flow --help   (the commands and keys th
                          'ones for this step)')   # DOGFOOD-3 F19: was `frostline update`, also on the newest kit
 
 
-def app_gone(s, device=None):
-    """the session is up but the app process is not"""
+def app_gone(s, device=None, scrub=None):
+    """the session is up but the app process is not. scrub (the log scrubber) lets the message quote the app's last words"""
     app = _app_name(s) or 'the app'
     try:   # dj-field B14: a kill of ours names itself in the failing step
         import frostline_runs as FRU
-        gone = FRU.app_gone(s) if s else None
+        gone = FRU.app_gone(s, scrub=scrub) if s else None
     except Exception:
         gone = None
-    if gone and gone.get('killed_by'):
+    reason = ((gone or {}).get('app_exit') or {}).get('abort_reason')
+    if gone and gone.get('killed_by'):   # a kill of ours first: the app's own lines can claim an abort
         return (f"{app} is not running: {gone['what']} (run record {(s or {}).get('run')})",
                 {'why': 'app-exited', 'killed_by': gone['killed_by'], 'run': (s or {}).get('run'), 'next': gone['next']})
+    if reason:   # density-5: the abort's reason, bounded and scrubbed, instead of "frostline autopsy" to find it
+        return ('%s is not running: it aborted: %s (run record %s)' % (app, reason, (s or {}).get('run')),
+                {'why': 'app-exited', 'abort_reason': reason, 'run': (s or {}).get('run'),
+                 'next': 'frostline autopsy   (the whole log), then frostline relaunch'})
     return ('%s is not running: its process exited while the session stayed up (run record %s)' % (app, (s or {}).get('run')),
             {'why': 'app-exited', 'run': (s or {}).get('run'),
              'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '

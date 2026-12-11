@@ -59,6 +59,92 @@
     }
    ]
   },
+  "processes": {
+   "total": 8,
+   "returned": 8,
+   "items": [
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "run-sh.log",
+     "line": 1
+    },
+    {
+     "pid": 101,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "run-sh.log",
+     "line": 3
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 1
+    },
+    {
+     "pid": 104,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 4
+    },
+    {
+     "pid": 107,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 10
+    },
+    {
+     "pid": 100,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 16
+    },
+    {
+     "pid": 102,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 17
+    },
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 18
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 1,
    "returned": 1,

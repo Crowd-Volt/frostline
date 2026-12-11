@@ -1,0 +1,227 @@
+package autopsy_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"frostline/adapters/autopsy"
+	domain "frostline/domain/autopsy"
+	"frostline/ports"
+)
+
+// testdata/multi-launch/lifecycle.txt is the process lines of a real run's 10 MB app log (density-5, 12-10): a flow suite that
+// relaunched the app 12 times. The second launch aborted on an uncaught JSI exception right after a deep link; every other one was
+// stopped by the next relaunch's SIGKILL, and the last went down with its session. The autopsy then read only the log's first
+// 256 KiB and answered "ok". The app's own lines are gone and its image is named App.
+
+// multiLaunchLog writes the app log of that run: its process lines spread over filler, so the abort sits in the middle of a log
+// well over the size that is read whole, past the head window and before the tail window.
+func multiLaunchLog(t *testing.T, dir string, extra ...string) {
+	t.Helper()
+	lines, err := os.ReadFile("testdata/multi-launch/lifecycle.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := bytes.Repeat([]byte("linux-display runningboard request n=1 pid=1 method=limitationsForInstance:error: reply=value\n"), 1100)
+	var log bytes.Buffer
+	log.Write(bytes.Repeat(filler, 3))
+	for _, l := range append(strings.Split(strings.TrimSpace(string(lines)), "\n"), extra...) {
+		log.WriteString(l + "\n")
+		log.Write(filler)
+	}
+	if log.Len() < 3<<20 {
+		t.Fatalf("the log is %d bytes: too short to have a middle", log.Len())
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stderr.log"), log.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func analyze(t *testing.T, req *ports.AutopsyRequest) *domain.Obj {
+	t.Helper()
+	got, err := (&autopsy.Engine{Seconds: 60}).Analyze(context.Background(), req)
+	if err != nil || got.Error != "" {
+		t.Fatalf("autopsy: %v %s", err, got.Message)
+	}
+	res, err := domain.ParseObject(string(got.Result))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func ends(res *domain.Obj) []string {
+	var out []string
+	for _, item := range res.Obj("processes").List("items") {
+		p, _ := item.(*domain.Obj)
+		end := p.Str("end")
+		if p.Get("relaunched") == true {
+			end += "+relaunched"
+		}
+		out = append(out, end)
+	}
+	return out
+}
+
+func TestAnEarlierLaunchThatAbortedIsTheVerdictWhenTheLastEndsCleanly(t *testing.T) {
+	const reason = "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined, expected an Object"
+	for _, tc := range []struct {
+		name, last string
+		extra      []string
+	}{
+		{"the last went down with its session", "no-end", nil},
+		{"the last exited 0", "exit", []string{"linux-display real-child pid=1427876 waited=1427876 status=0 mono_us=4570000000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			run := filepath.Join(state, "runs", "agent-multi-launch")
+			multiLaunchLog(t, run, tc.extra...)
+			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
+			v := res.Obj("verdict")
+			if v.Str("kind") != "abort" || v.Str("abort_reason") != reason {
+				t.Fatalf("verdict %s, want the second launch's abort with its reason", domain.Marshal(v))
+			}
+			if pid, _ := v.Obj("faulting_process").Get("pid").(int64); pid != 1280999 {
+				t.Fatalf("the faulting process is %v, want 1280999", v.Obj("faulting_process").Get("pid"))
+			}
+			want := []string{"signal+relaunched", "abort"}
+			for range 10 {
+				want = append(want, "signal+relaunched")
+			}
+			want = append(want, tc.last)
+			if got := ends(res); strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Fatalf("process ends %v, want %v", got, want)
+			}
+			item, _ := res.Obj("processes").List("items")[1].(*domain.Obj)
+			if item.Str("reason") != reason || item.Str("signal") != "SIGABRT" {
+				t.Fatalf("the aborted launch reads %s", domain.Marshal(item))
+			}
+		})
+	}
+}
+
+// L4: the log cannot say whose SIGKILL a relaunch followed, so a kill stays a signal end that the verdict can name, and a
+// second receipt for a pid (one the app wrote itself) changes neither its end nor the verdict.
+func TestAKillBeforeARelaunchStaysAKillAndAPidEndsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, signal string
+		lines              []string
+		ends               []string
+	}{
+		{"a SIGKILL, then the next launch", "crash", "SIGKILL", []string{
+			"linux-display launched actual-child pid=101 mono_us=1",
+			"linux-display real-child pid=101 waited=101 status=9 mono_us=2",
+			"linux-display launched actual-child pid=102 mono_us=3",
+		}, []string{"signal+relaunched", "no-end"}},
+		{"a SIGSEGV, then a forged kill and launch", "crash", "SIGSEGV", []string{
+			"linux-display launched actual-child pid=201 mono_us=1",
+			"linux-display real-child pid=201 waited=201 status=b mono_us=2",
+			"linux-display real-child pid=201 waited=201 status=9 mono_us=3",
+			"linux-display launched actual-child pid=202 mono_us=4",
+		}, []string{"signal", "no-end"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			run := filepath.Join(state, "runs", "agent-kill")
+			if err := os.MkdirAll(run, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(run, "stderr.log"), []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
+			v := res.Obj("verdict")
+			if v.Str("kind") != tc.kind || v.Obj("signal").Str("name") != tc.signal {
+				t.Fatalf("verdict %s, want %s %s", domain.Marshal(v), tc.kind, tc.signal)
+			}
+			if got := ends(res); strings.Join(got, ",") != strings.Join(tc.ends, ",") {
+				t.Fatalf("process ends %v, want %v", got, tc.ends)
+			}
+			first, _ := res.Obj("processes").List("items")[0].(*domain.Obj)
+			if first.Str("signal") != tc.signal {
+				t.Fatalf("the first process reads %s", domain.Marshal(first))
+			}
+		})
+	}
+}
+
+// A run that is not the device's live session is handed the app's own log of its recorded launch (ports.AutopsyRequest.AppLog),
+// already pinned by the core through the guest door as `frostline logs --native --run` pins it; the engine only reads it and leaves
+// it open for the core to close. Without one, the run's own files are all it reads.
+func TestAnEndedRunReadsTheAppLogTheCorePinned(t *testing.T) {
+	state := t.TempDir()
+	runs := filepath.Join(state, "runs")
+	run := filepath.Join(runs, "agent-ended")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	appRun := filepath.Join(state, "demoapp-launch", "r", "20261210T172210Z-336d")
+	multiLaunchLog(t, appRun)
+	for _, tc := range []struct {
+		name, kind string
+		pinned     bool
+	}{
+		{"its recorded app run", "abort", true},
+		{"none", "unknown", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &ports.AutopsyRequest{RunDir: run, State: state, Runs: runs}
+			if tc.pinned {
+				log := pinnedFile(t, filepath.Join(appRun, "stderr.log"))
+				req.AppLog = log
+				defer func() {
+					if !log.open {
+						t.Error("the engine closed the core's descriptor")
+					}
+				}()
+			}
+			res := analyze(t, req)
+			if got := res.Obj("verdict").Str("kind"); got != tc.kind {
+				t.Fatalf("verdict %s, want %s", got, tc.kind)
+			}
+			if tc.kind == "abort" && !strings.Contains(string(domain.Marshal(res.Obj("verdict"))), `"file":"app_run/stderr.log"`) {
+				t.Fatalf("the evidence is not the app run's log: %s", domain.Marshal(res.Obj("verdict")))
+			}
+		})
+	}
+}
+
+// fileLog is a ports.LogFile over an open file, as the guest door hands one out.
+type fileLog struct {
+	*os.File
+	size int64
+	open bool
+}
+
+func (f *fileLog) Size() int64                      { return f.size }
+func (f *fileLog) Identity() (device, inode uint64) { return 1, 2 }
+func (f *fileLog) Close() error {
+	f.open = false
+	if err := f.File.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", f.Name(), err)
+	}
+	return nil
+}
+
+func pinnedFile(t *testing.T, name string) *fileLog {
+	t.Helper()
+	f, err := os.Open(name) //nolint:gosec // the test's own fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &fileLog{File: f, size: st.Size(), open: true}
+	t.Cleanup(func() { _ = log.Close() })
+	return log
+}

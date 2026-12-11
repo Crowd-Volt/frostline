@@ -96,6 +96,72 @@
     }
    ]
   },
+  "processes": {
+   "total": 6,
+   "returned": 6,
+   "items": [
+    {
+     "pid": 105,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 10
+    },
+    {
+     "pid": 100,
+     "end": "exit",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 11
+    },
+    {
+     "pid": 101,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 26
+    },
+    {
+     "pid": 102,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "c.crash",
+     "line": 9
+    },
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "c.crash",
+     "line": 17
+    },
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "x.stacks",
+     "line": 18
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 5,
    "returned": 5,

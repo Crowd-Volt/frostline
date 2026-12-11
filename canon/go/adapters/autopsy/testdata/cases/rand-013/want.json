@@ -74,6 +74,52 @@
     }
    ]
   },
+  "processes": {
+   "total": 4,
+   "returned": 4,
+   "items": [
+    {
+     "pid": 104,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 5
+    },
+    {
+     "pid": 105,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 14
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 19
+    },
+    {
+     "pid": 107,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 22
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 15,
    "returned": 15,

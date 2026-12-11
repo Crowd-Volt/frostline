@@ -1,13 +1,16 @@
 package autopsy
 
 import (
+	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"path"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"frostline/domain/limits"
 	"frostline/domain/redact"
 )
 
@@ -352,8 +355,10 @@ type Line struct {
 	N    int
 }
 
-// ReadLines returns the complete, bounded lines of a log with exact line numbers: the head and the tail window of a long file, a
-// private key's lines left out.
+// ReadLines returns the complete, bounded lines of a log with exact line numbers, a private key's lines left out. A log up to
+// maxFileBytes is read whole. A longer one is read once, front to back, never past maxLogStreamBytes: every line of its head and tail
+// windows, and between them only the lines that mark a process's start or end (lifecycleLine), at most maxMiddleLines of them. An app
+// process that aborted in the middle of a long run is still seen, and memory stays at the reader's buffer and the lines kept.
 func (r *Root) ReadLines(rel string) []Line {
 	if !r.budget.TimeLeft() {
 		return nil
@@ -364,99 +369,141 @@ func (r *Root) ReadLines(rel string) []Line {
 	}
 	defer f.Close() //nolint:errcheck // a read-only file
 	size := f.Size()
-	type chunk struct {
-		data []byte
-		base int
+	if size > maxFileBytes {
+		return r.streamLines(f, size)
 	}
-	var chunks []chunk
-	readAt := func(off, n int64) []byte {
-		n = min(n, size-off+readSlack)
-		if n <= 0 {
-			return nil
-		}
-		buf := make([]byte, n)
-		got, _ := f.ReadAt(buf, off)
-		return buf[:got]
-	}
-	if size <= maxFileBytes {
-		raw := readAt(0, maxFileBytes+1)
-		if len(raw) > maxFileBytes {
-			r.budget.Truncated = true
-			raw = beforeLastNewline(raw[:maxFileBytes])
-		}
-		chunks = []chunk{{raw, 1}}
-	} else {
-		r.budget.Truncated = true
-		head := readAt(0, headSliceBytes)
-		tailStart := size - tailSliceBytes
-		chunks = []chunk{{beforeLastNewline(head), 1}}
-		if size <= maxLogReadBytes {
-			middle := readAt(int64(len(head)), tailStart-int64(len(head)))
-			tail := readAt(int64(len(head))+int64(len(middle)), tailSliceBytes)
-			tailLine := bytes.Count(head, []byte{'\n'}) + bytes.Count(middle, []byte{'\n'}) + 1
-			last := middle
-			if len(last) == 0 {
-				last = head
-			}
-			if !bytes.HasSuffix(last, []byte{'\n'}) {
-				if _, after, ok := bytes.Cut(tail, []byte{'\n'}); ok {
-					tail = after
-				} else {
-					tail = nil
-				}
-				tailLine++
-			}
-			chunks = append(chunks, chunk{tail, tailLine})
-		}
-	}
-	if len(chunks[0].data) > 0 && bytes.IndexByte(chunks[0].data[:min(len(chunks[0].data), 512)], 0) >= 0 {
+	buf := make([]byte, min(int64(maxFileBytes+1), size+readSlack))
+	got, _ := f.ReadAt(buf, 0)
+	raw := buf[:got]
+	if bytes.IndexByte(raw[:min(len(raw), 512)], 0) >= 0 {
 		return nil
 	}
-	var pairs []Line
-	for _, c := range chunks {
-		privateKey := false
-		line := c.base
-		data := c.data
-		for len(data) > 0 {
-			var raw []byte
-			if i := bytes.IndexByte(data, '\n'); i >= 0 {
-				raw, data = data[:i+1], data[i+1:]
-			} else {
-				raw, data = data, nil
-			}
-			n := line
-			line++
-			if !r.budget.TimeLeft() {
-				break
-			}
-			raw = bytes.TrimRight(raw, "\r\n")
-			if len(raw) > maxLineBytes {
-				// the whole line is left out: a cut could show the front of a secret
-				r.budget.Truncated = true
+	if len(raw) > maxFileBytes {
+		r.budget.Truncated = true
+		raw = beforeLastNewline(raw[:maxFileBytes])
+	}
+	k := &lineSink{b: r.budget}
+	for n := 1; len(raw) > 0; n++ {
+		var line []byte
+		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
+			line, raw = raw[:i+1], raw[i+1:]
+		} else {
+			line, raw = raw, nil
+		}
+		if !r.budget.TimeLeft() {
+			break
+		}
+		k.add(line, n, true)
+	}
+	return k.pairs
+}
+
+// streamLines is ReadLines for a log longer than maxFileBytes: one linear pass through a bounded buffer.
+func (r *Root) streamLines(f File, size int64) []Line {
+	r.budget.Truncated = true // the middle is read for its process lines only
+	end := min(size, maxLogStreamBytes)
+	tailStart := size - tailSliceBytes
+	br := bufio.NewReaderSize(io.NewSectionReader(f, 0, end), streamBufBytes)
+	if peek, _ := br.Peek(512); bytes.IndexByte(peek, 0) >= 0 {
+		return nil
+	}
+	k := &lineSink{b: r.budget}
+	var off int64
+	for n := 1; ; n++ {
+		if n%1024 == 0 && !r.budget.TimeLeft() {
+			break
+		}
+		start := off
+		line, err := br.ReadSlice('\n')
+		long := false
+		for errors.Is(err, bufio.ErrBufferFull) { // longer than the buffer: the whole line is left out, as an over-long line is
+			long = true
+			off += int64(len(line))
+			line, err = br.ReadSlice('\n')
+		}
+		off += int64(len(line))
+		if long {
+			line = nil
+		}
+		if err != nil && (off < size || len(line) == 0 && !long) {
+			break // the end of the file, or a line the stream's bound cut: left out
+		}
+		window := start < headSliceBytes || start >= tailStart
+		switch {
+		case long:
+			if window {
 				r.budget.TruncatedLines++
 			}
-			opens, closes := hasKeyEdge(raw)
-			switch {
-			case opens:
-				privateKey = !bytes.Contains(raw, []byte("-----END"))
-				continue
-			case closes:
-				privateKey = false
-				for len(pairs) > 0 && isPEMBody(pairs[len(pairs)-1].Text) {
-					pairs = pairs[:len(pairs)-1]
-				}
-				continue
+		case window:
+			k.add(line, n, true)
+		default:
+			keep := lifecycleLine(line) && k.middle < maxMiddleLines
+			if keep {
+				k.middle++
 			}
-			if privateKey && isPEMBody(asciiReplace(raw)) {
-				continue
-			}
-			privateKey = false
-			if len(raw) > 0 && len(raw) <= maxLineBytes {
-				pairs = append(pairs, Line{Text: redact.DecodeReplace(raw), N: n})
-			}
+			k.add(line, n, keep)
+		}
+		if err != nil {
+			break
 		}
 	}
-	return pairs
+	return k.pairs
+}
+
+// lineSink keeps the lines ReadLines returns, and the private-key state that runs across them: a key's body is never kept, even
+// where only some of the lines around it are.
+type lineSink struct {
+	b          *Budget
+	pairs      []Line
+	middle     int
+	privateKey bool
+}
+
+func (k *lineSink) add(raw []byte, n int, keep bool) {
+	raw = bytes.TrimRight(raw, "\r\n")
+	if keep && len(raw) > maxLineBytes {
+		// the whole line is left out: a cut could show the front of a secret
+		k.b.Truncated = true
+		k.b.TruncatedLines++
+	}
+	opens, closes := hasKeyEdge(raw)
+	switch {
+	case opens:
+		k.privateKey = !bytes.Contains(raw, []byte("-----END"))
+		return
+	case closes:
+		k.privateKey = false
+		for len(k.pairs) > 0 && isPEMBody(k.pairs[len(k.pairs)-1].Text) {
+			k.pairs = k.pairs[:len(k.pairs)-1]
+		}
+		return
+	}
+	if k.privateKey && isPEMBody(asciiReplace(raw)) {
+		return
+	}
+	k.privateKey = false
+	if keep && len(raw) > 0 && len(raw) <= maxLineBytes {
+		k.pairs = append(k.pairs, Line{Text: redact.DecodeReplace(raw), N: n})
+	}
+}
+
+// lifecycleMarks are the texts of the lines that start or end an app process, or say why it ended: what the middle of a long log is
+// read for. DisplayHost's image exit of each relaunch (bootstrap-stage image, exit 137) is not one; the tail window keeps the last.
+var lifecycleMarks = [][]byte{
+	[]byte("frostline-abort"), []byte("libc++abi:"), []byte("Terminating app due to uncaught exception"), []byte("Fatal error:"),
+	[]byte("Assertion failed:"), []byte("Unhandled JS Exception"), []byte("EXC_BAD_"), []byte("EXC_CRASH"), []byte("EXC_BREAKPOINT"),
+	[]byte("launched actual-child"), []byte("real-child"), []byte("linux-display fatal"),
+	[]byte("native-fault"), []byte("abort-reason"), []byte("exit-trace"), []byte("frostline-server-died"), []byte(limits.Mark),
+}
+
+// lifecycleLine says whether a line of the middle of a long log is kept.
+func lifecycleLine(line []byte) bool {
+	for _, m := range lifecycleMarks {
+		if bytes.Contains(line, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func beforeLastNewline(b []byte) []byte {

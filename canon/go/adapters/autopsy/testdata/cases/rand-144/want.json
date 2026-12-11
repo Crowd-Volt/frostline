@@ -92,6 +92,82 @@
     }
    ]
   },
+  "processes": {
+   "total": 7,
+   "returned": 7,
+   "items": [
+    {
+     "pid": 104,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stderr.log",
+     "line": 8
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stderr.log",
+     "line": 9
+    },
+    {
+     "pid": 108,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stderr.log",
+     "line": 20
+    },
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 4
+    },
+    {
+     "pid": 100,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 6
+    },
+    {
+     "pid": 105,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 38
+    },
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "b.gdb",
+     "line": 48
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 5,
    "returned": 5,

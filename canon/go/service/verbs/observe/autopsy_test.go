@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -54,10 +55,33 @@ func serveAutopsy(t *testing.T, host ports.LogHost, engine *fakeAutopsy, args st
 	if engine != nil {
 		verbs.Autopsy = engine
 	}
+	return serveAutopsyCall(t, verbs, call, &out)
+}
+
+func serveAutopsyCall(t *testing.T, verbs *Verbs, call *service.Request, out *bytes.Buffer) (map[string]json.RawMessage, string) {
+	t.Helper()
 	_, _ = verbs.handler("autopsy")(t.Context(), call)
 	var body map[string]json.RawMessage
 	_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body)
 	return body, out.String()
+}
+
+// serveAutopsyWith serves autopsy JSON as the caller the oracle's worlds own runs for.
+func serveAutopsyWith(t *testing.T, verbs *Verbs, args string) map[string]json.RawMessage {
+	t.Helper()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := service.SchemaDecoder(&cat, "autopsy")([]byte(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	call := &service.Request{Caller: service.Caller{}, Verb: "autopsy", Args: decoded, Stdout: &out, Stderr: io.Discard,
+		Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }}
+	body, _ := serveAutopsyCall(t, verbs, call, &out)
+	return body
 }
 
 func TestAutopsyAsksTheKitAboutTheRunTheCoreResolved(t *testing.T) {
@@ -146,5 +170,68 @@ func TestAutopsyOfAnotherRunCarriesNoSessionOrForwards(t *testing.T) {
 	got := engine.asked[0]
 	if got.ForwardDir != "" {
 		t.Errorf("a named run asked for forwards: %+v", got)
+	}
+}
+
+// appLogEngine reads the app log it is handed while it answers, as the kit's engine does.
+type appLogEngine struct {
+	text string
+	fakeAutopsy
+}
+
+func (e *appLogEngine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.AutopsyAnswer, error) {
+	if req.AppLog != nil {
+		buf := make([]byte, req.AppLog.Size())
+		n, _ := req.AppLog.ReadAt(buf, 0)
+		e.text = string(buf[:n])
+	}
+	return e.fakeAutopsy.Analyze(ctx, req)
+}
+
+// closingHost hands out logs that say whether they were closed.
+type closingHost struct {
+	*worldHost
+	opened []*closedLog
+}
+
+type closedLog struct {
+	ports.LogFile
+	closed bool
+}
+
+func (l *closedLog) Close() error { l.closed = true; return l.LogFile.Close() }
+
+func (h *closingHost) Open(ctx context.Context, dir model.GuestPath, name string) (ports.LogFile, error) {
+	log, err := h.worldHost.Open(ctx, dir, name)
+	if err != nil {
+		return nil, err
+	}
+	l := &closedLog{LogFile: log}
+	h.opened = append(h.opened, l)
+	return l, nil
+}
+
+// An ended run is read with the app log of its recorded launch, pinned through the host's guest door (Open), never a path the
+// engine opens; the run's own copy of a session record that names another launch is not followed, and the log is closed after.
+func TestAutopsyOfAnEndedRunReadsItsRecordedLaunchsAppLog(t *testing.T) {
+	t.Parallel()
+	w := olderWorld()
+	host := &closingHost{worldHost: &worldHost{w: w, alive: true, session: "ready"}}
+	engine := &appLogEngine{fakeAutopsy: fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}}
+	verbs := &Verbs{Logs: host, Clock: Clock{Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}, Autopsy: engine}
+	body := serveAutopsyWith(t, verbs, `{"run":"r-old"}`)
+	if string(body["ok"]) != "true" || len(engine.asked) != 1 {
+		t.Fatalf("answer %v, asked %d", body, len(engine.asked))
+	}
+	if engine.text != "old app stderr\n" || engine.asked[0].Device != "d1" {
+		t.Errorf("read %q as device %q", engine.text, engine.asked[0].Device)
+	}
+	if len(host.opened) != 1 || !host.opened[0].closed {
+		t.Errorf("the app log was opened %d times and left open", len(host.opened))
+	}
+	w.Launches = nil
+	engine.text = ""
+	if serveAutopsyWith(t, verbs, `{"run":"r-old"}`); engine.text != "" {
+		t.Errorf("without a recorded launch it read %q", engine.text)
 	}
 }

@@ -3,6 +3,8 @@ package autopsy
 import (
 	"fmt"
 	"strings"
+
+	"frostline/domain/observe"
 )
 
 // RenderHuman is render_human: the readable lines of an answer.
@@ -96,6 +98,9 @@ func RenderHuman(o *Obj) []string {
 	}
 	if truthy(o.Get("next")) {
 		lines = append(lines, "  Command   "+pyStr(o.Get("next")))
+	}
+	for i, line := range lines { // the summary, the frames and the reasons are the guest's bytes: no escape reaches a terminal
+		lines[i] = observe.TerminalText(line)
 	}
 	return lines
 }

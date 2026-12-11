@@ -74,6 +74,52 @@
     }
    ]
   },
+  "processes": {
+   "total": 4,
+   "returned": 4,
+   "items": [
+    {
+     "pid": 101,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "c.crash",
+     "line": 7
+    },
+    {
+     "pid": 104,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "c.crash",
+     "line": 8
+    },
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "sigtrace.txt",
+     "line": 1
+    },
+    {
+     "pid": 108,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "sigtrace.txt",
+     "line": 9
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 15,
    "returned": 15,

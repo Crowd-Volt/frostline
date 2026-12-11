@@ -23,21 +23,40 @@
    "faulting_thread": null,
    "signature": null,
    "stack_frames": [],
-   "evidence": []
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 40004,
+     "excerpt": "Unimplemented syscall (452) cut here"
+    }
+   ]
   },
   "anomalies": {
-   "total_seen": 0,
-   "returned": 0,
+   "total_seen": 1,
+   "returned": 1,
    "cap": 50,
    "counts_by_kind": {
     "mach_xpc_miss": 0,
-    "enosys_syscall": 0,
+    "enosys_syscall": 1,
     "limit_hit": 0,
     "cgroup_oom": 0,
     "cgroup_pids_max": 0,
     "daemon_crash_loop": 0
    },
-   "items": []
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 40004,
+     "detail": "Unimplemented BSD syscall 452 (proc_uuid_policy) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 452,
+      "name": "proc_uuid_policy"
+     },
+     "excerpt": "Unimplemented syscall (452) cut here"
+    }
+   ]
   },
   "ui_state": {
    "available": false,
@@ -57,8 +76,29 @@
      "layer": "unknown",
      "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
-     "evidence": [],
-     "evidence_sources": []
+     "evidence": [
+      "stderr.log:40004"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:40004",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline autopsy --json",
+     "evidence": [
+      "stderr.log:40004"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:40004",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -76,9 +116,10 @@
  },
  "human": [
   "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
-  "  Anomalies 0 total (0 shown): none",
+  "  Anomalies 1 total (1 shown): enosys_syscall=1",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
-  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [stderr.log:40004]",
+  "  Next      Review 0 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [stderr.log:40004]",
   "  Command   frostline autopsy --json"
  ]
 }

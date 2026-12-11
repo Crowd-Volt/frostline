@@ -48,7 +48,9 @@ type Source struct {
 	// ControllerParent is the folder the runner's controller folders are in, "" when this run may name none.
 	ControllerParent string
 	Extra            []ExtraRoot
-	Secrets          [][]byte
+	// Opened are evidence folders the caller has already pinned (an ended run's app log), read after Extra.
+	Opened  []Folder
+	Secrets [][]byte
 }
 
 // Options bound one analysis.
@@ -139,6 +141,12 @@ func Analyze(src *Source, opt Options) *Obj {
 			continue
 		}
 		if !seen[f.Identity()] {
+			seen[f.Identity()] = true
+			roots = append(roots, NewRoot(f, budget))
+		}
+	}
+	for _, f := range src.Opened {
+		if f != nil && !seen[f.Identity()] {
 			seen[f.Identity()] = true
 			roots = append(roots, NewRoot(f, budget))
 		}
@@ -328,6 +336,7 @@ func Analyze(src *Source, opt Options) *Obj {
 		ev.scanFile(d.rel, d.root.Display(d.rel), lines, controller != nil && d.root == controller)
 	}
 	ev.daemonLoops()
+	ev.finishProcesses()
 
 	// Phase 6: the verdict and the layer
 	in := &verdictInput{syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
@@ -439,12 +448,18 @@ func Analyze(src *Source, opt Options) *Obj {
 	if !budget.TimeLeft() {
 		truncated = true
 	}
-	out := NewObj(
+	pairs := []value{
 		"ok", true,
 		"cmd", "autopsy",
 		"schema_version", int64(schemaVersion),
 		"run", NewObj("name", src.Name, "path", src.Path, "device", device, "state", mapRunState(kind, sess), "app", appOut, "elapsed_ms", elapsed),
 		"verdict", verdict,
+	}
+	if procs, total := ev.processesOut(); procs != nil {
+		// a run that launched its app more than once: how each launch ended, any of them can be the one that died
+		pairs = append(pairs, "processes", NewObj("total", int64(total), "returned", int64(len(procs)), "items", procs))
+	}
+	out := NewObj(append(pairs,
 		"anomalies", NewObj("total_seen", int64(ev.total), "returned", int64(len(anomalies)), "cap", int64(anomalyCap), "counts_by_kind", counts, "items", anomalies),
 		"ui_state", ui,
 		"hints", hints,
@@ -454,7 +469,7 @@ func Analyze(src *Source, opt Options) *Obj {
 		"artifact_errors", artErrors,
 		"truncated", truncated,
 		"next", next,
-	)
+	)...)
 	cleaned, _ := s.recursive(out).(*Obj)
 	return enforceBudget(cleaned, maxOutputBytes)
 }

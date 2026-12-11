@@ -7,23 +7,32 @@
    "name": "run-001",
    "path": "@STATE@/run-001",
    "device": null,
-   "state": "unknown",
+   "state": "crashed",
    "app": null,
    "elapsed_ms": 0
   },
   "verdict": {
-   "kind": "unknown",
-   "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app fatal error: Fatal error: unreachable tail",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
-   "abort_reason": null,
-   "faulting_process": null,
+   "abort_reason": "Fatal error: unreachable tail",
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
    "faulting_thread": null,
    "signature": null,
    "stack_frames": [],
    "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 80002,
+     "excerpt": "Fatal error: unreachable tail"
+    },
     {
      "file": "stderr.log",
      "line": 1,
@@ -68,18 +77,23 @@
    "frames": []
   },
   "hints": {
-   "suspected_layer": "unknown",
-   "confidence": "low",
-   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
    "next_actions": [
     {
-     "layer": "unknown",
-     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
-     "command": "frostline autopsy --json",
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
      "evidence": [
+      "stderr.log:80002",
       "stderr.log:1"
      ],
      "evidence_sources": [
+      {
+       "source": "stderr.log:80002",
+       "trust": "app-writable"
+      },
       {
        "source": "stderr.log:1",
        "trust": "app-writable"
@@ -112,14 +126,14 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline autopsy --json"
+  "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "Autopsy run-001 [abort / app]: app fatal error: Fatal error: unreachable tail",
   "  Anomalies 1 total (1 shown): enosys_syscall=1",
-  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
-  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [stderr.log:1]",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:80002, stderr.log:1]",
   "  Next      Review 0 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [stderr.log:1]",
-  "  Command   frostline autopsy --json"
+  "  Command   frostline logs --run last --native --tail 40"
  ]
 }

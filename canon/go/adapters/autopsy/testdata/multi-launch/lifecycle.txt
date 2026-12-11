@@ -1,0 +1,40 @@
+linux-display launched actual-child pid=1272328 mono_us=4182246311
+linux-display real-child pid=1272328 waited=1272328 status=9 mono_us=4193611130
+linux-display bootstrap-stage image pid=1272200 waited=1272200 status=8900 killed=0 mono_us=4193736632
+linux-display launched actual-child pid=1280999 mono_us=4194390125
+libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined, expected an Object
+Error: Value is undefined, expected an Object
+frostline-abort pid=1280999 caller=libc++abi.dylib+0x147d0 frames=libc++abi.dylib+0x147d0,libc++abi.dylib+0x111c,libobjc.A.dylib+0x71ac,libc++abi.dylib+0x10790,libc++abi.dylib+0x1370c,libc++abi.dylib+0x136ec,hermesvm+0x1a094,App+0xc84880,App+0x1387a04 mono_us=4207446671
+linux-display real-child pid=1280999 waited=1280999 status=86 mono_us=4207624671
+linux-display bootstrap-stage image pid=1280860 waited=1280860 status=8600 killed=0 mono_us=4207726563
+linux-display launched actual-child pid=1295123 mono_us=4233435085
+linux-display real-child pid=1295123 waited=1295123 status=9 mono_us=4281236332
+linux-display bootstrap-stage image pid=1295066 waited=1295066 status=8900 killed=0 mono_us=4281313722
+linux-display launched actual-child pid=1312655 mono_us=4281717521
+linux-display real-child pid=1312655 waited=1312655 status=9 mono_us=4331729551
+linux-display bootstrap-stage image pid=1312608 waited=1312608 status=8900 killed=0 mono_us=4331807290
+linux-display launched actual-child pid=1328346 mono_us=4332211641
+linux-display real-child pid=1328346 waited=1328346 status=9 mono_us=4386000063
+linux-display bootstrap-stage image pid=1328298 waited=1328298 status=8900 killed=0 mono_us=4386110217
+linux-display launched actual-child pid=1346962 mono_us=4386709333
+linux-display real-child pid=1346962 waited=1346962 status=9 mono_us=4417354819
+linux-display bootstrap-stage image pid=1346874 waited=1346874 status=8900 killed=0 mono_us=4417443106
+linux-display launched actual-child pid=1360699 mono_us=4418012897
+linux-display real-child pid=1360699 waited=1360699 status=9 mono_us=4446587564
+linux-display bootstrap-stage image pid=1360613 waited=1360613 status=8900 killed=0 mono_us=4446680800
+linux-display launched actual-child pid=1372578 mono_us=4447144790
+linux-display real-child pid=1372578 waited=1372578 status=9 mono_us=4466049618
+linux-display bootstrap-stage image pid=1372503 waited=1372503 status=8900 killed=0 mono_us=4466162703
+linux-display launched actual-child pid=1382035 mono_us=4466649179
+linux-display real-child pid=1382035 waited=1382035 status=9 mono_us=4490690895
+linux-display bootstrap-stage image pid=1381867 waited=1381867 status=8900 killed=0 mono_us=4490800123
+linux-display launched actual-child pid=1394083 mono_us=4491338101
+linux-display real-child pid=1394083 waited=1394083 status=9 mono_us=4513771919
+linux-display bootstrap-stage image pid=1393965 waited=1393965 status=8900 killed=0 mono_us=4513870938
+linux-display launched actual-child pid=1405830 mono_us=4514419066
+linux-display real-child pid=1405830 waited=1405830 status=9 mono_us=4535705232
+linux-display bootstrap-stage image pid=1405712 waited=1405712 status=8900 killed=0 mono_us=4535844131
+linux-display launched actual-child pid=1417154 mono_us=4536412292
+linux-display real-child pid=1417154 waited=1417154 status=9 mono_us=4556090597
+linux-display bootstrap-stage image pid=1417073 waited=1417073 status=8900 killed=0 mono_us=4556184589
+linux-display launched actual-child pid=1427876 mono_us=4556798859

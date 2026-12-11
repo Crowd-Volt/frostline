@@ -48,6 +48,32 @@
     }
    ]
   },
+  "processes": {
+   "total": 2,
+   "returned": 2,
+   "items": [
+    {
+     "pid": 100,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "c.crash",
+     "line": 3
+    },
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "x.stacks",
+     "line": 3
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 1,
    "returned": 1,

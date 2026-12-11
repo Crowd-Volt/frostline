@@ -187,6 +187,8 @@ type evidence struct {
 	sigEvents     []*sigEvent
 	traces        []*traceCrash
 	limitHits     []limitHit
+	procs         []*appProc
+	procByPID     map[int64]*appProc
 	planTimeouts  []pathLine
 	loops         []daemonLoop
 	oomHits       []cgroupHit
@@ -301,14 +303,18 @@ func hex64(s string) uint64 {
 
 // scanState is what one file's scan keeps between lines.
 type scanState struct {
-	curNF      *nativeFault
-	pendingNF  map[string]*nativeFault
-	curSig     *sigEvent
-	curLLDB    *traceCrash
-	curGDB     *traceCrash
-	curCrash   *traceCrash
-	sigSection string
-	pendingOrd []string
+	curNF     *nativeFault
+	pendingNF map[string]*nativeFault
+	curSig    *sigEvent
+	curLLDB   *traceCrash
+	curGDB    *traceCrash
+	curCrash  *traceCrash
+	lastExit  *appProc // the app process this log saw end last
+	// pendingReason is a fatal line of the app's log seen before any launch; curApp the app pid this log launched last.
+	sigSection    string
+	pendingReason string
+	pendingOrd    []string
+	curApp        int64
 }
 
 func (st *scanState) flush(e *evidence) {
@@ -475,6 +481,7 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 			}
 		}
 		e.aborts = append(e.aborts, &abortEvent{pid: atoi64(m[1]), caller: m[2], sites: sites, file: disp, line: ln, process: procHint, excerpt: line})
+		e.appAbort(st, atoi64(m[1]), procHint, disp, ln)
 		return
 	}
 	if m := rxAbortReason.FindStringSubmatch(line); m != nil {
@@ -503,10 +510,17 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 	}
 	if m := rxLaunched.FindStringSubmatch(line); m != nil {
 		e.pidTags[m[1]] = "app"
+		e.appLaunched(st, atoi64(m[1]), disp, ln)
 		return
 	}
 	if m := rxRealChild.FindStringSubmatch(line); m != nil {
-		e.exits = append(e.exits, &exitEvent{who: "app", pid: atoi64(m[1]), hasPID: true, status: decodeWaitStatus(m[3]), file: disp, line: ln, excerpt: line})
+		ws := decodeWaitStatus(m[3])
+		ex := &exitEvent{who: "app", pid: atoi64(m[1]), hasPID: true, status: ws, file: disp, line: ln, excerpt: line}
+		e.exits = append(e.exits, ex)
+		if p := e.appProcess(ex.pid, disp, ln); p.exit == nil { // a pid is reaped once: a second receipt is no new end
+			p.exit, st.lastExit = ex, p
+			e.appEnded(p, "exit", &ws, disp, ln)
+		}
 		return
 	}
 	if m := rxStageImage.FindStringSubmatch(line); m != nil {
@@ -651,6 +665,9 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 			who = "app"
 		}
 		e.fatals = append(e.fatals, &fatalLine{who: who, reason: e.s.text(line, 200), file: disp, line: ln, excerpt: e.s.text(line, excerptMax)})
+		if procHint == "" {
+			e.appReason(st, e.s.text(line, 200))
+		}
 		return
 	}
 	if m := rxJSFatal.FindStringSubmatch(line); m != nil {
@@ -662,6 +679,7 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 			reason = line
 		}
 		e.fatals = append(e.fatals, &fatalLine{who: "app", reason: e.s.text(reason, 200), file: disp, line: ln, excerpt: e.s.text(line, excerptMax), layer: "app"})
+		e.appReason(st, e.s.text(reason, 200))
 	}
 }
 

@@ -63,6 +63,72 @@
     }
    ]
   },
+  "processes": {
+   "total": 6,
+   "returned": 6,
+   "items": [
+    {
+     "pid": 108,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 13
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 16
+    },
+    {
+     "pid": 100,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 28
+    },
+    {
+     "pid": 109,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 29
+    },
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 30
+    },
+    {
+     "pid": 102,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 41
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 6,
    "returned": 6,

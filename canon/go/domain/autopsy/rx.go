@@ -20,7 +20,9 @@ const (
 	maxFileBytes       = 2 << 20 // a text log is read whole up to here
 	headSliceBytes     = 256 << 10
 	tailSliceBytes     = 1792 << 10
-	maxLogReadBytes    = 4 << 20
+	maxLogStreamBytes  = 512 << 20 // a longer log is read up to here, its middle for process lines only
+	maxMiddleLines     = 4096
+	streamBufBytes     = 64 << 10
 	maxLineBytes       = 8 << 10
 	maxJSONDepth       = 64
 	maxDiscovery       = 4096

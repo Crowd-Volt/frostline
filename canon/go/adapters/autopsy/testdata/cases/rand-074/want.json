@@ -86,6 +86,72 @@
     }
    ]
   },
+  "processes": {
+   "total": 6,
+   "returned": 6,
+   "items": [
+    {
+     "pid": 104,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "run-sh.log",
+     "line": 1
+    },
+    {
+     "pid": 106,
+     "end": "abort",
+     "signal": "SIGABRT",
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 1
+    },
+    {
+     "pid": 107,
+     "end": "abort",
+     "signal": "SIGABRT",
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "run-sh.log",
+     "line": 4
+    },
+    {
+     "pid": 105,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "run-sh.log",
+     "line": 8
+    },
+    {
+     "pid": 109,
+     "end": "abort",
+     "signal": "SIGABRT",
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "server.log",
+     "line": 16
+    },
+    {
+     "pid": 108,
+     "end": "abort",
+     "signal": "SIGABRT",
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "sigtrace.txt",
+     "line": 1
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 0,
    "returned": 0,

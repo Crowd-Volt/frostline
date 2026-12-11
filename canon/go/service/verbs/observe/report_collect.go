@@ -199,7 +199,7 @@ func (rc *reportCall) collect(ctx context.Context, run string, saved *record, b 
 	transcript := report.Tail(calls, report.LogTailLines, report.LogMaxBytes)
 	got.tree = f.uiTree(b, transcript)
 	f.flow(b, transcript)
-	got.ips = f.crash(b, run)
+	got.ips = f.crash(b, run, saved)
 	return got
 }
 
@@ -333,7 +333,7 @@ func (f runFolder) flow(b *report.Bundle, transcript string) {
 
 // crash adds the crash reports the run folder holds and the autopsy of the run: the analysis `frostline autopsy` gives of it, as
 // the same engine reads the same folder.
-func (f runFolder) crash(b *report.Bundle, run string) int {
+func (f runFolder) crash(b *report.Bundle, run string, saved *record) int {
 	n := 0
 	scan := func(sub string) {
 		for _, name := range f.regular(sub) {
@@ -353,7 +353,7 @@ func (f runFolder) crash(b *report.Bundle, run string) int {
 	for _, sub := range f.folders() {
 		scan(sub)
 	}
-	if doc := f.rc.autopsyDocument(f.ctx, run); doc != nil {
+	if doc := f.rc.autopsyDocument(f.ctx, run, saved); doc != nil {
 		b.Text("crash/autopsy.json", doc)
 	}
 	return n
@@ -361,14 +361,15 @@ func (f runFolder) crash(b *report.Bundle, run string) int {
 
 // autopsyDocument is the autopsy of the run, indented as the bundle's other documents are; nil when the box has no engine or the
 // engine could not read the run (a bundle of what the run left is worth having without it).
-func (rc *reportCall) autopsyDocument(ctx context.Context, run string) []byte {
+func (rc *reportCall) autopsyDocument(ctx context.Context, run string, saved *record) []byte {
 	if rc.Autopsy == nil {
 		return nil
 	}
-	req, f := rc.autopsyRequest(ctx, run, rc.unnamed)
+	req, f := rc.autopsyRequest(ctx, run, saved, rc.unnamed)
 	if f != nil {
 		return nil
 	}
+	defer closeAppLog(req)
 	req.Secrets = rc.opts.secrets
 	answer, f := rc.ask(ctx, rc.Autopsy, req)
 	if f != nil {

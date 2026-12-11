@@ -308,6 +308,10 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 
 	case len(ev.aborts) > 0:
 		ab := ev.aborts[0]
+		reasonText := abortReasonText
+		if p := ev.procByPID[ab.pid]; reasonText == nil && p != nil && p.reason != "" {
+			reasonText = p.reason // the app's own last words: libc++abi's uncaught exception, a Swift fatal error
+		}
 		frames := symbolizeAbort(ab, in.syms, s)
 		procName := ev.pidTags[strconv.FormatInt(ab.pid, 10)]
 		if procName == "" {
@@ -321,7 +325,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			where = " in " + top
 		}
 		v.update("kind", "abort", "severity", "fatal", "summary", fmt.Sprintf("%s aborted (SIGABRT)%s.", procName, where),
-			"signal", NewObj("number", int64(6), "name", "SIGABRT", "code", nil), "exit_code", int64(134), "abort_reason", abortReasonText,
+			"signal", NewObj("number", int64(6), "name", "SIGABRT", "code", nil), "exit_code", int64(134), "abort_reason", reasonText,
 			"faulting_process", processObj(procName, ab.pid, roleOf(procName)), "signature", sigID, "stack_frames", frames)
 
 	case len(ev.traces) > 0:

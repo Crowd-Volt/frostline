@@ -72,6 +72,32 @@
     }
    ]
   },
+  "processes": {
+   "total": 2,
+   "returned": 2,
+   "items": [
+    {
+     "pid": 103,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 1
+    },
+    {
+     "pid": 106,
+     "end": "no-end",
+     "signal": null,
+     "exit_code": null,
+     "reason": null,
+     "relaunched": null,
+     "file": "stdout.log",
+     "line": 2
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 0,
    "returned": 0,

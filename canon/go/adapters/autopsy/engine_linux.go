@@ -85,8 +85,13 @@ func (e *Engine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.
 	if req.Device != "" {
 		src.Device = req.Device
 	}
-	if verified != nil {
+	switch {
+	case verified != nil:
 		src.Extra = extraRoots(verified, state)
+	case req.AppLog != nil:
+		// an ended run: its app's log, which the core pinned through the guest door from the launch record (a run that relaunched its
+		// app many times can have died in any launch, and only this log says which)
+		src.Opened = []domain.Folder{appLog(req.AppLog)}
 	}
 	if inRuns {
 		src.ControllerParent = state + "/controller-runs"
@@ -162,19 +167,25 @@ func extraRoots(session *domain.Obj, state string) []domain.ExtraRoot {
 		if !ok || raw == "" {
 			continue
 		}
-		clean := strings.TrimRight(raw, "/")
-		if info, err := os.Lstat(clean); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(clean)
-		if err != nil {
-			continue
-		}
-		if strings.HasPrefix(resolved, state+"/") {
-			out = append(out, domain.ExtraRoot{Label: key, Path: resolved})
+		if root, ok := evidenceRoot(key, raw, state); ok {
+			out = append(out, root)
 		}
 	}
 	return out
+}
+
+// evidenceRoot is a folder named as evidence of a run, when it is a real folder (no link in its place) inside the state folder. The
+// folder is then read as every run folder is, a descriptor at a time without following a link (OpenFolder).
+func evidenceRoot(label, raw, state string) (domain.ExtraRoot, bool) {
+	clean := strings.TrimRight(raw, "/")
+	if info, err := os.Lstat(clean); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return domain.ExtraRoot{}, false
+	}
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil || !strings.HasPrefix(resolved, state+"/") {
+		return domain.ExtraRoot{}, false
+	}
+	return domain.ExtraRoot{Label: label, Path: resolved}, true
 }
 
 // openController opens a controller folder the launch record names: only if it is its own real path.
