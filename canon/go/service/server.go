@@ -38,6 +38,7 @@ const (
 	// so calls waiting in one lane never take the connections another lane was promised (REVIEW-2131 F1).
 	MaxConnsPerUID = 2*MaxCallShare + MaxStoreConns + MaxDiagCalls
 	QueueBound     = 16                      // calls admitted per device, running or waiting
+	MaxPendingRows = 32                      // call-log rows written at once (logCall); a row past them is skipped
 	CallReadLimit  = 5 * time.Second         // time a peer has to send its call frame after it connects
 	DrainCap       = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
 	KillGrace      = 2 * time.Second         // SIGINT to SIGKILL for a cancelled legacy call (the adapter's)
@@ -179,28 +180,30 @@ func (s semaphore) Release() { <-s }
 
 // Server is the box service.
 type Server struct {
-	perUID     map[uint32]int               // connections, from accept to the end of the call
-	callsUID   map[uint32]int               // calls other than store calls, from the decoded verb to the end of the call
-	upsUID     map[uint32]int               // the `up` calls among them: each is a device being started (takeCall)
-	storesUID  map[uint32]int               // store calls
-	diagUID    map[uint32]int               // diagnostic calls (authz.Diagnostic)
-	shareQ     map[shareLane][]*shareWaiter // the calls waiting for their account's share, first come first served (sharewait.go)
-	shareCh    map[uint32]chan struct{}     // closed when uid's share may have room: a call ended, one left the line or an `up` started
-	admitting  semaphore
-	box        *box
-	devices    *devices
-	listener   *net.UnixListener // the listener Serve accepts on, so Stop can wake it
-	stopped    chan struct{}
-	inflight   map[wire.CallID]*running
-	acceptDone chan struct{}
-	state      State
-	reads      *ReadGate
-	cfg        Config
-	wg         sync.WaitGroup
-	seq        uint64
-	conns      atomic.Int64
-	mu         sync.Mutex
-	serving    bool
+	perUID      map[uint32]int               // connections, from accept to the end of the call
+	callsUID    map[uint32]int               // calls other than store calls, from the decoded verb to the end of the call
+	upsUID      map[uint32]int               // the `up` calls among them: each is a device being started (takeCall)
+	storesUID   map[uint32]int               // store calls
+	diagUID     map[uint32]int               // diagnostic calls (authz.Diagnostic)
+	shareQ      map[shareLane][]*shareWaiter // the calls waiting for their account's share, first come first served (sharewait.go)
+	shareCh     map[uint32]chan struct{}     // closed when uid's share may have room: a call ended, one left the line or an `up` started
+	admitting   semaphore
+	box         *box
+	devices     *devices
+	listener    *net.UnixListener // the listener Serve accepts on, so Stop can wake it
+	stopped     chan struct{}
+	rowWriters  chan struct{} // a slot for each call-log row being written (MaxPendingRows)
+	inflight    map[wire.CallID]*running
+	acceptDone  chan struct{}
+	state       State
+	reads       *ReadGate
+	cfg         Config
+	wg          sync.WaitGroup
+	seq         uint64
+	conns       atomic.Int64
+	rowsSkipped atomic.Int64 // rows skipped because every writer was held up
+	mu          sync.Mutex
+	serving     bool
 }
 
 type running struct {
@@ -251,8 +254,8 @@ func NewServer(config *Config) (*Server, error) {
 		})
 	}
 	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
-		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, shareQ: map[shareLane][]*shareWaiter{}, shareCh: map[uint32]chan struct{}{}, state: Starting}, nil
+		acceptDone: make(chan struct{}), rowWriters: make(chan struct{}, MaxPendingRows),
+		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, shareQ: map[shareLane][]*shareWaiter{}, shareCh: map[uint32]chan struct{}{}, state: Starting}, nil
 }
 
 // DeviceActors is how many devices have a live actor (tests: idle devices are retired, so it does not grow with names seen).
@@ -970,7 +973,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		return
 	}
 	step(CeStarted)
-	out, stages := s.dispatch(ctx, &verb, call, mut, started)
+	out, stages, recorded := s.dispatch(ctx, &verb, call, mut, started)
 	s.carryPrevious(carrier, call, &out, place)
 	switch {
 	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
@@ -987,6 +990,15 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	_ = c.send(wire.Exit{Code: out.Code, Result: out.Result, Error: out.Err,
 		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS,
 			StagesNS: stages}})
+	if recorded != nil { // a row the disk held up past the reply is written before the device's next call runs, or recordHold passes
+		select {
+		case <-recorded.done:
+		case <-time.After(recordHold):
+			recorded.release() // pinned by now: it lands in this call's run, after the next call's row; not yet: it is dropped
+			s.cfg.Log.Warn("call log row still unwritten; the device's next call may run first", "verb", verb.Name, "call", call.ID,
+				"device", call.Device, "hold_ms", recordHold.Milliseconds())
+		}
+	}
 	if tailEnd != nil {
 		freeCall()
 		tailEnd() // the settle goes on after the reply, under the device's turn this call still holds

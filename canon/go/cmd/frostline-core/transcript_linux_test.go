@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"frostline/domain/observe"
 	"os"
 	"os/exec"
@@ -144,7 +145,7 @@ func TestTheTranscriptWritesOnlyIntoTheSessionRun(t *testing.T) {
 	log := hostfacts.RunCalls{Sessions: store, State: state, UID: uid}
 	row := func(model.TimeScale) []byte { return []byte(`{}`) }
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent"), 0o700))
-	must(t, log.RecordCall(t.Context(), "", row))
+	must(t, log.RecordCall(t.Context(), "", row, nil))
 	run := filepath.Join(state, "runs", "r1")
 	must(t, os.MkdirAll(run, 0o700))
 	seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ended","run":"`+run+`"}`))
@@ -152,21 +153,86 @@ func TestTheTranscriptWritesOnlyIntoTheSessionRun(t *testing.T) {
 	must(t, os.WriteFile(elsewhere, nil, 0o600))
 	transcript := filepath.Join(run, "agent-calls.jsonl")
 	must(t, os.Symlink(elsewhere, transcript))
-	if err := log.RecordCall(t.Context(), "", row); err == nil {
+	if err := log.RecordCall(t.Context(), "", row, nil); err == nil {
 		t.Fatal("a linked transcript was accepted")
 	}
 	if body, err := os.ReadFile(elsewhere); err != nil || len(body) != 0 { //nolint:gosec // a test file
 		t.Fatalf("the link was written through: %q %v", body, err)
 	}
 	must(t, os.Remove(transcript))
-	must(t, log.RecordCall(t.Context(), "", row))
-	must(t, log.RecordCall(t.Context(), "", row))
+	must(t, log.RecordCall(t.Context(), "", row, nil))
+	must(t, log.RecordCall(t.Context(), "", row, nil))
 	if body, err := os.ReadFile(transcript); err != nil || string(body) != "{}\n{}\n" { //nolint:gosec // a test file
 		t.Fatalf("transcript %q %v", body, err)
 	}
 	seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ready","run":"`+t.TempDir()+`"}`))
-	if err := log.RecordCall(t.Context(), "", row); err == nil {
+	if err := log.RecordCall(t.Context(), "", row, nil); err == nil {
 		t.Fatal("a run outside the host runs folder was accepted")
+	}
+}
+
+// SEC-2613: a row is written into the run its call's session had when the row's writer pinned it (opened its folder), even if
+// the store names a newer run by the time it writes; a row pinned only after its call let the device go is dropped.
+func TestALateRowLandsOnlyInItsOwnRun(t *testing.T) {
+	t.Parallel()
+	uid, _ := me(t)
+	state := t.TempDir()
+	must(t, os.Chmod(state, 0o700)) //nolint:gosec // owner-only state root for the pinned-directory check
+	store := testOwners(t)
+	log := hostfacts.RunCalls{Sessions: store, State: state, UID: uid}
+	row := func(model.TimeScale) []byte { return []byte(`{"argv":["look"]}`) }
+	own, newer := filepath.Join(state, "runs", "r1"), filepath.Join(state, "runs", "r2")
+	must(t, os.MkdirAll(own, 0o700))
+	must(t, os.MkdirAll(newer, 0o700))
+	seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ready","run":"`+own+`"}`))
+	moved := func() bool { // a down and another up while the row's write was held up, after its run was pinned
+		seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ready","run":"`+newer+`"}`))
+		return true
+	}
+	must(t, log.RecordCall(t.Context(), "", row, moved))
+	if body, err := os.ReadFile(filepath.Join(own, "agent-calls.jsonl")); err != nil || string(body) != `{"argv":["look"]}`+"\n" { //nolint:gosec // a test file
+		t.Fatalf("the call's own run: %q %v", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(newer, "agent-calls.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("the row went into the newer run: %v", err)
+	}
+	late := func() bool { return false }
+	if err := log.RecordCall(t.Context(), "", row, late); !errors.Is(err, hostfacts.ErrRowLate) {
+		t.Fatalf("a row pinned after its call let the device go: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(newer, "agent-calls.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("a late row was written: %v", err)
+	}
+}
+
+// 12-11, lab 5: a prewarm held the solo key for days and every `device list` on the box went into its run (17,359 rows). A verb that
+// names no device's session leaves no row in any run; a call on the solo device still goes into the solo session's run.
+func TestAVerbThatNamesNoDeviceLeavesTheHeldSessionsRunAlone(t *testing.T) {
+	t.Parallel()
+	ok := func(context.Context, *service.Request) (service.Reply, error) {
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	}
+	b := newBoxWith(t, 0, map[string]service.Handler{"device list": ok, "look": ok})
+	run := filepath.Join(b.state, "runs", "prewarm-1")
+	must(t, os.MkdirAll(run, 0o700))
+	seedSession(t, b.owners, sqlite.SoloSession, []byte(`{"id":"prewarm-1","state":"ready","run":"`+run+`"}`))
+	transcript := filepath.Join(run, "agent-calls.jsonl")
+	for range 3 {
+		verb := "device list"
+		if r := roundTrip(t, b.sock, call(verb, "", `{}`, nil)); r.exit == nil || r.exit.Code != 0 {
+			t.Fatalf("%s: %+v", verb, r)
+		}
+	}
+	if text, err := os.ReadFile(transcript); !errors.Is(err, os.ErrNotExist) { //nolint:gosec // the test's own run folder
+		t.Fatalf("calls that name no device went into the held session's run: %q %v", text, err)
+	}
+	if r := roundTrip(t, b.sock, call("look", "", `{}`, nil)); r.exit == nil || r.exit.Code != 0 {
+		t.Fatalf("look: %+v", r)
+	}
+	text, err := os.ReadFile(transcript) //nolint:gosec // the test's own run folder
+	must(t, err)
+	if rows := transcriptRows(t, string(text)); len(rows) != 1 || rows[0].Argv[0] != "look" {
+		t.Fatalf("the solo device's call is not the run's one row: %q", text)
 	}
 }
 

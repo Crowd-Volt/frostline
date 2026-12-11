@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,13 +62,35 @@ func TestTheRegistryIsTheManifestsGoVerbs(t *testing.T) {
 	}
 }
 
-// walkRuns keeps the lines the call log writes.
+// walkRuns keeps the lines the call log writes. A write waits for hold to close, when there is one: a disk that holds it up
+// after the row's run is pinned. holdPin holds it up before (a stuck store read or folder open). writing counts the writes held
+// up now, most the most at once.
 type walkRuns struct {
-	lines []string
-	mu    sync.Mutex
+	hold    chan struct{}
+	holdPin chan struct{}
+	lines   []string
+	writing atomic.Int32
+	most    atomic.Int32
+	mu      sync.Mutex
 }
 
-func (r *walkRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte) error {
+// errLateRow is walkRuns' answer to a row pinned after its call let the device go.
+var errLateRow = errors.New("late row dropped")
+
+func (r *walkRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte, pin func() bool) error {
+	n := r.writing.Add(1)
+	defer r.writing.Add(-1)
+	for m := r.most.Load(); n > m && !r.most.CompareAndSwap(m, n); m = r.most.Load() {
+	}
+	if r.holdPin != nil {
+		<-r.holdPin
+	}
+	if pin != nil && !pin() {
+		return errLateRow
+	}
+	if r.hold != nil {
+		<-r.hold
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lines = append(r.lines, string(line(1)))
@@ -101,6 +124,14 @@ func (l *lockedBuffer) lines() []string {
 // walkBox serves natives on the real manifest and a socket, as the service account on a box with no team. The call log goes to runs and the core's log to logs.
 func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRuns, logs *lockedBuffer) {
 	t.Helper()
+	runs = &walkRuns{}
+	sock, logs = walkBoxWith(t, natives, runs)
+	return sock, runs, logs
+}
+
+// walkBoxWith is walkBox writing the call log to runs.
+func walkBoxWith(t *testing.T, natives *service.Natives, runs *walkRuns) (sock string, logs *lockedBuffer) {
+	t.Helper()
 	uid, _ := me(t)
 	cat := catalog()
 	verbs, err := service.ManifestFromSchema(cat)
@@ -114,7 +145,7 @@ func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRun
 	decoders := service.SchemaDecoders(cat)
 	maps.Copy(decoders, service.NativeDecoders(cat))
 	state := t.TempDir()
-	runs, logs = &walkRuns{}, &lockedBuffer{}
+	logs = &lockedBuffer{}
 	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(uid, "test"),
 		Reads: newStatusDeps("", state, testOwners(t)), Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
 		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))})
@@ -133,7 +164,7 @@ func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRun
 		srv.Stop()
 		_ = l.Close()
 	})
-	return sock, runs, logs
+	return sock, logs
 }
 
 // stubbed is natives with every handler replaced by one that answers ok: the pipeline is under test, not the verbs.
@@ -218,6 +249,10 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 		req.Stages.Add("stub", time.Millisecond)
 		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
 	}))
+	manifest, err := service.ManifestFromSchema(catalog())
+	if err != nil || manifest == nil {
+		t.Fatalf("catalog manifest: %v", err)
+	}
 	for _, native := range registry.Verbs() {
 		rowsBefore, linesBefore := len(runs.rows()), len(logs.lines())
 		r := callNative(t, sock, native.Name)
@@ -234,6 +269,9 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 		wantRows := 1
 		if strings.HasPrefix(native.Name, "_") || native.Name == "status" {
 			wantRows = 0 // the core's own verbs and status are not call records (calllog)
+		}
+		if verb, _ := manifest.Lookup(native.Name); verb.Guard.DeviceGate != "owner" && verb.Guard.Screen != nil && !*verb.Guard.Screen {
+			wantRows = 0 // a verb about no device's session has no run to write into (service/call_log.go)
 		}
 		if len(rows) != wantRows || wantRows == 1 && !strings.Contains(rows[0], `"argv":["`+strings.ReplaceAll(native.Name, " ", `","`)) {
 			t.Errorf("%s: call-log rows %q, want %d", native.Name, rows, wantRows)
@@ -253,6 +291,202 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 				t.Errorf("%s: served line %q misses %s", native.Name, line, want)
 			}
 		}
+	}
+}
+
+// 12-11, lab 5: a call-log append on a saturated disk blocked for up to 6 s, and the caller waited for it. A row the disk holds up
+// past the reply's short wait no longer holds the reply; it is still written, before the call lets its device go.
+func TestACallLogWriteTheDiskHoldsDoesNotHoldTheReply(t *testing.T) {
+	t.Parallel()
+	natives, err := service.NewNatives(service.Native{Name: "look", Usage: service.NoUsage, Repeat: service.ReadOnly,
+		Handle: func(context.Context, *service.Request) (service.Reply, error) {
+			return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+		}})
+	must(t, err)
+	runs := &walkRuns{hold: make(chan struct{})}
+	sock, _ := walkBoxWith(t, natives, runs)
+	held := time.AfterFunc(20*time.Second, func() { close(runs.hold) }) // the disk comes back long after any reply should have
+	started := time.Now()
+	w := dial(t, sock)
+	must(t, w.Send(call("look", "d1", `{}`, nil)))
+	exit := exitFrame(t, w) // as the clients do (cli/local, the Python core call): the call is over at its exit frame
+	took := time.Since(started)
+	if exit.Code != 0 {
+		t.Fatalf("look: %+v", exit)
+	}
+	if took > 5*time.Second {
+		t.Fatalf("the reply waited %s for the call log's write", took)
+	}
+	if rows := runs.rows(); len(rows) != 0 {
+		t.Fatalf("a row was written while the disk held it: %q", rows)
+	}
+	if held.Stop() {
+		close(runs.hold)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for len(runs.rows()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rows := runs.rows(); len(rows) != 1 || !strings.Contains(rows[0], `"argv":["look"]`) {
+		t.Fatalf("the held row was not written once the disk came back: %q", rows)
+	}
+}
+
+// awaitExit is exitFrame for a goroutine other than the test's: it returns the error.
+func awaitExit(w *wire.Conn) error {
+	for {
+		f, files, err := w.Recv()
+		for _, f := range files {
+			_ = f.Close()
+		}
+		if err != nil {
+			return err
+		}
+		if _, ok := f.(wire.Exit); ok {
+			return nil
+		}
+	}
+}
+
+// heldRowBox serves a swipe (a call that takes its device's turn alone) that counts its runs, with its call log in runs.
+func heldRowBox(t *testing.T, runs *walkRuns) (sock string, ran *atomic.Int32) {
+	t.Helper()
+	ran = &atomic.Int32{}
+	natives, err := service.NewNatives(service.Native{Name: "swipe", Repeat: service.Journaled,
+		Handle: func(context.Context, *service.Request) (service.Reply, error) {
+			ran.Add(1)
+			return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+		}})
+	must(t, err)
+	sock, _ = walkBoxWith(t, natives, runs)
+	return sock, ran
+}
+
+// swipeTwice runs a swipe on d1 to its exit frame, then sends a second one and returns the channel its exit arrives on.
+func swipeTwice(t *testing.T, sock string) <-chan error {
+	t.Helper()
+	first := dial(t, sock)
+	must(t, first.Send(call("swipe", "d1", swipeArgs, nil)))
+	if exit := exitFrame(t, first); exit.Code != 0 {
+		t.Fatalf("swipe: %+v", exit)
+	}
+	second := dial(t, sock)
+	must(t, second.Send(call("swipe", "d1", swipeArgs, nil)))
+	done := make(chan error, 1)
+	go func() { done <- awaitExit(second) }()
+	return done
+}
+
+// SEC-2613 F4: a call whose row the disk holds up past its reply keeps its device's turn, so the device's next call runs, and its
+// row is written, after that row: one device's rows stay in the order its calls ran.
+func TestTheDevicesNextCallWaitsForTheLastCallsRow(t *testing.T) {
+	t.Parallel()
+	runs := &walkRuns{hold: make(chan struct{})}
+	sock, ran := heldRowBox(t, runs)
+	done := swipeTwice(t, sock)
+	time.Sleep(300 * time.Millisecond) // well inside recordHold (1 s)
+	if n := ran.Load(); n != 1 {
+		t.Fatalf("the device's next call ran (%d runs) while the last call's row was unwritten", n)
+	}
+	close(runs.hold)
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the next call did not run once the row was written")
+	}
+	if n := ran.Load(); n != 2 {
+		t.Fatalf("%d runs", n)
+	}
+}
+
+// SEC-2613 F1: a row that is never written (a stuck disk) keeps the device's turn for recordHold (1 s) only; then the device's next
+// call runs.
+func TestARowTheDiskNeverWritesHoldsTheDeviceOnlyBriefly(t *testing.T) {
+	t.Parallel()
+	runs := &walkRuns{hold: make(chan struct{})}
+	sock, ran := heldRowBox(t, runs)
+	t.Cleanup(func() { close(runs.hold) }) // the disk comes back only at the end
+	done := swipeTwice(t, sock)
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("an unwritten row held the device's turn")
+	}
+	if n := ran.Load(); n != 2 {
+		t.Fatalf("%d runs", n)
+	}
+}
+
+// SEC-2613 D2: a disk that stays stuck holds every row writer; past service.MaxPendingRows a call's row is skipped with a counted
+// Warn instead of leaving one more writer behind, and the calls are still answered.
+func TestRowWritersAStuckDiskHoldsStayBounded(t *testing.T) {
+	t.Parallel()
+	natives, err := service.NewNatives(service.Native{Name: "look", Usage: service.NoUsage, Repeat: service.ReadOnly,
+		Handle: func(context.Context, *service.Request) (service.Reply, error) {
+			return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+		}})
+	must(t, err)
+	runs := &walkRuns{hold: make(chan struct{})}
+	sock, logs := walkBoxWith(t, natives, runs)
+	t.Cleanup(func() { close(runs.hold) }) // the disk comes back only at the end
+	const callers, each = 8, 6             // service.MaxPerUID calls at once, past service.MaxPendingRows in all
+	errs := make(chan error, callers*each)
+	conns := make([]*wire.Conn, 0, callers*each)
+	for range callers * each {
+		conns = append(conns, dial(t, sock))
+	}
+	var wg sync.WaitGroup
+	for c := range callers {
+		wg.Go(func() {
+			for i := range each {
+				w := conns[c*each+i]
+				if err := w.Send(call("look", "d"+strconv.Itoa(c), `{}`, nil)); err != nil {
+					errs <- err
+					continue
+				}
+				errs <- awaitExit(w)
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		must(t, err)
+	}
+	if most := runs.most.Load(); most != service.MaxPendingRows {
+		t.Fatalf("%d row writers were held up at once, want the bound %d", most, service.MaxPendingRows)
+	}
+	skipped := 0
+	for _, line := range logs.lines() {
+		if strings.Contains(line, "call log row skipped") {
+			skipped++
+		}
+	}
+	if skipped != callers*each-service.MaxPendingRows {
+		t.Fatalf("%d rows skipped, want %d", skipped, callers*each-service.MaxPendingRows)
+	}
+}
+
+// SEC-2613: a row whose run is not pinned (a stuck store read) by the time its call lets the device go is dropped, so it can never
+// land in a run that a later call on the device (a down, then another up) made.
+func TestARowNotPinnedBeforeItsCallLetsTheDeviceGoIsDropped(t *testing.T) {
+	t.Parallel()
+	runs := &walkRuns{holdPin: make(chan struct{})}
+	sock, ran := heldRowBox(t, runs)
+	if err := <-swipeTwice(t, sock); err != nil { // the second swipe runs: the first let the device go unpinned
+		t.Fatal(err)
+	}
+	close(runs.holdPin)
+	for deadline := time.Now().Add(10 * time.Second); runs.writing.Load() != 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := ran.Load(); n != 2 {
+		t.Fatalf("%d runs", n)
+	}
+	if rows := runs.rows(); len(rows) > 1 { // the second's, when it was pinned before its own hold ran out
+		t.Fatalf("rows %q: the first swipe's row was written after it let the device go", rows)
 	}
 }
 

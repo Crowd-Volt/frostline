@@ -23,7 +23,8 @@ import (
 //	handler     Native.Handle, under the panic guard; Reply and error become one outcome
 //	settle      the drain and deadline mapping, so the row and the line show what the caller gets
 //	answer      a failure the caller has not heard (nothing was written to stdout) is printed as the CLI's one JSON object
-//	record      the call-log row (call_log.go), before the exit frame
+//	record      the call-log row (call_log.go), for a verb about a device's session: written before the exit frame, unless the
+//	            write is still blocked after recordWait (a saturated disk); then the reply goes first and the row follows
 //	line        one "served" line per call, and stages_ns in the exit frame
 //
 // A handler does none of them: it never writes a call-log row, a log line about who served the call or its own timings of
@@ -31,11 +32,12 @@ import (
 
 // dispatch runs the handler through the end of the pipeline for one admitted call. It returns the outcome the caller
 // hears and, for a call a Go handler served, the stages of the call in nanoseconds.
-func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut bool, started time.Time) (Reply, map[string]int64) {
+// recorded is the call-log row being written; nil when there is none. The caller holds the call's device turn until it is written
+// (at most recordHold, then it releases it), so the rows of one device stay in the order its calls ran.
+func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut bool, started time.Time) (out Reply, stages map[string]int64, recorded *pendingRow) {
 	began := time.Now()
 	req.Stages.Add("admit", began.Sub(started))
 	req.Stages.Mark()
-	var out Reply
 	native, registered := s.cfg.Natives.Lookup(verb.Name)
 	var said *spoken
 	switch verb.Impl {
@@ -47,18 +49,32 @@ func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut boo
 	}
 	handled := time.Now()
 	out = s.settle(ctx, out, mut)
-	var stages map[string]int64
 	if verb.Impl == ImplGo {
 		s.answer(req, &out, said)
 		req.Stages.Add("handler", handled.Sub(began))
 		recording := time.Now()
-		s.logCall(ctx, req, &out, began)
+		if recorded = s.logCall(ctx, verb, req, &out, began); recorded != nil {
+			select {
+			case <-recorded.done:
+			case <-time.After(recordWait):
+			}
+		}
 		req.Stages.Add("record", time.Since(recording))
 		stages = req.Stages.Snapshot()
 	}
 	s.logServed(verb, native, req, &out, stages, time.Since(started))
-	return out, stages
+	return out, stages, recorded
 }
+
+// recordWait is the most a reply waits for its call-log row. The write is a plain append that takes microseconds; on a saturated
+// disk an ext4 append can block for seconds (12-11, lab 5: up to 6 s, waiting on pages under writeback and on the journal).
+const recordWait = 100 * time.Millisecond
+
+// recordHold is the most a call keeps its device's turn, after its reply, for its call-log row. Past it the turn and the admission
+// slot go, and the row lands after the device's next call (forensic order only; no decision reads the order). It is a hang guard:
+// no file lock can hold a call (the rotation's flock never waits), but a stuck disk would hold the turn for as long as it stays
+// stuck, as the synchronous write did before the reply.
+const recordHold = time.Second
 
 // counted is a stream that counts the bytes written to it.
 type counted struct {

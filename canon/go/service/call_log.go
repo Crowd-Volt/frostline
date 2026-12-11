@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"frostline/api/wire"
@@ -65,11 +66,19 @@ func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (j
 	return reply, detail
 }
 
-// logCall adds the call a Go handler served to the call log, before the caller hears the outcome. A refused call is not
-// written into a run the caller may not touch, and a call the Python CLI served has its own row. A log that cannot be written never fails the call.
-func (s *Server) logCall(ctx context.Context, call *Request, out *Reply, began time.Time) {
-	if s.cfg.CallLog == nil || out.Fallback != "" || out.Err != nil && out.Err.Code == wire.CodeDenied {
-		return
+// logCall starts writing the call a Go handler served into the call log and returns the row being written, or nil when there is
+// nothing to write; dispatch waits for it a bounded time before the caller hears the outcome, and serveCall until it lets the
+// call's device go (pendingRow). At most MaxPendingRows rows are written at once: past that (a disk that stays stuck) a row is
+// skipped with a counted Warn, so the writers a stuck disk holds stay bounded; the core's journal still has the call. A refused call is not
+// written into a run the caller may not touch, and a call the Python CLI served has its own row. A call of a verb that neither
+// names a device (its device gate is "exempt") nor reads or changes a device's screen (`device list`, `app add`, `version`; not
+// `wait`, which reads the screen) is about no session and has no run to write into: before, its row went into the run of whatever
+// session held the solo key, a prewarm's for days (12-11, lab 5: 17,359 `device list` rows). A log that cannot be written never
+// fails the call.
+func (s *Server) logCall(ctx context.Context, verb *Verb, call *Request, out *Reply, began time.Time) *pendingRow {
+	if s.cfg.CallLog == nil || out.Fallback != "" || out.Err != nil && out.Err.Code == wire.CodeDenied ||
+		verb.Guard.DeviceGate == "exempt" && !settlesFirst(verb) {
+		return nil
 	}
 	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: strings.Fields(string(call.Verb)), Result: out.Row,
 		Began: began, Took: time.Since(began)}
@@ -88,7 +97,41 @@ func (s *Server) logCall(ctx context.Context, call *Request, out *Reply, began t
 			OK      bool          `json:"ok"`
 		}{call.Verb, out.Code == 0})
 	}
-	if err := s.cfg.CallLog.Record(context.WithoutCancel(ctx), &row); err != nil {
-		s.cfg.Log.Warn("call log not written", "verb", call.Verb, "call", call.ID, "why", err)
+	select {
+	case s.rowWriters <- struct{}{}:
+	default:
+		s.cfg.Log.Warn("call log row skipped: every row writer is held up", "verb", call.Verb, "call", call.ID, "device", call.Device,
+			"writers", MaxPendingRows, "skipped", s.rowsSkipped.Add(1))
+		return nil
 	}
+	pending := &pendingRow{done: make(chan struct{})}
+	row.Pin = pending.pin
+	go func() {
+		defer func() { <-s.rowWriters; close(pending.done) }()
+		if err := s.cfg.CallLog.Record(context.WithoutCancel(ctx), &row); err != nil {
+			s.cfg.Log.Warn("call log not written", "verb", call.Verb, "call", call.ID, "device", call.Device, "why", err)
+		}
+	}()
+	return pending
+}
+
+// pendingRow is a call-log row being written. done is closed once it is written or dropped. The writer pins the row's run (opens
+// its folder) and then asks pin: a call that has let its device go (release) answers false and the row is dropped, so a row
+// that comes late never lands in a run a later call on that device made.
+type pendingRow struct {
+	done     chan struct{}
+	mu       sync.Mutex
+	released bool
+}
+
+func (p *pendingRow) pin() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.released
+}
+
+func (p *pendingRow) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.released = true
 }

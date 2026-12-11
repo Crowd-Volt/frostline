@@ -19,6 +19,10 @@ import (
 
 // Row is one call, as it is handed to Record. It is written as one line, {"t":…,"argv":[…],"result":{…}}.
 type Row struct {
+	// Pin, when set, is asked once the run the row goes to is resolved and its folder held open, before the row is written: false
+	// drops the row. The service answers false once the call has let its device go, so a late row can only land in the run that
+	// was the call's own while it ran, never in one a later `up` made.
+	Pin func() bool
 	// Began is when the call started: the line's t.
 	Began time.Time
 	// Device names the device whose session's run takes the row; empty is the box's single session.
@@ -34,9 +38,10 @@ type Row struct {
 }
 
 // Runs holds the runs' record files. RecordCall adds the line that line builds, without its newline, from the session's
-// time scale to the run of device's session; a device with no run has none.
+// time scale to the run of device's session; a device with no run has none. pin (nil: always) is asked once that run's folder
+// is held open, before the write; false drops the row (Row.Pin).
 type Runs interface {
-	RecordCall(ctx context.Context, device model.DeviceID, line func(model.TimeScale) []byte) error
+	RecordCall(ctx context.Context, device model.DeviceID, line func(model.TimeScale) []byte, pin func() bool) error
 }
 
 // Log writes the call records into Runs.
@@ -68,7 +73,7 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "clipboard" {
 		kept.Argv, kept.hidden = row.Argv[:2], []string{"text"}
 	}
-	if err := l.runs.RecordCall(ctx, kept.Device, kept.line); err != nil {
+	if err := l.runs.RecordCall(ctx, kept.Device, kept.line, row.Pin); err != nil {
 		return fmt.Errorf("record %s call: %w", verb, err)
 	}
 	return nil

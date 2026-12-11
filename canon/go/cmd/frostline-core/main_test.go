@@ -134,6 +134,9 @@ func newBox(t *testing.T, drain time.Duration) *box {
 }
 
 // newBoxWith makes the verbs in native Go verbs served by the given handlers.
+// noScreen is the screen guard of a verb that neither reads nor changes a device's screen (`device list`).
+var noScreen = false
+
 func newBoxWith(t *testing.T, drain time.Duration, native map[string]service.Handler) *box {
 	t.Helper()
 	return newBoxLate(t, drain, native, nil)
@@ -173,6 +176,7 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 		{Name: "status", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "doctor", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 		{Name: "_ps", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
+		{Name: "device list", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member", Screen: &noScreen}},
 	}
 	for i := range rows {
 		if native[rows[i].Name] != nil || late[rows[i].Name] != nil {

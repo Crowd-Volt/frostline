@@ -53,6 +53,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/observation_shot_linux.go:writeShot",         // host: creates a file inside the pinned host run
 		"adapters/hostfacts/cpu_burst_linux.go:cpuBurstEnabled",          // host: the admin's root-owned opt-in file, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 16 bytes
 		"adapters/hostfacts/run_records_linux.go:AppendRunFile",          // host: appends to a file of the pinned host run, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned
+		"adapters/hostfacts/run_records_linux.go:appendOrRotate",         // host: appends to or rotates that file in the same pinned run folder, O_NOFOLLOW, regular, owner pinned
+		"adapters/hostfacts/run_records_linux.go:rotateRunFile",          // host: stages name.new (O_EXCL, O_NOFOLLOW) in the same pinned run folder, regular, owner and nlink 1 pinned
 		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
 		"adapters/hostfacts/fork_linux.go:liveHome",                      // host: the device unit's cgroup.procs, /proc/PID/exe and an O_PATH of /proc/PID/root of a unit process; the home is pinned through adapters/guest

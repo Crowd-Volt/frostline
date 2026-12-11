@@ -16,7 +16,7 @@ type runs struct {
 	scale  model.TimeScale
 }
 
-func (r *runs) RecordCall(_ context.Context, device model.DeviceID, line func(model.TimeScale) []byte) error {
+func (r *runs) RecordCall(_ context.Context, device model.DeviceID, line func(model.TimeScale) []byte, _ func() bool) error {
 	r.device = device
 	if built := line(r.scale); built != nil {
 		r.lines = append(r.lines, string(built))
@@ -98,7 +98,7 @@ func TestAWordAfterTheDoubleDashIsNotKept(t *testing.T) {
 
 type keptRuns struct{ line string }
 
-func (r *keptRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte) error {
+func (r *keptRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte, _ func() bool) error {
 	r.line = string(line(1))
 	return nil
 }
