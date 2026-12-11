@@ -97,6 +97,15 @@ static inline unsigned fl_screen_app_scale(void) {
     }
     return cached == 0xffffffffu ? 0 : cached;
 }
+/* #2612: the interface orientation a device orientation gives an app that supports it. UIKit pairs them by value:
+ * UIDeviceOrientationLandscapeLeft (3, home side right) = UIInterfaceOrientationLandscapeRight (3, scene top at the display's
+ * right), and 4 = 4; portrait 1 and upside down 2 likewise. FaceUp/FaceDown (5, 6) and unknown: 0 (the interface stays).
+ * MEASURED 12-11 (the Mac simulator, ParityLab multitouch canvas): XCTest's display-space pinch rect after
+ * XCUIDevice.orientation = .landscapeLeft is {{99.33, 297}, {252, 280}}, the canvas at the display's right half, which is
+ * fl_scene_to_display(3, ...). Frostline mapped device 3 to interface 4 and turned every landscape run 180 degrees. */
+static inline long fl_interface_for_device(long device) {
+    return device >= 1 && device <= 4 ? device : 0;
+}
 /* Wave 3 P0 (geo-safe-area-live, #1204): rotated-scene points. UIKit interface orientation: 1 portrait, 2 upside down,
  * 3 landscape right (scene top at the display's right), 4 landscape left. The scene of a rotated app is sw x sh points
  * (874 x 402 in landscape). fl_display_to_scene is the CLI plans' C90 map; fl_scene_to_display its inverse. */

@@ -1500,8 +1500,9 @@ static void CVApplyLandscapeInsets(id next, long want) {
 /* lab 2 C170: the interface follows the device orientation. On a device backboardd publishes the accelerometer's orientation
  * (com.apple.backboardd.rawOrientation) and SpringBoard updates the foreground app's scene: UIApplicationSceneSettings
  * .deviceOrientation (UIKit's UIDevice.orientation and UIDeviceOrientationDidChangeNotification come from it) and, when the app
- * supports it, interfaceOrientation (device LandscapeLeft 3 = interface LandscapeRight 4 and the reverse; PortraitUpsideDown
- * only for an app that launched so, as C98: Face ID iPhones never grant it; FaceUp/FaceDown keep the interface). Here the
+ * supports it, interfaceOrientation (UIKit pairs them by value: device LandscapeLeft 3 = interface LandscapeRight 3, and 4 = 4;
+ * screen_geometry.h fl_interface_for_device, #2612; PortraitUpsideDown only for an app that launched so, as C98: Face ID
+ * iPhones never grant it; FaceUp/FaceDown keep the interface). Here the
  * publishers are C164's backboardd stand-in (XCUIDevice.orientation on the UI-test route) and the touch injector (`frostline
  * rotate`); both write FRAMES/device-orientation (UIDeviceOrientation 1..6; tmp + rename). DisplayHost cannot use the notify
  * name: it is not in the app's bootstrap namespace (MEASURED t62: notify_register_dispatch = 9, server not found), so this
@@ -1575,7 +1576,6 @@ static void CVSceneFileFollow(dispatch_queue_t q,_Atomic(void *) *slot,const cha
     if (k) { dispatch_resume(k); atomic_store(slot,(__bridge void *)k); }
     dispatch_resume(t);
 }
-static long CVInterfaceForDevice(long d) { return d==1 ? 1 : d==2 ? 2 : d==3 ? 4 : d==4 ? 3 : 0; }
 static long CVReadDeviceOrientation(void) {
     int fd=open(CV_DEVICE_ORIENTATION_FILE,O_RDONLY|O_CLOEXEC); if (fd<0) return 0;
     char b[16]={0}; ssize_t n=read(fd,b,sizeof(b)-1); close(fd);
@@ -1626,7 +1626,7 @@ static long CVReadDeviceOrientation(void) {
     long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation], launch=[self launchOrientation];
     unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
         ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
-    long want=CVInterfaceForDevice(device);
+    long want=fl_interface_for_device(device);
     if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && launch!=2))) want=0;   /* the app does not support it: keep */
     if (want==current) want=0;
     /* only a foreground scene turns (on the UI-test route the runner is backgrounded while the target runs); a background one

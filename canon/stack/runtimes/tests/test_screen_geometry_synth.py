@@ -277,5 +277,58 @@ class SynthMultiTouch(unittest.TestCase):
         self.assertIn('synth_finger[0].x=x;synth_finger[0].y=y', single)          # slot 0 lifts where the single contact was
 
 
+class DeviceInterface(unittest.TestCase):
+    """#2612: the interface orientation a device orientation gives (UIKit pairs them by value: device LandscapeLeft 3 =
+    interface LandscapeRight 3). Frostline mapped 3 to 4 and turned every landscape run 180 degrees from the Mac."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='device-interface-')
+        src = Path(cls.tmp.name) / 'check.c'
+        src.write_text('#include "screen_geometry.h"\n'
+                       'long iface(long d) { return fl_interface_for_device(d); }\n'
+                       'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n')
+        lib = Path(cls.tmp.name) / 'check.so'
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
+                        str(src), '-o', str(lib)], check=True)
+        cls.lib = ctypes.CDLL(str(lib))
+        cls.lib.iface.argtypes = [ctypes.c_long]
+        cls.lib.iface.restype = ctypes.c_long
+        cls.lib.s2d.argtypes = [ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_uikit_pairs_by_value(self):
+        self.assertEqual([self.lib.iface(d) for d in range(0, 8)], [0, 1, 2, 3, 4, 0, 0, 0])
+
+    def test_landscape_left_puts_the_scene_where_the_mac_does(self):
+        """MEASURED 12-11 (Mac, iOS 26.5 simulator): after XCUIDevice.orientation = .landscapeLeft, XCTest's display-space pinch
+        rect on ParityLab's multitouch canvas is {{99.33, 297}, {252, 280}}; the canvas's visible scene rect is
+        {{297, 50.67}, {280, 252}}. landscapeRight gives {{50.67, 297}, {252, 280}}."""
+        for device, want in ((3, (99.33, 297.0, 252.0, 280.0)), (4, (50.67, 297.0, 252.0, 280.0))):
+            corners = []
+            for sx, sy in ((297.0, 50.67), (297.0 + 280.0, 50.67 + 252.0)):
+                p = (ctypes.c_double * 2)(sx, sy)
+                self.lib.s2d(self.lib.iface(device), p)
+                corners.append(tuple(p))
+            x0, x1 = sorted(c[0] for c in corners)
+            y0, y1 = sorted(c[1] for c in corners)
+            got = (x0, y0, x1 - x0, y1 - y0)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, places=1, msg=(device, got, want))
+
+    def test_one_table(self):
+        """DisplayHost turns the scene by the helper, and `frostline device rotate` waits for the same interface."""
+        root = Path(__file__).resolve().parents[4]
+        host = (root / 'runtime/arm-frontboard-provider/host_scene.m').read_text()
+        self.assertIn('fl_interface_for_device(device)', host)
+        self.assertNotIn('CVInterfaceForDevice', host)
+        rotate = (root / 'canon/stack/tools/frostline_commands/input.py').read_text()
+        line = next(x for x in rotate.splitlines() if x.strip().startswith('expect = '))
+        expect = eval(compile('lambda d: ' + line.split('=', 1)[1].split('#')[0].strip(), 'input.py', 'eval'))
+        self.assertEqual({d: expect(d) or 0 for d in range(0, 8)}, {d: self.lib.iface(d) for d in range(0, 8)})
+
 if __name__ == '__main__':
     unittest.main()

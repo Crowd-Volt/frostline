@@ -39,7 +39,7 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     before = host.scene_orientation(s)
     n, r = host.send_plan(s, [host.step(host.STEP_DEVICE_ORIENTATION, arg=d)])
-    expect = {1: 1, 2: 2, 3: 4, 4: 3}.get(d)
+    expect = d if 1 <= d <= 4 else 0  # #2612: interface = device, as in UIKit
     ts = host.session_time_scale(s)
     after, deadline = (
         before,
