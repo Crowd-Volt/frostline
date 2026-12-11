@@ -72,6 +72,8 @@ static int bootstrap_stage_one(int argc,char **argv) {
  } else if(argv[0][0]!='/'||snprintf(self,sizeof(self),"%s%s",argv[4],argv[0])>=(int)sizeof(self))return 12;
  char **image=calloc((size_t)argc+2,sizeof(char *));if(!image)return 12;
  image[0]=argv[1];image[1]=self;for(int i=1;i<argc;i++)image[i+1]=argv[i];
+ /* SEC-2571 N2: before the clone, so the stage image (and the app it starts) never inherits the stage-reap pipe */
+ { extern int linux_display_stage_reap_take(void); int rc=linux_display_stage_reap_take(); if(rc){free(image);return rc;} }
  long child=linux_display_clone_image(argv[1],image);free(image);
  if(child<=0){fprintf(stderr,"linux-display bootstrap-stage clone failed %ld\n",child);return 13;}
  int policy=linux_display_guest_policy(0);
@@ -1358,10 +1360,13 @@ static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
  * every file under the prefix, so no file decides a generation's program, arguments, environment or confinement. One message
  * per generation: "gen <n>\n" and request lines "env\tK=V", "unset\tK", "argv\t<i>\t<value>", "argc\t<n>" (applied to this
  * image's own argv/environment). Lines naming the confinement or channel keys are refused: the device host sets those itself.
- * Replies: "S <n> <pid> <start ticks>" once the generation runs, "E <n> <wait status>" when it ends; the runner checks the
+ * Replies: "S <n> <pid> <start ticks>" once the generation runs, "E <n> <wait status> 0 [reap ...]" when it ends; the runner checks the
  * identity with the kernel and signals it through a pidfd. End of stream ends the device host. */
-extern long linux_display_clone_generation(const char *,char *const *,char *const *);
-extern long linux_display_clone_generation_fd(const char *,char *const *,char *const *,int);   /* lab 3 v194 */
+extern long linux_display_clone_generation_fd(const char *,char *const *,char *const *,int,int);   /* lab 3 v194, SEC-2571 N2 */
+extern int linux_display_stage_reap_pipe(int[2]);
+extern long linux_display_stage_reap_drain(int,char *,unsigned long);
+extern int linux_display_stage_reap_parse(const char *,long,long *,long *,unsigned *,int *);
+extern void linux_display_stage_reap_close(int);
 extern int linux_display_bind_channel(void);
 extern void linux_display_bind_channel_close(void);
 extern void linux_display_device_set_generation(long);
@@ -1376,11 +1381,24 @@ static int device_key_reserved(const char *k){
  return !strncmp(k,"LINUX_DISPLAY_GUEST_POLICY_FD",29)||!strncmp(k,"LINUX_DISPLAY_PROTECTED_BOOTSTRAP",33)||
         !strncmp(k,"LINUX_DISPLAY_GENERATION_CHANNEL",32)||!strncmp(k,"LINUX_DISPLAY_NATIVE_RING_CHANNEL",33)||
         !strcmp(k,"LINUX_DISPLAY_DEVICE_HOST")||!strcmp(k,"LINUX_DISPLAY_DEVICE_CHILD")||!strcmp(k,"LINUX_DISPLAY_DEVICE_HOST_PID")||
-        !strncmp(k,"LINUX_DISPLAY_BIND_CHANNEL",26);   /* lab 3 v194 */
+        !strncmp(k,"LINUX_DISPLAY_BIND_CHANNEL",26)||   /* lab 3 v194 */
+        !strncmp(k,"LINUX_DISPLAY_STAGE_REAP_FD",27);   /* SEC-2571 N2 */
 }
 static void device_reply(int ch,const char *fmt,unsigned gen,long a,unsigned long long b){
  char m[96]; int n=snprintf(m,sizeof(m),fmt,gen,a,b);
  if(n>0&&linux_display_channel_send(ch,m,(unsigned long)n)!=n)fprintf(stderr,"linux-display device-reply-failed gen=%u\n",gen);
+}
+/* "E <n> <wait status> 0", and when the generation's stage one wrote its stage image's reap to the pipe (all of it is there once
+ * stage one is reaped), " reap <pid> <waited> <status hex> <killed>": read here, checked, forwarded; never from a file. SEC-2595 F3:
+ * the whole pipe is read, and only one canonical line with nothing after it is a reap (linux_display_stage_reap_parse). */
+static void device_end_reply(int ch,unsigned gen,int st,int reap_fd){
+ char rec[513], m[160];
+ long got=linux_display_stage_reap_drain(reap_fd,rec,sizeof(rec));
+ long pid=0,waited=0; unsigned status=0; int killed=0;
+ int n=got>0&&got<(long)sizeof(rec)&&!linux_display_stage_reap_parse(rec,got,&pid,&waited,&status,&killed)
+  ? snprintf(m,sizeof(m),"E %u %d 0 reap %ld %ld %x %d\n",gen,st,pid,waited,status,killed)
+  : snprintf(m,sizeof(m),"E %u %d 0\n",gen,st);
+ if(n>0&&n<(int)sizeof(m)&&linux_display_channel_send(ch,m,(unsigned long)n)!=n)fprintf(stderr,"linux-display device-reply-failed gen=%u\n",gen);
 }
 static int device_host_loop(int argc,char **argv) {
  extern char **environ;
@@ -1424,7 +1442,13 @@ static int device_host_loop(int argc,char **argv) {
    * channel reaches one generation once. A request without the line, or any later generation, never sees it. */
   int bfd=standby?linux_display_bind_channel():-1;
   if(bfd>=0){ char btext[16]; snprintf(btext,sizeof(btext),"%d",bfd); if(denv_set(&e,"LINUX_DISPLAY_BIND_CHANNEL",btext))return 22; }
-  long child=linux_display_clone_generation_fd(argv[1],av,e.v,bfd);
+  /* SEC-2571 N2: the generation's stage-reap pipe. Stage one writes its stage image's reap to it (linux_child.c); this host
+   * forwards the record in the E reply, the runner's only source for "the render watchdog killed DisplayHost". */
+  int reap[2]={-1,-1};
+  linux_display_stage_reap_pipe(reap);
+  if(reap[1]>=0){ char rtext[16]; snprintf(rtext,sizeof(rtext),"%d",reap[1]); if(denv_set(&e,"LINUX_DISPLAY_STAGE_REAP_FD",rtext))return 22; }
+  long child=linux_display_clone_generation_fd(argv[1],av,e.v,bfd,reap[1]);
+  linux_display_stage_reap_close(reap[1]);
   if(gen==1)linux_display_bind_channel_close();
   if(bfd>=0)fprintf(stderr,"linux-display device-generation gen=%u standby=1 bind-channel=handed pid=%ld\n",gen,child);
   linux_display_device_set_generation(child);
@@ -1432,7 +1456,8 @@ static int device_host_loop(int argc,char **argv) {
   fprintf(stderr,"linux-display device-generation gen=%u pid=%ld request-lines=%d refused-lines=%d\n",gen,child,napplied,refused);
   int st=child>0?linux_display_wait_image(child,0):-1;
   linux_display_device_set_generation(0);
-  device_reply(ch,"E %u %ld %llu\n",gen,st,0);
+  device_end_reply(ch,gen,st,reap[0]);
+  linux_display_stage_reap_close(reap[0]);
   fprintf(stderr,"linux-display device-generation-exit gen=%u pid=%ld status=%d\n",gen,child,st);
   denv_release(&e);
  }
@@ -1539,6 +1564,7 @@ int main(int argc,char **argv) {
   const char *uis=getenv("LINUX_DISPLAY_UIS_INITIALIZATION");
   stage_one=uis&&!strcmp(uis,"1")&&!getenv("LINUX_DISPLAY_BOOTSTRAP_STAGE");
 #endif
+  if(!stage_one){ extern void linux_display_stage_reap_drop(void); linux_display_stage_reap_drop(); }   /* SEC-2571 N2 */
   int policy=stage_one?0:linux_display_guest_policy(1);if(policy)return policy;}
 #ifdef ARM_UIS_INITIALIZATION
  {

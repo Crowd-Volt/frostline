@@ -18,7 +18,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app aborted (SIGABRT) in libxpc.dylib+0x3d602.",
+   "summary": "app aborted (SIGABRT) in libxpc.dylib+0x3d602. A bootstrap-stage line (run-sh.log:7) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 6,
     "name": "SIGABRT",
@@ -83,6 +83,11 @@
      "file": "run-sh.log",
      "line": 4,
      "excerpt": "0x63ec15e4"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 7,
+     "excerpt": "linux-display bootstrap-stage image pid=103 waited=103 status=000b killed=0"
     }
    ]
   },
@@ -210,7 +215,8 @@
       "run-sh.log:4",
       "run-sh.log:4",
       "run-sh.log:4",
-      "run-sh.log:4"
+      "run-sh.log:4",
+      "run-sh.log:7"
      ],
      "evidence_sources": [
       {
@@ -227,6 +233,24 @@
       },
       {
        "source": "run-sh.log:4",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:7",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (run-sh.log:7) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "run-sh.log:7"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:7",
        "trust": "app-writable"
       }
      ]
@@ -246,7 +270,7 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [abort / runtime]: app aborted (SIGABRT) in libxpc.dylib+0x3d602.",
+  "Autopsy run-001 [abort / runtime]: app aborted (SIGABRT) in libxpc.dylib+0x3d602. A bootstrap-stage line (run-sh.log:7) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGABRT exit_code=134 process=app",
   "  #0        libxpc.dylib+0x3d602 (native-fault-symbol)",
   "  #1        0x4cfac92c (raw)",
@@ -254,7 +278,8 @@
   "  Anomalies 0 total (0 shown): none",
   "  UI        nodes=0 alerts=0 focused=none frames=3",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
-  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [run-sh.log:4, run-sh.log:4, run-sh.log:4, run-sh.log:4]",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [run-sh.log:4, run-sh.log:4, run-sh.log:4, run-sh.log:4, run-sh.log:7]",
+  "  Next      A bootstrap-stage line (run-sh.log:7) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict. [run-sh.log:7]",
   "  Command   frostline autopsy --json"
  ]
 }

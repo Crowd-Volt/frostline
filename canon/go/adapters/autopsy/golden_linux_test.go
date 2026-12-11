@@ -87,6 +87,11 @@ func deliberate() map[string]string {
 	const reason = "the abort's reason is the app's own fatal line just before it"
 	// SEC-2592 S4-2: a NUL the app wrote first hid every launcher line after it, its crash receipt too
 	const nul = "a log the app writes into is read whatever its bytes; Python skipped one with a NUL in its first 512 bytes"
+	// SEC-2595 R2: the app shares the log the bootstrap-stage line is in and can write it, so the line is evidence only; how DisplayHost
+	// ended comes from the runner's host record (control/<app run>/stage-reaps.json), which these old cases have none of
+	// SEC-2595-delta D3: with no record, a failed stage line is named in the summary and the hints as the app-writable log's claim, and a
+	// SIGKILL is no sign of an app fault
+	const stage = "a bootstrap-stage image line never decides the verdict, and with no host record it is shown as the log's claim; Python's engine took DisplayHost's end from it"
 	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason,
 		"missing-and-partial-artifacts-graceful-01": nul, "lines-crlf-and-binary": nul}
 	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
@@ -95,6 +100,14 @@ func deliberate() map[string]string {
 	for _, c := range []string{"rand-004", "rand-005", "rand-011", "rand-013", "rand-018", "rand-049", "rand-054", "rand-067", "rand-074",
 		"rand-086", "rand-122", "rand-127", "rand-144", "rand-145", "rand-151"} {
 		out[c] = procs
+	}
+	for _, c := range []string{"rand-002", "rand-052", "rand-053", "rand-060", "rand-074", "rand-080", "rand-088", "rand-099", "rand-100", "rand-103",
+		"rand-112", "rand-137", "rand-138", "rand-144", "exit-stage-image-only", "real-displayhost-sigkill-ish", "real-lab3-xpc-trap",
+		"real-many-anomalies-c41", "real-many-anomalies-lab3-161", "real-lab2-displayhost-sigkill"} {
+		if out[c] != "" {
+			out[c] += "; "
+		}
+		out[c] += stage
 	}
 	return out
 }

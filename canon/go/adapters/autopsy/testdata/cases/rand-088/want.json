@@ -18,7 +18,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app aborted (SIGABRT) in main.",
+   "summary": "app aborted (SIGABRT) in main. A bootstrap-stage line (a.lldb:16) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 6,
     "name": "SIGABRT",
@@ -75,6 +75,11 @@
      "file": "b.gdb",
      "line": 8,
      "excerpt": "NSCocoaErrorDomain Code=4099 \"service named com.apple.mobile.keybagd\""
+    },
+    {
+     "file": "a.lldb",
+     "line": 16,
+     "excerpt": "linux-display bootstrap-stage image pid=107 waited=107 status=0009 killed=0"
     }
    ]
   },
@@ -273,6 +278,20 @@
        "trust": "app-writable"
       }
      ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (a.lldb:16) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "a.lldb:16"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:16",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -289,7 +308,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in main.",
+  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in main. A bootstrap-stage line (a.lldb:16) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGABRT exit_code=134 process=app",
   "  #0        main (raw)",
   "  Anomalies 11 total (11 shown): mach_xpc_miss=10, enosys_syscall=1",

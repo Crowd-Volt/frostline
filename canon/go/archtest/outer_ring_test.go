@@ -351,7 +351,7 @@ func jsonWrites(file *ast.File, known map[string]bool) int {
 		case *ast.Ident:
 			callee = fn.Name
 		}
-		if !jsonWriterName.MatchString(callee) {
+		if !jsonWriterName.MatchString(callee) || readOnlyOpen(callee, call) {
 			return true
 		}
 		for _, arg := range call.Args {
@@ -371,7 +371,7 @@ var jsonState = map[string]int{
 	// save still read it; it becomes a row of the store when `up` reads saved data through Go.
 	"adapters/saveddata/saveddata_linux.go": 1,
 	// TODO(E1 record capture): the recorder's identity.json goes with the record engine into SQLite.
-	"cmd/frostline-core/record_directory.go": 2,
+	"cmd/frostline-core/record_directory.go": 1,
 	// TODO(E1 Python dispatcher cleanup): the OCR engine's record is Python's, written beside the engine it fetched.
 	"adapters/hostfacts/ocr_fetch_linux.go": 1,
 	// TODO(E1 report and expect): outputs the person reads (the report bundle, an unmet expectation's tree) are artifacts; their
@@ -406,6 +406,34 @@ func TestNoJSONStateOutsideArtifactsRuntimeAndClients(t *testing.T) {
 		"core state belongs in the SQLite store (adapters/sqlite); an output the person reads is an artifact; the runtime's own protocol is the runtime adapter's")
 }
 
+// readOnlyOpen reports an Openat or OpenFile whose flags argument (Openat's third, OpenFile's second) is O_RDONLY OR-ed only with flags
+// that neither write nor create, each named as itself: a read, not a write. Anything else there (a variable, a literal, a call,
+// another operator) is no proof, so the call stays counted.
+func readOnlyOpen(callee string, call *ast.CallExpr) bool {
+	at := map[string]int{"Openat": 2, "openat": 2, "OpenFile": 1, "openFile": 1}
+	i, ok := at[callee]
+	if !ok || len(call.Args) <= i {
+		return false
+	}
+	readSafe := map[string]bool{"O_RDONLY": true, "O_NOFOLLOW": true, "O_NONBLOCK": true, "O_CLOEXEC": true, "O_DIRECTORY": true,
+		"O_NOCTTY": true, "O_PATH": true, "O_LARGEFILE": true, "O_NOATIME": true}
+	rdonly := false
+	var leaves func(e ast.Expr) bool
+	leaves = func(e ast.Expr) bool {
+		switch n := e.(type) {
+		case *ast.ParenExpr:
+			return leaves(n.X)
+		case *ast.BinaryExpr:
+			return n.Op == token.OR && leaves(n.X) && leaves(n.Y)
+		case *ast.SelectorExpr:
+			rdonly = rdonly || n.Sel.Name == "O_RDONLY"
+			return readSafe[n.Sel.Name]
+		}
+		return false
+	}
+	return leaves(call.Args[i]) && rdonly
+}
+
 func TestJSONWritesSeesEveryShape(t *testing.T) {
 	const source = `package p
 import ("os"; "path/filepath")
@@ -418,6 +446,13 @@ func e() { b.Text("report.json", nil); put("summary.json", nil) }
 func f() { p := filepath.Join("d", ".added.json"); _ = os.WriteFile(p, nil, 0) }
 func g() { _ = os.WriteFile(hostfacts.StatusRecord, nil, 0) }
 const statusRecord = "status.json"
+func h() { _, _ = unix.Openat(d, "x.json", unix.O_RDONLY|unix.O_NOFOLLOW, 0); _, _ = unix.Openat(d, "y.json", unix.O_WRONLY|unix.O_CREAT, 0o600) }
+func i() { _, _ = os.OpenFile("z.json", os.O_RDONLY|os.O_CREATE, 0o600) }
+func j() { fl := unix.O_WRONLY | unix.O_CREAT; _, _ = unix.Openat(d, "a.json", unix.O_RDONLY|fl, 0o600) }
+func k() { _, _ = unix.Openat(d, "b.json", unix.O_RDONLY|wr, 0o600) }
+func l() { _, _ = os.OpenFile("c.json", os.O_RDONLY|mode, 0o600) }
+func m() { _, _ = unix.Openat(d, "e.json", unix.O_RDONLY|1|0o100, 0o600) }
+const wr = unix.O_WRONLY | unix.O_CREAT
 `
 	file, err := parser.ParseFile(token.NewFileSet(), "p.go", source, parser.SkipObjectResolution)
 	if err != nil {
@@ -425,8 +460,9 @@ const statusRecord = "status.json"
 	}
 	known := jsonNames([]*ast.File{file})
 	known["StatusRecord"] = true // a constant another package declared
-	if got := jsonWrites(file, known); got != 7 {
-		t.Fatalf("json writes = %d, want 7 (a join, a projection, a named constant, a bundle's Text, a Put, a local path and another package's name; "+
-			"not a read, a .jsonl, or a .txt)", got)
+	if got := jsonWrites(file, known); got != 13 {
+		t.Fatalf("json writes = %d, want 13 (a join, a projection, a named constant, a bundle's Text, a Put, a local path, another package's name, "+
+			"an Openat for writing, an OpenFile that creates, and O_RDONLY OR-ed with a variable, a constant, a mode and literals; "+
+			"not a read, a read-only Openat, a .jsonl, or a .txt)", got)
 	}
 }

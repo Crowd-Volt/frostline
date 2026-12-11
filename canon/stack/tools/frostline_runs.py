@@ -432,17 +432,78 @@ def wait_end(hexstatus: bytes) -> tuple | None:
     return ('exit', os.WEXITSTATUS(status)) if os.WIFEXITED(status) else None
 
 
-def watchdog_kill(raw: bytes) -> dict | None:
-    """the render watchdog's kill in this stderr tail, or None: {budget_s, stall_pct} from the last budget line before the kill
-    (no line = the calm 25 s budget). Only a provider image that died by SIGKILL its launcher did not send counts."""
+def watchdog_kill(raw: bytes, stage_pid: int | None = None) -> dict | None:
+    """the render watchdog's kill as this stderr tail tells it, or None: {budget_s, stall_pct} from the last budget line before the
+    kill (no line = the calm 25 s budget). Only a provider image that died by SIGKILL its launcher did not send counts. The app
+    can write these lines: only stage_reap's host record says a kill happened; STAGE_PID (that record's) picks its line."""
     for m in reversed(list(STAGE_IMAGE_EXIT.finditer(raw or b''))):
         if m[1] != m[2] or m[4] != b'0' or wait_end(m[3]) != ('signal', 'SIGKILL'):
+            continue
+        if stage_pid is not None and m[1] != str(stage_pid).encode():
             continue
         budgets = list(WATCHDOG_BUDGET.finditer(raw, 0, m.start()))
         last = budgets[-1] if budgets else None
         return {'budget_s': int(last[1]) if last else WATCHDOG_BASE_S, 'stall_pct': int(last[3]) if last else None,
                 'pid': int(m[1])}
     return None
+
+
+STAGE_REAPS = 'stage-reaps.json'   # the runner's record (runtime/demoapp-launch/run.py stage_reap_save)
+
+
+def _int(v) -> bool:
+    """a JSON integer (a bool or a float is not one)"""
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def stage_reap(app_run, pid: int) -> dict | None:
+    """SEC-2571 N2: how the DisplayHost stage image of the generation that ran app PID ended, from the runner's record in the
+    run's host-owned control folder (R/control/<run name>/stage-reaps.json), or None: no record, no generation the kernel placed
+    PID in, or that generation has not ended. Its stage one wrote the reap to a pipe neither DisplayHost nor the app ever held, so
+    unlike the `bootstrap-stage image` line in the app's stderr.log the app cannot write it. SEC-2595 F4: of the generations that
+    ran PID the newest decides, so a reused pid never takes an older generation's end. {pid, waited, status (hex), killed,
+    generation, leader, apps, stages}"""
+    import frostline_config as FC
+    name = Path(app_run).name
+    if not re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{4}', name):
+        return None
+    try:
+        fd = os.open(Path(FC.resolve(export=False).state) / 'control' / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid() or st.st_mode & 0o7777 != 0o700:
+            return None
+        rfd = os.open(STAGE_REAPS, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(rfd).st_mode):
+                return None
+            rows = json.loads(os.read(rfd, 1 << 20)).get('generations')
+        finally:
+            os.close(rfd)
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+    row = None
+    for r in rows if isinstance(rows, list) else []:
+        apps = r.get('apps') if isinstance(r, dict) else None
+        if (isinstance(apps, list) and all(map(_int, apps)) and pid in apps and _int(r.get('generation'))
+                and (row is None or r['generation'] >= row['generation'])):
+            row = r
+    return row if row is not None and all(k in row for k in ('pid', 'waited', 'status', 'killed')) else None
+
+
+def reap_is_watchdog(reap: dict) -> bool:
+    """a stage image the kernel ended by a SIGKILL its stage one did not send, of a stage the runner saw as the app's kernel parent
+    SEC-2595 F5: that is DisplayHost's own render watchdog, or any other SIGKILL from outside stage one: the kernel's
+    OOM killer, or, on a host whose Landlock cannot scope signals (ABI below 6, Linux before 6.12), the app's own kill"""
+    pid, status, stages = reap.get('pid'), reap.get('status'), reap.get('stages')
+    return (_int(pid) and pid == reap.get('waited') and _int(reap.get('killed')) and reap.get('killed') == 0
+            and isinstance(stages, list) and all(map(_int, stages)) and pid in stages
+            and isinstance(status, str) and re.fullmatch(r'[0-9a-f]{1,8}', status) is not None
+            and wait_end(status.encode()) == ('signal', 'SIGKILL'))
 
 
 def watchdog_text(k: dict) -> str:
@@ -539,16 +600,19 @@ def app_exit(s, pid, scrub=None, reaped_before=False):
     # a guest symlink/FIFO reads as empty. SEC-2592 S4-4: a window that starts mid-line is read from its cut: the patterns are not
     # anchored to a line's start, so a receipt in the cut line is the one Go reads in the whole line, and the cut invents none
     raw = read_guest_file(log, TAIL_BYTES, tail=True)
+    # SEC-2571 N2: who killed DisplayHost comes from the runner's host record only; a stderr line is the app's to write (the
+    # budget and stall it names are only shown). No record yet (the generation has not ended) = ask again later
+    reap = stage_reap(s['app_run'], pid)
+    if reap is not None and reap_is_watchdog(reap):
+        exit_.update(killed_by='render-watchdog', watchdog=watchdog_kill(raw or b'', reap['pid'])
+                     or {'budget_s': WATCHDOG_BASE_S, 'stall_pct': None, 'pid': reap['pid']})
+    elif reap is not None:
+        exit_['killed_by'] = None
     if not raw:   # no receipt, and no host file leaked into log_tail: an empty log keeps [], a refused one says so
         why = guest_file_refusal(log)
         if scrub and (why or os.path.lexists(log)):
             exit_['log_tail'] = ['stderr.log not read: it is %s' % why] if why else []
         return exit_
-    k = watchdog_kill(raw)
-    if k:
-        exit_.update(killed_by='render-watchdog', watchdog=k)
-    elif STAGE_IMAGE_EXIT.search(raw):   # the provider image's end is logged: not the watchdog. No line yet = ask again later
-        exit_['killed_by'] = None
     # SEC-2571 N1, SEC-2578 S2: the app can write receipt lines itself; its end is the first failed one (autopsy's rule)
     ends = [] if settled else [e for r in REAL_CHILD_EXIT.finditer(raw) if r[1] == r[2] == str(pid).encode() and (e := wait_end(r[3]))]
     end = next((e for e in ends if e != ('exit', 0)), ends[0] if ends else None)

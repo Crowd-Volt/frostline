@@ -2,11 +2,15 @@ package autopsy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	domain "frostline/domain/autopsy"
 	"frostline/ports"
@@ -96,6 +100,9 @@ func (e *Engine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.
 	if inRuns {
 		src.ControllerParent = state + "/controller-runs"
 		src.OpenCtl = openController
+	}
+	if inRuns && session != nil {
+		src.StageReaps = readStageReaps(state, strFrom(session, "app_run"))
 	}
 	result := domain.Analyze(src, opt)
 	if req.ForwardDir != "" && e.Forwards != nil {
@@ -202,4 +209,76 @@ func openController(path string) (domain.Folder, domain.ControllerStep) {
 		return nil, domain.ControllerStop
 	}
 	return f, domain.ControllerFound
+}
+
+var (
+	appRunName = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
+	waitHex    = regexp.MustCompile(`^[0-9a-f]{1,8}$`)
+)
+
+// stageReapRow is a row as run.py stage_reap_save writes it; a running generation's row has no reap fields yet.
+type stageReapRow struct {
+	PID        *int64  `json:"pid"`
+	Waited     *int64  `json:"waited"`
+	Killed     *int64  `json:"killed"`
+	Status     *string `json:"status"`
+	Apps       []int64 `json:"apps"`
+	Stages     []int64 `json:"stages"`
+	Generation int64   `json:"generation"`
+}
+
+// readStageReaps reads the runner's host record for the app run APP, as Python's frostline_runs.stage_reap does:
+// STATE/control/<its name>/stage-reaps.json, in a folder of this user's that is 0700 and no link, a regular file of at most 1 MiB.
+// Anything else (a core that runs as another user cannot read it) is no record, and Go then names no render watchdog kill.
+func readStageReaps(state, app string) []domain.StageReap {
+	name := filepath.Base(app)
+	if app == "" || !appRunName.MatchString(name) {
+		return nil
+	}
+	dfd, err := unix.Open(filepath.Join(state, "control", name), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(dfd) //nolint:errcheck // read only
+	var st unix.Stat_t
+	if unix.Fstat(dfd, &st) != nil || int(st.Uid) != os.Getuid() || st.Mode&0o7777 != 0o700 {
+		return nil
+	}
+	fd, err := unix.Openat(dfd, "stage-reaps.json", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(fd) //nolint:errcheck // read only
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size > 1<<20 {
+		return nil
+	}
+	buf, n := make([]byte, st.Size+1), 0
+	for n < len(buf) {
+		k, err := unix.Read(fd, buf[n:])
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil
+		}
+		if k == 0 {
+			break
+		}
+		n += k
+	}
+	var rec struct {
+		Generations []stageReapRow `json:"generations"`
+	}
+	if n > 1<<20 || json.Unmarshal(buf[:n], &rec) != nil { // a float or a bool where a number belongs is no record
+		return nil
+	}
+	out := make([]domain.StageReap, 0, len(rec.Generations))
+	for _, r := range rec.Generations {
+		row := domain.StageReap{Apps: r.Apps, Stages: r.Stages, Generation: r.Generation}
+		if r.PID != nil && r.Waited != nil && r.Killed != nil && r.Status != nil && waitHex.MatchString(*r.Status) {
+			row.PID, row.Waited, row.Killed, row.Status, row.Reaped = *r.PID, *r.Waited, *r.Killed, *r.Status, true
+		}
+		out = append(out, row)
+	}
+	return out
 }

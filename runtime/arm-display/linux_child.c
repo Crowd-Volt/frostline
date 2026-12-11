@@ -391,11 +391,87 @@ long linux_display_clone_image(const char *mldr,char *const *args) {
  if(child==0){child_default_sigpipe();linux_call(221,(long)mldr,(long)args,(long)environ,0,0);linux_call(93,127,0,0,0,0);__builtin_unreachable();}
  return child;
 }
+/* SEC-2571 N2: the stage-reap record. The `bootstrap-stage image` line goes to the stderr this image shares with the app, which
+ * can write the same line itself, so "the render watchdog killed DisplayHost" read from it is the app's word. A generation's
+ * stage one also writes its stage image's reap to a pipe its starter made (LINUX_DISPLAY_STAGE_REAP_FD: the device host, which
+ * forwards it to the runner on the private generation channel, or the runner itself). Stage one takes it before it clones the
+ * stage image and keeps it close-on-exec, so neither the provider nor the app ever holds it; one record, then it is closed. */
+static int stage_reap_fd = -1;
+int linux_display_stage_reap_take(void) {
+ const char *value = getenv("LINUX_DISPLAY_STAGE_REAP_FD");
+ if(!value)return 0;
+ char *end = NULL;
+ long fd = strtol(value,&end,10);
+ if(end==value || *end || fd<3 || fd>INT32_MAX || unsetenv("LINUX_DISPLAY_STAGE_REAP_FD") || linux_call(25,fd,2,1,0,0)<0) {
+  fprintf(stderr,"linux-display stage-reap rejected\n");
+  return guest_policy_exit;
+ }
+ stage_reap_fd = (int)fd;
+ return 0;
+}
+/* Every other image drops it at once (a non-UIS build has no stage one): the provider and the app must never hold the pipe. */
+void linux_display_stage_reap_drop(void) {
+ const char *value = getenv("LINUX_DISPLAY_STAGE_REAP_FD");
+ if(!value)return;
+ char *end = NULL;
+ long fd = strtol(value,&end,10);
+ if(end!=value && !*end && fd>=3 && fd<=INT32_MAX)linux_call(57,fd,0,0,0,0);
+ unsetenv("LINUX_DISPLAY_STAGE_REAP_FD");
+}
+/* The starter's side (the device host, launcher.c): the pipe, raw Linux calls (this image's Darwin libc would not do). */
+int linux_display_stage_reap_pipe(int fds[2]) {
+ int raw[2]={-1,-1};
+ if(linux_call(59,(long)raw,02000000|04000,0,0,0)<0){fds[0]=fds[1]=-1;return -1;}   /* pipe2(O_CLOEXEC|O_NONBLOCK) */
+ fds[0]=raw[0];fds[1]=raw[1];return 0;
+}
+/* All the pipe holds, up to SIZE bytes (stage one has been reaped, so all of it is there): a reader that got SIZE knows it was stuffed. */
+long linux_display_stage_reap_drain(int fd,char *buf,unsigned long size) {
+ if(fd<0||!size)return -1;
+ unsigned long got=0;
+ while(got<size) {
+  long r=linux_call(63,fd,(long)(buf+got),(long)(size-got),0,0);
+  if(r==-4)continue;
+  if(r<=0)break;
+  got+=(unsigned long)r;
+ }
+ return (long)got;
+}
+/* SEC-2595 F3: the one record stage_reap_record writes, "<pid> <waited> <status hex> <killed>\n" and nothing after it, canonical:
+ * no padding, sign or leading zero. A process that reached the pipe before stage one could pad it or stuff it full (stage one's own
+ * write then fails, the pipe being O_NONBLOCK); anything but exactly one canonical line is no record. 0 when B[0..N) is one. */
+int linux_display_stage_reap_parse(const char *b,long n,long *pid,long *waited,unsigned *status,int *killed) {
+ long i=0,p=0,w=0; unsigned long st=0; int d=0,neg=0;
+ if(i>=n||b[i]<'1'||b[i]>'9')return -1;
+ for(;i<n&&b[i]>='0'&&b[i]<='9';i++){ if(++d>10)return -1; p=p*10+(b[i]-'0'); }
+ if(i>=n||b[i++]!=' ')return -1;
+ if(i<n&&b[i]=='-'){neg=1;i++;}
+ if(i>=n||b[i]<'0'||b[i]>'9'||(b[i]=='0'&&neg))return -1;
+ if(b[i]=='0')i++;
+ else for(d=0;i<n&&b[i]>='0'&&b[i]<='9';i++){ if(++d>10)return -1; w=w*10+(b[i]-'0'); }
+ if(i>=n||b[i++]!=' ')return -1;
+ for(d=0;i<n&&((b[i]>='0'&&b[i]<='9')||(b[i]>='a'&&b[i]<='f'));i++){ if(++d>8)return -1; st=st*16+(unsigned long)(b[i]<='9'?b[i]-'0':b[i]-'a'+10); }
+ if(!d||i>=n||b[i++]!=' ')return -1;
+ if(i>=n||(b[i]!='0'&&b[i]!='1'))return -1;
+ int k=b[i++]-'0';
+ if(i!=n-1||b[i]!='\n')return -1;
+ *pid=p;*waited=neg?-w:w;*status=(unsigned)st;*killed=k;
+ return 0;
+}
+void linux_display_stage_reap_close(int fd) { if(fd>=0)linux_call(57,fd,0,0,0,0); }
+static void stage_reap_record(long child,long waited,int status,int kill_first) {
+ if(stage_reap_fd<0)return;
+ char line[96];
+ int n=snprintf(line,sizeof(line),"%ld %ld %x %d\n",child,waited,(unsigned)status,kill_first);
+ if(n>0 && n<(int)sizeof(line))linux_call(64,stage_reap_fd,(long)line,n,0,0);
+ linux_call(57,stage_reap_fd,0,0,0,0);
+ stage_reap_fd = -1;
+}
 int linux_display_wait_image(long child,int kill_first) {
  if(kill_first)linux_call(129,child,9,0,0,0);
  int status=0;long waited;
  do{waited=linux_call(260,child,(long)&status,0,0,0);}while(waited==-4);
  fprintf(stderr,"\nlinux-display bootstrap-stage image pid=%ld waited=%ld status=%x killed=%d\n",child,waited,status,kill_first);
+ stage_reap_record(child,waited,status,kill_first);
  if(waited!=child)return 92;
  return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
 }
@@ -411,18 +487,15 @@ long linux_display_clone_image_envp_session(const char *mldr,char *const *args,c
 /* The persistent DeviceHost's generation: a trusted DisplayHost image in the outer domain, in its own session. The device host's
  * ruleset descriptor is inherited by this exec only (close-on-exec cleared in the child), with its number and the verified image
  * in envp, so the generation's own stage images nest its guests exactly as an ordinary launch does. */
-long linux_display_clone_generation_fd(const char *mldr,char *const *args,char *const *envp,int pass_fd);
-long linux_display_clone_generation(const char *mldr,char *const *args,char *const *envp) {
- return linux_display_clone_generation_fd(mldr,args,envp,-1);
-}
-/* lab 3 v194: PASS_FD (the bind channel of a standby generation, or -1) is inherited by this exec too, close-on-exec cleared in the
- * child only, as the ruleset descriptor is. */
-long linux_display_clone_generation_fd(const char *mldr,char *const *args,char *const *envp,int pass_fd) {
+/* lab 3 v194: PASS_FD (the bind channel of a standby generation, or -1) and REAP_FD (the generation's stage-reap pipe, or -1;
+ * SEC-2571 N2) are inherited by this exec too, close-on-exec cleared in the child only, as the ruleset descriptor is. */
+long linux_display_clone_generation_fd(const char *mldr,char *const *args,char *const *envp,int pass_fd,int reap_fd) {
  long child=linux_call(220,17,0,0,0,0);
  if(child==0){
   child_default_sigpipe();
   if(guest_policy_fd>=0 && linux_call(25,guest_policy_fd,2,0,0,0)<0){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
   if(pass_fd>=0 && linux_call(25,pass_fd,2,0,0,0)<0){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
+  if(reap_fd>=0 && linux_call(25,reap_fd,2,0,0,0)<0){linux_call(93,guest_policy_exit,0,0,0,0);__builtin_unreachable();}
   linux_call(157,0,0,0,0,0);
   linux_call(221,(long)mldr,(long)args,(long)envp,0,0);linux_call(93,127,0,0,0,0);__builtin_unreachable();
  }

@@ -229,18 +229,33 @@ class AppGone(unittest.TestCase):
             "linux-display bootstrap-stage image pid=4242 waited=4242 status=9 killed=0\n"
             f"linux-display real-child pid={pid} waited={pid} status=9\n"
         )
-        g = R.app_gone(s, True)
-        self.assertEqual((g["why"], g["killed_by"]), ("app-exited", "render-watchdog"))
-        self.assertIn("Frostline's render watchdog killed", g["what"])
-        self.assertIn("100 s budget (host stall 75%", g["what"])
-        self.assertIn("frostline device list", g["next"])
-        msg, extra = ERR.app_gone(s)
-        self.assertIn("render watchdog", msg)
-        self.assertEqual(extra["killed_by"], "render-watchdog")
-        with mock.patch.object(F, "app_exit_scrubber", return_value=lambda b: b):
-            with self.assertRaises(F.Fail) as refused:
-                F._raise_if_app_exited(s)
-        self.assertIn("render watchdog", refused.exception.message)
+        # SEC-2571 N2: the kill itself is the runner's host record (stage_reap); the stderr lines give its budget and stall
+        record = {
+            "pid": 4242,
+            "waited": 4242,
+            "status": "9",
+            "killed": 0,
+            "apps": [pid],
+            "stages": [4242],
+        }
+        with mock.patch.object(R, "stage_reap", return_value=record):
+            g = R.app_gone(s, True)
+            self.assertEqual(
+                (g["why"], g["killed_by"]), ("app-exited", "render-watchdog")
+            )
+            self.assertIn("Frostline's render watchdog killed", g["what"])
+            self.assertIn("100 s budget (host stall 75%", g["what"])
+            self.assertIn("frostline device list", g["next"])
+            msg, extra = ERR.app_gone(s)
+            self.assertIn("render watchdog", msg)
+            self.assertEqual(extra["killed_by"], "render-watchdog")
+            with mock.patch.object(F, "app_exit_scrubber", return_value=lambda b: b):
+                with self.assertRaises(F.Fail) as refused:
+                    F._raise_if_app_exited(s)
+            self.assertIn("render watchdog", refused.exception.message)
+        self.assertNotIn(
+            "killed_by", R.app_gone(s, True)
+        )  # the same lines with no host record: the app's word only
 
     def test_the_device_line_with_trailing_fields_is_named(self) -> None:
         """lab 3 device A/B (2026-11-23, 4.37.16 + this PR): the real stage-exit line ends in mono_us=...; the anchored
@@ -258,30 +273,62 @@ class AppGone(unittest.TestCase):
         )
 
     def test_a_stage_kill_we_sent_or_a_calm_budget(self) -> None:
+        def record(stage: int, status: str, killed: int) -> dict:
+            return {
+                "pid": stage,
+                "waited": stage,
+                "status": status,
+                "killed": killed,
+                "stages": [stage],
+            }
+
         pid = self.dead_pid()
         _, s = self.session(pid)
         stderr = Path(s["app_run"]) / "stderr.log"
         stderr.write_text(
             "linux-display bootstrap-stage image pid=4242 waited=4242 status=9 killed=1\n"
         )  # the launcher's own kill
-        g = R.app_gone(s, True)
+        with mock.patch.object(R, "stage_reap", return_value=record(4242, "9", 1)):
+            g = R.app_gone(s, True)
         self.assertNotIn("killed_by", g)
         self.assertNotIn("watchdog", g["what"])
         _, s = self.session(self.dead_pid())
         Path(s["app_run"], "stderr.log").write_text(
             "linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0\n"
         )
-        g = R.app_gone(s, True)
+        with mock.patch.object(R, "stage_reap", return_value=record(7, "9", 0)):
+            g = R.app_gone(s, True)
         self.assertIn(
             "25 s budget. The host", g["what"]
         )  # no budget line: the calm default
         _, s = self.session(self.dead_pid())
         Path(s["app_run"], "stderr.log").write_text(
-            "linux-display bootstrap-stage image pid=7 waited=7 status=b00 killed=0\n"
-        )
-        self.assertNotIn(
-            "killed_by", R.app_gone(s, True)
-        )  # an exit status, not a signal
+            ""
+        )  # the host record alone names the kill
+        with mock.patch.object(R, "stage_reap", return_value=record(7, "9", 0)):
+            self.assertIn("25 s budget. The host", R.app_gone(s, True)["what"])
+        with mock.patch.object(R, "stage_reap", return_value=record(7, "b00", 0)):
+            self.assertNotIn(
+                "killed_by", R.app_gone(s, True)
+            )  # an exit status, not a signal
+        with mock.patch.object(
+            R, "stage_reap", return_value=dict(record(7, "9", 0), waited=8)
+        ):
+            self.assertNotIn("killed_by", R.app_gone(s, True))  # a failed waitpid
+        with mock.patch.object(
+            R, "stage_reap", return_value=dict(record(7, "9", 0), stages=[8])
+        ):
+            self.assertNotIn(
+                "killed_by", R.app_gone(s, True)
+            )  # SEC-2595 F3: a stage the runner never saw as the app's parent
+        for killed in (
+            False,
+            0.0,
+        ):  # SEC-2595 F6: a JSON bool or float is not the runner's 0
+            with mock.patch.object(
+                R, "stage_reap", return_value=dict(record(7, "9", 0), killed=killed)
+            ):
+                self.assertNotIn("killed_by", R.app_gone(s, True))
 
     def test_run_show_says_the_app_exited(self):
         d, s = self.session(self.dead_pid())
@@ -331,6 +378,7 @@ class AppGone(unittest.TestCase):
                         "darlingserver died (SIGKILL) 6.3 s into generation 1",
                     )
                     self.assertIn("frostline run show", str(st["next"]))
+
 
 class mock_session:
     """cmd_status on a hand-made session: the session file reader and the supervisor check are the only things replaced"""

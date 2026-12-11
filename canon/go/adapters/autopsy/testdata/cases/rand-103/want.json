@@ -18,19 +18,19 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "DisplayHost exited with SIGSEGV.",
+   "summary": "App (pid 5) exited with SIGSEGV.",
    "signal": {
     "number": 11,
     "name": "SIGSEGV",
     "code": null
    },
-   "exit_code": 139,
+   "exit_code": null,
    "fault_address": null,
-   "abort_reason": "SETTINGS (0x1)",
+   "abort_reason": null,
    "faulting_process": {
-    "name": "DisplayHost",
-    "pid": 101,
-    "role": "daemon"
+    "name": "app",
+    "pid": 5,
+    "role": "app"
    },
    "faulting_thread": null,
    "signature": null,
@@ -42,9 +42,9 @@
      "excerpt": "darling: abort-reason kind=exit ns=17 code=0x1 flags=0x0 reason="
     },
     {
-     "file": "c.crash",
-     "line": 19,
-     "excerpt": "linux-display bootstrap-stage image pid=101 waited=101 status=000b killed=1"
+     "file": "session.json",
+     "line": 1,
+     "excerpt": "app_exit={\"pid\": 5, \"exit_signal\": \"SIGSEGV\"}"
     },
     {
      "file": "c.crash",
@@ -452,7 +452,7 @@
      "command": "frostline autopsy --json",
      "evidence": [
       "c.crash:16",
-      "c.crash:19",
+      "session.json:1",
       "c.crash:9",
       "c.crash:25",
       "c.crash:27",
@@ -464,7 +464,7 @@
        "trust": "app-writable"
       },
       {
-       "source": "c.crash:19",
+       "source": "session.json:1",
        "trust": "app-writable"
       },
       {
@@ -529,12 +529,12 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / unknown]: DisplayHost exited with SIGSEGV.",
-  "  Death     signal=SIGSEGV exit_code=139 process=DisplayHost",
+  "Autopsy run-001 [crash / unknown]: App (pid 5) exited with SIGSEGV.",
+  "  Death     signal=SIGSEGV exit_code=- process=app",
   "  Anomalies 19 total (19 shown): enosys_syscall=6, limit_hit=13",
   "  UI        nodes=1 alerts=0 focused=none frames=2",
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [c.crash:16, c.crash:19, c.crash:9, c.crash:25, c.crash:27, c.crash:28]",
+  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [c.crash:16, session.json:1, c.crash:9, c.crash:25, c.crash:27, c.crash:28]",
   "  Next      Review 0 Mach/XPC miss(es) and 6 ENOSYS syscall(s) recorded before failure. [server.log:16, b.gdb:3, b.gdb:13, c.crash:5]",
   "  Command   frostline autopsy --json"
  ]

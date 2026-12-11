@@ -121,11 +121,19 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		next = append(next, action("runtime", "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.", "frostline autopsy --json", citations))
 
 	case kind == "crash" || kind == "abort" || kind == "exit-nonzero":
-		if len(frames) == 0 && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] >= 3) && !isAppException(verdict) {
+		switch {
+		case len(frames) == 0 && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] >= 3) && !isAppException(verdict):
 			layer, confidence = "runtime", "medium"
 			rationale = "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception."
 			next = append(next, action("runtime", "Check the cited ENOSYS / Mach lookup failures immediately before exit.", "frostline autopsy --json", citations))
-		} else {
+		case signal.Get("name") == "SIGKILL":
+			// SEC-2595-delta D3: SIGKILL is sent from outside the process (the runner, the kernel's OOM killer, a host watchdog), so it is
+			// no evidence the app's own code failed
+			layer, confidence = "unknown", "low"
+			rationale = "The process was ended by SIGKILL, which comes from outside it; no record says who sent it."
+			next = append(next, action("unknown", "Read the run's native logs and the runner's record for who sent the SIGKILL.",
+				"frostline logs --run last --native --tail 40", citations))
+		default:
 			layer = "app"
 			confidence = "low"
 			if attributable || isAppException(verdict) {
@@ -161,6 +169,12 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 			next = append(next, action("runtime", fmt.Sprintf("Review %d Mach/XPC miss(es) and %d ENOSYS syscall(s) recorded before failure.",
 				counts["mach_xpc_miss"], counts["enosys_syscall"]), "frostline autopsy --json", cites))
 		}
+	}
+
+	if se := in.unrecorded; se != nil {
+		// SEC-2595-delta D3: the stage line is the app-writable log's claim, listed as that (evidence_sources trust), never the layer
+		next = append(next, action("runtime", unrecordedText(se, in.reaps), "frostline logs --run last --native --grep bootstrap-stage",
+			[]string{fmt.Sprintf("%s:%d", se.file, se.line)}))
 	}
 
 	actions := []value{}

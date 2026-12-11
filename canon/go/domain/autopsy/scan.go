@@ -190,6 +190,7 @@ type evidence struct {
 	aborts        []*abortEvent
 	abortReasons  []*abortReason
 	exits         []*exitEvent
+	stageExits    []*exitEvent // bootstrap-stage image lines: evidence beside the host record, never an end
 	fatals        []*fatalLine
 	sigEvents     []*sigEvent
 	traces        []*traceCrash
@@ -407,8 +408,11 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 		return
 	}
 	if m := rxStageImage.FindStringSubmatch(rawLine); m != nil {
-		if m[1] == m[2] { // a failed waitpid (waited=-errno) says nothing about the process
-			e.exits = append(e.exits, &exitEvent{who: "DisplayHost", pid: atoi64(m[1]), hasPID: true, status: decodeWaitStatus(m[3]), file: disp, line: ln, excerpt: line})
+		// SEC-2595 R2: evidence only. The app shares this log and can write the line itself, so it never decides the verdict; the
+		// runner's host record (Source.StageReaps) says how DisplayHost ended, and a line of the same stage is cited beside it
+		// a failed waitpid (waited=-errno) says nothing about the process; killed=1 is stage one's own kill (a relaunch)
+		if m[1] == m[2] && m[4] == "0" {
+			e.stageExits = append(e.stageExits, &exitEvent{who: "DisplayHost", pid: atoi64(m[1]), hasPID: true, status: decodeWaitStatus(m[3]), file: disp, line: ln, excerpt: line})
 		}
 		return
 	}

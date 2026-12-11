@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"frostline/adapters/autopsy"
@@ -315,7 +316,8 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 			Name     string   `json:"name"`
 			Statuses []string `json:"statuses"`
 			Lines    []string `json:"lines"`
-			Stage    bool     `json:"stage_kill"`
+			Record   []any    `json:"record"`
+			Watchdog bool     `json:"watchdog"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &table); err != nil || len(table.Cases) == 0 {
@@ -339,6 +341,19 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(run, "stderr.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			if tc.Record != nil { // the runner's host record for the run's app run, as Python's harness writes it
+				const app = "20261211T010203Z-abcd"
+				record, err := json.Marshal(map[string]any{"generations": tc.Record})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctl := filepath.Join(state, "control", app)
+				session := fmt.Sprintf(`{"run": %q, "app_run": %q}`, run, filepath.Join(state, "app-runs", app))
+				if os.MkdirAll(ctl, 0o700) != nil || os.WriteFile(filepath.Join(ctl, "stage-reaps.json"), bytes.ReplaceAll(record, []byte(`"{pid}"`), []byte("401")), 0o600) != nil ||
+					os.WriteFile(filepath.Join(run, "session.json"), []byte(session), 0o600) != nil {
+					t.Fatal("the host record was not written")
+				}
+			}
 			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
 			var got *domain.Obj
 			for _, item := range res.Obj("processes").List("items") {
@@ -350,12 +365,12 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 					t.Fatalf("a process the log never launched: %s", domain.Marshal(res.Obj("processes")))
 				}
 			}
-			// the verdict names the same end: no other pid's receipt and no line outside the grammar reaches it (S4). A provider
-			// image's kill outranks the app's clean exit there, as Python's killed_by does
+			// the verdict names the same end: no other pid's receipt and no line outside the grammar reaches it (S4), and no
+			// bootstrap-stage line names DisplayHost's end
 			v := res.Obj("verdict")
 			name := v.Obj("signal").Str("name")
-			if stage := v.Obj("faulting_process").Str("name") == "DisplayHost"; stage != tc.Stage ||
-				!tc.Stage && (tc.Signal == nil && name != "" || tc.Signal != nil && name != *tc.Signal) || tc.Stage && name != "SIGKILL" {
+			if watchdog := v.Obj("faulting_process").Str("name") == "DisplayHost" && v.Str("signature") == "render-watchdog"; watchdog != tc.Watchdog ||
+				!tc.Watchdog && (v.Obj("faulting_process").Str("name") == "DisplayHost" || tc.Signal == nil && name != "" || tc.Signal != nil && name != *tc.Signal) {
 				t.Fatalf("verdict %s", domain.Marshal(v))
 			}
 			if got == nil {
@@ -366,6 +381,121 @@ func TestForgedReceiptsReadAsPythonReadsThem(t *testing.T) {
 			if (tc.Signal == nil) != (sig == "") || tc.Signal != nil && *tc.Signal != sig ||
 				(tc.Exit == nil) == hasCode || tc.Exit != nil && *tc.Exit != code {
 				t.Fatalf("process 401 reads %s", domain.Marshal(got))
+			}
+		})
+	}
+}
+
+// SEC-2595 R2: how DisplayHost ended comes from the runner's host record (control/<app run>/stage-reaps.json), as in Python's
+// frostline_runs.stage_reap; a bootstrap-stage line in the app's log is cited beside it, never the reason. SEC-2595-delta D2: the newest
+// generation's row decides and names its own app, whatever launch lines the log holds; D3: with no record the line is the log's claim.
+func TestDisplayHostsEndComesOnlyFromTheHostRecord(t *testing.T) {
+	const app = "20261211T010203Z-abcd"
+	row := func(gen int, pid, waited int, status string, killed int, apps, stages string) string {
+		return fmt.Sprintf(`{"pid":%d,"waited":%d,"status":%q,"killed":%d,"generation":%d,"leader":700,"apps":[%s],"stages":[%s]}`,
+			pid, waited, status, killed, gen, apps, stages)
+	}
+	watchdog := row(1, 777, 777, "9", 0, "401", "777")
+	rec := func(rows ...string) string { return `{"generations":[` + strings.Join(rows, ",") + `]}` }
+	big := `{"generations":[` + watchdog + `],"pad":"` + strings.Repeat("x", 1<<20) + `"}`
+	for _, tc := range []struct {
+		name, record, appRun string
+		mode                 os.FileMode
+		link, linkFile, fifo bool
+		named                bool
+		app                  int64
+	}{
+		{name: "a watchdog kill of the app's own stage", record: rec(watchdog), named: true, app: 401},
+		{name: "the newest generation's app, whatever the log launched", record: rec(row(1, 777, 777, "9", 0, "500", "777")), named: true, app: 500},
+		{name: "no record", record: ""},
+		{name: "a SIGKILL stage one sent itself", record: rec(row(1, 777, 777, "9", 1, "401", "777"))},
+		{name: "a failed waitpid (G4)", record: rec(row(1, 777, 778, "9", 0, "401", "777"))},
+		{name: "a SIGSEGV, not a SIGKILL (G5)", record: rec(row(1, 777, 777, "b", 0, "401", "777"))},
+		{name: "a status that is not plain hex (G13)", record: rec(row(1, 777, 777, "+9", 0, "401", "777"))},
+		{name: "a reaped pid the runner never saw as the app's parent (F3)", record: rec(row(1, 778, 778, "9", 0, "401", "777"))},
+		{name: "a later generation that has not ended (F4)", record: rec(watchdog, `{"generation":2,"leader":701,"apps":[401],"stages":[]}`)},
+		{name: "a later generation's own end over an earlier watchdog kill (D2)", record: rec(watchdog, row(2, 888, 888, "0", 0, "402", "888"))},
+		{name: "an app pid written as a float", record: rec(strings.Replace(watchdog, "[401]", "[401.0]", 1))},
+		{name: "a record over 1 MiB (G14)", record: big},
+		{name: "a control folder others can read", record: rec(watchdog), mode: 0o755},
+		{name: "a linked control folder", record: rec(watchdog), link: true},
+		{name: "a linked record (G9)", record: rec(watchdog), linkFile: true},
+		{name: "a FIFO for a record (G11)", fifo: true},
+		{name: "an app run whose name is no run's (G12)", record: rec(watchdog), appRun: "not-a-run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := app
+			if tc.appRun != "" {
+				name = tc.appRun
+			}
+			mode := tc.mode
+			if mode == 0 {
+				mode = 0o700
+			}
+			state := t.TempDir()
+			run := filepath.Join(state, "runs", "agent-record")
+			if err := os.MkdirAll(run, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			session := fmt.Sprintf(`{"run": %q, "app_run": %q}`, run, filepath.Join(state, "app-runs", name))
+			log := "linux-display launched actual-child pid=401 mono_us=1\nlinux-display bootstrap-stage image pid=777 waited=777 status=9 killed=0 mono_us=2\n"
+			for file, body := range map[string]string{"session.json": session, "stderr.log": log} {
+				if err := os.WriteFile(filepath.Join(run, file), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctl := filepath.Join(state, "control", name)
+			if tc.link {
+				ctl = filepath.Join(state, "elsewhere")
+			}
+			if err := os.MkdirAll(ctl, 0o700); err != nil || os.Chmod(ctl, mode) != nil {
+				t.Fatal(err)
+			}
+			if tc.link {
+				if err := os.MkdirAll(filepath.Join(state, "control"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(ctl, filepath.Join(state, "control", name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(ctl, "stage-reaps.json")
+			switch {
+			case tc.fifo:
+				if err := syscall.Mkfifo(file, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case tc.linkFile:
+				if err := os.WriteFile(filepath.Join(ctl, "real.json"), []byte(tc.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("real.json", file); err != nil {
+					t.Fatal(err)
+				}
+			case tc.record != "":
+				if err := os.WriteFile(file, []byte(tc.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := analyze(t, &ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs")})
+			v := res.Obj("verdict")
+			named := v.Obj("faulting_process").Str("name") == "DisplayHost"
+			if named != tc.named || named && (v.Str("signature") != "render-watchdog" || v.Obj("faulting_process").Get("pid") != int64(777) ||
+				!strings.Contains(v.Str("summary"), fmt.Sprintf("app pid %d", tc.app))) {
+				t.Fatalf("verdict %s", domain.Marshal(v))
+			}
+			if !bytes.Contains(domain.Marshal(v), []byte("bootstrap-stage image pid=777")) {
+				t.Fatalf("the stage line is not cited: %s", domain.Marshal(v))
+			}
+			// D3: a line no record decided is named as the log's claim, in the summary and as app-writable evidence in the hints
+			claim := strings.Contains(v.Str("summary"), "the app can write such a line")
+			hints := domain.Marshal(res.Obj("hints"))
+			if claim == tc.named || claim && !bytes.Contains(hints, []byte(`"source":"stderr.log:2","trust":"app-writable"`)) {
+				t.Fatalf("the unrecorded line: %s %s", domain.Marshal(v), hints)
+			}
+			if older := strings.Contains(v.Str("summary"), "no host record for this run (older kit)"); claim && older != (tc.record == "" && !tc.fifo || tc.fifo ||
+				tc.mode != 0 || tc.link || tc.linkFile || tc.appRun != "" || strings.Contains(tc.record, `"pad"`) || strings.Contains(tc.record, "401.0")) {
+				t.Fatalf("the reason for no record: %s", v.Str("summary"))
 			}
 		})
 	}

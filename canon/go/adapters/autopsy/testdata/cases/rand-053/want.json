@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app aborted (SIGABRT) in 0x86769dea.",
+   "summary": "app aborted (SIGABRT) in 0x86769dea. A bootstrap-stage line (stdout.log:15) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 6,
     "name": "SIGABRT",
@@ -113,6 +113,11 @@
      "file": "stdout.log",
      "line": 19,
      "excerpt": "darling: unknown-syscall nr=99999 n=2 caller=libx+0x1"
+    },
+    {
+     "file": "stdout.log",
+     "line": 15,
+     "excerpt": "linux-display bootstrap-stage image pid=106 waited=106 status=0009 killed=0"
     }
    ]
   },
@@ -342,6 +347,20 @@
        "trust": "app-writable"
       }
      ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (stdout.log:15) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "stdout.log:15"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:15",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -358,7 +377,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in 0x86769dea.",
+  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in 0x86769dea. A bootstrap-stage line (stdout.log:15) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGABRT exit_code=134 process=app",
   "  #0        0x86769dea (raw)",
   "  #1        0x3267d7f1 (raw)",

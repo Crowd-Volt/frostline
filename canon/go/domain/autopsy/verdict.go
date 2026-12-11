@@ -9,12 +9,14 @@ import (
 
 // verdictInput is what the scan found, as the verdict reads it.
 type verdictInput struct {
+	unrecorded     *exitEvent // a failed bootstrap-stage line no host record decided, set by buildVerdict
 	syms           *symbolTable
 	ev             *evidence
 	sess           *Obj
 	timelineEnd    *Row
 	lastCall       *callTimeout
 	timelineRel    string
+	reaps          []StageReap
 	firstUI        bool
 	trustedControl bool
 }
@@ -241,6 +243,8 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			break
 		}
 	}
+	// SEC-2595 R2: DisplayHost's end from the runner's host record only (its newest generation, SEC-2595-delta D2)
+	reap, reapApp := renderWatchdog(in.reaps)
 
 	switch {
 	case len(ev.oomHits) > 0:
@@ -406,6 +410,19 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", int64(-2)), "exit_code", int64(137),
 			"faulting_process", processObj(watchdog.target, watchdog.targetPID, roleOf(watchdog.target)), "signature", "render-watchdog")
 
+	case reap != nil:
+		for _, se := range ev.stageExits {
+			if se.pid == reap.PID { // the stage's own line, beside the record: evidence, as the record decided
+				v.cite(se.file, se.line, se.excerpt)
+				break
+			}
+		}
+		v.cite("stage-reaps.json", 1, fmt.Sprintf("generation %d stage image pid=%d waited=%d status=%s killed=0 app=%d", reap.Generation, reap.PID,
+			reap.Waited, reap.Status, reapApp))
+		v.update("kind", "hang", "severity", "fatal", "summary", fmt.Sprintf("Render watchdog SIGKILL terminated DisplayHost (stage image pid %d, app pid %d).", reap.PID, reapApp),
+			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", nil), "exit_code", int64(137),
+			"faulting_process", processObj("DisplayHost", reap.PID, roleOf("DisplayHost")), "signature", "render-watchdog")
+
 	case len(ev.pidsHits) > 0 || len(ev.limitHits) > 0:
 		if len(ev.pidsHits) > 0 {
 			h := ev.pidsHits[0]
@@ -534,6 +551,15 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		line, _ := a.Get("line").(int64)
 		v.cite(a.Str("file"), int(line), firstTruthy(a.Get("excerpt"), a.Get("detail")))
 	}
+	if reap == nil {
+		// SEC-2595-delta D3: a failed bootstrap-stage line with no host record is shown as what it is, the app-writable log's claim,
+		// beside whatever the verdict is; it never becomes it
+		if se := unrecordedStage(ev); se != nil {
+			in.unrecorded = se
+			v.cite(se.file, se.line, se.excerpt)
+			v.verdict.Set("summary", v.verdict.Str("summary")+" "+unrecordedText(se, in.reaps))
+		}
+	}
 	v.verdict.Set("evidence", v.evidence)
 	return v.verdict, classifyHints(v.verdict, in, v.evidence)
 }
@@ -648,4 +674,30 @@ func (in *verdictInput) timeoutVerdict(v *verdictState) {
 		v.update("kind", "timeout", "severity", "fatal", "summary", "Run timed out / stalled: "+head(v.s.text(reason, -1), 140), "abort_reason", reason,
 			"faulting_process", app())
 	}
+}
+
+// unrecordedStage is the first bootstrap-stage line that says DisplayHost failed, when the runner's host record decided nothing.
+func unrecordedStage(ev *evidence) *exitEvent {
+	for _, se := range ev.stageExits {
+		if se.status.failed() {
+			return se
+		}
+	}
+	return nil
+}
+
+// unrecordedText says what an unrecorded stage line is: the app could have written it, and there is no record to check it against.
+func unrecordedText(se *exitEvent, reaps []StageReap) string {
+	how := "a failure"
+	if se.status.signame != "" {
+		how = se.status.signame
+	} else if se.status.exitCode != nil {
+		how = "exit code " + strconv.FormatInt(*se.status.exitCode, 10)
+	}
+	why := "there is no host record for this run (older kit)"
+	if len(reaps) > 0 {
+		why = "the host record does not say DisplayHost was killed"
+	}
+	return fmt.Sprintf("A bootstrap-stage line (%s:%d) says DisplayHost ended with %s; the app can write such a line and %s, so it is not the verdict.",
+		se.file, se.line, how, why)
 }

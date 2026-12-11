@@ -7,27 +7,19 @@
    "name": "run-001",
    "path": "@STATE@/run-001",
    "device": null,
-   "state": "crashed",
+   "state": "unknown",
    "app": null,
    "elapsed_ms": 0
   },
   "verdict": {
-   "kind": "crash",
-   "severity": "fatal",
-   "summary": "DisplayHost exited with SIGKILL.",
-   "signal": {
-    "number": 9,
-    "name": "SIGKILL",
-    "code": null
-   },
-   "exit_code": 137,
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts. A bootstrap-stage line (server.log:17) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+   "signal": null,
+   "exit_code": null,
    "fault_address": null,
-   "abort_reason": "DYLD (0x4)",
-   "faulting_process": {
-    "name": "DisplayHost",
-    "pid": 100,
-    "role": "daemon"
-   },
+   "abort_reason": null,
+   "faulting_process": null,
    "faulting_thread": null,
    "signature": null,
    "stack_frames": [],
@@ -36,11 +28,6 @@
      "file": "server.log",
      "line": 22,
      "excerpt": "darling: abort-reason kind=abort ns=6 code=0x4 flags=0x0 reason="
-    },
-    {
-     "file": "server.log",
-     "line": 17,
-     "excerpt": "linux-display bootstrap-stage image pid=100 waited=100 status=0009 killed=0"
     },
     {
      "file": "b.gdb",
@@ -61,6 +48,11 @@
      "file": "b.gdb",
      "line": 26,
      "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "file": "server.log",
+     "line": 17,
+     "excerpt": "linux-display bootstrap-stage image pid=100 waited=100 status=0009 killed=0"
     }
    ]
   },
@@ -542,29 +534,25 @@
    ]
   },
   "hints": {
-   "suspected_layer": "runtime",
-   "confidence": "medium",
-   "rationale": "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
    "next_actions": [
     {
-     "layer": "runtime",
-     "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
+     "layer": "unknown",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
      "evidence": [
       "server.log:22",
-      "server.log:17",
       "b.gdb:22",
       "b.gdb:23",
       "b.gdb:24",
-      "b.gdb:26"
+      "b.gdb:26",
+      "server.log:17"
      ],
      "evidence_sources": [
       {
        "source": "server.log:22",
-       "trust": "app-writable"
-      },
-      {
-       "source": "server.log:17",
        "trust": "app-writable"
       },
       {
@@ -581,6 +569,53 @@
       },
       {
        "source": "b.gdb:26",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:17",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 11 Mach/XPC miss(es) and 28 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline autopsy --json",
+     "evidence": [
+      "b.gdb:22",
+      "b.gdb:23",
+      "b.gdb:24",
+      "b.gdb:26"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:22",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:23",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:24",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:26",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (server.log:17) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "server.log:17"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:17",
        "trust": "app-writable"
       }
      ]
@@ -600,12 +635,12 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / runtime]: DisplayHost exited with SIGKILL.",
-  "  Death     signal=SIGKILL exit_code=137 process=DisplayHost",
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts. A bootstrap-stage line (server.log:17) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Anomalies 39 total (39 shown): mach_xpc_miss=11, enosys_syscall=28",
   "  UI        nodes=0 alerts=0 focused=none frames=1",
-  "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
-  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [server.log:22, server.log:17, b.gdb:22, b.gdb:23, b.gdb:24, b.gdb:26]",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [server.log:22, b.gdb:22, b.gdb:23, b.gdb:24, b.gdb:26, server.log:17]",
+  "  Next      Review 11 Mach/XPC miss(es) and 28 ENOSYS syscall(s) recorded before failure. [b.gdb:22, b.gdb:23, b.gdb:24, b.gdb:26]",
   "  Command   frostline autopsy --json"
  ]
 }

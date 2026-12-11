@@ -343,6 +343,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/device_procs_linux.go:cgroupPids",            // host: host cgroup.procs of those cgroups
 		"adapters/hostfacts/device_procs_linux.go:readCapped",            // host: a host cgroup or /proc file of a pid they list, capped
 		"adapters/hostfacts/device_procs_linux.go:bootTime",              // host: the kernel boot time in /proc/stat
+		"adapters/autopsy/engine_linux.go:readStageReaps",                // host: the runner's private control folder (0700, this user's, no link), its stage-reaps.json O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/hostfacts/lifecycle_host_linux.go:LaunchAlias",         // host: the core's own state folder entries
 		"adapters/hostfacts/lifecycle_host_linux.go:HostCPUs",            // host: the host cpuset and online CPU files
 		"adapters/hostfacts/lifecycle_host_linux.go:ReadForwards",        // host: the forward records of a device folder the core owns

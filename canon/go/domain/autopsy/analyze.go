@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,38 @@ type Source struct {
 	// Opened are evidence folders the caller has already pinned (an ended run's app log), read after Extra.
 	Opened  []Folder
 	Secrets [][]byte
+	// StageReaps are the runner's host record for the run's app (R/control/<app run>/stage-reaps.json), nil when the caller read none.
+	StageReaps []StageReap
+}
+
+// StageReap is one launch generation's row of the runner's host record: how its DisplayHost stage image ended, as its
+// stage one wrote it to a pipe neither DisplayHost nor the app ever held, and the app and stage pids the kernel placed below the
+// generation's leader. The app's stderr.log can hold any line; this record it cannot write.
+type StageReap struct {
+	Status       string // the wait status, hex
+	Apps, Stages []int64
+	PID, Waited  int64
+	Killed       int64 // 1: stage one sent the SIGKILL itself
+	Generation   int64
+	Reaped       bool // the row has its stage image's reap; a running generation's row has only its pids
+}
+
+// renderWatchdog is the row that says DisplayHost was ended by a SIGKILL its stage one did not send: the render watchdog's timer, or
+// any other SIGKILL from outside stage one, such as the kernel's OOM killer. Only the newest generation's row decides,
+// as it is how the run ended and as Python's reader takes the newest generation that ran the session's app; the app it names is one
+// the runner saw the kernel place in that generation, never a launch line the app could write. The reaped stage
+// must be one the runner saw as the app's kernel parent (F3). nil when that row says otherwise, or the generation has not ended.
+func renderWatchdog(reaps []StageReap) (row *StageReap, app int64) {
+	for i := range reaps {
+		if row == nil || reaps[i].Generation > row.Generation {
+			row = &reaps[i]
+		}
+	}
+	if row == nil || len(row.Apps) == 0 || !row.Reaped || row.PID != row.Waited || row.Killed != 0 || !slices.Contains(row.Stages, row.PID) ||
+		decodeWaitStatus(row.Status).signal != 9 {
+		return nil, 0
+	}
+	return row, row.Apps[len(row.Apps)-1]
 }
 
 // Options bound one analysis.
@@ -340,7 +373,7 @@ func Analyze(src *Source, opt Options) *Obj {
 
 	// Phase 6: the verdict and the layer
 	in := &verdictInput{syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
-		trustedControl: controller != nil}
+		trustedControl: controller != nil, reaps: src.StageReaps}
 	verdict, hints := buildVerdict(in, s)
 
 	// Phase 7: the UI at death and the last frames

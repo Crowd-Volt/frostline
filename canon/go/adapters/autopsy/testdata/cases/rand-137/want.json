@@ -18,7 +18,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "tccd crashed with SIGSEGV.",
+   "summary": "tccd crashed with SIGSEGV. A bootstrap-stage line (x.stacks:30) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 11,
     "name": "SIGSEGV",
@@ -64,6 +64,11 @@
      "file": "x.stacks",
      "line": 27,
      "excerpt": "darling: unknown-machdep-trap nr=530 n=1 caller=libx+0x1"
+    },
+    {
+     "file": "x.stacks",
+     "line": 30,
+     "excerpt": "linux-display bootstrap-stage image pid=102 waited=102 status=000b killed=0"
     }
    ]
   },
@@ -593,7 +598,8 @@
       "x.stacks:18",
       "x.stacks:19",
       "x.stacks:22",
-      "x.stacks:27"
+      "x.stacks:27",
+      "x.stacks:30"
      ],
      "evidence_sources": [
       {
@@ -614,6 +620,10 @@
       },
       {
        "source": "x.stacks:27",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:30",
        "trust": "app-writable"
       }
      ]
@@ -646,6 +656,20 @@
        "trust": "app-writable"
       }
      ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (x.stacks:30) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "x.stacks:30"
+     ],
+     "evidence_sources": [
+      {
+       "source": "x.stacks:30",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -662,11 +686,11 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / unknown]: tccd crashed with SIGSEGV.",
+  "Autopsy run-001 [crash / unknown]: tccd crashed with SIGSEGV. A bootstrap-stage line (x.stacks:30) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGSEGV exit_code=139 process=tccd",
   "  Anomalies 31 total (31 shown): mach_xpc_miss=10, enosys_syscall=1, limit_hit=20",
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [server.log:2, x.stacks:18, x.stacks:19, x.stacks:22, x.stacks:27]",
+  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [server.log:2, x.stacks:18, x.stacks:19, x.stacks:22, x.stacks:27, x.stacks:30]",
   "  Next      Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [x.stacks:9, x.stacks:13, x.stacks:19, x.stacks:27]",
   "  Command   frostline autopsy --json"
  ]

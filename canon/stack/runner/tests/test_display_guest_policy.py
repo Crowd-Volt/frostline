@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -29,6 +30,8 @@ long linux_display_clone_image(const char *, char *const *);
 int linux_display_wait_image(long, int);
 long linux_display_spawn_child(const char *, char *const *, const char *, int);
 long linux_display_nesting_audit(long, int *);
+int linux_display_stage_reap_take(void);
+void linux_display_stage_reap_drop(void);
 
 /* #1023 review E. "audit": the audit's answers for a nested guest, an exited one and a child cloned around clone_guest.
  * "watch-nested"/"watch-raw"/"watch-empty": the watcher a serving image starts when it spawns its app.
@@ -123,6 +126,28 @@ int main(int argc, char **argv) {
         int rc = linux_display_guest_policy(0);
         return rc ? rc : linux_display_wait_image(pid, 0);
     }
+    /* SEC-2571 N2. "reap-stage": stage one takes the stage-reap pipe, clones "reap-image" (which must hold neither the pipe nor
+     * its key, then dies as the render watchdog kills it) and records its reap. "reap-drop": any other image drops the pipe. */
+    if (!strcmp(argv[1], "reap-stage")) {
+        int rc = linux_display_stage_reap_take();
+        if (rc) return rc;
+        if (getenv("LINUX_DISPLAY_STAGE_REAP_FD")) return 77;
+        char *next[] = {argv[0], "reap-image", argv[2], NULL};
+        long pid = linux_display_clone_image(argv[0], next);
+        if (pid <= 0) return 74;
+        return linux_display_wait_image(pid, 0);
+    }
+    if (!strcmp(argv[1], "reap-image")) {
+        if (getenv("LINUX_DISPLAY_STAGE_REAP_FD")) return 78;
+        if (fcntl(atoi(argv[2]), F_GETFD) >= 0 || errno != EBADF) return 79;
+        raise(SIGKILL);
+        return 80;
+    }
+    if (!strcmp(argv[1], "reap-drop")) {
+        linux_display_stage_reap_drop();
+        if (getenv("LINUX_DISPLAY_STAGE_REAP_FD")) return 81;
+        return fcntl(atoi(argv[2]), F_GETFD) >= 0 || errno != EBADF ? 82 : 0;
+    }
     const char *policy = getenv("LINUX_DISPLAY_GUEST_POLICY_FD");
     if (!policy) return 75;
     int ruleset = atoi(policy);
@@ -139,6 +164,25 @@ int main(int argc, char **argv) {
     snprintf(fd, sizeof(fd), "%d", ruleset);
     char *guest[] = {argv[0], "guest", fd, NULL};
     return linux_display_argv(argv[0], guest, NULL);
+}
+'''
+
+
+# SEC-2595 F3: the device host's read of a stage-reap pipe, given the bytes on stdin (a pipe, as the device host's is)
+REAP_PARSE = r'''
+#include <stdio.h>
+long linux_display_stage_reap_drain(int, char *, unsigned long);
+int linux_display_stage_reap_parse(const char *, long, long *, long *, unsigned *, int *);
+int main(void) {
+    char rec[513];
+    long got = linux_display_stage_reap_drain(0, rec, sizeof(rec)), pid, waited;
+    unsigned status;
+    int killed;
+    if (got > 0 && got < (long)sizeof(rec) && !linux_display_stage_reap_parse(rec, got, &pid, &waited, &status, &killed))
+        printf("ok %ld %ld %x %d\n", pid, waited, status, killed);
+    else
+        printf("no\n");
+    return 0;
 }
 '''
 
@@ -172,6 +216,58 @@ class DisplayGuestPolicyTests(unittest.TestCase):
             return Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0] not in 'ZX'
         except (FileNotFoundError, ProcessLookupError):
             return False
+
+    def reap(self, mode, value=None):
+        r, w = os.pipe()
+        env = dict(os.environ, LINUX_DISPLAY_STAGE_REAP_FD=value or str(w))
+        try:
+            result = subprocess.run([str(self.provider), mode, str(w)], env=env, pass_fds=(w,), text=True,
+                                    capture_output=True, timeout=20)
+        finally:
+            os.close(w)
+        with os.fdopen(r, 'rb') as f:
+            return result, f.read(96).decode()
+
+    def test_stage_one_records_its_stage_images_reap_in_a_pipe_only_it_held(self):
+        # SEC-2571 N2: the record the device host forwards to the runner; the stage image (and so the app) never holds the pipe
+        result, record = self.reap('reap-stage')
+        self.assertEqual(result.returncode, 137, result.stderr)
+        m = re.fullmatch(r'([1-9][0-9]*) ([1-9][0-9]*) 9 0\n', record)
+        self.assertTrue(m and m[1] == m[2], record)
+        self.assertIn('linux-display bootstrap-stage image pid=%s waited=%s status=9 killed=0\n' % (m[1], m[1]), result.stderr)
+        result, record = self.reap('reap-stage', value='2')   # not a descriptor the starter could have passed
+        self.assertEqual((result.returncode, record), (96, ''))
+        self.assertIn('linux-display stage-reap rejected\n', result.stderr)
+        result, record = self.reap('reap-drop')
+        self.assertEqual((result.returncode, record), (0, ''), result.stderr)
+
+    def test_the_device_host_takes_one_canonical_reap_line_from_the_whole_pipe(self):
+        # SEC-2595 F3: what the device host forwards (launcher.c device_end_reply drains the pipe, then parses it here)
+        with tempfile.TemporaryDirectory() as work:
+            src, exe = Path(work) / 'parse.c', Path(work) / 'parse'
+            src.write_text(REAP_PARSE)
+            subprocess.run([CC, str(src), str(ROOT / 'runtime/arm-display/linux_child.c'), '-o', str(exe)],
+                           check=True, capture_output=True, timeout=30)
+            cases = [
+                (b'4242 4242 9 0\n', 'ok 4242 4242 9 0'),
+                (b'4242 -10 9 1\n', 'ok 4242 -10 9 1'),
+                (b'4242 0 8b00 0\n', 'ok 4242 0 8b00 0'),
+                (b'', 'no'),
+                (b'4242 4242 9 0', 'no'),
+                (b' ' * 81 + b'4242 4242 9 0\n', 'no'),
+                (b'+0004242 0004242 0x9 0\n', 'no'),
+                (b'4242 04242 9 0\n', 'no'),
+                (b'4242 -0 9 0\n', 'no'),
+                (b'4242 4242 9 0\n4242 4242 9 0\n', 'no'),
+                (b'4242 4242 9 2\n', 'no'),
+                (b'4242 4242 123456789 0\n', 'no'),
+                (b'12345678901 1 9 0\n', 'no'),
+                (b'4242 4242 9 0\n' * 40, 'no'),   # a stuffed pipe: the drain fills its 513 bytes
+            ]
+            for data, want in cases:
+                with self.subTest(data=data[:40]):
+                    result = subprocess.run([str(exe)], input=data, capture_output=True, timeout=10)
+                    self.assertEqual(result.stdout.decode().strip(), want, result.stderr)
 
     def test_a_reused_pid_does_not_hide_an_unconfined_child(self):
         unshare = [shutil.which('unshare') or 'unshare', '-Urpf', '--mount-proc']

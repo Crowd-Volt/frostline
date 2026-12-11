@@ -194,28 +194,55 @@ class AppExitReader(unittest.TestCase):
 
     def test_forged_receipts_read_as_autopsy_reads_them(self) -> None:
         # SEC-2578: the table Go's autopsy runs too (TestForgedReceiptsReadAsPythonReadsThem); stopped, continued and over-long
-        # statuses are no end, and none of them raises
+        # statuses are no end, and none of them raises. SEC-2595: a case's host record goes in a real control folder
+        import types
+
+        import frostline_config as FC
+
         table = (
             Path(__file__).resolve().parents[3]
             / "go/domain/autopsy/testdata/receipts/forged.json"
         )
         p = self.pid
+        state = Path(tempfile.mkdtemp(prefix="fl-reap-"))
+        self.addCleanup(_rmtree, state)
+        name = "20261211T010203Z-abcd"
+        named = self.d / name
+        named.mkdir()
+        (state / "control" / name).mkdir(parents=True, mode=0o700)
         for case in json.loads(table.read_text())["cases"]:
             lines = [
                 f"linux-display real-child pid={p} waited={p} status={st} mono_us={i}"
                 for i, st in enumerate(case.get("statuses", []))
             ] + [line.replace("{pid}", str(p)) for line in case.get("lines", [])]
-            (self.app_run / "stderr.log").write_bytes(
+            app_run = named if "record" in case else self.app_run
+            (app_run / "stderr.log").write_bytes(
                 "".join(line + "\n" for line in lines).encode()
             )
-            ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
+            (state / "control" / name / "stage-reaps.json").write_text(
+                json.dumps({"generations": case.get("record", [])}).replace(
+                    '"{pid}"', str(p)
+                )
+            )
+            with mock.patch.object(
+                FC, "resolve", return_value=types.SimpleNamespace(state=state)
+            ):
+                ev = FRU.app_exit(
+                    {**self.s, "app_run": str(app_run), "app_exit": {}},
+                    p,
+                    scrub=lambda b: b,
+                )
             self.assertEqual(
                 (
                     ev.get("exit_signal"),
                     ev.get("exit_status"),
                     ev.get("killed_by") == "render-watchdog",
                 ),
-                (case["signal"], case["exit"], case.get("stage_kill", False)),
+                (
+                    case["signal"],
+                    case["exit"],
+                    case.get("watchdog", False),
+                ),  # SEC-2571 N2: no stderr line names the watchdog, only the host record
                 case["name"],
             )
 
@@ -344,6 +371,115 @@ class AppExitReader(unittest.TestCase):
             )
         )
 
+    def test_the_watchdog_kill_comes_only_from_the_host_record(self) -> None:
+        # SEC-2571 N2: the app can write the `bootstrap-stage image` line itself; only the runner's record in the run's host-owned
+        # control folder (its stage one's reap, the apps the kernel placed in that generation) names the render watchdog
+        import types
+
+        import frostline_config as FC
+
+        p = self.pid
+        state = Path(tempfile.mkdtemp(prefix="fl-reap-"))
+        self.addCleanup(_rmtree, state)
+        name = "20261211T120000Z-abcd"
+        ctl = state / "control" / name
+        ctl.mkdir(parents=True)
+        os.chmod(ctl, 0o700)
+        app_run = self.d / name
+        app_run.mkdir()
+        (app_run / "stderr.log").write_text(
+            "linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0\n"
+        )
+        s = {**self.s, "app_run": str(app_run), "app_exit": {}}
+
+        def rows(*generations: dict) -> None:
+            (ctl / "stage-reaps.json").write_text(
+                json.dumps({"generations": list(generations)})
+            )
+
+        reap = {"pid": 7, "waited": 7, "status": "9", "killed": 0, "stages": [7]}
+        with mock.patch.object(
+            FC, "resolve", return_value=types.SimpleNamespace(state=state)
+        ):
+            self.assertNotIn(
+                "killed_by", FRU.app_exit(s, p)
+            )  # the app's line, no record
+            rows(dict(reap, generation=1, apps=[p + 1]))
+            self.assertNotIn(
+                "killed_by", FRU.app_exit(s, p)
+            )  # a generation that did not run this app
+            rows(
+                dict(reap, generation=1, apps=[p]),
+                dict(reap, generation=2, status="b", apps=[p + 1]),
+            )
+            self.assertEqual(FRU.app_exit(s, p).get("killed_by"), "render-watchdog")
+            # SEC-2595 F4: the newest generation that ran the pid decides, wherever its row is; one still running is no record yet
+            rows(
+                dict(reap, generation=2, apps=[p]),
+                dict(reap, generation=1, status="b", apps=[p]),
+            )
+            self.assertEqual(FRU.app_exit(s, p).get("killed_by"), "render-watchdog")
+            rows(
+                dict(reap, generation=1, apps=[p]),
+                {"generation": 2, "leader": 9, "apps": [p], "stages": []},
+            )
+            self.assertNotIn("killed_by", FRU.app_exit(s, p))
+            rows(dict(reap, generation=1, apps=[float(p)]))
+            self.assertNotIn(
+                "killed_by", FRU.app_exit(s, p)
+            )  # SEC-2595 F6: a float is not the runner's pid
+            rows(dict(reap, generation=1, status="b", apps=[p]))
+            ev = FRU.app_exit(s, p)
+            self.assertEqual(
+                ("killed_by" in ev, ev.get("killed_by")), (True, None)
+            )  # DisplayHost crashed itself
+            rows(dict(reap, generation=1, apps=[p]))
+            os.chmod(ctl, 0o755)
+            self.assertNotIn(
+                "killed_by", FRU.app_exit(s, p)
+            )  # not a private folder of this user
+            os.chmod(ctl, 0o700)
+            # SEC-2595 M7: a folder whose name is not a run name is no run's, whatever its control folder holds
+            other = state / "control" / self.app_run.name
+            other.mkdir(mode=0o700)
+            (other / "stage-reaps.json").write_text(
+                json.dumps({"generations": [dict(reap, generation=1, apps=[p])]})
+            )
+            self.assertIsNone(FRU.stage_reap(self.app_run, p))
+            self.assertIsNone(FRU.stage_reap(self.d / "20261211T120000Z-abce", p))
+            (ctl / "stage-reaps.json").rename(ctl / "elsewhere.json")
+            (ctl / "stage-reaps.json").symlink_to(ctl / "elsewhere.json")
+            self.assertNotIn(
+                "killed_by", FRU.app_exit(s, p)
+            )  # a link is not the runner's record
+            (ctl / "stage-reaps.json").unlink()
+            os.mkfifo(ctl / "stage-reaps.json")
+            self.assertIsNone(FRU.stage_reap(app_run, p))  # F6: a FIFO never blocks
+            (ctl / "stage-reaps.json").unlink()
+            (ctl / "stage-reaps.json").write_text("[" * 100000)
+            self.assertIsNone(FRU.stage_reap(app_run, p))  # F6: deep nesting
+            # SEC-2595 M4: a linked control folder is not the runner's
+            (ctl / "stage-reaps.json").unlink()
+            os.rename(ctl, state / "control" / "real")
+            rows_dir = state / "control" / "real"
+            (rows_dir / "stage-reaps.json").write_text(
+                json.dumps({"generations": [dict(reap, generation=1, apps=[p])]})
+            )
+            ctl.symlink_to(rows_dir)
+            self.assertIsNone(FRU.stage_reap(app_run, p))
+
+    def test_the_watchdog_budget_is_the_recorded_stages(self) -> None:
+        # SEC-2595 M13: the budget shown is the one before the line of the stage the host record names, not a later kill's line
+        raw = (
+            b"linux-display render-watchdog budget=40s base=25s stall=10%\n"
+            b"linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0\n"
+            b"linux-display render-watchdog budget=90s base=25s stall=80%\n"
+            b"linux-display bootstrap-stage image pid=8 waited=8 status=9 killed=0\n"
+        )
+        self.assertEqual((FRU.watchdog_kill(raw, 7) or {}).get("budget_s"), 40)
+        self.assertEqual((FRU.watchdog_kill(raw, 8) or {}).get("budget_s"), 90)
+        self.assertIsNone(FRU.watchdog_kill(raw, 9))
+
     def test_a_watchdog_line_keeps_the_abort_beside_it(self) -> None:
         # SEC-2571 N2: the watchdog's line is in the app's own log, so the app could write it; its abort reason is kept with it
         p = self.pid
@@ -352,7 +488,16 @@ class AppExitReader(unittest.TestCase):
             f"frostline-abort pid={p} caller=x frames=x mono_us=2\n"
             "linux-display bootstrap-stage image pid=7 waited=7 status=9 killed=0 mono_us=3\n"
         )
-        ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
+        record = {
+            "pid": 7,
+            "waited": 7,
+            "status": "9",
+            "killed": 0,
+            "apps": [p],
+            "stages": [7],
+        }
+        with mock.patch.object(FRU, "stage_reap", return_value=record):
+            ev = FRU.app_exit({**self.s, "app_exit": {}}, p, scrub=lambda b: b)
         self.assertEqual(
             (ev["killed_by"], ev["abort_reason"]),
             ("render-watchdog", "Fatal error: the real reason"),

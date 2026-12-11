@@ -7,37 +7,23 @@
    "name": "run-001",
    "path": "@STATE@/run-001",
    "device": null,
-   "state": "crashed",
+   "state": "unknown",
    "app": null,
    "elapsed_ms": 0
   },
   "verdict": {
-   "kind": "crash",
-   "severity": "fatal",
-   "summary": "DisplayHost exited with SIGSEGV.",
-   "signal": {
-    "number": 11,
-    "name": "SIGSEGV",
-    "code": null
-   },
-   "exit_code": 139,
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
    "fault_address": null,
    "abort_reason": null,
-   "faulting_process": {
-    "name": "DisplayHost",
-    "pid": 102,
-    "role": "daemon"
-   },
+   "faulting_process": null,
    "faulting_thread": null,
    "signature": null,
    "stack_frames": [],
-   "evidence": [
-    {
-     "file": "stderr.log",
-     "line": 2,
-     "excerpt": "linux-display bootstrap-stage image pid=102 waited=102 status=000b killed=1"
-    }
-   ]
+   "evidence": []
   },
   "anomalies": {
    "total_seen": 0,
@@ -65,21 +51,14 @@
   "hints": {
    "suspected_layer": "unknown",
    "confidence": "low",
-   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
    "next_actions": [
     {
      "layer": "unknown",
-     "action": "Reproduce the crash and read the run's native logs for the faulting frame.",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
-     "evidence": [
-      "stderr.log:2"
-     ],
-     "evidence_sources": [
-      {
-       "source": "stderr.log:2",
-       "trust": "app-writable"
-      }
-     ]
+     "evidence": [],
+     "evidence_sources": []
     }
    ]
   },
@@ -96,11 +75,10 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / unknown]: DisplayHost exited with SIGSEGV.",
-  "  Death     signal=SIGSEGV exit_code=139 process=DisplayHost",
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
   "  Anomalies 0 total (0 shown): none",
-  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [stderr.log:2]",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
   "  Command   frostline autopsy --json"
  ]
 }

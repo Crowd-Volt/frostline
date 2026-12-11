@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "app crashed with signal at libsystem_kernel.dylib+0x3967.",
+   "summary": "app crashed with signal at libsystem_kernel.dylib+0x3967. A bootstrap-stage line (stderr.log:37) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -71,6 +71,11 @@
      "file": "stderr.log",
      "line": 68,
      "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "file": "stderr.log",
+     "line": 37,
+     "excerpt": "linux-display bootstrap-stage image pid=103 waited=103 status=0009 killed=0"
     }
    ]
   },
@@ -577,6 +582,20 @@
        "trust": "app-writable"
       }
      ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (stderr.log:37) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "stderr.log:37"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:37",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -593,12 +612,13 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / runtime]: app crashed with signal at libsystem_kernel.dylib+0x3967.",
+  "Autopsy run-001 [crash / runtime]: app crashed with signal at libsystem_kernel.dylib+0x3967. A bootstrap-stage line (stderr.log:37) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  #0        libsystem_kernel.dylib+0x3967 (native-fault-symbol)",
   "  Anomalies 30 total (30 shown): mach_xpc_miss=26, enosys_syscall=3, limit_hit=1",
   "  UI        nodes=7 alerts=5 focused=L1 frames=1",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (unsymbolized).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:4, stderr.log:4, stderr.log:62, stderr.log:63, stderr.log:65, stderr.log:68]",
+  "  Next      A bootstrap-stage line (stderr.log:37) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict. [stderr.log:37]",
   "  Command   frostline autopsy --json"
  ]
 }

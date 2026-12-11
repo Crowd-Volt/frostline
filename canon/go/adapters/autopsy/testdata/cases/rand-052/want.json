@@ -18,7 +18,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app exited with SIGABRT.",
+   "summary": "app exited with SIGABRT. A bootstrap-stage line (run-sh.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 6,
     "name": "SIGABRT",
@@ -60,6 +60,11 @@
      "file": "run-sh.log",
      "line": 8,
      "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=lsd value=26 limit=67 real=unbounded action=hit n=2 t_us=5"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 4,
+     "excerpt": "linux-display bootstrap-stage image pid=109 waited=109 status=0009 killed=0"
     }
    ]
   },
@@ -166,7 +171,8 @@
       "run-sh.log:2",
       "run-sh.log:5",
       "run-sh.log:7",
-      "run-sh.log:8"
+      "run-sh.log:8",
+      "run-sh.log:4"
      ],
      "evidence_sources": [
       {
@@ -188,6 +194,24 @@
       {
        "source": "run-sh.log:8",
        "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:4",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (run-sh.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "run-sh.log:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:4",
+       "trust": "app-writable"
       }
      ]
     }
@@ -206,11 +230,12 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [abort / runtime]: app exited with SIGABRT.",
+  "Autopsy run-001 [abort / runtime]: app exited with SIGABRT. A bootstrap-stage line (run-sh.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGABRT exit_code=134 process=app",
   "  Anomalies 4 total (4 shown): enosys_syscall=1, limit_hit=3",
   "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
-  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [run-sh.log:1, run-sh.log:2, run-sh.log:5, run-sh.log:7, run-sh.log:8]",
+  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [run-sh.log:1, run-sh.log:2, run-sh.log:5, run-sh.log:7, run-sh.log:8, run-sh.log:4]",
+  "  Next      A bootstrap-stage line (run-sh.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict. [run-sh.log:4]",
   "  Command   frostline autopsy --json"
  ]
 }

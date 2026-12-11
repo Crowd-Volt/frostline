@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app crashed with SIGABRT at 0xaf1918a5.",
+   "summary": "app crashed with SIGABRT at 0xaf1918a5. A bootstrap-stage line (b.gdb:2) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 6,
     "name": "SIGABRT",
@@ -89,6 +89,11 @@
      "file": "b.gdb",
      "line": 31,
      "excerpt": "bootstrap_look_up of com.apple.mobile.keybagd failed with 1102"
+    },
+    {
+     "file": "b.gdb",
+     "line": 2,
+     "excerpt": "linux-display bootstrap-stage image pid=100 waited=100 status=000b killed=0"
     }
    ]
   },
@@ -343,6 +348,20 @@
        "trust": "app-writable"
       }
      ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (b.gdb:2) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "b.gdb:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:2",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -359,7 +378,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app crashed with SIGABRT at 0xaf1918a5.",
+  "Autopsy run-001 [abort / app]: app crashed with SIGABRT at 0xaf1918a5. A bootstrap-stage line (b.gdb:2) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGABRT exit_code=134 process=app",
   "  #0        0xaf1918a5 (raw)",
   "  #1        0x8db5bcfd (raw)",

@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "darlingserver aborted (SIGABRT) in DemoApp+0x2136e.",
+   "summary": "darlingserver aborted (SIGABRT) in DemoApp+0x2136e. A bootstrap-stage line (server.log:6) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": {
     "number": 6,
     "name": "SIGABRT",
@@ -89,6 +89,11 @@
      "file": "server.log",
      "line": 23,
      "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=107 n=3"
+    },
+    {
+     "file": "server.log",
+     "line": 6,
+     "excerpt": "linux-display bootstrap-stage image pid=104 waited=104 status=000b killed=0"
     }
    ]
   },
@@ -204,6 +209,20 @@
        "trust": "app-writable"
       }
      ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (server.log:6) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "server.log:6"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:6",
+       "trust": "app-writable"
+      }
+     ]
     }
    ]
   },
@@ -220,7 +239,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: darlingserver aborted (SIGABRT) in DemoApp+0x2136e.",
+  "Autopsy run-001 [abort / app]: darlingserver aborted (SIGABRT) in DemoApp+0x2136e. A bootstrap-stage line (server.log:6) says DisplayHost ended with SIGSEGV; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  Death     signal=SIGABRT exit_code=134 process=darlingserver",
   "  #0        DemoApp+0x2136e (native-fault-symbol)",
   "  #1        x (raw)",

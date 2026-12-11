@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "app crashed with signal at libsystem_kernel.dylib+0x303c7.",
+   "summary": "app crashed with signal at libsystem_kernel.dylib+0x303c7. A bootstrap-stage line (stdout.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -51,6 +51,11 @@
      "file": "stdout.log",
      "line": 2,
      "excerpt": "libsystem_kernel.dylib"
+    },
+    {
+     "file": "stdout.log",
+     "line": 4,
+     "excerpt": "linux-display bootstrap-stage image pid=109 waited=109 status=0009 killed=0"
     }
    ]
   },
@@ -96,7 +101,8 @@
      "command": "frostline autopsy --json",
      "evidence": [
       "stdout.log:2",
-      "stdout.log:2"
+      "stdout.log:2",
+      "stdout.log:4"
      ],
      "evidence_sources": [
       {
@@ -105,6 +111,24 @@
       },
       {
        "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:4",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "A bootstrap-stage line (stdout.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
+     "command": "frostline logs --run last --native --grep bootstrap-stage",
+     "evidence": [
+      "stdout.log:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:4",
        "trust": "app-writable"
       }
      ]
@@ -124,12 +148,13 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / runtime]: app crashed with signal at libsystem_kernel.dylib+0x303c7.",
+  "Autopsy run-001 [crash / runtime]: app crashed with signal at libsystem_kernel.dylib+0x303c7. A bootstrap-stage line (stdout.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict.",
   "  #0        libsystem_kernel.dylib+0x303c7 (native-fault-symbol)",
   "  Anomalies 0 total (0 shown): none",
   "  UI        nodes=0 alerts=0 focused=none frames=1",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (unsymbolized).",
-  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stdout.log:2, stdout.log:2]",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stdout.log:2, stdout.log:2, stdout.log:4]",
+  "  Next      A bootstrap-stage line (stdout.log:4) says DisplayHost ended with SIGKILL; the app can write such a line and there is no host record for this run (older kit), so it is not the verdict. [stdout.log:4]",
   "  Command   frostline autopsy --json"
  ]
 }
