@@ -133,8 +133,9 @@ class StopBackgroundJob(unittest.TestCase):
         return subprocess.run([sys.executable, '-I', '-c', code, str(h), ME], capture_output=True, text=True, timeout=20)
 
     def codes(self):
-        import frostline_update as U
-        return {'install.sh': stop_py_install(), 'frostline_update': U.STOP_BG_PY}
+        """The stop script, run once: frostline_update's rollback copy is the same text (test_the_rollback_copy_is_the_installers_script),
+        and running both doubled every test here (the SIGTERM grace alone is 10 s a run)."""
+        return {'install.sh': stop_py_install()}
 
     def test_the_rollback_copy_is_the_installers_script(self) -> None:
         import frostline_update as U
@@ -230,7 +231,7 @@ class StopBackgroundJob(unittest.TestCase):
     def test_upgrade_does_not_clear_cache_state_while_the_lock_is_held(self) -> None:
         record = self.t / 'bgcache.json'
         record.write_text('{}')
-        for name, code in self.codes().items():   # the installer and the rollback copy
+        for name, code in self.codes().items():
             with (self.t / 'bgcache.lock').open('w') as lock, self.subTest(name):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 with subprocess.Popen([sys.executable, str(self.fake), '_cache-build']) as worker:
