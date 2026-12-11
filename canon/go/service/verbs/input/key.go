@@ -36,6 +36,8 @@ type keyCall struct { //nolint:govet // read order
 	back bool
 	// dismiss is `key dismiss`: the software keyboard hidden through the app's observer.
 	dismiss bool
+	// allowOccluded is --allow-occluded: back taps its preferred control even when the hit test says it is covered.
+	allowOccluded bool
 }
 
 func parseKey(call *service.Request) (keyCall, error) {
@@ -43,7 +45,7 @@ func parseKey(call *service.Request) (keyCall, error) {
 	if !ok {
 		return keyCall{}, &model.InvalidValue{Field: "key arguments"}
 	}
-	if err := supported("key", call.Args.Flags(), "--count", "--hold-ms", "--down", "--up", "--timeline"); err != nil {
+	if err := supported("key", call.Args.Flags(), "--count", "--hold-ms", "--down", "--up", "--timeline", "--allow-occluded"); err != nil {
 		return keyCall{}, err
 	}
 	out := keyCall{args: args, count: 1, down: set(args.Down), up: set(args.Up), options: common{
@@ -57,6 +59,10 @@ func parseKey(call *service.Request) (keyCall, error) {
 	}
 	if args.Count != nil {
 		out.count = *args.Count
+	}
+	out.allowOccluded = set(args.AllowOccluded)
+	if out.allowOccluded && (out.timeline != "" || !strings.EqualFold(out.name, "back")) {
+		return out, refusal("", "--allow-occluded goes with key back")
 	}
 	if out.timeline != "" {
 		if out.name != "" || out.down || out.up {
@@ -308,7 +314,7 @@ func (h *Key) Handle(ctx context.Context, request Request) (Reply, error) {
 		return Reply{}, err
 	}
 	if parsed.back {
-		return h.verbs.Back().handle(ctx, request, parsed.options)
+		return h.verbs.Back().handle(ctx, request, parsed.options, parsed.allowOccluded)
 	}
 	if parsed.dismiss {
 		return h.verbs.dismiss(ctx, request, parsed.options)

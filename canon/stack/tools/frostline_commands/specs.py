@@ -974,6 +974,12 @@ class KeyArgs:
         action="store_true",
         help="answer once the key is delivered; the next call on the device waits for the screen to settle",
     )
+    allow_occluded: bool = flag(
+        False,
+        "--allow-occluded",
+        action="store_true",
+        help='with back: when the app\'s hit test says every back control is covered (a false "occluded"), tap the first one anyway; a control a touch reaches is tapped as usual; the reply says what covered it',
+    )
 
 
 KEY = Command[KeyArgs, Host, Result](

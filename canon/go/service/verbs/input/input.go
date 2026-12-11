@@ -227,6 +227,7 @@ func (v *Verbs) poll(ctx context.Context, obs ports.Observer, d time.Duration) {
 // delivery is a plan that may have reached the device: its failure is not "nothing was sent".
 type delivery struct {
 	err     error
+	fields  map[string]any // added to the failure's reply as they are (back's forced tap)
 	device  model.HostDurationNS
 	started bool
 }
@@ -259,7 +260,7 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 			out = stayed.outcome(call, request.Start)
 			out.DeviceNS = int64(reply.DeviceNS)
 		case errors.As(err, &sent):
-			out = writeTapFailure(call, request.Start, sent.err)
+			out = writeTapFailureWith(call, request.Start, sent.err, sent.fields)
 			out.Started, out.DeviceNS = sent.started, int64(sent.device)
 		case err != nil:
 			out = writeTapFailure(call, request.Start, err)

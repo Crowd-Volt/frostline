@@ -66,6 +66,8 @@ const (
 	nothingBackNext  = "frostline look   (what is on this screen)"
 	backTimeoutNext  = "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
 	backCoveredNext  = "frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"
+	// backForceNext is the CLI's way past a false "occluded"; Code Mode's d.key has no such option, so its callers never see it.
+	backForceNext = "; key back --allow-occluded if nothing covers it"
 )
 
 type backTap struct { //nolint:govet // wire key order
@@ -89,6 +91,9 @@ type backReply struct { //nolint:govet // wire key order
 	Inputs    int          `json:"navigation_inputs"`
 	BackS     json.Number  `json:"back_s"`
 	Plan      model.PlanID `json:"plan"`
+	// AllowOccluded and CoveredBy are a step taken with --allow-occluded, and what the hit test said covers the control it tapped.
+	AllowOccluded bool       `json:"allow_occluded,omitempty"`
+	CoveredBy     []receiver `json:"covered_by,omitempty"`
 	*backTap
 	*backDrag
 	SettledS *json.Number `json:"settled_s,omitempty"`
@@ -251,18 +256,42 @@ func rawIndex(screen *ports.Screen, k int) int {
 	return -1
 }
 
-// coveredBack refuses a step back whose every back control is covered: nothing is sent.
-func coveredBack(screen *ports.Screen, cover *backCover) *backFailure {
+// coveredBack refuses a step back whose every back control is covered: nothing is sent. cli says the caller has the
+// --allow-occluded flag (Code Mode and MCP callers do not).
+func coveredBack(screen *ports.Screen, cover *backCover, cli bool) *backFailure {
 	node := &screen.Locator[cover.choice.Index]
 	name := nodeLabel(node)
-	by := cover.by.Class
-	if cover.by.Label != "" {
-		by += " " + observe.PyRepr(cover.by.Label)
+	by := coverName(cover.by)
+	next := backCoveredNext
+	if cli {
+		next += backForceNext
 	}
-	return &backFailure{kind: "occluded", class: service.ClassFailed, next: backCoveredNext,
+	return &backFailure{kind: "occluded", class: service.ClassFailed, next: next,
 		message: fmt.Sprintf("the back control %s is covered by %s, so a tap there would not reach it; nothing was sent", observe.PyRepr(name), by),
 		extra: map[string]any{"how": string(cover.choice.Kind), "label": optional(name), "cls": optional(node.Class),
 			"covered_by": []receiver{cover.by}, "navigation_inputs": 0}}
+}
+
+// coverName is the view that takes a touch, as a message names it: its class, and its label when it has one.
+func coverName(by receiver) string {
+	if by.Label != "" {
+		return by.Class + " " + observe.PyRepr(by.Label)
+	}
+	return by.Class
+}
+
+// forced marks a failure after a tap --allow-occluded sent through a cover: the reply still says the flag was used and what
+// the hit test said covered the control.
+func forced(err error, cover *backCover) error {
+	var failed *backFailure
+	if cover == nil || !errors.As(err, &failed) {
+		return err
+	}
+	if failed.extra == nil {
+		failed.extra = map[string]any{}
+	}
+	failed.extra["allow_occluded"], failed.extra["covered_by"] = true, []receiver{cover.by}
+	return err
 }
 
 func nodeLabel(node *locator.Node) string {
@@ -411,8 +440,9 @@ func (v *Verbs) nudge(ctx context.Context, o *opened, width int64) (model.HostDu
 	return out.deviceNS, err
 }
 
-// handle sends one step back and answers when the app shows another screen. options are the `key back` call's.
-func (h *Back) handle(ctx context.Context, request Request, options common) (Reply, error) {
+// handle sends one step back and answers when the app shows another screen. options are the `key back` call's; force is
+// --allow-occluded.
+func (h *Back) handle(ctx context.Context, request Request, options common, force bool) (Reply, error) {
 	options.noSettle = false // back judges the screen it lands on itself
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
@@ -420,7 +450,7 @@ func (h *Back) handle(ctx context.Context, request Request, options common) (Rep
 	if err != nil || early != nil {
 		return Reply{Early: early}, err
 	}
-	return h.run(ctx, &o)
+	return h.run(ctx, &o, force)
 }
 
 // readFailed is a read of the screen that did not answer: an app that exited says so.
@@ -437,7 +467,7 @@ func readFailed(ctx context.Context, o *opened, err error, sent bool) (Reply, er
 	return Reply{}, unreadBack(err, sent)
 }
 
-func (h *Back) run(ctx context.Context, o *opened) (Reply, error) {
+func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	call := o.request.Call
 	if o.device.Held != nil {
 		return Reply{}, refusal(`frostline frame resume`,
@@ -456,9 +486,12 @@ func (h *Back) run(ctx context.Context, o *opened) (Reply, error) {
 		return readFailed(ctx, o, err, false)
 	}
 	choice, covered := reachBack(ctx, obs, &before)
-	if covered != nil {
+	if covered != nil && !force {
 		call.Stages.Add("back_read", time.Since(mark))
-		return Reply{}, coveredBack(&before, covered)
+		return Reply{}, coveredBack(&before, covered, call.Origin != wire.OriginCodeMode && call.Origin != wire.OriginMCP)
+	}
+	if covered != nil { // --allow-occluded and no control a touch reaches: the first one, whatever the hit test says
+		choice = &covered.choice
 	}
 	aim, err := aimBack(&before, choice)
 	if err != nil {
@@ -491,6 +524,13 @@ func (h *Back) run(ctx context.Context, o *opened) (Reply, error) {
 				if errors.As(nudgeErr, &delivered) {
 					delivered.started = true // the step back itself was delivered
 				}
+				if covered != nil { // a forced tap: the failure keeps its own classification and says the tap was forced
+					if delivered == nil {
+						delivered = &delivery{err: nudgeErr, started: true}
+						nudgeErr = delivered
+					}
+					delivered.fields = map[string]any{"allow_occluded": true, "covered_by": []receiver{covered.by}}
+				}
 				return Reply{DeviceNS: device}, nudgeErr
 			}
 			nudged = true
@@ -500,10 +540,14 @@ func (h *Back) run(ctx context.Context, o *opened) (Reply, error) {
 		looks += more
 	}
 	if err != nil {
-		return readFailed(ctx, o, err, true)
+		out, failed := readFailed(ctx, o, err, true)
+		return out, forced(failed, covered)
 	}
 	reply := &backReply{OK: by != "", How: aim.how, ChangedBy: optional(by), Navigated: by != "", Inputs: 1, Plan: sent.plan,
 		BackS: seconds(time.Since(began)), backTap: aim.tap, backDrag: aim.drag}
+	if covered != nil { // the flag was used: the tap went through a cover
+		reply.AllowOccluded, reply.CoveredBy = true, []receiver{covered.by}
+	}
 	if nudged {
 		reply.How += "+nudge"
 	}
@@ -522,10 +566,18 @@ func (h *Back) run(ctx context.Context, o *opened) (Reply, error) {
 	call.Stages.Add("back_wait", time.Since(mark))
 	reply.Share = number(math.RoundToEven(step.share*1000) / 1000)
 	if by == "" {
-		return Reply{DeviceNS: device}, didNotNavigate(reply, step.share, aim.how)
+		failed := didNotNavigate(reply, step.share, aim.how)
+		if covered != nil { // the hit test was right after all
+			failed.message += "; the hit test had said " + coverName(covered.by) + " covers the back control"
+		}
+		return Reply{DeviceNS: device}, failed
 	}
 	reply.Watched = sent.watched
-	out := Reply{Body: reply, Watched: sent.watched, DeviceNS: device, Text: "✓ Went back"}
+	text := "✓ Went back"
+	if covered != nil {
+		text += " (tapped through " + coverName(covered.by) + ", --allow-occluded)"
+	}
+	out := Reply{Body: reply, Watched: sent.watched, DeviceNS: device, Text: text}
 	if err := o.strictly(&sent, map[string]any{}); err != nil {
 		return out, err
 	}

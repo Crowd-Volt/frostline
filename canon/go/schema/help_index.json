@@ -131,6 +131,7 @@
     "doctor --requires": "check these iOS capabilities instead (push,keychain,...); exit 12 if one is unsupported",
     "key name": "a key or chord: return, escape, ctrl+left, f1, a-z...; back goes back; dismiss hides the keyboard",
     "key --no-settle": "return once delivered (the next call waits)",
+    "key --allow-occluded": "with back: tap a covered back control anyway",
     "tap --text": "tap this visible text (a label, else OCR)",
     "tap --index": "which match, when several show it (0 = first)",
     "tap --wait": "keep looking for the label up to SECONDS app seconds",

@@ -97,6 +97,11 @@ type box struct { //nolint:govet // read order
 	// and kept in tails, to be run by the test.
 	track bool
 	tails []func(context.Context) *service.Tail
+	// human asks for the text reply instead of JSON, and origin is where the call came from (the CLI when empty).
+	human  bool
+	origin wire.Origin
+	// nudgeErr is what the device answers the second input with (back's status-bar nudge).
+	nudgeErr error
 }
 
 func newBox(t *testing.T) *box {
@@ -152,7 +157,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	nudged := delivered
 	second := receipt
 	second.RequestID = model.RequestID(id + ".nudge")
-	nudged.Receipt = model.QueuedReceipt(second)
+	nudged.Receipt, nudged.Err = model.QueuedReceipt(second), b.nudgeErr
 	still := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
 	var device ports.Device = still
 	if b.labels != nil {
@@ -243,12 +248,18 @@ func (b *box) run(id string, argv ...string) *answer {
 	if served == nil {
 		served = verbs.Serve(handler)
 	}
-	reply, _ := served(t.Context(), &service.Request{Verb: wire.VerbName(argv[0]), Args: args, InputFile: b.gesture,
-		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin,
-		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker()})
+	output := wire.OutputJSON
+	if b.human {
+		output = wire.OutputHuman
+	}
+	call := &service.Request{Verb: wire.VerbName(argv[0]), Args: args, InputFile: b.gesture,
+		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: output, RequestID: model.RequestID(id), Stdin: stdin,
+		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker()}
+	call.Origin = b.origin
+	reply, _ := served(t.Context(), call)
 	out := &answer{outcome: reply}
 	out.raw = strings.TrimSpace(stdout.String())
-	if out.raw == "" && out.outcome.Err != nil {
+	if out.raw == "" && out.outcome.Err != nil || b.human {
 		return out // a failure the handler leaves to the pipeline, which prints its one JSON answer (service/pipeline.go answer)
 	}
 	if err := json.Unmarshal([]byte(out.raw), &out.reply); err != nil {

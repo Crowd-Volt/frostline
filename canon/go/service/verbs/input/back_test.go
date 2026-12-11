@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/api/wire"
 	"frostline/domain/gesture"
 	"frostline/domain/locator"
 	"frostline/domain/model"
@@ -314,8 +315,154 @@ func TestABackControlUnderASheetSendsNothingAndNamesTheSheet(t *testing.T) {
 		`"label":"Go back"`, `"cls":"RCTViewComponentView"`,
 		`"covered_by":[{"cls":"RCTViewComponentView","frame":[0,0,402,874],"label":"checkout-sheet-surface"}]`,
 		`"message":"the back control 'Go back' is covered by RCTViewComponentView 'checkout-sheet-surface', so a tap there would not reach it; nothing was sent"`,
-		`"next":"frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"`} {
+		`"next":"frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down; ` +
+			`key back --allow-occluded if nothing covers it"`} {
 		has(t, got, want)
+	}
+}
+
+// --allow-occluded is the way past a false "occluded": with every back control covered, back taps its first choice whatever the
+// hit test says, and the reply (JSON and text) says the flag was used and what the hit test named.
+func TestAllowOccludedTapsTheFirstBackControlWhenEveryOneIsCovered(t *testing.T) {
+	b := newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{checkoutScreen(), generalScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
+	got := b.run("one", "key", "back", "--allow-occluded")
+	if got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
+	}
+	for _, want := range []string{`"allow_occluded":true`, `"tap":[38,92],"label":"Go back"`,
+		`"covered_by":[{"cls":"RCTViewComponentView","frame":[0,0,402,874],"label":"checkout-sheet-surface"}]`} {
+		has(t, got, want)
+	}
+	if points := strings.Join(b.points(0), " "); points != "1@38,92 3@38,92" {
+		t.Fatalf("sent %s", points)
+	}
+	text := newBox(t)
+	text.human = true
+	text.app = &appScreen{screens: [][]locator.Node{checkoutScreen(), generalScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
+	if got := text.run("two", "key", "back", "--allow-occluded"); got.raw !=
+		"✓ Went back (tapped through RCTViewComponentView 'checkout-sheet-surface', --allow-occluded)" {
+		t.Fatalf("text reply %q", got.raw)
+	}
+}
+
+// With several back controls covered, the refusal names the first one's cover and --allow-occluded taps the first one, as the
+// help says: "Go back" (38,92), not the sheet-covered "Back" after it.
+func TestEveryBackControlCoveredMeansTheFirstOne(t *testing.T) {
+	covered := map[string]ports.Hit{"Go back": underSheet(), "Back": underSheet()}
+	refused := newBox(t)
+	refused.app = &appScreen{screens: [][]locator.Node{append(checkoutScreen(), named("Back", 60, 500, true))}, covered: covered}
+	got := refused.run("one", "key", "back")
+	has(t, got, `"error":"occluded"`)
+	has(t, got, `"label":"Go back"`)
+	forced := newBox(t)
+	forced.app = &appScreen{screens: [][]locator.Node{append(checkoutScreen(), named("Back", 60, 500, true)), generalScreen()}, covered: covered}
+	got = forced.run("two", "key", "back", "--allow-occluded")
+	if got.outcome.Code != 0 || len(forced.sent) != 1 {
+		t.Fatalf("%+v %s", got.outcome, got.raw)
+	}
+	has(t, got, `"tap":[38,92],"label":"Go back"`)
+	if points := strings.Join(forced.points(0), " "); points != "1@38,92 3@38,92" {
+		t.Fatalf("sent %s", points)
+	}
+}
+
+// An agent that passes --allow-occluded every time never turns a working back into a timeout: a back control a touch reaches is
+// tapped exactly as without the flag (here the sheet's own Back, not the covered "Go back"), and no cover is named.
+func TestAllowOccludedTapsAReachableControlAsWithoutTheFlag(t *testing.T) {
+	for name, argv := range map[string][]string{"plain": {"key", "back"}, "flag": {"key", "back", "--allow-occluded"}} {
+		b := newBox(t)
+		b.app = &appScreen{screens: [][]locator.Node{append(checkoutScreen(), named("Back", 60, 500, true)), generalScreen()},
+			covered: map[string]ports.Hit{"Go back": underSheet()}}
+		got := b.run("one", argv...)
+		if got.outcome.Code != 0 || len(b.sent) != 1 || strings.Contains(got.raw, "covered_by") || strings.Contains(got.raw, "allow_occluded") {
+			t.Fatalf("%s: %+v %s, %d plans", name, got.outcome, got.raw, len(b.sent))
+		}
+		has(t, got, `"tap":[60,500],"label":"Back"`)
+		if points := strings.Join(b.points(0), " "); points != "1@60,500 3@60,500" {
+			t.Fatalf("%s: sent %s", name, points)
+		}
+	}
+}
+
+// A forced tap whose screen cannot be read afterwards, or whose status-bar nudge cannot be sent, still says in its failure that the
+// flag was used and what the hit test named; one that changed nothing adds that the hit test had said so.
+func TestAForcedTapsFailureSaysItWasForced(t *testing.T) {
+	cover := `"covered_by":[{"cls":"RCTViewComponentView","frame":[0,0,402,874],"label":"checkout-sheet-surface"}]`
+	unread := newBox(t)
+	unread.app = &appScreen{screens: [][]locator.Node{checkoutScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()},
+		fail: &ports.ReadError{Kind: ports.ReadNoSession}}
+	got := unread.run("one", "key", "back", "--allow-occluded")
+	if got.outcome.Code == 0 || !got.outcome.Started || len(unread.sent) != 1 {
+		t.Fatalf("%+v %s", got.outcome, got.raw)
+	}
+	for _, want := range []string{`"error":"no-session"`, `"allow_occluded":true`, cover} {
+		has(t, got, want)
+	}
+	// a nudge the runner refuses keeps its own classification and exit, as without the flag, and adds the two fields
+	stale := model.Fail(model.CodeStaleSession, model.StageInject, model.EffectNone, "the device session changed")
+	plain := &answer{}
+	for _, force := range []bool{false, true} {
+		nudged := newBox(t)
+		nudged.nudgeErr = stale
+		nudged.app = &appScreen{screens: [][]locator.Node{checkoutScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
+		argv := []string{"key", "back"}
+		if force {
+			argv = append(argv, "--allow-occluded")
+		}
+		if !force { // without the flag the covered control is refused, so the plain run taps a reachable copy of it
+			nudged.app.covered = nil
+		}
+		got = nudged.run("two", argv...)
+		if got.outcome.Err == nil || got.outcome.Err.Code != wire.CodeStaleSession || !got.outcome.Started || len(nudged.sent) != 2 {
+			t.Fatalf("force %v: %+v %+v %s", force, got.outcome, got.outcome.Err, got.raw)
+		}
+		data := string(got.outcome.Err.Data) + got.raw
+		if !force {
+			plain = got
+			if strings.Contains(data, "allow_occluded") {
+				t.Fatalf("plain: %s", data)
+			}
+			continue
+		}
+		if got.outcome.Code != plain.outcome.Code || got.outcome.Err.Message != plain.outcome.Err.Message ||
+			!strings.Contains(data, `"allow_occluded":true`) || !strings.Contains(data, cover) || strings.Contains(data, "could not be sent") {
+			t.Fatalf("forced %+v %+v %s, plain %+v", got.outcome, got.outcome.Err, data, plain.outcome)
+		}
+	}
+	quiet := newBox(t)
+	quiet.app = &appScreen{screens: [][]locator.Node{checkoutScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
+	got = quiet.run("three", "key", "back", "--allow-occluded")
+	for _, want := range []string{`"allow_occluded":true`, cover,
+		"; the hit test had said RCTViewComponentView 'checkout-sheet-surface' covers the back control"} {
+		has(t, got, want)
+	}
+}
+
+// A Code Mode or MCP caller has no --allow-occluded (d.key takes no such option), so its covered refusal never names the flag.
+func TestACoveredRefusalNamesTheFlagOnlyToTheCLI(t *testing.T) {
+	for _, origin := range []wire.Origin{wire.OriginCodeMode, wire.OriginMCP} {
+		b := newBox(t)
+		b.origin = origin
+		b.app = &appScreen{screens: [][]locator.Node{checkoutScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
+		got := b.run("one", "key", "back")
+		has(t, got, `"error":"occluded"`)
+		if strings.Contains(got.raw, "allow-occluded") {
+			t.Fatalf("%s: %s", origin, got.raw)
+		}
+	}
+}
+
+// --allow-occluded is back's alone: any other key, or a timeline, is a usage error and sends nothing.
+func TestAllowOccludedGoesWithKeyBackOnly(t *testing.T) {
+	b := newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{aboutScreen()}}
+	for _, argv := range [][]string{{"key", "return", "--allow-occluded"}, {"key", "--timeline", "up@0-100", "--allow-occluded"},
+		{"key", "back", "--timeline", "up@0-100", "--allow-occluded"}} {
+		got := b.run("one", argv...)
+		if got.outcome.Code != 2 || len(b.sent) != 0 || !strings.Contains(got.raw, "--allow-occluded goes with key back") {
+			t.Fatalf("%v: %+v %s", argv, got.outcome, got.raw)
+		}
 	}
 }
 

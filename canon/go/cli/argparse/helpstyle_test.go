@@ -2,7 +2,10 @@ package argparse
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"frostline/schema"
 )
 
 // TestRawTextRewrapsByItem: an author's pre-wrapped block is kept as written when it fits; on a narrower terminal each item
@@ -43,5 +46,21 @@ func TestNarrowTableStacks(t *testing.T) {
 		if length(line) > 40 {
 			t.Fatalf("40 columns overrun: %q", line)
 		}
+	}
+}
+
+// `key --help` gives --allow-occluded its short line, and --help-all the full text that says what the reply carries.
+func TestKeyHelpShowsAllowOccluded(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := catalog.Verbs["key"].Grammar
+	if page := Help(g, 80, false, false); !strings.Contains(page, "--allow-occluded") ||
+		!strings.Contains(page, "with back: tap a covered back control anyway") {
+		t.Fatalf("key --help:\n%s", page)
+	}
+	if page := strings.Join(strings.Fields(Help(g, 200, true, false)), " "); !strings.Contains(page, "the reply says what covered it") {
+		t.Fatalf("key --help-all:\n%s", page)
 	}
 }

@@ -379,7 +379,26 @@ func writeTapReply(call *service.Request, input *model.TapArgs, orientation mode
 	return service.Reply{Result: raw, DeviceNS: int64(result.DeviceNS), Started: true}
 }
 
-func tapFailure(id model.RequestID, err error) service.Reply {
+func tapFailure(id model.RequestID, err error) service.Reply { return tapFailureWith(id, err, nil) }
+
+// withFields is v's JSON object with fields added.
+func withFields(v any, fields map[string]any) (json.RawMessage, error) {
+	raw, err := json.Marshal(v)
+	if err != nil || len(fields) == 0 {
+		return raw, err //nolint:wrapcheck // the encoder's own error
+	}
+	object := map[string]any{}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, err //nolint:wrapcheck // the encoder's own error
+	}
+	for key, value := range fields {
+		object[key] = value
+	}
+	return json.Marshal(object) //nolint:wrapcheck // the encoder's own error
+}
+
+// tapFailureWith is tapFailure with fields added to the error's data.
+func tapFailureWith(id model.RequestID, err error, fields map[string]any) service.Reply {
 	var typed model.CommandError
 	var invalid *model.InvalidValue
 	switch {
@@ -401,7 +420,7 @@ func tapFailure(id model.RequestID, err error) service.Reply {
 	data := struct {
 		ID model.RequestID `json:"id"`
 	}{ID: id}
-	raw, _ := json.Marshal(data)
+	raw, _ := withFields(data, fields)
 	f := service.FailCode(code, typed.Reason)
 	f.Phase, f.Effect, f.Data = typed.Phase.String(), effect, raw
 	return f.Outcome()
@@ -445,6 +464,11 @@ type tapLegacyError struct {
 }
 
 func writeTapFailure(call *service.Request, start time.Time, err error) service.Reply {
+	return writeTapFailureWith(call, start, err, nil)
+}
+
+// writeTapFailureWith is writeTapFailure with fields added to the reply and to the typed error's data, its classification kept.
+func writeTapFailureWith(call *service.Request, start time.Time, err error, fields map[string]any) service.Reply {
 	reply := tapLegacyError{Command: commandOf(call), Message: err.Error(), Millis: float64(time.Since(start)) / float64(time.Millisecond)}
 	var missing *TapNoSession
 	var outside *domaintap.OutsideScreen
@@ -482,10 +506,10 @@ func writeTapFailure(call *service.Request, start time.Time, err error) service.
 		reply.Next, reply.Error = "frostline tap --help", "usage"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	default:
-		return tapFailure(call.RequestID, verbError(reply.Command, err))
+		return tapFailureWith(call.RequestID, verbError(reply.Command, err), fields)
 	}
-	out := tapFailure(call.RequestID, err)
-	raw, encodeErr := json.Marshal(&reply)
+	out := tapFailureWith(call.RequestID, err, fields)
+	raw, encodeErr := withFields(&reply, fields)
 	if encodeErr == nil {
 		out.Row = raw // the call log keeps the reply the Python tap prints
 		if call.Reply == wire.ReplyText {
