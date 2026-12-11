@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
@@ -283,6 +286,13 @@ func TestStdinWaitsForTheResponse(t *testing.T) {
 
 // A PUT whose stream serve refused is resent by the transport at once, without spending the upload's retry budget.
 //
+// Serve's SETTINGS (32 streams) are held back from the client until it has written the request headers of the whole burst
+// (HEADERS are not flow-controlled, and before SETTINGS the client allows HTTP/2's initial 100 streams), so serve refuses every
+// stream past 32: REFUSED_STREAM, or PROTOCOL_ERROR once the client has acknowledged. Go's transport resends a refused request that has a body only through Request.GetBody: without
+// it the PUT fails with "define Request.GetBody". The request headers written count every attempt, so the test also proves
+// the refusals happened. (Unheld, the client usually reads serve's SETTINGS before its first stream: MEASURED, no
+// RST_STREAM at all in traced idle runs, and the test passed with GetBody removed.)
+//
 // Go's HTTP/2 server also closes a connection whose first SETTINGS frame it has not read within 2 s (firstSettingsTimeout,
 // not configurable). Before any stream is read, so no PUT on that connection reached serve. The PUTs already written on it
 // fail with "unexpected EOF" or "connection reset", which the transport cannot tell from a lost answer; in use the upload's
@@ -293,8 +303,16 @@ func TestRefusedPutIsResent(t *testing.T) {
 	const n = 3 * MaxStreams
 	for try := 1; ; try++ {
 		b := newBurstHarness(t, 4*MaxStreams)
-		b.client.streams = make(chan struct{}, 4*MaxStreams) // no slots, so the burst outruns serve's SETTINGS
-		b.client.retry = nil                                 // no budget: only the transport's own resend can save a PUT
+		burst := make(chan struct{})
+		c := heldSettingsClient(t, b.harness, burst)
+		c.streams = make(chan struct{}, 4*MaxStreams) // no slots: the client's own cap would keep the burst under serve's
+		c.retry = nil                                 // no budget: only the transport's own resend can save a PUT
+		var wrote atomic.Int64
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{WroteHeaders: func() {
+			if wrote.Add(1) == n {
+				close(burst)
+			}
+		}})
 		dir := t.TempDir()
 		errs := make(chan error, n)
 		for i := range n {
@@ -307,7 +325,7 @@ func TestRefusedPutIsResent(t *testing.T) {
 				t.Fatal(err)
 			}
 			go func() {
-				_, err := b.client.put(context.Background(), f, Digest(sha256.Sum256(data)), int64(len(data)), 0)
+				_, err := c.put(ctx, f, Digest(sha256.Sum256(data)), int64(len(data)), 0)
 				errs <- err
 			}()
 		}
@@ -318,6 +336,9 @@ func TestRefusedPutIsResent(t *testing.T) {
 			}
 		}
 		if len(failed) == 0 {
+			if wrote.Load() <= n {
+				t.Fatalf("%d request headers for %d PUTs: serve refused no stream, so nothing was resent", wrote.Load(), n)
+			}
 			return
 		}
 		if try < 3 && b.httpLog.contains("timeout waiting for SETTINGS frames") {
@@ -327,6 +348,80 @@ func TestRefusedPutIsResent(t *testing.T) {
 		}
 		t.Fatalf("%d of %d calls failed, first: %v", len(failed), n, failed[0])
 	}
+}
+
+// settingsHold bounds how long serve's first frames wait for the burst. Serve still reads meanwhile, so its own 2 s wait for the
+// client's SETTINGS is not involved.
+const settingsHold = 10 * time.Second
+
+// heldSettingsClient serves h's server on a second listener whose connections hold back serve's first write after the TLS
+// handshake (its SETTINGS, and every refusal queued behind them) until release closes, and returns a client of that listener.
+func heldSettingsClient(t *testing.T, h *harness, release <-chan struct{}) *Client {
+	t.Helper()
+	var lc net.ListenConfig
+	raw, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := &heldListener{Listener: raw, tls: h.server.TLS, release: release}
+	cfg := h.server.Config // serve's handler, HTTP/2 settings, timeouts and log; its own server, apart from httptest's
+	srv := &http.Server{Handler: cfg.Handler, HTTP2: cfg.HTTP2, ReadHeaderTimeout: cfg.ReadHeaderTimeout, IdleTimeout: cfg.IdleTimeout,
+		MaxHeaderBytes: cfg.MaxHeaderBytes, ErrorLog: cfg.ErrorLog, ConnContext: WithConn, TLSConfig: h.server.TLS}
+	served := make(chan struct{})
+	go func() { defer close(served); _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close(); <-served })
+	c, err := NewClient("https://"+raw.Addr().String(), h.pin, "secret-token", Build{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// heldListener hands net/http connections whose TLS handshake is done, so that the first write after it is HTTP/2's.
+type heldListener struct {
+	net.Listener
+	tls     *tls.Config
+	release <-chan struct{}
+}
+
+func (l *heldListener) Accept() (net.Conn, error) {
+	for {
+		raw, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the listener's own error, which http.Server inspects
+		}
+		held := &heldConn{Conn: raw, release: l.release}
+		conn := tls.Server(held, l.tls)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = conn.HandshakeContext(ctx)
+		cancel()
+		if err != nil { // the client dials one connection per waiting request and closes the ones it does not need
+			_ = conn.Close()
+			continue
+		}
+		held.armed.Store(true)
+		return conn, nil
+	}
+}
+
+// heldConn holds its first write once armed until release closes (at most settingsHold).
+type heldConn struct {
+	net.Conn
+	release <-chan struct{}
+	once    sync.Once
+	armed   atomic.Bool
+}
+
+func (c *heldConn) Write(b []byte) (int, error) {
+	if c.armed.Load() {
+		c.once.Do(func() {
+			select {
+			case <-c.release:
+			case <-time.After(settingsHold): // the burst never came: the count below says so
+			}
+		})
+	}
+	return c.Conn.Write(b) //nolint:wrapcheck // the connection's own error
 }
 
 // A frame sent while an attempt's replay is pending goes after the replay, never ahead of the call frame.
