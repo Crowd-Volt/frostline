@@ -97,8 +97,9 @@ func TestBackRulesAgreeWithPython(t *testing.T) {
 		t.Fatalf("oracle: %v\n%s", err, stderr.String())
 	}
 	var want []struct {
-		Edge []float64 `json:"edge"`
-		Drag []float64 `json:"drag"`
+		Edge    []float64 `json:"edge"`
+		Drag    []float64 `json:"drag"`
+		Targets [][]any   `json:"targets"`
 		backAnswer
 	}
 	if err := json.Unmarshal(raw, &want); err != nil || len(want) != len(cases) {
@@ -122,6 +123,25 @@ func TestBackRulesAgreeWithPython(t *testing.T) {
 			got = backAnswer{Kind: string(choices[0].Kind), Label: node.Label, Class: node.Class, Center: []float64{node.Center.X, node.Center.Y}}
 			if got.Label == "" {
 				got.Label = node.Text
+			}
+		}
+		// The whole order `back` tries (the flow's back step and `key back` share it), not only the first.
+		targets := [][]any{}
+		for _, c := range locator.BackTargets(before) {
+			n := &before[c.Index]
+			name := n.Label
+			if name == "" {
+				name = n.Text
+			}
+			targets = append(targets, []any{string(c.Kind), name, n.Class, n.Center.X, n.Center.Y})
+		}
+		if want[i].Targets == nil {
+			want[i].Targets = [][]any{}
+		}
+		if !reflect.DeepEqual(targets, want[i].Targets) {
+			wrong++
+			if wrong <= 3 {
+				t.Errorf("case %d: go targets %v, python %v", i, targets, want[i].Targets)
 			}
 		}
 		was, now := locator.NavOf(before), locator.NavOf(after)

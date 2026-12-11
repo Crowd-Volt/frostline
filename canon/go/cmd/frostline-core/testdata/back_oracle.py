@@ -31,5 +31,6 @@ for case in json.load(sys.stdin):
         'changed_by': core.nav_changed(case['before'], case['after']) or '',
         'edge': [float(v) for v in edge],
         'drag': [float(v) for v in points],
+        'targets': [[k, core._name(n), n.get('cls') or '', float(n['c'][0]), float(n['c'][1])] for n, k in core.back_targets(case['before'])],
     })
 json.dump(out, sys.stdout)

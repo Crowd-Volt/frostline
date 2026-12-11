@@ -64,8 +64,9 @@ def run(frames_at, tree_at):
             mock.patch.object(F, 'screen_activity', screen_activity), mock.patch.object(F, 'send_plan', send_plan), \
             mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('back read pixels')), \
             mock.patch.object(F, 'plan_tap', lambda x, y: b''), mock.patch.object(F, 'fixture', lambda: None), \
-            mock.patch.object(F.time, 'time', c.time), mock.patch.object(F.time, 'sleep', c.sleep):
-        return F.cmd_back(argparse.Namespace(timeout=5))
+            mock.patch.object(F.time, 'time', c.time), mock.patch.object(F.time, 'sleep', c.sleep), \
+            mock.patch.object(F, 'hit_annotate', lambda s, nodes, cands: None):
+        return F.cmd_back(argparse.Namespace())
 
 
 def pop(dt):   # highlight at +0.03, animation +0.05..+0.40 (a new frame every 16 ms), then the destination
@@ -73,6 +74,13 @@ def pop(dt):   # highlight at +0.03, animation +0.05..+0.40 (a new frame every 1
 
 
 class Fast(unittest.TestCase):
+    def test_a_step_that_changes_nothing_fails_after_two_windows(self) -> None:
+        # team box 12-08: the flow's back waited 3 s, nudged, then 15 s more; now one more window, as `key back` (Go)
+        with self.assertRaises(F.Fail) as e:
+            run(lambda dt: 0, lambda dt: ABOUT)
+        self.assertEqual(e.exception.kind, 'timeout')
+        self.assertLess(e.exception.extra['back_s'], 2 * F.BACK_FIRST_S + 1.0)
+
     def test_pop_is_faster_and_still_navigated(self):
         tree = lambda dt: GENERAL if dt >= 0.2 else ABOUT
         new = run(pop, tree)   # the old 0.2 s loop (FROSTLINE_BACK_FAST=0) expired in 4.37.17
@@ -106,7 +114,7 @@ class Fast(unittest.TestCase):
         self.assertNotIn('+nudge', result['how'])
 
     def test_late_tree_change_is_checked_after_nudging(self):
-        tree = lambda dt: GENERAL if dt >= 8.0 else ABOUT
+        tree = lambda dt: GENERAL if dt >= 5.8 else ABOUT  # late in the window after the nudge
         result = run(lambda dt: 0, tree)
         self.assertTrue(result['navigated'])
         self.assertIn('+nudge', result['how'])

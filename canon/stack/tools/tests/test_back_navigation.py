@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -31,7 +32,8 @@ FRAME_A, FRAME_B = 'A', 'B'
 WHOLE_BODY = (0, 0, 402, 874)
 
 
-def run_back(trees, frames):
+def run_back(trees, frames, hit: Callable[[object, list, list], None] = lambda s, nodes, cands: None,
+             sent: list | None = None) -> dict:
     trees = list(trees)
     state = {'t': trees[0]}
     screen = Sequence(frames, box=WHOLE_BODY)
@@ -44,10 +46,11 @@ def run_back(trees, frames):
     with mock.patch.object(F, 'live_session', lambda: {'id': 't'}), mock.patch.object(F, 'get_tree', get_tree), \
             mock.patch.object(F, 'screen_activity', screen.read), \
             mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('back read pixels')), \
-            mock.patch.object(F, 'send_plan', lambda s, p: (1, {'status': 'done'})), \
-            mock.patch.object(F, 'plan_tap', lambda x, y: b''), mock.patch.object(F, 'BACK_FIRST_S', 0.3), \
+            mock.patch.object(F, 'send_plan', lambda s, p: (sent.append(p) if sent is not None else None, (1, {'status': 'done'}))[1]), \
+            mock.patch.object(F, 'plan_tap', lambda x, y: (x, y)), mock.patch.object(F, 'BACK_FIRST_S', 0.3), \
+            mock.patch.object(F, 'hit_annotate', hit), \
             mock.patch.object(F, 'fixture', lambda: None), mock.patch.object(F.time, 'sleep', lambda x: None):
-        return F.cmd_back(argparse.Namespace(timeout=0.6))
+        return F.cmd_back(argparse.Namespace())
 
 
 class Back(unittest.TestCase):
@@ -102,6 +105,40 @@ class Back(unittest.TestCase):
             run_back([screen] * 400, [FRAME_A] * 400)
         self.assertEqual(e.exception.kind, 'timeout')
         self.assertFalse(e.exception.extra['screen_changed'])
+        self.assertIn("after one back step (a tap on 'Back', then one on the status bar); the back input had been sent",
+                      e.exception.message)
+
+
+# team box 12-08: a stack screen's "Go back" stays in the tree under a full-screen sheet; a tap there reaches the sheet.
+SHEET = {'i': 9, 'label': 'checkout-sheet-surface', 'cls': 'RCTViewComponentView', 'vis': True, 'c': [201, 437], 'f': [0, 0, 402, 874]}
+
+
+def under_sheet(*covered: str) -> Callable[[object, list, list], None]:
+    def hit(s: object, nodes: list, cands: list) -> None:
+        for n in cands:
+            n.update(hit=False, hit_by=9) if n['label'] in covered else n.update(hit=True)
+    return hit
+
+
+class Covered(unittest.TestCase):
+    """The flow's back step behaves as `key back` (Go): a covered back control is never tapped, and with every one covered
+    nothing is sent."""
+
+    def test_a_back_control_under_a_sheet_sends_nothing_and_names_the_sheet(self) -> None:
+        sent = []
+        with self.assertRaises(F.Fail) as e:
+            run_back([[dict(BACK), TITLE_ABOUT, SHEET]], [FRAME_A], hit=under_sheet('Back'), sent=sent)
+        self.assertEqual((e.exception.kind, sent), ('occluded', []))
+        self.assertEqual(e.exception.message, "the back control 'Back' is covered by RCTViewComponentView "
+                         "'checkout-sheet-surface', so a tap there would not reach it; nothing was sent")
+        self.assertEqual(e.exception.extra['navigation_inputs'], 0)
+        self.assertEqual(e.exception.extra['covered_by'][0]['label'], 'checkout-sheet-surface')
+
+    def test_a_covered_back_control_gives_way_to_one_a_touch_reaches(self) -> None:
+        sent, own = [], {'label': 'Go back', 'vis': True, 'button': True, 'c': [60, 500], 'f': [40, 490, 40, 20]}
+        before = [dict(BACK), TITLE_ABOUT, SHEET, own]
+        out = run_back([before, [TITLE_GENERAL] + ROWS], [FRAME_A, FRAME_B], hit=under_sheet('Back'), sent=sent)
+        self.assertEqual((out['tap'], sent[0]), ([60, 500], (60, 500)))
 
 
 class NavChanged(unittest.TestCase):

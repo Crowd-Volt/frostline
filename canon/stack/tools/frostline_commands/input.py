@@ -139,7 +139,8 @@ def back(a: argparse.Namespace, host: Host) -> Result:
     (drive.py, lab 3 canon1/2) now gets a non-navigating input: a tap on the status bar (at most scroll-to-top)."""
     s = host.live_session()
     nodes = host.get_tree(s).get("nodes", [])
-    hits, kind = host.back_nodes(nodes)
+    hit, kind = host.back_choice(s, nodes)
+    hits = [hit] if hit else []
     before_nodes = nodes
     # active-density r7: the activity signal (prepared CA updates that damaged the screen), never a frame
     before_count = host.present_count(s)
@@ -213,9 +214,8 @@ def back(a: argparse.Namespace, host: Host) -> Result:
     if not by and how != "edge-swipe":
         host.send_plan(s, host.plan_tap(sz[0] / 2.0, 12))
         nudged = True
-        by, px = wait_change(max(1.0, a.timeout))
-    elif not by:
-        by, px = wait_change(max(1.0, a.timeout - host.BACK_FIRST_S))
+    if not by:  # one more window after the nudge (or the swipe's first): a step that changed nothing fails in about 6 s
+        by, px = wait_change(host.BACK_FIRST_S)
     out = {
         "ok": bool(by),
         "how": how + ("+nudge" if nudged else ""),
@@ -260,7 +260,9 @@ def back(a: argparse.Namespace, host: Host) -> Result:
     if not by:
         raise host.Fail(
             "timeout",
-            "the screen did not change after one back step",
+            f"the screen did not change in {out['back_s']} s after one back step (a tap on "
+            f"{repr(target['label']) if target.get('label') else 'the back control'}, then one on the status bar); "
+            "the back input had been sent: check the screen before you repeat it",
             screen_changed=False,
             **out,
         )
