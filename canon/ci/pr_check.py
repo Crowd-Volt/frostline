@@ -359,8 +359,10 @@ def force_rmtree(path):
         shutil.rmtree(path, onerror=retry)
 
 
-def test_process(argv, *, base, env, timeout, legacy=False):
-    """Run one test process in its own session; on a timeout or any way out of this function its whole group is killed."""
+def test_process(argv, *, base, env, timeout, legacy=False, stopped=None):
+    """Run one test process in its own session; on a timeout or any way out of this function its whole group is killed. STOPPED, when
+    given, says whether the pool that runs it has stopped: a process started after the pool stopped is ended here at once, as
+    kill_live (which the pool calls once it has stopped) may not have seen it in LIVE."""
     scratch = tempfile.mkdtemp(prefix='scoreboard-fixtures-', dir=env['TMPDIR']) if legacy else env['TMPDIR']
     env = dict(env)
     trace = env.pop('_FPC_TRACE', None)
@@ -371,6 +373,8 @@ def test_process(argv, *, base, env, timeout, legacy=False):
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     with LIVE_LOCK:
         LIVE.add(p)
+    if stopped and stopped():  # after the add: either kill_live saw it in LIVE or the pool had already stopped, which this sees
+        kill_group(p)
     if trace:
         threading.Thread(target=end_strace_with_tracee, args=(p, trace, test_argv), daemon=True).start()
     try:
@@ -663,14 +667,14 @@ def inventory(suites, only=None):
     return out
 
 
-def units_process(names, *, base, env, result, legacy=False):
+def units_process(names, *, base, env, result, legacy=False, stopped=None):
     """-> (output, exit code, record or None). The record is missing when the process timed out or died."""
     result.unlink(missing_ok=True)
     limit = SUITE_TIMEOUT * (3 if env.get('_FPC_TRACE') else 1)   # strace slows a job down
     env = dict(env, **{DUMP_AFTER: str(max(limit - STACKS_BEFORE_S, limit / 2))})
     try:
         r = test_process([sys.executable, '-P', str(Path(__file__).resolve()), '--_units', str(result)] + names, base=base, env=env,
-                         timeout=limit, legacy=legacy)
+                         timeout=limit, legacy=legacy, stopped=stopped)
         out, rc = r.stdout, r.returncode
     except subprocess.TimeoutExpired as e:
         out, rc = e.output or '', 124
@@ -895,6 +899,7 @@ class Job:
         self.exclusive = kind == 'units' and not retry and any(x.split('@')[0] in SERIAL_UNITS.get(sr.suite, ()) for x in names)
         self.tmp = None                  # made when the job starts: a short folder (short_tmp), whatever the run folder is
         self.res = None
+        self.stopped = None              # set by run_pool: whether its pool has stopped (test_process)
 
 
 def prepare_suite(suite, env, work, only, durations):
@@ -983,7 +988,8 @@ def run_job(job):
     e = job_env(job)
     t0 = time.time()
     if job.kind == 'units':
-        out, rc, rec = units_process(job.names, base=sr.base, env=e, result=sr.work / f'{"r" if job.retry else "u"}{job.n}.json', legacy=job.legacy)
+        out, rc, rec = units_process(job.names, base=sr.base, env=e, result=sr.work / f'{"r" if job.retry else "u"}{job.n}.json', legacy=job.legacy,
+                                     stopped=job.stopped)
         job.res = {'out': out, 'rc': rc, 'rec': rec, 'seconds': time.time() - t0}
         ended = traced_end(e)
         if ended and rec is not None and not rec.get('failed') and not rec.get('not_rerunnable') and rec.get('ran', 0) > 0:
@@ -991,7 +997,7 @@ def run_job(job):
         job.res['impact'] = None if ended == 'killed' else parse_job_trace(e)
         return
     try:
-        r = test_process([sys.executable, str(job.script)], base=sr.base, env=e, timeout=300, legacy=job.legacy)
+        r = test_process([sys.executable, str(job.script)], base=sr.base, env=e, timeout=300, legacy=job.legacy, stopped=job.stopped)
         out, rc = r.stdout, r.returncode
     except subprocess.TimeoutExpired:
         out, rc = '', 124
@@ -1182,6 +1188,12 @@ def run_pool(jobs, own_slot, done):
     cv = threading.Condition()
     state = {'running': 0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0, 'ended': 0}
 
+    def stopped() -> bool:
+        with cv:
+            return state['stop']
+    for job in pending:   # a job a worker took just before the stop is ended as soon as it starts (test_process)
+        job.stopped = stopped
+
     def allowance():
         now = time.monotonic()
         if now - state['asked'] > 2:
@@ -1257,7 +1269,7 @@ def run_pool(jobs, own_slot, done):
         with cv:
             state['stop'] = True
             cv.notify_all()
-        kill_live()
+        kill_live()     # after the stop: a process added to LIVE after kill_live looked sees the stop and is ended (test_process)
         # the workers end with their test processes; the interpreter must not exit while one still holds stdout's lock (Python aborts
         # with SIGABRT then: measured, a SIGTERM during a run came back as exit -6, not 143)
         end = time.monotonic() + 10

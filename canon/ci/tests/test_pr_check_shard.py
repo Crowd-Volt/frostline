@@ -455,6 +455,64 @@ class Shard(unittest.TestCase):
             PC.run_pool(jobs, False, done)
         self.assertEqual(sorted(finished), [0, 1, 2, 3])
 
+    def test_a_job_taken_before_a_sigterm_but_started_after_it_does_not_outlive_the_check(self) -> None:
+        """A worker that took a job just before the stop starts its process after kill_live looked at LIVE: that process is ended too.
+        (2026-12-11: such a job ran on after the check, in its deleted folder.) Here job 3 is started only once kill_live has run."""
+        import signal
+        import threading
+        import time
+        real_popen, real_kill_live = PC.subprocess.Popen, PC.kill_live
+        started, taken, killed, procs = threading.Semaphore(0), threading.Event(), threading.Event(), []
+
+        def popen(argv: list, **kwargs: object) -> subprocess.Popen:
+            if argv[-1] == 'job3':
+                taken.set()
+                killed.wait(30)
+            p = real_popen(argv, **kwargs)
+            procs.append(p)
+            started.release()
+            return p
+
+        def kill_live() -> None:
+            real_kill_live()
+            killed.set()
+
+        def run_job(job: PC.Job) -> None:
+            PC.test_process([sys.executable, '-c', 'import time; time.sleep(30)', f'job{job.n}'], base=self.tmp,
+                            env=dict(os.environ, TMPDIR=str(self.tmp)), timeout=60, stopped=job.stopped)
+
+        def ended(p: subprocess.Popen) -> None:
+            if p.poll() is None:
+                PC.kill_group(p)
+                p.wait()
+
+        class Run:
+            suite, lock, t0 = 's', threading.Lock(), None
+        jobs = [PC.Job(Run(), n, 'units', [f'test_f{n}']) for n in range(4)]
+
+        def terminate(signum: int, _frame: object) -> None:
+            raise SystemExit(128 + signum)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, terminate))
+        self.addCleanup(lambda: [ended(p) for p in procs])   # a test that failed leaves nothing either
+
+        def fire() -> None:
+            for _ in range(3):
+                started.acquire(timeout=30)
+            taken.wait(30)
+            time.sleep(0.2)
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=fire, daemon=True).start()
+        with mock.patch.object(PC.subprocess, 'Popen', popen), mock.patch.object(PC, 'kill_live', kill_live), \
+                mock.patch.object(PC, 'run_job', run_job), mock.patch.object(PC, 'worker_allowance', lambda own_slot=True: 4), \
+                mock.patch.object(PC, 'MAX_WORKERS', 4), mock.patch.object(PC, 'HARD_WORKERS', 4), self.assertRaises(SystemExit):
+            PC.run_pool(jobs, False, lambda job: None)
+        started.acquire(timeout=30)                              # job 3's process, started after the stop
+        end = time.monotonic() + 5
+        while any(p.poll() is None for p in procs) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(len(procs), 4)
+        self.assertEqual([p.poll() for p in procs], [-signal.SIGKILL] * 4)
+
     # ---- --changed
 
     def git(self, *args):
