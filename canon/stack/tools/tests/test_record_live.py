@@ -116,17 +116,23 @@ class OneXTest(unittest.TestCase):
 
 def stop_once_it_saw_presents(rec: REC.NativeRecorder, spread_s: float) -> None:
     """end REC's take once its own looks at the present counter have seen it move over SPREAD_S: what the take then answers
-    depends on what the recorder saw, not on how many looks and presents a loaded box fits into a fixed take"""
-    present, seen = rec._present, []
+    depends on what the recorder saw, not on how many looks and presents a loaded box fits into a fixed take. A look is
+    timed as the take's loop times it, at the top of its turn (its `now`, read just before _idx_frames), not when the look
+    ran: a stalled stat in between made the last look late, and 0.5 s here was under the take's own 0.3 s (12-11)"""
+    present, idx, seen, turn = rec._present, rec._idx_frames, [], [None]
+
+    def counted() -> int:
+        turn[0] = time.monotonic()
+        return idx()
 
     def looked() -> tuple[int | None, int | None]:
         count, at = present()
         if not seen or count != seen[-1][0]:
-            seen.append((count, time.monotonic()))
+            seen.append((count, time.monotonic() if turn[0] is None else turn[0]))
             if len(seen) > 2 and seen[-1][1] - seen[1][1] >= spread_s:
                 rec.stop = True
         return count, at
-    rec._present = looked
+    rec._idx_frames, rec._present = counted, looked
 
 
 class FakeDisplayHost(threading.Thread):
