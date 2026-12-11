@@ -924,7 +924,9 @@ static void *daemon_reaper(void *arg) {
 /* canon4.7 (P72): every complete stderr line this process writes through stdio that starts with "linux-display "
  * gets " mono_us=N" (CLOCK_MONOTONIC) before its newline, so the doctor can time DisplayHost/FrontBoard host lines.
  * Lines are assembled under a lock and written with one write(2); a writer that cannot take the lock quickly (a
- * raw clone child, a signal path) writes its bytes through unchanged. FROSTLINE_LD_MONO=0 keeps the old stream. */
+ * raw clone child, a signal path) writes its bytes through unchanged. FROSTLINE_LD_MONO=0 keeps the old stream.
+ * A lone "\n" waits for the line after it, so a receipt's leading newline (linux_child.c) and the receipt go out in one
+ * write(2) and no guest write lands between them; the stamp then looks past that newline. */
 static int ld_stamp_lock;
 static char ld_stamp_line[4096];
 static size_t ld_stamp_len;
@@ -934,7 +936,8 @@ static unsigned long long ld_mono_us(void) {
 }
 static void ld_stamp_flush(void) {
  if(!ld_stamp_len)return;
- if(ld_stamp_line[ld_stamp_len-1]=='\n'&&ld_stamp_len>=14&&!memcmp(ld_stamp_line,"linux-display ",14)&&ld_stamp_len+40<sizeof(ld_stamp_line)) {
+ size_t at=ld_stamp_len>1&&ld_stamp_line[0]=='\n';
+ if(ld_stamp_line[ld_stamp_len-1]=='\n'&&ld_stamp_len>=at+14&&!memcmp(ld_stamp_line+at,"linux-display ",14)&&ld_stamp_len+40<sizeof(ld_stamp_line)) {
   ld_stamp_len--;
   ld_stamp_len+=(size_t)snprintf(ld_stamp_line+ld_stamp_len,sizeof(ld_stamp_line)-ld_stamp_len," mono_us=%llu\n",ld_mono_us());
  }
@@ -948,7 +951,7 @@ static int ld_stamp_write(void *cookie,const char *buf,int n) {
  }
  for(int i=0;i<n;i++) {
   ld_stamp_line[ld_stamp_len++]=buf[i];
-  if(buf[i]=='\n'||ld_stamp_len==sizeof(ld_stamp_line)-48)ld_stamp_flush();
+  if((buf[i]=='\n'&&ld_stamp_len>1)||ld_stamp_len==sizeof(ld_stamp_line)-48)ld_stamp_flush();
  }
  __atomic_store_n(&ld_stamp_lock,0,__ATOMIC_RELEASE);
  return n;

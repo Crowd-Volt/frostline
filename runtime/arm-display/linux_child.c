@@ -356,7 +356,7 @@ long linux_display_spawn_child(const char *mldr,char *const *args,const char *pi
   int n=dprintf(fd,"%ld\n",child);int rc=close(fd);
   if(n<=0||rc)return -95;
  }
- fprintf(stderr,"linux-display launched actual-child pid=%ld\n",child);
+ fprintf(stderr,"\nlinux-display launched actual-child pid=%ld\n",child);
  nesting_watch_start();   /* only a serving image spawns an app */
  return child;
 }
@@ -370,7 +370,7 @@ int linux_display_argv(const char *mldr,char *const *args,const char *pid_path) 
 int linux_display_wait_child_status(long child,long *waited_out) {
  int status=0;long waited;
  do{waited=linux_call(260,child,(long)&status,0,0,0);}while(waited==-4);
- fprintf(stderr,"linux-display real-child pid=%ld waited=%ld status=%x\n",child,waited,status);
+ fprintf(stderr,"\nlinux-display real-child pid=%ld waited=%ld status=%x\n",child,waited,status);
  if(waited_out)*waited_out=waited;
  if(waited!=child)return 92;
  return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
@@ -395,7 +395,7 @@ int linux_display_wait_image(long child,int kill_first) {
  if(kill_first)linux_call(129,child,9,0,0,0);
  int status=0;long waited;
  do{waited=linux_call(260,child,(long)&status,0,0,0);}while(waited==-4);
- fprintf(stderr,"linux-display bootstrap-stage image pid=%ld waited=%ld status=%x killed=%d\n",child,waited,status,kill_first);
+ fprintf(stderr,"\nlinux-display bootstrap-stage image pid=%ld waited=%ld status=%x killed=%d\n",child,waited,status,kill_first);
  if(waited!=child)return 92;
  return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
 }

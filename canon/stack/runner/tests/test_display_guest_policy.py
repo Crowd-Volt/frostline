@@ -231,3 +231,108 @@ class DisplayGuestPolicyTests(unittest.TestCase):
         self.assertRegex(result.stderr, r'frostline-limit-hit name=guest-confinement-setup lane=lab3 pid=\d+ proc=guest '
                                         r'value=77 limit=0 real=none action=refused n=1 t_us=\d+\n')
         self.assertEqual(result.stdout, '')
+
+
+RECEIPTS = r'''
+#include <unistd.h>
+long linux_display_spawn_child(const char *mldr, char *const *args, const char *pid_path, int publish);
+int linux_display_wait_child_status(long child, long *waited_out);
+long linux_display_clone_image(const char *mldr, char *const *args);
+int linux_display_wait_image(long child, int kill_first);
+int main(void) {
+    char *segv[] = {"/bin/sh", "-c", "kill -SEGV $$", NULL};
+    write(2, "x", 1);   /* the app's last byte, with no newline of its own */
+    long app = linux_display_spawn_child("/bin/sh", segv, NULL, 1);
+    if (app <= 0) return 70;
+    write(2, "y", 1);
+    linux_display_wait_child_status(app, NULL);
+    write(2, "z", 1);
+    long image = linux_display_clone_image("/bin/sh", segv);
+    if (image <= 0) return 71;
+    linux_display_wait_image(image, 0);
+    return 0;
+}
+'''
+
+
+# launcher.c's stamp hook, lifted out of launcher.c (which needs Mach headers) and built on glibc: funopen becomes fopencookie,
+# and every write(2) the hook makes is copied to stdout with a NUL after it, so the test sees each write's bytes
+STAMP_PRELUDE = r'''
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+static int (*stamp_shim_write)(void *, const char *, int);
+static ssize_t stamp_shim(void *c, const char *b, size_t n) { return stamp_shim_write(c, b, (int)n); }
+static FILE *funopen(const void *c, void *r, int (*w)(void *, const char *, int), void *s, void *cl) {
+    (void)r; (void)s; (void)cl;
+    stamp_shim_write = w;
+    cookie_io_functions_t io = {0};
+    io.write = stamp_shim;
+    return fopencookie((void *)c, "w", io);
+}
+static ssize_t stamp_rec_write(int fd, const void *b, size_t n) {
+    ssize_t r = write(fd, b, n);
+    (void)!write(1, b, n);
+    (void)!write(1, "", 1);
+    return r;
+}
+#define write stamp_rec_write
+'''
+
+STAMP_MAIN = RECEIPTS.replace('int main(void) {', '''#undef write
+int main(void) {
+    ld_stamp_init();''')
+
+
+def stamp_block():
+    text = (ROOT / 'runtime/arm-display/launcher.c').read_text()
+    start = text.index('static int ld_stamp_lock;')
+    end = text.index('atexit(ld_stamp_atexit);\n}\n', start) + len('atexit(ld_stamp_atexit);\n}\n')
+    return text[start:end]
+
+
+@unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'aarch64' and CC,
+                     'requires Linux ARM and a native C compiler')
+class LauncherReceiptLineTests(unittest.TestCase):
+    def test_each_receipt_starts_its_own_line_after_an_unterminated_app_line(self):
+        # SEC-2592 S4-1: the app shares stderr.log; a receipt glued to its unterminated last line was hidden from an anchored
+        # reader, and Go leaves out a glued line over 8 KiB. The launcher ends any such line before it writes its own
+        with tempfile.TemporaryDirectory() as work:
+            src, exe = Path(work) / 'receipts.c', Path(work) / 'receipts'
+            src.write_text(RECEIPTS)
+            subprocess.run([CC, str(src), str(ROOT / 'runtime/arm-display/linux_child.c'), '-o', str(exe)],
+                           check=True, capture_output=True, timeout=30)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=20,
+                                    env={**os.environ, 'FROSTLINE_LD_MONO': '0'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stderr.split('\n')
+        self.assertEqual(lines[0::2], ['x', 'y', 'z', ''], result.stderr)
+        launched, real, image = lines[1::2]
+        app = launched.removeprefix('linux-display launched actual-child pid=')
+        self.assertTrue(app.isdigit(), launched)
+        self.assertRegex(real, r'\Alinux-display real-child pid=%s waited=%s status=[0-9a-f]+\Z' % (app, app))
+        self.assertRegex(image, r'\Alinux-display bootstrap-stage image pid=(\d+) waited=\1 status=[0-9a-f]+ killed=0\Z')
+
+    def test_with_the_stamp_each_receipt_and_its_leading_newline_are_one_write(self):
+        # SEC-2592-delta D5: with mono_us on, launcher.c's stamp hook wrote a receipt's leading newline as a write(2) of its
+        # own, and a guest's write could land between it and the receipt. A lone newline now waits for the line after it
+        with tempfile.TemporaryDirectory() as work:
+            src, exe = Path(work) / 'stamp.c', Path(work) / 'stamp'
+            src.write_text(STAMP_PRELUDE + stamp_block() + STAMP_MAIN)
+            subprocess.run([CC, str(src), str(ROOT / 'runtime/arm-display/linux_child.c'), '-o', str(exe)],
+                           check=True, capture_output=True, timeout=30)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=20,
+                                    env={k: v for k, v in os.environ.items() if k != 'FROSTLINE_LD_MONO'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        writes = [w for w in result.stdout.split('\0') if w]
+        receipts = [w for w in writes if 'linux-display ' in w]
+        self.assertEqual(len(receipts), 3, writes)
+        for w in receipts:
+            self.assertRegex(w, r'\A\nlinux-display [^\n]* mono_us=\d+\n\Z', writes)
+        self.assertNotIn('\n', [w for w in writes if w not in receipts], writes)
+        lines = result.stderr.split('\n')
+        self.assertEqual(lines[0::2], ['x', 'y', 'z', ''], result.stderr)
+        self.assertRegex(lines[3], r'\Alinux-display real-child pid=(\d+) waited=\1 status=[0-9a-f]+ mono_us=\d+\Z')
