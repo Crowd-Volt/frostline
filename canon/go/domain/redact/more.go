@@ -37,9 +37,6 @@ var (
 	foldedCookieHead = regexp.MustCompile(`(?i)\bcookie2?[` + asciiSpace + `]*:`)
 	// pgpBlock is a whole key whose lines may be PGP's.
 	pgpBlock = regexp.MustCompile(`(?s)` + pemBeginShape + `.*?` + pemEndShape)
-	// wideKey is the key Python's shape leaves when its body holds a marker (a stray "-----", another key's END line) or its words do
-	// not read as words. It runs after Python's, which has hidden every key it takes, so its END never reaches into the next key.
-	wideKey = regexp.MustCompile(`(?s)-----BEGIN(?:[A-Z0-9 _-]+)?PRIVATE KEY-----.*?-----END(?:[A-Z0-9 _-]+)?PRIVATE KEY-----`)
 )
 
 // providerTokens are tokens their own prefix names.
@@ -341,9 +338,6 @@ func pathToken(data []byte, loc []int) (from, to int, ok bool) {
 func more(data, low []byte, folded bool, has func(...string) bool) []byte {
 	if folded {
 		data = replaceCookies(data, foldedCookieHead)
-	}
-	if bytes.Contains(data, []byte("-----BEGIN")) {
-		data = wideKey.ReplaceAll(data, []byte(Redacted))
 	}
 	if bytes.Contains(data, []byte("PRIVATE KEY BLOCK-----")) {
 		data = pgpBlock.ReplaceAll(data, []byte(Redacted))

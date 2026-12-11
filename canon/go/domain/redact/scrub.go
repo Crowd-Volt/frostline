@@ -40,10 +40,8 @@ var tokenShapes = []*regexp.Regexp{
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`),
 	regexp.MustCompile(`(?i:authorization)[` + asciiSpace + `]*:[` + asciiSpace + `]*(?:(?i:bearer)[` + asciiSpace + `]+)?[A-Za-z0-9._~+/=-]{8,}`),
 	regexp.MustCompile(`\b(?i:bearer)[` + asciiSpace + `]+[A-Za-z0-9._~+/=-]{8,}`),
-	// Python's two lines: with PGP's END too, a block would end sooner than Python's does. more.go has PGP's, and wideKey for a body
-	// that holds a marker. Python's body (?:[^-]|-(?!----)) stops at the next marker; RE2 has no lookahead, so the body is runs of up
-	// to four dashes and one other byte, the same set. RE2 counts to 1000, not Python's 32768: a longer body goes here too.
-	regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----(?:-{0,4}[^-])*?-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----`),
+	// PEM private keys: pemKeys, Python's pem_keys.
+	nil,
 	// Cookie / Set-Cookie header values: cookieValue.
 	nil,
 	// scheme://user:password@host: userinfo.
@@ -53,6 +51,7 @@ var tokenShapes = []*regexp.Regexp{
 }
 
 const (
+	pemSlot      = 10
 	cookieSlot   = 11
 	userinfoSlot = 12
 )
@@ -122,6 +121,8 @@ func Scrub(data []byte, secrets [][]byte, redactIPEmail bool) []byte {
 			continue
 		}
 		switch i {
+		case pemSlot:
+			data = pemKeys(data)
 		case cookieSlot:
 			data = replaceCookies(data, cookieHead)
 		case userinfoSlot:
@@ -206,7 +207,7 @@ func shapeCanMatch(i int, data []byte, has func(...string) bool) bool {
 		return has("authorization")
 	case 9:
 		return has("bearer")
-	case 10:
+	case pemSlot:
 		return bytes.Contains(data, []byte("-----BEGIN"))
 	case cookieSlot:
 		return has("cookie")
@@ -303,7 +304,25 @@ func dropRests(data []byte) []byte {
 // data follows.
 func replaceCookies(data []byte, head *regexp.Regexp) []byte {
 	var out []byte
-	at, from := 0, 0
+	at := 0
+	cookieSpans(data, head, func(start, end int, long bool) {
+		marker := Redacted
+		if long {
+			marker = restOfLine
+		}
+		out = append(append(out, data[at:start]...), marker...)
+		at = end
+	})
+	if out == nil {
+		return data
+	}
+	return append(out, data[at:]...)
+}
+
+// cookieSpans calls span for each cookie value replaceCookies hides, from the name to where Python's shape stops reading; long says
+// the line goes on past it.
+func cookieSpans(data []byte, head *regexp.Regexp, span func(start, end int, long bool)) {
+	from := 0
 	for {
 		loc := head.FindIndex(data[from:])
 		if loc == nil {
@@ -338,18 +357,9 @@ func replaceCookies(data []byte, head *regexp.Regexp) []byte {
 		for end < len(data) && end-valueAt < cookieMax && data[end] != '\r' && data[end] != '\n' {
 			end++
 		}
-		marker := Redacted
-		if end < len(data) && data[end] != '\r' && data[end] != '\n' {
-			marker = restOfLine
-		}
-		out = append(out, data[at:start]...)
-		out = append(out, marker...)
-		at, from = end, end
+		span(start, end, end < len(data) && data[end] != '\r' && data[end] != '\n')
+		from = end
 	}
-	if out == nil {
-		return data
-	}
-	return append(out, data[at:]...)
 }
 
 func redactEmail(match []byte) []byte {
