@@ -45,6 +45,9 @@ func FuzzAsciiPrefilterIsThePattern(f *testing.F) {
 		f.Add(frag + " " + prefilterFrags[(i*7+3)%len(prefilterFrags)])
 	}
 	f.Fuzz(func(t *testing.T, line string) {
+		if len(line) > 512 { // the alternatives are a few words long: a longer line only slows the pattern (50k inputs took 33 s, 12-11)
+			return
+		}
 		for i := range len(line) {
 			if line[i] >= 0x80 {
 				return // the prefilter is the pattern on ASCII; a line with other bytes goes to the pattern itself
