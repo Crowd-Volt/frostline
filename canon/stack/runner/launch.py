@@ -1965,7 +1965,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
-         '--property=TasksMax=4096'] + unit_paths + cgroup_post + extra + unit_cmd,
+         '--property=TasksMax=4096', '--property=OOMPolicy=kill'] + unit_paths + cgroup_post + extra + unit_cmd,
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
     if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before

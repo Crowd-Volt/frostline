@@ -246,8 +246,12 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 	case len(ev.oomHits) > 0:
 		h := ev.oomHits[0]
 		v.cite(h.file, h.line, h.excerpt)
+		summary := fmt.Sprintf("A process was killed by cgroup OOM (oom_kill=%d at %s:%d).", h.count, h.file, h.line)
+		if h.countersLost {
+			summary = fmt.Sprintf("The kernel killed the device's unit at its memory ceiling (oom-kill, counters lost, at %s:%d).", h.file, h.line)
+		}
 		v.update("kind", "oom", "severity", "fatal",
-			"summary", fmt.Sprintf("A process was killed by cgroup OOM (oom_kill=%d at %s:%d).", h.count, h.file, h.line),
+			"summary", summary,
 			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", nil), "exit_code", int64(137))
 
 	case len(ev.nativeFaults) > 0:

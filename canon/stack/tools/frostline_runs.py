@@ -12,6 +12,7 @@ and prints it: the caller needs no sudo and no path.
 Everything printed from a log goes through the report's scrubber (frostline_scrub.scrub_bytes): known secret values,
 token shapes, key=value secrets and the text of secure fields (frostline-text-cmd after=...) are replaced before a line
 leaves this process. Nothing here writes into a run record."""
+import contextlib
 import errno
 import json
 import os
@@ -911,26 +912,65 @@ def recorded_cgroup(path):
     return rec.get('cgroup') if isinstance(rec, dict) else None
 
 
-def controller_cgroup_path(run_dir):
-    """the installed controller's unit-cgroup.json for RUN_DIR (written by ExecStopPost before --collect), or None."""
-    if not run_dir:
+def _own_file(path, cap):
+    """up to CAP + 1 bytes of PATH if it is a regular file this uid owns, else None: no link followed, no FIFO waited on (as Go)"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (OSError, TypeError, ValueError):
         return None
-    run_dir = Path(run_dir)
-    for rel in (Path('run/launch.stdout'), Path('launch.stdout')):
-        lo = run_dir / rel
-        if lo.is_symlink() or not lo.is_file():
-            continue
+    try:
+        st = os.fstat(fd)
+        return os.read(fd, cap + 1) if stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() else None
+    finally:
+        os.close(fd)
+
+
+def unit_record(run_dir) -> str:
+    """the unit-cgroup.json the controller RUN_DIR's launch.stdout names (ExecStopPost writes it before --collect), or ''"""
+    for lo in (Path(run_dir or '/nonexistent') / 'run/launch.stdout', Path(run_dir or '/nonexistent') / 'launch.stdout'):
         try:
-            rows = [json.loads(l) for l in lo.read_text(errors='replace').splitlines() if l.startswith('{"controller"')]
-        except (OSError, ValueError):
+            rows = [json.loads(l) for l in (_own_file(lo, 1 << 20) or b'')[:1 << 20].decode(errors='replace').splitlines() if l.startswith('{"controller"')]
+        except ValueError:
             rows = []
-        ctl = rows[-1].get('controller') if rows and isinstance(rows[-1], dict) else None
-        if isinstance(ctl, str) and ctl:
-            cand = Path(ctl) / 'unit-cgroup.json'
-            if cand.is_file() and not cand.is_symlink():
-                return cand
-    direct = run_dir / 'unit-cgroup.json'
-    return direct if direct.is_file() and not direct.is_symlink() else None
+        if rows and isinstance(rows[-1], dict) and isinstance(rows[-1].get('controller'), str) and rows[-1]['controller']:
+            return str(Path(rows[-1]['controller']) / 'unit-cgroup.json')
+    return ''
+
+
+def controller_cgroup_path(run_dir):
+    """the installed controller's unit-cgroup.json for RUN_DIR, or None."""
+    for cand in (unit_record(run_dir), run_dir and Path(run_dir) / 'unit-cgroup.json'):
+        if cand and Path(cand).is_file() and not Path(cand).is_symlink():
+            return Path(cand)
+    return None
+
+
+CGROUP_FS = '/sys/fs/cgroup'
+OOM_REASON = 'out of memory: the kernel ended the whole device at a memory ceiling (frostline limits shows yours)'
+
+
+def unit_oom(s, update) -> bool:
+    """DESIGN-team-mem: a memory kill ends a whole device unit (OOMPolicy=kill) while run.sh waits on its bound. True once the
+    unit's cgroup or its stop record counts a kernel OOM kill, or the record says oom-kill (systemd may record the group
+    kill as `signal`); the session then takes OOM_REASON and its supervisor stops it."""
+    b, module, unit, uid = _own_file(path := unit_record(s.get('run')), 64 << 10), _cgroup_module(), launch_unit(s), os.getuid()
+    # the unit's own count while its cgroup is there: systemd can SIGKILL the hook that writes the record (lab 12-10)
+    live = _own_file((cg := f'{CGROUP_FS}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}.service') + '/memory.events', 4096) if unit else None
+    try:
+        rec = json.loads(b) if b and len(b) <= 64 << 10 else {}
+        cg_rec = {'files': {'memory.events': live.decode()}} if live else rec.get('cgroup')
+        oom = rec.get('service_result') == 'oom-kill' or (module and module.counters(cg_rec)['memory']['oom_kill'] > 0)
+    except (ValueError, AttributeError, TypeError):   # not JSON, or not the record's shape
+        oom = False
+    if oom and live and not b:   # root 12-10: no record, so the unit's counters go in its place ('x': never over one, via a link or into a FIFO)
+        with contextlib.suppress(OSError), open(path, 'x') as f:
+            json.dump({'cgroup': {'unit': unit + '.service', 'files': module.read_dir(cg)}, 'note': SAVED_NOTE}, f)
+    if oom:
+        update(reason=OOM_REASON)
+    return bool(oom)
+
+
+SAVED_NOTE = 'counters saved by the supervisor at the memory kill: the stop hook wrote no record'
 
 
 def cgroup_rows(cgroup, source='result.json'):

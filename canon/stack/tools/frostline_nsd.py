@@ -1131,6 +1131,9 @@ class Peer:
         self.nnp = False
         self.device = False
         self.alone = False
+        self.others: list[
+            str
+        ] = []  # the other live processes of its unit, when not alone
 
     @property
     def klass(self) -> str:
@@ -1183,14 +1186,126 @@ def peer_of(conn: socket.socket) -> Peer:
             c.startswith("ios-linux-app-") for c in peer.cgroup.split("/")
         )
         if peer.device and peer.cgroup:
-            with open(cgroup_dir(peer.cgroup) + "/cgroup.procs") as f:
-                peer.alone = f.read().split() == [str(pid)]
+            peer.alone, peer.others = unit_alone(peer.cgroup, pid)
     except OSError:
         peer.alone = False  # whatever could not be read: a device process, not alone
         peer.device = True
     if not peer.alive():
         raise Refused("the caller has already exited")
     return peer
+
+
+PROC = "/proc"
+PF_EXITING = 0x4  # include/linux/sched.h: the task is in do_exit
+SIGKILL_BIT = 1 << (signal.SIGKILL - 1)
+
+
+def unit_alone(cgroup: str, pid: int) -> tuple[bool, list[str]]:
+    """alone_in for the unit's cgroup.procs, read again after it: a process forked after the first read, whose
+    parent then exited, was never looked at. An ending process never runs again, so a process that lives at the second read is either
+    one already judged ending (impossible) or new, and anything newer needs a creator that lived at the second read."""
+    path = cgroup_dir(cgroup) + "/cgroup.procs"
+    with open(path) as f:
+        procs = f.read().split()
+    alone, live = alone_in(procs, pid)
+    if alone:
+        with open(path) as f:
+            new = [p for p in f.read().split() if p not in procs]
+        if new:
+            return False, new
+    return alone, live
+
+
+def alone_in(procs: list[str], pid: int) -> tuple[bool, list[str]]:
+    """PID is its unit's only live process, and the unit's other processes that still live. cgroup.procs lists a process until it
+    is reaped, so after a memory kill of the unit (OOMPolicy=kill ends some 40 at once) systemd starts ExecStopPost while the killed
+    ones are still listed: zombies, processes already gone, ones with SIGKILL pending or already exiting. They run no more code, and
+    counting them refused the stop hook's `enter` (lab, 12-10)."""
+    others = [p for p in procs if p != str(pid)]
+    live = [p for p in others if not _ending(p)]
+    return str(pid) in procs and not live, live
+
+
+def _ending(pid: str) -> bool:
+    """a process that runs no more code of its own: every one of its threads gone, a zombie (Z, X), exiting, or with SIGKILL pending
+    (it can neither catch nor block it). Thread by thread: a group leader whose own thread ended reads Z while its other threads run.
+    The thread list is read again after the threads are judged: a thread started after the first read, whose
+    creator then ended, was never looked at; one that is new at the second read means the process runs. Gone only when the kernel says
+    so (a pidfd), not from /proc alone, which answers ENOENT too for a process it hides (hidepid); "0" (a task outside this pid
+    namespace) and anything not a pid count as live."""
+    if not pid.isdigit() or pid == "0":
+        return False
+    task = f"{PROC}/{pid}/task"
+    try:
+        for _ in range(ENDING_READS):
+            tids = set(os.listdir(task))
+            if not all(_task_ending(f"{task}/{tid}") for tid in tids):
+                return False
+            # a task list read while threads start and end can skip one (its walk resumes by position): the kernel's count of the
+            # threads, read before the second list, is never more than that list holds unless a thread was skipped or released between
+            # (an ended thread's release: judged again). A thread new in the second list ran: live at once.
+            count = _threads(pid)
+            again = set(os.listdir(task))
+            if not again <= tids:
+                return False
+            if len(again) >= count:
+                return True
+        return False  # never one consistent reading: a live process
+    except FileNotFoundError:
+        return _pid_gone(pid)
+    except OSError:
+        return False  # whatever could not be read: a live process
+
+
+ENDING_READS = 3  # judgements of one process before a thread list that keeps changing under them counts it as live
+
+
+def _threads(pid: str) -> int:
+    """the process's thread count as the kernel keeps it (status Threads:, every thread not yet released); 0 when it is gone"""
+    try:
+        with open(f"{PROC}/{pid}/status") as f:
+            for line in f:
+                if line.startswith("Threads:"):
+                    return int(line.split()[1])
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, IndexError):
+        pass
+    return 1 << 30  # unread: more than any list
+
+
+def _pid_gone(pid: str) -> bool:
+    """the kernel has no process PID (a zombie still opens: it is not gone, but _task_ending reads it as Z)"""
+    try:
+        os.close(os.pidfd_open(int(pid)))
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _task_ending(task: str) -> bool:
+    try:
+        with open(task + "/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        with open(task + "/status") as f:
+            status = f.read()
+    except FileNotFoundError:
+        return True
+    except (OSError, IndexError):
+        return False
+    try:
+        if fields[0] in ("Z", "X") or int(fields[6]) & PF_EXITING:
+            return True
+        pending = 0
+        for line in status.splitlines():
+            key, _, value = line.partition(":")
+            if key in ("SigPnd", "ShdPnd"):
+                pending |= int(value.strip(), 16)
+    except (IndexError, ValueError):
+        return False
+    return bool(pending & SIGKILL_BIT)
 
 
 def cgroup_dir(path: str) -> str:
@@ -1875,9 +1990,21 @@ def op_spawn(
         if kind == "tree":
             pass  # a supervisor's own child, or an app asking for a sandbox of its own: no more than it has
         elif not (kind in ("enter", "supervise") and peer.alone):
-            raise Refused(
-                f"a device process may not ask for {kind}", "permission"
-            )  # the unit's first and only process (or its ExecStopPost)
+            # the unit's first and only process (or its ExecStopPost, which systemd runs with `-`: the journal is its only trace)
+            why = (
+                f"not its unit's only live process (others: {' '.join(peer.others[:8]) or 'unread'})"
+                if kind in ("enter", "supervise")
+                else "a device never runs one"
+            )
+            # only a launch unit's (its stop hook's case): any process of a member with NoNewPrivs is a device here, and one that loops
+            # would fill nsd's journal burst with these
+            if any(c.startswith("ios-linux-app-") for c in peer.cgroup.split("/")):
+                print(
+                    f"frostline-nsd: refused {kind} to {peer.describe()} in {peer.cgroup}: {why}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            raise Refused(f"a device process may not ask for {kind}", "permission")
     check_kit(req)
     uid, gid, name, home = account_of(peer)
     state = own_state(

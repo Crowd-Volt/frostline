@@ -135,6 +135,41 @@ func TestDeviceListCarriesWhatPsToldOfEachLiveDevice(t *testing.T) {
 	}
 }
 
+// #2513 r2: a device whose unit the kernel killed whole at a memory ceiling is ended by its supervisor with an out-of-memory
+// reason: device list no longer shows it ready (not listed, not live) and --all shows it ended.
+func TestDeviceListDropsADeviceEndedOutOfMemory(t *testing.T) {
+	oom := `{"id":"s1","device":"d1","state":"ended","reason":"out of memory: the kernel ended the whole device at a memory ceiling",` +
+		`"prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"ended":1090,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	list := func(args string) map[string]any {
+		reads := psReads(t, map[string]string{"d1": oom})
+		reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+		reads.HostCPUs = func() []int { return []int{0} }
+		var buf bytes.Buffer
+		c := call(&buf)
+		c.Args = decoded(t, "device list", args)
+		if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+			t.Fatalf("%v %v", err, out.Err)
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+			t.Fatalf("%v %s", err, buf.String())
+		}
+		return reply
+	}
+	if r := list(`{}`); r["live"] != 0.0 || r["not_listed"] == nil {
+		t.Fatalf("default list: %v", r)
+	} else if rows, ok := r["devices"].([]any); !ok || len(rows) != 0 {
+		t.Fatalf("default list: %v", r)
+	}
+	rows, _ := list(`{"all":true}`)["devices"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("--all: %v", rows)
+	}
+	if row, _ := rows[0].(map[string]any); row["state"] != "ended" {
+		t.Fatalf("--all: %v", rows)
+	}
+}
+
 // The lab 9 run of #2297: `limits` read the core's device cap as used=5 with 4 devices up. Its count is device list's live,
 // which counted the runtime's own background devices; the core's cap (frostline_core._holders) and `status` count neither.
 func TestDeviceListCountsOnlyTheCallersDevicesAsLive(t *testing.T) {

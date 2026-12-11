@@ -304,7 +304,7 @@ if '--resume-fd' in args:
             os.kill(k.pid, 9)
             k.wait()
     child = FR.AdoptedChild(int(open(os.path.join(T, 'runsh.pid')).read()))
-    if rec['event'] in ('stop', 'claim-bound') and child.poll() is None:
+    if rec['event'] in ('stop', 'claim-bound', 'unit-oom') and child.poll() is None:
         os.kill(child.pid, 15)
     log('runsh_exit=%s' % child.wait(10))
     sys.exit(0)
@@ -357,6 +357,8 @@ if os.environ.get('T_APP_CARRY'):   # #1184 review 5: the bound app dies and its
     log('app carried %d' % app)
 if os.environ.get('T_CLAIM_BOUND'):
     rec['claim_bound_end'] = time.time() + float(os.environ['T_CLAIM_BOUND'])
+if os.environ.get('T_UNIT_RECORD'):
+    rec['unit_record'] = os.environ['T_UNIT_RECORD']
 if os.environ.get('T_BAD_DIGEST'):
     fd, digest = FR.seal(dict(rec, kind='supervise', v=1))
     os.execv(os.environ['T_BIN'], [os.environ['T_BIN'], 'supervise', '--handoff-fd', str(fd), '--handoff-sha256', '0' * 64, '--',
@@ -464,6 +466,27 @@ class ParkedSupervisor(unittest.TestCase):
         self.assertEqual(p.wait(4), 0)
         self.assertIn(f"resume claim-bound pid={p.pid} lock=True", self.events())
         self.assertFalse((self.t / 'state' / 'stop-sid1').exists())
+
+    def test_a_unit_memory_kill_returns_to_python(self) -> None:
+        # #2513 r2: the device's unit was killed whole (OOMPolicy=kill) while run.sh waits on its bound; its stop record says so
+        unit = self.t / 'control' / 'unit-cgroup.json'
+        p = self.start(T_UNIT_RECORD=str(unit))
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM), self.events())
+        unit.write_text(json.dumps({'service_result': 'oom-kill', 'exit_code': 'killed'}))
+        self.assertEqual(p.wait(15), 0)
+        self.assertIn(f"resume unit-oom pid={p.pid} lock=True", self.events())
+        self.assertIn('runsh_exit=-15', self.events())
+
+    def test_a_unit_that_ended_otherwise_keeps_the_session(self) -> None:
+        unit = self.t / 'control' / 'unit-cgroup.json'
+        unit.write_text(json.dumps({'service_result': 'success'}))
+        p = self.start(T_UNIT_RECORD=str(unit))
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM), self.events())
+        time.sleep(1)
+        self.assertNotIn('resume', self.events())
+        (self.t / 'state' / 'stop-sid1').write_text('1')
+        self.assertEqual(p.wait(15), 0)
+        self.assertIn(f"resume stop pid={p.pid}", self.events())
 
     def test_runsh_exit_returns_to_python(self):
         p = self.start()

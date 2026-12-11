@@ -11,6 +11,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from collections.abc import Callable, Generator
@@ -342,6 +343,35 @@ class Who(unittest.TestCase):
         )  # ExecStopPost
         self.assertNotEqual(self.spawn("supervise", alone).get("code"), "permission")
         self.assertNotEqual(self.spawn("tree", dev).get("code"), "permission")
+
+    def test_a_refused_device_spawn_says_so_in_the_journal(self) -> None:
+        """root 12-10: a stop hook runs with `-`, so nsd's journal line is the only trace of its refusal."""
+        dev = peer(
+            device=True, cgroup="/user.slice/x/app.slice/ios-linux-app-a.service"
+        )
+        dev.others = ["4242", "4243"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.spawn("enter", dev).get("code"), "permission")
+        lines = [
+            x for x in err.getvalue().splitlines() if x.startswith("frostline-nsd:")
+        ]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("refused enter to device uid 1000", lines[0])
+        self.assertIn(
+            "ios-linux-app-a.service: not its unit's only live process (others: 4242 4243)",
+            lines[0],
+        )
+        # SEC-2513-delta NIT-2: any process of a member with NoNewPrivs is a device here, and a loop of refusals outside a launch unit
+        # would fill nsd's journal burst: those are refused without a line
+        nnp = peer(device=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.spawn("supervise", nnp).get("code"), "permission")
+        self.assertEqual(
+            [x for x in err.getvalue().splitlines() if x.startswith("frostline-nsd:")],
+            [],
+        )
 
     def test_an_unknown_kind_is_refused(self) -> None:
         self.assertIn("unknown kind", self.spawn("shell", peer()).get("refused", ""))
@@ -917,6 +947,228 @@ class StandInFolder(unittest.TestCase):
             self.assertEqual(Path(path).read_text(), "777\n")
             N.register_standin(1001, 1, 2)
             self.assertEqual(os.stat(os.path.join(tmp, "1001")).st_mode & 0o777, 0o711)
+
+
+class AloneInItsUnit(unittest.TestCase):
+    """root 12-10: after a unit's memory kill, cgroup.procs still lists the killed processes when systemd
+    starts ExecStopPost. Those that run no more code do not make the stop hook not alone; one that still runs does."""
+
+    ME = 100
+
+    def proc(self, d: str, pid: int, *tasks: tuple[str, int, int, int]) -> None:
+        """a fake /proc/PID: per thread (state, flags, SigPnd, ShdPnd)"""
+        for i, (state, flags, sigpnd, shdpnd) in enumerate(tasks):
+            t = os.path.join(d, str(pid), "task", str(pid + i))
+            os.makedirs(t)
+            Path(t, "stat").write_text(
+                f"{pid + i} (mldr app) {state} 1 1 1 0 -1 {flags} 0 0 0\n"
+            )
+            Path(t, "status").write_text(
+                f"Name:\tmldr\nState:\t{state}\nSigPnd:\t{sigpnd:016x}\nShdPnd:\t{shdpnd:016x}\n"
+            )
+
+    def alone(
+        self, setup: Callable[[str], None], procs: list[str]
+    ) -> tuple[bool, list[str]]:
+        # a pid with no fake /proc folder is gone (the real kernel is not asked about the fake's pids)
+        with (
+            scratch_dir() as d,
+            mock.patch.object(N, "PROC", d),
+            mock.patch.object(N, "_pid_gone", return_value=True),
+        ):
+            setup(d)
+            return N.alone_in(procs, self.ME)
+
+    def test_a_zombie_does_not_count(self) -> None:
+        self.assertEqual(
+            self.alone(lambda d: self.proc(d, 200, ("Z", 0, 0, 0)), ["100", "200"]),
+            (True, []),
+        )
+
+    def test_a_process_already_gone_does_not_count(self) -> None:
+        self.assertEqual(self.alone(lambda d: None, ["100", "200"]), (True, []))
+        self.assertEqual(  # every thread gone: the task list is empty
+            self.alone(
+                lambda d: os.makedirs(os.path.join(d, "200", "task")), ["100", "200"]
+            ),
+            (True, []),
+        )
+        self.assertEqual(  # a thread that ends while it is read
+            self.alone(
+                lambda d: os.makedirs(os.path.join(d, "200", "task", "200")),
+                ["100", "200"],
+            ),
+            (True, []),
+        )
+
+    def test_a_process_with_sigkill_pending_or_exiting_does_not_count(self) -> None:
+        kill = 1 << 8
+        for task in (("R", 0, kill, 0), ("D", 0, 0, kill), ("D", N.PF_EXITING, 0, 0)):
+            self.assertEqual(
+                self.alone(lambda d, t=task: self.proc(d, 200, t), ["100", "200"]),
+                (True, []),
+                task,
+            )
+
+    def test_a_live_process_still_refuses(self) -> None:
+        self.assertEqual(
+            self.alone(lambda d: self.proc(d, 200, ("S", 0, 0, 0)), ["100", "200"]),
+            (False, ["200"]),
+        )
+        # another signal pending (SIGTERM) is not the end of it
+        self.assertEqual(
+            self.alone(
+                lambda d: self.proc(d, 200, ("S", 0, 1 << 14, 0)), ["100", "200"]
+            ),
+            (False, ["200"]),
+        )
+        # a group leader whose own thread ended reads Z while another of its threads runs
+        self.assertEqual(
+            self.alone(
+                lambda d: self.proc(d, 200, ("Z", 0, 0, 0), ("S", 0, 0, 0)),
+                ["100", "200"],
+            ),
+            (False, ["200"]),
+        )
+
+        # a process that cannot be read counts as live
+        def unreadable(d: str) -> None:
+            self.proc(d, 200, ("S", 0, 0, 0))
+            Path(d, "200", "task", "200", "stat").write_text("garbage")
+
+        self.assertEqual(self.alone(unreadable, ["100", "200"]), (False, ["200"]))
+
+        def unparsable(d: str) -> None:
+            self.proc(d, 200, ("S", 0, 0, 0))
+            Path(d, "200", "task", "200", "stat").write_text(
+                "200 (mldr) S 1 1 1 0 -1 flags\n"
+            )
+
+        self.assertEqual(self.alone(unparsable, ["100", "200"]), (False, ["200"]))
+        # the caller must be in its unit at all
+        self.assertEqual(self.alone(lambda d: None, ["200"]), (False, []))
+
+    def test_a_thread_started_while_its_process_is_judged_makes_it_live(self) -> None:
+        """SEC-2513-delta LOW-1, thread relay: the leader reads Z and each thread starts its successor, then returns. A single read of
+        the thread list judged the successor's process dead while it ran (24k of 39k reads on the reviewer's relay)."""
+        real = N._task_ending
+
+        def relay(
+            task: str,
+        ) -> bool:  # the judged thread starts its successor, then ends, while it is being judged
+            successor = os.path.join(os.path.dirname(task), "201")
+            if not os.path.exists(successor):
+                os.makedirs(successor)
+                Path(successor, "stat").write_text("201 (mldr) S 1 1 1 0 -1 0 0 0 0\n")
+                Path(successor, "status").write_text("SigPnd:\t0\nShdPnd:\t0\n")
+            return real(task)
+
+        with mock.patch.object(N, "_task_ending", side_effect=relay):
+            self.assertEqual(
+                self.alone(lambda d: self.proc(d, 200, ("Z", 0, 0, 0)), ["100", "200"]),
+                (False, ["200"]),
+            )
+        # the successor ended too by the second read: nothing new, and the process is judged ending
+        self.assertEqual(
+            self.alone(lambda d: self.proc(d, 200, ("Z", 0, 0, 0)), ["100", "200"]),
+            (True, []),
+        )
+
+    def test_a_thread_the_list_skipped_makes_its_process_live(self) -> None:
+        """a task list read while threads start and end can skip one: the kernel's thread count, read before the second list, is more
+        than it holds (host repro 12-11: 31 of 67k reads judged the relay dead without it). A count that settles on a second judgement
+        (a thread released between) is a process ending; one that never settles is live."""
+        zombie = lambda d: self.proc(d, 200, ("Z", 0, 0, 0))  # noqa: E731
+        with mock.patch.object(N, "_threads", return_value=2) as count:
+            self.assertEqual(self.alone(zombie, ["100", "200"]), (False, ["200"]))
+            self.assertEqual(count.call_count, N.ENDING_READS)
+        with mock.patch.object(N, "_threads", side_effect=[2, 1]):
+            self.assertEqual(self.alone(zombie, ["100", "200"]), (True, []))
+        with scratch_dir() as d, mock.patch.object(N, "PROC", d):
+            os.makedirs(os.path.join(d, "200"))
+            Path(d, "200", "status").write_text("Name:\tmldr\nThreads:\t5\n")
+            self.assertEqual(N._threads("200"), 5)
+            Path(d, "200", "status").write_text("Name:\tmldr\n")
+            self.assertGreater(N._threads("200"), 1 << 20)  # unread: more than any list
+            self.assertEqual(N._threads("201"), 0)  # gone
+
+    def test_a_process_forked_between_the_reads_makes_the_unit_not_alone(self) -> None:
+        """SEC-2513-delta LOW-1, fork-and-exit chain: each process forks its successor and exits. One read of cgroup.procs judged the
+        caller alone while a successor ran (13.9k of 26.5k checks on the reviewer's chain)."""
+        with scratch_dir() as d, mock.patch.object(N, "PROC", os.path.join(d, "proc")):
+            unit = os.path.join(d, "app.slice", "ios-linux-app-a.service")
+            os.makedirs(unit)
+            procs = Path(unit, "cgroup.procs")
+            procs.write_text("100\n200\n")
+            self.proc(os.path.join(d, "proc"), 200, ("Z", 0, 0, 0))
+            real = N.alone_in
+
+            def chain(listed: list[str], pid: int) -> tuple[bool, list[str]]:
+                procs.write_text(
+                    "100\n200\n300\n"
+                )  # 200 forked 300 after the read, then exited
+                return real(listed, pid)
+
+            with (
+                mock.patch.object(N, "cgroup_dir", return_value=unit),
+                mock.patch.object(N, "alone_in", side_effect=chain),
+            ):
+                self.assertEqual(
+                    N.unit_alone("/app.slice/ios-linux-app-a.service", self.ME),
+                    (False, ["300"]),
+                )
+
+    def test_gone_is_the_kernels_word_not_procs(self) -> None:
+        """SEC-2513-delta NIT-1: /proc answers ENOENT for a process it hides (hidepid) too; only a pidfd's ESRCH is gone. A task outside
+        this pid namespace is listed as 0."""
+        with scratch_dir() as d, mock.patch.object(N, "PROC", d):
+            self.assertFalse(
+                N._ending(str(os.getpid()))
+            )  # not in the fake /proc, but the kernel has it: live
+            self.assertFalse(N._ending("0"))
+            self.assertFalse(N._ending("x1"))
+            child = os.fork()
+            if child == 0:
+                os._exit(0)
+            os.waitpid(child, 0)
+            self.assertTrue(
+                N._ending(str(child))
+            )  # reaped: the kernel has no such process
+        self.assertFalse(N._pid_gone(str(os.getpid())))
+        with mock.patch.object(N.os, "pidfd_open", side_effect=PermissionError):
+            self.assertFalse(N._pid_gone("4242"))
+
+    def test_the_unit_is_read_from_its_cgroup(self) -> None:
+        with scratch_dir() as d, mock.patch.object(N, "PROC", os.path.join(d, "proc")):
+            unit = os.path.join(d, "app.slice", "ios-linux-app-a.service")
+            os.makedirs(unit)
+            Path(unit, "cgroup.procs").write_text("100\n200\n")
+            self.proc(os.path.join(d, "proc"), 200, ("Z", 0, 0, 0))
+            with mock.patch.object(N, "cgroup_dir", return_value=unit):
+                self.assertEqual(
+                    N.unit_alone("/app.slice/ios-linux-app-a.service", self.ME),
+                    (True, []),
+                )
+                Path(unit, "cgroup.procs").write_text("100\n200\n300\n")
+                self.proc(os.path.join(d, "proc"), 300, ("S", 0, 0, 0))
+                self.assertEqual(
+                    N.unit_alone("/app.slice/ios-linux-app-a.service", self.ME),
+                    (False, ["300"]),
+                )
+
+    def test_a_real_zombie_reads_as_one(self) -> None:
+        """the kernel's own /proc format, not only the fake's"""
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        try:
+            deadline = time.time() + 5
+            while time.time() < deadline and not N._ending(str(pid)):
+                time.sleep(0.01)
+            self.assertTrue(N._ending(str(pid)))
+            self.assertFalse(N._ending(str(os.getpid())))
+        finally:
+            os.waitpid(pid, 0)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -71,6 +72,9 @@ type supervisor struct {
 	appGone     bool
 	appVerified bool
 	appUnit     string
+	unitRecord  string // the launch unit's stop record (unit-cgroup.json), written by its ExecStopPost
+	unitSeen    bool   // the unit's cgroup was there once: its end may then be read from the journal
+	journalRead int    // journal reads for a unit that ended with no record (at most journalReads)
 	appTicks    int64
 
 	cur       *stepJob // the one Python step in flight (#1184 review 6: steps never block the stop and run.sh waits)
@@ -179,7 +183,8 @@ func newSupervisor(rec map[string]any, resume []string) *supervisor {
 		session: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), receipt: rStr(rec, "receipt"), appStderr: rStr(rec, "app_stderr"),
 		repairReal: rStr(rec, "repair_real"), timeline: rStr(rec, "timeline"), device: rBool(rec, "device"),
 		stepArgv: rStrs(rec, "step_argv"), resumeArgv: resume, keepFds: rInts(rec, "keep_fds"), runsh: rInt(rec, "runsh_pid"),
-		runshPfd: -1, inotify: -1, appPfd: -1, tlSeen: map[string]bool{}, appUnit: rStr(rec, "app_unit")}
+		runshPfd: -1, inotify: -1, appPfd: -1, tlSeen: map[string]bool{}, appUnit: rStr(rec, "app_unit"),
+		unitRecord: rStr(rec, "unit_record")}
 	if s.stopFile == "" || s.stateDir == "" || s.runsh <= 1 || len(s.stepArgv) < 2 || !filepath.IsAbs(s.stepArgv[0]) {
 		return nil
 	}
@@ -474,6 +479,175 @@ func (s *supervisor) runshExited() bool {
 	}
 	st := procState(s.runsh)
 	return st == "" || st == "Z" || st == "X"
+}
+
+// unitOOM is frostline_runs.unit_oom: device units have OOMPolicy=kill (DESIGN-team-mem), so a memory kill ends the whole
+// unit while run.sh still waits on its bound and this supervisor (outside the unit) would keep the session ready. The unit's
+// ExecStopPost record then says oom-kill.
+func (s *supervisor) unitOOM() bool {
+	// the kernel's own count while the unit's cgroup is there (the app's pidfd wakes this at the kill): systemd's OOM handling
+	// can SIGKILL the stop hook that writes the record, when a group kill's late count reaches it in stop-post (lab, 12-10)
+	if s.appUnit != "" {
+		uid := os.Getuid()
+		mgr := filepath.Join(cgroupFS, "user.slice", fmt.Sprintf("user-%d.slice", uid), fmt.Sprintf("user@%d.service", uid))
+		dir := filepath.Join(mgr, "app.slice", s.appUnit+".service")
+		b, err := os.ReadFile(filepath.Join(dir, "memory.events"))
+		switch {
+		case err == nil:
+			s.unitSeen = true
+			if oomKills(string(b)) > 0 {
+				if s.unitRecord != "" && !lexists(s.unitRecord) {
+					saveUnitCounters(s.unitRecord, s.appUnit+".service", dir)
+				}
+				return true
+			}
+		// lab 12-10 (g3, g5): a unit-level kill removes the cgroup about 50 ms after it, before this wakes, and the kernel
+		// kills the stop hook in the over-limit cgroup. The user manager's own unit-result entry still says oom-kill.
+		case os.IsNotExist(err) && s.unitSeen && s.journalRead < journalReads && s.unitRecord != "" && !lexists(s.unitRecord):
+			s.journalRead++
+			if journalOOM(s.appUnit+".service", uid, managerPID(mgr)) {
+				// the hook's own shape for a killed unit whose counters cannot be read (frostline_cgroup.write_stop_post)
+				writeRecord(s.unitRecord, map[string]any{"service_result": "oom-kill", "cgroup_error": killedUnavailable, "note": journalNote})
+				return true
+			}
+		}
+	}
+	if !lexists(s.unitRecord) {
+		return false
+	}
+	b, err := readCapped(s.unitRecord, 64<<10)
+	var rec struct {
+		Cgroup struct {
+			Files map[string]any `json:"files"`
+		} `json:"cgroup"`
+		ServiceResult string `json:"service_result"`
+	}
+	if err != nil || json.Unmarshal(b, &rec) != nil {
+		return false
+	}
+	events, _ := rec.Cgroup.Files["memory.events"].(string)
+	return rec.ServiceResult == "oom-kill" || oomKills(events) > 0
+}
+
+// cgroupFiles is frostline_cgroup.CGROUP_FILES: the counters a stop record keeps.
+var cgroupFiles = []string{"memory.events", "memory.peak", "memory.max", "pids.events", "pids.peak", "pids.max", "cpu.stat", "cpu.pressure"}
+
+// savedNote is frostline_runs.SAVED_NOTE.
+const savedNote = "counters saved by the supervisor at the memory kill: the stop hook wrote no record"
+
+// saveUnitCounters is frostline_runs._save_record (root 12-10): the stop hook wrote no record, so the unit's counters are kept
+// in its place, and run show keeps its unit-memory row. Created, never replaced or reached through a link: a record the hook
+// writes after it still replaces this one.
+func saveUnitCounters(record, unit, dir string) {
+	files := map[string]string{}
+	for _, name := range cgroupFiles {
+		if b, err := readCapped(filepath.Join(dir, name), 4096); err == nil {
+			files[name] = string(b)
+		}
+	}
+	writeRecord(record, map[string]any{"cgroup": map[string]any{"unit": unit, "files": files}, "note": savedNote})
+}
+
+// writeRecord creates RECORD with REC in it: never over a record the hook wrote, nor through a link or into a FIFO.
+func writeRecord(record string, rec map[string]any) {
+	out, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return
+	}
+	dfd, err := syscall.Open(filepath.Dir(record), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = syscall.Close(dfd) }()
+	fd, err := syscall.Openat(dfd, filepath.Base(record), syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o644)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(fd), record)
+	defer func() { _ = f.Close() }()
+	_, _ = f.Write(append(out, '\n'))
+}
+
+// cgroupFS is where the unit cgroups are (a test points it at a folder of its own).
+var cgroupFS = "/sys/fs/cgroup"
+
+// journalctl reads the user journal (a test points it at a script of its own).
+var journalctl = "journalctl"
+
+const (
+	journalReads      = 3                                  // one per wake: journald may not have the entry at the first
+	unitResultMsg     = "d9b373ed55a64feb8242e02dbe79a49c" // SD_MESSAGE_UNIT_RESULT: a unit failed, with UNIT_RESULT
+	killedUnavailable = "unit-killed-counters-unavailable" // frostline_cgroup.KILLED_UNAVAILABLE_ERROR
+	journalNote       = "oom-kill (counters lost): the unit's cgroup was gone at the memory kill and the stop hook wrote no record; the user manager's journal entry says oom-kill"
+)
+
+// managerPID is the user manager's PID (the one process in its init.scope), or 0.
+func managerPID(mgr string) int {
+	b, err := readCapped(filepath.Join(mgr, "init.scope", "cgroup.procs"), 256)
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 1 {
+		return 0
+	}
+	pid, _ := strconv.Atoi(f[0])
+	return pid
+}
+
+// journalOOM: the user journal has the user manager's unit-result entry for UNIT, and it says oom-kill. The match fields and
+// UNIT_RESULT are the sender's own, and a device process runs as this user, so only journald's trusted fields decide who sent
+// it (root 12-10): _UID is this user and _PID the user manager; with no manager PID, _COMM systemd in the manager's own
+// init.scope (a process can rename itself, but not leave its cgroup for the manager's).
+func journalOOM(unit string, uid, mgr int) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out := &cappedBuf{max: 1 << 20}
+	cmd := exec.CommandContext(ctx, journalctl, "--user", "--quiet", "--no-pager", "--output=json", "--lines=16",
+		"USER_UNIT="+unit, "MESSAGE_ID="+unitResultMsg)
+	cmd.Stdout = out
+	if cmd.Run() != nil && out.Len() == 0 {
+		return false
+	}
+	scope := fmt.Sprintf("/user.slice/user-%d.slice/user@%d.service/init.scope", uid, uid)
+	for _, line := range strings.Split(out.String(), "\n") {
+		var e map[string]any
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue
+		}
+		field := func(k string) string { v, _ := e[k].(string); return v }
+		trusted := field("_UID") == strconv.Itoa(uid) &&
+			(mgr > 0 && field("_PID") == strconv.Itoa(mgr) || mgr == 0 && field("_COMM") == "systemd" && field("_SYSTEMD_CGROUP") == scope)
+		if trusted && field("USER_UNIT") == unit && field("MESSAGE_ID") == unitResultMsg && field("UNIT_RESULT") == "oom-kill" {
+			return true
+		}
+	}
+	return false
+}
+
+// cappedBuf keeps the first max bytes written to it and drops the rest (the writer never blocks on it).
+type cappedBuf struct {
+	bytes.Buffer
+	max int
+}
+
+func (c *cappedBuf) Write(p []byte) (int, error) {
+	if room := c.max - c.Len(); room > 0 {
+		c.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// oomKills is the oom_kill count in a memory.events text: under OOMPolicy=kill any kernel OOM kill in the unit
+// ends it whole, even when systemd records the group kill as `signal`.
+func oomKills(events string) int {
+	for _, line := range strings.Split(events, "\n") {
+		if n, ok := strings.CutPrefix(line, "oom_kill "); ok {
+			v, _ := strconv.Atoi(strings.TrimSpace(n))
+			return v
+		}
+	}
+	return 0
 }
 
 // belowSession is frostline_runs.below_session for a live PID: inside the launch's systemd unit (installed kits), or
@@ -906,6 +1080,9 @@ func (s *supervisor) iter() (int, bool) {
 	}
 	if lexists(s.stopFile) {
 		return s.resumeEnd("stop"), true
+	}
+	if s.unitOOM() {
+		return s.resumeEnd("unit-oom"), true
 	}
 	// the test of a panic with a step in flight names a file its step writes once it and its own child are running
 	if os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC") == "step" && s.cur != nil && lexists(os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC_AFTER")) {

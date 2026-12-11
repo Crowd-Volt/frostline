@@ -60,7 +60,10 @@ mount the service recorded as trusted.
 `no_new_privs`) and `account` (everything else). A device process may ask for `mount` and `tree`, and, **when it is the only process of its
 unit's cgroup** (the unit's first process, or its `ExecStopPost`), `supervise` and `enter`; nothing else. A hostile app inside a running
 unit is never alone in it (the supervisor outside its domain is there too), and a tree's mount namespace does not show the socket
-(`/run/frostline-nsd` is covered).
+(`/run/frostline-nsd` is covered). Processes that run no more code do not count: `cgroup.procs` lists a killed process until it is
+reaped, so after a memory kill of the unit systemd starts `ExecStopPost` while dozens are still listed. Zombies, processes already gone,
+and ones exiting or with SIGKILL pending are left out, thread by thread (a group leader whose own thread ended reads `Z` while its
+other threads run). Both the unit's process list and each process's thread list are read again after the judgement, and anything new there means something still runs (an ended process never runs again); a thread list that changes under its read can skip a thread, so the kernel's own thread count must agree with it, or the process is judged again, at most three times, and then counts as live. A process `/proc` no longer shows is gone only when the kernel says so (a pidfd). A refusal of a launch unit's process is one journal line naming the live processes, since systemd runs the stop hook with `-`.
 
 **The kinds of `spawn`**, each a child of the service's worker that joins the account's mount namespace as root, moves itself into the caller's
 cgroup (below `/user.slice`, the caller's own: the unit that asked owns it, its limits, its `cgroup.kill`, its journal; the caller's rlimits,

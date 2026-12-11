@@ -1,0 +1,1 @@
+{"service_result": "oom-kill", "cgroup_error": "unit-killed-counters-unavailable", "note": "oom-kill (counters lost): the unit's cgroup was gone at the memory kill and the stop hook wrote no record; the user manager's journal entry says oom-kill"}

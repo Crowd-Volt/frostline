@@ -569,6 +569,19 @@ func (e *evidence) cgroupCounters(record value) {
 			break
 		}
 	}
+	// #2513: the unit's cgroup was gone at the memory kill and the stop hook wrote no record, so the supervisor wrote the user
+	// manager's oom-kill result from the journal with no counters. A memory kill all the same: say so, with its count unknown.
+	rec := asObj(record)
+	if len(e.oomHits) > 0 || rec.Get("service_result") != "oom-kill" {
+		return
+	}
+	excerpt := "service_result oom-kill"
+	if note, ok := rec.Get("note").(string); ok && note != "" && chars(note) <= maxLineBytes {
+		excerpt = note
+	}
+	e.oomHits = append(e.oomHits, cgroupHit{file: source, line: 1, excerpt: excerpt, countersLost: true})
+	e.addAnomaly("cgroup_oom", source, 1, "unit service_result=oom-kill (counters lost)",
+		&anomalyArgs{code: "oom_kill", hasCode: true, excerpt: excerpt})
 }
 
 // splitLines is str.splitlines().

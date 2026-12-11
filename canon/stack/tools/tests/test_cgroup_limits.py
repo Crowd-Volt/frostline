@@ -10,9 +10,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
@@ -334,6 +338,208 @@ class Readers(unittest.TestCase):
             self.assertIsNone(FRU.recorded_cgroup(self.app / 'result.json'), text)
 
 
+class UnitMemoryKillEndsTheSession(unittest.TestCase):
+    """#2513 r2 (DESIGN-team-mem): device units have OOMPolicy=kill, so a memory kill ends the whole unit while run.sh waits on
+    its bound; the session's supervisor (outside the unit) reads the unit's stop record and ends the session as out of memory."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.run_dir = Path(self.tmp.name, 'runs', 'agent-1')
+        self.ctl = Path(self.tmp.name, 'controller-runs', 'app-h85-I-1')
+        (self.run_dir / 'run').mkdir(parents=True)
+        self.ctl.mkdir(parents=True)
+        row = json.dumps({'controller': str(self.ctl), 'unit': 'ios-linux-app-h85-I-1'})
+        (self.run_dir / 'run' / 'launch.stdout').write_text('boot\n' + row + '\n')
+        self.session = {'id': 'sid1', 'run': str(self.run_dir), 'state': 'ready'}
+
+    def stop_record(self, result: str, oom_kill: int = 1) -> None:
+        files = {'memory.events': f'oom_kill {oom_kill}\noom_group_kill 1\n', 'memory.peak': '9000', 'memory.max': '10000'}
+        (self.ctl / 'unit-cgroup.json').write_text(json.dumps({'service_result': result, 'cgroup': {
+            'unit': 'ios-linux-app-h85-I-1.service', 'files': files}}))
+
+    def test_the_record_is_named_before_the_unit_writes_it(self) -> None:
+        want = str(self.ctl / 'unit-cgroup.json')
+        self.assertEqual(FRU.unit_record(self.run_dir), want)   # the supervisor parks before the unit has ended
+        self.assertIsNone(FRU.controller_cgroup_path(self.run_dir))
+        self.stop_record('oom-kill')
+        self.assertEqual(FRU.controller_cgroup_path(self.run_dir), Path(want))
+        self.assertEqual(FRU.unit_record(Path(self.tmp.name, 'none')), '')
+        self.assertEqual(FRU.unit_record(None), '')
+
+    def test_an_oom_kill_record_gives_the_session_the_out_of_memory_reason(self) -> None:
+        update = mock.Mock()
+        self.assertFalse(FRU.unit_oom(self.session, update))   # a unit still running has no record
+        for other in ('success', 'exit-code', 'signal', 'timeout'):
+            self.stop_record(other, oom_kill=0)
+            self.assertFalse(FRU.unit_oom(self.session, update), other)
+        update.assert_not_called()
+        self.stop_record('oom-kill')
+        self.assertTrue(FRU.unit_oom(self.session, update))
+        update.assert_called_once_with(reason=FRU.OOM_REASON)
+        self.assertTrue(FRU.OOM_REASON.startswith('out of memory'))
+
+    def test_status_and_run_show_say_the_memory_limit_was_hit(self) -> None:
+        self.stop_record('oom-kill', oom_kill=3)
+        entries = FRU.run_limits(self.run_dir, None)
+        self.assertEqual([(e['name'], e['hit'], e['count']) for e in entries], [('unit-memory', True, 3)])
+        self.assertIn('LIMIT HIT unit-memory', FRU.limit_text(entries[0]))
+
+    @staticmethod
+    def _core_fn(name: str) -> ast.FunctionDef:
+        for n in ast.parse((HERE / 'frostline_core.py').read_text()).body:
+            if isinstance(n, ast.FunctionDef) and n.name == name:
+                return n
+        raise AssertionError(name)
+
+    def test_the_parked_supervisor_names_the_record(self) -> None:
+        self.assertIn("'unit_record': FRU.unit_record(s.get('run'))", ast.unparse(self._core_fn('_park_supervisor')))
+
+    def test_both_supervisor_loops_stop_the_session_on_the_record(self) -> None:
+        checks = [n.test.values for n in ast.walk(self._core_fn('_supervise_tail')) if isinstance(n, ast.If) and isinstance(n.test, ast.BoolOp)
+                  and any(isinstance(v, ast.Call) and ast.unparse(v.func) == 'FRU.unit_oom' for v in n.test.values)]
+        self.assertEqual(len(checks), 2, 'the parking loop and the watching loop')
+        self.assertTrue(all(ast.unparse(values[0]) == 'stop_file.exists()' for values in checks), 'a stop is read first and wins')
+
+    def test_a_kernel_oom_kill_counts_when_systemd_says_signal(self) -> None:
+        update = mock.Mock()
+        self.stop_record('signal', oom_kill=1)   # REV-SEC-2513 F1: the group kill's SIGCHLD can reach systemd before its OOM event
+        self.assertTrue(FRU.unit_oom(self.session, update))
+        update.assert_called_once_with(reason=FRU.OOM_REASON)
+        (self.ctl / 'unit-cgroup.json').write_text(json.dumps({'service_result': 'signal', 'cgroup': {'files': ['oom_kill 1']}}))
+        self.assertFalse(FRU.unit_oom(self.session, update))   # a record of the wrong shape is not an OOM, and not an error
+        self.assertFalse(FRU.unit_oom(dict(self.session, run=None), update))
+
+    def test_the_live_unit_count_ends_the_session_without_a_record(self) -> None:
+        """lab 12-10: a slice OOM's group kill reaches systemd in parts, and one in stop-post makes it SIGKILL the hook that
+        writes the record; the unit's own memory.events, read while its cgroup is there, still ends the session"""
+        uid, update = os.getuid(), mock.Mock()
+        unit = Path(self.tmp.name, 'cg', f'user.slice/user-{uid}.slice/user@{uid}.service/app.slice/ios-linux-app-h85-I-1.service')
+        unit.mkdir(parents=True)
+        session = dict(self.session, unit='ios-linux-app-h85-I-1')
+        with mock.patch.object(FRU, 'CGROUP_FS', str(Path(self.tmp.name, 'cg'))):
+            (unit / 'memory.events').write_text('low 0\nhigh 0\nmax 2\noom 0\noom_kill 0\noom_group_kill 0\n')
+            self.assertFalse(FRU.unit_oom(session, update))   # a running unit
+            (unit / 'memory.events').write_text('low 0\nhigh 0\nmax 9\noom 4\noom_kill 31\noom_group_kill 1\n')
+            self.assertFalse(FRU.unit_oom(dict(session, unit='ios-linux-app-h85-I-2'), update))   # another unit's kill
+            update.assert_not_called()
+            (unit / 'memory.max').write_text('4294967296\n')
+            (unit / 'memory.peak').write_text('4294901760\n')
+            self.assertTrue(FRU.unit_oom(session, update))   # no record was written
+        update.assert_called_once_with(reason=FRU.OOM_REASON)
+        # root 12-10: the unit's counters are kept where the stop record goes, so run show keeps its unit-memory row
+        saved = json.loads((self.ctl / 'unit-cgroup.json').read_text())
+        self.assertEqual(saved['cgroup']['unit'], 'ios-linux-app-h85-I-1.service')
+        self.assertIn('oom_kill 31', saved['cgroup']['files']['memory.events'])
+        self.assertEqual(saved['note'], FRU.SAVED_NOTE)
+        self.assertIn('unit-memory', [r['name'] for r in FRU.run_limits(self.run_dir, None)])
+        # never over a record the hook wrote, nor through a link
+        (self.ctl / 'unit-cgroup.json').write_text(json.dumps({'service_result': 'oom-kill'}))
+        with mock.patch.object(FRU, 'CGROUP_FS', str(Path(self.tmp.name, 'cg'))):
+            self.assertTrue(FRU.unit_oom(session, update))
+            self.assertEqual(json.loads((self.ctl / 'unit-cgroup.json').read_text()), {'service_result': 'oom-kill'})
+            elsewhere = Path(self.tmp.name, 'elsewhere.json')
+            (self.ctl / 'unit-cgroup.json').unlink()
+            (self.ctl / 'unit-cgroup.json').symlink_to(elsewhere)
+            self.assertTrue(FRU.unit_oom(session, update))
+            self.assertFalse(elsewhere.exists())
+
+    def _returns(self, fn: Callable[..., object], *args: object) -> object:
+        """FN(*ARGS) run on a thread: a reader that waits on a FIFO fails the test instead of hanging the suite"""
+        out: list[Any] = []
+        t = threading.Thread(target=lambda: out.append(fn(*args)), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), f'{getattr(fn, "__name__", fn)} waited on a FIFO')
+        return out[0]
+
+    def test_a_link_or_a_fifo_at_either_file_is_refused(self) -> None:
+        """REV-SEC-2513 F2: the supervisor loop reads both files every few seconds; a link is not followed and a FIFO is not
+        waited on (the Go worker's reader refuses both the same way)"""
+        record, launch = self.ctl / 'unit-cgroup.json', self.run_dir / 'run' / 'launch.stdout'
+        elsewhere = Path(self.tmp.name, 'elsewhere.json')
+        elsewhere.write_text(json.dumps({'service_result': 'oom-kill'}))
+        update = mock.Mock()
+        record.symlink_to(elsewhere)
+        self.assertFalse(self._returns(FRU.unit_oom, self.session, update))
+        record.unlink()
+        os.mkfifo(record)
+        self.assertFalse(self._returns(FRU.unit_oom, self.session, update))
+        record.unlink()
+        record.mkdir()   # not a regular file: refused, not an error in the loop
+        self.assertFalse(FRU.unit_oom(self.session, update))
+        update.assert_not_called()
+        record.rmdir()
+        self.stop_record('oom-kill')
+        moved = launch.with_name('moved.stdout')
+        launch.rename(moved)
+        launch.symlink_to(moved)
+        self.assertEqual(self._returns(FRU.unit_record, self.run_dir), '')
+        self.assertFalse(self._returns(FRU.unit_oom, self.session, update))
+        launch.unlink()
+        os.mkfifo(launch)
+        self.assertEqual(self._returns(FRU.unit_record, self.run_dir), '')
+        self.assertIsNone(self._returns(FRU.controller_cgroup_path, self.run_dir))
+        self.assertEqual(self._returns(FRU.run_limits, self.run_dir, None), [])
+
+    def _end(self, session: dict[str, Any], stop_file: Path) -> list[dict[str, object]]:
+        """the real _supervise_end, its housekeeping stubbed: the updates it made"""
+        merged: list[dict[str, object]] = []
+
+        def update(**kw: object) -> None:
+            merged.append(kw)
+            session.update(kw)
+        env: dict[str, Any] = {
+            'contextlib': __import__('contextlib'), 'subprocess': subprocess, 'time': time, 'reap_leftovers': lambda s: ([], []),
+            'release_dead_mounts': lambda s: None, '_forward_dir': lambda: None, '_frame_logs_finish': lambda: None,
+            'own_app_run': lambda s: None, 'auto_gc': lambda: None, 'R': None}
+        proc = mock.Mock()
+        proc.poll.return_value = 0
+        with mock.patch.dict(sys.modules, {'frostline_runs': FRU, 'frostline_forward': types.SimpleNamespace(listing=lambda d: None)}):
+            exec(compile(ast.Module(body=[self._core_fn('_supervise_end')], type_ignores=[]), 'frostline_core.py', 'exec'), env)
+            self.assertEqual(env['_supervise_end'](session, proc, stop_file, update), 0)
+        return merged
+
+    def test_the_end_reads_the_record_when_run_sh_exits_first(self) -> None:
+        """REV-SEC-2513 F4/F8: run.sh (or the app-exit watcher) can beat the loop to the kill; the end still says out of memory"""
+        stop_file = Path(self.tmp.name, 'stop-sid1')
+        self.stop_record('oom-kill')
+        session = dict(self.session, app_exit={'pid': 4242, 'exit_signal': 9})   # the app's pidfd fires before ExecStopPost
+        self.assertEqual(self._end(session, stop_file)[-1]['reason'], FRU.OOM_REASON)
+        stop_file.write_text('')   # a down that raced the kill keeps its reason
+        self.assertEqual(self._end(dict(self.session), stop_file)[-1]['reason'], 'down')
+        self.assertFalse(stop_file.exists())   # the end removes it
+        self.stop_record('success', oom_kill=0)
+        self.assertEqual(self._end(dict(self.session), stop_file)[-1]['reason'], 'app bound reached')
+
+    def test_a_unit_oom_resume_stops_the_run_and_ends_out_of_memory(self) -> None:
+        session = dict(self.session, runsh_pid=455)
+        merged: list[dict[str, Any]] = []
+        calls: list[Any] = []
+
+        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any]) -> None:
+            merged.append(dict(kw))
+            s.update(kw)
+
+        def end(s: dict[str, Any], proc: object, stop_file: Path, update: object) -> int:
+            calls.append(('end', s.get('reason'), s.get('state')))
+            return 0
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        fake_fr = types.SimpleNamespace(read_sealed=lambda *a: {'event': 'unit-oom', 'framelogs': None}, AdoptedChild=lambda pid: proc)
+        env: dict[str, Any] = {
+            'Path': Path, 'STATE': Path(self.tmp.name), 'SS': mock.Mock(), 'DEVICE': None, 'json': json, 'time': time,
+            'read_session': lambda: session, 'supervisor_merge': merge, '_framelogs_restore': lambda _: None,
+            '_PeriodicSave': lambda s, run: mock.Mock(), '_psave_adopt': lambda *a: None, '_claim_bound_check': mock.Mock(),
+            'stop_run': lambda s, p, **kw: calls.append('stop_run'), '_record_dead_app': lambda *a, **k: calls.append('dead-app'),
+            '_supervise_end': end}
+        with mock.patch.dict(sys.modules, {'frostline_resident': fake_fr, 'frostline_runs': FRU}):
+            exec(compile(ast.Module(body=[self._core_fn('_supervise_resume')], type_ignores=[]), 'frostline_core.py', 'exec'), env)
+            self.assertEqual(env['_supervise_resume']('sid1', 3, 'digest'), 0)
+        self.assertEqual(merged, [{'reason': FRU.OOM_REASON}, {'state': 'stopping'}])
+        self.assertEqual(calls, ['stop_run', ('end', FRU.OOM_REASON, 'stopping')])   # not recorded as an app that exited
+
+
 class KitShippedImports(unittest.TestCase):
     """P1: every tool imported or loaded by shipped kit tools must be in make_kit412.py's TOOLS list."""
     BUILDER = STACK / 'kit' / 'make_kit412.py'
@@ -535,6 +741,7 @@ class LaunchExecStopPost(unittest.TestCase):
             launcher = str(fl_home / 'stack/tools/frostline_launch.py')
             self.assertNotIn('sudo', ' '.join(cmd).replace('--property', ''))
             self.assertIn('--property=NoNewPrivileges=yes', cmd)   # every process of the unit: the core's admission relies on it
+            self.assertIn('--property=OOMPolicy=kill', cmd)   # DESIGN-team-mem: one memory kill ends the whole device, not one of its processes
             self.assertFalse([a for a in cmd if a.startswith(('--property=WorkingDirectory=', '--property=StandardOutput='))])   # the supervisor makes them inside the namespace
             self.assertEqual(cmd[cmd.index(launcher):cmd.index(launcher) + 2], [launcher, 'supervise'])
             tree = cmd.index(launcher, cmd.index(launcher) + 1)

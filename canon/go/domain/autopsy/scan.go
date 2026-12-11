@@ -206,6 +206,7 @@ type cgroupHit struct {
 	file, excerpt string
 	line          int
 	count         int64
+	countersLost  bool // the record says oom-kill but has no counters (#2513): count is unknown
 }
 
 func newEvidence(b *Budget, s scrubber) *evidence {

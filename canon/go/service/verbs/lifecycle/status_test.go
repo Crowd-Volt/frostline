@@ -270,6 +270,41 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 	}
 }
 
+// #2513 r2: the supervisor ended a device whose unit the kernel killed whole at a memory ceiling. status gives the reason and the
+// unit's memory hit from its stop record (unit-cgroup.json), and says the session is no longer ready.
+func TestStatusSaysADeviceEndedOutOfMemory(t *testing.T) {
+	t.Parallel()
+	const why = "out of memory: the kernel ended the whole device at a memory ceiling (frostline limits shows yours)"
+	ended := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ended", "reason": why, "ended": 190.0,
+		"supervisor_pid": 7, "t_up": 100.0, "boot_id": "b", "app_run": "/state/r/1", "frames": "/state/p/frames"}
+	host := fakeHost{
+		session:  func(context.Context, string) (ports.StatusSession, error) { return statusSession(t, ended), nil },
+		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b"} },
+		limits: func(context.Context, string, model.GuestPath, model.GuestPath) (ports.RunLimitsResult, error) {
+			rec := `{"files":{"memory.events":"oom_kill 1\noom_group_kill 1\n","memory.peak":"9000","memory.max":"10000"}}`
+			rows := limits.CgroupRows(json.RawMessage(rec), "unit-cgroup.json")
+			return ports.RunLimitsResult{Rows: rows}, nil
+		},
+	}
+	h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
+	c := statusCall(t, "", "")
+	var out statusOut
+	c.Stdout = &out
+	if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+		t.Fatalf("%v %+v", err, o)
+	}
+	var res struct {
+		Note   *string `json:"limits_note"`
+		Hits   *int    `json:"limits_hit"`
+		State  string  `json:"state"`
+		Reason string  `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &res); err != nil || res.State != "ended" || res.Reason != why || res.Hits == nil ||
+		*res.Hits != 1 || res.Note == nil || !strings.HasPrefix(*res.Note, "LIMIT HIT unit-memory") {
+		t.Fatalf("%v %q", err, out.String())
+	}
+}
+
 // Human output is frostline_human.render's lines on stdout; a human refusal is frostline_human.failure's on stderr; a typed reply
 // carries the answer and writes nothing.
 func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
