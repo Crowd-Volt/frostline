@@ -52,7 +52,7 @@ func (s *Store) Owner(ctx context.Context, kind OwnerKind, name string) (owner s
 	if verr := ValidOwnerRecord(kind, name, ""); verr != nil {
 		return "", false, verr
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT owner FROM owners WHERE kind = ? AND name = ?`, string(kind), name).Scan(&owner)
+	err = s.reads().QueryRowContext(ctx, `SELECT owner FROM owners WHERE kind = ? AND name = ?`, string(kind), name).Scan(&owner)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", false, nil
@@ -97,7 +97,7 @@ func (s *Store) Owners(ctx context.Context, kind OwnerKind) (out map[string]stri
 	if kind != OwnerDevice && kind != OwnerRun {
 		return nil, fmt.Errorf("%w: kind %q", ErrOwnerRecord, kind)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name, owner FROM owners WHERE kind = ? ORDER BY name`, string(kind))
+	rows, err := s.reads().QueryContext(ctx, `SELECT name, owner FROM owners WHERE kind = ? ORDER BY name`, string(kind))
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list %s owners: %w", kind, err)
 	}

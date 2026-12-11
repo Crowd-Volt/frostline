@@ -80,7 +80,7 @@ func (s *Store) RunDoc(ctx context.Context, run string, kind ports.RunDocKind) (
 		return s.Boot(ctx, run)
 	}
 	var text string
-	err = s.db.QueryRowContext(ctx, `SELECT doc FROM run_docs WHERE run_id = ? AND kind = ?`, run, string(kind)).Scan(&text)
+	err = s.reads().QueryRowContext(ctx, `SELECT doc FROM run_docs WHERE run_id = ? AND kind = ?`, run, string(kind)).Scan(&text)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, false, nil
@@ -96,7 +96,7 @@ func (s *Store) RecentRunDocs(ctx context.Context, kind ports.RunDocKind, limit 
 		return nil, verr
 	}
 	limit = max(1, min(limit, 200))
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id, doc FROM run_docs WHERE kind = ? ORDER BY updated DESC, run_id DESC LIMIT ?`, string(kind), limit)
+	rows, err := s.reads().QueryContext(ctx, `SELECT run_id, doc FROM run_docs WHERE kind = ? ORDER BY updated DESC, run_id DESC LIMIT ?`, string(kind), limit)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: recent run %s documents: %w", kind, err)
 	}

@@ -79,7 +79,7 @@ func (s *Store) AppRecord(ctx context.Context, entry string) (rec ports.AppRecor
 	if verr := ValidAppEntry(entry); verr != nil {
 		return ports.AppRecord{}, false, verr
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT entry, added_by, source, launch, launched, warned FROM app_records WHERE entry = ?`, entry)
+	row := s.reads().QueryRowContext(ctx, `SELECT entry, added_by, source, launch, launched, warned FROM app_records WHERE entry = ?`, entry)
 	rec, err = scanApp(row)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -122,7 +122,7 @@ func scanApp(row rowScanner) (ports.AppRecord, error) {
 
 // AppRecords returns every entry's records, by entry.
 func (s *Store) AppRecords(ctx context.Context) (out map[string]ports.AppRecord, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT entry, added_by, source, launch, launched, warned FROM app_records`)
+	rows, err := s.reads().QueryContext(ctx, `SELECT entry, added_by, source, launch, launched, warned FROM app_records`)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list app records: %w", err)
 	}

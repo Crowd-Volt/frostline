@@ -88,7 +88,7 @@ func (s *Store) RunLaunch(ctx context.Context, run string) (launch, device strin
 		return "", "", time.Time{}, false, fmt.Errorf("%w: run id %q", ErrRunDoc, run)
 	}
 	var text string
-	err = s.db.QueryRowContext(ctx, `SELECT doc FROM run_docs WHERE run_id = ? AND kind = ?`, run, runLaunchDoc).Scan(&text)
+	err = s.reads().QueryRowContext(ctx, `SELECT doc FROM run_docs WHERE run_id = ? AND kind = ?`, run, runLaunchDoc).Scan(&text)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", "", time.Time{}, false, nil

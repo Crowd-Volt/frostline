@@ -53,6 +53,8 @@ type Options struct {
 // Store implements ports.StateStore.
 type Store struct {
 	db      *sql.DB
+	read    *sql.DB // the core store's plain reads (openReader); nil: they share db
+	dsn     string
 	load    *sql.Stmt
 	chain   func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
 	changed map[string]chan struct{} // by session key: closed and replaced when that record changes (SessionsChanged)
@@ -86,7 +88,38 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), s.db.Close())
 	}
 	s.load = load
+	if s.read, err = openReader(ctx, s.dsn); err != nil {
+		return nil, errors.Join(err, load.Close(), s.db.Close())
+	}
 	return s, nil
+}
+
+// readers is the read pool's size: the `_session` reads of every device's watch loop and each call's owner check.
+const readers = 4
+
+// openReader opens the read pool: query-only connections beside the one writer. In WAL mode a reader does not wait for the
+// writer, so a write held up by the disk (a commit's write or a checkpoint's fsync, seconds on a saturated lab disk: 10 s on
+// 12-07, BUG-session-store-timeout.md) no longer holds every read behind it on the single connection.
+func openReader(ctx context.Context, dsn string) (*sql.DB, error) {
+	read, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: open reader: %w", err)
+	}
+	read.SetMaxOpenConns(readers)
+	read.SetMaxIdleConns(readers)
+	read.SetConnMaxLifetime(0)
+	if err := read.PingContext(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("sqlite: open reader: %w", err), read.Close())
+	}
+	return read, nil
+}
+
+// reads is the pool for a statement that only reads and is not part of a write's transaction.
+func (s *Store) reads() *sql.DB {
+	if s.read != nil {
+		return s.read
+	}
+	return s.db
 }
 
 // openDB opens the database at path in WAL mode and migrates it along chain.
@@ -114,7 +147,7 @@ func openDB(ctx context.Context, path string, opts *Options, chain func() []migr
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
-	s := &Store{db: db, opts: *opts, chain: chain}
+	s := &Store{db: db, dsn: dsn, opts: *opts, chain: chain}
 	if connectErr := connect(ctx, db); connectErr != nil {
 		return nil, errors.Join(fmt.Errorf("sqlite: open %s: %w", path, connectErr), db.Close())
 	}
@@ -205,7 +238,11 @@ func (s *Store) Close() error {
 	if s.load != nil { // a token database prepares none
 		load = s.load.Close()
 	}
-	if err := errors.Join(load, s.db.Close()); err != nil {
+	var read error
+	if s.read != nil {
+		read = s.read.Close()
+	}
+	if err := errors.Join(load, read, s.db.Close()); err != nil {
 		return fmt.Errorf("sqlite: close: %w", err)
 	}
 	return nil

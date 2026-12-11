@@ -98,7 +98,7 @@ func (s *Store) Session(ctx context.Context, key string) (doc []byte, rev int64,
 		return nil, 0, false, verr
 	}
 	var text string
-	err = s.db.QueryRowContext(ctx, `SELECT doc, doc_rev FROM session_docs WHERE device = ?`, key).Scan(&text, &rev)
+	err = s.reads().QueryRowContext(ctx, `SELECT doc, doc_rev FROM session_docs WHERE device = ?`, key).Scan(&text, &rev)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, 0, false, nil
@@ -320,7 +320,7 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 
 // Sessions returns every stored document by key.
 func (s *Store) Sessions(ctx context.Context) (out map[string]json.RawMessage, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT device, doc FROM session_docs ORDER BY device`)
+	rows, err := s.reads().QueryContext(ctx, `SELECT device, doc FROM session_docs ORDER BY device`)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list sessions: %w", err)
 	}
@@ -341,7 +341,7 @@ func (s *Store) Sessions(ctx context.Context) (out map[string]json.RawMessage, e
 
 // SessionRows returns every stored document and its revision by key (Reconcile builds each lifecycle snapshot from them).
 func (s *Store) SessionRows(ctx context.Context) (docs map[string]json.RawMessage, revs map[string]int64, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT device, doc, doc_rev FROM session_docs ORDER BY device`)
+	rows, err := s.reads().QueryContext(ctx, `SELECT device, doc, doc_rev FROM session_docs ORDER BY device`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("sqlite: list sessions: %w", err)
 	}
@@ -383,7 +383,7 @@ func (s *Store) Boot(ctx context.Context, run string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	var doc string
-	err := s.db.QueryRowContext(ctx, `SELECT doc FROM boot_records WHERE run_id = ?`, run).Scan(&doc)
+	err := s.reads().QueryRowContext(ctx, `SELECT doc FROM boot_records WHERE run_id = ?`, run).Scan(&doc)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, false, nil

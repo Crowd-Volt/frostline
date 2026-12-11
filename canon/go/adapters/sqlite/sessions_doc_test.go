@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"frostline/adapters/sqlite"
 	"frostline/domain/lifecycle"
@@ -250,5 +252,48 @@ func TestSessionMigrationMovesTheFence(t *testing.T) {
 		if string(doc) != want {
 			t.Errorf("%s: %s, want %s", key, doc, want)
 		}
+	}
+}
+
+// A write that the disk holds up holds the one writer connection, inside its transaction. The reads (`_session get`, list, the
+// owner check of every call) must still answer: on 12-07 a lab disk held a write for 10 s and every read queued behind it, so
+// each device's watch loop timed out at once (BUG-session-store-timeout.md).
+func TestReadsDoNotWaitForAHeldWrite(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	_, err := store.PutSession(ctx, "bob", []byte(`{"id":"a","state":"booting"}`), nil)
+	must(t, err)
+	must(t, store.SetOwner(ctx, sqlite.OwnerDevice, "bob", "alice"))
+	held, release := make(chan struct{}), make(chan struct{})
+	wrote := make(chan error, 1)
+	go func() {
+		_, putErr := store.PutSession(ctx, "bob", []byte(`{"id":"b","state":"booting"}`), func([]byte) bool {
+			close(held) // inside the write's transaction, on the writer connection
+			<-release
+			return true
+		})
+		wrote <- putErr
+	}()
+	select {
+	case <-held:
+	case early := <-wrote:
+		t.Fatalf("the write ended before it was held: %v", early)
+	}
+	read, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	doc, _, found, err := store.Session(read, "bob")
+	if err != nil || !found || string(doc) != `{"id":"a","state":"booting"}` {
+		t.Errorf("get during a held write: %q %v %v", doc, found, err)
+	}
+	if all, err := store.Sessions(read); err != nil || len(all) != 1 {
+		t.Errorf("list during a held write: %v %v", all, err)
+	}
+	if owner, found, err := store.DeviceOwner(read, "bob"); err != nil || !found || owner != "alice" {
+		t.Errorf("owner during a held write: %q %v %v", owner, found, err)
+	}
+	close(release)
+	must(t, <-wrote)
+	if doc, _, _, err := store.Session(ctx, "bob"); err != nil || string(doc) != `{"id":"b","state":"booting"}` {
+		t.Fatalf("the read after the write sees it: %q %v", doc, err)
 	}
 }
