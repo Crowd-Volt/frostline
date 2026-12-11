@@ -1172,6 +1172,11 @@ func TestManifestLinksMatchTheOracle(t *testing.T) {
 }
 
 // nodeBomb is REVIEW-1552-r2 R10: links whose 4096-byte targets name nothing in the manifest, each in its own subtree.
+// bombBytes is the node bomb's size, and the file manifest's it is held to. Both allocations grow with the size, so a quarter of
+// manifestMaxBytes shows what the whole does (the walk it replaced allocated about 125 times the file manifest's); two whole
+// manifests cost the race run 43 s (2026-12-11).
+const bombBytes = manifestMaxBytes / 4
+
 func nodeBomb() []byte {
 	var rows []string
 	target := func(i int) string {
@@ -1179,7 +1184,7 @@ func nodeBomb() []byte {
 		return head + strings.TrimSuffix(strings.Repeat("a/", (manifestPathMax-len(head))/2), "/")
 	}
 	size := 0
-	for i := 0; size < manifestMaxBytes-8192; i++ {
+	for i := 0; size < bombBytes-8192; i++ {
 		row := fmt.Sprintf(`{"path":"l%05d","link":%q}`, i, target(i))
 		rows = append(rows, row)
 		size += len(row) + 1
@@ -1196,7 +1201,7 @@ func TestManifestNodeBombStaysSmall(t *testing.T) {
 	}
 	sha := digestOf([]byte("x")).String()
 	var rows []string
-	for size := 0; len(rows) < 49_000 && size < manifestMaxBytes-8192; {
+	for size := 0; len(rows) < 49_000 && size < bombBytes-8192; {
 		row := fmt.Sprintf(`{"path":"f%05d%s","mode":420,"size":1,"sha256":%q}`, len(rows), strings.Repeat("n", 240), sha)
 		rows = append(rows, row)
 		size += len(row) + 1

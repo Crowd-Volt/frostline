@@ -167,9 +167,10 @@ func TestDeviceNamesAreValidatedBeforeAnythingIsQueued(t *testing.T) {
 	}
 }
 
-// 10,000 sequential calls of one member, on distinct devices, some with a stdin frame the verb does not take, leave no
-// goroutines and no scheduler entries behind.
-func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
+// 1,000 sequential calls of one member, on distinct devices, some with a stdin frame the verb does not take, leave no
+// goroutines and no scheduler entries behind. A goroutine left per call, or per cancelled call (every third), is hundreds over
+// the bound of 5; 10,000 calls proved nothing more and cost the race run 60 s of the post-merge gate (2026-12-11).
+func TestAThousandSequentialCallsDoNotGrow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long")
 	}
@@ -195,7 +196,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 	warm(200)
 	time.Sleep(200 * time.Millisecond)
 	before := runtime.NumGoroutine()
-	warm(10000)
+	warm(1000)
 	// A call's reply is sent before its goroutine gives the device back (serveCall's deferred finish), and the device's loop
 	// retires its actor when it takes that message: both end a moment after the last reply, and how long a moment is the box's
 	// load. So both are waited for together, and the bound is only a guard against a hang (what grows stays grown).
@@ -210,7 +211,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if n := b.srv.DeviceActors(); n != 0 {
-		t.Fatalf("%d scheduler entries after 10k calls", n)
+		t.Fatalf("%d scheduler entries after 1k calls", n)
 	}
 }
 
