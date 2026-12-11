@@ -185,10 +185,13 @@ class Runner(unittest.TestCase):
         self.assertEqual(ref, sealed)
 
     def test_the_runner_cleans_before_each_check(self) -> None:
-        (self.repo / 'canon/ci/pool_janitor.py').write_text('print("PR-CHECK janitor: stand-in", flush=True)\n')
+        (self.repo / 'canon/ci/pool_janitor.py').write_text(
+            'import sys\nprint("PR-CHECK janitor: stand-in", *sys.argv[1:], flush=True)\n')
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')
         self.assertEqual(rc, 0, out)
         self.assertLess(out.index('PR-CHECK janitor: stand-in'), out.index('PR-CHECK tests PASS suite=s'), out)
+        # the janitor learns which slot is the check's own: it trims the shared Go cache only while every other one is idle
+        self.assertRegex(out, r'PR-CHECK janitor: stand-in --slot-dir \S+/wt --own-slot 1\n')
 
     def test_verb_catalog_input_runs_go_gate(self) -> None:
         spec = importlib.util.spec_from_file_location('pr_check_go_catalog', SRC)

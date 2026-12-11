@@ -41,7 +41,8 @@ sum over the jobs (it was 2,971 + 6 scripts for canon/stack/tools before; test_r
 Disk (2026-12-04). A check does not start under 15 GB free on the filesystems it writes to (CANNOT RUN, exit 2, nothing
 tested), and one whose failing tests were all refused for disk space on a box that fell under that is CANNOT RUN too. A pool
 runner runs canon/ci/pool_janitor.py before each check: the user's temporary entries older than a day that nothing holds, the
-Go build cache entries unused for 12 hours, and the cache over its cap (never its fuzz corpus).
+Go build cache entries unused for 12 hours, and the cache over its cap (never its fuzz corpus). While another slot of the
+runner runs a check, the cache keeps every entry that check may use (pool_janitor.py; 2026-12-11).
 
 A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
 (`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
@@ -2596,6 +2597,8 @@ if [ -z "$W" ]; then
   exec 9>~/wt/lock$i; flock 9 || exit 97; W=~/wt/w$i
 fi
 echo "PR-CHECK runner admitted"
+# When this slot's check started, before it builds anything: the janitor of another slot keeps every Go cache entry it may use.
+date +%%s > ~/wt/started$i
 wait_ms=$(( ($(date +%%s%%N) - queued_at) / 1000000 ))
 queue_record="job=$id worktree=w$i wait_ms=$wait_ms"
 logger -t frostline-pr-check -- "$queue_record"
@@ -2605,7 +2608,8 @@ git checkout -q -f --detach "refs/check/$id" && git clean -q -ffdx && mkdir -p %
 git -C %(repo)s update-ref -d "refs/check/$id"
 echo "PR-CHECK runner $(hostname): commit $(git rev-parse HEAD) (this worktree, as it was when the check started) in $W"
 # This user's temporary entries older than a day that nothing holds, and the Go build cache over its cap, go before each check.
-[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
+# The shared Go build cache loses nothing a running check in another slot may still open (see pool_janitor.py).
+[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py --slot-dir ~/wt --own-slot "$i" < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
 # Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
 export FROSTLINE_PR_CHECK_RUNNER_SLOTS=$n
