@@ -56,7 +56,7 @@ func serveReport(t *testing.T, host ports.LogHost, args, redact string) reportRu
 // serveReportWith is serveReport with the autopsy engine the box has (nil: none).
 // reportCatalog is the grammar, decoded once: decoding it for each call was 30 % of TestReportCarriesEveryRecordedAutopsyAsItWas
 // (300 calls; 88 s under -race, 2026-12-11). serveReportWith only reads it.
-var reportCatalog = sync.OnceValues(schema.Commands)
+var reportCatalog = sync.OnceValues(schema.Commands) //nolint:gochecknoglobals // the generated grammar, decoded once and only read
 
 func serveReportWith(t *testing.T, host ports.LogHost, engine ports.AutopsyEngine, args, redact string) reportRun {
 	t.Helper()
