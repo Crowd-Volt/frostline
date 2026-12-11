@@ -163,7 +163,8 @@ class Plan(Tree):
         landed_on = git('rev-parse', 'HEAD')
         (self.repo / 'canon/go/scrub.go').write_text('package redact\n')
         git('add', '-A'), git(*commit, 'squash merge')
-        with mock.patch.object(PC, 'REPO', self.repo):
+        env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_CLI_QUALITY_BASE'}   # a release line's base is not this test's
+        with mock.patch.object(PC, 'REPO', self.repo), mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(PC.merge_base(), landed_on)
             self.assertEqual(PC.changed_paths(), ['canon/go/scrub.go'])
             self.assertIsNotNone(PC.go_plan({}, do_lint=True, do_tests=True))

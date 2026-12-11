@@ -1409,7 +1409,8 @@ def skip_report(skipped, enforce):
 
 
 def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None):
-    """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)])."""
+    """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)]). only: test file stems for every suite, or
+    {suite: stems or None (the whole suite)}."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
     missing += [f'python module {m} (get it: {how})' for m, how in HOST_MODULES.items()
                 if importlib.util.find_spec(m) is None]
@@ -1422,7 +1423,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
     classes, per_test = load_durations(key='classes'), load_durations(key='tests')
     runs = []
     for n, s in enumerate(suites):
-        sr, line = prepare_suite(s, env, Path(run_dir) / f's{n}', only, durations)
+        sr, line = prepare_suite(s, env, Path(run_dir) / f's{n}', only.get(s) if isinstance(only, dict) else only, durations)
         if sr is None:
             say(line)
             rc = 1
@@ -1569,7 +1570,7 @@ def go_plan(env, *, do_lint, do_tests):
     of a pinned binary changed. A diff that touches no Go but GO_LINT_ONLY lints those modules alone."""
     root = REPO / 'canon/go'
     release = bool(env.get('FROSTLINE_KIT_RELEASE'))
-    paths = None if release else changed_paths()
+    paths = None if release else changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'))   # what fast_check and the scope compare
     if not root.is_dir():
         return None
     mode = 'all' if do_lint and do_tests else 'lint' if do_lint else 'tests'
@@ -1736,6 +1737,65 @@ def affected_tests(changed, suites):
         if picked:
             out[s] = picked
     return out
+
+
+
+# ---- what a full check runs, by what the change touches (the lanes' gate table) --------------------------------------------
+# A path that cannot change what a box runs: docs, tests, CI and release tooling, the lab tools. The same rule as labctl's
+# notShipped (canon/valtools/labctl/branch.go), which keeps such a path out of a candidate kit.
+ROOT_METADATA = ('.gitignore', 'THIRD-PARTY-NOTICES', 'COPYING', 'LICENSE', 'pyproject.toml', 'uv.lock')
+LIGHT_TREES = ('canon/go/tools/', 'canon/go/test/', 'runtime/indium-metal/lab/', 'canon/valtools/', 'canon/proofs/', 'canon/ci/',
+               'canon/docs/', '.github/')
+# What a test or module names when it builds or runs Go: the Go tree, the core and the workers built from it, the Go gate.
+GO_REACH = re.compile(r'canon/go\b|frostline[-_]core|frostline[-_]resident|corecall|goru|\bgo (?:build|run|test|vet)\b|GOTOOLCHAIN|go_gate')
+
+
+def light_path(path: str) -> bool:
+    base = path.rsplit('/', 1)[-1]
+    return (path in ROOT_METADATA or path.endswith('.md') or path == 'canon/go/vendor.sh' or path.startswith(LIGHT_TREES)
+            or '/tests/' in path or '/testdata/' in path or base.startswith('test_') or base.endswith('_test.go'))
+
+
+def suite_of(path: str, suites: list[str]) -> str | None:
+    """The suite whose folder holds path (the deepest), or None."""
+    inside = [s for s in suites if path.startswith(s + '/')]
+    return max(inside, key=len) if inside else None
+
+
+def go_suites(suites: list[str]) -> list[str]:
+    """The suites whose test files or modules build or run Go, or name what does (GO_REACH)."""
+    def reaches(s: str) -> bool:
+        files = {*suite_tests_dir(s).glob('test_*.py'), *(REPO / s).glob('*.py')}
+        return any(GO_REACH.search(f.read_text(errors='replace')) for f in files)
+    return [s for s in suites if reaches(s)]
+
+
+def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[str, list[str] | None] | None, str]:
+    """-> (name, {suite: stems or None for the whole suite}, why), or ('full', None, why) when every suite runs.
+    light: every path is light_path. The suites that hold a changed file other than a doc run whole, and in the others the test
+    files that name a changed file: a Python module as affected_tests does, any other file by its file name. go: the rest is Go (GO_PIN_INPUTS), so the suites that reach Go run whole besides. The Go gate
+    decides for itself (go_plan), and lint always runs."""
+    if paths is None:
+        return 'full', None, 'git cannot say what changed'
+    heavy = [p for p in paths if not light_path(p)]
+    go = [p for p in heavy if p.startswith(GO_PIN_INPUTS)]
+    if len(go) < len(heavy):
+        return 'full', None, f'{len(heavy) - len(go)} changed paths can change what a box runs (first: {sorted(set(heavy) - set(go))[0]})'
+    picked = {s: None for p in paths if light_path(p) for s in [suite_of(p, suites)] if s and not p.endswith('.md')}
+    if go:
+        picked.update({s: None for s in go_suites(suites)})
+    rest = [s for s in suites if s not in picked]
+    for s, stems in affected_tests([p for p in paths if p.endswith('.py')], rest).items():
+        picked[s] = stems
+    # any other file by its whole file name, not its stem: README or branch would name half the tests, and through them the rest
+    names = {p.rsplit('/', 1)[-1] for p in paths if not p.endswith('.py')}
+    for s in rest if names else ():
+        named = [f.stem for f in sorted(suite_tests_dir(s).glob('test_*.py')) if any(n in f.read_text(errors='replace') for n in names)]
+        if named:
+            picked[s] = sorted({*(picked.get(s) or []), *named})
+    why = (f'{len(go)} Go paths and {len(paths) - len(go)} docs, tests, CI or tool paths' if go else
+           f'all {len(paths)} changed paths are docs, tests, CI or tools outside the kit')
+    return ('go' if go else 'light'), picked, why
 
 
 FAST_SECONDS = 15
@@ -3164,6 +3224,18 @@ def main(argv=None):
         brc = budgeted(sys.argv[1:] if argv is None else list(argv), fast_checked=full)
         if brc is not None:
             return brc
+    scope, scoped = None, None
+    if full and do_tests and a.record_durations is None and a.record_impact is None and not os.environ.get('FROSTLINE_KIT_RELEASE'):
+        name, sel, why = check_scope(changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE')), suites)   # fast_check's base
+        if sel is None:
+            say(f'PR-CHECK scope full: {why}')
+        else:
+            scope, scoped = name, sel
+            suites = [s for s in suites if s in sel]
+            whole = [s for s in suites if sel[s] is None]
+            named = {s: sel[s] for s in suites if sel[s] is not None}
+            say(f'PR-CHECK scope {scope}: {why}; whole suites: {", ".join(whole) or "none"}; by name: '
+                + (', '.join(f'{s} {len(v)}' for s, v in named.items()) or 'none'))
     rc = 0
     t_all = time.time()
     slot = None
@@ -3233,7 +3305,7 @@ def main(argv=None):
                                                 else _mkdirs(IMPACT_DIR))
                 TRACE['git_dirs'] = ti().git_dirs(REPO)
             try:
-                trc, reruns, left = tests(suites, test_env, scratch, only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
+                trc, reruns, left = tests(suites, test_env, scratch, scoped or only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
                                           record=a.record_durations, profile=a.profile,
                                           record_impact=target if a.record_impact is not None else None)
             finally:
@@ -3270,6 +3342,8 @@ def main(argv=None):
             say(f'  RERUN-PASSED {suite}: {name}')
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     tail = f' rerun_passed={len(reruns)}' if reruns else ''
+    if scope:
+        tail += f' scope={scope}'
     if only:
         tail += ' (--affected: ' if a.affected else ' (--changed: ' if picked is not None else ' (--only: '
         tail += 'not the check of record)'
