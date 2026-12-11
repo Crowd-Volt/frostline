@@ -49,6 +49,7 @@ KIT = os.path.dirname(os.path.dirname(HERE))  # <kit>/stack/tools/frostline_laun
 sys.path.insert(0, HERE)
 
 import frostline_nsproto as proto  # noqa: E402
+import frostline_unit as FUN  # noqa: E402
 
 RECORD = "/etc/frostline/userns.json"
 FORWARD = (
@@ -531,14 +532,15 @@ def record_refusal(controller: str, refusal: ServiceRefused) -> None:
         )
 
 
-def launch_refused(run: object) -> dict[str, object] | None:
+def launch_refused(state: object, unit: object) -> dict[str, object] | None:
     """(the core's supervisor, in its wait for the first UI) the session record's fields for a launch whose unit's supervise never
-    ran, else None. RUN is the launch's run folder; RUN/run/launch.stdout names its controller and unit. Either the refusal this
-    launcher left (record_refusal), or the unit's ExecStopPost record (unit-cgroup.json) with no sign the supervise child ever
-    existed (the service opens worker.stdout and worker.stderr in that child only): no worker runs and none will (lab 7, 12-07:
-    four refused `up`s each waited 300 s for one). A worker that ran and ended is the core's own wait's to judge. A slot refusal
-    gets the class and next step `up`'s own slot check gives (go/service/verbs/lifecycle/slots.go)."""
-    found = _unstarted_controller(run)
+    ran, else None. STATE is the state root and UNIT the launch unit the supervisor named and recorded: they name its controller
+    (_launch_controller). Either the refusal this launcher left (record_refusal), or the unit's ExecStopPost record
+    (unit-cgroup.json) with no sign the supervise child ever existed (the service opens worker.stdout and worker.stderr in that
+    child only): no worker runs and none will (lab 7, 12-07: four refused `up`s each waited 300 s for one). A worker that ran and
+    ended is the core's own wait's to judge. A slot refusal gets the class and next step `up`'s own slot check gives
+    (go/service/verbs/lifecycle/slots.go)."""
+    found = _unstarted_controller(state, unit)
     if found is None:
         return None
     ctl, unit = found
@@ -576,21 +578,18 @@ def launch_refused(run: object) -> dict[str, object] | None:
     return {"reason": message, "refusal_code": None, **refusal_answer(message, None)}
 
 
-def _launch_controller(run: object) -> tuple[str, object] | None:
-    """(controller, unit) the launch's RUN/run/launch.stdout names, else None"""
-    if not isinstance(run, (str, os.PathLike)):
+def _launch_controller(state: object, unit: object) -> tuple[str, str] | None:
+    """(controller, unit) of the launch unit UNIT under the state root STATE, else None. SEC-2632 F1, as run.sh's control_dir:
+    launch.py names the controller STATE/controller-runs/app-h85-I-<unit suffix> (launch_names), so it is derived from the unit
+    the supervisor named before anything was spawned, never read from RUN/run/launch.stdout, which a writer of the run folder
+    could point at another launch's controller or anywhere. A unit that is not a launch unit name, or a link on the way, is None."""
+    if not isinstance(state, (str, os.PathLike)) or not isinstance(unit, str):
         return None
-    launched: dict[str, object] = {}
-    try:
-        with open(os.path.join(os.fspath(run), "run", "launch.stdout"), "rb") as f:
-            for line in f.read(1 << 20).decode(errors="replace").splitlines():
-                if line.startswith('{"controller"'):
-                    with contextlib.suppress(ValueError):
-                        launched = json.loads(line)
-    except OSError:
+    if not FUN.NAME.fullmatch(unit):
         return None
-    ctl, unit = launched.get("controller"), launched.get("unit")
-    if not isinstance(ctl, str) or not ctl.startswith("/"):
+    runs = os.path.join(os.fspath(state), "controller-runs")
+    ctl = os.path.join(runs, "app-h85-I-" + unit[len(FUN.PREFIX) :])
+    if not all(os.path.isdir(p) and not os.path.islink(p) for p in (runs, ctl)):
         return None
     return ctl, unit
 
@@ -603,10 +602,10 @@ def _worker_started(ctl: str) -> bool:
     )
 
 
-def _unstarted_controller(run: object) -> tuple[str, object] | None:
-    """(controller, unit) of a launch whose unit's supervise child has not started (RUN/run/launch.stdout names them), else None:
+def _unstarted_controller(state: object, unit: object) -> tuple[str, str] | None:
+    """(controller, unit) of a launch whose unit's supervise child has not started (_launch_controller), else None:
     once the service opened worker.stdout or worker.stderr in that child, a worker ran and nothing there is the service's word"""
-    found = _launch_controller(run)
+    found = _launch_controller(state, unit)
     return None if found is None or _worker_started(found[0]) else found
 
 
@@ -618,10 +617,10 @@ def _controller_doc(ctl: str, name: str) -> object:
         return None
 
 
-def launch_queued(run: object) -> dict[str, object] | None:
+def launch_queued(state: object, unit: object) -> dict[str, object] | None:
     """(the core's supervisor, `up --queue`) the spawn's place in line while its unit's supervise waits for a device slot
     (spawn-queued.json, the counts of QUEUED_KEYS and when they were written), else None: not queued, refused, or started"""
-    found = _unstarted_controller(run)
+    found = _unstarted_controller(state, unit)
     if found is None:
         return None
     doc = _controller_doc(found[0], QUEUED_FILE)
@@ -636,7 +635,7 @@ def launch_queued(run: object) -> dict[str, object] | None:
 
 
 def queue_turn(
-    s: dict[str, object], run: object, update: Callable[..., object], deadline: float
+    s: dict[str, object], state: object, update: Callable[..., object], deadline: float
 ) -> float:
     """(the core's supervisor, `up --queue`) while the launch's unit waits in line, the record's `queue` says its place (on a change,
     or every 10 s of waiting) and the first-UI clock does not run: -> the first-UI deadline, from now while in line. Once the
@@ -646,9 +645,11 @@ def queue_turn(
     seen = queue if isinstance(queue, dict) else None
     if seen is not None and seen.get("granted"):  # once: nothing to read again
         return deadline
-    doc = launch_queued(run)
+    doc = launch_queued(
+        state, s.get("unit")
+    )  # the unit the supervisor named (SEC-2632 F1)
     if doc is None:
-        found = _launch_controller(run)
+        found = _launch_controller(state, s.get("unit"))
         if found is not None and _worker_started(found[0]):
             since = seen.get("since") if seen is not None else None
             waited = (

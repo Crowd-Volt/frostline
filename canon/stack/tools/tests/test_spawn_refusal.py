@@ -31,8 +31,8 @@ import frostline_launch as FLA  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
 
-UNIT = "ios-linux-app-h85-I-20261207T1355"
-CONTROLLER = "app-h85-I-20261207T1355"  # the controller folder is not named as the unit is (launch.py)
+UNIT = "ios-linux-app-h85-I-20261207T135500Z-0a1b2c"
+CONTROLLER = "app-h85-I-20261207T135500Z-0a1b2c"  # the controller folder is not named as the unit is (launch.py)
 
 
 def arbiter_says(
@@ -76,15 +76,10 @@ def answer(message: str, code: str | None = "slots") -> dict[str, str]:
 
 class Run(unittest.TestCase):
     def setUp(self) -> None:
+        # self.rundir is the state root: launch.py makes each launch's controller in its controller-runs
         self.rundir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ctl = self.rundir / "controller-runs" / CONTROLLER
         self.ctl.mkdir(parents=True)
-        (self.rundir / "run").mkdir()
-        (self.rundir / "run" / "launch.stdout").write_text(
-            "build_sha=x\n"
-            + json.dumps({"controller": str(self.ctl), "unit": UNIT, "installed": True})
-            + "\n"
-        )
 
     def refuse(self, message: str, code: str | None = "slots") -> None:
         (self.ctl / FLA.REFUSAL_FILE).write_text(
@@ -103,7 +98,7 @@ class Run(unittest.TestCase):
         )
 
     def refused(self) -> dict[str, Any]:
-        got = FLA.launch_refused(self.rundir)
+        got = FLA.launch_refused(self.rundir, UNIT)
         assert got is not None
         return got
 
@@ -127,9 +122,10 @@ class SuperviseReserve(unittest.TestCase):
 
 class LaunchRefused(Run):
     def test_a_launch_still_starting_is_not_refused(self) -> None:
-        self.assertIsNone(FLA.launch_refused(self.rundir))
-        self.assertIsNone(FLA.launch_refused(self.rundir / "nothing"))
-        self.assertIsNone(FLA.launch_refused(None))
+        self.assertIsNone(FLA.launch_refused(self.rundir, UNIT))
+        self.assertIsNone(FLA.launch_refused(self.rundir / "nothing", UNIT))
+        self.assertIsNone(FLA.launch_refused(None, UNIT))
+        self.assertIsNone(FLA.launch_refused(self.rundir, None))
 
     def test_the_arbiters_words_name_each_cap(self) -> None:
         self.assertTrue(
@@ -167,7 +163,7 @@ class LaunchRefused(Run):
         self.unit_ended()
         for started in ("worker.stderr", "worker.stdout", "completion.json"):
             (self.ctl / started).write_text("")
-            self.assertIsNone(FLA.launch_refused(self.rundir), started)
+            self.assertIsNone(FLA.launch_refused(self.rundir, UNIT), started)
             (self.ctl / started).unlink()
 
     def test_a_worker_cannot_write_a_refusal_of_its_own(self) -> None:
@@ -175,12 +171,122 @@ class LaunchRefused(Run):
         # service refusing the spawn (no worker file exists when the spawn was refused)
         (self.ctl / "worker.stderr").write_text("")
         self.refuse(BOX)
-        self.assertIsNone(FLA.launch_refused(self.rundir))
+        self.assertIsNone(FLA.launch_refused(self.rundir, UNIT))
 
     def test_a_record_without_words_is_ignored(self) -> None:
         for doc in ("not json", json.dumps({"code": "slots"}), json.dumps(["x"])):
             (self.ctl / FLA.REFUSAL_FILE).write_text(doc)
-            self.assertIsNone(FLA.launch_refused(self.rundir), doc)
+            self.assertIsNone(FLA.launch_refused(self.rundir, UNIT), doc)
+
+
+class ControllerOfTheUnit(Run):
+    """SEC-2632 F1, as run.sh's control_dir: the controller is STATE/controller-runs/app-h85-I-<suffix> of the unit the supervisor
+    named, never what a record in the run folder says (main before this read RUN/run/launch.stdout, MEASURED: a record naming
+    another launch's controller, or any folder, made its refusal this launch's, and a started worker there made it `granted`)"""
+
+    def other(self, path: Path) -> Path:
+        """a folder that is not this launch's controller, holding a refusal and a started worker"""
+        path.mkdir(parents=True)
+        (path / FLA.REFUSAL_FILE).write_text(
+            json.dumps({"code": "slots", "message": BOX, "t": 1.0})
+        )
+        (path / FLA.QUEUED_FILE).write_text(json.dumps({"position": 1, "t": 1.0}))
+        return path
+
+    def test_a_record_in_the_run_folder_cannot_steer_the_supervisor(self) -> None:
+        sibling = self.other(
+            self.rundir / "controller-runs" / "app-h85-I-20261207T135500Z-ffffff"
+        )
+        run = self.rundir / "runs" / "s1"
+        (run / "run").mkdir(parents=True)
+        updates: list[dict[str, Any]] = []
+
+        def update(**kw: object) -> None:
+            updates.append(kw)
+
+        for ctl, unit in (
+            (sibling, "ios-linux-app-h85-I-20261207T135500Z-ffffff"),
+            (self.other(self.rundir / "anywhere"), UNIT),
+        ):
+            (run / "run" / "launch.stdout").write_text(
+                json.dumps({"controller": str(ctl), "unit": unit}) + "\n"
+            )
+            updates.clear()
+            with (
+                mock.patch.object(core, "stop_run"),
+                mock.patch.object(core, "R", self.rundir),
+            ):
+                s: dict[str, object] = {
+                    "id": "s1",
+                    "unit": UNIT,
+                    "run": str(run),
+                    "queue_s": 600,
+                }
+                self.assertFalse(core.end_refused_launch(s, mock.Mock(), update))
+                (sibling / "worker.stdout").write_text("")
+                FLA.queue_turn(s, self.rundir, update, 1.0)
+                (sibling / "worker.stdout").unlink()
+            self.assertEqual(
+                updates, [], ctl
+            )  # neither refused nor in line nor granted
+        self.refuse(MEMBER)  # its own controller's refusal is still read
+        self.assertEqual(self.refused()["reason"], MEMBER)
+
+    def test_a_unit_that_is_not_a_launch_unit_names_no_controller(self) -> None:
+        runs = self.rundir / "controller-runs"
+        for bad, planted in (
+            (UNIT + ".service", runs / (CONTROLLER + ".service")),
+            (UNIT + "\n", runs / (CONTROLLER + "\n")),
+            (UNIT[:-1] + "C", runs / (CONTROLLER[:-1] + "C")),
+            ("ios-linux-app-h85-I-../anywhere", self.rundir / "anywhere"),
+            ("ios-linux-app-h85-I-x/../../anywhere", self.rundir / "anywhere"),
+            ("ios-linux-app-h85-I-", runs / "app-h85-I-"),
+        ):
+            if not planted.exists():
+                self.other(planted)
+            self.assertIsNone(FLA._launch_controller(self.rundir, bad), repr(bad))
+            self.assertIsNone(FLA.launch_refused(self.rundir, bad), repr(bad))
+            self.assertIsNone(FLA.launch_queued(self.rundir, bad), repr(bad))
+        for bad in (None, 7, b"x", ""):
+            self.assertIsNone(FLA._launch_controller(self.rundir, bad))
+
+    def test_no_link_on_the_way_is_followed(self) -> None:
+        elsewhere = self.other(self.rundir / "elsewhere" / CONTROLLER)
+        self.ctl.rmdir()
+        self.ctl.symlink_to(elsewhere)  # the controller a link
+        self.assertIsNone(FLA.launch_refused(self.rundir, UNIT))
+        self.assertIsNone(FLA.launch_queued(self.rundir, UNIT))
+        state = self.rundir / "state2"
+        state.mkdir()
+        (state / "controller-runs").symlink_to(elsewhere.parent)  # its folder a link
+        self.assertIsNone(FLA.launch_refused(state, UNIT))
+        self.assertIsNone(FLA.launch_queued(state, UNIT))
+
+    def test_the_state_root_is_read_as_a_path(self) -> None:
+        # SEC-2632 P2/P3: a FROSTLINE_STATE with a trailing / or a // is the same folder (run.sh's string compare refused it)
+        self.refuse(BOX)
+        for state in (str(self.rundir) + "/", str(self.rundir).replace("/", "//", 1)):
+            got = FLA.launch_refused(state, UNIT)
+            assert got is not None, state
+            self.assertEqual(got["reason"], BOX, state)
+
+    def test_launch_py_names_the_controller_this_reads(self) -> None:
+        launch = TOOLS.parent / "runner" / "launch.py"
+        tree = ast.parse(launch.read_text())
+        names = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "launch_names"
+        )
+        scope: dict[str, Any] = {"os": os}
+        exec(
+            compile(ast.Module(body=[names], type_ignores=[]), str(launch), "exec"),
+            scope,
+        )
+        with mock.patch.dict(os.environ, {"FROSTLINE_LAUNCH_UNIT": UNIT}):
+            unit, name = scope["launch_names"]()
+        found = FLA._launch_controller(self.rundir, unit)
+        self.assertEqual(found, (str(self.rundir / "controller-runs" / name), UNIT))
 
 
 class Classes(unittest.TestCase):
@@ -221,9 +327,10 @@ class Supervisor(Run):
         updates: list[dict[str, Any]] = []
         proc = mock.Mock()
         with mock.patch.object(core, "stop_run") as stop:
-            ended = core.end_refused_launch(
-                {"id": "s1"}, proc, self.rundir, lambda **kw: updates.append(kw)
-            )
+            with mock.patch.object(core, "R", self.rundir):
+                ended = core.end_refused_launch(
+                    {"id": "s1", "unit": UNIT}, proc, lambda **kw: updates.append(kw)
+                )
         return ended, updates, stop
 
     def test_a_refused_spawn_fails_the_session_with_the_refusals_words(self) -> None:
@@ -360,7 +467,7 @@ class Queued(Run):
         )
 
     def test_the_place_in_line_is_read_with_its_counts_only(self) -> None:
-        self.assertIsNone(FLA.launch_queued(self.rundir))  # not queued
+        self.assertIsNone(FLA.launch_queued(self.rundir, UNIT))  # not queued
         self.place(
             position=2,
             ahead=1,
@@ -371,7 +478,7 @@ class Queued(Run):
             note="x",
             held=True,
         )
-        got = FLA.launch_queued(self.rundir)
+        got = FLA.launch_queued(self.rundir, UNIT)
         assert got is not None
         self.assertEqual(
             {k: v for k, v in got.items() if k != "t"},
@@ -388,10 +495,10 @@ class Queued(Run):
     def test_a_refused_or_started_launch_is_not_in_line(self) -> None:
         self.place(position=1)
         self.refuse(BOX)  # the wait ran out: the refusal is the answer
-        self.assertIsNone(FLA.launch_queued(self.rundir))
+        self.assertIsNone(FLA.launch_queued(self.rundir, UNIT))
         (self.ctl / FLA.REFUSAL_FILE).unlink()
         (self.ctl / "worker.stderr").write_text("")  # granted: the worker started
-        self.assertIsNone(FLA.launch_queued(self.rundir))
+        self.assertIsNone(FLA.launch_queued(self.rundir, UNIT))
 
     def test_the_namespace_side_writes_only_the_counts(self) -> None:
         FLA.op_queued(
@@ -559,6 +666,7 @@ class Queued(Run):
             s.update(kw)
             updates.append(kw)
 
+        s.setdefault("unit", UNIT)  # the supervisor records its unit before it spawns
         return FLA.queue_turn(s, self.rundir, update, deadline), updates
 
     def test_the_first_ui_clock_waits_while_in_line_and_the_record_keeps_the_wait(
