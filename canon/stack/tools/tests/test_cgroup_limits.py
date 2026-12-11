@@ -816,31 +816,63 @@ class LaunchExecStopPost(unittest.TestCase):
                 ns['_systemd_exec_arg']('bad\x00path')
 
             # Live systemd-run round-trip when a user manager is reachable on this host
-            probe = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True, timeout=5)
-            if probe.returncode == 0:
-                dump = Path(tmp) / 'dump.py'
-                dump.write_text('import json, sys; open(sys.argv[1], "w").write(json.dumps(sys.argv[2:]))\n')
-                rec_out = Path(tmp) / 'argv-out.json'
-                want_tool = str(Path(tmp) / 't a%sb ${HOME} "q" \'s\' \\;c\rd.py')
-                want_out = str(Path(tmp) / 'o a%sb ${HOME} "q" \'s\' \\;c\rd.json')
-                real_prop = ns['cgroup_stop_post_property'](want_tool, want_out)
-                # Replace the interpreter invocation with dump.py while keeping the exact quoted tail from launch.py
-                prefix = '--property=ExecStopPost=-:/usr/bin/python3 -B -I '
-                self.assertTrue(real_prop.startswith(prefix), real_prop)
-                tail = real_prop[len(prefix):]
-                test_prop = '--property=ExecStopPost=-:/usr/bin/python3 -B -I %s %s %s' % (
-                    ns['_systemd_exec_arg'](dump), ns['_systemd_exec_arg'](rec_out), tail)
-                unit = 'ios-linux-app-argvtest-%d' % os.getpid()
-                r = subprocess.run(['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
-                                    test_prop, '/bin/true'], capture_output=True, text=True, timeout=15)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                import time
-                for _ in range(50):
-                    if rec_out.exists():
-                        break
-                    time.sleep(0.05)
-                self.assertTrue(rec_out.exists(), 'ExecStopPost did not write argv dump')
-                self.assertEqual(json.loads(rec_out.read_text()), [want_tool, '--stop-post', want_out])
+            self._live_stop_post_round_trip(ns, Path(tmp))
+
+    def test_a_slow_stop_post_writer_is_waited_for(self) -> None:
+        # The post-merge check of 12-11 failed once at load: the old wait gave the unit's ExecStopPost python3 2.5 s to write its file.
+        # A writer that takes 3 s stands in for that load; the wait is for the unit to be gone, up to STOP_POST_WAIT_S.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ns = self._launch_ns(root / 'kit', root / 'state', lambda *a, **kw: subprocess.CompletedProcess(a, 0, '', ''))
+            if not self._live_stop_post_round_trip(ns, root, writer_delay_s=3.0):
+                self.skipTest('no systemd user manager here')
+
+    STOP_POST_WAIT_S = 30.0   # a pool runner at load 40 took past the old 2.5 s; a pass returns as soon as the unit is gone
+
+    def _live_stop_post_round_trip(self, ns: dict, tmp: Path, writer_delay_s: float = 0.0) -> bool:
+        """Run cgroup_stop_post_property's quoted tail as a real systemd user unit's ExecStopPost, with a dump script for the tool, and
+        check the argv it got. -> False, having checked nothing, where no user manager is reachable."""
+        import time
+
+        probe = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True, timeout=5)
+        if probe.returncode != 0:
+            return False
+        dump = tmp / 'dump.py'
+        dump.write_text(f'import json, sys, time; time.sleep({writer_delay_s!r}); open(sys.argv[1], "w").write(json.dumps(sys.argv[2:]))\n')
+        rec_out = tmp / 'argv-out.json'
+        want_tool = str(tmp / 't a%sb ${HOME} "q" \'s\' \\;c\rd.py')
+        want_out = str(tmp / 'o a%sb ${HOME} "q" \'s\' \\;c\rd.json')
+        real_prop = ns['cgroup_stop_post_property'](want_tool, want_out)
+        # Replace the interpreter invocation with dump.py while keeping the exact quoted tail from launch.py
+        prefix = '--property=ExecStopPost=-:/usr/bin/python3 -B -I '
+        self.assertTrue(real_prop.startswith(prefix), real_prop)
+        tail = real_prop[len(prefix):]
+        test_prop = '--property=ExecStopPost=-:/usr/bin/python3 -B -I %s %s %s' % (
+            ns['_systemd_exec_arg'](dump), ns['_systemd_exec_arg'](rec_out), tail)
+        unit = 'ios-linux-app-argvtest-%d-%d' % (os.getpid(), int(writer_delay_s * 1000))
+        r = subprocess.run(['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
+                            test_prop, '/bin/true'], capture_output=True, text=True, timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        def journal() -> str:
+            j = subprocess.run(['journalctl', '--user', '--no-pager', '-o', 'cat', '-n', '20', '-u', unit + '.service'],
+                               capture_output=True, text=True, timeout=15)
+            return j.stdout.strip() or j.stderr.strip()
+
+        # --collect unloads the unit once ExecStopPost has ended (whatever it exited with: the '-' prefix), so its file is whole by then
+        state, started = '', time.monotonic()
+        while True:
+            show = subprocess.run(['systemctl', '--user', 'show', '--property=LoadState,ActiveState,SubState,Result', unit + '.service'],
+                                  capture_output=True, text=True, timeout=15)
+            if 'LoadState=not-found' in show.stdout:
+                break
+            state = show.stdout.strip().replace('\n', ' ')
+            if time.monotonic() - started > self.STOP_POST_WAIT_S:
+                self.fail(f'the unit was still there {self.STOP_POST_WAIT_S:.0f} s after it started: {state}\n{journal()}')
+            time.sleep(0.05)
+        self.assertTrue(rec_out.exists(), f'ExecStopPost did not write argv dump (the unit ended; last state: {state or "none seen"})\n{journal()}')
+        self.assertEqual(json.loads(rec_out.read_text()), [want_tool, '--stop-post', want_out])
+        return True
 
 
 RUN_PY = HERE.parents[2] / 'runtime' / 'demoapp-launch' / 'run.py'
