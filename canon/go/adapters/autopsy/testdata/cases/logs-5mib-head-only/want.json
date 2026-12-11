@@ -40,6 +40,19 @@
     }
    ]
   },
+  "sampled": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "stderr.log",
+     "from_byte": 262230,
+     "to_byte": 7525122,
+     "lines": 62076,
+     "long_lines": 0
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 1,
    "returned": 1,

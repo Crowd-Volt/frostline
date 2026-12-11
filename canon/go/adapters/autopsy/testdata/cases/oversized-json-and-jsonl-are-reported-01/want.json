@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "summary": "No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: \"timeline.jsonl\" (byte 8388608): JSON artifact exceeds byte limit.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -24,6 +24,18 @@
    "signature": null,
    "stack_frames": [],
    "evidence": []
+  },
+  "scan_cut": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "timeline.jsonl",
+     "line": null,
+     "byte": 8388608,
+     "why": "JSON artifact exceeds byte limit"
+    }
+   ]
   },
   "anomalies": {
    "total_seen": 0,
@@ -51,8 +63,14 @@
   "hints": {
    "suspected_layer": "unknown",
    "confidence": "low",
-   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "rationale": "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
    "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Search the whole native log for an abort or a fatal line the scan did not read.",
+     "command": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'",
+     "evidence": []
+    },
     {
      "layer": "unknown",
      "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
@@ -75,6 +93,6 @@
    "ui-tree.json": "JSON artifact exceeds byte limit"
   },
   "truncated": true,
-  "next": "frostline autopsy --json"
+  "next": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  }
 }

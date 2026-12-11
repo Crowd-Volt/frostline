@@ -246,8 +246,14 @@ func Analyze(src *Source, opt Options) *Obj {
 	})
 	filesSkipped := max(0, len(found)-maxScanFiles)
 	scanList := first(found, maxScanFiles)
-	if filesSkipped > 0 {
-		budget.Truncated = true
+	if len(found) > maxScanFiles {
+		skipped := found[maxScanFiles]
+		budget.Cut(skipped.root.Display(skipped.rel), 0, 0, fmt.Sprintf("the scan reads at most %d files: %d from here on were not read", maxScanFiles, filesSkipped))
+	}
+	if len(ipsFiles) > maxIPSFiles {
+		skipped := ipsFiles[maxIPSFiles]
+		budget.Cut(skipped.root.Display(skipped.rel), 0, 0, fmt.Sprintf("the scan reads at most %d crash reports: %d from here on were not read",
+			maxIPSFiles, len(ipsFiles)-maxIPSFiles))
 	}
 
 	// Phase 2: the maps and symbol maps, so the stacks are named in one pass
@@ -334,7 +340,7 @@ func Analyze(src *Source, opt Options) *Obj {
 
 	// Phase 5: the crash reports, then every log, for faults, aborts, signals, anomalies and daemon loops
 	filesScanned := 0
-	for _, f := range first(ipsFiles, 6) {
+	for _, f := range first(ipsFiles, maxIPSFiles) {
 		raw, ok := f.root.ReadJSONText(f.rel, maxJSONBytes)
 		if !ok || raw == "" {
 			continue
@@ -354,6 +360,7 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	for _, d := range scanList {
 		if !budget.TimeLeft() {
+			budget.Cut(d.root.Display(d.rel), 0, 0, "the time budget ran out before this file and the ones after it were read")
 			break
 		}
 		low := strings.ToLower(baseName(d.rel))
@@ -371,9 +378,14 @@ func Analyze(src *Source, opt Options) *Obj {
 	ev.daemonLoops()
 	ev.finishProcesses()
 
-	// Phase 6: the verdict and the layer
+	// Phase 6: the verdict and the layer. The cuts so far are the scan's for a death; the UI's reads after it are not.
+	if budget.Expired() {
+		budget.Cut("", 0, 0, "the time budget ran out before the scan ended")
+	}
+	cuts, cutsDropped := budget.Cuts()
+	samples, samplesDropped := budget.Samples()
 	in := &verdictInput{syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
-		trustedControl: controller != nil, reaps: src.StageReaps}
+		trustedControl: controller != nil, reaps: src.StageReaps, cuts: cuts, sampled: samples, sampledDropped: samplesDropped}
 	verdict, hints := buildVerdict(in, s)
 
 	// Phase 7: the UI at death and the last frames
@@ -439,9 +451,16 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 
 	budget.TimeLeft()
-	if budget.Truncated && verdict.Str("kind") == "ok" {
+	if len(cuts) > 0 && verdict.Str("kind") == "unknown" {
+		hints.Set("rationale", "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): "+
+			"the app may have died in the part that was not.")
+		read := action("unknown", "Search the whole native log for an abort or a fatal line the scan did not read.",
+			fmt.Sprintf("frostline logs --run %s --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'", src.Name), nil)
+		hints.Set("next_actions", append([]value{read}, hints.List("next_actions")...))
+	} else if budget.Truncated && verdict.Str("kind") == "ok" {
 		hints.Set("confidence", "low")
-		hints.Set("rationale", "No fatal evidence was found in the portion of the run that was scanned.")
+		hints.Set("rationale", "No fatal evidence was found. Some of the run was left out (truncated): the middle of a long log is read for "+
+			"its process and fatal lines only (sampled), and a line too long to keep is left out whole, a cut when it holds a death mark.")
 	}
 	elapsed := roundTenth(float64(opt.Now().Sub(t0)) / float64(time.Millisecond))
 	kind := verdict.Str("kind")
@@ -488,6 +507,26 @@ func Analyze(src *Source, opt Options) *Obj {
 		"run", NewObj("name", src.Name, "path", src.Path, "device", device, "state", mapRunState(kind, sess), "app", appOut, "elapsed_ms", elapsed),
 		"verdict", verdict,
 	}
+	if len(cuts) > 0 {
+		// density-5: where the scan for a death stopped reading, so a reader knows what the verdict did not see
+		items := make([]value, len(cuts))
+		for i, c := range cuts {
+			at := noneIfZero(c.Byte)
+			if c.Line > 0 {
+				at = c.Byte // a line's start is known, the first line's too
+			}
+			items[i] = NewObj("file", noneIfZero(c.File), "line", noneIfZero(int64(c.Line)), "byte", at, "why", c.Why)
+		}
+		pairs = append(pairs, "scan_cut", NewObj("total", int64(len(cuts)+cutsDropped), "returned", int64(len(cuts)), "items", items))
+	}
+	if len(samples) > 0 {
+		// SEC-2608: a long log's middle was read for its death lines only, by design and no cut: said, so no reader takes it for a full read
+		items := make([]value, len(samples))
+		for i, m := range samples {
+			items[i] = NewObj("file", m.File, "from_byte", m.From, "to_byte", m.To, "lines", int64(m.Lines), "long_lines", int64(m.Long))
+		}
+		pairs = append(pairs, "sampled", NewObj("total", int64(len(samples)+samplesDropped), "returned", int64(len(samples)), "items", items))
+	}
 	if procs, total := ev.processesOut(); procs != nil {
 		// a run that launched its app more than once: how each launch ended, any of them can be the one that died
 		pairs = append(pairs, "processes", NewObj("total", int64(total), "returned", int64(len(procs)), "items", procs))
@@ -505,6 +544,15 @@ func Analyze(src *Source, opt Options) *Obj {
 	)...)
 	cleaned, _ := s.recursive(out).(*Obj)
 	return enforceBudget(cleaned, maxOutputBytes)
+}
+
+// noneIfZero is null for a part of a cut's place that is not known.
+func noneIfZero[T comparable](v T) value {
+	var zero T
+	if v == zero {
+		return nil
+	}
+	return v
 }
 
 func isUITreeVerb(v value) bool {

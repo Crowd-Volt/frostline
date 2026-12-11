@@ -117,8 +117,8 @@ type Observer interface {
 	LastAction(ctx context.Context) []byte
 	// KeepEvidence writes a file under the run's expect folder and returns the path it has on the host.
 	KeepEvidence(name string, body []byte) (string, error)
-	// AppExited says the app of the session has exited.
-	AppExited(ctx context.Context) bool
+	// AppExited says the app of the session has exited, and the abort's reason the supervisor recorded with it ("" when none).
+	AppExited(ctx context.Context) (exited bool, abortReason string)
 	// Check says the session is still the one the observer was opened on.
 	Check(ctx context.Context) error
 	// Ask sends one text command to the app's observer and returns its answer; forget removes the command and its answer once

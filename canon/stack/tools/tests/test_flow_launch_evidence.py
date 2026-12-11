@@ -165,6 +165,56 @@ class LaunchEvidence(unittest.TestCase):
             result["report_file"]["launch"], result["launch"]
         )  # the report keeps the same
 
+    def abort(self) -> tuple[int, str]:
+        pid = dead_pid()
+        (self.frames / "client-pid.txt").write_text(str(pid))
+        self.session["app_exit"] = {"pid": pid, "verified": True}
+        words = "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined, expected an Object"
+        self.on_launch += [
+            ("stderr.log", f"linux-display launched actual-child pid={pid}\n"),
+            ("stderr.log", words + "\n"),
+            (
+                "stderr.log",
+                f"frostline-abort pid={pid} caller=libc++abi.dylib+0x147d0 frames=hermesvm+0x1a094\n",
+            ),
+        ]
+        return pid, words
+
+    def test_a_step_that_timed_out_after_an_abort_names_it(self) -> None:
+        """density-5 REPRO cv-openlink-exit: the step error said only that the process exited (or timed out), and autopsy said ok"""
+        pid, words = self.abort()
+        result = self.run_flow()
+        want = f'still not visible after 2.0 s (the app (pid {pid}) exited; its log says it aborted: "{words}")'
+        self.assertIn(want, result["message"])
+        self.assertIn(want, result["failure"]["error"])
+        self.assertIn(want, result["report_file"]["steps"][-1]["error"])
+
+    def test_a_step_that_names_the_abort_already_is_not_told_twice(self) -> None:
+        pid, words = self.abort()
+        self.wait_error = F.StepFailed(
+            f'Hello is not running: its log says it aborted: "{words}" (run record r)'
+        )
+        self.assertEqual(self.run_flow()["failure"]["error"].count(words), 1)
+
+    def test_a_step_after_a_plain_exit_names_the_exit(self) -> None:
+        pid = dead_pid()
+        (self.frames / "client-pid.txt").write_text(str(pid))
+        self.session["app_exit"] = {
+            "pid": pid,
+            "verified": True,
+            "exit_signal": "SIGSEGV",
+        }
+        self.assertIn(
+            f"still not visible after 2.0 s (the app (pid {pid}) exited while the session stayed up (SIGSEGV))",
+            self.run_flow()["failure"]["error"],
+        )
+
+    def test_a_step_while_the_app_runs_is_unchanged(self) -> None:
+        self.assertEqual(
+            self.run_flow(app_pid=os.getpid())["failure"]["error"],
+            "extendedWaitUntil visible id home still not visible after 2.0 s",
+        )
+
     def test_the_app_hung_on_its_splash(self) -> None:
         self.on_launch.append(("frostline-js-console.log", "[js] SplashScreen shown\n"))
         F.counter_set(self.session, "text", 4)

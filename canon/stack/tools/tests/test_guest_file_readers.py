@@ -508,7 +508,7 @@ class AppExitReader(unittest.TestCase):
         self.assertIn("render watchdog", gone["what"])
         self.assertTrue(
             gone["what"].endswith(
-                "; the app's own log also says it aborted: Fatal error: the real reason"
+                '; its log also says it aborted: "Fatal error: the real reason"'
             )
         )
 

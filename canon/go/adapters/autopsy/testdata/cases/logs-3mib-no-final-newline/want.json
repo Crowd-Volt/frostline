@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts. \"stderr.log\" bytes 262218 to 2845110 (22076 lines) were read only for process and fatal lines.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -28,6 +28,19 @@
      "file": "stderr.log",
      "line": 40004,
      "excerpt": "Unimplemented syscall (452) cut here"
+    }
+   ]
+  },
+  "sampled": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "stderr.log",
+     "from_byte": 262218,
+     "to_byte": 2845110,
+     "lines": 22076,
+     "long_lines": 0
     }
    ]
   },
@@ -115,7 +128,7 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts. \"stderr.log\" bytes 262218 to 2845110 (22076 lines) were read only for process and fatal lines.",
   "  Anomalies 1 total (1 shown): enosys_syscall=1",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
   "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [stderr.log:40004]",

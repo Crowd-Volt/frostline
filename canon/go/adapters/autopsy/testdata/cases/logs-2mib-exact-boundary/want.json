@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts. \"stderr.log\" bytes 262163 to 785083 (7983 lines) were read only for process and fatal lines.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -43,6 +43,19 @@
      "file": "stderr.log",
      "line": 39999,
      "excerpt": "Unimplemented syscall (451) pad"
+    }
+   ]
+  },
+  "sampled": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "stderr.log",
+     "from_byte": 262163,
+     "to_byte": 785083,
+     "lines": 7983,
+     "long_lines": 0
     }
    ]
   },
@@ -748,7 +761,7 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts. \"stderr.log\" bytes 262163 to 785083 (7983 lines) were read only for process and fatal lines.",
   "  Anomalies 16009 total (50 shown): enosys_syscall=16009",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
   "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [stderr.log:39993, stderr.log:39995, stderr.log:39997, stderr.log:39999]",

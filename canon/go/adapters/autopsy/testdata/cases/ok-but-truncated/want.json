@@ -12,9 +12,9 @@
    "elapsed_ms": 0
   },
   "verdict": {
-   "kind": "ok",
-   "severity": "ok",
-   "summary": "Run is ended with no crash, hang, OOM, or limit failure detected.",
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "Run is ended with no crash, hang, OOM, or limit failure in what was read, but the scan was cut: \"f095.log\": the scan reads at most 96 files: 5 from here on were not read.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -24,6 +24,18 @@
    "signature": null,
    "stack_frames": [],
    "evidence": []
+  },
+  "scan_cut": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "f095.log",
+     "line": null,
+     "byte": null,
+     "why": "the scan reads at most 96 files: 5 from here on were not read"
+    }
+   ]
   },
   "anomalies": {
    "total_seen": 0,
@@ -49,14 +61,20 @@
    "frames": []
   },
   "hints": {
-   "suspected_layer": "none",
+   "suspected_layer": "unknown",
    "confidence": "low",
-   "rationale": "No fatal evidence was found in the portion of the run that was scanned.",
+   "rationale": "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
    "next_actions": [
     {
-     "layer": "none",
-     "action": "Run looks healthy; inspect native logs if unexpected app behavior occurred.",
-     "command": "frostline run show --json",
+     "layer": "unknown",
+     "action": "Search the whole native log for an abort or a fatal line the scan did not read.",
+     "command": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'",
+     "evidence": []
+    },
+    {
+     "layer": "unknown",
+     "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
+     "command": "frostline autopsy --json",
      "evidence": [],
      "evidence_sources": []
     }
@@ -72,13 +90,14 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline run show --json"
+  "next": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  },
  "human": [
-  "Autopsy run-001 [ok / none]: Run is ended with no crash, hang, OOM, or limit failure detected.",
+  "Autopsy run-001 [unknown / unknown]: Run is ended with no crash, hang, OOM, or limit failure in what was read, but the scan was cut: \"f095.log\": the scan reads at most 96 files: 5 from here on were not read.",
   "  Anomalies 0 total (0 shown): none",
-  "  Suspect   none (low): No fatal evidence was found in the portion of the run that was scanned.",
-  "  Next      Run looks healthy; inspect native logs if unexpected app behavior occurred.",
-  "  Command   frostline run show --json"
+  "  Suspect   unknown (low): No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
+  "  Next      Search the whole native log for an abort or a fatal line the scan did not read.",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
+  "  Command   frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  ]
 }

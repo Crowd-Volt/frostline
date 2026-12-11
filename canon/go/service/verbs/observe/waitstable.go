@@ -34,8 +34,8 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if !ok {
 		return refused, nil
 	}
-	if obs.AppExited(ctx) {
-		return r.failed(appGone("the app exited while the session stayed up")), nil
+	if exited, reason := obs.AppExited(ctx); exited {
+		return r.failed(appGone("the app exited while the session stayed up", reason)), nil
 	}
 	if obs.Backgrounded(ctx) {
 		return r.failed(inBackground()), nil
@@ -80,8 +80,8 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if err != nil {
 		return r.failed(sampleFailure(err)), nil
 	}
-	if obs.AppExited(ctx) {
-		return r.failed(appGone("the app exited while waiting for the screen to settle")), nil
+	if exited, reason := obs.AppExited(ctx); exited {
+		return r.failed(appGone("the app exited while waiting for the screen to settle", reason)), nil
 	}
 	if err = obs.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), nil
@@ -161,8 +161,14 @@ func inBackground() *service.Failure {
 		With("why", encode("background")).With("next", encode(foregroundNext))
 }
 
-func appGone(message string) *service.Failure {
-	return fail("gone", message).With("why", encode("app-exited")).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
+// appGone is the answer of a read that met an exited app; an abort's reason the supervisor recorded is said with it, as Python's
+// app_gone says it.
+func appGone(message, abortReason string) *service.Failure {
+	if abortReason == "" {
+		return fail("gone", message).With("why", encode("app-exited")).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
+	}
+	return fail("gone", message+": "+observe.AbortedText(abortReason)).With("why", encode("app-exited")).With("abort_reason", encode(abortReason)).
+		With("next", encode("frostline autopsy   (the whole log), then frostline relaunch"))
 }
 
 func sampleFailure(err error) *service.Failure {

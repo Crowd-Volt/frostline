@@ -645,8 +645,17 @@ def abort_reason(clean: bytes, pid: int) -> str | None:
     words = list(LAST_WORDS.finditer(clean, launched, end))
     if not words:
         return None
-    text = words[-1][0].decode('utf-8', 'replace')
+    return guest_words(words[-1][0].decode('utf-8', 'replace'))
+
+
+def guest_words(text: str) -> str | None:
+    """a line the guest wrote, shown safely: a control or format character (an escape, CR, a bidi override) as '?', cut to 240"""
     return ''.join('?' if unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') else c for c in text).strip()[:240] or None
+
+
+def aborted_text(reason: str, also: bool = False) -> str:
+    """an abort's reason as the app's own claim, quoted and escaped"""
+    return 'its log %ssays it aborted: "%s"' % ('also ' if also else '', reason.replace('\\', '\\\\').replace('"', '\\"'))
 
 
 def app_gone(s, alive=None, scrub=None):
@@ -669,9 +678,9 @@ def app_gone(s, alive=None, scrub=None):
     if 'exit_status' in exit_:
         how = 'exit status %d' % exit_['exit_status']
     detail = ' (%s)' % how if how else ''
-    aborted = ': it aborted: %s' % exit_['abort_reason'] if exit_.get('abort_reason') else ''
+    aborted = ': ' + aborted_text(exit_['abort_reason']) if exit_.get('abort_reason') else ''
     if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort
-        also = "; the app's own log also says it aborted: %s" % exit_['abort_reason'] if aborted else ''
+        also = '; ' + aborted_text(exit_['abort_reason'], also=True) if aborted else ''
         return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
                 'what': f"the app (pid {pid}) exited while the session stayed up{detail}: {watchdog_text(exit_['watchdog'])}{also}",
                 'next': WATCHDOG_NEXT}

@@ -46,15 +46,21 @@ func TestCoordinateTapCorpus(t *testing.T) {
 	}
 }
 
-func decodeTapFixture[T parity.Case | []parity.Mask](t *testing.T, path string, target *T) {
+// decodeJSONFile reads a checked-in JSON fixture into target.
+func decodeJSONFile(t *testing.T, path string, target any) {
 	t.Helper()
-	data, err := os.ReadFile(path) //nolint:gosec // checked-in tap fixture
+	data, err := os.ReadFile(path) //nolint:gosec // a checked-in fixture
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(data, target); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func decodeTapFixture[T parity.Case | []parity.Mask](t *testing.T, path string, target *T) {
+	t.Helper()
+	decodeJSONFile(t, path, target)
 }
 
 func traceTapPlan(t *testing.T, trace json.RawMessage) model.PlanID {

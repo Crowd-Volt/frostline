@@ -29,20 +29,21 @@ func (c *fakeClock) Clock() Clock {
 // fakeObserver answers reads from a script: the screen of read n is screens[min(n, last)], and the display presents one more time
 // after each read.
 type fakeObserver struct {
-	text       ports.TextReader // the OCR find --drawn asks when no match has ink
-	hitErr     error            // the hit test's failure, when it fails
-	hits       map[observe.NodeID]ports.Hit
-	clock      *fakeClock
-	env        map[string]string // the caller's environment
-	cells      [][]uint32        // each frame's cells, when the test draws on the cell grid
-	forwards   []string
-	asked      [][]observe.NodeID // the nodes each hit test was asked about
-	screens    []ports.Screen
-	frames     [][]uint32
-	lastAction []byte                 // the run's last-action record
-	records    []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
-	pixels     []byte
-	reads      int
+	text        ports.TextReader // the OCR find --drawn asks when no match has ink
+	hitErr      error            // the hit test's failure, when it fails
+	hits        map[observe.NodeID]ports.Hit
+	clock       *fakeClock
+	env         map[string]string // the caller's environment
+	cells       [][]uint32        // each frame's cells, when the test draws on the cell grid
+	forwards    []string
+	asked       [][]observe.NodeID // the nodes each hit test was asked about
+	screens     []ports.Screen
+	frames      [][]uint32
+	lastAction  []byte                 // the run's last-action record
+	records     []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
+	abortReason string                 // the abort's reason the supervisor recorded with the exit
+	pixels      []byte
+	reads       int
 	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
 	readTakes time.Duration
 	// stalls is how many reads, before any other, the observer leaves unanswered for 10 s (the app's main thread is busy).
@@ -56,10 +57,10 @@ type fakeObserver struct {
 	exited     bool
 }
 
-func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{Width: 402, Height: 874} }
-func (o *fakeObserver) TimeScale() int64               { return max(o.scale, 1) }
-func (o *fakeObserver) Check(context.Context) error    { return nil }
-func (o *fakeObserver) AppExited(context.Context) bool { return o.exited }
+func (o *fakeObserver) Geometry() model.Geometry                 { return model.Geometry{Width: 402, Height: 874} }
+func (o *fakeObserver) TimeScale() int64                         { return max(o.scale, 1) }
+func (o *fakeObserver) Check(context.Context) error              { return nil }
+func (o *fakeObserver) AppExited(context.Context) (bool, string) { return o.exited, o.abortReason }
 func (o *fakeObserver) Ask(context.Context, string, string, time.Duration, bool) (json.RawMessage, error) {
 	return json.RawMessage(`{}`), nil
 }

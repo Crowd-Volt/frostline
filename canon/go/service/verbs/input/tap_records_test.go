@@ -205,6 +205,25 @@ func TestTheRenderWatchdogIsNamedInTheGoneAnswer(t *testing.T) {
 	}
 }
 
+// density-5 (REPRO cv-openlink-exit): the gone answer names the abort's reason the supervisor recorded, in Python's words
+// (frostline_runs.app_gone), its control characters shown as '?'; beside a watchdog line it is kept as the app's own log's claim.
+func TestAGoneAnswerNamesTheAbort(t *testing.T) {
+	words := "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined, expected an Object"
+	records := &fakeTapRecords{exit: &tap.AppExit{PID: 5, Record: json.RawMessage(
+		`{"pid":5,"exit_signal":"SIGABRT","abort_reason":"` + words + `\u001b[2J","verified":true}`)}}
+	run := recordedTap(t, records, namedScreen("Email"))
+	if want := `"message":"the app (pid 5) exited while the session stayed up (SIGABRT): its log says it aborted: \"` + words + `?[2J\""`; run.reply.Code != 6 ||
+		!strings.Contains(run.stdout, want) {
+		t.Fatalf("reply %+v\n%s\nwant %s", run.reply, run.stdout, want)
+	}
+	records = &fakeTapRecords{exit: &tap.AppExit{PID: 9, Record: json.RawMessage(
+		`{"pid":9,"killed_by":"render-watchdog","watchdog":{"budget_s":40},"abort_reason":"Fatal error: x","verified":true}`)}}
+	run = recordedTap(t, records, namedScreen("Email"))
+	if !strings.Contains(run.stdout, `The host was too busy (or a render hung); its log also says it aborted: \"Fatal error: x\""`) {
+		t.Fatalf("watchdog and abort: %s", run.stdout)
+	}
+}
+
 func TestAnExitWithoutTheSupervisorsRecordIsStillAnswered(t *testing.T) {
 	records := &fakeTapRecords{exit: &tap.AppExit{PID: 77}}
 	run := recordedTap(t, records, nil, "--no-settle")
@@ -218,5 +237,36 @@ func TestAnExitWithoutTheSupervisorsRecordIsStillAnswered(t *testing.T) {
 	if err := json.Unmarshal([]byte(run.stdout), &reply); err != nil || run.reply.Code != 6 || reply.AppExit.PID != 77 ||
 		len(reply.AppExit.ObservedAt) != len("2026-11-28T10:00:00Z") || reply.Message != "the app (pid 77) exited while the session stayed up" {
 		t.Fatalf("%v: %+v\n%s", err, run.reply, run.stdout)
+	}
+}
+
+// SEC-2608 F4, delta D3: tap's gone answer is frostline_runs.app_gone's, word for word, the reason quoted with its quotes escaped:
+// the exited rows of the table Python's test_error_texts reads too.
+func TestATapGoneAnswerSaysWhatPythonSays(t *testing.T) {
+	var table struct {
+		Messages []struct {
+			Site, How, Reason, Want string
+			PID                     int64
+		} `json:"messages"`
+	}
+	decodeJSONFile(t, filepath.Join("..", "..", "..", "domain", "observe", "testdata", "aborted-texts.json"), &table)
+	n := 0
+	for _, m := range table.Messages {
+		if m.Site != "exited" {
+			continue
+		}
+		n++
+		record, err := json.Marshal(map[string]any{"pid": m.PID, "exit_signal": m.How, "abort_reason": m.Reason, "verified": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := recordedTap(t, &fakeTapRecords{exit: &tap.AppExit{PID: m.PID, Record: record}}, namedScreen("Email"))
+		want, _ := json.Marshal(m.Want)
+		if !strings.Contains(run.stdout, `"message":`+string(want)) {
+			t.Errorf("%+v:\n%s", m, run.stdout)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no exited rows in aborted-texts.json")
 	}
 }

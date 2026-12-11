@@ -95,6 +95,7 @@ func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) s
 	reply := tapGoneReply{Why: "app-exited", PID: exit.PID, AppExit: record, Next: tapGoneNext, Command: commandOf(call), Error: "gone",
 		Message: fmt.Sprintf("the app (pid %d) exited while the session stayed up%s", exit.PID, detail),
 		Millis:  float64(time.Since(start)) / float64(time.Millisecond)}
+	reason := observe.AbortReason(record) // density-5: the abort's reason the supervisor recorded, said as Python's app_gone says it
 	if account.KilledBy == "render-watchdog" && account.Watchdog != nil {
 		budget := int64(25) // the calm budget, when the log named none
 		if account.Watchdog.Budget != nil {
@@ -107,6 +108,11 @@ func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) s
 		reply.KilledBy, reply.Next = "render-watchdog", tapWatchdogNext
 		reply.Message += fmt.Sprintf(": Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its "+
 			"%d s budget%s. The host was too busy (or a render hung)", budget, stall)
+		if reason != "" {
+			reply.Message += "; " + observe.AbortedAlsoText(reason)
+		}
+	} else if reason != "" {
+		reply.Message += ": " + observe.AbortedText(reason)
 	}
 	var row json.RawMessage
 	if raw, err := json.Marshal(&reply); err == nil {

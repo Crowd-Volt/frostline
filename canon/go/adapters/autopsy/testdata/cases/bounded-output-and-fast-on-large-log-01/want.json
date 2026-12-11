@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts. \"stderr.log\" bytes 262224 to 1419768 (10718 lines) were read only for process and fatal lines.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -43,6 +43,19 @@
      "file": "stderr.log",
      "line": 30400,
      "excerpt": "Unimplemented syscall (451) iter=399"
+    }
+   ]
+  },
+  "sampled": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "stderr.log",
+     "from_byte": 262224,
+     "to_byte": 1419768,
+     "lines": 10718,
+     "long_lines": 0
     }
    ]
   },

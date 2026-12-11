@@ -97,6 +97,23 @@ func deliberate() map[string]string {
 	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
 		out[c] = long
 	}
+	// density-5 (REPRO cv-openlink-exit: autopsy said ok on a scan that was cut, and the app had aborted in the part it did not read):
+	// scan_cut says where the scan stopped reading and why, and a run whose scan was cut is unknown, never ok
+	const cut = "scan_cut names where the scan stopped reading; ok becomes unknown when it did; the summary quotes the file (SEC-2608-delta D2)"
+	for _, c := range []string{"budget-deadline-zero", "deadline-returns-a-partial-bundle-01", "discovery-over-96-files", "entries-over-4096",
+		"ok-but-truncated", "oversized-json-and-jsonl-are-reported-01", "ok-is-not-said-past-a-cut", "redact-long-lines"} {
+		out[c] = cut
+	}
+	// SEC-2608: a line too long to keep that holds a death mark is a cut (redact-long-lines' 9 KB fatal line), and a long log's middle,
+	// read for its death lines only, is said: sampled lists it, and a summary of no death names it
+	const sampled = "sampled names the long log's middle read for its death lines only, and a summary of no death says so, the file quoted"
+	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only",
+		"bounded-output-and-fast-on-large-log-01", "ok-is-not-said-past-a-cut"} {
+		if out[c] != "" {
+			out[c] += "; "
+		}
+		out[c] += sampled
+	}
 	for _, c := range []string{"rand-004", "rand-005", "rand-011", "rand-013", "rand-018", "rand-049", "rand-054", "rand-067", "rand-074",
 		"rand-086", "rand-122", "rand-127", "rand-144", "rand-145", "rand-151"} {
 		out[c] = procs

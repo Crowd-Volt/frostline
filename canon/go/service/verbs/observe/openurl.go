@@ -190,8 +190,8 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		}
 		defer device.Close()
 	}
-	if device.AppExited(ctx) { // no observer left to hand the link to: asking would only time out
-		return r.failed(urlAppGone(session)), nil
+	if exited, reason := device.AppExited(ctx); exited { // no observer left to hand the link to: asking would only time out
+		return r.failed(urlAppGone(session, reason)), nil
 	}
 	before, haveBefore := device.Presented(ctx)
 	scheme := observe.LinkScheme(url)
@@ -220,8 +220,8 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(fail("unsupported", message).With("delivered", encode(delivered)).With("url_schemes", encode(session.Schemes)).With("next", encode(next))), nil
 	}
 	frame := v.frameAfter(ctx, device, before, haveBefore, web, wait, args.InlinePng != nil && *args.InlinePng)
-	if frame == nil && device.AppExited(ctx) {
-		return r.failed(urlAppGone(session)), nil
+	if exited, reason := device.AppExited(ctx); frame == nil && exited {
+		return r.failed(urlAppGone(session, reason)), nil
 	}
 	if err := device.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), nil
@@ -285,7 +285,8 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	return next, &current, nil
 }
 
-func urlAppGone(session *ports.URLSession) *service.Failure {
+// urlAppGone is frostline_errors.app_gone: an abort's reason the supervisor recorded is the message (density-5), as in Python.
+func urlAppGone(session *ports.URLSession, abortReason string) *service.Failure {
 	name, runText := "the app", "None"
 	var run any
 	if session.Name != "" {
@@ -293,6 +294,10 @@ func urlAppGone(session *ports.URLSession) *service.Failure {
 	}
 	if session.Run != "" {
 		run, runText = session.Run, session.Run
+	}
+	if abortReason != "" {
+		return fail("gone", fmt.Sprintf("%s is not running: %s (run record %s)", name, observe.AbortedText(abortReason), runText)).With("why", encode("app-exited")).
+			With("abort_reason", encode(abortReason)).With("run", encode(run)).With("next", encode("frostline autopsy   (the whole log), then frostline relaunch"))
 	}
 	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).With("why", encode("app-exited")).With("run", encode(run)).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
 }

@@ -16,7 +16,9 @@ const (
 	evidenceCap        = 12
 	refusedSymlinksCap = 64
 	notesCap           = 32
+	cutsCap            = 8
 	maxScanFiles       = 96
+	maxIPSFiles        = 6
 	maxFileBytes       = 2 << 20 // a text log is read whole up to here
 	headSliceBytes     = 256 << 10
 	tailSliceBytes     = 1792 << 10

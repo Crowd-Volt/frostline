@@ -20,6 +20,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
 
 APP = {'display': 'Hello', 'app_name': 'Hello.app'}
 
@@ -77,8 +78,33 @@ class NoSession(unittest.TestCase):
         gone = {'why': 'app-exited', 'app_exit': {'pid': 7, 'exit_signal': 'SIGABRT', 'abort_reason': words}}
         with mock.patch('frostline_runs.app_gone', lambda s, scrub=None: gone):
             msg, x = ERR.app_gone({'app': APP, 'run': '/r/s1'}, scrub=lambda b: b)
-        self.assertEqual(msg, f'Hello is not running: it aborted: {words} (run record /r/s1)')
+        self.assertEqual(msg, f'Hello is not running: its log says it aborted: "{words}" (run record /r/s1)')
         self.assertEqual((x['why'], x['abort_reason']), ('app-exited', words))
+
+    def test_an_aborted_app_is_said_as_go_says_it(self) -> None:
+        # SEC-2608 F4: the reason is the app's own claim, quoted; the table is Go's too (domain/observe, open-url's urlAppGone)
+        table = json.loads((HERE.parent.parent / 'go/domain/observe/testdata/aborted-texts.json').read_text())
+        for r in table['reasons']:   # the record's reason shown safely, then said
+            raw = r['record'].get('abort_reason')
+            got = (FRU.guest_words(raw) or '') if isinstance(raw, str) else ''
+            said = (FRU.aborted_text(got), FRU.aborted_text(got, also=True)) if got else ('', '')
+            self.assertEqual((got, *said), (r['reason'], r['says'], r['also']), r)
+        sites = set()
+        for m in table['messages']:
+            sites.add(m['site'])
+            exit_ = {'pid': m.get('pid', 7), 'exit_signal': m.get('how', 'SIGABRT'), 'abort_reason': m['reason']}
+            ended = {'app': {'display': m.get('app') or 'Hello'}, 'run': m.get('run') or None, 'state': 'ended',
+                     'reason': 'app exited', 'app_exit': exit_}
+            if m['site'] == 'not-running':
+                gone = {'why': 'app-exited', 'app_exit': exit_}
+                with mock.patch('frostline_runs.app_gone', lambda s, scrub=None, gone=gone: gone):
+                    got = ERR.app_gone({'app': {'display': m['app']} if m['app'] else {}, 'run': m['run'] or None})[0]
+            elif m['site'] == 'exited':
+                got = FRU.app_gone(ended)['what']
+            else:
+                got = F.flow_app_end(ended, m['error'])
+            self.assertEqual(got, m['want'], m)
+        self.assertEqual(sites, {'not-running', 'exited', 'flow'})
 
     def test_a_watchdog_kill_keeps_the_abort_it_came_with(self):
         # SEC-2571 N2: a watchdog line the app could have written does not drop the abort reason from the step's error

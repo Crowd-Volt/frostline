@@ -256,9 +256,12 @@ func (o observer) KeepEvidence(name string, body []byte) (string, error) {
 	return o.session.SaveEvidence(name, body)
 }
 
-func (o observer) AppExited(ctx context.Context) bool {
-	_, exited := ReadAppExit(ctx, &o.session.session)
-	return exited
+func (o observer) AppExited(ctx context.Context) (exited bool, abortReason string) {
+	exit, exited := ReadAppExit(ctx, &o.session.session)
+	if !exited {
+		return false, ""
+	}
+	return true, observe.AbortReason([]byte(exit.Record))
 }
 
 func (o observer) Check(ctx context.Context) error {

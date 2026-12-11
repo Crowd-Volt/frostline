@@ -53,8 +53,8 @@ type URLDevice interface {
 	// ObservedOrigin says the app's JS console log, as the observer wrote it, holds an http-origin record of this origin
 	// (scheme://host[:port]).
 	ObservedOrigin(ctx context.Context, origin string) bool
-	// AppExited says the app of the session has exited.
-	AppExited(ctx context.Context) bool
+	// AppExited says the app of the session has exited, and the abort's reason the supervisor recorded with it ("" when none).
+	AppExited(ctx context.Context) (exited bool, abortReason string)
 	// Check says the session is still the one the device was opened on.
 	Check(ctx context.Context) error
 	Close()

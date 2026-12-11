@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "summary": "No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: the time budget ran out before the scan ended.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -24,6 +24,18 @@
    "signature": null,
    "stack_frames": [],
    "evidence": []
+  },
+  "scan_cut": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": null,
+     "line": null,
+     "byte": null,
+     "why": "the time budget ran out before the scan ended"
+    }
+   ]
   },
   "anomalies": {
    "total_seen": 0,
@@ -51,8 +63,14 @@
   "hints": {
    "suspected_layer": "unknown",
    "confidence": "low",
-   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "rationale": "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
    "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Search the whole native log for an abort or a fatal line the scan did not read.",
+     "command": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'",
+     "evidence": []
+    },
     {
      "layer": "unknown",
      "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
@@ -72,13 +90,14 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline autopsy --json"
+  "next": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  },
  "human": [
-  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: the time budget ran out before the scan ended.",
   "  Anomalies 0 total (0 shown): none",
-  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Suspect   unknown (low): No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
+  "  Next      Search the whole native log for an abort or a fatal line the scan did not read.",
   "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
-  "  Command   frostline autopsy --json"
+  "  Command   frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  ]
 }

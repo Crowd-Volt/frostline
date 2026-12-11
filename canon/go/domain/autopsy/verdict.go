@@ -9,14 +9,19 @@ import (
 
 // verdictInput is what the scan found, as the verdict reads it.
 type verdictInput struct {
-	unrecorded     *exitEvent // a failed bootstrap-stage line no host record decided, set by buildVerdict
-	syms           *symbolTable
-	ev             *evidence
-	sess           *Obj
-	timelineEnd    *Row
-	lastCall       *callTimeout
-	timelineRel    string
-	reaps          []StageReap
+	unrecorded  *exitEvent // a failed bootstrap-stage line no host record decided, set by buildVerdict
+	syms        *symbolTable
+	ev          *evidence
+	sess        *Obj
+	timelineEnd *Row
+	lastCall    *callTimeout
+	timelineRel string
+	reaps       []StageReap
+	// cuts are where the scan for a death stopped reading (Budget.Cut), as they stood when the logs were all read
+	cuts []Cut
+	// sampled are the long logs' middles read for their death lines only (Budget.Samples)
+	sampled        []Sample
+	sampledDropped int
 	firstUI        bool
 	trustedControl bool
 }
@@ -528,9 +533,19 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 	case isTimeoutOrHang(in):
 		in.timeoutVerdict(v)
 
-	case okSession(in.sess):
+	case okSession(in.sess) && len(in.cuts) == 0:
 		v.update("kind", "ok", "severity", "ok",
 			"summary", fmt.Sprintf("Run is %s with no crash, hang, OOM, or limit failure detected.", pyStr(in.sess.Get("state"))))
+	}
+	if v.verdict.Str("kind") == "unknown" && len(in.cuts) > 0 {
+		// density-5 (REPRO cv-openlink-exit): the app may have died in the part that was not read, so this is never ok, and it says where
+		what := "No crash, abort, hang, or limit failure detected"
+		if okSession(in.sess) {
+			what = fmt.Sprintf("Run is %s with no crash, hang, OOM, or limit failure", pyStr(in.sess.Get("state")))
+		}
+		v.update("summary", fmt.Sprintf("%s in what was read, but the scan was cut: %s.", what, cutText(in.cuts[0])))
+	} else if k := v.verdict.Str("kind"); (k == "ok" || k == "unknown") && len(in.sampled) > 0 {
+		v.update("summary", v.verdict.Str("summary")+" "+sampledText(in.sampled, in.sampledDropped))
 	}
 
 	for _, f := range v.verdict.List("stack_frames") {
@@ -608,6 +623,47 @@ func isNoneOrZero(v value) bool {
 func okSession(sess *Obj) bool {
 	state := sess.Get("state")
 	return (state == "ready" || state == "ended") && sess.Get("ui") != false && isNoneOrZero(sess.Get("runsh_exit"))
+}
+
+// sampledText says what of a long log a verdict of no death read: its middle for process and fatal lines only, stderr.log's
+// first. The file's name is the app's choice and is quoted, so it cannot read as part of the sentence.
+func sampledText(samples []Sample, dropped int) string {
+	m := samples[0]
+	for _, s := range samples {
+		if baseName(s.File) == "stderr.log" {
+			m = s
+			break
+		}
+	}
+	text := fmt.Sprintf("%q bytes %d to %d (%d lines) were read only for process and fatal lines", m.File, m.From, m.To, m.Lines)
+	switch more := len(samples) - 1 + dropped; {
+	case more == 1:
+		text += ", and the middle of 1 more log"
+	case more > 1:
+		text += fmt.Sprintf(", and the middles of %d more logs", more)
+	}
+	switch {
+	case m.Long == 1:
+		text += "; 1 line too long to keep was left out, holding no death mark"
+	case m.Long > 1:
+		text += fmt.Sprintf("; %d lines too long to keep were left out, none holding a death mark", m.Long)
+	}
+	return text + "."
+}
+
+// cutText says where a cut is: the file, line and byte when known, and why.
+func cutText(c Cut) string {
+	if c.File == "" {
+		return c.Why
+	}
+	where := fmt.Sprintf("%q", c.File) // the app's choice of name, quoted
+	if c.Line > 0 {
+		where += fmt.Sprintf(" line %d", c.Line)
+	}
+	if c.Byte > 0 {
+		where += fmt.Sprintf(" (byte %d)", c.Byte)
+	}
+	return where + ": " + c.Why
 }
 
 // isTimeoutOrHang is _is_timeout_or_hang.

@@ -147,9 +147,9 @@ func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, nam
 		return refused, true
 	}
 	defer device.Close()
-	if device.AppExited(ctx) { // no observer left to ask: asking would only time out
+	if exited, reason := device.AppExited(ctx); exited { // no observer left to ask: asking would only time out
 		session := device.Session()
-		return r.failed(urlAppGone(&session)), true
+		return r.failed(urlAppGone(&session, reason)), true
 	}
 	if expiring {
 		deadline := strconv.FormatInt(r.clock.Now().Add(clipboardExpiry).UnixMilli(), 10)

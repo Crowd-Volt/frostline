@@ -115,7 +115,7 @@ def app_gone(s, device=None, scrub=None):
         return (f"{app} is not running: {gone['what']} (run record {(s or {}).get('run')})",
                 {'why': 'app-exited', 'killed_by': gone['killed_by'], 'run': (s or {}).get('run'), 'next': gone['next'], 'abort_reason': reason})
     if reason:   # density-5: the abort's reason, bounded and scrubbed, instead of "frostline autopsy" to find it
-        return ('%s is not running: it aborted: %s (run record %s)' % (app, reason, (s or {}).get('run')),
+        return ('%s is not running: %s (run record %s)' % (app, FRU.aborted_text(reason), (s or {}).get('run')),
                 {'why': 'app-exited', 'abort_reason': reason, 'run': (s or {}).get('run'),
                  'next': 'frostline autopsy   (the whole log), then frostline relaunch'})
     return ('%s is not running: its process exited while the session stayed up (run record %s)' % (app, (s or {}).get('run')),

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +46,7 @@ type fakeDevice struct {
 	png         []byte
 	presented   []ports.Presented // one per read; the last stays
 	retargeted  []uint32          // each RetargetInput's context, in order
+	abortReason string            // the abort's reason the supervisor recorded with the exit
 	asked       []string
 	awaitBlock  time.Duration // how long AwaitPresent takes, unless its context ends first
 	reads       int
@@ -114,7 +116,7 @@ func (d *fakeDevice) AwaitPresent(ctx context.Context, _ uint64, wait time.Durat
 }
 func (d *fakeDevice) PNG(context.Context) ([]byte, error)                  { return d.png, nil }
 func (d *fakeDevice) ObservedOrigin(_ context.Context, origin string) bool { return d.observed[origin] }
-func (d *fakeDevice) AppExited(context.Context) bool                       { return d.exited }
+func (d *fakeDevice) AppExited(context.Context) (bool, string)             { return d.exited, d.abortReason }
 func (d *fakeDevice) Check(context.Context) error                          { return nil }
 func (d *fakeDevice) Close()                                               { d.closed++ }
 
@@ -498,6 +500,41 @@ func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T)
 	dead := newRig(device).serve(t, "device open-url", `{"url":"toy://x","wait":"0.2"}`)
 	if dead.flag("ok") || dead.str("error") != "gone" || dead.code != 6 || !strings.Contains(dead.str("message"), "Toy is not running") {
 		t.Fatalf("an app that died on the link: %s", dead.stdout)
+	}
+	// density-5 (REPRO cv-openlink-exit): an abort the supervisor recorded is the message, in frostline_errors.app_gone's words
+	device.abortReason = "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError"
+	aborted := newRig(device).serve(t, "device open-url", `{"url":"toy://x","wait":"0.2"}`)
+	if !strings.HasPrefix(aborted.str("message"), "Toy is not running: its log says it aborted: \"libc++abi: terminating due to uncaught exception of type "+
+		"facebook::jsi::JSError\" (run record ") || aborted.str("abort_reason") != device.abortReason || aborted.code != 6 {
+		t.Fatalf("an app that aborted on the link: %s", aborted.stdout)
+	}
+}
+
+// SEC-2608 F4: open-url's gone answer is frostline_errors.app_gone's, word for word: the shared table Python's test_error_texts reads too.
+func TestAnOpenURLGoneAnswerSaysWhatPythonSays(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../domain/observe/testdata/aborted-texts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Messages []struct{ Site, App, Run, Reason, Want string } `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, m := range table.Messages {
+		if m.Site != "not-running" {
+			continue
+		}
+		n++
+		if got := urlAppGone(&ports.URLSession{Name: m.App, Run: m.Run}, m.Reason).Message; got != m.Want {
+			t.Errorf("%+v: %q", m, got)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no not-running rows in aborted-texts.json")
 	}
 }
 

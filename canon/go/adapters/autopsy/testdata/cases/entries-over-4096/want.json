@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "summary": "No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: \"bulk\": the folder walk stops at 4096 entries: this folder and the ones after it were not all listed.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -28,6 +28,24 @@
      "file": "stderr.log",
      "line": 1,
      "excerpt": "Unimplemented syscall (451)"
+    }
+   ]
+  },
+  "scan_cut": {
+   "total": 2,
+   "returned": 2,
+   "items": [
+    {
+     "file": "bulk",
+     "line": null,
+     "byte": null,
+     "why": "the folder walk stops at 4096 entries: this folder and the ones after it were not all listed"
+    },
+    {
+     "file": "bulk/f0095.log",
+     "line": null,
+     "byte": null,
+     "why": "the scan reads at most 96 files: 3999 from here on were not read"
     }
    ]
   },
@@ -70,8 +88,14 @@
   "hints": {
    "suspected_layer": "unknown",
    "confidence": "low",
-   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "rationale": "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
    "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Search the whole native log for an abort or a fatal line the scan did not read.",
+     "command": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'",
+     "evidence": []
+    },
     {
      "layer": "unknown",
      "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
@@ -112,14 +136,14 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline autopsy --json"
+  "next": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  },
  "human": [
-  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: \"bulk\": the folder walk stops at 4096 entries: this folder and the ones after it were not all listed.",
   "  Anomalies 1 total (1 shown): enosys_syscall=1",
-  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Suspect   unknown (low): No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
+  "  Next      Search the whole native log for an abort or a fatal line the scan did not read.",
   "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [stderr.log:1]",
-  "  Next      Review 0 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [stderr.log:1]",
-  "  Command   frostline autopsy --json"
+  "  Command   frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
  ]
 }

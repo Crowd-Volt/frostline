@@ -35,6 +35,18 @@
     }
    ]
   },
+  "scan_cut": {
+   "total": 1,
+   "returned": 1,
+   "items": [
+    {
+     "file": "stderr.log",
+     "line": 1,
+     "byte": 0,
+     "why": "a line over 8 KiB that holds a death mark was left out"
+    }
+   ]
+  },
   "anomalies": {
    "total_seen": 0,
    "returned": 0,
