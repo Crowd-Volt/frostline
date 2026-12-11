@@ -170,25 +170,39 @@ func lockPage(fd int, wait time.Duration) bool {
 }
 
 // bumpWant adds 1 to want and returns it, never at or before served: the coherent activity record's (callers never bump
-// without one). A page found short, torn or foreign is rewritten from served; a missing page is created. ok false: the
-// page cannot be written, so no request was made.
+// without one). A page found short, torn or foreign is rewritten from served; a missing page is created. A page another
+// writer makes between our look and our create is opened with openRegular's rules and bumped (#2623), and a page we create
+// is bumped under its lock like any other, so a writer that opened it first is never written over. ok false: the page
+// cannot be written, so no request was made.
 func bumpWant(fr string, served uint64) (uint64, bool) {
-	fd, err := openRegular(fr+"/"+demandPage, syscall.O_RDWR)
-	if err != nil {
-		want := served + 1
-		nfd, cerr := syscall.Open(fr+"/"+demandPage, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o664)
-		if cerr != nil {
+	path := fr + "/" + demandPage
+	for range 3 { // a page made and removed again between each look and create gives up
+		fd, err := openRegular(path, syscall.O_RDWR)
+		created := false
+		if errors.Is(err, syscall.ENOENT) {
+			if demandHook != nil {
+				demandHook("create")
+			}
+			fd, err = syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o664)
+			if errors.Is(err, syscall.EEXIST) {
+				continue
+			}
+			created = true
+		}
+		if err != nil {
 			return 0, false
 		}
-		defer func() { _ = syscall.Close(nfd) }()
-		page := make([]byte, demandPageSize)
-		copy(page, demandBytes(want, 0))
-		if n, werr := syscall.Pwrite(nfd, page, 0); werr != nil || n != len(page) {
-			return 0, false
-		}
-		return want, true
+		return bumpPage(fd, served, created)
 	}
+	return 0, false
+}
+
+// bumpPage is bumpWant on an open page, which it closes. A page we created is written whole (demandPageSize bytes).
+func bumpPage(fd int, served uint64, created bool) (uint64, bool) {
 	defer func() { _ = syscall.Close(fd) }()
+	if created && demandHook != nil {
+		demandHook("lock")
+	}
 	if !lockPage(fd, captureLockWait) {
 		return 0, false
 	}
@@ -205,11 +219,19 @@ func bumpWant(fr string, served uint64) (uint64, bool) {
 		w[1] = served
 	}
 	w[1]++
-	if n, err := syscall.Pwrite(fd, demandBytes(w[1], w[2]), 0); err != nil || n != 32 {
+	page := demandBytes(w[1], w[2])
+	if created {
+		page = append(page, make([]byte, demandPageSize-len(page))...)
+	}
+	if n, err := syscall.Pwrite(fd, page, 0); err != nil || n != len(page) {
 		return 0, false
 	}
 	return w[1], true //nolint:gosec // G602: w is a [4]uint64
 }
+
+// demandHook (tests) runs in bumpWant at "create", after the look found no page and before the create, and at "lock",
+// after our create and before the page's lock.
+var demandHook func(at string)
 
 // pokePage writes the request again (one more wake for DisplayHost). A page that is gone is recreated; one a guest
 // corrupted (wrong magic or check word, or a want before ours) is rewritten with our request.
