@@ -216,8 +216,10 @@ func TestRefusedBundles(t *testing.T) {
 	}{
 		"no executable": {[]entry{{name: "Info.plist", body: plistXML}}, "Demo.app doesn't look like a complete app."},
 		"no bundle id":  {[]entry{{name: "Info.plist", body: strings.Replace(plistXML, "<key>CFBundleIdentifier</key><string>dev.test.demo</string>", "", 1)}, {name: "Demo", body: "x"}}, "Demo.app doesn't look like a complete app."},
-		"device build": {[]entry{{name: "Info.plist", body: plist("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>")}, {name: "Demo", body: "x"}},
-			"Demo.app is a device build (iPhoneOS), not a simulator build."},
+		"device build with no Mach-O executable": {[]entry{{name: "Info.plist", body: plist("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>")}, {name: "Demo", body: "x"}},
+			"Demo.app is a device build (iPhoneOS), and its executable Demo is not an arm64 Mach-O file."},
+		"another platform": {[]entry{{name: "Info.plist", body: plist("<key>CFBundleSupportedPlatforms</key><array><string>WatchOS</string></array>")}, {name: "Demo", body: "x"}},
+			"Demo.app is built for WatchOS, not iOS."},
 		// SEC-2656 L1: the id reaches next commands and store names, so words a shell would run are refused at the door
 		"a forged bundle id": {[]entry{{name: "Info.plist", body: strings.Replace(plistXML, "<string>dev.test.demo</string>", "<string>x; touch /tmp/pwned #</string>", 1)}, {name: "Demo", body: "x"}},
 			`Demo.app names itself "x; touch /tmp/pwned #", which is not a bundle identifier.`},
@@ -226,12 +228,11 @@ func TestRefusedBundles(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)
-			st, err := stage(t, s, tarOf(t, c.entries), "Demo.app")
-			if err != nil {
-				t.Fatal(err)
+			st, err := stage(t, s, tarOf(t, c.entries), "Demo.app") // a device build is refused while staged, the rest at install
+			if err == nil {
+				defer func() { _ = st.Close() }()
+				_, err = s.Install(st, &ports.AppPlan{})
 			}
-			defer func() { _ = st.Close() }()
-			_, err = s.Install(st, &ports.AppPlan{})
 			if e := refusal(t, err); e.Class != "usage" || e.What != c.want {
 				t.Fatalf("got %+v, want %q", e, c.want)
 			}

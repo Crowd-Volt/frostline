@@ -144,7 +144,7 @@ func TestTheFoldersAnArchiveMakesAreCharged(t *testing.T) {
 		t.Run(shown, func(t *testing.T) {
 			work := t.TempDir()
 			l := &ledger{cap: 1 << 40}
-			if _, err := unpackFile(fileOf(t, raw), int64(len(raw)), work, shown, l.grow); err != nil && !strings.Contains(err.Error(), "No .app") {
+			if _, err := unpackFile(fileOf(t, raw), int64(len(raw)), work, &room{grow: l.grow, shown: shown}); err != nil && !strings.Contains(err.Error(), "No .app") {
 				t.Fatal(err)
 			}
 			made := folderCount(t, work)
@@ -163,7 +163,7 @@ func TestAFolderIsChargedOnce(t *testing.T) {
 	}
 	l := &ledger{cap: 1 << 40}
 	raw := tarBytes(t, entries)
-	if _, err := unpackFile(fileOf(t, raw), int64(len(raw)), t.TempDir(), "once.tar", l.grow); err != nil {
+	if _, err := unpackFile(fileOf(t, raw), int64(len(raw)), t.TempDir(), &room{grow: l.grow, shown: "once.tar"}); err != nil {
 		t.Fatal(err)
 	}
 	// Demo.app, a, b, c: four folders, and three files, each a block. The grant runs ahead of the count by a quarter and a step.
@@ -189,7 +189,7 @@ func TestAZipOfMillionsOfFoldersIsRefusedEarly(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			work := t.TempDir()
 			l := &ledger{cap: test.cap}
-			_, err := unpackFile(fileOf(t, raw), int64(len(raw)), work, "folders.zip", l.grow)
+			_, err := unpackFile(fileOf(t, raw), int64(len(raw)), work, &room{grow: l.grow, shown: "folders.zip"})
 			if e := refusal(t, err); e.Class != "usage" || !strings.Contains(e.What, test.what) {
 				t.Fatalf("got %+v", e)
 			}
@@ -222,7 +222,7 @@ func TestAZipsNamesAreHeldToATarsRules(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			raw := zipOfNames(t, names)
 			work := t.TempDir()
-			_, err := unpackFile(fileOf(t, raw), int64(len(raw)), work, "names.zip", (&ledger{cap: 1 << 40}).grow)
+			_, err := unpackFile(fileOf(t, raw), int64(len(raw)), work, &room{grow: (&ledger{cap: 1 << 40}).grow, shown: "names.zip"})
 			if e := refusal(t, err); e.Class != "usage" {
 				t.Fatalf("got %+v", e)
 			}
@@ -233,7 +233,7 @@ func TestAZipsNamesAreHeldToATarsRules(t *testing.T) {
 	}
 	t.Run("a folder listed twice", func(t *testing.T) {
 		raw := zipOfNames(t, []string{"Demo.app/r/", "Demo.app/r/", "Demo.app/r/f"})
-		if _, err := unpackFile(fileOf(t, raw), int64(len(raw)), t.TempDir(), "twice.zip", (&ledger{cap: 1 << 40}).grow); err != nil {
+		if _, err := unpackFile(fileOf(t, raw), int64(len(raw)), t.TempDir(), &room{grow: (&ledger{cap: 1 << 40}).grow, shown: "twice.zip"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -266,7 +266,7 @@ func TestAZipsDeclaredSizesAllCount(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := &ledger{cap: 1 << 40}
-			_, err := unpackFile(fileOf(t, b.Bytes()), int64(b.Len()), t.TempDir(), "sizes.zip", l.grow)
+			_, err := unpackFile(fileOf(t, b.Bytes()), int64(b.Len()), t.TempDir(), &room{grow: l.grow, shown: "sizes.zip"})
 			if e := refusal(t, err); !strings.Contains(e.What, "exceeds the expanded byte limit") {
 				t.Fatalf("got %+v", e)
 			}
@@ -282,7 +282,7 @@ func TestAZipsDeclaredSizesAllCount(t *testing.T) {
 		zipFile(t, zw, "__MACOSX/x", "meta")
 		_ = zw.Close()
 		work := t.TempDir()
-		if _, err := unpackFile(fileOf(t, b.Bytes()), int64(b.Len()), work, "ok.zip", (&ledger{cap: 1 << 40}).grow); err != nil {
+		if _, err := unpackFile(fileOf(t, b.Bytes()), int64(b.Len()), work, &room{grow: (&ledger{cap: 1 << 40}).grow, shown: "ok.zip"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(work, "__MACOSX")); err == nil {
@@ -311,7 +311,7 @@ func TestATarThatListsAFolderTwiceIsAccepted(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := tarBytes(t, c.entries)
-			_, err := unpackFile(fileOf(t, raw), int64(len(raw)), t.TempDir(), "p.tar", nil)
+			_, err := unpackFile(fileOf(t, raw), int64(len(raw)), t.TempDir(), &room{shown: "p.tar"})
 			if c.ok != (err == nil) {
 				t.Fatalf("accepted = %v, err = %v", c.ok, err)
 			}

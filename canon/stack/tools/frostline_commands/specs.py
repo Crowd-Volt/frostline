@@ -1082,7 +1082,7 @@ class AddArgs:
     source: str | None = flag(
         None,
         "source",
-        help="MyApp.app, or a .zip/.tar.gz holding one (an arm64 iOS simulator build)",
+        help="MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS simulator build, or a device build not encrypted by the App Store)",
     )
     name: str | None = flag(
         None, "--name", help="the name to launch it by (default: the .app name)"

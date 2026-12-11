@@ -226,14 +226,14 @@ func chmodFile(path string, mode os.FileMode) error {
 func (c *countingReader) offsetAfterLast() int64 { return max(0, c.n-1024) }
 
 // unpackFile expands a caller's archive file (.zip, or a tar that may be gzip or bzip2 compressed) into work and returns
-// the .app folder inside it (frostline_human.unpack_source for a file). shown is the name the caller gave it. Every entry
-// is counted at its unpacked size against room before it is written, as stock reserved it.
-func unpackFile(f io.ReaderAt, size int64, work, shown string, grow func(bytes int64) error) (string, error) {
+// the .app folder inside it (frostline_human.unpack_source for a file). space.shown is the name the caller gave it. Every
+// entry is counted at its unpacked size against space before it is written, as stock reserved it.
+func unpackFile(f io.ReaderAt, size int64, work string, space *room) (string, error) {
+	shown := space.shown
 	head := make([]byte, 4)
 	if _, err := f.ReadAt(head, 0); err != nil && !errors.Is(err, io.EOF) {
 		return "", usage("Cannot read "+shown, "", "")
 	}
-	space := &room{grow: grow, shown: shown}
 	switch {
 	case bytes.HasPrefix(head, []byte("PK\x03\x04")) || strings.HasSuffix(strings.ToLower(shown), ".zip"):
 		if err := unzip(f, size, work, space); err != nil {
@@ -247,8 +247,8 @@ func unpackFile(f io.ReaderAt, size int64, work, shown string, grow func(bytes i
 	return findApp(work, shown)
 }
 
-// room is the unpacking budget of one archive: what the box granted for its expanded size so far, and what the entries
-// written so far need. Asking is not free (the box looks at every installed app and the disk each time), so a request is for
+// room is the unpacking budget of one add: what the box granted for its expanded size so far, and what the entries written so
+// far need (and, for a device build, what its conversion writes: convertDevice). Asking is not free (the box looks at every installed app and the disk each time), so a request is for
 // what is missing plus a quarter of what is already used, which keeps the number of requests logarithmic.
 type room struct {
 	grow      func(bytes int64) error
@@ -290,6 +290,13 @@ func (r *room) take(bytes int64) error {
 	}
 	r.got += ask
 	return nil
+}
+
+// give takes back bytes that are no longer on disk (a file the conversion replaced). The grant stays.
+func (r *room) give(bytes int64) {
+	if r != nil {
+		r.used -= bytes
+	}
 }
 
 func skipName(name string) bool {
@@ -686,8 +693,18 @@ func findApp(work, shown string) (string, error) {
 	return top[0], nil
 }
 
-// innerApp is unpack_source for a folder that is not itself an .app: the one .app folder directly inside it.
+// innerApp is unpack_source for a folder that is not itself an .app: the one .app folder directly inside it, or for an Xcode
+// archive (a folder named *.xcarchive) the one in its Products/Applications. Neither folder on the way may be a link.
 func innerApp(dir, shown string) (string, error) {
+	if strings.EqualFold(filepath.Ext(dir), ".xcarchive") {
+		for _, part := range []string{"Products", "Applications"} {
+			dir = filepath.Join(dir, part)
+			if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+				return "", usage(shown+" holds no app in Products/Applications.", "An Xcode archive of an app keeps the app there.",
+					"archive the app target in Xcode (Product > Archive), or add the .app itself: frostline app add path/to/MyApp.app")
+			}
+		}
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", stageFailure()

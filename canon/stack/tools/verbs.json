@@ -8765,7 +8765,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "MyApp.app, or a .zip/.tar.gz holding one (an arm64 iOS simulator build)",
+     "help": "MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS simulator build, or a device build not encrypted by the App Store)",
      "metavar": null,
      "const": null,
      "io_kind": "in-dir",

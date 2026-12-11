@@ -288,7 +288,7 @@ func readInfo(app string) *lifecycle.AppInfo {
 }
 
 // checkBuild is frostline_human.check_build: the bundle names itself and its executable, the executable is inside it, and it
-// is a simulator build.
+// is a simulator build (a device build was made one by convertDevice before this).
 func checkBuild(app string) (*lifecycle.AppInfo, error) {
 	info := readInfo(app)
 	base := filepath.Base(app)
@@ -329,9 +329,9 @@ func checkBuild(app string) (*lifecycle.AppInfo, error) {
 		simulator = simulator || p == "iPhoneSimulator"
 	}
 	if !simulator {
-		return nil, usage(fmt.Sprintf("%s is a device build (%s), not a simulator build.", base, strings.Join(info.Platforms, ", ")),
-			"Frostline runs iOS simulator builds for arm64.",
-			"xcodebuild -sdk iphonesimulator -arch arm64 ... then frostline app add the .app from Build/Products")
+		return nil, usage(fmt.Sprintf("%s is built for %s, not iOS.", base, strings.Join(info.Platforms, ", ")),
+			"Frostline runs iOS apps for arm64: simulator builds, and device builds that are not encrypted by the App Store.",
+			"build the iOS target (a simulator .app, or a device .ipa or .xcarchive), then frostline app add it")
 	}
 	return info, nil
 }

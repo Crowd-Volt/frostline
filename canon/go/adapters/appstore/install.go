@@ -122,7 +122,7 @@ func (st *Staged) Close() error {
 
 // Stage copies the caller's descriptor once into a private folder (wire.Quarantine: never re-read the caller's file),
 // expands it there and finds the app, then runs the link check (frostline_core's core-io staging, unpack_source and
-// check_bundle_links). Nothing is installed.
+// check_bundle_links) and makes a device build a simulator one (convertDevice). Nothing is installed.
 func (s Store) Stage(ctx context.Context, in ports.AppStage) (ports.StagedApp, error) {
 	if err := os.MkdirAll(filepath.Join(s.State, "tmp"), 0o755); err != nil { //nolint:gosec // the state's own scratch folder
 		return nil, fmt.Errorf("make the staging root: %w", err)
@@ -132,7 +132,8 @@ func (s Store) Stage(ctx context.Context, in ports.AppStage) (ports.StagedApp, e
 		return nil, fmt.Errorf("make a staging folder: %w", err)
 	}
 	st := &Staged{work: work}
-	app, stageErr := s.unpack(ctx, in, work)
+	space := &room{grow: in.Grow, shown: in.Shown}
+	app, stageErr := s.unpack(ctx, in, work, space)
 	if stageErr != nil {
 		_ = st.Close()
 		return nil, stageErr
@@ -141,6 +142,13 @@ func (s Store) Stage(ctx context.Context, in ports.AppStage) (ports.StagedApp, e
 	if linkErr := checkBundleLinks(app); linkErr != nil {
 		_ = st.Close()
 		return nil, linkErr
+	}
+	// A device build becomes a simulator build here, before anything compares the staged tree with an installed one
+	// (SameBuild, Sig): the registry holds the converted tree, and the conversion gives the same bytes for the same build.
+	// What it writes is charged to the same budget as the unpack.
+	if deviceErr := convertDevice(app, space); deviceErr != nil {
+		_ = st.Close()
+		return nil, deviceErr
 	}
 	return st, nil
 }
@@ -176,7 +184,7 @@ func (s Store) sweepStaging(age time.Duration) error {
 	return nil
 }
 
-func (s Store) unpack(ctx context.Context, in ports.AppStage, work string) (string, error) {
+func (s Store) unpack(ctx context.Context, in ports.AppStage, work string, space *room) (string, error) {
 	quarantined, err := os.OpenFile(filepath.Join(work, "input"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a fixed name in a private folder
 	if err != nil {
 		return "", fmt.Errorf("create the private input: %w", err)
@@ -191,7 +199,7 @@ func (s Store) unpack(ctx context.Context, in ports.AppStage, work string) (stri
 		return "", fmt.Errorf("make the unpack folder: %w", mkErr)
 	}
 	if !in.Tree {
-		return unpackFile(quarantined, size, dst, in.Shown, in.Grow)
+		return unpackFile(quarantined, size, dst, space)
 	}
 	root := in.Root
 	if root == "" || root == "." || root == ".." || strings.ContainsRune(root, '/') || strings.ContainsRune(root, 0) {

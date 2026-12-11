@@ -28,8 +28,8 @@ Short file names used below:
 ## 0. The pipeline in one view
 
 1. **`frostline app add SRC`** (`fl:cmd_add`, `flh:add_app`)
-   - Unpacks SRC: a `.app`, a folder holding exactly one `.app`, or a zip/tar holding one (`flh:unpack_source`).
-   - Checks it (`flh:check_build`) and moves it to `STATE/apps/<Name>.app`.
+   - Unpacks SRC: a `.app`, a folder holding exactly one `.app`, an Xcode archive (`*.xcarchive`: the one `.app` in its `Products/Applications`), or a zip/tar holding one, such as an `.ipa` (`flh:unpack_source`).
+   - Makes a device build a simulator build (1f), checks it (`flh:check_build`) and moves it to `STATE/apps/<Name>.app`.
    - Records the build it came from (`{sig, copy, at}`) in the state store (table `app_records`; before alpha-4.39 a `<Name>.source.json` file).
    - Unless `--no-warm` is given, runs a traced warm-up `up`, takes a screenshot and runs `down`. Then one more launch records the first-touch order (`fl:_prewarm_order`).
    - If the app needs the hosted services, queues a LaunchServices prep in the background (`fl:_bg_ls_queue`). M
@@ -50,7 +50,7 @@ Short file names used below:
 | `Info.plist` at the bundle root, XML or binary | `add`, `up`, runner, `ls_register`, D80 | copied with the bundle | **required** | M `flh:92`, `fl:784` |
 | `CFBundleIdentifier` | `add` (check), `up` (staging dir name, receipt), `run.py` (receipt, LaunchServices key), `ls_register` (registration), observer env `LINUX_DISPLAY_APP_BUNDLE_ID`, learned-services key, D80 default entitlements | receipt `bundle_id` | **required**. Missing: `add` fails "doesn't look like a complete app", `up` fails `usage`. D80 also needs it to match `[A-Za-z0-9.-]+`, else the app gets no default entitlements. | M `flh:204-208`, `fl:785-787`, `run.py:605-617`, D80 `cs_bundle_id_ok` |
 | `CFBundleExecutable`, naming an existing file in the bundle root | same as above, plus `APP_MATCH` and the LaunchServices app-store key (stat of the file) | receipt `executable` | **required** (`is_file()`). D80 requires the running executable's file name to equal it. | M `flh:206`, `fl:786`, `fl:2157`, `run.py:538-543`, D80 |
-| `CFBundleSupportedPlatforms` | `add` only | receipt `platforms` | optional. If present it must contain `iPhoneSimulator`, else `add` refuses it as a device build. `up --app PATH` does not check it. | M `flh:209-213`, `fl:815` |
+| `CFBundleSupportedPlatforms` | `add` only | receipt `platforms` | optional. If it lists `iPhoneOS` and not `iPhoneSimulator`, `add` converts the bundle as a device build (1f). Any other list without `iPhoneSimulator` is refused ("built for WatchOS, not iOS"). `up --app PATH` stages through the same check. | M `flh:209-213`, `fl:815` |
 | `CFBundleShortVersionString` | `add` / `apps` / receipt | receipt `version` | optional, display only | M `flh:97`, `fl:814` |
 | `MinimumOSVersion` | `stage_app` | receipt `minimum_os` | optional. Recorded only; `add` checks the executable's LC_BUILD_VERSION minos instead (1b). | M `fl:814` |
 | `CFBundleDisplayName`, `CFBundleName` | `apps`, `resolve_app` (lookup by display name) | - | optional | M `flh:98`, `flh:136-140` |
@@ -66,7 +66,7 @@ Short file names used below:
 |---|---|---|---|---|
 | Arch and platform of the main executable | **No Python check.** (The diagnostic gdb route's `macho_entry_site` left `run.py` with its `--hid-client-four-site-trace` option.) | - | arm64 is needed by the loader (I: mldr/dyld_sim; not read) | - |
 | `LC_BUILD_VERSION` minos and sdk of the main executable (thin arm64, or the arm64 slice of a fat file) | `add` (`appstore.checkTarget`) against `machine.json` `generation.runtime_version` | - | An iOS or iOS-simulator minos above the runtime's version is refused ("built for iOS 27.0 or later; this Frostline runs iOS 26.5", next: lower IPHONEOS_DEPLOYMENT_TARGET), since dyld would not load it. No command, another platform, or a state with no `machine.json` refuses nothing. | M `canon/go/adapters/appstore/target.go` |
-| `LC_BUILD_VERSION` platform | Darling `proc_info` `PROC_PIDPLATFORMINFO` (D73), read from the executable's host path, thin arm64 or the arm64 slice of a fat file. Without the command it answers ENOTSUP, and `containermanagerd` then refused the client as NOT_CODESIGNED (measured for lsd). | - | **needed in practice**: platform 7 (iOS simulator). I: an app without it fails its container lookups the way lsd did. | M D73 header comment and hunk at `cmd == 0x32` |
+| `LC_BUILD_VERSION` platform | Darling `proc_info` `PROC_PIDPLATFORMINFO` (D73), read from the executable's host path, thin arm64 or the arm64 slice of a fat file. Without the command it answers ENOTSUP, and `containermanagerd` then refused the client as NOT_CODESIGNED (measured for lsd). | - | **needed in practice**: platform 7 (iOS simulator). I: an app without it fails its container lookups the way lsd did. A device build's platform 2 makes dyld refuse the executable (M, 1f); `add` retags it. | M D73 header comment and hunk at `cmd == 0x32` |
 | Load commands of the main executable, `*.dylib` beside it (Xcode `*.debug.dylib`), `Frameworks/*.framework/*`, `Frameworks/*.dylib` | `launch:app_links_webkit`: LC_LOAD/WEAK/REEXPORT/LAZY/UPWARD dylib names. Fat files: the arm64 slice (cputype `0x0100000c`). Non-MH_MAGIC_64 files and files under 4 KiB are skipped. | - | optional. Linking `WebKit.framework` turns on the WebKit bridge. Linking `SafariServices`/`AuthenticationServices` turns on the bridge for view services. | M `launch:719-763`, `launch:520-528` |
 | Embedded frameworks and dylibs | dyld_sim loads them **from disk**. The local shared cache holds only runtime view images and three host-support libraries. | the staged copy | part of the bundle | M `ui-runtime-inputs/dyld_cache.py:1-18`, `_input_tree` |
 
@@ -111,6 +111,30 @@ Consequences for the build stream:
 | Group container path | `app_groups.m` replaces `-[NSFileManager containerURLForSecurityApplicationGroupIdentifier:]` (plus a dyld interpose that never ran) | `$HOME/Library/Group Containers/<id>` = `<prefix>/Users/runner/Library/Group Containers/<id>`, with `Library`, `Library/Caches`, `Library/Preferences` | derivable. Created on first ask for **any** id, entitled or not (logged `entitled=0/1`). Ids that are empty, contain `/`, equal `.` or `..`, or exceed 255 bytes fall through to the genuine call. | M `app_groups.m:28-66` |
 | Pre-created entitled groups | the same dylib's constructor, from csops entitlements | the same, plus `.com.apple.mobile_container_manager.metadata.plist` (`MCMMetadataIdentifier`, ContentClass 7, a random UUID) | derivable | M `app_groups.m:105-123` |
 | On or off | on for every `--app` launch (`noappgroup` turns it off) | - | - | M `launch:431` |
+
+### 1f. Device builds (`app add` of an .ipa, an .xcarchive or a device .app)
+
+Frostline runs arm64 natively, so a device build's code runs as it is; only what its files say about the platform changes. A bundle
+is a device build when its Info.plist lists `iPhoneOS` without `iPhoneSimulator`, or its executable's `LC_BUILD_VERSION` says
+platform iOS (2) or it has `LC_VERSION_MIN_IPHONEOS`. `add` then rewrites it in the private staging folder, before `check_build`,
+`checkTarget` and the signature check (`canon/go/adapters/appstore/device.go`, `devicemacho.go`, `adhoc.go`). A simulator build is
+not touched (census of 67 apps, 12-11: the same verdicts and installed trees byte for byte). M
+
+| step | what happens | why | code |
+|---|---|---|---|
+| Refusals, before anything changes | Any Mach-O with `LC_ENCRYPTION_INFO(_64)` `cryptid != 0`, in any image of a fat file and in `Watch/` and `_CodeSignature/` too: "is encrypted by the App Store (FairPlay)" (never decrypted). An image with no plain arm64 code: arm64e only, arm64_32, armv7: refused, naming the file. | an App Store download is encrypted for one device and account | `device.go`, `devicemacho.go` |
+| Every Mach-O except `Watch/` (MH_EXECUTE, MH_DYLIB, MH_BUNDLE) | platform 2 becomes 7, minos and sdk kept; `LC_VERSION_MIN_IPHONEOS` becomes an `LC_BUILD_VERSION` (8 bytes from the header padding, refused when there is none); a fat file becomes its arm64 image | dyld refuses an iOS-platform image: plist rewritten, Mach-O not, the app exits with "Library not loaded: /usr/lib/libSystem.B.dylib" (M, lab 9, 12-11) | `devicemacho.go` |
+| Signature | each changed image is signed again ad hoc (SHA-256 CodeDirectory 0x20400, empty requirements; the Info.plist hash for a bundle's executable). An app or extension executable keeps its entitlements that a developer can ask for (`application-identifier`, `keychain-access-groups`, app groups, `aps-environment`, `get-task-allow`, `com.apple.developer.*`); private ones are dropped | csops answers identity, CDHash and entitlements from these bytes (1c). Nothing checks signatures: a retagged image with its stale signature also ran (M) | `adhoc.go`, `device.go` |
+| Info.plist of every bundle | `CFBundleSupportedPlatforms` → `iPhoneSimulator`, `DTPlatformName` → `iphonesimulator`, `DTSDKName` `iphoneos…` → `iphonesimulator…`; everything else kept (written as XML). Refused when the XML would be more than 8 times the file plus 4 KiB, or more than 1 MiB: a binary plist can reference one string thousands of times | M: the runtime reads none of them: a retagged app ran with `DTPlatformName iphoneos` and with `iPhoneOS` listed beside `iPhoneSimulator`. `add` itself reads `CFBundleSupportedPlatforms` | `device.go` |
+| Removed | `embedded.mobileprovision`, `_CodeSignature/CodeResources` | device-only, and the resource seal no longer matches | `device.go` |
+| After | `checkTarget` (1b) reads the retagged executable: a device build for a newer iOS than the runtime is refused as a simulator build is | - | `target.go` |
+
+The `Watch/` folder (a watchOS companion) is left as it is: its arm64_32 code never runs in an iOS simulator. Its files are only
+checked for App Store encryption.
+
+Everything the conversion writes counts against the add's unpack budget, the same share and free-disk floor an archive's
+entries count against (#1783 B2): each new file is charged as it is written, and the old file's size is given back after the
+rename. A device build that would outgrow the box is refused as an archive that unpacks too large is.
 
 ## 2. What gets registered
 

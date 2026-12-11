@@ -51,8 +51,8 @@ It prints one line per file, and `--diff` shows the changed lines. `--dry-run` w
 `--client claude|codex|cursor` picks one. Restart the agent.
 
 **4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`) with an iOS Deployment
-Target no newer than the runtime (26.5); `app add` refuses a newer one. Device,
-TestFlight and App Store builds do not run. Adding a build of an app you already added (the same bundle id) under another
+Target no newer than the runtime (26.5); `app add` refuses a newer one. A device build
+(`.ipa` or `.xcarchive`, development, ad hoc or enterprise) runs too; App Store downloads are encrypted and do not. Adding a build of an app you already added (the same bundle id) under another
 `--name` replaces the older copies and keeps the 2 newest for rollback (`--keep N` or `--keep all` keeps more). A copy
 launched in the last 14 days stays. A React Native or Expo dev build is never a copy of a release build with its JS baked
 in, or the reverse; a native app's Debug and Release builds are copies of each other, so add those with `--keep all`. For
@@ -63,7 +63,7 @@ app, and so does `frostline test flow FLOW.yaml --app NAME`; `--keep all` remove
 kept no launches (alpha-4.38.33.1 and older), the 14 days count from the update.
 
 ```sh
-frostline app add MyApp.app                  # .app, .zip or .tar.gz; uploaded from the laptop
+frostline app add MyApp.app                  # .app, .ipa, .xcarchive, .zip or .tar.gz; uploaded from the laptop
 frostline up MyApp                       # returns at the first screen
 frostline look                           # labels, roles, frames and a verdict (--image adds the picture to the JSON)
 frostline look --out home.png            # a PNG on the laptop
