@@ -568,15 +568,15 @@ func TestLimitRecordsReadOnlyTheirOwnNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Close(root) //nolint:errcheck // release
-	l := logList{root: root, state: r.state, run: r.run}
+	l := logList{root: root, state: r.state, run: r.run, uid: ownUID()}
 	rc := NewLimitCache().run(r.run)
-	if got := l.record(rc, filepath.Join(r.run, "frames-logs", "x.stderr"), recordLimit, launcherController); got.ctl != "" {
+	if got := l.record(t.Context(), rc, filepath.Join(r.run, "frames-logs", "x.stderr"), recordLimit, launcherController); got.ctl != "" {
 		t.Fatalf("read a guest log copy: %+v", got)
 	}
 	if l.isFile(filepath.Join(r.run, "frames-logs"), "x.stderr") {
 		t.Fatal("looked at a guest log copy")
 	}
-	if got := l.record(rc, filepath.Join(r.run, "launch.stdout"), recordLimit, launcherController); got.ctl != "x" {
+	if got := l.record(t.Context(), rc, filepath.Join(r.run, "launch.stdout"), recordLimit, launcherController); got.ctl != "x" {
 		t.Fatalf("the run's own record: %+v", got)
 	}
 }

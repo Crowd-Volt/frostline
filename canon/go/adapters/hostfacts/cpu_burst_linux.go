@@ -2,10 +2,10 @@ package hostfacts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -72,25 +72,27 @@ type CPUBurst struct {
 	block   []int
 	unit    string
 	roots   burstRoots
+	hold    context.Context //nolint:containedctx // the verb's, without its cancel: End runs after the verb
 	session ControlSession
 	on      bool
 }
 
 // BeginCPUBurst widens the processes of the session's device unit to every CPU this process may use. It returns an inactive
 // burst and ErrNoCPUBurst when the device already has every CPU, has no budget record, or its unit is not found. Only
-// processes of the service user are touched. Off unless opted in (cpuBurstEnabled).
-func BeginCPUBurst(session *ControlSession, uid uint32, read SessionRead) (CPUBurst, error) {
-	return beginCPUBurst(hostRoots(), session, uid, read)
+// processes of the service user are touched. Off unless opted in (cpuBurstEnabled). The hold outlives the verb ctx belongs to:
+// its reads keep ctx's values, not its cancel.
+func BeginCPUBurst(ctx context.Context, session *ControlSession, uid uint32, read SessionRead) (CPUBurst, error) {
+	return beginCPUBurst(context.WithoutCancel(ctx), hostRoots(), session, uid, read)
 }
 
 // SessionRead reads the session record of the burst's device from the session store.
 type SessionRead func() (doc []byte, found bool, err error)
 
-func beginCPUBurst(roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (CPUBurst, error) {
+func beginCPUBurst(hold context.Context, roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (CPUBurst, error) {
 	if !cpuBurstEnabled(roots) {
 		return CPUBurst{}, ErrNoCPUBurst
 	}
-	block, unit, err := burstTarget(roots, session, uid, read)
+	block, unit, err := burstTarget(hold, roots, session, uid, read)
 	if err != nil {
 		return CPUBurst{}, err
 	}
@@ -104,7 +106,7 @@ func beginCPUBurst(roots burstRoots, session *ControlSession, uid uint32, read S
 	// Armed whether or not any thread changed: a hold a killed core left behind finds the device already wide, and this call's End
 	// must still narrow it.
 	setUnitAffinity(roots, unit, &host, uid)
-	return CPUBurst{session: *session, unit: unit, roots: roots, block: block, read: read, on: true}, nil
+	return CPUBurst{session: *session, unit: unit, roots: roots, block: block, read: read, hold: hold, on: true}, nil
 }
 
 // End puts the unit back on the device's block as the session record names it now, or on the block it had when the hold began
@@ -114,7 +116,7 @@ func (b *CPUBurst) End(uid uint32) {
 		return
 	}
 	b.on = false
-	block, _, err := burstTarget(b.roots, &b.session, uid, b.read)
+	block, _, err := burstTarget(b.hold, b.roots, &b.session, uid, b.read)
 	if err != nil || len(block) == 0 {
 		block = b.block
 	}
@@ -128,7 +130,7 @@ func (b *CPUBurst) End(uid uint32) {
 // Active reports whether the burst is holding the device's CPUs.
 func (b *CPUBurst) Active() bool { return b.on }
 
-func burstTarget(roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (block []int, unit string, err error) {
+func burstTarget(ctx context.Context, roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (block []int, unit string, err error) {
 	if read == nil {
 		return nil, "", ErrNoCPUBurst
 	}
@@ -142,7 +144,7 @@ func burstTarget(roots burstRoots, session *ControlSession, uid uint32, read Ses
 	if json.Unmarshal(raw, &record) != nil || len(record.CPUs) == 0 {
 		return nil, "", ErrNoCPUBurst
 	}
-	launch, err := readRunRecord(session, "run/launch.stdout", uid)
+	launch, err := readLaunchRecord(ctx, session, uid)
 	if err != nil {
 		return nil, "", ErrNoCPUBurst
 	}
@@ -161,41 +163,14 @@ func burstTarget(roots burstRoots, session *ControlSession, uid uint32, read Ses
 // maxRunRecordBytes bounds a run record read for the hold.
 const maxRunRecordBytes = 1 << 20
 
-// readRunRecord reads one record of the session's run directory, hardened like the reference frame's location: the run is pinned
-// under Endpoint.Root/runs by its cleaned absolute path with every directory on the way owned by the service user and not
-// writable by others, and the record is opened without following a link or blocking, then must be a regular file of that user and
-// at most maxRunRecordBytes. A FIFO or a link in its place is refused, never waited on. rel is a file name, or "dir/name" one
-// level down.
-func readRunRecord(session *ControlSession, rel string, uid uint32) ([]byte, error) {
-	run, _, err := refFrameDir(session)
-	if err != nil {
-		return nil, err
+// readLaunchRecord reads the launcher's stdout of the session's run (run/launch.stdout, which the device can write): the run is a
+// direct child of Endpoint.Root/runs by its clean absolute path, and the file is read by readDeviceFile's rules, at most
+// maxRunRecordBytes.
+func readLaunchRecord(ctx context.Context, session *ControlSession, uid uint32) ([]byte, error) {
+	if !inRuns(session.Endpoint.Root, session.Run) {
+		return nil, ErrRefLocation
 	}
-	defer func() { _ = run.Close() }()
-	dir, name := run, rel
-	if sub, file, nested := strings.Cut(rel, "/"); nested {
-		subdir, openErr := openShotDirectory(run, sub, uid)
-		if openErr != nil {
-			return nil, openErr
-		}
-		defer func() { _ = subdir.Close() }()
-		dir, name = subdir, file
-	}
-	fd, err := syscall.Openat(int(dir.Fd()), name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open run record: %w", err)
-	}
-	file := os.NewFile(uintptr(fd), name)
-	defer func() { _ = file.Close() }()
-	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != uid {
-		return nil, errShotDirectory
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxRunRecordBytes+1))
-	if err != nil || len(data) > maxRunRecordBytes {
-		return nil, ErrNoCPUBurst
-	}
-	return data, nil
+	return readDeviceFile(ctx, session.Endpoint.Root, uid, filepath.Join(session.Run, "run", "launch.stdout"), maxRunRecordBytes)
 }
 
 // launchUnit finds the systemd unit name the runner printed: {"unit": "ios-linux-app-...service"}.

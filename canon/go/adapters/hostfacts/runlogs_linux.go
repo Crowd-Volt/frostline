@@ -228,9 +228,9 @@ func (h Host) RunLimits(ctx context.Context, run string, appRun, frames model.Gu
 	r.scan(gb, false)
 	r.forget()
 	rows := append(assemble(rc, r.files, bd.rowsMax), recordRows...)
-	l := logList{root: root, state: h.State, run: run}
-	if ctl := l.controllerCgroup(rc, run); ctl != "" {
-		rows = append(rows, l.cgroupRows(rc, ctl, recordLimit)...)
+	l := logList{root: root, state: h.State, run: run, uid: uid}
+	if ctl := l.controllerCgroup(ctx, rc, run); ctl != "" {
+		rows = append(rows, l.cgroupRows(ctx, rc, ctl, recordLimit)...)
 	}
 	rc.bytes.Store(rc.cost())
 	cache.settle(run)
@@ -633,6 +633,7 @@ type logList struct {
 	run   string // the run folder
 	ctl   string // the controller folder the launcher named, once read
 	root  int
+	uid   uint32 // the host user, whose run and controller folders these are
 }
 
 // allowed says whether p is one of the run's host records: its launcher stdout (run/launch.stdout or launch.stdout),
@@ -695,23 +696,12 @@ func (l *logList) isFile(dir, name string) bool {
 // record reads a record beneath the state folder (a regular file with one link, at most limit bytes) through the run's
 // memo: a record with the same bytes as at the last call is not decoded again (the bytes, not the times: a rewrite in
 // the same clock tick keeps those).
-func (l *logList) record(rc *runCache, p string, limit int64, parse func([]byte) record) record {
-	fd, err := l.open(p, unix.O_RDONLY|unix.O_NONBLOCK)
+func (l *logList) record(ctx context.Context, rc *runCache, p string, limit int64, parse func([]byte) record) record {
+	if !l.allowed(p) {
+		return record{}
+	}
+	b, err := readDeviceFile(ctx, l.state, l.uid, p, limit)
 	if err != nil {
-		return record{}
-	}
-	f := os.NewFile(uintptr(fd), p) //nolint:gosec // the pinned descriptor
-	if f == nil {
-		_ = unix.Close(fd)
-		return record{}
-	}
-	defer func() { _ = f.Close() }()
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
-		return record{}
-	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(b)) > limit {
 		return record{}
 	}
 	sum := sha256.Sum256(b)
@@ -728,8 +718,8 @@ func (l *logList) record(rc *runCache, p string, limit int64, parse func([]byte)
 }
 
 // cgroupRows is limits.CgroupRows of frostline_runs.recorded_cgroup: the `cgroup` member of a JSON object.
-func (l *logList) cgroupRows(rc *runCache, p string, limit int64) []limits.Row {
-	return l.record(rc, p, limit, func(b []byte) record {
+func (l *logList) cgroupRows(ctx context.Context, rc *runCache, p string, limit int64) []limits.Row {
+	return l.record(ctx, rc, p, limit, func(b []byte) record {
 		var rec map[string]json.RawMessage
 		if json.Unmarshal(b, &rec) != nil {
 			return record{rows: []limits.Row{}}
@@ -740,12 +730,12 @@ func (l *logList) cgroupRows(rc *runCache, p string, limit int64) []limits.Row {
 
 // controllerCgroup is frostline_runs.controller_cgroup_path: the installed controller's unit-cgroup.json the launcher
 // named (the last {"controller": ...} line of its stdout), else the run's own; "" when neither is a regular file.
-func (l *logList) controllerCgroup(rc *runCache, run string) string {
+func (l *logList) controllerCgroup(ctx context.Context, rc *runCache, run string) string {
 	if run == "" {
 		return ""
 	}
 	for _, rel := range []string{filepath.Join("run", "launch.stdout"), "launch.stdout"} {
-		ctl := l.record(rc, filepath.Join(run, rel), recordLimit, launcherController).ctl
+		ctl := l.record(ctx, rc, filepath.Join(run, rel), recordLimit, launcherController).ctl
 		if ctl != "" {
 			l.ctl = filepath.Clean(ctl)
 		}

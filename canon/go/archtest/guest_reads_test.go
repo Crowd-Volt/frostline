@@ -46,7 +46,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/webgl_apps_linux.go:AskedForWebGL",           // host: files a bundle id under the pinned agent folder
 		"adapters/hostfacts/webgl_apps_linux.go:SetWebGL",                // host: writes the row of a bundle id under the pinned agent folder
 		"adapters/hostfacts/webgl_apps_linux.go:word",                    // host: reads that row, no link followed, a few bytes
-		"adapters/hostfacts/webgl_apps_linux.go:LaunchWebGL",             // host: the head of the run's launch.stdout, pinned, a regular file, no link followed
 		"adapters/hostfacts/observation_shot_linux.go:SaveScreenshot",    // host: opens the configured host state root
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:SaveEvidence",      // host: opens the configured host state root; writes the failed expectation's files in the pinned run
@@ -55,7 +54,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/run_records_linux.go:AppendRunFile",          // host: appends to a file of the pinned host run, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned
 		"adapters/hostfacts/run_records_linux.go:appendOrRotate",         // host: appends to or rotates that file in the same pinned run folder, O_NOFOLLOW, regular, owner pinned
 		"adapters/hostfacts/run_records_linux.go:rotateRunFile",          // host: stages name.new (O_EXCL, O_NOFOLLOW) in the same pinned run folder, regular, owner and nlink 1 pinned
-		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
+		"adapters/hostfacts/devicefile_linux.go:readDeviceFile",          // host: the configured state folder, only the anchor: each folder and file beneath it is read through guest
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
 		"adapters/hostfacts/fork_linux.go:liveHome",                      // host: the device unit's cgroup.procs, /proc/PID/exe and an O_PATH of /proc/PID/root of a unit process; the home is pinned through adapters/guest
 		"adapters/hostfacts/fork_linux.go:freezeUnit",                    // host: the device unit's cgroup.events (cgroup.freeze is written)
@@ -244,8 +243,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
 		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
-		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readRunRecord
-		"adapters/hostfacts/runlogs_linux.go:open",                       // host: the run's launcher stdout and the controller's unit-cgroup.json
+		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
+		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readLocal",                                     // host: reads the caller's own file
 		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files

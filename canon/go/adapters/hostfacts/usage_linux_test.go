@@ -53,7 +53,7 @@ func TestUsageOfALiveDevice(t *testing.T) {
 // named, and only a regular file under the state folder.
 func TestUsageOfAnEndedDevice(t *testing.T) {
 	root := t.TempDir()
-	u := &Usage{State: filepath.Join(root, "state"), UID: 1000, cgroup: filepath.Join(root, "cg")}
+	u := &Usage{State: filepath.Join(root, "state"), UID: ownUID(), cgroup: filepath.Join(root, "cg")}
 	run := filepath.Join(u.State, "runs", "agent-x")
 	ctl := filepath.Join(u.State, "controller-runs", "c1")
 	writeFile(t, filepath.Join(run, "run", "launch.stdout"), "noise\n"+`{"controller": "`+ctl+`", "unit": "u"}`+"\n")

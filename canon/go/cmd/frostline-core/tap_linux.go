@@ -189,12 +189,12 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	// starts the hold after the target is resolved and ends it on every path.
 	hold := func() func() {
 		read := func() ([]byte, bool, error) {
-			// the hold ends after the verb: its read outlives the call's context, bounded on its own
+			// the hold outlives the verb: its read is bounded on its own
 			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			return n.store.SessionDoc(readCtx, sessionKey(device))
 		}
-		burst, _ := hostfacts.BeginCPUBurst(&session, n.uid, read)
+		burst, _ := hostfacts.BeginCPUBurst(ctx, &session, n.uid, read)
 		return func() { burst.End(n.uid) }
 	}
 	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference,

@@ -417,7 +417,7 @@ func (m *monitorPark) readStat(pid int) *monProc {
 var unitRx = regexp.MustCompile(`"unit": "([^"]+)"`)
 
 func launchUnits(out string) []string {
-	raw, err := os.ReadFile(out + "/launch.stdout")
+	raw, err := readGuestFile(out+"/launch.stdout", launchStdoutMax)
 	if err != nil {
 		return nil
 	}

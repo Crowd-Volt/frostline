@@ -1,9 +1,9 @@
 package hostfacts
 
 import (
+	"context"
 	"encoding/json"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -94,12 +94,12 @@ func (u *Usage) stoppedFiles(run string) map[string]string {
 	}
 	var dirs []string
 	for _, rel := range []string{filepath.Join("run", "launch.stdout"), "launch.stdout"} {
-		if ctl := lastController(u.regular(filepath.Join(run, rel))); ctl != "" && u.under(ctl) {
+		if ctl := lastController(u.regular(filepath.Join(run, rel), recordLimit)); ctl != "" && u.under(ctl) {
 			dirs = append(dirs, ctl)
 		}
 	}
 	for _, dir := range append(dirs, run) {
-		b := u.regular(filepath.Join(dir, "unit-cgroup.json"))
+		b := u.regular(filepath.Join(dir, "unit-cgroup.json"), usageFileLimit)
 		if b == nil {
 			continue
 		}
@@ -122,13 +122,9 @@ func (u *Usage) under(path string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// regular reads path when it is a regular file (never through a link), else nil.
-func (u *Usage) regular(path string) []byte {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
-	}
-	b, err := readCapped(path, usageFileLimit)
+// regular reads path (a file of a run or a controller, which a device can write) by readDeviceFile's rules, else nil.
+func (u *Usage) regular(path string, limit int64) []byte {
+	b, err := readDeviceFile(context.Background(), u.State, u.UID, path, limit)
 	if err != nil {
 		return nil
 	}

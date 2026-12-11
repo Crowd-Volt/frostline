@@ -280,7 +280,7 @@ func ReadAppExit(ctx context.Context, session *ControlSession) (exit AppExit, ok
 		return AppExit{}, false
 	}
 	state, _, found := statFields(stat)
-	if !found || state != "Z" && state != "X" || !belowSession(session, pid) {
+	if !found || state != "Z" && state != "X" || !belowSession(ctx, session, pid) {
 		return AppExit{}, false
 	}
 	return AppExit{PID: pid, Record: record.raw}, true
@@ -326,8 +326,8 @@ var launchUnitRE = regexp.MustCompile(`"unit": "([A-Za-z0-9_.@:-]+)"`)
 // belowSession is Python's below_session: whether the kernel places pid inside this session's launch. An installed kit's launch
 // runs in its own systemd unit, and the process's cgroup must be that unit's. Otherwise the process must be below the session's
 // runner.
-func belowSession(session *ControlSession, pid int64) bool {
-	if launch, err := readRunRecord(session, "run/launch.stdout", session.Endpoint.UID); err == nil {
+func belowSession(ctx context.Context, session *ControlSession, pid int64) bool {
+	if launch, err := readLaunchRecord(ctx, session, session.Endpoint.UID); err == nil {
 		if units := launchUnitRE.FindAllSubmatch(launch, -1); len(units) > 0 {
 			unit := string(units[len(units)-1][1]) + ".service"
 			groups, readErr := os.ReadFile("/proc/" + strconv.FormatInt(pid, 10) + "/cgroup")

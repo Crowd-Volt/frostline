@@ -44,8 +44,7 @@ var (
 // ready session has one, so a Go path for it would only be a second rule.
 func refFrameDir(session *ControlSession) (*os.File, string, error) {
 	uid := session.Endpoint.UID
-	runs := filepath.Join(session.Endpoint.Root, "runs")
-	if session.Run == "" || !filepath.IsAbs(session.Run) || filepath.Clean(session.Run) != session.Run || filepath.Dir(session.Run) != runs {
+	if !inRuns(session.Endpoint.Root, session.Run) {
 		return nil, "", ErrRefLocation
 	}
 	state, err := os.Open(session.Endpoint.Root)

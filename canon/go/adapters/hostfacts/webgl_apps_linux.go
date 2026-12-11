@@ -108,35 +108,12 @@ func (a WebGLApps) WebGLSetting(bundleID string) (setting lifecycle.WebGLSetting
 
 // The runner's line for a launch with WebGL on (launch.py webgl_decision), and how much of its stdout is read for it:
 // it is printed before the app starts.
-const (
-	webGLLaunchLine = "webgl: WKWebView WebGL on"
-	webGLLaunchHead = 1 << 20
-)
+const webGLLaunchLine = "webgl: WKWebView WebGL on"
 
-// LaunchWebGL reads the launcher's stdout of the run (run/launch.stdout), pinned as every run record. The file is in
-// the run folder, so a forged line does no more than word the app's own status.
+// LaunchWebGL reads the launcher's stdout of the run (run/launch.stdout) by readLaunchRecord's rules. The file is in the run
+// folder, so a forged line does no more than word the app's own status.
 func (a WebGLApps) LaunchWebGL(run string) (on, known bool) {
-	folder, _, err := refFrameDir(&ControlSession{Run: run, Endpoint: ControlEndpoint{Root: a.State, UID: a.UID}})
-	if err != nil {
-		return false, false
-	}
-	defer func() { _ = folder.Close() }()
-	records, err := openShotDirectory(folder, "run", a.UID)
-	if err != nil {
-		return false, false
-	}
-	defer func() { _ = records.Close() }()
-	fd, err := syscall.Openat(int(records.Fd()), "launch.stdout", syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return false, false
-	}
-	file := os.NewFile(uintptr(fd), "launch.stdout")
-	defer func() { _ = file.Close() }()
-	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != a.UID {
-		return false, false
-	}
-	head, err := io.ReadAll(io.LimitReader(file, webGLLaunchHead))
+	head, err := readLaunchRecord(context.Background(), &ControlSession{Run: run, Endpoint: ControlEndpoint{Root: a.State, UID: a.UID}}, a.UID)
 	if err != nil {
 		return false, false
 	}

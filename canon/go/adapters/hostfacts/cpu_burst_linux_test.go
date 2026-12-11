@@ -111,7 +111,7 @@ func (f *burstFixture) affinity(t *testing.T) unix.CPUSet {
 
 func TestCPUBurstWidensThenReturnsToTheBlock(t *testing.T) {
 	f := newBurstFixture(t)
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
+	burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read)
 	if err != nil || !burst.Active() {
 		t.Fatalf("burst did not start: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestCPUBurstWidensThenReturnsToTheBlock(t *testing.T) {
 
 func TestCPUBurstFollowsABlockTheCoreMovedMeanwhile(t *testing.T) {
 	f := newBurstFixture(t)
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
+	burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestCPUBurstIsOffWhenThereIsNothingToWiden(t *testing.T) {
 			if name == "not the service user's processes" {
 				uid++
 			}
-			burst, err := beginCPUBurst(f.roots, f.control(), uid, f.read)
+			burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), uid, f.read)
 			if !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
 				t.Fatalf("burst = %v, %v; want none", burst.Active(), err)
 			}
@@ -200,7 +200,7 @@ func TestCPUBurstOffSwitch(t *testing.T) {
 	f := newBurstFixture(t)
 	t.Setenv("FROSTLINE_CPU_BURST", "0") // the environment beats the admin's file
 	before := f.affinity(t)
-	if burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
+	if burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
 		t.Fatalf("burst started with the switch off: %v", err)
 	}
 	if got := f.affinity(t); got != before {
@@ -264,7 +264,7 @@ func TestCPUBurstHealsAHoldAKilledCoreLeft(t *testing.T) {
 	if err := unix.SchedSetaffinity(f.pid, &f.host); err != nil { // the killed core never released: the device is already wide
 		t.Fatal(err)
 	}
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
+	burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read)
 	if err != nil || !burst.Active() {
 		t.Fatalf("a device found wide was not armed: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestCPUBurstSwitchReadsAreSafe(t *testing.T) {
 
 func TestCPUBurstEndFallsBackToTheBlockItStartedWith(t *testing.T) {
 	f := newBurstFixture(t)
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
+	burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 			t.Skip(err)
 		}
 		done := make(chan error, 1)
-		go func() { _, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read); done <- err }()
+		go func() { _, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read); done <- err }()
 		select {
 		case err := <-done:
 			if !errors.Is(err, ErrNoCPUBurst) {
@@ -364,7 +364,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 		f := newBurstFixture(t)
 		session := f.control()
 		session.Run = filepath.Join(f.state, "elsewhere", "run-1")
-		if _, err := beginCPUBurst(f.roots, session, f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
+		if _, err := beginCPUBurst(t.Context(), f.roots, session, f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
 			t.Fatalf("a run outside runs was read: %v", err)
 		}
 	})
@@ -372,7 +372,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 		f := newBurstFixture(t)
 		session := f.control()
 		session.Endpoint.UID = f.uid + 1 // the host user is someone else: the files are not theirs
-		if _, err := beginCPUBurst(f.roots, session, f.uid+1, f.read); !errors.Is(err, ErrNoCPUBurst) {
+		if _, err := beginCPUBurst(t.Context(), f.roots, session, f.uid+1, f.read); !errors.Is(err, ErrNoCPUBurst) {
 			t.Fatalf("a record of another user was read: %v", err)
 		}
 	})
@@ -382,7 +382,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(f.run, "run", "launch.stdout"), []byte(big), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
+		if _, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
 			t.Fatalf("an oversized record was read: %v", err)
 		}
 	})

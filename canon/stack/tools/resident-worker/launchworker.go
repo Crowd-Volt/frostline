@@ -251,12 +251,9 @@ func launchWorkerMain(args []string) int {
 	root := plan.OutputRoot + "/demoapp-launch/r/"
 	var paths []string
 	// #1184 review: Python's read_text() fails on an unreadable or non-UTF-8 app.stdout before it writes completion.json
-	b, err := os.ReadFile(filepath.Join(run, "app.stdout"))
-	if err == nil && !utf8.Valid(b) {
-		err = fmt.Errorf("app.stdout is not UTF-8")
-	}
+	b, err := readAppStdout(run)
 	if err != nil {
-		logf("app.stdout: %v", err)
+		logf("%v", err)
 		return 1
 	}
 	for _, line := range pySplitlines(string(b)) {
@@ -276,4 +273,13 @@ func launchWorkerMain(args []string) int {
 	}
 	_, _ = os.Stdout.Write(append(pyJSON(keys, vals, false), '\n'))
 	return 0
+}
+
+// readAppStdout is the app's stdout (readGuestFile's rules), refused when it is not UTF-8, as Python's read_text() was.
+func readAppStdout(run string) ([]byte, error) {
+	b, err := readGuestFile(filepath.Join(run, "app.stdout"), appStdoutMax)
+	if err == nil && !utf8.Valid(b) {
+		err = fmt.Errorf("app.stdout is not UTF-8")
+	}
+	return b, err
 }
