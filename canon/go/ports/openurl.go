@@ -29,6 +29,18 @@ type Presented struct {
 	Count uint64
 }
 
+// PushState is the display host's answer to a Push: what its notification engine did with the request.
+type PushState struct {
+	// Outcome is one word: "offered" (the app is in front: its delegate's willPresent decides the banner), "banner" (shown),
+	// "not-authorized" (dropped: the app has no notification permission), "silent" (nothing to show: a content-available push,
+	// not delivered), "rejected", "malformed", "not-running", "unsupported", "no-engine" or "failed". It is the device's own
+	// report (code in the device can forge it): a test asserts what the app then shows, not only this.
+	Outcome string
+	// ID is the notification request's identifier ("" when none was made).
+	ID         string
+	Foreground bool
+}
+
 // URLDevice is one device as `open-url` and `net probe` use it, opened for one call: the app's observer for the commands it
 // takes, the display for the frame that follows, the session's record for what the app is.
 type URLDevice interface {
@@ -41,6 +53,9 @@ type URLDevice interface {
 	Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error)
 	// SetForeground asks the display host to send the app to the background or bring it back (Observer.SetForeground).
 	SetForeground(ctx context.Context, foreground bool, wait time.Duration) (SceneState, error)
+	// Push hands the display host one simulated remote notification for bundle (`device push`): payload is the APNs JSON
+	// object, already checked. A host that does not answer within wait is a *ReadError.
+	Push(ctx context.Context, bundle string, payload []byte, wait time.Duration) (PushState, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error

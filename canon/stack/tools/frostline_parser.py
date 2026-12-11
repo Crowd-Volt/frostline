@@ -248,7 +248,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, shake, home, foreground, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, shake, home, foreground, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -293,6 +293,19 @@ def build_parser(
             "--set",
             metavar="TEXT",
             help="put TEXT on the clipboard instead of reading it (- reads one line from stdin; '' empties it)",
+        )
+        push = group.add_parser(
+            "push",
+            help="deliver a simulated push notification to the app that is up",
+            **ex("frostline device push org.example.app payload.json"),
+        )
+        push.add_argument("bundle", help="the bundle id of the app that is up")
+        push.add_argument("payload", nargs="?", help="an APNs JSON file, or -")
+        push.add_argument(
+            "--payload-text",
+            metavar="TEXT",
+            help="the payload, inline (it is in the command line, which other users of the box may see: use a file or - for "
+            "anything private)",
         )
         group.add_parser(
             "shake",

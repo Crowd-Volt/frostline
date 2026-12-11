@@ -111,10 +111,11 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Next: "frostline state push APP photo.jpg --to files puts the file where the app's picker finds it"},
 	{Name: "privacy-prompts", Title: "Privacy permission prompts (TCC)", Status: Supported, Services: []string{"com.apple.tccd"},
 		Detail: "frostline up APP --auto-allow-alerts accepts them"},
-	{Name: "push", Title: "Remote push notifications (APNs)", Status: Unsupported,
-		Detail:  "registering answers a stand-in token, but the push service (apsd) is not hosted and no command delivers a push payload",
-		Next:    "local notifications work: test the app's notification handling with them",
-		Missing: []string{"com.apple.apsd"}, NoVerb: "device push"},
+	{Name: "push", Title: "Remote push notifications (APNs)", Status: Partial,
+		Detail: "frostline device push delivers a simulated payload to the app that is up (willPresent, the banner, a tap's " +
+			"didReceive); nothing contacts APNs (apsd is not hosted), and a silent content-available push or a notification " +
+			"service extension is not run",
+		Next: "frostline device push APP payload.json"},
 	{Name: "safari-view", Title: "SFSafariViewController and ASWebAuthenticationSession", Status: Supported,
 		Services: []string{"com.apple.uikit.viewservice.SafariViewService"}, Off: []string{"nowebkit"}},
 	{Name: "share-sheet", Title: "Share sheet", Status: Supported,

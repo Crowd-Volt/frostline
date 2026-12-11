@@ -90,7 +90,12 @@ type sceneAnswer struct {
 }
 
 func readSceneLine(ctx context.Context, dir *guest.Directory, name string) (string, bool) {
-	snapshot, err := dir.ReadFile(ctx, name, sceneLineMax)
+	return readGuestLine(ctx, dir, name, sceneLineMax)
+}
+
+// readGuestLine reads a guest file of at most limit bytes as one line; a file over limit is no line.
+func readGuestLine(ctx context.Context, dir *guest.Directory, name string, limit int64) (string, bool) {
+	snapshot, err := dir.ReadFile(ctx, name, limit)
 	if err != nil {
 		return "", false
 	}

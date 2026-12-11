@@ -51,7 +51,7 @@ type Log struct{ runs Runs }
 func New(runs Runs) *Log { return &Log{runs: runs} }
 
 // Record adds row to the run of its device's session. As in Python, status is not kept; neither are the core's own verbs
-// (_blob, _owner). The command lines of flow, open-url and clipboard are never kept (a flow's carries environment values, and a URL
+// (_blob, _owner). The command lines of flow, open-url, push and clipboard are never kept (a flow's carries environment values, and a URL
 // can carry a token), nor are a result's private members, the ones with a leading underscore (the broker's raw frame).
 func (l *Log) Record(ctx context.Context, row *Row) error {
 	if len(row.Argv) == 0 {
@@ -62,8 +62,10 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 		return nil
 	}
 	kept := *row
-	// a link may carry a secret and a flow's own words (paths, secrets files) are private: only the verb's words are kept
-	if (verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "open-url") || (verb == "test" && len(row.Argv) > 1 && row.Argv[1] == "flow") {
+	// a link may carry a secret, a flow's own words (paths, secrets files) are private and a push payload is the app's user data:
+	// only the verb's words are kept
+	if (verb == "device" && len(row.Argv) > 1 && (row.Argv[1] == "open-url" || row.Argv[1] == "push")) ||
+		(verb == "test" && len(row.Argv) > 1 && row.Argv[1] == "flow") {
 		kept.Argv = row.Argv[:2]
 	}
 	if verb == "type" {

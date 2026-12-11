@@ -467,18 +467,20 @@ static NSString *ns_icon_path(NSString *bid) {
         if (![list containsObject:req]) return;   /* removed or replaced meanwhile */
         BOOL repeats = trigger && [trigger respondsToSelector:@selector(repeats)] && ((BOOL (*)(id, SEL))objc_msgSend)(trigger, @selector(repeats));
         if (!repeats) [list removeObject:req];
-        [self deliver:req bundle:bid];
+        (void)[self deliver:req bundle:bid foreground:NULL];
         if (repeats) [self schedule:req bundle:bid];
     });
 }
 
-- (void)deliver:(id)req bundle:(NSString *)bid {
+/* The outcome is one word: "not-authorized" (dropped, as iOS drops it), "failed", "banner" (an app not in front: the banner is
+ * shown) or "offered" (the app in front: its delegate's willPresent decides the banner). Runs on _q. */
+- (NSString *)deliver:(id)req bundle:(NSString *)bid foreground:(BOOL *)foregroundOut {
     id section = [self sectionFor:bid];
     long status = section ? (long)((NSInteger (*)(id, SEL))objc_msgSend)(section, sel_registerName("authorizationStatus")) : -1;
     id content = ns_send0(req, "content");
-    if (status < 2) { NSET_LOG("deliver-dropped bundle=%s status=%ld (not authorized)\n", bid.UTF8String, status); return; }
+    if (status < 2) { NSET_LOG("deliver-dropped bundle=%s status=%ld (not authorized)\n", bid.UTF8String, status); return @"not-authorized"; }
     id note = ((id (*)(id, SEL, id, id))objc_msgSend)((id)objc_getClass("UNNotification"), sel_registerName("notificationWithRequest:date:"), req, [NSDate date]);
-    if (!note) { NSET_LOG("deliver-failed bundle=%s (UNNotification)\n", bid.UTF8String); return; }
+    if (!note) { NSET_LOG("deliver-failed bundle=%s (UNNotification)\n", bid.UTF8String); return @"failed"; }
     NSMutableArray *d = _delivered[bid] ?: (_delivered[bid] = [NSMutableArray array]);
     [d addObject:note];
     id desc = ns_send1((id)objc_getClass("UNCNotificationSourceDescription"), "applicationSourceDescriptionWithBundleIdentifier:", bid);
@@ -492,7 +494,8 @@ static NSString *ns_icon_path(NSString *bid) {
     NSArray *front = cv_runningboard_application_bundles();
     BOOL foreground = !front || [front containsObject:bid];
     NSET_LOG("deliver bundle=%s id=%s foreground=%d\n", bid.UTF8String, [banner[@"identifier"] UTF8String], foreground);
-    if (!foreground) { present(); return; }
+    if (foregroundOut) *foregroundOut = foreground;
+    if (!foreground) { present(); return @"banner"; }
     /* -[UIWillPresentNotificationAction initWithNotification:deliverable:timeout:withHandler:] answers on the main queue
      * (MEASURED 23F77 UIKitCore: BSAction initWithInfo:timeout:forResponseOnQueue:_dispatch_main_q withHandler:), which
      * DisplayHost's main thread never drains, so the app's answer never ran the handler (MEASURED nt14h). The same action is
@@ -502,7 +505,7 @@ static NSString *ns_icon_path(NSString *bid) {
     SEL init = sel_registerName("initWithInfo:timeout:forResponseOnQueue:withHandler:");
     long (*flag)(BOOL) = (long (*)(BOOL))dlsym(RTLD_DEFAULT, "BSSettingFlagForBool");
     NSData *archived = [NSKeyedArchiver archivedDataWithRootObject:note requiringSecureCoding:YES error:nil];
-    if (!A || !M || !flag || !archived || ![A instancesRespondToSelector:init]) { NSET_LOG("will-present-unavailable\n"); return; }
+    if (!A || !M || !flag || !archived || ![A instancesRespondToSelector:init]) { NSET_LOG("will-present-unavailable\n"); return @"failed"; }
     id info = [M new];
     ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(info, sel_registerName("setObject:forSetting:"), archived, 1);
     ((void (*)(id, SEL, long, NSUInteger))objc_msgSend)(info, sel_registerName("setFlag:forSetting:"), flag(YES), 2);
@@ -521,6 +524,41 @@ static NSString *ns_icon_path(NSString *bid) {
     });
     int e = cv_display_send_scene_actions((__bridge void *)[NSSet setWithObject:action]);
     NSET_LOG("will-present-sent bundle=%s errno=%d\n", bid.UTF8String, e);
+    return e ? @"failed" : @"offered";
+}
+
+/* device push: a simulated remote notification for bid. The request is the genuine one usernotificationsd makes from an APNs
+ * payload (+[UNNotificationRequest requestWithIdentifier:pushPayload:bundleIdentifier:]: content from aps.alert/sound/badge/
+ * category/thread-id/..., userInfo = the whole payload, a UNPushNotificationTrigger), delivered as a local notification is. A
+ * payload that would show nothing (no title, subtitle or body: a content-available push) is "silent" and is not delivered: the
+ * application:didReceiveRemoteNotification:fetchCompletionHandler: path is not hosted yet. Runs on _q. */
+- (NSString *)push:(NSDictionary *)payload bundle:(NSString *)bid identifier:(NSString *)ident foreground:(BOOL *)foreground {
+    if (![self.settings load]) return @"no-engine";
+    Class R = objc_getClass("UNNotificationRequest");
+    SEL make = sel_registerName("requestWithIdentifier:pushPayload:bundleIdentifier:");
+    if (!R || ![R respondsToSelector:make]) { NSET_LOG("push-unsupported (no push-payload builder)\n"); return @"unsupported"; }
+    /* the payload is the caller's: an aps member of an odd type may throw in the builder or the engine, and DisplayHost must live */
+    @try {
+        id req = ((id (*)(id, SEL, id, id, id))objc_msgSend)((id)R, make, ident, payload, bid);
+        if (!req) { NSET_LOG("push-rejected bundle=%s (the builder made no request)\n", bid.UTF8String); return @"rejected"; }
+        id content = ns_send0(req, "content");
+        BOOL visible = NO;
+        for (NSString *k in @[@"title", @"subtitle", @"body"]) { id v = ns_send0(content, k.UTF8String); if ([v isKindOfClass:NSString.class] && [v length]) visible = YES; }
+        NSET_LOG("push bundle=%s id=%s members=%lu visible=%d\n", bid.UTF8String, ident.UTF8String, (unsigned long)payload.count, visible);   /* never the payload */
+        if (!visible) return @"silent";
+        return [self deliver:req bundle:bid foreground:foreground];
+    } @catch (id thrown) {
+        NSET_LOG("push-rejected bundle=%s (the builder or the engine threw)\n", bid.UTF8String);
+        return @"rejected";
+    }
+}
+- (NSString *)pushNow:(NSDictionary *)payload bundle:(NSString *)bid identifier:(NSString *)ident foreground:(BOOL *)foreground {
+    /* bounded: a stalled engine queue answers engine-busy (under the core's 8 s wait) instead of holding every later push */
+    __block NSString *word = nil; __block BOOL front = NO;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(_q, ^{ NSString *w = [self push:payload bundle:bid identifier:ident foreground:&front]; @synchronized(done) { word = w; } dispatch_semaphore_signal(done); });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) return @"engine-busy";
+    @synchronized(done) { if (foreground) *foreground = front; return word; }
 }
 
 - (void)respond:(id)note bundle:(NSString *)bid {
@@ -614,6 +652,33 @@ static FrostlineUserNotificationService *nsvc_host;
 
 static NSXPCListener *nset_listener;
 static FrostlineNotificationSettingsHost *nset_host;
+
+/* device push (host_scene.m's push follower): payload is the core's JSON object (at most 8 KiB, already checked there); the answer
+ * is the outcome word, whether the app is in front and the request's identifier. */
+__attribute__((visibility("default"))) int cv_notification_push(const char *bundle, const char *json, size_t len, char *outcome,
+                                                                 size_t outcomeSize, int *foreground, char *ident, size_t identSize) {
+    if (!bundle || !json || !outcome || !outcomeSize || !foreground || !ident || !identSize) return EINVAL;
+    NSString *word = @"no-engine"; BOOL front = NO;
+    NSString *identifier = [NSUUID UUID].UUIDString;
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:json length:len];
+        id payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSString *bid = [NSString stringWithUTF8String:bundle];
+        /* SEC-2639 L3: any process in the device can write the request, so it goes only to an app this device runs (the core
+         * sends only the app that is up); no runningboard host (nil) is no way to tell, and nothing is delivered */
+        NSArray *apps = cv_runningboard_application_bundles();
+        if (![payload isKindOfClass:NSDictionary.class] || ![payload[@"aps"] isKindOfClass:NSDictionary.class] || !bid.length) word = @"malformed";
+        else if (![apps containsObject:bid]) word = @"not-running";
+        else if (nsvc_host) {
+            word = [nsvc_host pushNow:payload bundle:bid identifier:identifier foreground:&front];
+        }
+    }
+    snprintf(outcome, outcomeSize, "%s", word.UTF8String);
+    /* an identifier only for a request the engine took */
+    snprintf(ident, identSize, "%s", ([word isEqualToString:@"offered"] || [word isEqualToString:@"banner"]) ? identifier.UTF8String : "-");
+    *foreground = front;
+    return 0;
+}
 
 /* Starts the anonymous listener and returns a send right to its listener port (display.c registers it at the exact name). */
 __attribute__((visibility("default"))) int cv_notification_settings_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {

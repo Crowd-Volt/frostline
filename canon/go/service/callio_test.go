@@ -48,6 +48,11 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"gesture", ImplGo, []*os.File{input}, []wire.FDSpec{slot}, true},
 		{"gesture", ImplGo, []*os.File{pipe}, []wire.FDSpec{slot}, false},
 		{"gesture", ImplGo, nil, nil, true},
+		{"device push", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "payload", Kind: wire.FDInFile}}, true},
+		{"device push", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "payload", Kind: wire.FDInFile}}, false},
+		{"device push", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "payload", Kind: wire.FDInDir}}, false},
+		{"device push", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "other", Kind: wire.FDInFile}}, false},
+		{"device push", ImplGo, nil, nil, true}, // stdin and --payload-text send no file
 		{"app add", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
 		{"app add", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
 		{"app add", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "other", Kind: wire.FDInFile}}, false},

@@ -20,8 +20,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - supported: audio, background-transfers, deep-links, files, files-recents, keyboard, keychain, live-activities,
   local-notifications, location, maps, metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), pasteboard,
   privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
-- partial: metal, webgl
-- unsupported: background-tasks, biometrics, camera, contacts-seeding, keyboard-extensions, photo-seeding, push, storekit,
+- partial: metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload; no silent push yet), webgl
+- unsupported: background-tasks, biometrics, camera, contacts-seeding, keyboard-extensions, photo-seeding, storekit,
   universal-links
 
 ## Apps

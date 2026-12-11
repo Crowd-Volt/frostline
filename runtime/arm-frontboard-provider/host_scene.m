@@ -1540,8 +1540,21 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
+/* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
+ * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
+ * and the answer is renamed into place only when the whole line went in. A line snprintf cut short (n >= size) goes as cut: the
+ * buffer's bytes only, never past it. */
+static void CVWriteFramesStatus(const char *tmp, const char *path, const char *line, int n, size_t size) {
+    if (n<=0 || !size) return;
+    if ((size_t)n>=size) n=(int)(size-1);
+    unlink(tmp);
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0644);
+    if (fd<0) return;
+    ssize_t w=write(fd,line,(size_t)n); close(fd);
+    if (w==n) rename(tmp,path); else unlink(tmp);
+}
 static fl_dir_watch cvFramesWatch;      /* lab 3 v176: the one /frames watch (frostline.frames-watch, with the quiet tick below) */
 static void CVFramesWatchStart(void);
 static void CVSceneFileKick(_Atomic(void *) *slot) {
@@ -1764,9 +1777,7 @@ static long CVReadAppearance(void) {
             /* lab 2 t135 (lab 4 review): the readback the CLI waits on, as C170's scene-orientation: what this host did with it */
             char line[200]; int n=snprintf(line,sizeof line,"style=%ld scenes=%lu sent=%d same=%d pending=%d refused=%d completed=%d failed=%d timeout=%d\n",
                                            v,(unsigned long)scenes.count,sent,same,pending,refused,atomic_load(&completed),atomic_load(&failed),waited!=0);
-            int fd=open("/frames/.scene-appearance.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
-            if (fd>=0) { ssize_t w=write(fd,line,(size_t)n); close(fd);
-                if (w==n) rename("/frames/.scene-appearance.tmp","/frames/scene-appearance"); }
+            CVWriteFramesStatus("/frames/.scene-appearance.tmp","/frames/scene-appearance",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-appearance watching %s\n",CV_APPEARANCE_FILE);
     });
@@ -1807,11 +1818,66 @@ static int CVReadSceneForeground(unsigned long long *seq) {
             }
             fprintf(stderr,"frostline-scene-foreground want=%d seq=%llu scene=%d\n",want,seq,rc);
             char line[96]; int n=snprintf(line,sizeof line,"foreground=%d seq=%llu scene=%d\n",want,seq,rc);
-            int fd=open("/frames/.scene-foreground-status.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
-            if (fd>=0) { ssize_t w=write(fd,line,(size_t)n); close(fd);
-                if (w==n) rename("/frames/.scene-foreground-status.tmp","/frames/scene-foreground-status"); }
+            CVWriteFramesStatus("/frames/.scene-foreground-status.tmp","/frames/scene-foreground-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-scene-foreground watching %s\n",CV_SCENE_FOREGROUND_FILE);
+    });
+}
+/* device push (DESIGN-device-tools 1.6): a simulated remote notification, as `xcrun simctl push` hands one to a simulator. The core
+ * writes "<seq>\n<bundle id>\n<payload JSON>" (tmp then rename) to CV_PUSH_FILE; this host hands it to the notification engine
+ * (notification_settings.m cv_notification_push: the genuine UNNotificationRequest push-payload builder, then the delivery local
+ * notifications take) and answers "seq=<seq> outcome=<word> foreground=<0|1> id=<request id>\n" in /frames/push-status. Nothing
+ * here contacts APNs. A file already there when the watch starts is a previous session's: it is not delivered. */
+#define CV_PUSH_FILE "/frames/push-request"
+#define CV_PUSH_MAX 8192
+typedef int (*cv_notification_push_fn)(const char *,const char *,size_t,char *,size_t,int *,char *,size_t);
+/* The record's fields, or 0 for a record that is not "<digits>\n<bundle id>\n{...}" within CV_PUSH_MAX bytes. */
+/* reads the request from fd (the caller opened it once, O_NOFOLLOW|O_NONBLOCK, and checked it is a regular file) */
+static int CVReadPush(int fd,unsigned long long *seq,char *bundle,size_t bundleSize,char *payload,size_t payloadSize,size_t *payloadLen) {
+    static char b[CV_PUSH_MAX+1]; size_t n=0; ssize_t r;
+    while (n<CV_PUSH_MAX && (r=read(fd,b+n,CV_PUSH_MAX-n))>0) n+=(size_t)r;
+    char extra; int more=n==CV_PUSH_MAX && read(fd,&extra,1)>0;
+    if (more || !n) return 0;
+    b[n]=0;
+    char *nl=memchr(b,'\n',n); if (!nl || nl==b) return 0;
+    for (char *c=b; c<nl; c++) if (*c<'0' || *c>'9') return 0;
+    errno=0; unsigned long long v=strtoull(b,NULL,10); if (errno) return 0;
+    char *id=nl+1, *nl2=memchr(id,'\n',n-(size_t)(id-b)); if (!nl2 || nl2==id || (size_t)(nl2-id)>=bundleSize) return 0;
+    for (char *c=id; c<nl2; c++) if (!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-')) return 0;
+    if (*id=='.' || *id=='-') return 0;   /* the core's rule: a letter or digit first */
+    size_t len=n-(size_t)(nl2+1-b); if (!len || len>=payloadSize || nl2[1]!='{') return 0;
+    memcpy(bundle,id,(size_t)(nl2-id)); bundle[nl2-id]=0;
+    memcpy(payload,nl2+1,len); payload[len]=0; *payloadLen=len; *seq=v;
+    return 1;
+}
+- (void)followPush {
+    const char *e=getenv("FROSTLINE_LIVE_PUSH");
+    if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-push off\n"); return; }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.push",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_PUSH_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickPush,"push-request",^{
+            /* one open, and the seen check on that same file: a request replaced between a stat and an open is not read twice;
+               O_NONBLOCK + S_ISREG so a FIFO or device the guest put there cannot hang the follower */
+            int fd=open(CV_PUSH_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
+            struct stat st; if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            static char bundle[256], payload[CV_PUSH_MAX];
+            unsigned long long seq=0; size_t len=0; char outcome[32]="malformed", ident[64]="-"; int fg=0;
+            int got=CVReadPush(fd,&seq,bundle,sizeof bundle,payload,sizeof payload,&len); close(fd);
+            if (got) {
+                cv_notification_push_fn push=(cv_notification_push_fn)dlsym(RTLD_DEFAULT,"cv_notification_push");
+                if (!push) snprintf(outcome,sizeof outcome,"no-engine");
+                else push(bundle,payload,len,outcome,sizeof outcome,&fg,ident,sizeof ident);
+            }
+            fprintf(stderr,"frostline-push seq=%llu bundle=%s bytes=%zu outcome=%s foreground=%d id=%s\n",seq,len ? bundle : "-",len,outcome,fg,ident);
+            char line[160]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s foreground=%d id=%s\n",seq,outcome,fg,ident);
+            CVWriteFramesStatus("/frames/.push-status.tmp","/frames/push-status",line,n,sizeof line);
+        });
+        fprintf(stderr,"frostline-push watching %s\n",CV_PUSH_FILE);
     });
 }
 - (void)applyPendingSceneRegions {
@@ -1839,9 +1905,7 @@ static int CVReadSceneForeground(unsigned long long *seq) {
             int sent=0;
             for (CVFrontBoardHostScene *scene in scenes) if ([scene applySceneRegions:spec]==1) sent++;
             char line[256]; int n=snprintf(line,sizeof line,"spec=%s scenes=%lu sent=%d\n",spec.UTF8String,(unsigned long)scenes.count,sent);
-            int fd=open("/frames/.scene-regions-status.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
-            if (fd>=0) { ssize_t w=write(fd,line,(size_t)n); close(fd);
-                if (w==n) rename("/frames/.scene-regions-status.tmp","/frames/scene-regions-status"); }
+            CVWriteFramesStatus("/frames/.scene-regions-status.tmp","/frames/scene-regions-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-scene-regions watching %s\n",CV_REGIONS_FILE);
     });
@@ -2613,6 +2677,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
     else if (!strcmp(name,"scene-foreground")) CVSceneFileKick(&cvSceneKickForeground);
+    else if (!strcmp(name,"push-request")) CVSceneFileKick(&cvSceneKickPush);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -2621,7 +2686,7 @@ static void *CVFramesWatchRun(void *unused) {
         if (fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,CV_FRAMES_WATCH_RECHECK_MS,CVFramesWatchMatch,NULL)==FL_DW_RESCAN) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
-            CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground);
+            CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

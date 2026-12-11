@@ -62,14 +62,14 @@ func TestParse(t *testing.T) {
 
 func TestCheck(t *testing.T) {
 	box := Box{FactXCTest: {Known: true, OK: true}, FactShaderTools: {Known: true, Saw: "clang-19 is not installed", Fix: "sudo apt install clang-19"}}
-	rep := Check([]string{"keychain", "metal", "push", "metal-runtime-shaders", "xctest"}, Launch{}, box)
-	want := map[string]Status{"keychain": Supported, "metal": Partial, "push": Unsupported, "metal-runtime-shaders": Unsupported, "xctest": Supported}
+	rep := Check([]string{"keychain", "metal", "storekit", "metal-runtime-shaders", "xctest"}, Launch{}, box)
+	want := map[string]Status{"keychain": Supported, "metal": Partial, "storekit": Unsupported, "metal-runtime-shaders": Unsupported, "xctest": Supported}
 	for _, r := range rep.Results {
 		if r.Status != want[r.Name] {
 			t.Errorf("%s: %s, want %s", r.Name, r.Status, want[r.Name])
 		}
 	}
-	if rep.OK || !slices.Equal(rep.Unsupported, []string{"push", "metal-runtime-shaders"}) {
+	if rep.OK || !slices.Equal(rep.Unsupported, []string{"storekit", "metal-runtime-shaders"}) {
 		t.Fatalf("report: ok %v, unsupported %v", rep.OK, rep.Unsupported)
 	}
 	if r := rep.Results[3]; r.Detail != "clang-19 is not installed" || r.Next != "sudo apt install clang-19" {
@@ -97,13 +97,12 @@ func TestCheck(t *testing.T) {
 
 func TestLines(t *testing.T) {
 	marks := map[Status]string{Supported: "ok", Partial: "~", Unsupported: "x"}
-	rep := Check([]string{"keychain", "push"}, Launch{}, nil)
+	rep := Check([]string{"keychain", "storekit"}, Launch{}, nil)
 	got := strings.Join(Lines(&rep, marks), "\n")
 	want := "ok keychain  supported: kept with the app's data; up --clear-state erases it unless --keep-keychain\n" +
-		"x push      unsupported: registering answers a stand-in token, but the push service (apsd) is not hosted and no command delivers a push payload\n" +
-		"            local notifications work: test the app's notification handling with them\n" +
+		"x storekit  unsupported: the StoreKit service (storekitd) is not hosted, and there is no StoreKit test configuration\n" +
 		"\n" +
-		"x Not available here: push."
+		"x Not available here: storekit."
 	if got != want {
 		t.Fatalf("lines:\n%s\nwant:\n%s", got, want)
 	}

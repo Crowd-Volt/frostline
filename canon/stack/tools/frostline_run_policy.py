@@ -264,6 +264,7 @@ VERBS = {
     ),  # show [RUN] | list; list output: own device's runs
     "device open-url": ("drive", ["T"], {"--inline-png": "F", "--wait": "W"}),
     "device clipboard": ("drive", [], {"--set": "T"}),
+    "device push": ("drive", ["W", "PI"], {"--payload-text": "T"}),
     "device shake": ("drive", [], {}),
     "device pause": ("drive", [], {}),
     "device resume": ("drive", [], {}),

@@ -89,6 +89,7 @@ interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: st
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
+interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -215,6 +216,8 @@ interface FrostlineDeviceNamespace {
   /** Read the device's clipboard (the pasteboard the app copies to and pastes from): d.device.clipboard() answers its text (at most 64 KiB; truncated says it was cut), types and change_count. d.device.clipboard({set: "123456"}) puts text there for the app to paste (at most 8000 bytes; "" empties it); the reply never repeats the text. */
   clipboard(options: { set?: string }): FrostlineClipboard;
   clipboard(options?: { set?: string }): FrostlineClipboard;
+  /** Deliver a simulated push notification (an APNs payload, as xcrun simctl push; nothing contacts Apple) to the app that is up: d.device.push({bundle: "org.example.app", payload: JSON.stringify({aps: {alert: {title: "Order shipped", body: "Track it"}}, order: 42})}). The app in front gets it through its UNUserNotificationCenter delegate's willPresent (outcome "offered"; the banner shows if the delegate asks for one); outcome "not-authorized" means the app has no notification permission (nothing is shown, as on iOS). A content-available push with no alert answers "silent" and is not delivered yet. Tap the banner with d.tap to send the app didReceive with the payload as userInfo. delivered and outcome are the device's own report: a test asserts what the app then shows (d.look, d.expect). */
+  push(options: { bundle: string; payload: string }): FrostlinePush;
   /** Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look(). */
   shake(): FrostlineShake;
   shake(): FrostlineShake;
@@ -309,6 +312,7 @@ interface FrostlineDeviceGroup {
   openUrl(url: string, options?: { wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
+  push(options: { bundle: string; payload: string }): FrostlineGroupResult<FrostlinePush>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   pause(): FrostlineGroupResult<FrostlinePause>;

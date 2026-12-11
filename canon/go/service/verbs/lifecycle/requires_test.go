@@ -44,18 +44,18 @@ func TestDoctorRequiresAnswersEachCapabilityWithoutTheMachineCheck(t *testing.T)
 	}
 
 	out.Reset()
-	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"push,keychain"}`, "alice", &out, wire.OutputJSON))
+	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"storekit,keychain"}`, "alice", &out, wire.OutputJSON))
 	if err != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || reply.Err == nil {
 		t.Fatalf("unsupported: %+v %v", reply, err)
 	}
-	if obj := jsonOut(t, &out); obj["ok"] != false || fmt.Sprint(obj["unsupported"]) != "[push]" || obj["error"] != "unsupported" {
+	if obj := jsonOut(t, &out); obj["ok"] != false || fmt.Sprint(obj["unsupported"]) != "[storekit]" || obj["error"] != "unsupported" {
 		t.Fatalf("%v", obj)
 	}
 
 	out.Reset()
-	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"push"}`, "alice", &out, wire.OutputHuman)); err != nil ||
-		!strings.Contains(out.String(), "push  unsupported: registering answers a stand-in token") ||
-		!strings.Contains(out.String(), "Not available here: push.") {
+	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"storekit"}`, "alice", &out, wire.OutputHuman)); err != nil ||
+		!strings.Contains(out.String(), "storekit  unsupported: the StoreKit service (storekitd) is not hosted") ||
+		!strings.Contains(out.String(), "Not available here: storekit.") {
 		t.Fatalf("%v %q", err, out.String())
 	}
 }

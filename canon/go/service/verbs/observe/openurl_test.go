@@ -37,12 +37,15 @@ type fakeDevice struct {
 	askErr      error
 	retargetErr error      // RetargetInput's failure, when it fails
 	sceneErr    error      // SetForeground's failure, when it fails
+	pushErr     error      // Push's failure, when it fails
 	awaitErr    error      // AwaitPresent's failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
 	observed    map[string]bool
 	session     ports.URLSession
-	scenes      []bool // each SetForeground's request, in order
+	scenes      []bool          // each SetForeground's request, in order
+	pushed      []string        // each Push's bundle and payload, in order
+	push        ports.PushState // the display host's answer to a push
 	png         []byte
 	presented   []ports.Presented // one per read; the last stays
 	retargeted  []uint32          // each RetargetInput's context, in order
@@ -82,6 +85,16 @@ func (d *fakeDevice) SetForeground(ctx context.Context, foreground bool, _ time.
 		return ports.SceneState{}, d.sceneErr
 	}
 	return ports.SceneState{Foreground: foreground, Errno: d.errno}, nil
+}
+func (d *fakeDevice) Push(ctx context.Context, bundle string, payload []byte, _ time.Duration) (ports.PushState, error) {
+	d.pushed = append(d.pushed, bundle+" "+string(payload))
+	if err := ctx.Err(); err != nil {
+		return ports.PushState{}, err
+	}
+	if d.pushErr != nil {
+		return ports.PushState{}, d.pushErr
+	}
+	return d.push, nil
 }
 func (d *fakeDevice) RetargetInput(ctx context.Context, contextID uint32) error {
 	if err := ctx.Err(); err != nil { // the input lock is not waited for on a done context
@@ -148,6 +161,7 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string
 type netRig struct {
 	ctx       context.Context // the call's context (nil: the test's)
 	stdin     io.Reader
+	input     *os.File // the file the front sent with the call (an in-file argument)
 	first     *fakeDevice
 	second    *fakeDevice
 	facts     *fakeFacts
@@ -195,6 +209,9 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 	var out, errs bytes.Buffer
 	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: output,
 		Commit: func() error { return nil }, Device: "d1", Stdin: r.stdin}
+	if r.input != nil {
+		call.InputFile, call.InputKind = r.input, wire.FDInFile
+	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser,
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
