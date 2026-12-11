@@ -465,6 +465,18 @@
    "repository": "darlinghq/darlingserver",
    "commit": "1b3901ad2387b6ad204ef2ebebd05769a1a47efa",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D337",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "410b06373f48a9cf11e582aaeccd7640d280916c",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D338",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "fbaa20f9bfe297ad29fcdc8384e267520ed3235b",
+   "licence": "GPL-3.0"
   }
  ]
 }

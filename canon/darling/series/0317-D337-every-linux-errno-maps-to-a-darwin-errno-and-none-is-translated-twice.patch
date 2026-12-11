@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 13:11:23 +0000
+Subject: [PATCH] fix(xnu-emulation): every Linux errno maps to a Darwin errno,
+ and translated errnos are not translated twice (D337)
+
+What: errno_linux_to_bsd() maps E2BIG and the Linux-only errnos to their closest Darwin ones (ENONET and ERFKILL to
+ENETDOWN, EBADFD to EBADF, EUCLEAN, EREMOTEIO and EHWPOISON to EIO, ENOMEDIUM to ENXIO, EMEDIUMTYPE to EINVAL, the key
+errnos to EACCES, EOWNERDEAD and ENOTRECOVERABLE to themselves) and any errno it still does not know to EIO, handles 0
+and INT_MIN without overflow, and LINUX_ENOTSUP is Linux's 95 (it named Darwin's EOPNOTSUPP, 102, which is Linux's
+ENETRESET; our table's later ENETRESET entry hid that). Callers that translated an errno a second time no longer do:
+the seven FIO* cases of filio.c and the SIOCGIFFLAGS failure in socket.c (__real_ioctl already returns a BSD errno), and
+posix_spawn's POSIX_SPAWN_SETEXEC failure (sys_execve and the setup steps already return BSD errnos; the one raw Linux
+syscall among those steps, the close-on-exec scan's getdents64, now translates its own error). As upstream, socket.c's
+SIOCGIFFLAGS lookup answers XNU's ENXIO for an unknown interface where Linux says ENODEV.
+
+Why: an unmapped Linux errno passed through as an unrelated Darwin errno (ECOMM 70, which a failed darlingserver call
+reports, read as ESTALE) or as a number past Darwin's ELAST 106 (ENOKEY 126: strerror() failed with EINVAL). A second
+translation of a BSD errno read it as a Linux one: Darwin EAGAIN 35 became EDEADLK, and with the EIO fallback any
+unmapped value would become EIO.
+
+Evidence: host test run_errno_map_test.sh compiles the tree's errno.c and duct_errno.h against Darwin's errno values
+(cut from the tree's xnu bsd/sys/errno.h). Before (base D331), 2 runs: FAIL, 403 mappings (LINUX_ENOTSUP 102, ECOMM,
+ENONET, EBADFD, ENOKEY, EOWNERDEAD, ENOTRECOVERABLE, an out-of-table value and INT_MIN pass through; and values map
+past ELAST: every value from 117 to 511 comes back unchanged, 393 of the 403). After, 2 runs: PASS, with gcc and with
+clang-19. A scan of the emulation sources for errno_linux_to_bsd() on a value from a sys_* or
+__real_* call finds no other second translation.
+
+Origin: darlinghq/darling-xnu 410b06373f48a9cf11e582aaeccd7640d280916c (Cristian Magherusan-Stanciu, 2026-12-09,
+GPL-3.0): errno.c and duct_errno.h as upstream; the second-translation removals re-applied to our filio.c, socket.c
+(D81's lo0 path) and posix_spawn.c.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../emulation/include/conversion/duct_errno.h |  3 +-
+ .../emulation/src/conversion/errno.c          | 34 ++++++++++++++-----
+ .../src/xnu_syscall/bsd/helper/ioctl/filio.c  | 15 --------
+ .../src/xnu_syscall/bsd/helper/ioctl/socket.c |  5 ++-
+ .../bsd/impl/process/posix_spawn.c            |  5 ++-
+ 5 files changed, 31 insertions(+), 31 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/duct_errno.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/duct_errno.h
+index 187a112..2144c8a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/duct_errno.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/duct_errno.h
+@@ -7,6 +7,7 @@
+ #define LINUX_EINTR 4
+ #define LINUX_EIO 5
+ #define LINUX_ENXIO 6
++#define LINUX_E2BIG 7
+ #define LINUX_ENOEXEC 8
+ #define LINUX_EBADF 9
+ #define LINUX_ECHILD 10
+@@ -127,7 +128,7 @@
+ #define LINUX_ENOTRECOVERABLE 131
+ #define LINUX_ERFKILL 132
+ #define LINUX_EHWPOISON 133
+-#define LINUX_ENOTSUP EOPNOTSUPP
++#define LINUX_ENOTSUP LINUX_EOPNOTSUPP
+ 
+ #include <sys/errno.h>
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/errno.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/errno.c
+index d259ef9..9f746ad 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/errno.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/errno.c
+@@ -12,6 +12,7 @@ static const int linux_to_darwin[512] = {
+ 	[LINUX_EINTR] = EINTR,
+ 	[LINUX_EIO] = EIO,
+ 	[LINUX_ENXIO] = ENXIO,
++	[LINUX_E2BIG] = E2BIG,
+ 	[LINUX_ENOEXEC] = ENOEXEC,
+ 	[LINUX_EBADF] = EBADF,
+ 	[LINUX_ECHILD] = ECHILD,
+@@ -49,7 +50,6 @@ static const int linux_to_darwin[512] = {
+ 	[LINUX_ENOPROTOOPT] = ENOPROTOOPT,
+ 	[LINUX_EPROTONOSUPPORT] = EPROTONOSUPPORT,
+ 	[LINUX_ESOCKTNOSUPPORT] = ESOCKTNOSUPPORT,
+-	[LINUX_ENOTSUP] = ENOTSUP,
+ 	[LINUX_EPFNOSUPPORT] = EPFNOSUPPORT,
+ 	[LINUX_EAFNOSUPPORT] = EAFNOSUPPORT,
+ 	[LINUX_EADDRINUSE] = EADDRINUSE,
+@@ -91,20 +91,36 @@ static const int linux_to_darwin[512] = {
+ 	[LINUX_EPROTO] = EPROTO,
+ 	[LINUX_ETIME] = ETIME,
+ 	[LINUX_EOPNOTSUPP] = EOPNOTSUPP,
++	// Linux errnos without a matching Darwin code map to the closest BSD equivalent or valid fallback.
++	[LINUX_ENONET] = ENETDOWN,
++	[LINUX_EBADFD] = EBADF,
++	[LINUX_EUCLEAN] = EIO,
++	[LINUX_EREMOTEIO] = EIO,
++	[LINUX_ENOMEDIUM] = ENXIO,
++	[LINUX_EMEDIUMTYPE] = EINVAL,
++	[LINUX_ENOKEY] = EACCES,
++	[LINUX_EKEYEXPIRED] = EACCES,
++	[LINUX_EKEYREVOKED] = EACCES,
++	[LINUX_EKEYREJECTED] = EACCES,
++	[LINUX_EOWNERDEAD] = EOWNERDEAD,
++	[LINUX_ENOTRECOVERABLE] = ENOTRECOVERABLE,
++	[LINUX_ERFKILL] = ENETDOWN,
++	[LINUX_EHWPOISON] = EIO,
+ };
+ const size_t length_of_translation_array = sizeof(linux_to_darwin)/sizeof(const int);
+ 
+ int errno_linux_to_bsd(int err)
+ {
+-	int v = err;
+-	if (v < 0)
+-		v = -v;
++	if (err == 0)
++		return 0;
++
++	unsigned int v = (err < 0) ? (0u - (unsigned int)err) : (unsigned int)err;
++	int bsd_err = 0;
+ 
+ 	if ((v < length_of_translation_array) && (linux_to_darwin[v]))
+-	{
+-		v = linux_to_darwin[v];
+-		return (err < 0) ? -v : v;
+-	}
++		bsd_err = linux_to_darwin[v];
++	else
++		bsd_err = EIO;
+ 
+-	return err;
++	return (err < 0) ? -bsd_err : bsd_err;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c
+index b9fc88c..48917e2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c
+@@ -8,7 +8,6 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+-#include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/ioctl/ioctl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlink.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
+@@ -83,32 +82,24 @@ int handle_filio(int fd, int cmd, void* arg, int* retval)
+ 		case BSD_FIONBIO:
+ 		{
+ 			*retval = __real_ioctl(fd, 0x5421, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+ 		case BSD_FIOASYNC:
+ 		{
+ 			*retval = __real_ioctl(fd, 0x5452, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+ 		case BSD_FIOCLEX:
+ 		{
+ 			*retval = __real_ioctl(fd, 0x5451, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+ 		case BSD_FIONCLEX:
+ 		{
+ 			*retval = __real_ioctl(fd, 0x5450, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+@@ -121,24 +112,18 @@ int handle_filio(int fd, int cmd, void* arg, int* retval)
+ 				return IOCTL_HANDLED;
+ 			}
+ 			*retval = __real_ioctl(fd, 0x541B, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+ 		case BSD_FIOGETOWN:
+ 		{
+ 			*retval = __real_ioctl(fd, 0x8903, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+ 		case BSD_FIOSETOWN:
+ 		{
+ 			*retval = __real_ioctl(fd, 0x8901, arg);
+-			if (*retval < 0)
+-				*retval = errno_linux_to_bsd(*retval);
+ 			
+ 			return IOCTL_HANDLED;
+ 		}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
+index cbccc25..ebf4c3d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
+@@ -1,6 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/ioctl/socket.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-#include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ 
+ #include <sys/errno.h>
+@@ -44,8 +43,8 @@ static int interface_functional_type(int fd, struct ifreq* request)
+         host.name[2] = '\0';
+ 
+     long status = __real_ioctl(fd, LINUX_SIOCGIFFLAGS, &host);
+-    if (status < 0)
+-        return errno_linux_to_bsd(status);
++    if (status < 0)   /* Darling D337: __real_ioctl already answers a BSD errno; XNU answers ENXIO for an unknown interface */
++        return status == -ENODEV ? -ENXIO : status;
+     if (!(host.flags & LINUX_IFF_LOOPBACK))
+         return -ENOTTY;
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
+index b8e8b5a..f0aa3e7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
+@@ -211,7 +211,7 @@ no_fork:
+ 				close_internal(dir);
+ 
+ 				if (len < 0) {
+-					ret = len;
++					ret = errno_linux_to_bsd(len);   /* Darling D337: a raw Linux syscall; ret is a BSD errno past here */
+ 					goto fail;
+ 				}
+ 			}
+@@ -351,8 +351,7 @@ fail:
+ 		//__simple_kprintf("posix_spawn is failing with %d\n", ret);
+ 		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+ 		{
+-			// no_fork case
+-			ret = errno_linux_to_bsd(ret);
++			// no_fork case (Darling D337: ret is already a BSD errno, from sys_execve or the setup above)
+ 			return ret;
+ 		}
+ 		else
+-- 
+2.43.0
+

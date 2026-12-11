@@ -108,6 +108,8 @@ Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D251 and D253
   Patch source: D335 darlinghq/darlingserver@52d1fc3a69f44b7c5a7a0ace1e850ea6e3cad10f (GPL-3.0)
   Patch source: D336 darlinghq/darlingserver@affe81f62e450a43f29ee825d698e2c4f55afb8e (GPL-3.0)
   Patch source: D336 darlinghq/darlingserver@1b3901ad2387b6ad204ef2ebebd05769a1a47efa (GPL-3.0)
+  Patch source: D337 darlinghq/darling-xnu@410b06373f48a9cf11e582aaeccd7640d280916c (GPL-3.0)
+  Patch source: D338 darlinghq/darling-xnu@fbaa20f9bfe297ad29fcdc8384e267520ed3235b (GPL-3.0)
 
 Mesa (lavapipe Vulkan driver)  25.2.8 (Ubuntu 24.04 mesa-vulkan-drivers 25.2.8-0ubuntu0.24.04.4), unmodified
   Licence: MIT

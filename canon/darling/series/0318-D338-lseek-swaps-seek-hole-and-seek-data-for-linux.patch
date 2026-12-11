@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 11 Dec 2026 13:11:24 +0000
+Subject: [PATCH] fix(xnu-emulation): lseek swaps SEEK_HOLE and SEEK_DATA for
+ Linux (D338)
+
+What: sys_lseek() turns Darwin's SEEK_HOLE (3) into Linux's (4) and Darwin's SEEK_DATA (4) into Linux's (3).
+
+Why: it passed whence through, so each did the other: on a file with no holes, SEEK_HOLE from 0 answered 0 (data)
+instead of the file's size, and sparse-file readers (copyfile, archive and backup code) got holes and data reversed.
+
+Evidence: host test run_lseek_hole_data_test.sh compiles the tree's lseek.c on the host and runs it with the real system
+call on an 8 KiB file without holes. Before (base D331), 2 runs: FAIL (SEEK_HOLE 0, SEEK_DATA 8192). After, 2 runs:
+PASS (SEEK_HOLE 8192, SEEK_DATA 0; SEEK_SET unchanged).
+
+Origin: darlinghq/darling-xnu fbaa20f9bfe297ad29fcdc8384e267520ed3235b (Logan Shire, 2026-12-04, GPL-3.0; merged as
+f583a597, #216).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../emulation/src/xnu_syscall/bsd/impl/unistd/lseek.c      | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/lseek.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/lseek.c
+index 741a6cd..d815292 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/lseek.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/lseek.c
+@@ -8,6 +8,13 @@ long long sys_lseek(int fd, long long offset, int whence)
+ {
+ 	long long ret;
+ 
++	// Darling D338 (darlinghq/darling-xnu fbaa20f9): Darwin's SEEK_HOLE is 3 and its SEEK_DATA 4; Linux has them the other
++	// way round
++	if (whence == 3)
++		whence = 4;
++	else if (whence == 4)
++		whence = 3;
++
+ #ifdef SYS__llseek
+ 	long long roff;
+ 	ret = LINUX_SYSCALL(__NR__llseek, fd, (unsigned int)offset >> 32,
+-- 
+2.43.0
+
