@@ -224,7 +224,9 @@ def refused_for_space(out):
 # Five since 2026-11-22 (were three): on 2026-11-21 the queue was 17 waiting, about 85 minutes, with the box (10 CPUs, 48 GB) at load 5 to 16. A check
 # is MemoryMax 2 GB, so five hold at most 10 GB. Clients of older branches still use slots 0 to 2 only (OLD_SLOTS): a new client takes the extra
 # slots 3 and 4 first, so the old ones can still get theirs, and the two kinds together are never more than five.
-SLOTS = 6 if os.environ.get('FROSTLINE_PR_CHECK_RUNNER_SLOTS') == '6' else 5
+# On a pool runner the slots are at least its worktrees (RUNNER_SCRIPT exports their number), so no check that holds one waits here.
+_RUNNER_SLOTS = os.environ.get('FROSTLINE_PR_CHECK_RUNNER_SLOTS') or ''
+SLOTS = max(5, min(16, int(_RUNNER_SLOTS))) if _RUNNER_SLOTS.isdigit() else 5
 OLD_SLOTS = 3
 SLOT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_SLOT_DIR') or '/tmp/frostline-pr-check-slots')   # the variable is for this file's tests
 SLOT_WAIT = 3600
@@ -2489,14 +2491,15 @@ def wait_run(argv):
 # on the same commit, and the load-only failures (RERUN-PASSED) come from that contention. `--runner HOST` (or FROSTLINE_PR_CHECK_RUNNER=HOST)
 # runs this same check there: the working tree as it is now (tracked and untracked files, not ignored ones) becomes one commit object
 # (a copy of the index, `git add -A`, `git commit-tree`), is pushed over ssh to a bare repository on the runner (no GitHub credentials there),
-# checked out in one of RUNNER_WORKTREES worktrees and run with the same arguments. Its output is passed through line by line and its exit
+# checked out in one of the runner's worktrees (one per CHECK_CPUS of its CPUs) and run with the same arguments. Its output is passed through line by line and its exit
 # status is this run's. Full checks on dev-box default to check-pool and require --local to run on the box.
+# Everyone sends checks through --runner check-pool (the default there): it picks the emptiest runner for its size. Naming one host skips
+# that choice, so do it only to look at that host; and leave FROSTLINE_PR_CHECK_WORKERS unset, or the check takes no share of the runner.
 # Other invocations fall back to the calling host when the runner cannot start the check.
 # Runner set-up: a private note (a bare repo at ~/fl.git, python3, git, the HOST_TOOLS/HOST_MODULES below, a user manager).
 
 RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
 RUNNER_REPO = '~/fl.git'
-RUNNER_WORKTREES = 3
 RUNNER_POOLS = {'check-pool': 'check-runner,check-runner2'}
 RUNNER_MARK = 'PR-CHECK runner '
 RUNNER_HEARTBEAT = RUNNER_MARK + 'heartbeat'
@@ -2511,8 +2514,8 @@ RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
               '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=4']
 # Variables that decide what a check compares against travel with it: a frozen release line sets FROSTLINE_CLI_QUALITY_BASE to its
 # base so the CLI quality baseline and the entry-point ratchet compare with that, not with a main that moved on after the freeze.
-# FROSTLINE_PR_CHECK_WORKERS=N lets the post-merge full check ask for N test processes, in the suites and the Go race run, on a pool
-# runner that 5 or 6 checks share. It holds no extra slot, so no PR check waits longer for it.
+# FROSTLINE_PR_CHECK_WORKERS=N fixes a check's test processes, in the suites and the Go race run, whatever the runner's other checks
+# take; without it a check takes its share of the runner's CPUs among the checks running there (worker_allowance, go_test_processes).
 # (FROSTLINE_GO_GATE_PARALLEL is not forwarded: pr_check already runs the gate's lanes one after the other, GATE_LANES.)
 RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE', 'FROSTLINE_PR_CHECK_WORKERS')
 
@@ -2523,17 +2526,24 @@ def runner_env(environ=None):
     return ['%s=%s' % (k, shlex.quote(environ[k])) for k in RUNNER_FORWARD_ENV
             if re.fullmatch(r'[A-Za-z0-9._/@^~-]{1,200}', environ.get(k) or '')]
 
+RUNNER_MAX_SLOTS = 16   # worktrees one runner may have: a count file, or CPUs over CHECK_CPUS, asking for more is refused
 # Linux exposes both holders and blocked flock requests, including requests from older clients.
 # Key by device and inode so unrelated locks on the runner do not affect routing.
 RUNNER_LOAD = r'''
 import os
+import re
+import sys
 from pathlib import Path
 
+RUNNER_MAX_SLOTS = %(max)d
 root = Path.home() / 'wt'
+cpus = len(os.sched_getaffinity(0))
 count_file = root / 'count'
-count = int(count_file.read_text()) if count_file.exists() else 3
-if count not in (3, 6):
+count = int(count_file.read_text()) if count_file.exists() else max(1, cpus // int(sys.argv[1]))   # RUNNER_SCRIPT's rule
+if not 1 <= count <= RUNNER_MAX_SLOTS:
     raise ValueError('invalid worktree count')
+# a client of an older branch may still use a worktree past the count (they took 6 on a 16-CPU runner): its check counts too
+locks = [int(m[1]) for m in (re.fullmatch(r'lock([0-9]{1,2})', p.name) for p in (root.glob('lock*') if root.is_dir() else ())) if m]
 depths = {}
 for line in Path('/proc/locks').read_text().splitlines():
     fields = line.split()
@@ -2542,7 +2552,7 @@ for line in Path('/proc/locks').read_text().splitlines():
         key = (int(major, 16), int(minor, 16), int(inode))
         depths[key] = depths.get(key, 0) + 1
 loads = []
-for i in range(1, count + 1):
+for i in range(1, max([count, *locks]) + 1):
     try:
         stat = (root / f'lock{i}').stat()
     except FileNotFoundError:
@@ -2550,8 +2560,8 @@ for i in range(1, count + 1):
     else:
         loads.append(depths.get((os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino), 0))
 print(*loads)
-print(len(os.sched_getaffinity(0)), os.getloadavg()[0])
-'''
+print(cpus, os.getloadavg()[0], count)
+''' % {'max': RUNNER_MAX_SLOTS}
 
 
 def runner_hosts(value):
@@ -2563,9 +2573,10 @@ def runner_hosts(value):
 
 
 class RunnerLoad(NamedTuple):
-    depths: tuple    # checks holding or waiting for each worktree's lock
-    cpus: int        # 0: the runner did not say
+    depths: tuple    # checks holding or waiting for each worktree's lock, worktrees past `slots` included (an older client's)
+    cpus: int
     load: float      # its 1-minute load average
+    slots: int       # the checks it takes at once: worktrees 1 to slots
 
     @property
     def per_cpu(self) -> float:
@@ -2574,48 +2585,46 @@ class RunnerLoad(NamedTuple):
 
 def runner_load(host):
     """-> RunnerLoad, or None when the runner cannot be asked."""
-    remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD)
+    remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD) + f' {CHECK_CPUS}'
     try:
         result = subprocess.run([*RUNNER_SSH, host, remote], capture_output=True, text=True, timeout=RUNNER_PROBE_S)
         lines = result.stdout.splitlines() if result.returncode == 0 else []
-        depths = tuple(map(int, lines[0].split())) if lines else ()
-        cpus, load = (int(lines[1].split()[0]), float(lines[1].split()[1])) if len(lines) > 1 else (0, 0.0)
+        depths = tuple(map(int, lines[0].split()))
+        cpus, load, slots = lines[1].split()
+        cpus, load, slots = int(cpus), float(load), int(slots)
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
         return None
-    if len(depths) not in (3, 6) or min(depths) < 0 or cpus < 0 or not load >= 0:
+    if not 1 <= slots <= min(len(depths), RUNNER_MAX_SLOTS) or min(depths) < 0 or cpus < 1 or not load >= 0:
         return None
-    return RunnerLoad(depths, cpus, load)
+    return RunnerLoad(depths, cpus, load, slots)
 
 
-# A pool runner's CPU load weighs as much as its queue (2026-12-10: a check sent to check-runner at load 30-44 on 8 CPUs, the shortest queue,
-# took 3500 s; check-runner2 had one busy slot and runs one in ~800 s). Each unit of load per CPU over RUNNER_BUSY counts as one check queued
-# ahead on every worktree of that runner; equal scores go to the runner with less load per CPU.
-RUNNER_BUSY = 1.0
+# A full check keeps about CHECK_CPUS CPUs busy while it runs, so a runner takes one check per CHECK_CPUS CPUs (RUNNER_SCRIPT, RUNNER_LOAD).
+# MEASURED 2026-12-11 on a 16-CPU pool runner (then 6 worktrees), 117 checks from the journal's scopes: 57-74 CPU-minutes per full check,
+# 8-13 min alone, a median 19-25 min with 3 to 6 at once (no more checks an hour: the box was CPU-bound); load1 averaged 15-18 with 3 or 4
+# checks, 28 with 5 and 43 (64 at most) with 6, the load the Go gate's timing tests failed at. 8 CPUs: 2 checks; 16: 4.
+CHECK_CPUS = 4
 
 
-def runner_score(depth: int, load: RunnerLoad) -> tuple[float, float]:
-    return depth + max(0.0, load.per_cpu - RUNNER_BUSY), load.per_cpu
+def runner_score(load: RunnerLoad) -> tuple[float, float]:
+    """How full the runner would be with one more check: the checks holding or waiting for any of its worktrees, this one, and its load
+    over its CPUs as checks of CHECK_CPUS CPUs (work no check of its own explains yet, a lane's load loop or checks just started), over the
+    checks it takes at once. Lower is emptier; equal scores go to the runner with less load per CPU. (2026-12-11: a free worktree
+    counted as empty however many checks the runner already ran, so a burst of 5 went to one runner.)"""
+    over = max(0.0, load.load - load.cpus) / CHECK_CPUS
+    return (sum(load.depths) + 1 + over) / load.slots, load.per_cpu
 
 
 def select_runner(hosts):
-    """-> (host, worktree number, RunnerLoad), or None when no runner answers."""
+    """-> (host, worktree number, RunnerLoad): the emptiest runner by runner_score and its shortest worktree queue, or None when no
+    runner answers."""
     with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
         loads = list(pool.map(runner_load, hosts))
-    candidates = [(runner_score(depth, load), host, number, load) for host, load in zip(hosts, loads) if load
-                  for number, depth in enumerate(load.depths, 1)]
+    candidates = [(runner_score(load), host, load) for host, load in zip(hosts, loads) if load]
     if not candidates:
         return None
-    _, host, number, load = min(candidates, key=lambda candidate: candidate[0])
-    return host, number, load
-
-
-def runner_workers(load: RunnerLoad, environ: dict[str, str] | None = None) -> dict[str, str]:
-    """FROSTLINE_PR_CHECK_WORKERS for a check sent to a runner whose load is over its CPUs: half of them, at least 2 (merge-captain's
-    rule by hand until 2026-12-10). A caller that set it keeps theirs."""
-    environ = os.environ if environ is None else environ
-    if environ.get('FROSTLINE_PR_CHECK_WORKERS') or not load.cpus or load.load <= load.cpus:
-        return {}
-    return {'FROSTLINE_PR_CHECK_WORKERS': str(max(2, load.cpus // 2))}
+    _, host, load = min(candidates, key=lambda candidate: candidate[0])
+    return host, min(range(load.slots), key=lambda i: load.depths[i]) + 1, load
 
 
 RUNNER_SCRIPT = r'''
@@ -2636,11 +2645,14 @@ cd ~ || exit 97
 pulse=$!
 trap 'kill "$pulse" 2>/dev/null; git -C %(repo)s update-ref -d "refs/check/$id"' EXIT
 mkdir -p ~/wt
-W=; n=%(n)d
+W=
+# one check at a time per %(per)d CPUs (CHECK_CPUS); a ~/wt/count file sets another number
 if [ -f ~/wt/count ]; then
   read -r n < ~/wt/count || exit 97
-  case "$n" in 3|6) ;; *) exit 97 ;; esac
+else
+  n=$(python3 -c 'import os; print(max(1, len(os.sched_getaffinity(0)) // %(per)d))') || exit 97
 fi
+case "$n" in [1-9]|1[0-6]) ;; *) exit 97 ;; esac
 queued_at=$(date +%%s%%N)
 for i in $(seq 1 $n); do
   exec 9>~/wt/lock$i
@@ -2668,7 +2680,7 @@ git -C %(repo)s update-ref -d "refs/check/$id"
 echo "PR-CHECK runner $(hostname): commit $(git rev-parse HEAD) (this worktree, as it was when the check started) in $W"
 # This user's temporary entries older than a day that nothing holds, and the Go build cache over its cap, go before each check.
 # The shared Go build cache loses nothing a running check in another slot may still open (see pool_janitor.py).
-[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py --slot-dir ~/wt --own-slot "$i" < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
+[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py --slot-dir ~/wt --slots "$n" --own-slot "$i" < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
 # Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
 export FROSTLINE_PR_CHECK_RUNNER_SLOTS=$n
@@ -2883,11 +2895,9 @@ def run_on_runner(host, args, fetch=None, *, allow_local=True):
         if selection is None:
             return runner_unavailable(host, 'has no reachable pool members', allow_local)
         selected, preferred, load = selection
-        extra = runner_workers(load)
-        say(f'{RUNNER_MARK}pool chose {selected} worktree {preferred}: load {load.load:.1f} on {load.cpus} CPUs'
-            + (f', FROSTLINE_PR_CHECK_WORKERS={extra["FROSTLINE_PR_CHECK_WORKERS"]}' if extra else ''))
-        return run_on_selected_runner(selected, args, fetch, allow_local=allow_local,
-                                      preferred=preferred, dispatch=dispatch, extra_env=extra)
+        say(f'{RUNNER_MARK}pool chose {selected} worktree {preferred}: {sum(1 for d in load.depths if d)} of its {load.slots} worktrees'
+            f' busy, load {load.load:.1f} on {load.cpus} CPUs')
+        return run_on_selected_runner(selected, args, fetch, allow_local=allow_local, preferred=preferred, dispatch=dispatch)
 
 
 def runner_unavailable(host, reason, allow_local):
@@ -2898,8 +2908,7 @@ def runner_unavailable(host, reason, allow_local):
     return 2
 
 
-def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispatch=None,
-                           extra_env: dict[str, str] | None = None):
+def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispatch=None):
     def unavailable(reason):
         return runner_unavailable(host, reason, allow_local)
 
@@ -2926,8 +2935,8 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     if push.returncode != 0:
         detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
         return unavailable(f'unreachable (git push: {detail})')
-    script = RUNNER_SCRIPT % {'n': RUNNER_WORKTREES, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
-    remote = ' '.join(runner_env(dict(os.environ, **(extra_env or {}))) + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred)] + list(args))
+    script = RUNNER_SCRIPT % {'per': CHECK_CPUS, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
+    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred)] + list(args))
     p = subprocess.Popen([*RUNNER_SSH, host, remote],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     started = False
