@@ -1,11 +1,13 @@
 """the host effects of `down`, one phase per request, asked by the Go verb through `_runtime down` (lifecycle.down_step)."""
 
 import argparse
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -51,6 +53,45 @@ class GuardLimitTests(unittest.TestCase):
         self.assertIsNone(
             guard.limit_s(ap.Namespace(cmd="_runtime", timeout=240.0, finish_by=0.0))
         )
+
+
+class KickTests(unittest.TestCase):
+    """go-port-lifecycle round 8: the retention pass the session's end ran before its supervisor exited (which `down` waits for)
+    runs in the kick, after the answer: whatever the order kick did, and once"""
+
+    def _host(self, kick: object) -> mock.Mock:
+        host = mock.Mock()
+        if isinstance(kick, BaseException):
+            host._cache_reorder_kick.side_effect = kick
+        else:
+            host._cache_reorder_kick.return_value = kick
+        host.auto_gc.return_value = {"ran": False, "skipped": "ran 12 s ago"}
+        return host
+
+    def test_the_kick_runs_the_retention_pass_after_the_order_kick(self) -> None:
+        order: list[str] = []
+        host = self._host({"state": "building"})
+        host._cache_reorder_kick.side_effect = lambda: (
+            order.append("order") or {"state": "building"}
+        )
+        host.auto_gc.side_effect = lambda: order.append("retention") or {"ran": True}
+        out = lifecycle.down_step(_args("kick"), host)
+        self.assertEqual(order, ["order", "retention"])
+        self.assertEqual(
+            out, {"order_records": {"state": "building"}, "retention": {"ran": True}}
+        )
+        host.auto_gc.assert_called_once_with()
+
+    def test_nothing_to_kick_still_runs_the_pass(self) -> None:
+        host = self._host(None)
+        out = lifecycle.down_step(_args("kick"), host)
+        self.assertEqual(out, {"retention": {"ran": False, "skipped": "ran 12 s ago"}})
+
+    def test_a_failed_order_kick_still_runs_the_pass(self) -> None:
+        host = self._host(OSError("bgcache.json unreadable"))
+        out = lifecycle.down_step(_args("kick"), host)
+        self.assertIn("bgcache.json unreadable", json.dumps(out))
+        host.auto_gc.assert_called_once_with()
 
 
 class NoteStopTests(unittest.TestCase):

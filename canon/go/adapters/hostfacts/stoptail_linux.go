@@ -29,8 +29,9 @@ import (
 )
 
 // What follows a stop's finish, in the core (frostline_commands.lifecycle._tail before L3b): the learned
-// services, the first-touch tracer's abort and the warm pool's refill request. The order-record kick stays the runtime's
-// (RuntimeStops.Kick) until L5, and runs after the stop has answered. All of it is advisory: what fails is said in its field.
+// services, the first-touch tracer's abort and the warm pool's refill request. The order-record kick and the retention pass stay
+// the runtime's (RuntimeStops.Kick) until L5, and run after the stop has answered, never on its path. All of it is advisory: what
+// fails is said in its field.
 
 const (
 	lsDevice = "bgls" // frostline_core.LS_DEVICE: the LaunchServices prep's reserved device
@@ -42,7 +43,7 @@ const (
 	// WarmPoolFile is the box's pool policy (frostline_warm_pool.WARM_POOL_FILE).
 	WarmPoolFile     = "/etc/frostline/warm-pool"
 	learnedStdoutMax = 16 << 20
-	// kickTimeout bounds an order kick the core runs after a stop's answer.
+	// kickTimeout bounds an order kick (and its retention pass, up to 20 s) the core runs after a stop's answer.
 	kickTimeout = 10 * time.Minute
 )
 

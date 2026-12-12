@@ -1241,26 +1241,66 @@ class Pass(Box):
 
 
 class Wiring(unittest.TestCase):
-    """Guard: the default install path runs the pass at launch and at session end, and never fails either over housekeeping."""
+    """Guard: the default install path runs the pass at launch and after a clean stop's answer (never on the stop's path), and never
+    fails either over housekeeping."""
 
     def test_preflight_runs_it_before_the_free_space_check(self) -> None:
         body = CORE[CORE.index("def preflight():") : CORE.index("def selftest_checks")]
         self.assertIn("auto_gc(", body)
         self.assertLess(body.index("auto_gc("), body.index("statvfs"))
 
-    def test_the_session_end_drops_the_spill_then_runs_the_pass(self) -> None:
+    def test_the_session_end_drops_the_spill_and_runs_no_pass(self) -> None:
         body = CORE[
             CORE.index("def _supervise_end(") : CORE.index(
                 "# ---- go-device-worker: the parked supervisor"
             )
         ]
         self.assertIn("GC.drop_spill(app_run, GC.launch_roots(R))", body)
-        self.assertLess(body.index("GC.drop_spill"), body.index("auto_gc()"))
         self.assertLess(
             body.index("update(state=terminal_state"),
             body.index("GC.drop_spill"),
             "after the session says ended",
         )
+
+    def test_a_due_pass_never_holds_the_supervisors_exit(self) -> None:
+        """go-port-lifecycle round 8 (MEASURED): `down` waits for the supervisor's exit, and the session end ran a due
+        retention pass first (4-15 s with the pass due, every time; at random otherwise). The end returns while a pass would
+        still be running, and starts none."""
+        import threading
+
+        run = Path(scratch_dir())
+        release = threading.Event()
+        entered = threading.Event()
+
+        def slow_pass(*_a: object, **_kw: object) -> dict:
+            entered.set()
+            release.wait(10)
+            return {"ran": True}
+
+        done = threading.Event()
+        with (
+            mock.patch.object(GC, "auto", side_effect=slow_pass) as auto,
+            mock.patch.object(F, "stored_sessions", return_value={}),
+            mock.patch.object(F, "_forward_dir", return_value=run),
+            mock.patch.object(F, "reap_leftovers", return_value=([], [])),
+            mock.patch.object(F, "release_dead_mounts"),
+            mock.patch.object(F, "_frame_logs_finish", return_value={}),
+            mock.patch.object(F, "own_app_run", return_value=None),
+        ):
+            end = threading.Thread(
+                target=lambda: (
+                    F._supervise_end({}, mock.Mock(), run / "stop", mock.Mock()),
+                    done.set(),
+                ),
+                daemon=True,
+            )
+            end.start()
+            finished = done.wait(5)
+            release.set()
+            end.join(10)
+        self.assertTrue(finished, "the session end waited for the retention pass")
+        self.assertFalse(entered.is_set())
+        auto.assert_not_called()
 
     def test_auto_gc_never_raises_and_hands_the_pass_both_sets(self) -> None:
         with mock.patch.object(GC, "auto", side_effect=OSError("disk gone")):

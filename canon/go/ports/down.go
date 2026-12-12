@@ -136,7 +136,8 @@ type Stopper interface {
 // RuntimeStops are the phases of a stop the device runtime still does.
 type RuntimeStops interface {
 	// Kick is the order-record kick after a foreground stop that ended clean, outside a developer overlay: an order-record pass
-	// that left apps pending starts again. Advisory; the core asks it after the stop has answered (L5 moves it into the core).
+	// that left apps pending starts again, and the records' retention pass runs if one is due. Advisory; the core asks it after
+	// the stop has answered (L5 moves it into the core).
 	Kick(ctx context.Context, as RunAs, w StopSpec, sid string) (map[string]json.RawMessage, error)
 }
 

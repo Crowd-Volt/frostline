@@ -350,7 +350,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
 
 def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: kick (the order-record kick after a clean stop, until L5 starts runtime jobs from Go). The core does the rest
+    the caller: kick (the order-record kick and the retention pass after a clean stop, until L5 starts runtime jobs from Go). The core does the rest
     itself (adapters/hostfacts.Stopper, and `down --all`'s withdrawal and check). Go decides; these do what only the host can, for
     the caller they run as (never a record or a scope they are handed). The lab route's stop is the tree's own core's
     (`frostline-core stop`, stack/tools/lab_down.sh)."""
@@ -362,7 +362,8 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
             kick = host._cache_reorder_kick()
         except Exception as error:  # noqa: BLE001 - advisory, never fails down
             kick = {"error": repr(error)[:200]}
-        return {"order_records": kick} if kick else {}
+        out = {"order_records": kick} if kick else {}
+        return out | {"retention": host.auto_gc()}  # never on the stop's path
     raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
 
 
