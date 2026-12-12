@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/domain/model"
 	"frostline/ports"
@@ -57,4 +58,11 @@ func sessionKey(device model.DeviceID) string {
 		return sqlite.SoloSession
 	}
 	return string(device)
+}
+
+// treeDown is a Down on a lab tree's state (cli/labstop): the Stopper with no kit custody.
+func treeDown(state, runs string, rec lifecycleverbs.DownSessions, stopped func(context.Context, string) ([]byte, bool, error)) *lifecycleverbs.Down {
+	d := &lifecycleverbs.Down{Sessions: rec, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}
+	d.Stopper = &hostfacts.Stopper{State: state, Runs: runs, NoBackground: true, Records: d, Orphan: orphaned(nil, service.HostBootID()), Stopped: stopped}
+	return d
 }

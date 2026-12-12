@@ -25,7 +25,7 @@ def _load(names):
 class LearnedClearTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(scratch_dir(self.addCleanup))
-        self.ns = _load({'_learned_all', '_learned_put', '_learned_forget'})
+        self.ns = _load({'_learned_all', '_learned_forget'})
         self.ns['AGENT_ROOT'] = self.d
         self.ns['SERVICES_LEARNED'] = self.d / 'services-learned.json'
 
@@ -33,8 +33,9 @@ class LearnedClearTest(unittest.TestCase):
         shutil.rmtree(self.d)
 
     def test_forget_one(self):
-        self.ns['_learned_put']('com.example.a', {'state': 'on', 'why': 'x'})
-        self.ns['_learned_put']('com.example.b', {'state': 'off'})
+        # the rows the core's stop learned (hostfacts learnServices writes this file)
+        (self.d / 'services-learned.json').write_text(json.dumps({'com.example.a': {'state': 'on', 'why': 'x'},
+                                                                 'com.example.b': {'state': 'off'}}))
         row = self.ns['_learned_forget']('com.example.a')
         self.assertEqual(row['state'], 'on')
         self.assertEqual(sorted(self.ns['_learned_all']()), ['com.example.b'])

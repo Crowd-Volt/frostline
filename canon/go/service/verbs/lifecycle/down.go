@@ -75,6 +75,8 @@ type downOpts struct {
 	timeout  float64
 	wait     bool
 	noRefill bool
+	// tree is the lab route's stop (TreeStop): a record that is no longer the session it read is not its to note a refusal in.
+	tree bool
 }
 
 func (o downOpts) words(ask lifecycle.DownAsk) ports.StopSpec {
@@ -357,7 +359,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		cur = again
 	}
 	defer release()
-	early, asked, err := h.ask(ctx, tgt, key, device, ask, words, cur)
+	early, asked, err := h.ask(ctx, tgt, key, device, ask, words, cur, o.tree)
 	release()
 	if early != nil || err != nil {
 		return early, err
@@ -440,8 +442,11 @@ func mustRaw(v any) json.RawMessage {
 
 // ask is the part of `down` that decides and asks (_down_ask): the answer when it is done here (not the session meant, or
 // already ended), else the stop asked of the session.
-func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask lifecycle.DownAsk, words ports.StopSpec, cur *downRec) (map[string]any, ports.StopAsk, error) {
-	if miss := lifecycle.DownMismatch(ask, device, cur.session()); miss != "" {
+func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask lifecycle.DownAsk, words ports.StopSpec, cur *downRec, tree bool) (map[string]any, ports.StopAsk, error) {
+	if miss := lifecycle.DownMismatch(ask, device, cur.session()); miss != "" && tree {
+		return alreadyStopped(map[string]any{"ok": true, "already": true, "session": nilIfEmpty(ask.Session), "current": cur.value("id"),
+			"message": "nothing of this tree to stop"}), ports.StopAsk{}, nil
+	} else if miss != "" {
 		if err := h.Stopper.Refuse(ctx, tgt, words, miss); err != nil {
 			return nil, ports.StopAsk{}, err
 		}

@@ -81,6 +81,9 @@ type Stopper struct {
 	// bg makes each read, decision and write of the background build's records one step: the core is one process and two
 	// devices' downs run in it at once, where Python ran each stop step as its own process.
 	bg sync.Mutex
+	// NoBackground is a stop that leaves any background build alone (the lab route: a tree's stop never paused, held or thawed
+	// one, and the tree keeps its generation under STATE/frostline-state, not the installed layout generating() reads).
+	NoBackground bool
 }
 
 var _ ports.Stopper = (*Stopper)(nil)
@@ -126,6 +129,9 @@ func (s *Stopper) Begin(ctx context.Context, as ports.RunAs, w ports.StopSpec) (
 		out.Overlay = true
 		return out, nil
 	}
+	if s.NoBackground {
+		return out, nil
+	}
 	s.bg.Lock()
 	defer s.bg.Unlock()
 	if as.Device == bgDevice {
@@ -138,6 +144,9 @@ func (s *Stopper) Begin(ctx context.Context, as ports.RunAs, w ports.StopSpec) (
 
 // End implements ports.Stopper (down_step "end", frostline_core._bg_hold): the hold counts from the user's last down.
 func (s *Stopper) End(ctx context.Context, _ ports.RunAs) error {
+	if s.NoBackground {
+		return nil
+	}
 	s.bg.Lock()
 	defer s.bg.Unlock()
 	rec := s.frozen()

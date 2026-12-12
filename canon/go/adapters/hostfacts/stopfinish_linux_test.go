@@ -217,45 +217,6 @@ func plainReport(t *testing.T, r ports.Report) map[string]any {
 	return out
 }
 
-// pySide runs the Python teardown (the oracle) on the same fixture, rebuilt.
-func (b *tdBox) pySide(t *testing.T, phase string, execs json.RawMessage, wait bool) (map[string]any, [][]string, []string) {
-	t.Helper()
-	b.build(t)
-	groups := map[string]string{}
-	for k, v := range b.groups {
-		groups[k] = v
-	}
-	req := map[string]any{"state": b.state, "cgroup": b.cgroup, "mountinfo": b.mountinfo, "groups": groups, "record": b.record,
-		"stopped": b.stopped, "now": epochS(b.now), "sid": "s1", "phase": phase, "started": epochS(b.now) - 1.25,
-		"finish_by": epochS(b.now) + 60, "wait": wait, "stop_empties": b.empties}
-	if len(execs) > 0 {
-		req["execs"] = decodeAny(execs)
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "python3", "-I", filepath.Join("testdata", "stop_teardown_oracle.py"), //nolint:gosec // the kit's own oracle
-		filepath.Join("..", "..", "..", "stack", "tools"))
-	cmd.Stdin = bytes.NewReader(body)
-	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	raw, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("oracle: %v\n%s", err, stderr.String())
-	}
-	var res struct {
-		Out       map[string]any `json:"out"`
-		Systemctl [][]string     `json:"systemctl"`
-		Unmounted []string       `json:"unmounted"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("oracle answered %s: %v", raw, err)
-	}
-	return res.Out, res.Systemctl, res.Unmounted
-}
-
 // tdHelpers are the kit helpers a fixture's stop runs, as the test says.
 type tdHelpers struct {
 	unmount func(target string) error
@@ -293,11 +254,10 @@ func (r tdRecords) OfDevice(context.Context, string) ([]byte, bool, error) {
 func (tdRecords) ForegroundLive(context.Context) (bool, error) { return false, nil }
 
 // The teardown answers what Python's answered on the same host: its processes found and left, its mounts, its receipt check, its
-// verdict and what it ran (systemctl in the same order, the mount helper on the same target).
+// verdict and what it ran (systemctl in the same order, the mount helper on the same target). Python's answers are recorded in
+// testdata/stop_teardown_golden.jsonl (the lab route's teardown, lab_down.py, on these fixtures, before L3c deleted it).
 func TestTheTeardownAnswersWhatPythonAnswered(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
-	}
+	golden := tdGolden(t)
 	cases := map[string]struct {
 		edit  func(b *tdBox)
 		want  string // a fragment of the Go answer this case is about
@@ -340,24 +300,28 @@ func TestTheTeardownAnswersWhatPythonAnswered(t *testing.T) {
 			b := tdFixture(t)
 			c.edit(b)
 			goOut, goCalls, goUnmounted := b.goSide(t, c.phase, c.execs, c.wait)
-			pyOut, pyCalls, pyUnmounted := b.pySide(t, c.phase, c.execs, c.wait)
-			for _, k := range []string{"darling_procs_on_host"} { // the host's, read at two moments
-				if _, ok := goOut[k]; ok != (pyOut[k] != nil) {
-					t.Errorf("%s: go %v, python %v", k, goOut[k], pyOut[k])
-				}
-				delete(goOut, k)
-				delete(pyOut, k)
+			if _, ok := goOut["darling_procs_on_host"]; ok { // the host's, read at its own moment: only that it is said
+				goOut["darling_procs_on_host"] = "$ANY"
 			}
 			if g, _ := json.Marshal(goOut); !strings.Contains(string(g), c.want) {
 				t.Errorf("the case is not what it says: %s has no %s", g, c.want)
 			}
-			if !reflect.DeepEqual(goOut, pyOut) {
-				g, _ := json.MarshalIndent(goOut, "", " ")
-				p, _ := json.MarshalIndent(pyOut, "", " ")
-				t.Errorf("answers differ\ngo: %s\npython: %s", g, p)
+			row, err := json.Marshal(map[string]any{"case": name, "out": goOut, "systemctl": goCalls, "unmounted": goUnmounted})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if fmt.Sprint(goCalls, goUnmounted) != fmt.Sprint(pyCalls, pyUnmounted) {
-				t.Errorf("ran: go %v %v, python %v %v", goCalls, goUnmounted, pyCalls, pyUnmounted)
+			var got any
+			if err := json.Unmarshal([]byte(b.normal(string(row))), &got); err != nil {
+				t.Fatal(err)
+			}
+			want, ok := golden[name]
+			if !ok {
+				t.Fatalf("no recorded answer for %q", name)
+			}
+			if !reflect.DeepEqual(got, want) {
+				g, _ := json.MarshalIndent(got, "", " ")
+				p, _ := json.MarshalIndent(want, "", " ")
+				t.Errorf("answers differ\ngo: %s\npython: %s", g, p)
 			}
 		})
 	}
@@ -754,4 +718,31 @@ func TestTheOwnAppRunComesFromTheUnitsControllerNotLaunchStdout(t *testing.T) {
 	if got := s.ownAppRun(t.Context(), b.record); got != "" {
 		t.Fatalf("with no app.stdout in the unit's controller there is no app run, got %q", got)
 	}
+}
+
+// normal is text with the fixture's own values (its folder, this boot, the sleeper's pid) named, so a recorded answer holds on any host.
+func (b *tdBox) normal(text string) string {
+	boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	text = strings.ReplaceAll(text, filepath.Dir(b.state), "$ROOT")
+	text = strings.ReplaceAll(text, strings.TrimSpace(string(boot)), "$BOOT")
+	return strings.ReplaceAll(text, "owned "+strconv.Itoa(b.pid)+" ", "owned $PID ") // the sleeper, as the answers name it
+}
+
+// tdGolden is Python's recorded answer of each case, by name.
+func tdGolden(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "stop_teardown_golden.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		name, _ := row["case"].(string)
+		out[name] = row
+	}
+	return out
 }

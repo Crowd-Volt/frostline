@@ -1,0 +1,15 @@
+{"case":"a claimed standby teaches like any launch","row":{"state":"pending","why":"the app exited without the services (session s1)"},"file":"{\n \"com.demo\": {\n  \"state\": \"pending\",\n  \"t\": 1765100000.2499998,\n  \"why\": \"the app exited without the services (session s1)\"\n }\n}\n"}
+{"case":"a dev overlay launch teaches nothing","row":null,"file":null}
+{"case":"a launch that never reached ready teaches none","row":null,"file":null}
+{"case":"a launch whose runner failed teaches nothing","row":null,"file":null}
+{"case":"a launch with its services on teaches nothing","row":null,"file":null}
+{"case":"a launch without an app teaches nothing","row":null,"file":null}
+{"case":"a pending app alive at its down keeps them","row":{"checked":"s1","state":"on"},"file":"{\n \"com.demo\": {\n  \"checked\": \"s1\",\n  \"state\": \"on\",\n  \"t\": 1765100000.2499998\n },\n \"com.other\": {\n  \"list\": [\n   1,\n   2.0,\n   1e-05,\n   {\n    \"a\": null\n   }\n  ],\n  \"note\": \"caf\\u00e9 \\u2713 \\ud83d\\ude00\",\n  \"state\": \"on\",\n  \"t\": 1765000000.5\n }\n}\n"}
+{"case":"a pending app gone again goes off","row":{"checked":"s1","state":"off"},"file":"{\n \"com.demo\": {\n  \"checked\": \"s1\",\n  \"state\": \"off\",\n  \"t\": 1765100000.2499998\n },\n \"com.other\": {\n  \"list\": [\n   1,\n   2.0,\n   1e-05,\n   {\n    \"a\": null\n   }\n  ],\n  \"note\": \"caf\\u00e9 \\u2713 \\ud83d\\ude00\",\n  \"state\": \"on\",\n  \"t\": 1765000000.5\n }\n}\n"}
+{"case":"an XCTest launch teaches nothing","row":null,"file":null}
+{"case":"an app gone without its services is pending","row":{"state":"pending","why":"the app exited without the services (session s1)"},"file":"{\n \"com.demo\": {\n  \"state\": \"pending\",\n  \"t\": 1765100000.2499998,\n  \"why\": \"the app exited without the services (session s1)\"\n }\n}\n"}
+{"case":"an app that has a row is not pending again","row":null,"file":"{\"com.demo\": {\"state\": \"off\"}}"}
+{"case":"an explicit services word teaches nothing","row":null,"file":null}
+{"case":"an unclaimed standby teaches nothing","row":null,"file":null}
+{"case":"the LaunchServices device teaches nothing","row":null,"file":null}
+{"case":"the background device teaches nothing","row":null,"file":null}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -95,8 +96,10 @@ func plain(t *testing.T, v any) any {
 }
 
 // The learned services are what Python learned on the same run, and the file is written byte for byte as Python writes it (its
-// other rows kept, sorted, indented by one, ASCII only).
+// other rows kept, sorted, indented by one, ASCII only). Python's answers (frostline_core._learn_services_at_down, whose last
+// caller was lab_down.py) are recorded in testdata/stop_learn_golden.jsonl on these fixtures, before L3c deleted it.
 func TestTheLearnedServicesAreWhatPythonLearned(t *testing.T) {
+	golden := learnGolden(t)
 	others := `{"com.other": {"list": [1, 2.0, 1e-05, {"a": null}], "note": "café ✓ 😀", "state": "on", "t": 1765000000.5}}`
 	cases := map[string]struct {
 		edit   func(rec map[string]any)
@@ -113,40 +116,67 @@ func TestTheLearnedServicesAreWhatPythonLearned(t *testing.T) {
 		"the background device teaches nothing":          {edit: func(map[string]any) {}, device: "bgcache"},
 		"a launch with its services on teaches nothing":  {edit: func(r map[string]any) { r["run"] = fmt.Sprint(r["run"]) + "-on" }},
 		"a launch that never reached ready teaches none": {edit: func(r map[string]any) { delete(r, "ready_at") }},
+		"a launch whose runner failed teaches nothing":   {edit: func(r map[string]any) { r["runner_error"] = map[string]any{"code": 1} }},
+		"a claimed standby teaches like any launch":      {edit: func(r map[string]any) { r["standby"] = map[string]any{"pid": 1, "claimed_at": 5.0} }},
+		"a dev overlay launch teaches nothing":           {edit: func(r map[string]any) { r["dev_overlay"] = map[string]any{"requested": map[string]any{}} }},
+		"an XCTest launch teaches nothing":               {edit: func(r map[string]any) { r["xct"] = true }},
+		"the LaunchServices device teaches nothing":      {edit: func(map[string]any) {}, device: lsDevice},
+		"a launch without an app teaches nothing":        {edit: func(r map[string]any) { delete(r, "app") }},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			b := newTailBox(t)
 			mustWrite(t, filepath.Join(b.run+"-on", "run", "launch.stdout"), "canon4.19 launch: services=True auto=True\n")
 			learned := filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")
-			reset := func() {
-				_ = os.Remove(learned)
-				if c.file != "" {
-					mustWrite(t, learned, c.file)
-				}
-			}
 			device := c.device
 			if device == "" {
 				device = "d1"
 			}
 			rec := b.record()
 			c.edit(rec)
-			reset()
+			if c.file != "" {
+				mustWrite(t, learned, c.file)
+			}
 			s, _ := b.stopper(t, "")
 			goRow := s.learnServices(t.Context(), device, rec, c.alive)
-			goFile, _ := os.ReadFile(learned) //nolint:gosec // the fixture
-			reset()
-			py := tailOracle(t, map[string]any{"op": "learn", "state": b.state, "policy": s.PoolPolicy, "now": epochS(b.now), "device": device,
-				"record": rec, "alive": c.alive})
-			pyFile, _ := os.ReadFile(learned) //nolint:gosec // the fixture
-			if !reflect.DeepEqual(plain(t, goRow), py["row"]) {
-				t.Errorf("row: go %v, python %v", goRow, py["row"])
+			goFile, err := os.ReadFile(learned) //nolint:gosec // the fixture
+			py, ok := golden[name]
+			if !ok {
+				t.Fatalf("no recorded answer for %q", name)
 			}
-			if !bytes.Equal(goFile, pyFile) {
-				t.Errorf("file:\ngo:\n%s\npython:\n%s", goFile, pyFile)
+			if !reflect.DeepEqual(plain(t, goRow), py.Row) {
+				t.Errorf("row: go %v, python %v", goRow, py.Row)
+			}
+			if (err == nil) != (py.File != nil) || (py.File != nil && string(goFile) != *py.File) {
+				t.Errorf("file:\ngo (%v):\n%s\npython:\n%v", err, goFile, py.File)
 			}
 		})
 	}
+}
+
+// learnAnswer is what Python's _learn_services_at_down answered on one case: its row, and the learned file after (nil: none).
+type learnAnswer struct {
+	Row  any     `json:"row"`
+	File *string `json:"file"`
+	Case string  `json:"case"`
+}
+
+// learnGolden is Python's recorded answer of each learned-services case, by name.
+func learnGolden(t *testing.T) map[string]learnAnswer {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "stop_learn_golden.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]learnAnswer{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var row learnAnswer
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		out[row.Case] = row
+	}
+	return out
 }
 
 // A learned-services file that is JSON but not an object is said, and nothing is written over it.

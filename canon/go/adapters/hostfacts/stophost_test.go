@@ -342,3 +342,23 @@ func TestConcurrentDownsCountAPauseOnce(t *testing.T) {
 		t.Fatalf("thawed %v, build record %q; want one thaw and frozen_s 10.0", b.thawed, got)
 	}
 }
+
+// The lab route's stop leaves a paused background build as it is: no thaw at its begin or end, the pause record untouched.
+func TestAStopWithNoBackgroundLeavesThePausedBuildAlone(t *testing.T) {
+	b := newStopBox(t)
+	b.docs["d1"] = map[string]any{"id": "s1"}
+	rec := map[string]any{"unit": "u", "since": 1_800_000_000.0 - 10, "hold_until": 1_800_000_000.0 - 1}
+	b.frozen(rec)
+	before := b.read(filepath.Join(b.agent(), "bgcache.frozen"))
+	s := b.stopper()
+	s.NoBackground = true
+	if _, err := s.Begin(t.Context(), ports.RunAs{Device: "d1", Solo: true}, ports.StopSpec{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.End(t.Context(), ports.RunAs{Device: "d1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.thawed) != 0 || b.read(filepath.Join(b.agent(), "bgcache.frozen")) != before {
+		t.Fatalf("thawed %v, frozen %q", b.thawed, b.read(filepath.Join(b.agent(), "bgcache.frozen")))
+	}
+}

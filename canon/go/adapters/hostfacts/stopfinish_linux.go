@@ -18,8 +18,8 @@ import (
 )
 
 // The stop's teardown, done in the core (frostline_commands.lifecycle.down_step "reap" and "finish", _down_finish and
-// _teardown_result; frostline_core.reap_leftovers, reap_dead_session, release_dead_mounts, shutdown_resources,
-// _drop_launch_secrets and _sweep_launch_secrets; the prefix wait over the core's own process query). What follows the teardown
+// _teardown_result; frostline_core.reap_leftovers, reap_dead_session, release_dead_mounts, shutdown_resources, the deleted
+// _drop_launch_secrets, and _sweep_launch_secrets; the prefix wait over the core's own process query). What follows the teardown
 // (learned services, the tracer's abort, the order kick, the pool's refill) is the runtime's Tail, after a finish only.
 
 const (

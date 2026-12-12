@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -390,8 +392,9 @@ func TestAskTellsAStandbyToTearDown(t *testing.T) {
 	}
 }
 
-// The stop file, the stop notes and the audio copy are what Python wrote, byte for byte, on the same fixture: the oracle runs
-// frostline_core's stop_requester, note_stop and _keep_audio (testdata/stop_ask_oracle.py).
+// The stop file and the stop notes are what Python wrote, byte for byte, on the same fixture: the oracle runs frostline_core's
+// stop_requester and note_stop (testdata/stop_ask_oracle.py). The audio copy is what Python's _keep_audio wrote and answered on
+// this fixture, recorded in testdata/stop_audio_golden.json before L3c deleted it (its last caller was lab_down.py).
 func TestAskAndRefuseWriteWhatPythonWrote(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
@@ -437,7 +440,7 @@ func TestAskAndRefuseWriteWhatPythonWrote(t *testing.T) {
 	if err = os.Mkdir(pyRun, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	req, err := json.Marshal(map[string]any{"sid": "s1", "run": pyRun, "frames": filepath.Join(b.state, "frames-s1"), "pid": by.PID,
+	req, err := json.Marshal(map[string]any{"sid": "s1", "run": pyRun, "pid": by.PID,
 		"uid": by.UID, "parent": by.Parent, "command": by.Command, "t": epochS(b.now), "why": w.Why, "message": why,
 		"addressed": map[string]any{"session": "s1", "started_before": started, "unclaimed": true}})
 	if err != nil {
@@ -454,8 +457,7 @@ func TestAskAndRefuseWriteWhatPythonWrote(t *testing.T) {
 		t.Fatalf("oracle: %v\n%s", err, stderr.String())
 	}
 	var py struct {
-		Audio map[string]any `json:"audio"`
-		Stop  string         `json:"stop"`
+		Stop string `json:"stop"`
 	}
 	if err := json.Unmarshal(raw, &py); err != nil {
 		t.Fatalf("oracle output %s: %v", raw, err)
@@ -463,16 +465,47 @@ func TestAskAndRefuseWriteWhatPythonWrote(t *testing.T) {
 	if string(goStop) != py.Stop {
 		t.Errorf("stop file\n  go %s\n  py %s", goStop, py.Stop)
 	}
-	for _, name := range []string{stopRequests, "audio/device.wav", "audio/device.json"} {
-		goFile, goErr := os.ReadFile(filepath.Join(b.run(), name)) //nolint:gosec // the test's own folder
-		pyFile, pyErr := os.ReadFile(filepath.Join(pyRun, name))   //nolint:gosec // the test's own folder
-		if goErr != nil || pyErr != nil || !bytes.Equal(goFile, pyFile) {
-			t.Errorf("%s differs (%v %v)\n  go %.400s\n  py %.400s", name, goErr, pyErr, goFile, pyFile)
-		}
+	goFile, goErr := os.ReadFile(filepath.Join(b.run(), stopRequests)) //nolint:gosec // the test's own folder
+	pyFile, pyErr := os.ReadFile(filepath.Join(pyRun, stopRequests))   //nolint:gosec // the test's own folder
+	if goErr != nil || pyErr != nil || !bytes.Equal(goFile, pyFile) {
+		t.Errorf("%s differs (%v %v)\n  go %.400s\n  py %.400s", stopRequests, goErr, pyErr, goFile, pyFile)
 	}
-	var goAudio map[string]any
-	if err := json.Unmarshal(got.Audio, &goAudio); err != nil || goAudio["bytes"] != py.Audio["bytes"] || py.Audio["dir"] != filepath.Join(pyRun, "audio") {
-		t.Errorf("audio answer go %s py %v", got.Audio, py.Audio)
+	audioIsGolden(t, b.run(), got.Audio)
+}
+
+// audioIsGolden checks the audio copy in RUN/audio and the stop's audio answer against Python's, recorded on the fixture of
+// TestAskAndRefuseWriteWhatPythonWrote (testdata/stop_audio_golden.json).
+func audioIsGolden(t *testing.T, run string, answer json.RawMessage) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "stop_audio_golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want struct {
+		JSON string `json:"device.json"`
+		WAV  struct {
+			SHA256 string `json:"sha256"`
+			Header string `json:"header"`
+			Size   int    `json:"size"`
+		} `json:"device.wav"`
+		Bytes int `json:"bytes"`
+	}
+	if err = json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	wav, err := os.ReadFile(filepath.Join(run, "audio", "device.wav")) //nolint:gosec // the test's own folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(wav)
+	if len(wav) != want.WAV.Size || len(wav) < 44 || hex.EncodeToString(wav[:44]) != want.WAV.Header || hex.EncodeToString(sum[:]) != want.WAV.SHA256 {
+		t.Errorf("device.wav differs from Python's: %d bytes, header %x", len(wav), wav[:min(44, len(wav))])
+	}
+	if meta, err := os.ReadFile(filepath.Join(run, "audio", "device.json")); err != nil || string(meta) != want.JSON { //nolint:gosec // the test's own folder
+		t.Errorf("device.json %q (%v), Python's %q", meta, err, want.JSON)
+	}
+	if wantAnswer := fmt.Sprintf(`{"dir":%q,"bytes":%d}`, filepath.Join(run, "audio"), want.Bytes); string(answer) != wantAnswer {
+		t.Errorf("audio answer %s, Python's %s", answer, wantAnswer)
 	}
 }
 

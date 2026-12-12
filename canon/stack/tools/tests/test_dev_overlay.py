@@ -1341,19 +1341,6 @@ class CacheAndProvenance(unittest.TestCase):
             store._trees["test"] = (1, 2, b"overlay", 4)
             store._trees_dirty = True
             store.flush()
-            ctx: dict[str, Any] = {
-                "s": {"dev_overlay": {"requested": {"display_host": KIT}}},
-                "alive": False,
-            }
-            learn = block(
-                TOOLS / "frostline_core.py",
-                lambda n: (
-                    isinstance(n, ast.FunctionDef)
-                    and n.name == "_learn_services_at_down"
-                ),
-            )
-            execute([learn], ctx)
-            self.assertIsNone(ctx["_learn_services_at_down"](ctx["s"], False))
             plain = SimpleNamespace(**stock, stable_simulator_root=True)
             execute([policy], {"args": plain, "overlay_mode": False})
             self.assertTrue(plain.stable_simulator_root)

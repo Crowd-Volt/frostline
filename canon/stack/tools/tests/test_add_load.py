@@ -52,16 +52,5 @@ class LoadGate(unittest.TestCase):
                 self.assertTrue(fl._fg_quiet(0)[0])                       # 0 = gate off
 
 
-class TraceAbort(unittest.TestCase):
-    def test_abort_only_without_first_ui(self):
-        with tempfile.TemporaryDirectory() as d:
-            stop = str(Path(d, '.trace-1.stop'))
-            fl._trace_abort({'readahead_trace_stop': stop, 'first_ui': 123.0})
-            self.assertFalse(os.path.exists(stop + '.abort'))             # reached first UI: the tracer stops on its own
-            fl._trace_abort({'readahead_trace_stop': stop})
-            self.assertTrue(os.path.exists(stop + '.abort'))
-            fl._trace_abort({})                                           # no tracer: nothing
-
-
 if __name__ == '__main__':
     unittest.main()

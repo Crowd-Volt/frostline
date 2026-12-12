@@ -356,8 +356,8 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
     the caller: kick (the order-record kick after a clean stop, until L5 starts runtime jobs from Go), all-begin / all-end
     (`down --all`). The core does the rest itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can, for
-    the caller they run as (never a record or a scope they are handed). The lab route's own stop is lab_down.py's until L3c,
-    which runs it through the tree's core and deletes it."""
+    the caller they run as (never a record or a scope they are handed). The lab route's stop is the tree's own core's
+    (`frostline-core stop`, stack/tools/lab_down.sh)."""
     phase = a.phase
     if phase == "all-begin":
         # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it

@@ -28,6 +28,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
+	"frostline/cli/labstop"
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/domain/principal"
@@ -44,6 +45,9 @@ import (
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "flush-prefs" {
 		os.Exit(hostfacts.TeardownFlush(os.Stdout, os.Args[2], os.Args[3]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "stop" {
+		os.Exit(labstop.Main(context.Background(), os.Args[2:], os.Stdout, treeDown))
 	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
 		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR]")

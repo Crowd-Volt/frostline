@@ -557,7 +557,7 @@ def trace(out, stop, seeds):
         if stop_seen is None and os.path.exists(stop):
             stop_seen = ts
         if stop_seen is None and os.path.exists(stop + '.abort'):
-            # lab 4 L4-0143: `down` of a launch that never reached its first UI (frostline.py _trace_abort). No record (it would
+            # lab 4 L4-0143: `down` of a launch that never reached its first UI (the core's stop: hostfacts traceAbort). No record (it would
             # replace the app's with a partial one) and no more polling: the tracer ran on to TRACE_DEADLINE (240 s), and every
             # later `add` waited for it (MEASURED lab 4 turn 44: three failed warm launches left three tracers polling 4 min)
             for x in (stop, stop + '.abort'):

@@ -1138,7 +1138,7 @@ def start_supervisor(
     if host_fd is not None:
         os.close(host_fd)  # L4-0097: and its shared hold on the solo LAUNCH.lock
     a._locks.clear()
-    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (_trace_abort)
+    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_pid"] = proc.pid
     s["supervisor_ino"] = SS.pidfs_inode(
         proc.pid

@@ -105,9 +105,10 @@ func (s *Stopper) readRunStdout(ctx context.Context, run string, limit int64) ([
 	return readDeviceFile(ctx, filepath.Dir(runs), s.uid(), filepath.Join(run, "run", "launch.stdout"), limit)
 }
 
-// learnServices is frostline_core._learn_services_at_down: an app launched without its services whose app was gone by its
-// down is marked pending (its next launch gets them); a pending app keeps them when its app lived to its down, else goes back
-// to off for good. It answers the row it wrote, nil when it wrote none, or {"error": why} when the rows could not be read.
+// learnServices is the deleted frostline_core._learn_services_at_down (testdata/stop_learn_golden.jsonl): an app launched without
+// its services whose app was gone by its down is marked pending (its next launch gets them); a pending app keeps them when its app
+// lived to its down, else goes back to off for good. It answers the row it wrote, nil when it wrote none, or {"error": why} when
+// the rows could not be read.
 func (s *Stopper) learnServices(ctx context.Context, device string, rec map[string]any, alive bool) map[string]any {
 	if truthy(rec["dev_overlay"]) || device == bgDevice || device == lsDevice || !truthy(rec["app"]) || truthy(rec["xct"]) {
 		return nil
@@ -194,8 +195,8 @@ func (s *Stopper) learnedAll() (map[string]any, error) {
 	return all, nil
 }
 
-// learnedWrite is frostline_core._learned_put's write: the whole file as json.dumps(indent=1, sort_keys=True), replaced whole.
-// A write that fails is dropped, as Python drops it.
+// learnedWrite is the deleted frostline_core._learned_put's write: the whole file as json.dumps(indent=1, sort_keys=True), replaced
+// whole. A write that fails is dropped, as Python drops it.
 func (s *Stopper) learnedWrite(all map[string]any) {
 	var b bytes.Buffer
 	if pyDumpsIndent(&b, all, "") != nil {
@@ -280,8 +281,9 @@ func pyDumpsIndent(b *bytes.Buffer, v any, indent string) error {
 	return nil
 }
 
-// traceAbort is frostline_core._trace_abort: a session that started a first-touch tracer and ends with no first UI and no stop
-// file tells the tracer to quit without a record (readahead.trace polls STOP.abort). The marker is never made through a link.
+// traceAbort is the deleted frostline_core._trace_abort: a session that started a first-touch tracer and ends with no first UI and
+// no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). The marker is never made through a
+// link.
 func traceAbort(rec map[string]any) {
 	stop, _ := rec["readahead_trace_stop"].(string)
 	if stop == "" || truthy(rec["first_ui"]) {

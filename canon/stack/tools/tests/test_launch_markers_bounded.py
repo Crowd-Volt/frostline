@@ -2,7 +2,8 @@
 
 The run folder is the device's to write. These readers used Path.read_text: no size cap, a link followed, and a FIFO in place of
 the file blocked `down` (services learning), `relaunch --app` (the Metal check) or `up`'s answer on that read for good. Now each
-reads by frostline_runs._own_file's rules: a regular file this uid owns, no link, no FIFO waited on, at most 1 MiB."""
+reads by frostline_runs._own_file's rules: a regular file this uid owns, no link, no FIFO waited on, at most 1 MiB. Services learning
+at `down` is the Go stop's tail (hostfacts learnServices), which reads launch.stdout through readDeviceFile."""
 
 import inspect
 import os
@@ -46,10 +47,7 @@ class LaunchMarkers(unittest.TestCase):
         self.out = self.run_dir / "run" / "launch.stdout"
         self.elsewhere = self.d / "elsewhere.txt"
         self.elsewhere.write_text(METAL + SERVICES)
-        self.rows: dict[str, Any] = {}
         self.enterContext(mock.patch.object(F, "DEVICE", "a-1"))
-        self.enterContext(mock.patch.object(F, "_learned_all", lambda: dict(self.rows)))
-        self.enterContext(mock.patch.object(F, "_learned_put", self.rows.__setitem__))
 
     def s(self) -> dict[str, Any]:
         return {
@@ -63,25 +61,18 @@ class LaunchMarkers(unittest.TestCase):
     def test_a_plain_record_is_read(self) -> None:
         self.out.write_text(METAL + SERVICES)
         self.assertIs(returns(F._session_metal_on, self.s()), True)
-        self.assertEqual(
-            returns(F._learn_services_at_down, self.s(), False)["state"], "pending"
-        )
 
     def test_a_link_is_not_followed(self) -> None:
         self.out.symlink_to(self.elsewhere)
         self.assertIsNone(returns(F._session_metal_on, self.s()))
-        self.assertIsNone(returns(F._learn_services_at_down, self.s(), False))
-        self.assertEqual(self.rows, {})
 
     def test_a_fifo_does_not_hang_down_or_relaunch(self) -> None:
         os.mkfifo(self.out)
         self.assertIsNone(returns(F._session_metal_on, self.s()))
-        self.assertIsNone(returns(F._learn_services_at_down, self.s(), False))
 
     def test_only_the_first_mebibyte_is_read(self) -> None:
         self.out.write_text("x" * (1 << 20) + "\n" + METAL + SERVICES)
         self.assertIs(returns(F._session_metal_on, self.s()), False)
-        self.assertIsNone(returns(F._learn_services_at_down, self.s(), False))
 
     def test_own_text(self) -> None:
         self.out.write_text("abc\n")

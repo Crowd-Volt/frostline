@@ -55,17 +55,26 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     FROSTLINE_CORE_STEP=1 $F _test-step run --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' xctest "$d" "${xr[@]}" "$@")"
   }
   # a recording's launch runs from this tree as this user, so the tree stops it itself (the box service's `down` cannot reach it)
-  lab_down() { python3 -B "$CANON/stack/tools/lab_down.py" < /dev/null; }
+  lab_down() { bash "$CANON/stack/tools/lab_down.sh" < /dev/null; }
+  # with the tree's prebuilt core (lab_core.sh): a tree that cannot stop its launches records nothing
+  lab_core=$(bash "$CANON/stack/tools/lab_core.sh" check "$CANON" 2>&1) || {
+    echo "RECORDING REFUSED: the tree cannot stop its own launches ($lab_core): build its core where Go is" \
+      "(bash stack/tools/lab_core.sh build $CANON) and ship $CANON/lab-core with the tree"
+    exit 3
+  }
   # A recording launch is a way to make the build compile and record its launch configuration, not a check of the app: the app of a
   # variant can die on a race of the runtime (canary 12-01 r16: Ice Cubes, `diagverbs`, SIGSEGV in libdispatch's worker thread 10 s
   # after its first screen, one launch in some forty) after the entries were compiled. A launch that fails is stopped and made again,
   # up to REC_TRIES times, and each failure is said in the log; a launch that fails every time still fails the build.
   REC_TRIES=${FROSTLINE_REC_TRIES:-3}
   rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (the tree's stop in between), its last status when out of tries
-    local what=$1 n=1 rc; shift
+    local what=$1 n=1 rc stop said; shift
     while :; do
       rc=0; "$@" || rc=$?
-      lab_down | cut -c1-200
+      stop=0; said=$(lab_down) || stop=$?
+      printf '%s\n' "$said" | cut -c1-200
+      # a stop that failed may leave the launch up beside the next one: the recording ends there
+      [ "$stop" = 0 ] || { echo "RECORDING STOP FAILED $what: the tree's stop exited $stop, its launch may still be up"; return 1; }
       [ "$rc" != 0 ] || return 0
       echo "RECORDING FLAKE $what: attempt $n of $REC_TRIES failed (status $rc)"
       [ "$n" -lt "$REC_TRIES" ] || return "$rc"

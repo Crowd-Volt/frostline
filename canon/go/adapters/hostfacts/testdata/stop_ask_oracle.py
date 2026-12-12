@@ -1,4 +1,4 @@
-"""The Python stop ask and refusal (frostline_core.stop_requester, note_stop and _keep_audio, and the stop file the deleted
+"""The Python stop ask and refusal (frostline_core.stop_requester and note_stop, and the stop file the deleted
 lifecycle.down_step "ask" wrote) on the fixture the Go test made: stdin is one JSON object, stdout what Python wrote and answered.
 argv[1] is the kit's stack/tools."""
 
@@ -12,7 +12,7 @@ os.environ.setdefault("FROSTLINE_HOME", os.path.dirname(sys.argv[1]))
 import frostline_core as core  # noqa: E402
 
 req = json.load(sys.stdin)
-s = {"id": req["sid"], "run": req["run"], "frames": req["frames"]}
+s = {"id": req["sid"], "run": req["run"]}
 with (
     mock.patch.object(core.os, "getpid", lambda: req["pid"]),
     mock.patch.object(core, "_proc_ppid_uid", lambda pid: (7, req["uid"])),
@@ -23,5 +23,4 @@ with (
     by = dict(core.stop_requester(req["why"]), addressed=req["addressed"])
 core.note_stop(s, dict(by, action="refused", session=s["id"], message=req["message"]))
 core.note_stop(s, dict(by, action="stop", session=s["id"]))
-audio = core._keep_audio(s)
-json.dump({"stop": json.dumps(by, default=str) + "\n", "audio": audio}, sys.stdout)
+json.dump({"stop": json.dumps(by, default=str) + "\n"}, sys.stdout)

@@ -1,4 +1,4 @@
-"""The Python tail of a stop (frostline_core._learn_services_at_down, frostline_warm_pool.warm_pool_config and _pool_request_refill)
+"""The Python tail of a stop (frostline_warm_pool.warm_pool_config and _pool_request_refill)
 on the fixture the Go test made: stdin is one JSON object, stdout what Python answered, the refill it would have started and the
 files it wrote. argv[1] is the kit's stack/tools."""
 
@@ -32,9 +32,7 @@ with (
     mock.patch.object(core.time, "time", lambda: req["now"]),
     mock.patch.object(wp.os, "urandom", lambda n: b"\x01\x02\x03\x04"),
 ):
-    if req["op"] == "learn":
-        out["row"] = core._learn_services_at_down(req["record"], req["alive"])
-    elif req["op"] == "config":
+    if req["op"] == "config":
         out["config"] = core.warm_pool_config()
     else:
         with (

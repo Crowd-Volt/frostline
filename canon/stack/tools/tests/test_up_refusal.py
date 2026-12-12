@@ -160,7 +160,7 @@ class UpRefusal(unittest.TestCase):
             popen.return_value = types.SimpleNamespace(pid=4242, poll=lambda: None)
             up_effects.execute(args, F.CommandHost(vars(F)))
             popen.assert_called()
-            self.assertFalse(Path(stop_path + '.abort').exists())   # the supervisor's end (_trace_abort) owns it now
+            self.assertFalse(Path(stop_path + '.abort').exists())   # the core's stop (hostfacts traceAbort) owns it now
 
     def test_each_trace_has_its_own_stop_path(self):
         # review of #1180: the path used only the launch pid, so a later invocation in the same process (or after pid reuse)

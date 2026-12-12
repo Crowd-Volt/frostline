@@ -16,10 +16,8 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests"))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-import lab_down  # noqa: E402
-import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
-from test_down_step import _args, _host, _projection  # noqa: E402
+from test_down_step import _args, _host  # noqa: E402
 
 
 def _cli(
@@ -119,128 +117,6 @@ class NobodyRunsTheStep(unittest.TestCase):
                 self.assertIn(
                     "is not asked with those fields", out.stdout + out.stderr, flag
                 )
-
-
-class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
-    def test_finish_never_acts_on_a_record_the_caller_wrote(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            alice = {
-                "id": "a-own",
-                "state": "ready",
-                "prefix": d + "/devices/alice1/dn-aaaa/p",
-            }
-            host = _host(Path(d), alice)
-            host.reap_leftovers.return_value = ([], [])
-            host.shutdown_resources.return_value = {"cleanup_verified": True}
-            host._comm.return_value = None
-            victim = Path(d) / "core-store.sqlite"
-            victim.write_text("the core's database")
-            forged = {
-                "id": "b-bob",
-                "prefix": d + "/devices/bob1/dn-bbbb/p",
-                "secrets": {"file": str(victim)},
-                "run": d,
-            }
-            with mock.patch("os.listdir", return_value=[]):
-                # the step has no way to be handed a record: the forged one has nowhere to go
-                self.assertNotIn("record", vars(_args("finish")))
-                self.assertEqual(forged["id"], "b-bob")
-                out = lab_down.teardown(_args("finish", sid="a-own"), host)
-            self.assertEqual(out["session"], "a-own")
-            self.assertEqual(
-                host.reap_leftovers.call_args.args[0]["id"], "a-own"
-            )  # the device's own record, from the store
-            self.assertTrue(victim.exists())
-
-    def test_finish_of_another_session_than_the_devices_reads_only_a_record_the_core_wrote(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            state = Path(d)
-            host = _host(state, {"id": "a-own", "state": "ready"})
-            host.reap_leftovers.return_value = ([], [])
-            host.shutdown_resources.return_value = {"cleanup_verified": True}
-            host._comm.return_value = None
-            victim = state / "core-store.sqlite"
-            victim.write_text("the core's database")
-            # bob's session on bob's device: not this device's record, and no record this device may name
-            _projection(
-                state,
-                "b-bob",
-                {
-                    "device": "bob1",
-                    "state": "ready",
-                    "prefix": d + "/devices/bob1/dn-bbbb/p",
-                },
-            )
-            for sid, why in (
-                ("b-bob", "another device's"),
-                ("../b-bob", "a path"),
-                ("a/../../b-bob", "a path"),
-                ("", "none"),
-                ("nope", "no run folder"),
-            ):
-                host.reset_mock()
-                host.read_session.return_value = {"id": "a-own", "state": "ready"}
-                host.Fail = RuntimeError
-                with mock.patch("os.listdir", return_value=[]):
-                    out = lab_down.teardown(_args("finish", sid=sid), host)
-                host.killrun.assert_not_called()
-                host._drop_launch_secrets.assert_not_called()
-                self.assertEqual(
-                    (out["already"], out["superseded_by"]), (True, "a-own"), why
-                )
-            self.assertTrue(victim.exists())
-
-    def test_the_stored_copy_is_used_only_when_it_names_this_session_run_and_device(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            state = Path(d)
-            host = _host(state, None)
-            doc = _projection(state, "s1", {"state": "ended"})
-            self.assertEqual(lab_down._stopped_record(host, "s1"), doc)
-            self.assertIsNone(
-                lab_down._stopped_record(host, "s2")
-            )  # no copy under that run
-            for wrong in (
-                {"id": "s2"},
-                {"run": "/elsewhere"},
-                {"device": "bob1"},
-            ):  # names another session, run or device
-                SSF.put_run(state / "runs" / "s1", {**doc, **wrong})
-                self.assertIsNone(lab_down._stopped_record(host, "s1"), wrong)
-            SSF.put_run(state / "runs" / "s1", doc)
-            self.assertEqual(lab_down._stopped_record(host, "s1"), doc)
-            SSF.STORE.fail = (
-                True  # the core does not answer: there is no record to go by
-            )
-            self.assertIsNone(lab_down._stopped_record(host, "s1"))
-
-
-class EveryPhaseActsOnTheDevicesOwnRecordOnly(unittest.TestCase):
-    """forged --sid, --session and --message on each phase: the record acted on is the device's own, or nothing"""
-
-    def _host(self, d: str) -> mock.MagicMock:
-        host = _host(
-            Path(d), {"id": "a-own", "state": "ready", "run": d + "/runs/a-own"}
-        )
-        host.Fail = _NoSession
-        return host
-
-    def test_reap_and_finish_of_someone_elses_session_are_no_session_or_nothing(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = self._host(d)
-            with self.assertRaises(_NoSession):
-                lab_down.teardown(_args("reap", sid="b-bob"), host)
-            host.reap_dead_session.assert_not_called()
-            host.killrun.assert_not_called()
-
-
-class _NoSession(Exception):
-    pass
 
 
 class TheScopeIsTheCallers(unittest.TestCase):

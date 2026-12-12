@@ -30,8 +30,8 @@ import (
 )
 
 // The stop's request and refusal (frostline_commands.lifecycle.down_step "ask" and "refuse", frostline_core.stop_requester,
-// note_stop, stop_execs, app_pid and _keep_audio), done in the core. The files are the ones the supervisor, the runner and the
-// run's readers share with it, in the formats they read: the device's stop-<sid> marker, the run's stop-requests.jsonl, the
+// note_stop, stop_execs, app_pid and the deleted _keep_audio), done in the core. The files are the ones the supervisor, the runner
+// and the run's readers share with it, in the formats they read: the device's stop-<sid> marker, the run's stop-requests.jsonl, the
 // launch's control/<run>/teardown and the run's audio/ copy.
 
 const (
@@ -546,9 +546,10 @@ func (s *Stopper) appAlive(ctx context.Context, session *ControlSession) bool {
 	return belowSession(session, pid)
 }
 
-// keepAudio copies the device's audio capture (frames/audio, removed with the device's frames at teardown) to RUN/audio before
-// the stop (_keep_audio, lab 2 C109): device.wav with its header rewritten for the bytes on disk, and device.json. nil when the
-// device captured none; a failure is reported in the answer and never fails the stop.
+// keepAudio copies the device's audio capture (frames/audio, removed with the device's frames at teardown) to RUN/audio before the
+// stop (the deleted frostline_core._keep_audio, lab 2 C109; testdata/stop_audio_golden.json): device.wav with its header rewritten
+// for the bytes on disk, and device.json. nil when the device captured none; a failure is reported in the answer and never fails
+// the stop.
 func (s *Stopper) keepAudio(ctx context.Context, session *stopSession) obj {
 	if session.Frames.IsZero() || session.Run == "" {
 		return nil

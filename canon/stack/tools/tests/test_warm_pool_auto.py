@@ -53,7 +53,6 @@ NAMES = {
     "_pool_evict_for_capacity",
     "_session_bound_end",
     "_claim_bound_check",
-    "_learn_services_at_down",
     "_standby_variant_refused",
     "_pool_epoch",
     "_pool_refill",
@@ -938,63 +937,6 @@ class Bound(unittest.TestCase):
             ns["_claim_bound_check"](s, stop, lambda **kw: got.append(kw))
             self.assertTrue(stop.exists())
             self.assertIn("bound", got[0]["reason"])
-
-
-class LearnedServices(unittest.TestCase):
-    """v196 finding: a launch whose runner failed before the app wrote `pending` (the supervisor records ready, ui false)"""
-
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.run_dir = Path(self.tmp.name) / "run"
-        (self.run_dir / "run").mkdir(parents=True)
-        (self.run_dir / "run" / "launch.stdout").write_text(
-            "canon4.19 launch: services=False auto=True\n"
-        )
-        self.rows = {}
-        self.ns = _load(
-            DEVICE="a-1",
-            _learned_all=lambda: dict(self.rows),
-            _learned_put=lambda b, r: self.rows.__setitem__(b, r),
-        )
-
-    def s(self, **kw: object) -> Record:
-        return dict(
-            {
-                "id": "x",
-                "run": str(self.run_dir),
-                "app": {"bundle_id": "com.example.ice"},
-                "ready_at": 1.0,
-                "variant": "",
-            },
-            **kw,
-        )
-
-    def test_a_runner_failure_trains_nothing(self) -> None:
-        self.assertIsNone(
-            self.ns["_learn_services_at_down"](
-                self.s(ui=False, runner_error={"code": 1}), False
-            )
-        )
-        self.assertEqual(self.rows, {})
-
-    def test_an_unclaimed_standby_trains_nothing(self) -> None:
-        self.assertIsNone(
-            self.ns["_learn_services_at_down"](
-                self.s(standby={"profile_app": "x"}), False
-            )
-        )
-        self.assertEqual(self.rows, {})
-
-    def test_an_app_that_exited_still_trains(self) -> None:
-        row = self.ns["_learn_services_at_down"](self.s(), False)
-        self.assertEqual(row["state"], "pending")
-        self.assertEqual(
-            self.ns["_learn_services_at_down"](
-                self.s(standby={"claimed_at": 1.0}, id="y"), True
-            ),
-            None,
-        )
 
 
 class Options(unittest.TestCase):
