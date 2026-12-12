@@ -26,6 +26,7 @@ canon/ci/pr_check.py
 canon/ci/scrub_check.py
 canon/ci/test_tools.py
 # canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
+canon/ci/tests/test_base_replay.py
 canon/ci/tests/test_ci_examples.py
 canon/ci/tests/test_compatibility_policy.py
 canon/ci/tests/test_darling_d190_refusal_log.py
@@ -61,6 +62,8 @@ canon/darling/base.json
 # the base's 5-file o2 delta (Darling source: the fork + the runtime patch chains + this = the canon base tree fe09137b,
 # BOOTSTRAP-public.md section 2)
 canon/darling/base-o2-overrides.diff
+# rebuilds that base from the fork and checks its tree id (section 2 steps 1-2)
+canon/darling/base_replay.py
 canon/darling/build_canon3.py
 canon/darling/darling_series.py
 canon/darling/export_split.sh
