@@ -265,11 +265,20 @@ func (s *Stopper) record(ctx context.Context, device string) (map[string]any, []
 	return doc, raw, nil
 }
 
+// unusablePoolLock is take's why for a lock that cannot be opened as a regular file.
+const unusablePoolLock = "its pool lock could not be opened (a link, a folder or a file the core cannot use is in its place)"
+
 // lock takes the pool lock (frostline_warm_pool._pool_lock), waiting up to LockWait for its holder to let go.
 func (s *Stopper) lock(ctx context.Context, path, device string) (func(), error) {
 	unlock, why, err := s.take(ctx, path)
 	if err != nil {
 		return nil, err
+	}
+	if why == unusablePoolLock {
+		// Not busy: no retry clears it. The next step names the path, so whoever reads it can see what is there.
+		next, _ := json.Marshal("look at " + path + " (a link, a folder or a pipe there is no lock): remove it, then run frostline down again")
+		return nil, &ports.StopFailure{Class: "error", Message: "device " + device + ": " + why + "; nothing was stopped",
+			Fields: map[string]json.RawMessage{"next": next}}
 	}
 	if why != "" {
 		return nil, busy(device)
@@ -280,9 +289,16 @@ func (s *Stopper) lock(ctx context.Context, path, device string) (func(), error)
 // take is the pool lock's open and wait. It answers the unlock, or why the lock was not taken (plain words: it could not be opened
 // or a link, or its holder kept it past the wait), or an error when the call was cancelled while it waited.
 func (s *Stopper) take(ctx context.Context, path string) (func(), string, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the device's own pool lock in the core's state
+	// O_NONBLOCK so that a device planted in the lock's place cannot hold the open (a pipe opened for reading and writing never
+	// waits on Linux; the regular-file check refuses it), O_NOCTTY so that a terminal there never becomes the core's; flock does not
+	// mind either, and a regular file is never blocked by them. Only a regular file is a lock.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0o600) //nolint:gosec // the device's own pool lock in the core's state
 	if err != nil {
-		return nil, "its pool lock could not be opened (a link, a folder or a file the core cannot use is in its place)", nil //nolint:nilerr // the why is the answer; the caller names the device and goes on
+		return nil, unusablePoolLock, nil //nolint:nilerr // the why is the answer; the caller names the device and goes on
+	}
+	if info, statErr := f.Stat(); statErr != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, unusablePoolLock, nil //nolint:nilerr // the same why: a lock that is not a regular file is not one
 	}
 	wait := s.LockWait
 	if wait <= 0 {

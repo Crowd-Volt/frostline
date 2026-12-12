@@ -638,9 +638,10 @@ func audioMeta(ctx context.Context, src *guest.Directory) []byte {
 	return b
 }
 
-// audioDir is the run's audio folder, made when missing: a folder of the host user's, never through a link.
+// audioDir is the run's audio folder, made when missing: a folder of the host user's, never through a link. The run folder is
+// pinned the way the stop note's is, under the configured runs folder (STATE/runs, or the lab's own).
 func (s *Stopper) audioDir(session *ControlSession) (*os.File, error) {
-	run, _, err := refFrameDir(session)
+	run, err := openRunUnder(s.runs(), session.Run, s.uid())
 	if err != nil {
 		return nil, err
 	}

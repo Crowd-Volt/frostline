@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,8 +52,9 @@ func TestBeginWithNoRefillRequestStillBumpsTheEpoch(t *testing.T) {
 	}
 }
 
-// L1-b: a pool.lock that cannot be opened (a folder) or is a link is the busy refusal; Python raised the raw OSError.
-func TestBeginRefusesBusyWhenThePoolLockCannotBeOpenedOrIsALink(t *testing.T) {
+// L1-b: a pool.lock that cannot be opened (a folder) or is a link is a refusal whose next step names the lock's path (no retry clears
+// it, so it is not busy, root round 3); Python raised the raw OSError.
+func TestBeginRefusesWhenThePoolLockCannotBeOpenedOrIsALinkAndNamesThePath(t *testing.T) {
 	for name, make := range map[string]func(t *testing.T, lock string){
 		"a folder": func(t *testing.T, lock string) {
 			if err := os.Mkdir(lock, 0o750); err != nil {
@@ -72,8 +74,9 @@ func TestBeginRefusesBusyWhenThePoolLockCannotBeOpenedOrIsALink(t *testing.T) {
 			make(t, filepath.Join(b.d1(), "pool.lock"))
 			_, err := gdtL1Begin(b)
 			var refused *ports.StopFailure
-			if !errors.As(err, &refused) || refused.Class != "busy" {
-				t.Fatalf("err = %v, want the busy refusal", err)
+			lock := filepath.Join(b.d1(), "pool.lock")
+			if !errors.As(err, &refused) || refused.Class != "error" || !strings.Contains(string(refused.Fields["next"]), lock) {
+				t.Fatalf("err = %v (fields %s), want a refusal whose next names %s", err, refused.Fields, lock)
 			}
 			if b.read(filepath.Join(b.d1(), "pool-epoch")) != "3" {
 				t.Fatal("a refused begin bumped the epoch")

@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -38,6 +39,9 @@ func (h *Down) TreeStop(ctx context.Context, caller principal.Principal, runs, s
 
 func (h *Down) treeStop(ctx context.Context, caller principal.Principal, runs, session string, timeout float64) map[string]any {
 	started := h.now()
+	if !ValidStopTimeout(timeout) { // the entry checks it too; a caller that does not must not reach a time.Duration with it
+		return treeFailure(cliFail("usage", fmt.Sprintf("the stop's timeout is a number of seconds above 0 and at most %d (got %v)", MaxStopTimeout, timeout), nil))
+	}
 	cur, err := h.read(ctx, soloKey)
 	if err != nil {
 		return treeFailure(failureOf(err))

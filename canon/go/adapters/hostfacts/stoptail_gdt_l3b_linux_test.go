@@ -198,3 +198,14 @@ func TestGdtL3bTheOrderKickStartsBeforeTheRefillIsRequested(t *testing.T) {
 		t.Error("the kick never ran")
 	}
 }
+
+// R3-2: the stop's own app has a row that cannot be written back (a NaN). learnedAll drops it on read, so the stop sees no row for
+// the app and learns it afresh (the row it writes is the only one in the file for the app). Were the row kept until the write,
+// the stop would take it for a learned app, learn nothing, and the file would lose the row all the same. learnedWrite's own drop
+// guards a row the stop built itself; this one guards what the stop reads.
+func TestGdtR3AnUnwritableRowOfTheStopsOwnAppIsReadAsNoRow(t *testing.T) {
+	row, file := gdtL3bLearn(t, func(string) {}, `{"com.demo": {"state": "on", "x": NaN}, "com.keep": {"state": "on"}}`)
+	if row["state"] != "pending" || !strings.Contains(file, "com.demo") || strings.Contains(file, "NaN") || !strings.Contains(file, "com.keep") {
+		t.Errorf("answered %v, file %q", row, file)
+	}
+}

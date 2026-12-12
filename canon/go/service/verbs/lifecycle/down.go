@@ -61,6 +61,15 @@ const supervisorAppears = 10 * time.Second
 // downTimeout is `down --timeout`'s default.
 const downTimeout = 240.0
 
+// MaxStopTimeout is a day, the most seconds a stop's --timeout may be: a larger number would overflow the stop's deadline (a
+// time.Duration counts nanoseconds in an int64, so about 9.2e9 s wraps or saturates, by CPU). `frostline-core stop` (cli/labstop)
+// takes the same bound.
+const MaxStopTimeout = 86400
+
+// ValidStopTimeout is whether T is a number of seconds a stop may take: above zero and at most a day, so never NaN, infinite,
+// zero or negative. Every use of a timeout as a time.Duration comes after this check, so none of them can overflow.
+func ValidStopTimeout(t float64) bool { return t > 0 && t <= MaxStopTimeout }
+
 // downAllReserve is the most of a `down --all` call's time that the device stops may not use (a third of a shorter call): the
 // last check needs it. Without it, one stop on a box short of memory used the whole call and the check "did not start" (CI
 // proof, 12-05: 326 s, `internal`).
@@ -91,7 +100,11 @@ func (o downOpts) next(normal string) string {
 	if !o.tree {
 		return normal
 	}
-	return fmt.Sprintf("stack/tools/lab_down.sh --timeout %d   (again; it returns when the tree's launch is down)", max(120, 2*int(o.timeout)))
+	again := 120.0
+	if o.timeout > 60 { // twice the time, never past the lab stop's own bound (a NaN or smaller one asks for the least)
+		again = min(2*o.timeout, MaxStopTimeout)
+	}
+	return fmt.Sprintf("stack/tools/lab_down.sh --timeout %d   (again; it returns when the tree's launch is down)", int(again))
 }
 
 func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
@@ -248,6 +261,11 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	ask := lifecycle.DownAsk{Session: deref(args.Session), StartedBefore: args.StartedBefore, Unclaimed: isSet(args.Unclaimed)}
 	opts := downOpts{why: deref(args.Why), timeout: downTimeout, wait: isSet(args.Wait), noRefill: isSet(args.NoRefill)}
 	if args.Timeout != nil {
+		// the one place a call's timeout enters (a flag, a JSON call and Code Mode all arrive as these args): later it becomes a
+		// time.Duration, which a number past a day would overflow
+		if !ValidStopTimeout(*args.Timeout) {
+			return h.refuse(c, started, cliFail("usage", fmt.Sprintf("--timeout takes a number of seconds above 0 and at most %d (got %v)", MaxStopTimeout, *args.Timeout), nil)), nil
+		}
 		opts.timeout = *args.Timeout
 	}
 	if isSet(args.All) {
@@ -637,7 +655,10 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 	for _, s := range stopped {
 		stoppedOK = stoppedOK && s["ok"] == true
 	}
-	ok := ended.settled && stoppedOK && len(begun.Unwithdrawn) == 0 // a refill left running may start a standby after the stops
+	// the teardown is what the stops and the leftover check say; a refill left running is a separate trouble (it may start a standby
+	// after the stops) that fails the call but does not make the teardown any less verified
+	torn := ended.settled && stoppedOK && len(late) == 0
+	ok := torn && len(begun.Unwithdrawn) == 0
 	left := ended.left
 	live := ended.live
 	if live == nil {
@@ -651,7 +672,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		}
 	}
 	out := map[string]any{"ok": ok, "all": true, "stopped": stopped, "count": len(stopped), "still_live": live, "left_processes": shown,
-		"cleanup_verified": ok && o.wait && ended.settled, "waited_s": ended.waited, "total_s": round1(h.now().Sub(started).Seconds()),
+		"cleanup_verified": torn && o.wait, "waited_s": ended.waited, "total_s": round1(h.now().Sub(started).Seconds()),
 		"other_leftover": others}
 	if len(ended.freed) > 0 && string(ended.freed) != "null" && string(ended.freed) != "[]" {
 		out["stable_views_released"] = ended.freed
@@ -699,9 +720,11 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 	}
 	out["remaining_resources"] = remaining
 	if !ok {
-		out["teardown"] = "unverified"
-		if len(remaining) > 0 {
-			out["teardown"] = "partial"
+		if !torn {
+			out["teardown"] = "unverified"
+			if len(remaining) > 0 {
+				out["teardown"] = "partial"
+			}
 		}
 		if len(late) > 0 {
 			return h.refuse(c, started, lateFailure(out, late)), nil
@@ -725,37 +748,60 @@ func lateFailure(out map[string]any, late []string) *service.Failure {
 	return cliFail("timeout", fmt.Sprintf("down --all ran out of time: %s not stopped yet", strings.Join(late, ", ")), fields)
 }
 
-// allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer.
+// allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer. Every trouble is
+// said: a stop that failed is never hidden behind a refill that could not be withdrawn, nor the other way round.
 func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64, unwithdrawn []ports.Unwithdrawn) *service.Failure {
-	what := "a down failed"
-	next := "frostline device list   (what is still up)"
-	switch {
-	case len(left) > 0:
-		what = fmt.Sprintf("%d process(es) are left after %.0f s", len(left), waited)
+	var what []string
+	var nexts []string
+	if len(left) > 0 {
+		what = append(what, fmt.Sprintf("%d process(es) are left after %.0f s", len(left), waited))
 		pids := []int{}
 		for _, p := range left {
 			if n, ok := p["pid"].(int); ok {
 				pids = append(pids, n)
 			}
 		}
-		next = leftoverNext(pids[:min(len(pids), 6)])
-	case len(live) > 0:
-		what = "still live: " + strings.Join(live, ", ")
-	case len(unwithdrawn) > 0:
+		nexts = append(nexts, leftoverNext(pids[:min(len(pids), 6)]))
+	}
+	if len(live) > 0 {
+		what = append(what, "still live: "+strings.Join(live, ", "))
+	}
+	failed := []string{}
+	for _, s := range stopped {
+		if ok, said := s["ok"].(bool); said && !ok {
+			name := "the solo session"
+			if d, isName := s["device"].(string); isName {
+				name = d
+			}
+			failed = append(failed, name)
+		}
+	}
+	fields := map[string]any{}
+	if len(failed) > 0 && len(what)+len(unwithdrawn) > 0 { // alone it is the default words below; beside another trouble it is named
+		what = append(what, "the stop of "+strings.Join(failed, ", ")+" failed")
+		fields["failed_stops"] = failed
+	}
+	if len(unwithdrawn) > 0 {
 		names := make([]string, 0, len(unwithdrawn))
 		for _, u := range unwithdrawn {
 			names = append(names, u.Device)
 		}
-		what = "could not withdraw the pending refill of " + strings.Join(names, ", ") + " (" + unwithdrawn[0].Why + ")"
-		next = "frostline down --all   (again, once nothing holds or blocks the pool lock of " + strings.Join(names, ", ") + ")"
+		what = append(what, "could not withdraw the pending refill of "+strings.Join(names, ", ")+" ("+unwithdrawn[0].Why+")")
+		nexts = append(nexts, "frostline down --all   (again, once nothing holds or blocks the pool lock of "+strings.Join(names, ", ")+")")
 	}
-	fields := map[string]any{"next": next}
+	if len(what) == 0 {
+		what = []string{"a down failed"}
+	}
+	if len(nexts) == 0 {
+		nexts = []string{"frostline device list   (what is still up)"}
+	}
+	fields["next"] = strings.Join(nexts, "; and ")
 	for k, v := range out {
 		if k != "ok" {
 			fields[k] = v
 		}
 	}
-	return cliFail("cleanup-failed", fmt.Sprintf("down --all stopped %d device(s) but %s", len(stopped), what), fields)
+	return cliFail("cleanup-failed", fmt.Sprintf("down --all stopped %d device(s) but %s", len(stopped), strings.Join(what, "; and ")), fields)
 }
 
 // answer writes a `down` result; one that is not ok (a teardown that left something) is a refusal of class cleanup-failed.
