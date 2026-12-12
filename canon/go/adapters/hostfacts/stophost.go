@@ -47,6 +47,8 @@ type Stopper struct {
 	State string
 	// LockWait is the pool lock's wait (PoolLockWait when zero).
 	LockWait time.Duration
+	// execGrace and execKillWait are stopExecs' waits (execGrace, execKillWait when zero).
+	execGrace, execKillWait time.Duration
 	// bg makes each read, decision and write of the background build's records one step: the core is one process and two
 	// devices' downs run in it at once, where Python ran each stop step as its own process.
 	bg sync.Mutex

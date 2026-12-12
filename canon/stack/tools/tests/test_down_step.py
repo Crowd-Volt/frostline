@@ -1,7 +1,6 @@
 """the host effects of `down`, one phase per request, asked by the Go verb through `_runtime down` (lifecycle.down_step)."""
 
 import argparse
-import json
 import os
 import sys
 import tempfile
@@ -66,44 +65,11 @@ def _host(state: Path, session: dict | None) -> mock.MagicMock:
         "alice",
     )  # a member of a shared box
     host.read_session.return_value = session
-    host.stop_requester.return_value = {"why": "test", "verb": "down"}
     host.time.time.return_value = 110.0
     return host
 
 
 class DownStepTests(unittest.TestCase):
-    def test_ask_writes_the_stop_file_and_notes_it(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), {"id": "s1"})
-            host.stop_execs.return_value = [{"pid": 4, "released": True}]
-            host.app_pid.return_value = 9
-            host._keep_audio.return_value = None
-            out = lifecycle.down_step(_args("ask", session="s1"), host)
-            stop = json.loads((Path(d) / "stop-s1").read_text())
-        self.assertEqual(stop["addressed"], {"session": "s1"})
-        self.assertEqual(out["execs_stopped"], [{"pid": 4, "released": True}])
-        self.assertTrue(out["alive_at_down"])
-        host.stop_execs.assert_called_once_with(sid="s1")
-        self.assertEqual(host.note_stop.call_args.args[1]["action"], "stop")
-
-    def test_ask_of_a_session_that_changed_asks_nothing(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), {"id": "s2"})
-            out = lifecycle.down_step(_args("ask"), host)
-            self.assertFalse((Path(d) / "stop-s1").exists())
-        self.assertEqual(out, {"changed": True, "current": "s2"})
-        host.stop_execs.assert_not_called()
-
-    def test_refuse_notes_the_refused_stop(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), {"id": "s2"})
-            lifecycle.down_step(_args("refuse", session="s1", message="why not"), host)
-        entry = host.note_stop.call_args.args[1]
-        self.assertEqual(
-            (entry["action"], entry["session"], entry["message"]),
-            ("refused", "s2", "why not"),
-        )
-
     def test_reap_of_an_ended_session_answers_already(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             host = _host(Path(d), {"id": "s1", "state": "ended", "run": d})
@@ -253,7 +219,7 @@ class GuardLimitTests(unittest.TestCase):
 
 
 class NoteStopTests(unittest.TestCase):
-    """REVIEW-1286 F7, kept from the deleted Python verb's tests: note_stop is still the step's"""
+    """REVIEW-1286 F7, kept from the deleted Python verb's tests: note_stop is still the runtime's (a reap, an up's take-over, lab_down)"""
 
     def test_the_stop_log_is_private_never_followed_and_capped(self) -> None:
         import frostline_core as core

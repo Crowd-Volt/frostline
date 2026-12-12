@@ -121,9 +121,9 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
 _STOP = {
-    f"stop.{p}": p for p in ("refuse", "ask", "reap", "finish", "all-begin", "all-end")
+    f"stop.{p}": p for p in ("reap", "finish", "all-begin", "all-end")
 }  # method: phase of `down_step`
-_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait message sid started finish_by execs audio alive_at_down pool_epoch prefixes meant"
+_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait sid started finish_by execs audio alive_at_down pool_epoch prefixes meant"
 _BOOT = {
     "boot.admit": "check",
     "boot.launch": "launch",
@@ -390,9 +390,8 @@ def _teardown_result(out: Result) -> Result:
 
 def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: refuse (a refused stop is noted), ask (execs, audio, the standby's teardown, the stop file), reap (an ended
-    session with no supervisor), finish (everything after the supervisor is gone), all-begin / all-end (`down --all`). The core
-    does the begin and the end itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can,
+    the caller: reap (an ended session with no supervisor), finish (everything after the supervisor is gone), all-begin / all-end
+    (`down --all`). The core does the begin, the refusal, the ask and the end itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can,
     on the record the store holds for --sid and for the caller they run as (never a record or a scope they are handed)."""
     phase = a.phase
     if phase == "all-begin":
@@ -400,7 +399,6 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
         return {"withdrawn": host._pool_withdraw_all()}
     if phase == "all-end":
         return _down_all_end(a, host)
-    by = dict(host.stop_requester(a.why), addressed=_addressed(a))
     s = host.read_session()
     if phase == "finish":
         if s is not None and s.get("id") == a.sid:
@@ -417,45 +415,6 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
         return _teardown_result(
             {"ok": True, "session": a.sid, "already": True, "superseded_by": newer}
         )
-    if phase == "refuse":
-        host.note_stop(
-            s,
-            dict(by, action="refused", session=(s or {}).get("id"), message=a.message),
-        )
-        return {}
-    if phase == "ask":
-        if s is None or s.get("id") != a.sid:
-            return {"changed": True, "current": (s or {}).get("id")}
-        stopped_execs = host.stop_execs(
-            sid=s["id"]
-        )  # lab 4 t86; REVIEW-1286 F6: this session's
-        alive_at_down = (
-            host.app_pid(s) is not None
-        )  # canon4.19 goal 4 (learned services)
-        out_audio = host._keep_audio(
-            s
-        )  # lab 2 C109: before the stop (the teardown removes the device's frames)
-        if s.get("standby") and (own := host.own_app_run(s)) is not None:
-            try:
-                cfd, _ = host.control_dir(own)
-                try:
-                    fcntl.flock(cfd, fcntl.LOCK_EX)
-                    host.control_write(cfd, "teardown", {"t": host.time.time()})
-                finally:
-                    os.close(cfd)
-            except (host.Fail, OSError):
-                pass  # run.sh also publishes teardown when the supervisor stops it
-        (host.STATE / ("stop-" + s["id"])).write_text(
-            json.dumps(by, default=str) + "\n"
-        )
-        host.note_stop(s, dict(by, action="stop", session=s["id"]))
-        return {
-            "session": s,
-            "by": by,
-            "execs_stopped": stopped_execs,
-            "alive_at_down": alive_at_down,
-            "audio": out_audio,
-        }
     if s is None or s.get("id") != a.sid:
         raise host.Fail("no-session", "no frostline session")
     if phase == "reap":
@@ -534,17 +493,6 @@ def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
         "others": S.ps()["leftover"],
         "freed": release() if release else [],
     }
-
-
-def _addressed(a: argparse.Namespace) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    if a.session:
-        out["session"] = a.session
-    if a.started_before is not None:
-        out["started_before"] = a.started_before
-    if a.unclaimed:
-        out["unclaimed"] = True
-    return out or {"device": "default"}
 
 
 def _down_finish(

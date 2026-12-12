@@ -12,10 +12,12 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"frostline/internal/events"
+	"frostline/internal/lockwait"
 	"frostline/ports"
 )
 
@@ -333,4 +335,45 @@ func readControlFile(run *os.File, name string, uid uint32, limit int) ([]byte, 
 		return nil, errControlFolder
 	}
 	return data, nil
+}
+
+// controlLockWait is how long PublishControl waits for the control folder's lock (run.sh holds it for one write).
+const controlLockWait = 2 * time.Second
+
+// PublishControl writes name into the launch's control folder the way the runner and the host publish there
+// (frostline_core.control_write; run.sh's teardown): under the folder's own lock, through a private temporary file renamed into
+// place, following no link. A launch with no control folder, or one that is not private to the host user, is refused.
+func PublishControl(ctx context.Context, ref ports.ControlRef, name string, body []byte) error {
+	if !frameControlNameRE.MatchString(name) || strings.HasPrefix(name, ".") {
+		return errControlFolder
+	}
+	run, err := openControlRun(ref)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = run.Close() }() // the last descriptor of the folder: its lock ends with it
+	dir := int(run.Fd())
+	bounded, cancel := context.WithTimeout(ctx, controlLockWait)
+	defer cancel()
+	if lockErr := lockwait.Lock(bounded, dir, unix.LOCK_EX); lockErr != nil {
+		return fmt.Errorf("lock the control folder: %w", lockErr)
+	}
+	tmp := "." + name + ".tmp"
+	if rmErr := unix.Unlinkat(dir, tmp, 0); rmErr != nil && !errors.Is(rmErr, unix.ENOENT) {
+		return fmt.Errorf("clear %s: %w", tmp, rmErr)
+	}
+	fd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", tmp, err)
+	}
+	file := os.NewFile(uintptr(fd), tmp)
+	_, werr := file.Write(body)
+	if cerr := file.Close(); werr != nil || cerr != nil {
+		_ = unix.Unlinkat(dir, tmp, 0)
+		return fmt.Errorf("write %s: %w", tmp, errors.Join(werr, cerr))
+	}
+	if err := unix.Renameat(dir, tmp, dir, name); err != nil {
+		return fmt.Errorf("publish %s: %w", name, err)
+	}
+	return nil
 }

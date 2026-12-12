@@ -54,8 +54,6 @@ class Stops(unittest.TestCase):
         "wait": True,
     }
     SPECS = {
-        "stop.refuse": ("refuse", {**BASE, "message": "not that one"}),
-        "stop.ask": ("ask", {**BASE, "sid": "s1"}),
         "stop.reap": ("reap", {**BASE, "sid": "s1"}),
         "stop.finish": (
             "finish",
@@ -102,12 +100,14 @@ class Stops(unittest.TestCase):
         self,
     ) -> None:
         for serves, method, spec in (
-            ("up", "stop.refuse", self.BASE),
+            ("up", "stop.reap", {**self.BASE, "sid": "s1"}),
             ("down", "boot.launch", {}),
             ("down", "stop.begin", self.BASE),
             ("down", "stop.end", {}),
-            ("down", "stop.refuse", {**self.BASE, "record": {}}),
-            ("down", "stop.refuse", {**self.BASE, "member": "x"}),
+            ("down", "stop.refuse", {**self.BASE, "message": "not that one"}),
+            ("down", "stop.ask", {**self.BASE, "sid": "s1"}),
+            ("down", "stop.reap", {**self.BASE, "sid": "s1", "record": {}}),
+            ("down", "stop.reap", {**self.BASE, "sid": "s1", "member": "x"}),
         ):
             with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
                 ask(serves, method, spec)

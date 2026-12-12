@@ -147,7 +147,6 @@ type stopReq struct {
 	PoolEpoch     *int            `json:"pool_epoch,omitempty"`
 	Session       string          `json:"session,omitempty"`
 	Why           string          `json:"why,omitempty"`
-	Message       string          `json:"message,omitempty"`
 	Sid           string          `json:"sid,omitempty"`
 	Execs         json.RawMessage `json:"execs,omitempty"`
 	Audio         json.RawMessage `json:"audio,omitempty"`
@@ -167,31 +166,6 @@ func words(w ports.StopSpec) stopReq {
 
 func (r Runtime) stop(ctx context.Context, as ports.RunAs, method string, spec any) (map[string]json.RawMessage, error) {
 	return r.call(ctx, as, "down", method, spec)
-}
-
-// Refuse implements ports.Stopper (through hostfacts.Stopper, which does its begin and end itself).
-func (r Runtime) Refuse(ctx context.Context, as ports.RunAs, w ports.StopSpec, message string) error {
-	req := words(w)
-	req.Message = message
-	_, err := r.stop(ctx, as, "stop.refuse", &req)
-	return err
-}
-
-// Ask implements ports.Stopper.
-func (r Runtime) Ask(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string) (ports.StopAsk, error) {
-	req := words(w)
-	req.Sid = sid
-	obj, err := r.stop(ctx, as, "stop.ask", &req)
-	if err != nil {
-		return ports.StopAsk{}, err
-	}
-	var out ports.StopAsk
-	if _, changed := obj["changed"]; changed {
-		out.Changed = true
-		return out, field(obj, "current", &out.Current)
-	}
-	out.By, out.ExecsStopped, out.Audio = obj["by"], obj["execs_stopped"], obj["audio"]
-	return out, field(obj, "alive_at_down", &out.AliveAtDown)
 }
 
 // teardown is what a stop answered: the typed values the verb decides by, and the whole of it.

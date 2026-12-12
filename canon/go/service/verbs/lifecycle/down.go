@@ -301,6 +301,7 @@ func (h *Down) named(ctx context.Context, key string, cur *downRec) (*downRec, e
 // wait for the supervisor, the end of the record, the rest of the teardown, and the background build's hold at the end.
 func (h *Down) one(ctx context.Context, c *service.Request, device string, ask lifecycle.DownAsk, o downOpts, started time.Time) (map[string]any, error) {
 	tgt, words, key := target(c, device), o.words(ask), device
+	words.Caller = ports.StopCaller{PID: c.Principal.PID, UID: c.Principal.UID}
 	tgt.Solo = true
 	if key == "" {
 		key = soloKey

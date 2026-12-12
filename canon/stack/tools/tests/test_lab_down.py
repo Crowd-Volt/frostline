@@ -6,7 +6,6 @@ The sequence here is the real one: a supervisor process (the command line `super
 the tree's state folder, records `ended` in the session store and exits; the stop phases and lab_down run the CLI's own code. Only
 the host effects that need root or a device are replaced."""
 
-import argparse
 import contextlib
 import io
 import json
@@ -28,7 +27,6 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 import frostline_core as core  # noqa: E402
 import lab_down  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
-from frostline_commands import lifecycle  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
 
 SID = "canary-warm-1795973331"
@@ -130,22 +128,14 @@ def host() -> Host:
 
 
 class LabDownTests(unittest.TestCase):
-    def test_the_box_services_step_does_not_reach_a_lab_launch_and_the_trees_stop_ends_it(
+    def test_the_box_services_stop_file_does_not_reach_a_lab_launch_and_the_trees_stop_ends_it(
         self,
     ) -> None:
         with lab_tree() as (root, proc, store):
             installed = root / "var-lib-frostline/frostline-agent"
             installed.mkdir(parents=True)
-            # what `down` served by the core did: the same record, the step run on the installed state folder
-            with mock.patch.multiple(core, INSTALLED=True, STATE=installed):
-                step = argparse.Namespace(
-                    phase="ask", sid=SID, session=SID, started_before=None, unclaimed=False, timeout=240, no_refill=False, wait=False,
-                    why=None, message=None, execs=None, audio=None, alive_at_down=False, pool_epoch=None, prefixes="[]", meant="[]",
-                    started=0.0, finish_by=0.0,
-                )  # fmt: skip
-                asked: Any = lifecycle.down_step(step, host())
-            self.assertEqual(asked["session"]["id"], SID)
-            self.assertTrue((installed / ("stop-" + SID)).exists())
+            # what `down` served by the core does (adapters/hostfacts.Stopper.Ask): the stop file in the installed state folder
+            (installed / ("stop-" + SID)).write_text("{}\n")
             time.sleep(0.5)
             self.assertIsNone(proc.poll(), "the lab supervisor never saw that request")
             self.assertEqual(recorded(store)["state"], "ready")

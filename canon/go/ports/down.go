@@ -16,9 +16,18 @@ type StopSpec struct {
 	Session       string
 	Why           string
 	Timeout       float64
-	Unclaimed     bool
-	NoRefill      bool
-	Wait          bool
+	// Caller is the process that asked for the stop as the kernel named it when it connected (SO_PEERCRED): the one the stop
+	// record names. A zero PID is a stop the core makes itself.
+	Caller    StopCaller
+	Unclaimed bool
+	NoRefill  bool
+	Wait      bool
+}
+
+// StopCaller is the process that asked for a stop and its account.
+type StopCaller struct {
+	PID int32
+	UID uint32
 }
 
 // StopBegin is what the host did before the stop: the pool's cancel (its epoch) and whether the session is a developer overlay.
@@ -109,21 +118,21 @@ func (t *Teardown) UnmarshalJSON(data []byte) error {
 
 // Stopper is the host's part of `down`: what only the host can do (the pool, the background build, the execs, the launch's
 // processes and mounts). The verb decides and orders them; each call is one request, run as the caller. A request that fails
-// answers *StopFailure. The core does the begin and the end itself (adapters/hostfacts.Stopper); the rest are RuntimeStops.
+// answers *StopFailure. The core does the begin, the refusal, the ask and the end itself (adapters/hostfacts.Stopper); the rest are RuntimeStops.
 type Stopper interface {
 	// Begin cancels the pool's refills of the device under its lock and thaws or releases the background build.
 	Begin(ctx context.Context, as RunAs, w StopSpec) (StopBegin, error)
 	// End starts the background build's hold, after a stop that did not end in a developer overlay.
 	End(ctx context.Context, as RunAs) error
+	// Refuse notes in the session's run folder that a stop meant for another session was refused.
+	Refuse(ctx context.Context, as RunAs, w StopSpec, message string) error
+	// Ask stops the session's execs, keeps its audio, asks its standby to tear down and writes the stop file.
+	Ask(ctx context.Context, as RunAs, w StopSpec, sid string) (StopAsk, error)
 	RuntimeStops
 }
 
 // RuntimeStops are the phases of a stop the device runtime still does.
 type RuntimeStops interface {
-	// Refuse notes in the session's run folder that a stop meant for another session was refused.
-	Refuse(ctx context.Context, as RunAs, w StopSpec, message string) error
-	// Ask stops the session's execs, keeps its audio, asks its standby to tear down and writes the stop file.
-	Ask(ctx context.Context, as RunAs, w StopSpec, sid string) (StopAsk, error)
 	// Reap is the ended session with no supervisor: its execs, processes and mounts. It answers `down`.
 	Reap(ctx context.Context, as RunAs, w StopSpec, sid string) (Teardown, error)
 	// Finish is everything after the supervisor is gone. It answers `down`.

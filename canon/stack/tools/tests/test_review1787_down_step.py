@@ -49,7 +49,7 @@ class NobodyRunsTheStep(unittest.TestCase):
     def test_the_cli_refuses_it_without_the_cores_marker_whoever_calls(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             for argv, request in (
-                (["_runtime", "down"], _stop("stop.refuse", timeout=1)),
+                (["_runtime", "down"], _stop("stop.reap", sid="x", timeout=1)),
                 (["_runtime", "down"], _stop("stop.all-begin")),
                 (
                     ["--device", "d1", "_runtime", "down"],
@@ -57,7 +57,7 @@ class NobodyRunsTheStep(unittest.TestCase):
                 ),
                 (
                     ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.ask", sid="x", why="-x", timeout=1),
+                    _stop("stop.reap", sid="x", why="-x", timeout=1),
                 ),
             ):
                 out = _cli(*argv, step=False, state=state, request=request)
@@ -77,11 +77,13 @@ class NobodyRunsTheStep(unittest.TestCase):
         with (
             mock.patch.object(core, "CORE_STEP", False),
             mock.patch.object(
-                sys, "stdin", io.StringIO(json.dumps(_stop("stop.refuse", timeout=1)))
+                sys,
+                "stdin",
+                io.StringIO(json.dumps(_stop("stop.reap", sid="x", timeout=1))),
             ),
             self.assertRaises(core.Fail) as raised,
         ):
-            core.cmd_runtime(_args("refuse", serves="down"))
+            core.cmd_runtime(_args("reap", serves="down"))
         self.assertEqual(raised.exception.kind, "usage")
 
     def test_the_marker_is_not_passed_on_to_what_the_step_starts(self) -> None:
@@ -224,14 +226,6 @@ class EveryPhaseActsOnTheDevicesOwnRecordOnly(unittest.TestCase):
         host.Fail = _NoSession
         return host
 
-    def test_ask_of_someone_elses_session_stops_nothing(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = self._host(d)
-            out = lifecycle.down_step(_args("ask", sid="b-bob"), host)
-            self.assertEqual(out, {"changed": True, "current": "a-own"})
-            host.stop_execs.assert_not_called()
-            self.assertEqual(list(Path(d).glob("stop-*")), [])
-
     def test_reap_and_finish_of_someone_elses_session_are_no_session_or_nothing(
         self,
     ) -> None:
@@ -241,12 +235,6 @@ class EveryPhaseActsOnTheDevicesOwnRecordOnly(unittest.TestCase):
                 lifecycle.down_step(_args("reap", sid="b-bob"), host)
             host.reap_dead_session.assert_not_called()
             host.killrun.assert_not_called()
-
-    def test_refuse_notes_only_in_the_devices_own_run(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = self._host(d)
-            lifecycle.down_step(_args("refuse", session="b-bob", message="x"), host)
-            self.assertEqual(host.note_stop.call_args.args[0]["id"], "a-own")
 
 
 class _NoSession(Exception):

@@ -4,14 +4,17 @@
 A lab-tree launch runs as the developer, with its state in the tree's own folders, which only the developer can enter. The box
 service runs `down` as the service user on the installed state, so its stop request lands in the installed state folder and the
 lab supervisor never sees it (canary 11-29: `down` timed out after 240 s and the warm session ran on to its 15 minute bound).
-So the tree stops its own launch: the host steps `down` asks for (`ask`, the wait for the supervisor, `finish`; `reap` when the
-session is already over), run here, as the developer, on the tree.
+So the tree stops its own launch: the stop's ask (its execs, its audio, the standby's teardown and the stop file: what the core
+does itself for an installed kit, adapters/hostfacts.Stopper), the wait for the supervisor, then the runtime's `finish` (`reap`
+when the session is already over), run here, as the developer, on the tree.
 
 Only a lab tree runs this, and only on a session whose run folder is this tree's. It is no verb, no kit ships it, and it goes
 with the lab route (run.py). Nothing to stop is a success: the lab scripts call it after every launch, however it ended."""
 
 import argparse
+import fcntl
 import json
+import os
 import sys
 import time
 from typing import Any
@@ -52,7 +55,7 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
     def step(phase: str, **words: Any) -> Any:  # noqa: ANN401 - each phase has its own answer
         asking = dict(
             sid=sid, why=WHY, no_refill=True, wait=True, session=None, started_before=None, unclaimed=False, timeout=240,
-            message=None, execs=None, audio=None, alive_at_down=False, pool_epoch=None, prefixes="[]", meant="[]", started=0.0,
+            execs=None, audio=None, alive_at_down=False, pool_epoch=None, prefixes="[]", meant="[]", started=0.0,
             finish_by=0.0,
         )  # fmt: skip
         return lifecycle.down_step(
@@ -61,14 +64,7 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
 
     if s.get("state") in ("ended", "failed") and not host.supervisor_alive(s):
         return step("reap")
-    asked = step("ask")
-    if asked.get("changed"):
-        return {
-            "ok": True,
-            "already": True,
-            "session": sid,
-            "superseded_by": asked.get("current"),
-        }
+    asked = _ask(host, s)
     while host.supervisor_alive(s):
         if host.time.time() >= deadline:
             return {
@@ -88,6 +84,32 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
         if asked.get(key):
             words[name] = json.dumps(asked[key], default=str)
     return step("finish", **words)
+
+
+def _ask(host: Host, s: dict[str, Any]) -> dict[str, Any]:
+    """the stop asked of the tree's session S: its execs end, its audio is kept, its standby is told to tear down, and the stop
+    file its supervisor watches is written in the tree's state folder and noted in its run"""
+    by = dict(host.stop_requester(WHY), addressed={"device": "default"})
+    stopped_execs = host.stop_execs(sid=s["id"])
+    alive_at_down = host.app_pid(s) is not None
+    audio = host._keep_audio(s)
+    if s.get("standby") and (own := host.own_app_run(s)) is not None:
+        try:
+            cfd, _ = host.control_dir(own)
+            try:
+                fcntl.flock(cfd, fcntl.LOCK_EX)
+                host.control_write(cfd, "teardown", {"t": host.time.time()})
+            finally:
+                os.close(cfd)
+        except (host.Fail, OSError):
+            pass  # run.sh also publishes teardown when the supervisor stops it
+    (host.STATE / ("stop-" + s["id"])).write_text(json.dumps(by, default=str) + "\n")
+    host.note_stop(s, dict(by, action="stop", session=s["id"]))
+    return {
+        "execs_stopped": stopped_execs,
+        "alive_at_down": alive_at_down,
+        "audio": audio,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

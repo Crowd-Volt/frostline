@@ -176,19 +176,6 @@ func TestAFinishNamesNoDeadlineNoRecordAndNoScope(t *testing.T) {
 	}
 }
 
-func TestAnAskThatFoundANewerSessionAnswersItsRecord(t *testing.T) {
-	cli := &recorder{answers: []string{`{"changed":true,"current":"s2"}`, `{"session":{"id":"s1"},"by":{"why":"x"},"execs_stopped":[],"alive_at_down":true,"audio":null}`}}
-	r := Runtime{CLI: cli}
-	got, err := r.Ask(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{Timeout: 5}, "s1")
-	if err != nil || !got.Changed || got.Current != "s2" {
-		t.Fatalf("%+v %v", got, err)
-	}
-	got, err = r.Ask(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{Timeout: 5}, "s1")
-	if err != nil || got.Changed || !got.AliveAtDown || string(got.By) != `{"why":"x"}` {
-		t.Fatalf("%+v %v", got, err)
-	}
-}
-
 // A launch's secret values reach the runtime on its private standard input, once, and nowhere a process listing, the process's
 // environment or its parent's can show them.
 func TestLaunchSecretsReachTheRuntimeOnPrivateStdinOnly(t *testing.T) {

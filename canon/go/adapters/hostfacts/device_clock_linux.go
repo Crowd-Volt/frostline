@@ -23,6 +23,9 @@ func NewLaunchName(run string) LaunchName {
 	return LaunchName{}
 }
 
+// IsZero says the record names no launch.
+func (l LaunchName) IsZero() bool { return l.name == "" }
+
 // UnmarshalJSON reads the session record's run path. A null, another type or another shape is no launch: a session is not
 // refused for it.
 func (l *LaunchName) UnmarshalJSON(data []byte) error {

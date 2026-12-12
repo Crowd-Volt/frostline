@@ -365,6 +365,18 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stophost.go:bumpEpoch",                       // host: a device's pool-epoch counter in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
 		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
+		"adapters/hostfacts/stopask_linux.go:writeStopFile",              // host: the device's stop marker in the core's own agent folder, O_NOFOLLOW, written only
+		"adapters/hostfacts/stopask_linux.go:procComm",                   // host: /proc comm of the process that asked for a stop, or its parent
+		"adapters/hostfacts/stopask_linux.go:parentPID",                  // host: /proc stat of a process (its parent)
+		"adapters/hostfacts/stopask_linux.go:procParentUID",              // host: /proc status of the process that asked for a stop (its parent and uid)
+		"adapters/hostfacts/stopask_linux.go:noteStop",                   // host: the run's stop-requests.jsonl, in the run folder refFrameDir pinned, O_NOFOLLOW, appended only
+		"adapters/hostfacts/stopask_linux.go:stopExecs",                  // host: the device's exec-slots folder and its records in the core's own agent folder
+		"adapters/hostfacts/stopask_linux.go:slotFreed",                  // host: an exec slot's lock, flock only
+		"adapters/hostfacts/stopask_linux.go:slotHeld",                   // host: an exec slot's lock, flock only
+		"adapters/hostfacts/stopask_linux.go:startTicks",                 // host: /proc stat of an exec slot's holder (its start time)
+		"adapters/hostfacts/stopask_linux.go:descendants",                // host: /proc stat of every process (their parents), to end an exec holder's descendants
+		"adapters/pyruntime/audio_linux.go:publish",                      // host: the run's audio copy, a new file (O_EXCL, O_NOFOLLOW) in the folder the caller pinned, renamed into place
+		"adapters/pyruntime/folder_linux.go:PublishControl",              // host: a launch's control folder (pinned, private to the host user), O_NOFOLLOW, written only
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadApps",           // host: the app registry folder (STATE/apps), bundle names only
 		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
