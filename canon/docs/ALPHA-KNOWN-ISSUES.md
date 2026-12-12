@@ -17,12 +17,11 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 `frostline up APP --requires keychain,maps` refuses to launch, with the same reasons, when its launch lacks one (a
 `--variant` such as `noliveact` switches its capability off, also one the app's saved recipe replays). The names:
 
-- supported: audio, background-transfers, deep-links, files, files-recents, keyboard, keychain, live-activities,
-  local-notifications, location, maps, metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), pasteboard,
-  privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
+- supported: audio, background-transfers, deep-links, files, files-recents, keyboard, keyboard-extensions, keychain,
+  live-activities, local-notifications, location, maps, metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box),
+  pasteboard, privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
 - partial: metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload; no silent push yet), webgl
-- unsupported: background-tasks, biometrics, camera, contacts-seeding, keyboard-extensions, photo-seeding, storekit,
-  universal-links
+- unsupported: background-tasks, biometrics, camera, contacts-seeding, photo-seeding, storekit, universal-links
 
 ## Apps
 
@@ -67,7 +66,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **No camera.**
 - **No photo library or contacts seeding.** `frostline state push` puts photos, videos, `.vcf` files and other files where
   the app can import them (`frostline help media`, on the box).
-- **No command enables a third-party keyboard extension.** `frostline type` types through the system keyboard.
+- **A third-party keyboard types in the app that contains it** (`frostline device keyboard add` while that app is up); the
+  device has the up app's keyboard extensions only. After its globe key switches back to the system keyboard,
+  `frostline type` lands nothing until the field is tapped again.
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre) need `clang-19`, `llvm-19` and
   `llvm-19-dev` on the box. The installer adds them in the background; `frostline doctor` says whether they work.
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.

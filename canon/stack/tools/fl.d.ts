@@ -16,6 +16,7 @@ type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
+type KeyboardAction = "add" | "remove" | "list";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
@@ -93,6 +94,7 @@ interface FrostlineClipboard extends FrostlineResult { change_count: number; tex
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number }
+interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -223,6 +225,9 @@ interface FrostlineDeviceNamespace {
   clipboard(options?: { set?: string }): FrostlineClipboard;
   /** Deliver a simulated push notification (an APNs payload, as xcrun simctl push; nothing contacts Apple) to the app that is up: d.device.push({bundle: "org.example.app", payload: JSON.stringify({aps: {alert: {title: "Order shipped", body: "Track it"}}, order: 42})}). The app in front gets it through its UNUserNotificationCenter delegate's willPresent (outcome "offered"; the banner shows if the delegate asks for one); outcome "not-authorized" means the app has no notification permission (nothing is shown, as on iOS). A content-available push with no alert answers "silent" and is not delivered yet. Tap the banner with d.tap to send the app didReceive with the payload as userInfo. delivered and outcome are the device's own report: a test asserts what the app then shows (d.look, d.expect). */
   push(options: { bundle: string; payload: string }): FrostlinePush;
+  /** Enable a third-party keyboard (a keyboard extension of the up app) on the device, as Settings > General > Keyboard > Keyboards does on a simulator: d.device.keyboard("add", {id: "org.example.app.keyboard"}), d.device.keyboard("remove", {id: "org.example.app.keyboard"}) or d.device.keyboard("list") (the keyboards the device has, which are the up app's, and its enabled list). The running app takes the change at once: the next time a text field shows the keyboard, its globe key ("Next keyboard") switches to the added one, whose keys are in d.look's tree; tap them to type through it. After the globe key switches back to the system keyboard, tap the field again before d.type. */
+  keyboard(options: { change: KeyboardAction; id?: string }): FrostlineKeyboard;
+  keyboard(change: KeyboardAction, options?: { id?: string }): FrostlineKeyboard;
   /** Set the device's simulated location, as xcrun simctl location does: d.device.location("set", {points: "37.3346,-122.0090"}), a route d.device.location("route", {points: "37.3346,-122.0090 37.3317,-122.0302", speed: 15}) that moves one point a second at that speed (metres a second, default 20; the reply says how many seconds it takes, at most 40 minutes) and stays at the last point, or d.device.location("clear"). It is the device's location, whatever app is up; a new call ends a route that is playing. The app sees it through Core Location as it would on a simulator, once it has location permission. ok is the device's own report, and an app in the device can set the simulated location itself: a test asserts what the app then shows (d.look, d.expect). */
   location(options: { change: LocationAction; points?: string; speed?: number }): FrostlineLocation;
   location(change: LocationAction, options?: { points?: string; speed?: number }): FrostlineLocation;
@@ -323,6 +328,8 @@ interface FrostlineDeviceGroup {
   clipboard(options: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   push(options: { bundle: string; payload: string }): FrostlineGroupResult<FrostlinePush>;
+  keyboard(options: { change: KeyboardAction; id?: string }): FrostlineGroupResult<FrostlineKeyboard>;
+  keyboard(change: KeyboardAction, options?: { id?: string }): FrostlineGroupResult<FrostlineKeyboard>;
   location(options: { change: LocationAction; points?: string; speed?: number }): FrostlineGroupResult<FrostlineLocation>;
   location(change: LocationAction, options?: { points?: string; speed?: number }): FrostlineGroupResult<FrostlineLocation>;
   privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlineGroupResult<FrostlinePrivacy>;

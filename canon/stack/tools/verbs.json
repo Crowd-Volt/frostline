@@ -137,7 +137,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, location, shake, home, foreground, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -286,6 +286,7 @@
     "EventHandler": "(e: FrostlineEvent) => void",
     "Appearance": ["\"light\"", "\"dark\""],
     "LocationAction": ["\"set\"", "\"route\"", "\"clear\""],
+    "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
     "ForkEnds": ["\"run\"", "\"session\""],
@@ -339,6 +340,7 @@
     "interface FrostlineShake extends FrostlineResult { shaken: true; route: string }",
     "interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }",
     "interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: \"offered\" | \"banner\" | \"not-authorized\" | \"silent\"; foreground: boolean; id: string | null; bytes: number }",
+    "interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }",
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -7079,6 +7081,128 @@
     }
    ]
   },
+  "device keyboard": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device keyboard", "free"],
+   "skill": true,
+   "path_verb": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["add", "remove", "list"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "add (enable a keyboard), remove (disable it) or list (the up app's keyboards and the device's enabled ones)",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "id",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the keyboard extension's bundle id, for add and remove (list names them)",
+     "metavar": "ID",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device keyboard",
+    "description": null,
+    "epilog": "examples:\n  frostline device keyboard list\n  frostline device keyboard add org.example.app.keyboard\n  frostline device keyboard remove org.example.app.keyboard",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1, 2]},
+     {"title": "options", "description": null, "members": [0, 3]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.keyboard",
+    "fanout": true,
+    "doc": "Enable a third-party keyboard (a keyboard extension of the up app) on the device, as Settings > General > Keyboard > Keyboards does on a simulator: d.device.keyboard(\"add\", {id: \"org.example.app.keyboard\"}), d.device.keyboard(\"remove\", {id: \"org.example.app.keyboard\"}) or d.device.keyboard(\"list\") (the keyboards the device has, which are the up app's, and its enabled list). The running app takes the change at once: the next time a text field shows the keyboard, its globe key (\"Next keyboard\") switches to the added one, whose keys are in d.look's tree; tap them to type through it. After the globe key switches back to the system keyboard, tap the field again before d.type.",
+    "keywords": "keyboard extension custom third-party input mode globe keyboard-service applekeyboards enable",
+    "args": {"change": "KeyboardAction", "id?": "string"},
+    "reply": "FrostlineKeyboard",
+    "route": "device-keyboard",
+    "positionals": ["change", "id"],
+    "options": {},
+    "overloads": ["change: KeyboardAction, options?: { id?: string }"]
+   },
+   "routes": {
+    "device-keyboard": {
+     "cli": ["device", "keyboard"],
+     "scope": "drive",
+     "pos": ["W", "W"],
+     "flags": {},
+     "choices": [["add", "remove", "list"]],
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["keyboard", "extension", "custom", "third-party", "globe"],
+     "call": "d.device.keyboard(\"add\", {id: \"org.example.app.keyboard\"})"
+    }
+   ]
+  },
   "device location": {
    "exposure": "namespace",
    "site": "box",
@@ -9832,7 +9956,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "shake", "home", "foreground", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -9871,6 +9995,7 @@
       {"name": "push", "help": "deliver a simulated push notification to the app that is up", "metavar": "push"},
       {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
+      {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of the up app), or list them", "metavar": "keyboard"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},

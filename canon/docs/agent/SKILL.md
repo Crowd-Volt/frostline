@@ -12,24 +12,23 @@ Use your own device. In a shell, `export FROSTLINE_DEVICE=NAME` once or pass `--
 ## Code mode first
 
 Use MCP `execute` (on the box also `frostline run check.ts`) for anything with more than one step: a script calls typed, synchronous `d.*` methods. Find them with MCP `search` or `search("deep link")` in a script (MCP resource `frostline://run/fl.d.ts` has them all). A method takes an options object; where one string is all it requires, that can come first: `d.key("return")`, `d.device.openUrl("app://x")`.
-- **Lifecycle and input:** `d.up`, `d.status`, `d.relaunch`, `d.down`; `d.look` reads the screen (`{image: true}` attaches a picture; `labels` are what a person sees, once each, as `{label, role, x, y}`; views covered by a sheet or another view, keyboard keys, id-only text and repeats are left out (`nodes_hidden`, `labels_note`); `{allLabels: true}` lifts the limit of 50, `{raw: true}` lists everything; with `only`, `rows` with refs join `labels`); `d.tap`, `d.type`, `d.swipe`, `d.gesture` (pinch, rotate, fingers), `d.key`. Act and check in one call: `d.tap("Log in", {expect: {visible: "Home"}})`.
+- **Lifecycle and input:** `d.up`, `d.status`, `d.relaunch`, `d.down`; `d.look` reads the screen (`{image: true}` attaches a picture, CLI `look --out PATH`; `labels` are what a person sees, once each, as `{label, role, x, y}`; views covered by a sheet or another view, keyboard keys, id-only text and repeats are left out (`nodes_hidden`, `labels_note`); `{allLabels: true}` lifts the limit of 50, `{raw: true}` lists everything; with `only`, `rows` with refs join `labels`); `d.tap`, `d.type`, `d.swipe`, `d.gesture` (pinch, rotate, fingers), `d.key`. Act and check in one call: `d.tap("Log in", {expect: {visible: "Home"}})`.
 - **Events:** `d.when("alert", e => e.tap("Allow"))`, also `"screen"`, `"log"`, `"crash"`: handlers run between calls; an alert-blocked wait reruns.
-- **Clock and timeout:** `Date.now()` follows `run_elapsed_ms` (app time since the run started) and moves between calls. A script stops after 300 s of wall time by default; raise it with `--timeout N` (`frostline run`) or `timeout` (MCP `execute`), up to 600. The `timeout` error says how to raise it.
+- **Clock and timeout:** `Date.now()` follows `run_elapsed_ms` (app time since the run started) and moves between calls. A script stops after 300 s of wall time by default; raise it with `--timeout N` (`frostline run`) or `timeout` (MCP `execute`), up to 600.
 - **Type check:** a wrong method, option or name anywhere runs nothing (`// @ts-nocheck` skips).
 - **Failures:** a failed call throws a `FrostlineError` with `code`, `message`, `call`, `reply` and the evidence (`next`, `first_unmet`, `screen`). Catch `not-found`, `expectation`, `busy`, `no-effect`, `unsupported`, refusals and a verb's own timeout, and the run goes on: `try { d.tap("Skip") } catch (e) { if (e.code !== "not-found") throw e }`. A lost reply, a broken device, the run deadline or 2000 calls end the run; later calls throw `run-stopped`. Bad arguments throw a `TypeError` that prints the accepted shape.
 - **Expectations:** an unmet `d.expect` (or the `{expect: ...}` option) throws code `expectation` whose message names what was expected, the closest label on screen and the screen (`e.first_unmet`, `e.screen.labels`).
 - **Settling:** `d.tap`, `d.type`, `d.swipe`, `d.key` return once the input is delivered (`settled: false`); the next call on the device waits for the screen to settle and carries the effect as `previous_input` (`effect.navigated`, `effect.covered`). `{settle: true}` waits in the call and returns `effect`; `{expect}` checks in the call.
-- **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`.
+- **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. The up app's keyboard: `frostline device keyboard add ID`, the globe `Next keyboard`; after switching back, tap the field before `d.type`.
 - **Recording:** `d.record({target?, layers?, analyze?, keep?, during})` returns `presented`, `missed`, `moved`, fits (5 elements, 2 s), `artifact` if keep; CLI `record DIR --layers`, `record analyze DIR`.
 - **Namespaces:** `d.frame` (freeze, step exact frames; animations need no freeze), `d.net` (probe, status), `d.state` (app data), `d.device` (rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts` (retained files).
 - **CLI only:** `frostline app add`, `artifacts save`, `report`. **MCP tools on a laptop login, run there:** `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
-To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar`, `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Three carry more than their name (the CLI waits for the screen itself; `--no-settle` skips that):
+To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar`, `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two carry more than their name (the CLI waits for the screen itself; `--no-settle` skips that):
 
 - `d.wait`: `d.wait("Home")`, `d.wait({label: "Spinner", gone: true, timeout: 20})`, `d.wait({still: true})`, `d.wait({ms: 500})` (app time; refused if it would outlast the run), `d.wait(() => cond, {timeout, every})` for a condition you compute (seconds; `.value` is the first truthy result, the timeout error's `last` the final one).
 - `key back` (`d.key("back")`) presses the nav bar's back button, else the edge swipe; `d.key("escape")` closes a sheet.
-- `d.look()` reads the screen; `d.look({image: true})` attaches the picture (CLI `look --out PATH`).
 Shell one-offs: `frostline help VERB`; box guides `frostline help TOPIC`, code-mode examples `frostline help first-hour`.
 
 <!-- cli -->
@@ -38,7 +37,7 @@ Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cub
 
 ## The loop
 
-1. Build on your machine or a build service, upload with `frostline app add PATH`, and launch with `frostline up APP`.
+1. Build where you like, upload with `frostline app add PATH`, and launch with `frostline up APP`.
 2. Reach the target screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML in your checkout, ending in an assertion (`frostline help loop` has an example).
 3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
 4. Inspect what changed with `d.look({diff: true})`, or read the current screen with `frostline look`. Repeat from the screen you now see.

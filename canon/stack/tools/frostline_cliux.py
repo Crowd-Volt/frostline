@@ -72,6 +72,16 @@ def _catalog() -> tuple[dict[str, str], dict[tuple[str, str], str], list[tuple[s
     return verbs, flags, front
 
 
+def catalog_parser(group, path: str, help: str) -> argparse.ArgumentParser:
+    """A path verb the Go core serves, parsed from its verbs.json entry (the catalog is its grammar): positionals and value flags."""
+    operation = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['operations'][path]
+    sub = group.add_parser(path.split()[-1], help=help, epilog=operation['cli']['epilog'], formatter_class=argparse.RawDescriptionHelpFormatter)
+    for arg in (a for a in operation['args'] if a['action'] == 'store' and a['name'] != 'deadline'):
+        keys = {key: arg[key] for key in ('choices', 'nargs', 'metavar') if arg[key] is not None}
+        sub.add_argument(*(arg['flags'] or [arg['name']]), type={'int': int, 'float': float}.get(arg['type']), help=arg['help'], **keys)
+    return sub
+
+
 # A guessed verb with no one-to-one verb: the line to run instead. (verb or '*', flag) -> what to pass instead, checked before
 # the spelling match.
 VERB_HINTS, FLAG_HINTS, FRONT_ARGS = _catalog()

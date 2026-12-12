@@ -267,6 +267,7 @@ VERBS = {
     "device push": ("drive", ["W", "PI"], {"--payload-text": "T"}),
     "device privacy": ("drive", ["W", "W", "W"], {}),
     "device location": ("drive", ["W", "T"], {"--speed": "N"}),
+    "device keyboard": ("drive", ["W", "W"], {}),
     "device shake": ("drive", [], {}),
     "device pause": ("drive", [], {}),
     "device resume": ("drive", [], {}),
