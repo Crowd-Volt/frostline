@@ -191,56 +191,6 @@ SHOT = Command[ShotArgs, Host, Result | None](
 )
 
 
-def _internal_manifest(
-    name: str,
-    *,
-    device_gate: str = "exempt",
-    shared_box: str = "member",
-    stdin: bool = False,
-    deadline: int = 300,
-    scope: tuple[str, ...] = (),
-    policy: tuple[str, str] | None = None,
-    module: str = "observation",
-    core_role: str | None = None,
-    path_verb: bool = False,
-) -> dict[str, dict[str, object]]:
-    """The manifest row of a verb the core serves for the box's own tools: no MCP tool, no skill text. core_role is the
-    verb's declared place in the core's own machinery (verbs/README.md "Core roles"): `store` for the session and owner stores."""
-    row: dict[str, object] = {
-        "parser": "frostline.parser",
-        "json": "global",
-        "human": "frostline_human.render:fallback",
-        "mcp": {},
-        "guard": {
-            "device_gate": device_gate,
-            "screen": False,
-            "shared_box": shared_box,
-            "stdin": stdin,
-            "default_deadline_s": deadline,
-            "serve_scope": list(scope),
-        },
-        "kit": [
-            "frostline.py",
-            "frostline_commands/host.py",
-            f"frostline_commands/{module}.py",
-            "frostline_commands/schema.py",
-            "frostline_core.py",
-            "frostline_guard.py",
-            "frostline_human.py",
-            "frostline_parser.py",
-        ],
-        "policy": list(policy) if policy else None,
-        "skill": False,
-        "cli_only": "This route has no dedicated tool in the current MCP surface.",
-        "not_in_skill": "Internal entry point.",
-    }
-    if core_role:
-        row["core_role"] = core_role
-    if path_verb:
-        row["path_verb"] = True
-    return {name: row}
-
-
 @dataclass(frozen=True, slots=True)
 class BlobArgs:
     action: str | None = flag(

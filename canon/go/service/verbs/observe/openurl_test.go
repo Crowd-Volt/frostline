@@ -38,14 +38,18 @@ type fakeDevice struct {
 	retargetErr error      // RetargetInput's failure, when it fails
 	sceneErr    error      // SetForeground's failure, when it fails
 	pushErr     error      // Push's failure, when it fails
+	privacyErr  error      // Privacy's failure, when it fails
+	checkErr    error      // Check's failure: the device went away during the call
 	awaitErr    error      // AwaitPresent's failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
 	observed    map[string]bool
 	session     ports.URLSession
-	scenes      []bool          // each SetForeground's request, in order
-	pushed      []string        // each Push's bundle and payload, in order
-	push        ports.PushState // the display host's answer to a push
+	scenes      []bool             // each SetForeground's request, in order
+	pushed      []string           // each Push's bundle and payload, in order
+	push        ports.PushState    // the display host's answer to a push
+	privacy     ports.PrivacyState // the display host's answer to a privacy request
+	privacies   []string           // each Privacy's action, bundle and service, in order
 	png         []byte
 	presented   []ports.Presented // one per read; the last stays
 	retargeted  []uint32          // each RetargetInput's context, in order
@@ -96,6 +100,16 @@ func (d *fakeDevice) Push(ctx context.Context, bundle string, payload []byte, _ 
 	}
 	return d.push, nil
 }
+func (d *fakeDevice) Privacy(ctx context.Context, action, bundle, service string, _ time.Duration) (ports.PrivacyState, error) {
+	d.privacies = append(d.privacies, action+" "+bundle+" "+service)
+	if err := ctx.Err(); err != nil {
+		return ports.PrivacyState{}, err
+	}
+	if d.privacyErr != nil {
+		return ports.PrivacyState{}, d.privacyErr
+	}
+	return d.privacy, nil
+}
 func (d *fakeDevice) RetargetInput(ctx context.Context, contextID uint32) error {
 	if err := ctx.Err(); err != nil { // the input lock is not waited for on a done context
 		return err
@@ -130,7 +144,7 @@ func (d *fakeDevice) AwaitPresent(ctx context.Context, _ uint64, wait time.Durat
 func (d *fakeDevice) PNG(context.Context) ([]byte, error)                  { return d.png, nil }
 func (d *fakeDevice) ObservedOrigin(_ context.Context, origin string) bool { return d.observed[origin] }
 func (d *fakeDevice) AppExited(context.Context) (bool, string)             { return d.exited, d.abortReason }
-func (d *fakeDevice) Check(context.Context) error                          { return nil }
+func (d *fakeDevice) Check(context.Context) error                          { return d.checkErr }
 func (d *fakeDevice) Close()                                               { d.closed++ }
 
 type fakeFacts struct {

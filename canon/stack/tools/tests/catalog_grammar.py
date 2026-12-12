@@ -114,6 +114,7 @@ REACHES = {
     "device open-url": {"url": "none", "wait": "none"},
     "device clipboard": {"set": "none"},
     "device push": {"bundle": "none", "payload": "none", "payload_text": "none"},
+    "device privacy": {"change": "none", "bundle": "none", "service": "none"},
     "device home": {"seconds": "none"},
     "device rotate": {"orientation": "none"},
     "device trust": {"certificate": "none"},

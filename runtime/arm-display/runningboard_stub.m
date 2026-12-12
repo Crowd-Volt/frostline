@@ -50,6 +50,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 #include <unistd.h>
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
@@ -67,6 +68,15 @@ static NSMutableDictionary<NSString *, NSNumber *> *rb_counts;
 static NSMutableDictionary<NSNumber *, id> *rb_handles;   /* pid -> RBSProcessHandle (queue-confined) */
 static NSMutableArray *rb_live_peers;                       /* keeps accepted peers alive until they close */
 static NSMutableDictionary<NSNumber *, NSString *> *rb_app_bundles;   /* lab 2 C50: pid -> bundle id of application peers */
+static NSDictionary<NSNumber *, NSString *> *rb_app_bundles_copy;   /* rb_app_bundles for other queues, under rb_app_bundles_lock */
+static pthread_mutex_t rb_app_bundles_lock = PTHREAD_MUTEX_INITIALIZER;
+static void rb_app_bundles_changed(void) {   /* on rb_queue, after each change to rb_app_bundles */
+    NSDictionary *now = [rb_app_bundles copy];
+    pthread_mutex_lock(&rb_app_bundles_lock);
+    NSDictionary *old = rb_app_bundles_copy; rb_app_bundles_copy = now;
+    pthread_mutex_unlock(&rb_app_bundles_lock);
+    (void)old;   /* released here, outside the lock */
+}
 static NSMutableArray *rb_observers;                        /* lab 2 C50: peers subscribed to process state changes */
 static _Atomic unsigned long rb_pushes;
 static NSMutableDictionary<NSNumber *, id> *rb_bundle_sources;   /* lab 2 C50: pid -> bundle data source (RBSProcessBundle holds it weakly) */
@@ -226,7 +236,7 @@ static id rb_handle_for(pid_t pid, xpc_connection_t peer) {
     RB_LOG("handle pid=%d bundle=%s identity=%s handle=%s\n", pid, bundleID.UTF8String ?: "-",
            [[ident description] UTF8String] ?: "nil", [[handle description] UTF8String] ?: "nil");
     if (handle) rb_handles[@(pid)] = handle;
-    if (handle && bundleID) rb_app_bundles[@(pid)] = bundleID;   /* lab 2 C50 */
+    if (handle && bundleID) { rb_app_bundles[@(pid)] = bundleID; rb_app_bundles_changed(); }   /* lab 2 C50 */
     return handle;
 }
 
@@ -274,7 +284,7 @@ static int rb_forget_process(pid_t gone, const char *why) {
     if (state && rb_responds(state, "setTaskState:")) rb_invoke(state, "setTaskState:", @[@1]);
     NSUInteger observers = rb_observers.count;
     if (state) for (xpc_connection_t o in [rb_observers copy]) rb_push_states(o, @[state], why);
-    [rb_handles removeObjectForKey:@(gone)]; [rb_app_bundles removeObjectForKey:@(gone)];
+    [rb_handles removeObjectForKey:@(gone)]; [rb_app_bundles removeObjectForKey:@(gone)]; rb_app_bundles_changed();
     [rb_bundle_sources removeObjectForKey:@(gone)]; [rb_backgrounded removeObject:@(gone)];
     RB_LOG("process-gone pid=%d why=%s observers=%lu\n", gone, why, (unsigned long)observers);
     return 1;
@@ -1065,6 +1075,20 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
 }
 
 /* lab 2 C51: bundle identifiers of the application peers (Frostline's foreground apps), for DisplayHost's notification host. */
+/* Copies the bundle id of the application peer pid into out and returns 0, or returns ESRCH with "" in out. It waits on no queue, so the TCC stub asks from its own:
+ * the one identity both the privacy follower's running check and the stub's answers use. */
+__attribute__((visibility("default"))) int cv_runningboard_bundle_of_pid(long pid, char *out, size_t size) {
+    if (!out || !size) return EINVAL;
+    out[0] = 0;
+    @autoreleasepool {
+        pthread_mutex_lock(&rb_app_bundles_lock);
+        NSString *bundle = rb_app_bundles_copy[@(pid)];
+        pthread_mutex_unlock(&rb_app_bundles_lock);
+        if (!bundle || ![bundle getCString:out maxLength:size encoding:NSUTF8StringEncoding]) { out[0] = 0; return ESRCH; }
+    }
+    return 0;
+}
+
 __attribute__((visibility("default"))) NSArray *cv_runningboard_application_bundles(void) {
     if (!rb_queue) return @[];
     __block NSArray *r = nil;

@@ -41,6 +41,16 @@ type PushState struct {
 	Foreground bool
 }
 
+// PrivacyState is the display host's answer to a Privacy request.
+type PrivacyState struct {
+	// Outcome is one word: "done" (every service was set), "not-running" (no app of that bundle runs on the device), "no-tcc"
+	// (no TCC service runs on the device), "no-engine" (the notification settings are not hosted), "unsupported" (no settings
+	// call for it), "failed" or "malformed". It is the device's own report.
+	Outcome string
+	// Service is the service that did not take the change ("" when all did).
+	Service string
+}
+
 // URLDevice is one device as `open-url` and `net probe` use it, opened for one call: the app's observer for the commands it
 // takes, the display for the frame that follows, the session's record for what the app is.
 type URLDevice interface {
@@ -56,6 +66,9 @@ type URLDevice interface {
 	// Push hands the display host one simulated remote notification for bundle (`device push`): payload is the APNs JSON
 	// object, already checked. A host that does not answer within wait is a *ReadError.
 	Push(ctx context.Context, bundle string, payload []byte, wait time.Duration) (PushState, error)
+	// Privacy asks the display host to grant, revoke or reset one privacy service of bundle (`device privacy`): action and
+	// service are words the core checked. A host that does not answer within wait is a *ReadError.
+	Privacy(ctx context.Context, action, bundle, service string, wait time.Duration) (PrivacyState, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error

@@ -39,6 +39,7 @@
 @interface CVFrontBoardHostScene (SceneForeground)   /* host_scene.m: device home / device foreground */
 - (void)followSceneForeground;
 - (void)followPush;
+- (void)followPrivacy;
 @end
 
 @interface NSObject (CVProviderAPI)
@@ -483,6 +484,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if(!e && inputs.with_lease)[target followAppearance];   /* lab 2 t134 */
     if(!e && inputs.with_lease)[target followSceneForeground];   /* device home / device foreground */
     if(!e && inputs.with_lease)[target followPush];   /* device push */
+    if(!e && inputs.with_lease)[target followPrivacy];   /* device privacy */
 #endif
     [self record:@{@"event":e?@"host-lease-refused":@"host-lease-reserved",@"errno":@(e),
         @"reason":error.localizedDescription ?: [NSNull null],@"scene_identifier":candidate->sceneIdentifier ?: [NSNull null],

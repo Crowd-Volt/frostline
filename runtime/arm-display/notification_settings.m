@@ -41,6 +41,7 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
 - (id)sectionForID:(NSString *)sectionID create:(BOOL)create;
 - (void)setSectionInfo:(id)info forSectionID:(NSString *)sectionID;
 - (void)reloadFromStore;   /* lab 3 v194 */
+- (id)defaultSectionForID:(NSString *)sectionID;
 @end
 
 @implementation FrostlineSectionGateway {
@@ -677,6 +678,36 @@ __attribute__((visibility("default"))) int cv_notification_push(const char *bund
     /* an identifier only for a request the engine took */
     snprintf(ident, identSize, "%s", ([word isEqualToString:@"offered"] || [word isEqualToString:@"banner"]) ? identifier.UTF8String : "-");
     *foreground = front;
+    return 0;
+}
+
+/* device privacy (host_scene.m's privacy follower): the app's notification authorization, as the user's answer to the prompt records
+ * it (-record:options:bundle:then: above): value 2 = authorized with alerts, badges and sounds, 0 = denied, < 0 = a reset to the
+ * default section (not determined: the app's next request prompts). 0 when it is kept, ENOTSUP when the settings are not hosted. */
+__attribute__((visibility("default"))) int cv_notification_privacy(const char *bundle, int value) {
+    if (!bundle || !*bundle || (value != 2 && value != 0 && value >= 0)) return EINVAL;
+    if (!nset_host || ![nset_host load]) return ENOTSUP;
+    @autoreleasepool {
+        NSString *bid = [NSString stringWithUTF8String:bundle];
+        FrostlineSectionGateway *gateway = [nset_host gateway];
+        if (!bid || !gateway) return ENOTSUP;
+        id section = nil;
+        @try {
+            section = value < 0 ? [gateway defaultSectionForID:bid] : [[gateway sectionForID:bid create:YES] copy];
+            if (!section) return ENOENT;
+            SEL props = sel_registerName("uns_setPropertiesFromAuthorizationOptions:supportsProvisionalAlerts:");
+            if (value == 2 && [section respondsToSelector:props])
+                ((void (*)(id, SEL, NSUInteger, BOOL))objc_msgSend)(section, props, 7, NO);   /* badge | sound | alert */
+            if (value >= 0)
+                ((void (*)(id, SEL, long))objc_msgSend)(section, sel_registerName("setAuthorizationStatus:"), value == 2 ? 2L : 1L);
+            [gateway setSectionInfo:section forSectionID:bid];
+        } @catch (id thrown) {
+            NSET_LOG("privacy-failed bundle=%s value=%d\n", bundle, value);
+            return EIO;
+        }
+        NSET_LOG("privacy bundle=%s value=%d status=%ld\n", bundle, value,
+                 (long)((NSInteger (*)(id, SEL))objc_msgSend)(section, sel_registerName("authorizationStatus")));
+    }
     return 0;
 }
 

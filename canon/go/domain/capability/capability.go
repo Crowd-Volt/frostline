@@ -110,7 +110,8 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "photo-seeding", Title: "Photo library seeding", Status: Unsupported, Detail: "no command adds photos to the library",
 		Next: "frostline state push APP photo.jpg --to files puts the file where the app's picker finds it"},
 	{Name: "privacy-prompts", Title: "Privacy permission prompts (TCC)", Status: Supported, Services: []string{"com.apple.tccd"},
-		Detail: "frostline up APP --auto-allow-alerts accepts them"},
+		Detail: "frostline up APP --auto-allow-alerts accepts them; frostline device privacy grant|revoke|reset APP SERVICE sets one " +
+			"without a prompt (location is not one yet)"},
 	{Name: "push", Title: "Remote push notifications (APNs)", Status: Partial,
 		Detail: "frostline device push delivers a simulated payload to the app that is up (willPresent, the banner, a tap's " +
 			"didReceive); nothing contacts APNs (apsd is not hosted), and a silent content-available push or a notification " +

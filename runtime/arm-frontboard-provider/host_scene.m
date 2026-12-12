@@ -14,6 +14,10 @@
 #include <stdint.h>
 #include <time.h>
 #include <sys/stat.h>   /* lab 2 C170 */
+#include <mach/mach.h>
+/* device privacy: is a TCC service registered (the iOS SDK ships no <servers/bootstrap.h>) */
+extern mach_port_t bootstrap_port;
+extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
 #ifndef ARM_GENUINE_CA_FOLLOW_SCENE
 #error "the owned portrait policy requires the follow-scene build"
@@ -1540,7 +1544,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
  * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
@@ -1878,6 +1882,148 @@ static int CVReadPush(int fd,unsigned long long *seq,char *bundle,size_t bundleS
             CVWriteFramesStatus("/frames/.push-status.tmp","/frames/push-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-push watching %s\n",CV_PUSH_FILE);
+    });
+}
+/* device privacy: one privacy permission of the app that is up, as `xcrun simctl privacy` sets one. The core writes
+ * "<seq>\n<action> <bundle id> <service>\n" (tmp then rename) to CV_PRIVACY_FILE; this host sets each service where the device keeps
+ * its answer and answers "seq=<seq> outcome=<word> service=<the first service not set, or ->\n" in /frames/privacy-status:
+ *   - notifications: the notification settings' section (notification_settings.m cv_notification_privacy);
+ *   - a TCC service: the display host's own TCC service when it runs (tccd_stub.c cv_tccd_stub_privacy), else the device's tccd
+ *     through TCC.framework's settings calls (TCCAccessSetForBundleId / TCCAccessResetForBundleId, as Settings uses them; the
+ *     pasteboard helper ls_register.m already does). tccd allows them only for the services this binary's own __TEXT,__entitlements
+ *     names (cvDisplayHostEntitlements below). A failed call with no TCC service registered at all is "no-tcc".
+ * Any process in the device can write the request, so it is carried out only for an app this device runs (runningboard's
+ * application peers); the core sends only the app that is up. A file already there when the watch starts is not carried out.
+ * The request is not authenticated (DisplayHost and the apps share one uid and one set of write rights, so nothing could be): an
+ * app can write its own, or change or answer the core's, so the status is the device's own report and a test asserts on what
+ * the app then does. These grants are a test convenience, not a boundary: an app can change its own TCC answers anyway. */
+#define CV_PRIVACY_FILE "/frames/privacy-request"
+/* privacy-request parser (begin): plain C, compiled on the host by canon/stack/runner/tests/test_privacy_request.py */
+#define CV_PRIVACY_MAX 512
+static const struct { const char *name, *tcc; } cvPrivacyServices[] = {
+    {"calendar","kTCCServiceCalendar"}, {"camera","kTCCServiceCamera"}, {"contacts","kTCCServiceAddressBook"},
+    {"media-library","kTCCServiceMediaLibrary"}, {"microphone","kTCCServiceMicrophone"}, {"motion","kTCCServiceMotion"},
+    {"notifications",NULL}, {"photos","kTCCServicePhotos"}, {"photos-add","kTCCServicePhotosAdd"},
+    {"reminders","kTCCServiceReminders"}, {"siri","kTCCServiceSiri"}, {"speech","kTCCServiceSpeechRecognition"},
+    {"tracking","kTCCServiceUserTracking"},
+};
+/* The request's fields, or 0 for one that is not "<digits>\n<change> <bundle> <service>\n" with known words. *seq is set once the
+ * first line is digits, so a request with bad words is still answered (malformed) under its own seq. */
+static int CVReadPrivacy(int fd,unsigned long long *seq,int *value,char *bundle,size_t bundleSize,char *service,size_t serviceSize) {
+    char b[CV_PRIVACY_MAX+1]; size_t n=0; ssize_t r;
+    while (n<CV_PRIVACY_MAX && (r=read(fd,b+n,CV_PRIVACY_MAX-n))>0) n+=(size_t)r;
+    char extra; if ((n==CV_PRIVACY_MAX && read(fd,&extra,1)>0) || n<2 || b[n-1]!='\n' || memchr(b,0,n)) return 0;
+    b[n-1]=0;   /* the last newline; b is one C string of n-1 bytes now */
+    char *nl=memchr(b,'\n',n-1); if (!nl || nl==b || strchr(nl+1,'\n')) return 0;
+    *nl=0;
+    for (char *c=b; *c; c++) if (*c<'0' || *c>'9') return 0;
+    errno=0; unsigned long long v=strtoull(b,NULL,10); if (errno) return 0;
+    *seq=v;
+    char change[16], bid[256], svc[32];
+    if (sscanf(nl+1,"%15s %255s %31s%c",change,bid,svc,&extra)!=3) return 0;
+    char check[CV_PRIVACY_MAX]; snprintf(check,sizeof check,"%s %s %s",change,bid,svc);
+    if (strcmp(check,nl+1)) return 0;   /* single spaces only */
+    if (!strcmp(change,"grant")) *value=2; else if (!strcmp(change,"revoke")) *value=0; else if (!strcmp(change,"reset")) *value=-1; else return 0;
+    if (bid[0]=='.' || bid[0]=='-' || strlen(bid)>=bundleSize) return 0;
+    for (char *c=bid; *c; c++) if (!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-')) return 0;
+    int known=!strcmp(svc,"all");
+    for (size_t i=0; i<sizeof cvPrivacyServices/sizeof cvPrivacyServices[0]; i++) if (!strcmp(svc,cvPrivacyServices[i].name)) known=1;
+    if (!known || strlen(svc)>=serviceSize) return 0;
+    snprintf(bundle,bundleSize,"%s",bid); snprintf(service,serviceSize,"%s",svc);
+    return 1;
+}
+/* privacy-request parser (end) */
+/* tccd lets a caller change only the TCC services its own __TEXT,__entitlements section names (MEASURED lab: DisplayHost without
+ * one failed every TCC service; an app with tcc.manager.access.modify for the camera set its own camera answer; a reset needs
+ * access.delete). DisplayHost's section is this array (no trailing NUL), so the link stays the recorded one: for both, exactly
+ * the TCC names of cvPrivacyServices (test_privacy_request.py checks the lists agree). */
+#define CV_DH_ENTITLEMENTS "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " \
+    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>com.apple.private.tcc.manager.access.delete</key><array>" \
+    "<string>kTCCServiceAddressBook</string><string>kTCCServiceCalendar</string><string>kTCCServiceCamera</string>" \
+    "<string>kTCCServiceMediaLibrary</string><string>kTCCServiceMicrophone</string><string>kTCCServiceMotion</string>" \
+    "<string>kTCCServicePhotos</string><string>kTCCServicePhotosAdd</string><string>kTCCServiceReminders</string>" \
+    "<string>kTCCServiceSiri</string><string>kTCCServiceSpeechRecognition</string><string>kTCCServiceUserTracking</string>" \
+    "</array><key>com.apple.private.tcc.manager.access.modify</key><array>" \
+    "<string>kTCCServiceAddressBook</string><string>kTCCServiceCalendar</string><string>kTCCServiceCamera</string>" \
+    "<string>kTCCServiceMediaLibrary</string><string>kTCCServiceMicrophone</string><string>kTCCServiceMotion</string>" \
+    "<string>kTCCServicePhotos</string><string>kTCCServicePhotosAdd</string><string>kTCCServiceReminders</string>" \
+    "<string>kTCCServiceSiri</string><string>kTCCServiceSpeechRecognition</string><string>kTCCServiceUserTracking</string>" \
+    "</array></dict></plist>\n"
+__attribute__((used,aligned(1),section("__TEXT,__entitlements")))
+static const char cvDisplayHostEntitlements[sizeof(CV_DH_ENTITLEMENTS)-1]=CV_DH_ENTITLEMENTS;
+typedef NSArray *(*cv_app_bundles_fn)(void);
+typedef int (*cv_notification_privacy_fn)(const char *,int);
+typedef int (*cv_tccd_stub_privacy_fn)(const char *,const char *,int);
+/* One TCC service through TCC.framework: "done", "unsupported" (no settings call), "failed", or "no-tcc" when it failed and no
+ * TCC service name is registered (asked only then: a lookup from this host is not the app's, so it never vetoes a call that worked). */
+static const char *CVPrivacyTCC(const char *bundle,const char *tcc,int value) {
+    static void *framework; static Boolean (*setFor)(CFStringRef,CFStringRef,Boolean); static Boolean (*resetFor)(CFStringRef,CFStringRef);
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        framework=dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC",RTLD_NOW);
+        setFor=framework ? (Boolean (*)(CFStringRef,CFStringRef,Boolean))dlsym(framework,"TCCAccessSetForBundleId") : NULL;
+        resetFor=framework ? (Boolean (*)(CFStringRef,CFStringRef))dlsym(framework,"TCCAccessResetForBundleId") : NULL;
+    });
+    if (value<0 ? !resetFor : !setFor) return "unsupported";
+    Boolean ok=false;
+    @autoreleasepool {
+        NSString *s=[NSString stringWithUTF8String:tcc], *b=[NSString stringWithUTF8String:bundle];
+        ok=s && b && (value<0 ? resetFor((__bridge CFStringRef)s,(__bridge CFStringRef)b) : setFor((__bridge CFStringRef)s,(__bridge CFStringRef)b,value==2));
+    }
+    if (ok) return "done";
+    mach_port_t port=MACH_PORT_NULL;
+    if (bootstrap_look_up(bootstrap_port,"com.apple.tccd",&port)!=KERN_SUCCESS) return "no-tcc";
+    mach_port_deallocate(mach_task_self(),port);
+    return "failed";
+}
+/* One service of bundle: "done" or why not. */
+static const char *CVPrivacyOne(const char *bundle,const char *name,const char *tcc,int value) {
+    if (!tcc) {
+        cv_notification_privacy_fn set=(cv_notification_privacy_fn)dlsym(RTLD_DEFAULT,"cv_notification_privacy");
+        int rc=set ? set(bundle,value) : ENOTSUP;
+        return !rc ? "done" : rc==ENOTSUP ? "no-engine" : "failed";
+    }
+    cv_tccd_stub_privacy_fn stub=(cv_tccd_stub_privacy_fn)dlsym(RTLD_DEFAULT,"cv_tccd_stub_privacy");
+    int rc=stub ? stub(bundle,tcc,value) : ENOTCONN;
+    if (rc!=ENOTCONN) return rc ? "failed" : "done";
+    return CVPrivacyTCC(bundle,tcc,value);
+}
+- (void)followPrivacy {
+    const char *e=getenv("FROSTLINE_LIVE_PRIVACY");
+    if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-privacy off\n"); return; }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.privacy",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_PRIVACY_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickPrivacy,"privacy-request",^{
+            /* as the push follower: one open (no link followed, never blocking), the seen check on that same file */
+            int fd=open(CV_PRIVACY_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
+            struct stat st; if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            char bundle[256]="-", service[32]="-"; unsigned long long seq=0; int value=0;
+            int got=CVReadPrivacy(fd,&seq,&value,bundle,sizeof bundle,service,sizeof service); close(fd);
+            const char *outcome="malformed", *failed="-";
+            if (got) @autoreleasepool {
+                cv_app_bundles_fn apps=(cv_app_bundles_fn)dlsym(RTLD_DEFAULT,"cv_runningboard_application_bundles");
+                NSArray *running=apps ? apps() : nil;
+                if (![running containsObject:[NSString stringWithUTF8String:bundle]]) outcome="not-running";
+                else {
+                    outcome="done";
+                    for (size_t i=0; i<sizeof cvPrivacyServices/sizeof cvPrivacyServices[0]; i++) {
+                        if (strcmp(service,"all") && strcmp(service,cvPrivacyServices[i].name)) continue;
+                        const char *one=CVPrivacyOne(bundle,cvPrivacyServices[i].name,cvPrivacyServices[i].tcc,value);
+                        fprintf(stderr,"frostline-privacy seq=%llu bundle=%s service=%s value=%d outcome=%s\n",seq,bundle,cvPrivacyServices[i].name,value,one);
+                        if (strcmp(one,"done") && !strcmp(outcome,"done")) { outcome=one; failed=cvPrivacyServices[i].name; }   /* the first; the rest still go */
+                    }
+                }
+            }
+            fprintf(stderr,"frostline-privacy seq=%llu bundle=%s service=%s outcome=%s failed=%s\n",seq,bundle,service,outcome,failed);
+            char line[128]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s service=%s\n",seq,outcome,failed);
+            CVWriteFramesStatus("/frames/.privacy-status.tmp","/frames/privacy-status",line,n,sizeof line);
+        });
+        fprintf(stderr,"frostline-privacy watching %s\n",CV_PRIVACY_FILE);
     });
 }
 - (void)applyPendingSceneRegions {
@@ -2678,6 +2824,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
     else if (!strcmp(name,"scene-foreground")) CVSceneFileKick(&cvSceneKickForeground);
     else if (!strcmp(name,"push-request")) CVSceneFileKick(&cvSceneKickPush);
+    else if (!strcmp(name,"privacy-request")) CVSceneFileKick(&cvSceneKickPrivacy);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -2687,6 +2834,7 @@ static void *CVFramesWatchRun(void *unused) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
             CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
+            CVSceneFileKick(&cvSceneKickPrivacy);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

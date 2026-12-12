@@ -21,6 +21,11 @@ _REGISTERED_NAMES = {
 }
 
 
+PRIVACY_ACTIONS = ("grant", "revoke", "reset")
+PRIVACY_SERVICES = (
+    "all calendar camera contacts media-library microphone motion notifications photos"
+    " photos-add reminders siri speech tracking"
+).split()
 NET_PROBE_HELP = """origins the probe reaches:
   public hosts the app has already reached, with no setup.
   private, loopback, link-local and tailnet hosts (10/8, 172.16/12,
@@ -248,7 +253,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, shake, home, foreground, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, shake, home, foreground, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -306,6 +311,25 @@ def build_parser(
             metavar="TEXT",
             help="the payload, inline (it is in the command line, which other users of the box may see: use a file or - for "
             "anything private)",
+        )
+        privacy = group.add_parser(
+            "privacy",
+            help="grant, revoke or reset a privacy permission of the app that is up",
+            **ex(
+                "frostline device privacy grant org.example.app camera",
+                "frostline device privacy reset org.example.app all",
+            ),
+        )
+        privacy.add_argument(
+            "change",
+            choices=PRIVACY_ACTIONS,
+            help="grant (allowed), revoke (denied) or reset (not determined: the app asks again)",
+        )
+        privacy.add_argument("bundle", help="the bundle id of the app that is up")
+        privacy.add_argument(
+            "service",
+            choices=PRIVACY_SERVICES,
+            help="the permission, or all: " + ", ".join(PRIVACY_SERVICES[1:]),
         )
         group.add_parser(
             "shake",

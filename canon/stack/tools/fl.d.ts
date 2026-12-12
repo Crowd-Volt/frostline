@@ -15,6 +15,8 @@ type DeviceName = string;
 type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
+type PrivacyAction = "grant" | "revoke" | "reset";
+type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
 type Point = { x: number; y: number };
@@ -90,6 +92,7 @@ interface FrostlineClipboard extends FrostlineResult { change_count: number; tex
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number }
+interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string } }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -218,6 +221,8 @@ interface FrostlineDeviceNamespace {
   clipboard(options?: { set?: string }): FrostlineClipboard;
   /** Deliver a simulated push notification (an APNs payload, as xcrun simctl push; nothing contacts Apple) to the app that is up: d.device.push({bundle: "org.example.app", payload: JSON.stringify({aps: {alert: {title: "Order shipped", body: "Track it"}}, order: 42})}). The app in front gets it through its UNUserNotificationCenter delegate's willPresent (outcome "offered"; the banner shows if the delegate asks for one); outcome "not-authorized" means the app has no notification permission (nothing is shown, as on iOS). A content-available push with no alert answers "silent" and is not delivered yet. Tap the banner with d.tap to send the app didReceive with the payload as userInfo. delivered and outcome are the device's own report: a test asserts what the app then shows (d.look, d.expect). */
   push(options: { bundle: string; payload: string }): FrostlinePush;
+  /** Grant, revoke or reset one privacy permission of the app that is up, as xcrun simctl privacy does: d.device.privacy({change: "grant", bundle: "org.example.app", service: "camera"}). grant answers allowed and revoke denied without a prompt; reset makes it not determined again, so the app's next request shows the prompt. "all" sets all of them. The answer is kept on the device: a relaunch keeps it. The app reads it on its next check of that permission; a revoke does not end the app (iOS ends it), so relaunch for a cold start. Location is not one of them yet. These grants are a test convenience inside the device: an app in the device can change its own grants, so a test must not treat the TCC state as a security boundary. ok is the device's own report, and an app in the device can forge or change the request: a test asserts what the app then does (d.look, d.expect). */
+  privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlinePrivacy;
   /** Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look(). */
   shake(): FrostlineShake;
   shake(): FrostlineShake;
@@ -313,6 +318,7 @@ interface FrostlineDeviceGroup {
   clipboard(options: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   push(options: { bundle: string; payload: string }): FrostlineGroupResult<FrostlinePush>;
+  privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlineGroupResult<FrostlinePrivacy>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   pause(): FrostlineGroupResult<FrostlinePause>;

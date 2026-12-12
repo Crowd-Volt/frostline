@@ -136,7 +136,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, shake, home, foreground, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, shake, home, foreground, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -284,6 +284,8 @@
     "EventName": ["\"alert\"", "\"screen\"", "\"log\"", "\"crash\""],
     "EventHandler": "(e: FrostlineEvent) => void",
     "Appearance": ["\"light\"", "\"dark\""],
+    "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
+    "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
     "ForkEnds": ["\"run\"", "\"session\""],
     "Orientation": [
      "\"portrait\"",
@@ -335,6 +337,7 @@
     "interface FrostlineShake extends FrostlineResult { shaken: true; route: string }",
     "interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }",
     "interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: \"offered\" | \"banner\" | \"not-authorized\" | \"silent\"; foreground: boolean; id: string | null; bytes: number }",
+    "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null; paused?: { why: string; until: string | null; next?: string } }[]; truncated: boolean }",
     "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }"
@@ -7072,6 +7075,142 @@
     }
    ]
   },
+  "device privacy": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device privacy", "free"],
+   "skill": false,
+   "path_verb": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["grant", "revoke", "reset"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "grant (allowed), revoke (denied) or reset (not determined: the app asks again)",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "bundle",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "the bundle id of the app that is up",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "service",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["all", "calendar", "camera", "contacts", "media-library", "microphone", "motion", "notifications", "photos", "photos-add", "reminders", "siri", "speech", "tracking"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "the permission, or all: calendar, camera, contacts, media-library, microphone, motion, notifications, photos, photos-add, reminders, siri, speech, tracking",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device privacy",
+    "description": null,
+    "epilog": "examples:\n  frostline device privacy grant org.example.app camera\n  frostline device privacy reset org.example.app all",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1, 2, 3]},
+     {"title": "options", "description": null, "members": [0, 4]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.privacy",
+    "fanout": true,
+    "doc": "Grant, revoke or reset one privacy permission of the app that is up, as xcrun simctl privacy does: d.device.privacy({change: \"grant\", bundle: \"org.example.app\", service: \"camera\"}). grant answers allowed and revoke denied without a prompt; reset makes it not determined again, so the app's next request shows the prompt. \"all\" sets all of them. The answer is kept on the device: a relaunch keeps it. The app reads it on its next check of that permission; a revoke does not end the app (iOS ends it), so relaunch for a cold start. Location is not one of them yet. These grants are a test convenience inside the device: an app in the device can change its own grants, so a test must not treat the TCC state as a security boundary. ok is the device's own report, and an app in the device can forge or change the request: a test asserts what the app then does (d.look, d.expect).",
+    "keywords": "privacy permission tcc grant revoke reset allow deny camera microphone photos contacts notifications simctl",
+    "args": {"change": "PrivacyAction", "bundle": "string", "service": "PrivacyService"},
+    "reply": "FrostlinePrivacy",
+    "route": "device-privacy",
+    "positionals": ["change", "bundle", "service"],
+    "overloads": null
+   },
+   "routes": {
+    "device-privacy": {
+     "cli": ["device", "privacy"],
+     "scope": "drive",
+     "pos": ["W", "W", "W"],
+     "flags": {},
+     "choices": [["grant", "revoke", "reset"]],
+     "min_pos": 3
+    }
+   },
+   "guesses": [
+    {
+     "words": ["privacy", "permission", "tcc", "grant", "revoke"],
+     "call": "d.device.privacy({change: \"grant\", bundle: \"BUNDLE\", service: \"camera\"})"
+    }
+   ]
+  },
   "device shake": {
    "exposure": "namespace",
    "site": "box",
@@ -9552,7 +9691,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "pause", "resume", "appearance", "open-url", "clipboard", "push", "shake", "home", "foreground", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "shake", "home", "foreground", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -9589,6 +9728,7 @@
       },
       {"name": "clipboard", "help": "read the device's clipboard, or put text on it", "metavar": "clipboard"},
       {"name": "push", "help": "deliver a simulated push notification to the app that is up", "metavar": "push"},
+      {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},
