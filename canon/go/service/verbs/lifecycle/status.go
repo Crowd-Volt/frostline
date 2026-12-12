@@ -225,7 +225,11 @@ func (h *Status) runLimits(ctx context.Context, s *status.Session) *status.RunLi
 	if s.Run == "" {
 		return nil
 	}
-	res, err := h.StatusHost.Limits(ctx, s.Run, s.AppRun, s.Frames)
+	unit := ""
+	if s.Unit != nil {
+		unit = *s.Unit
+	}
+	res, err := h.StatusHost.Limits(ctx, s.Run, unit, s.AppRun, s.Frames)
 	if err != nil {
 		return nil
 	}

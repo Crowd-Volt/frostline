@@ -705,7 +705,7 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
     state = s.get('state')
     if state not in (None, 'ended', 'failed') and alive is False:
         state = 'orphaned'
-    limits = run_limits(run_dir, app_run, s.get('frames'))
+    limits = run_limits(run_dir, app_run, s.get('frames'), s=s)
     out = {'ok': True,
            # tooling lane (CENSUS-fixed-limits, "make them loud"): a bound of ours that this run hit comes before everything else
            **({'limits_hit': limits, 'limits_note': '; '.join(limit_text(e) for e in limits if e['hit'])[:1200] or None} if limits else {}),
@@ -1020,24 +1020,19 @@ def _own_file(path, cap):
         os.close(fd)
 
 
-def unit_record(run_dir) -> str:
-    """the unit-cgroup.json the controller RUN_DIR's launch.stdout names (ExecStopPost writes it before --collect), or ''"""
-    for lo in (Path(run_dir or '/nonexistent') / 'run/launch.stdout', Path(run_dir or '/nonexistent') / 'launch.stdout'):
-        try:
-            rows = [json.loads(l) for l in (_own_file(lo, 1 << 20) or b'')[:1 << 20].decode(errors='replace').splitlines() if l.startswith('{"controller"')]
-        except ValueError:
-            rows = []
-        if rows and isinstance(rows[-1], dict) and isinstance(rows[-1].get('controller'), str) and rows[-1]['controller']:
-            return str(Path(rows[-1]['controller']) / 'unit-cgroup.json')
-    return ''
+def unit_record(s) -> str:
+    """the unit-cgroup.json of session S's own controller (ExecStopPost writes it before --collect), or '': SEC-2632 F1, the
+    controller of the unit the supervisor recorded (frostline_launch.launch_controller), never what RUN/run/launch.stdout names"""
+    import frostline_launch as FLA
+    found = FLA.launch_controller(os.environ.get('FROSTLINE_STATE') or '', launch_unit(s) if isinstance(s, dict) else None)
+    return os.path.join(found[0], 'unit-cgroup.json') if found else ''
 
 
-def controller_cgroup_path(run_dir):
-    """the installed controller's unit-cgroup.json for RUN_DIR, or None."""
-    for cand in (unit_record(run_dir), run_dir and Path(run_dir) / 'unit-cgroup.json'):
-        if cand and Path(cand).is_file() and not Path(cand).is_symlink():
-            return Path(cand)
-    return None
+def controller_cgroup_path(s=None):
+    """the installed controller's unit-cgroup.json of session S (unit_record), or None. Only the stop hook writes one, and only
+    there: one in the run folder was planted."""
+    cand = unit_record(s)
+    return Path(cand) if cand and Path(cand).is_file() and not Path(cand).is_symlink() else None
 
 
 CGROUP_FS = '/sys/fs/cgroup'
@@ -1048,7 +1043,7 @@ def unit_oom(s, update) -> bool:
     """DESIGN-team-mem: a memory kill ends a whole device unit (OOMPolicy=kill) while run.sh waits on its bound. True once the
     unit's cgroup or its stop record counts a kernel OOM kill, or the record says oom-kill (systemd may record the group
     kill as `signal`); the session then takes OOM_REASON and its supervisor stops it."""
-    b, module, unit, uid = _own_file(path := unit_record(s.get('run')), 64 << 10), _cgroup_module(), launch_unit(s), os.getuid()
+    b, module, unit, uid = _own_file(path := unit_record(s), 64 << 10), _cgroup_module(), launch_unit(s), os.getuid()
     # the unit's own count while its cgroup is there: systemd can SIGKILL the hook that writes the record (lab 12-10)
     live = _own_file((cg := f'{CGROUP_FS}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}.service') + '/memory.events', 4096) if unit else None
     try:
@@ -1085,13 +1080,13 @@ def cgroup_rows(cgroup, source='result.json'):
         return []
 
 
-def run_limits(run_dir, app_run=None, frames=None, cache=None):
+def run_limits(run_dir, app_run=None, frames=None, cache=None, s=None):
     """the limits a run hit or came near, for run show, status and doctor: [] when none. cache = a file outside the run
     record (status keeps one per session, so a live device's logs are read once, not on every call)"""
     rows = limit_rows(limit_log_files(run_dir, app_run, frames), cache, tag=str(run_dir))
     if app_run:
         rows = rows + cgroup_rows(recorded_cgroup(Path(app_run) / 'result.json'), source='result.json')
-    ctl_cg = controller_cgroup_path(run_dir)
+    ctl_cg = controller_cgroup_path(s)
     if ctl_cg:
         rows = rows + cgroup_rows(recorded_cgroup(ctl_cg), source=ctl_cg.name)
     return limits_hit(rows)

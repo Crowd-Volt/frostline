@@ -43,7 +43,7 @@ func newRunTree(t *testing.T) runTree {
 
 func (r runTree) read(t *testing.T, c *LimitCache) RunLimitsResult {
 	t.Helper()
-	res, err := Host{State: r.state}.RunLimits(t.Context(), r.run, model.NewGuestPath(r.app), model.NewGuestPath(r.frames), ownUID(), c)
+	res, err := Host{State: r.state}.RunLimits(t.Context(), r.run, "", model.NewGuestPath(r.app), model.NewGuestPath(r.frames), ownUID(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestRunLimitsWaitsForTheRunOnlyToItsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	t0 := time.Now()
-	if _, err := (Host{State: r.state}).RunLimits(ctx, r.run, model.NewGuestPath(r.app), model.NewGuestPath(r.frames), ownUID(), c); err == nil || time.Since(t0) > 5*time.Second {
+	if _, err := (Host{State: r.state}).RunLimits(ctx, r.run, "", model.NewGuestPath(r.app), model.NewGuestPath(r.frames), ownUID(), c); err == nil || time.Since(t0) > 5*time.Second {
 		t.Fatalf("%v after %v", err, time.Since(t0))
 	}
 }
@@ -197,7 +197,7 @@ func TestRunLimitsCancelledIsPartial(t *testing.T) {
 	put(t, filepath.Join(r.run, "run-sh.log"), hit("live-scenes"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	res, err := Host{State: r.state}.RunLimits(ctx, r.run, model.NewGuestPath(r.app), model.NewGuestPath(r.frames), ownUID(), NewLimitCache())
+	res, err := Host{State: r.state}.RunLimits(ctx, r.run, "", model.NewGuestPath(r.app), model.NewGuestPath(r.frames), ownUID(), NewLimitCache())
 	if err == nil && !res.Partial {
 		t.Fatalf("%v %v", res, err)
 	}
@@ -548,7 +548,7 @@ func TestRunLimitsUnderTheHostileKit(t *testing.T) {
 			if err := os.MkdirAll(run, 0o700); err != nil {
 				return "", fmt.Errorf("make run: %w", err)
 			}
-			res, err := Host{State: state}.RunLimits(ctx, run, model.NewGuestPath(app), model.GuestPath{}, ownUID(), nil)
+			res, err := Host{State: state}.RunLimits(ctx, run, "", model.NewGuestPath(app), model.GuestPath{}, ownUID(), nil)
 			var out strings.Builder
 			for i := range res.Rows {
 				out.WriteString(res.Rows[i].Name + " " + res.Rows[i].Proc + " " + res.Rows[i].File + "\n")
@@ -557,12 +557,22 @@ func TestRunLimitsUnderTheHostileKit(t *testing.T) {
 		})
 }
 
-// The host-record reader opens the run's launcher stdout and unit-cgroup.json records and nothing else: a path into the
-// run's subfolders, where copies of guest logs live, is refused (REVIEW-1607).
+// The host-record reader opens the session's own controller's unit-cgroup.json and nothing else: not a path into the run's
+// subfolders, where copies of guest logs live (REVIEW-1607), not run/launch.stdout or a controller it names, not a record in
+// the run folder: the device can write those.
 func TestLimitRecordsReadOnlyTheirOwnNames(t *testing.T) {
 	r := newRunTree(t)
-	put(t, filepath.Join(r.run, "frames-logs", "x.stderr"), `{"controller":"x"}`)
-	put(t, filepath.Join(r.run, "launch.stdout"), `{"controller":"x"}`+"\n")
+	const unit = "ios-linux-app-h85-I-20261211T120000Z-0a0a0a"
+	own := filepath.Join(r.state, "controller-runs", "app-h85-I-20261211T120000Z-0a0a0a")
+	decoy := filepath.Join(r.state, "controller-runs", "app-h85-I-20261211T120000Z-0d0d0d")
+	oom := func(n int) string { return fmt.Sprintf(`{"cgroup":{"files":{"memory.events":"oom_kill %d\n"}}}`, n) }
+	put(t, filepath.Join(r.run, "frames-logs", "x.stderr"), oom(1))
+	put(t, filepath.Join(r.run, "run", "launch.stdout"), `{"controller": "`+decoy+`", "unit": "ios-linux-app-h85-I-20261211T120000Z-0d0d0d"}`+"\n")
+	put(t, filepath.Join(r.run, "unit-cgroup.json"), oom(2))
+	put(t, filepath.Join(decoy, "unit-cgroup.json"), oom(3))
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := openControlDirectory(t.Context(), model.NewHostPath(r.state))
 	if err != nil {
 		t.Fatal(err)
@@ -570,14 +580,24 @@ func TestLimitRecordsReadOnlyTheirOwnNames(t *testing.T) {
 	defer unix.Close(root) //nolint:errcheck // release
 	l := logList{root: root, state: r.state, run: r.run, uid: ownUID()}
 	rc := NewLimitCache().run(r.run)
-	if got := l.record(t.Context(), rc, filepath.Join(r.run, "frames-logs", "x.stderr"), recordLimit, launcherController); got.ctl != "" {
-		t.Fatalf("read a guest log copy: %+v", got)
+	for _, p := range []string{filepath.Join(r.run, "frames-logs", "x.stderr"), filepath.Join(r.run, "unit-cgroup.json"), filepath.Join(decoy, "unit-cgroup.json")} {
+		if rows := l.cgroupRows(t.Context(), rc, p, recordLimit); len(rows) != 0 {
+			t.Fatalf("read %s: %+v", p, rows)
+		}
 	}
 	if l.isFile(filepath.Join(r.run, "frames-logs"), "x.stderr") {
 		t.Fatal("looked at a guest log copy")
 	}
-	if got := l.record(t.Context(), rc, filepath.Join(r.run, "launch.stdout"), recordLimit, launcherController); got.ctl != "x" {
-		t.Fatalf("the run's own record: %+v", got)
+	if got := l.controllerCgroup(unit); got != "" {
+		t.Fatalf("no stop record of its own yet, read %q", got)
+	}
+	put(t, filepath.Join(own, "unit-cgroup.json"), oom(4))
+	got := l.controllerCgroup(unit)
+	if got != filepath.Join(own, "unit-cgroup.json") || len(l.cgroupRows(t.Context(), rc, got, recordLimit)) == 0 {
+		t.Fatalf("the session's own stop record: %q", got)
+	}
+	if res := r.read(t, nil); len(res.Rows) != 0 {
+		t.Fatalf("a run with no unit named took a stop record: %+v", res.Rows)
 	}
 }
 

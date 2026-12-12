@@ -231,22 +231,22 @@ class WishlistRound5(unittest.TestCase):
     def test_current_controller_is_checked_even_with_a_partial_run_record(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            files = root / 'run'
-            files.mkdir()
-            ctl = root / 'worker'
-            ctl.mkdir()
+            unit = 'ios-linux-app-h85-I-20261210T120000Z-00a1b2'
+            ctl = root / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'   # its unit's (SEC-2632 F1); root is the state
+            ctl.mkdir(parents=True)
             app_run = root / 'app'
             app_run.mkdir()
-            (files / 'launch.stdout').write_text(json.dumps({'controller': str(ctl)}) + '\n')
             (ctl / 'completion.json').write_text(json.dumps({'app_run': str(app_run), 'actual_native_exit': 2}))
             expected = 'xct-run.py: error: --late-ui-observer requires --seconds 600'
             (ctl / 'app.stderr').write_text('usage: xct-run.py…\n' + expected + '\ncontroller cleanup\n')
-            result = F._test_launch_blocked({'id': 't1', 'state': 'launching', 'run': str(root)}, 't1', app_run)
-            self.assertIn('runner exited with status 2', result)
-            self.assertIn(expected, result)
-            self.assertNotIn('controller cleanup', result)
-            (ctl / 'app.stderr').unlink()
-            self.assertIn('completion.json', F.launch_controller_done(root))
+            s = {'id': 't1', 'state': 'launching', 'run': str(root), 'unit': unit}
+            with mock.patch.object(F, 'R', root):
+                result = F._test_launch_blocked(s, 't1', app_run)
+                self.assertIn('runner exited with status 2', result)
+                self.assertIn(expected, result)
+                self.assertNotIn('controller cleanup', result)
+                (ctl / 'app.stderr').unlink()
+                self.assertIn('completion.json', F.launch_controller_done(s))
 
     def test_test_watch_detects_a_late_controller_exit_before_the_runner_starts(self):
         import frostline_test as FT

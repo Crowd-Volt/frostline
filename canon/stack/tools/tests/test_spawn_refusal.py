@@ -244,11 +244,11 @@ class ControllerOfTheUnit(Run):
         ):
             if not planted.exists():
                 self.other(planted)
-            self.assertIsNone(FLA._launch_controller(self.rundir, bad), repr(bad))
+            self.assertIsNone(FLA.launch_controller(self.rundir, bad), repr(bad))
             self.assertIsNone(FLA.launch_refused(self.rundir, bad), repr(bad))
             self.assertIsNone(FLA.launch_queued(self.rundir, bad), repr(bad))
         for bad in (None, 7, b"x", ""):
-            self.assertIsNone(FLA._launch_controller(self.rundir, bad))
+            self.assertIsNone(FLA.launch_controller(self.rundir, bad))
 
     def test_no_link_on_the_way_is_followed(self) -> None:
         elsewhere = self.other(self.rundir / "elsewhere" / CONTROLLER)
@@ -285,7 +285,7 @@ class ControllerOfTheUnit(Run):
         )
         with mock.patch.dict(os.environ, {"FROSTLINE_LAUNCH_UNIT": UNIT}):
             unit, name = scope["launch_names"]()
-        found = FLA._launch_controller(self.rundir, unit)
+        found = FLA.launch_controller(self.rundir, unit)
         self.assertEqual(found, (str(self.rundir / "controller-runs" / name), UNIT))
 
 

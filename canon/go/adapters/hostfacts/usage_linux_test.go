@@ -49,35 +49,55 @@ func TestUsageOfALiveDevice(t *testing.T) {
 	}
 }
 
-// TestUsageOfAnEndedDevice: an ended device's row reads the counters its unit's stop hook kept in the controller the launcher
-// named, and only a regular file under the state folder.
+// TestUsageOfAnEndedDevice: an ended device's row reads the counters its unit's stop hook kept in the session's own controller
+// (the one its recorded unit names), and only a regular file under the state folder. A controller run/launch.stdout names, or a
+// record in the run folder, is never read: the device can write those.
 func TestUsageOfAnEndedDevice(t *testing.T) {
 	root := t.TempDir()
 	u := &Usage{State: filepath.Join(root, "state"), UID: ownUID(), cgroup: filepath.Join(root, "cg")}
 	run := filepath.Join(u.State, "runs", "agent-x")
-	ctl := filepath.Join(u.State, "controller-runs", "c1")
-	writeFile(t, filepath.Join(run, "run", "launch.stdout"), "noise\n"+`{"controller": "`+ctl+`", "unit": "u"}`+"\n")
+	ctl := filepath.Join(u.State, "controller-runs", "app-h85-I-20261204T185218Z-1a3517")
+	decoy := filepath.Join(u.State, "controller-runs", "app-h85-I-20261204T185218Z-0d0d0d")
+	writeFile(t, filepath.Join(run, "run", "launch.stdout"), "noise\n"+`{"controller": "`+decoy+`", "unit": "ios-linux-app-h85-I-20261204T185218Z-0d0d0d"}`+"\n")
+	writeFile(t, filepath.Join(decoy, "unit-cgroup.json"), `{"cgroup":{"files":{"cpu.stat":"usage_usec 1\n"}}}`)
+	writeFile(t, filepath.Join(run, "unit-cgroup.json"), `{"cgroup":{"files":{"cpu.stat":"usage_usec 2\n"}}}`)
+	doc := lifecycle.UsageOf{Run: run, Up: 100, Ended: 400, Unit: testUnit}
+	if err := os.MkdirAll(ctl, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if use := u.Device(doc, time.Unix(9_999, 0)); use != nil {
+		t.Fatalf("no stop record of its own yet, read %v", use)
+	}
 	writeFile(t, filepath.Join(ctl, "unit-cgroup.json"),
 		`{"service_result":"success","cgroup":{"unit":"u","files":{"cpu.stat":"usage_usec 52000000\n","memory.peak":"912000000\n","memory.events":"oom_kill 0\n"}}}`)
-	doc := lifecycle.UsageOf{Run: run, Up: 100, Ended: 400, Unit: testUnit}
 	got, err := json.Marshal(u.Device(doc, time.Unix(9_999, 0)))
 	if want := `{"up_s":300,"cpu_s":52,"mem_peak_bytes":912000000,"source":"stopped"}`; err != nil || string(got) != want {
 		t.Fatalf("usage = %s, want %s (an ended device has no current memory)", got, want)
 	}
-	// a controller outside the state folder, or a stop record that is a link, is not read
+	// a stop record that is a link, or a controller that is, is not read
 	outside := filepath.Join(root, "elsewhere")
 	writeFile(t, filepath.Join(outside, "unit-cgroup.json"), `{"cgroup":{"files":{"cpu.stat":"usage_usec 1\n"}}}`)
-	writeFile(t, filepath.Join(run, "run", "launch.stdout"), `{"controller": "`+outside+`"}`+"\n")
-	if use := u.Device(doc, time.Unix(9_999, 0)); use != nil {
-		t.Fatalf("a controller outside the state folder was read: %v", use)
+	if err := os.Remove(filepath.Join(ctl, "unit-cgroup.json")); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "unit-cgroup.json"), filepath.Join(run, "unit-cgroup.json")); err != nil {
+	if err := os.Symlink(filepath.Join(outside, "unit-cgroup.json"), filepath.Join(ctl, "unit-cgroup.json")); err != nil {
 		t.Fatal(err)
 	}
 	if use := u.Device(doc, time.Unix(9_999, 0)); use != nil {
 		t.Fatalf("a linked stop record was read: %v", use)
 	}
-	if use := u.Device(lifecycle.UsageOf{Run: "/etc", Up: 1, Ended: 2}, time.Unix(9, 0)); use != nil {
-		t.Fatalf("a run outside the state folder was read: %v", use)
+	if err := os.RemoveAll(ctl); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, ctl); err != nil {
+		t.Fatal(err)
+	}
+	if use := u.Device(doc, time.Unix(9_999, 0)); use != nil {
+		t.Fatalf("a linked controller was read: %v", use)
+	}
+	for _, unit := range []string{"", "u", "../" + testUnit} {
+		if use := u.Device(lifecycle.UsageOf{Run: run, Up: 1, Ended: 2, Unit: unit}, time.Unix(9, 0)); use != nil {
+			t.Fatalf("unit %q: a stop record was read: %v", unit, use)
+		}
 	}
 }

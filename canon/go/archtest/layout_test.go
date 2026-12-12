@@ -99,7 +99,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/record_key.go":          1423,
 	"cmd/frostline-core/record_session.go":      2349,
 	"cmd/frostline-core/session_store.go":       1294,
-	"cmd/frostline-core/status_handler.go":      1734,
+	"cmd/frostline-core/status_handler.go":      1614,
 	"cmd/frostline-core/tap_linux.go":           17391, // the activity record read beside each settle capture (--expect-change); #2605: its run-record read moved to hostfacts
 	"cmd/frostline-core/tap_locator_linux.go":   9548,
 	"cmd/frostline-core/tap_other.go":           407,

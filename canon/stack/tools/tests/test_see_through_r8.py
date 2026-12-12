@@ -102,17 +102,19 @@ class HelperLine(unittest.TestCase):
         self.assertIn('bound, then gone', ERR.helper_stderr_line(str(self.d), 'DNS-SD socket startup failed'))
 
     def test_up_carries_it_in_the_runner_error(self):
-        run, ctl, app_run = self.d / 'run', self.d / 'ctl', self.d / 'r' / '20261118T000000Z-aaaa'
-        for p in (run / 'run', ctl, app_run):
+        # the session's own controller: self.d is the state root, the unit the session's
+        s = {'unit': 'ios-linux-app-h85-I-20261118T000000Z-00aaaa'}
+        ctl, app_run = self.d / 'controller-runs' / 'app-h85-I-20261118T000000Z-00aaaa', self.d / 'r' / '20261118T000000Z-aaaa'
+        for p in (ctl, app_run):
             p.mkdir(parents=True)
-        (run / 'run' / 'launch.stdout').write_text(json.dumps({'controller': str(ctl)}) + '\n')
+        self.enterContext(mock.patch.object(F, 'R', self.d))
         (ctl / 'app.stderr').write_text('Traceback ...\n')
         (ctl / 'completion.json').write_text(json.dumps({'app_run': str(app_run)}))
         (app_run / 'result.json').write_text(json.dumps({'error': 'RuntimeError(actual private DNS-SD socket startup failed: the daemon '
                                                                   'did not report why; see /x/stderr.log)'}))
-        self.assertNotIn('its own last line', F.launch_controller_done(run))
+        self.assertNotIn('its own last line', F.launch_controller_done(s))
         (app_run / 'dns-sd.stderr').write_text(ARGPARSE)
-        got = F.launch_controller_done(run)
+        got = F.launch_controller_done(s)
         self.assertIn('its own last line: %s: serve.py: error: argument --seconds: invalid choice: 7220' % (app_run / 'dns-sd.stderr'), got)
 
 

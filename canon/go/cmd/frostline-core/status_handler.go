@@ -14,7 +14,7 @@ import (
 type statusDeps struct {
 	session  func(ctx context.Context, device string) (hostfacts.StatusSession, error)
 	liveness func(pid int, id string) status.Liveness
-	limits   func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error)
+	limits   func(ctx context.Context, run, unit string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error)
 	kit      func() *string
 }
 
@@ -24,8 +24,8 @@ func (d statusDeps) Session(ctx context.Context, device string) (ports.StatusSes
 	return d.session(ctx, device)
 }
 func (d statusDeps) Liveness(pid int, id string) status.Liveness { return d.liveness(pid, id) }
-func (d statusDeps) Limits(ctx context.Context, run string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error) {
-	return d.limits(ctx, run, appRun, frames)
+func (d statusDeps) Limits(ctx context.Context, run, unit string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error) {
+	return d.limits(ctx, run, unit, appRun, frames)
 }
 func (d statusDeps) Kit() *string { return d.kit() }
 
@@ -36,9 +36,7 @@ func newStatusDeps(home, state string, sessions hostfacts.SessionBook) statusDep
 	return statusDeps{
 		session:  (&hostfacts.StatusReads{State: state, Sessions: sessions}).ReadStatusSession,
 		liveness: hostfacts.SupervisorLiveness,
-		limits: func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error) {
-			return host.RunLimits(ctx, run, appRun, frames, uid, cache)
-		},
-		kit: func() *string { return hostfacts.KitRelease(home) },
+		limits:   host.RunLimitsOf(uid, cache),
+		kit:      func() *string { return hostfacts.KitRelease(home) },
 	}
 }

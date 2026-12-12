@@ -130,7 +130,7 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual((code, error), (124, 'launch command timed out after 1 s'))
 
     def test_the_kernels_memory_kill_is_read_from_the_unit_or_its_stop_record(self) -> None:
-        unit = 'ios-linux-app-h85-I-x'
+        unit = 'ios-linux-app-h85-I-20261210T120000Z-00a1b2'
         cg = self.root / 'app.slice'
         (cg / f'{unit}.service').mkdir(parents=True)
         session = {'run': str(self.root / 'run-x'), 'id': 'bgcache-1'}
@@ -142,11 +142,11 @@ class CacheFailure(unittest.TestCase):
         (cg / f'{unit}.service' / 'memory.peak').write_text('5799000000\n')
         self.assertEqual(F._bb().oom_kill(session, cg), {'unit': unit, 'kills': 1, 'limit': 5800000000, 'peak': 5799000000})
         # the unit is gone (--collect): the stop hook's record is what is left
-        ctl = self.root / 'ctl'
-        ctl.mkdir()
+        ctl = self.root / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'   # its unit's (SEC-2632 F1)
+        ctl.mkdir(parents=True)
         (ctl / 'unit-cgroup.json').write_text(json.dumps({'cgroup': {'memory': {'oom_kill': 1, 'max': 5, 'peak': 6}}}))
-        (self.root / 'run-x' / 'run' / 'launch.stdout').write_text(f'{{"controller": "{ctl}"}}\n')
-        gone = F._bb().oom_kill(session, self.root / 'none')
+        with mock.patch.dict(F.os.environ, {'FROSTLINE_STATE': str(self.root)}):
+            gone = F._bb().oom_kill(session, self.root / 'none')
         self.assertIsNotNone(gone)
         self.assertEqual((gone or {}).get('kills'), 1)
 

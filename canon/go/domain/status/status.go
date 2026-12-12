@@ -69,6 +69,7 @@ type Session struct {
 	ReadyAt     *float64                   `json:"ready_at"`
 	BoundEnd    *float64                   `json:"bound_end"`
 	Variant     *string                    `json:"variant"`
+	Unit        *string                    `json:"unit"` // the launch unit the supervisor recorded: its controller's stop record
 	DeviceType  *DeviceTypeRecord          `json:"device_type"`
 	TimeScale   *TimeScale                 `json:"time_scale"`
 	Secrets     map[string]json.RawMessage `json:"secrets"`

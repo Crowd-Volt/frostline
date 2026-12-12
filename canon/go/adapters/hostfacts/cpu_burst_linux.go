@@ -1,7 +1,6 @@
 package hostfacts
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,7 +129,7 @@ func (b *CPUBurst) End(uid uint32) {
 // Active reports whether the burst is holding the device's CPUs.
 func (b *CPUBurst) Active() bool { return b.on }
 
-func burstTarget(ctx context.Context, roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (block []int, unit string, err error) {
+func burstTarget(_ context.Context, roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (block []int, unit string, err error) {
 	if read == nil {
 		return nil, "", ErrNoCPUBurst
 	}
@@ -144,11 +143,7 @@ func burstTarget(ctx context.Context, roots burstRoots, session *ControlSession,
 	if json.Unmarshal(raw, &record) != nil || len(record.CPUs) == 0 {
 		return nil, "", ErrNoCPUBurst
 	}
-	launch, err := readLaunchRecord(ctx, session, uid)
-	if err != nil {
-		return nil, "", ErrNoCPUBurst
-	}
-	name, ok := launchUnit(launch)
+	name, ok := ownLaunchUnit(session) // SEC-2668 LOW-1: the session record's unit, never run/launch.stdout's
 	if !ok {
 		return nil, "", ErrNoCPUBurst
 	}
@@ -173,31 +168,32 @@ func readLaunchRecord(ctx context.Context, session *ControlSession, uid uint32) 
 	return readDeviceFile(ctx, session.Endpoint.Root, uid, filepath.Join(session.Run, "run", "launch.stdout"), maxRunRecordBytes)
 }
 
-// launchUnit finds the systemd unit name the runner printed: {"unit": "ios-linux-app-...service"}.
-func launchUnit(launch []byte) (string, bool) {
-	key := []byte(`"unit"`)
-	for rest := launch; ; {
-		i := bytes.Index(rest, key)
-		if i < 0 {
+// ownLaunchUnit is the systemd unit of the session's own launch, as frostline_core.launch_unit has it: the unit
+// the supervisor recorded (ControlSession.Unit), once launch.py made its controller (ownController), with ".service". Never what
+// run/launch.stdout, which the device can write, names.
+func ownLaunchUnit(session *ControlSession) (string, bool) {
+	if _, ok := ownController(session.Endpoint.Root, session.Unit); !ok {
+		return "", false
+	}
+	return session.Unit + ".service", true
+}
+
+// ownController is the controller folder of the launch unit unit under the state folder state, as
+// frostline_launch.launch_controller has it: launch.py makes STATE/controller-runs/app-h85-I-<the unit's suffix> (before
+// systemd-run) from the unit the supervisor recorded, so it is derived from that unit (frostline_unit.NAME in full), never read
+// from run/launch.stdout. A folder and no link on the way, else none.
+func ownController(state, unit string) (string, bool) {
+	if !launchUnitName.MatchString(unit) || !filepath.IsAbs(state) {
+		return "", false
+	}
+	controllers := filepath.Join(state, "controller-runs")
+	ctl := filepath.Join(controllers, "app-h85-I-"+strings.TrimPrefix(unit, launchUnitPrefix))
+	for _, dir := range []string{controllers, ctl} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() { // Lstat: a link is not the folder
 			return "", false
-		}
-		rest = rest[i+len(key):]
-		colon := bytes.IndexByte(rest, ':')
-		if colon < 0 {
-			return "", false
-		}
-		value := bytes.TrimLeft(rest[colon+1:], " \t")
-		if len(value) == 0 || value[0] != '"' {
-			continue
-		}
-		end := bytes.IndexByte(value[1:], '"')
-		if end < 0 {
-			return "", false
-		}
-		if name := string(value[1 : 1+end]); unitRE.MatchString(name) && !strings.Contains(name, "..") {
-			return strings.TrimSuffix(name, ".service") + ".service", true // the runner names it bare, as systemd-run --unit takes it
 		}
 	}
+	return ctl, true
 }
 
 func cpuSetCovers(have *unix.CPUSet, want []int) bool {

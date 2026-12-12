@@ -14,15 +14,18 @@ import (
 )
 
 // launchUnitName is the name the supervisor gives a device's launch unit (frostline_unit.NAME); nothing else is read as one.
-var launchUnitName = regexp.MustCompile(`^ios-linux-app-h85-I-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
+var launchUnitName = regexp.MustCompile(`^` + launchUnitPrefix + `[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
+
+// launchUnitPrefix begins every launch unit's name (frostline_unit.PREFIX).
+const launchUnitPrefix = "ios-linux-app-h85-I-"
 
 // usageFileLimit bounds one cgroup file or stop record read for usage.
 const usageFileLimit = 64 << 10
 
 // Usage reads what one device used of the host, for `device list` (DESIGN-limits-usage C1, C2): a live device's from its launch
 // unit's cgroup now, an ended device's from the counters the unit's stop hook kept (frostline_cgroup.py --stop-post writes
-// unit-cgroup.json before systemd removes the cgroup). It reads only the account's own app units and the controller records the
-// launcher named under the state folder; the caller decides whose rows it asks for (custody).
+// unit-cgroup.json before systemd removes the cgroup). It reads only the account's own app units and the stop records of their
+// own controllers under the state folder; the caller decides whose rows it asks for (custody).
 type Usage struct {
 	State  string
 	cgroup string
@@ -45,7 +48,7 @@ func (u *Usage) Device(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsa
 		files = u.liveFiles(of.Unit)
 		out.Source = "live"
 	} else {
-		files = u.stoppedFiles(of.Run)
+		files = u.stoppedFiles(of.Unit)
 	}
 	if files == nil {
 		return nil
@@ -86,34 +89,27 @@ func (u *Usage) liveFiles(unit string) map[string]string {
 	return out
 }
 
-// stoppedFiles is the `cgroup.files` of the stop record of run (frostline_runs.controller_cgroup_path): the last controller the
-// launcher named in run/launch.stdout, else the run folder itself. Only a regular file under the state folder is read.
-func (u *Usage) stoppedFiles(run string) map[string]string {
-	if run == "" || !u.under(run) {
+// stoppedFiles is the `cgroup.files` of the stop record of the launch unit unit: its own controller's unit-cgroup.json
+// (ownController), as frostline_runs.controller_cgroup_path reads it. Never a controller run/launch.stdout names, nor a record
+// in the run folder: the device can write those. Only a regular file under the state folder.
+func (u *Usage) stoppedFiles(unit string) map[string]string {
+	ctl, ok := ownController(u.State, unit)
+	if !ok || !u.under(ctl) {
 		return nil
 	}
-	var dirs []string
-	for _, rel := range []string{filepath.Join("run", "launch.stdout"), "launch.stdout"} {
-		if ctl := lastController(u.regular(filepath.Join(run, rel), recordLimit)); ctl != "" && u.under(ctl) {
-			dirs = append(dirs, ctl)
-		}
+	b := u.regular(filepath.Join(ctl, "unit-cgroup.json"), usageFileLimit)
+	if b == nil {
+		return nil
 	}
-	for _, dir := range append(dirs, run) {
-		b := u.regular(filepath.Join(dir, "unit-cgroup.json"), usageFileLimit)
-		if b == nil {
-			continue
-		}
-		var rec struct {
-			Cgroup struct {
-				Files map[string]string `json:"files"`
-			} `json:"cgroup"`
-		}
-		if json.Unmarshal(b, &rec) != nil || len(rec.Cgroup.Files) == 0 {
-			return nil
-		}
-		return rec.Cgroup.Files
+	var rec struct {
+		Cgroup struct {
+			Files map[string]string `json:"files"`
+		} `json:"cgroup"`
 	}
-	return nil
+	if json.Unmarshal(b, &rec) != nil || len(rec.Cgroup.Files) == 0 {
+		return nil
+	}
+	return rec.Cgroup.Files
 }
 
 // under says path is inside the state folder.
@@ -129,23 +125,6 @@ func (u *Usage) regular(path string, limit int64) []byte {
 		return nil
 	}
 	return b
-}
-
-// lastController is the controller the last {"controller": ...} line of a launcher's stdout names; "" when none does.
-func lastController(b []byte) string {
-	ctl := ""
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if !strings.HasPrefix(line, `{"controller"`) {
-			continue
-		}
-		var row struct {
-			Controller string `json:"controller"`
-		}
-		if json.Unmarshal([]byte(line), &row) == nil {
-			ctl = row.Controller
-		}
-	}
-	return ctl
 }
 
 // upSeconds is how long the device has been up (live) or was up (ended); -1 when its record does not say.

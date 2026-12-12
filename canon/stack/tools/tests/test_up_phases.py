@@ -12,15 +12,13 @@ from test_wait import F
 class UpPhases(unittest.TestCase):
     def test_own_run_measures_non_overlapping_phases_and_live_cache_admission(self):
         root = Path(scratch_dir(self.addCleanup, prefix='fl-up-phases-'))
-        run = root / 'run'
-        run.mkdir()
-        controller = root / 'controller'
-        controller.mkdir()
-        (run / 'launch.stdout').write_text(json.dumps({'controller': str(controller)}) + '\n')
+        controller = root / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'   # its unit's (SEC-2632 F1); root: the state
+        controller.mkdir(parents=True)
+        self.enterContext(mock.patch.object(F, 'R', root))
         (controller / 'app.stderr').write_text('frostline-preparation {bad json}\n' + ''.join(
             'frostline-preparation ' + json.dumps(dict(stage=stage, elapsed_s=elapsed)) + '\n'
             for stage, elapsed in [('prefix-created', 0.5), ('app-view-ready', 1.25), ('dyld-cache-admitted', 1.4)]))
-        session = dict(t_up=100, run=str(root), ready_at=109, ui=True, boot=dict(
+        session = dict(t_up=100, run=str(root), ready_at=109, ui=True, unit='ios-linux-app-h85-I-20261210T120000Z-00a1b2', boot=dict(
             launch_start=2.0, app_proc=5.0, milestones={'did-finish-launching': 7.0}, first_frame=7.5))
         self.assertEqual(F.up_phase_times(session, root), {
             'prepare_s': 2.0, 'device_boot_s': 2.25, 'install_s': 0.75, 'launch_s': 2.0, 'first_frame_s': 0.5,

@@ -36,8 +36,8 @@ type StatusHost interface {
 	Session(ctx context.Context, device string) (StatusSession, error)
 	// Liveness is the supervisor's /proc entry and the boot's id.
 	Liveness(pid int, id string) status.Liveness
-	// Limits reads the bounds the run hit.
-	Limits(ctx context.Context, run string, appRun, frames model.GuestPath) (RunLimitsResult, error)
+	// Limits reads the bounds the run hit; unit is the launch unit the session record names (its controller's stop record).
+	Limits(ctx context.Context, run, unit string, appRun, frames model.GuestPath) (RunLimitsResult, error)
 	// Kit is the kit's release, nil when it names none.
 	Kit() *string
 }

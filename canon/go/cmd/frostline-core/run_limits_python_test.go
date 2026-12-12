@@ -29,6 +29,9 @@ func writeFile(t *testing.T, path, body string) {
 	}
 }
 
+// fixtureUnit is the launch unit the fixture session's record names.
+const fixtureUnit = "ios-linux-app-h85-I-20261211T120000Z-0a0a0a"
+
 // runFixture is a state folder with a run, its app record and a live device's frames folder.
 func runFixture(t *testing.T) (state, run, app, frames string) {
 	t.Helper()
@@ -49,9 +52,14 @@ func runFixture(t *testing.T) (state, run, app, frames string) {
 	writeFile(t, filepath.Join(frames, "lsd.stderr"), limitLine("guest-confinement-setup", "proc=lsd value=13"))
 	writeFile(t, filepath.Join(frames, "cfprefsd.stderr"), limitLine("ulock-waiter-table", "n=2"))
 	writeFile(t, filepath.Join(app, "result.json"), `{"cgroup":{"files":{"memory.peak":"900","memory.max":"1000","memory.events":"low 0\noom_kill 0\n","pids.peak":4,"pids.max":"max","pids.events":"max 3\n"}}}`)
-	ctl := filepath.Join(state, "controller", "c1")
+	// the session's own controller (of the unit its record names) holds the stop record; a controller launch.stdout names, and a
+	// record in the run folder, are the device's to write and never read
+	ctl := filepath.Join(state, "controller-runs", "app-h85-I-20261211T120000Z-0a0a0a")
 	writeFile(t, filepath.Join(ctl, "unit-cgroup.json"), `{"cgroup":{"files":{"memory.events":"oom_kill 2\n","memory.peak":"5","memory.max":"6"}}}`)
-	writeFile(t, filepath.Join(run, "run", "launch.stdout"), "x\n"+`{"controller": "`+ctl+`"}`+"\n")
+	decoy := filepath.Join(state, "controller-runs", "app-h85-I-20261211T120000Z-0d0d0d")
+	writeFile(t, filepath.Join(decoy, "unit-cgroup.json"), `{"cgroup":{"files":{"memory.events":"oom_kill 9\n","pids.events":"max 9\n"}}}`)
+	writeFile(t, filepath.Join(run, "unit-cgroup.json"), `{"cgroup":{"files":{"memory.events":"oom_kill 8\n","pids.events":"max 8\n"}}}`)
+	writeFile(t, filepath.Join(run, "run", "launch.stdout"), "x\n"+`{"controller": "`+decoy+`"}`+"\n")
 	// a link is never read, whatever it points at: outside the state folder, or a file inside it (as frostline_runs)
 	outside := filepath.Join(t.TempDir(), "secret.log")
 	writeFile(t, outside, limitLine("app-descriptors", "n=5"))
@@ -79,8 +87,8 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 	}
 	state, run, app, frames := runFixture(t)
 	cmd := exec.CommandContext(t.Context(), "python3", "-I", filepath.Join("testdata", "run_limits_oracle.py"), //nolint:gosec // the kit's own oracle
-		filepath.Join("..", "..", "..", "stack", "tools"), run, app, frames)
-	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+		filepath.Join("..", "..", "..", "stack", "tools"), run, app, frames, fixtureUnit)
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "FROSTLINE_STATE="+state)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
@@ -91,7 +99,7 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 	if jerr := json.Unmarshal(raw, &py); jerr != nil {
 		t.Fatal(jerr)
 	}
-	res, err := hostfacts.Host{State: state}.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)
+	res, err := hostfacts.Host{State: state}.RunLimits(t.Context(), run, fixtureUnit, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)
 	if err != nil || res.Partial {
 		t.Fatal(err, res.Partial)
 	}
@@ -111,8 +119,15 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 		t.Fatalf("no hit reported: %d %v", hits, note)
 	}
 	probe := false
+	stop := map[string]bool{} // the stop record's rows: the session's own controller's, never the decoy's or the run folder's
 	for _, e := range got {
 		probe = probe || e.Name == "view-service-hid-slots" && e.Hit
+		if e.Log != nil && *e.Log == "unit-cgroup.json" {
+			stop[e.Name] = true
+		}
+	}
+	if !stop["unit-memory"] || stop["unit-pids"] {
+		t.Fatalf("the stop record read is not the session's own: %v", asJSON(t, got))
 	}
 	if !probe {
 		t.Fatalf("the hit before 108 KiB of log is lost: %v", names)
@@ -132,7 +147,7 @@ func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
 	t.Parallel()
 	state, run, app, frames := runFixture(t)
 	h := hostfacts.Host{State: filepath.Join(state, "runs")} // the app record and frames are now outside it
-	res, err := h.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)
+	res, err := h.RunLimits(t.Context(), run, fixtureUnit, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +162,11 @@ func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
 	if lerr := os.Symlink("prefix", linked); lerr != nil {
 		t.Fatal(lerr)
 	}
-	res, err = hostfacts.Host{State: state}.RunLimits(t.Context(), "", model.GuestPath{}, model.NewGuestPath(filepath.Join(linked, "frames")), ownUID(), nil)
+	res, err = hostfacts.Host{State: state}.RunLimits(t.Context(), "", "", model.GuestPath{}, model.NewGuestPath(filepath.Join(linked, "frames")), ownUID(), nil)
 	if err != nil || len(res.Rows) != 0 {
 		t.Fatalf("read through a linked folder: %v %v", res.Rows, err)
 	}
-	if _, err := (hostfacts.Host{State: "relative"}).RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil); err == nil {
+	if _, err := (hostfacts.Host{State: "relative"}).RunLimits(t.Context(), run, fixtureUnit, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil); err == nil {
 		t.Fatal("a relative state folder was accepted")
 	}
 }

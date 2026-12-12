@@ -27,7 +27,7 @@ import (
 // The bounds of frostline_runs.limit_log_files, and the core's own (REVIEW-1595 B1-B5, r3 S2 S3).
 const (
 	limitScanFiles   = 96
-	recordLimit      = 4 << 20 // launch.stdout and unit-cgroup.json, which the host writes
+	recordLimit      = 4 << 20 // a controller's unit-cgroup.json, which the host writes
 	guestRecordLimit = 1 << 20 // result.json, in the guest-writable app record (a real one is about 17 KiB)
 	entryCost        = 256     // cache bytes counted for one log's or record's entry, besides its rows
 	rowCost          = 256     // cache bytes counted for one row, besides its text: a Row, its four numbers, append slack
@@ -83,7 +83,6 @@ type fileCache struct {
 }
 
 type record struct {
-	ctl  string
 	rows []limits.Row
 	sum  [sha256.Size]byte // of the bytes it was decoded from
 }
@@ -150,19 +149,19 @@ func (rc *runCache) cost() int64 {
 		}
 	}
 	for _, m := range rc.records {
-		n += int64(len(m.rows))*rowCost + int64(len(m.ctl))
+		n += int64(len(m.rows)) * rowCost
 	}
 	return n
 }
 
 // RunLimits reads the limit rows of a run as frostline_runs.run_limits does: the limit lines of the run's logs (the app
 // record, the launcher's log and the device's service logs), then the unit cgroup rows of the app record's result.json
-// and the controller's unit-cgroup.json. Every log and folder is read through adapters/guest (ruling 36): pinned beneath
+// and the session's own controller's unit-cgroup.json (unit: the launch unit the session record names). Every log and folder is read through adapters/guest (ruling 36): pinned beneath
 // the state folder with no link on the way, regular files with one link owned by uid, within one budget per call. The
 // run's own logs (the files the host writes directly in the run folder) are listed, opened, read and parsed first, with
 // the whole budget; the guest's (the app record, the run's subfolders, the service logs) get what is left. With a
 // cache, each log is read from where the last call stopped.
-func (h Host) RunLimits(ctx context.Context, run string, appRun, frames model.GuestPath, uid uint32,
+func (h Host) RunLimits(ctx context.Context, run, unit string, appRun, frames model.GuestPath, uid uint32,
 	cache *LimitCache,
 ) (RunLimitsResult, error) {
 	if !filepath.IsAbs(h.State) || filepath.Clean(h.State) != h.State || h.State == "/" {
@@ -229,12 +228,19 @@ func (h Host) RunLimits(ctx context.Context, run string, appRun, frames model.Gu
 	r.forget()
 	rows := append(assemble(rc, r.files, bd.rowsMax), recordRows...)
 	l := logList{root: root, state: h.State, run: run, uid: uid}
-	if ctl := l.controllerCgroup(ctx, rc, run); ctl != "" {
+	if ctl := l.controllerCgroup(unit); ctl != "" {
 		rows = append(rows, l.cgroupRows(ctx, rc, ctl, recordLimit)...)
 	}
 	rc.bytes.Store(rc.cost())
 	cache.settle(run)
 	return RunLimitsResult{Rows: rows, Partial: host.Short(), GuestPartial: host.Short() || gb.Short()}, nil
+}
+
+// RunLimitsOf is RunLimits for the account uid with cache, as the status verb's Limits port asks it.
+func (h Host) RunLimitsOf(uid uint32, cache *LimitCache) func(ctx context.Context, run, unit string, appRun, frames model.GuestPath) (RunLimitsResult, error) {
+	return func(ctx context.Context, run, unit string, appRun, frames model.GuestPath) (RunLimitsResult, error) {
+		return h.RunLimits(ctx, run, unit, appRun, frames, uid, cache)
+	}
 }
 
 // runRead is one call's read of a run.
@@ -625,29 +631,20 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 	return slices.ContainsFunc(prefixes, func(x string) bool { return strings.HasPrefix(s, x) })
 }
 
-// logList reads the host's own records of a run (the launcher's stdout and the controller's unit-cgroup.json) beneath
-// the pinned state folder: host-written files, not guest data. It opens those records and nothing else (REVIEW-1607:
-// a string path could reach a guest log in the run's subfolders).
+// logList reads the host's own record of a run (its own controller's unit-cgroup.json) beneath the pinned state folder:
+// a host-written file, not guest data. It opens that record and nothing else (REVIEW-1607: a string path could reach a
+// guest log in the run's subfolders).
 type logList struct {
 	state string
 	run   string // the run folder
-	ctl   string // the controller folder the launcher named, once read
+	ctl   string // the session's own controller folder, once found
 	root  int
 	uid   uint32 // the host user, whose run and controller folders these are
 }
 
-// allowed says whether p is one of the run's host records: its launcher stdout (run/launch.stdout or launch.stdout),
-// its own unit-cgroup.json, or the named controller's.
+// allowed says whether p is the run's host record: its own controller's unit-cgroup.json.
 func (l *logList) allowed(p string) bool {
-	switch {
-	case l.run == "":
-		return false
-	case p == filepath.Join(l.run, "run", "launch.stdout"), p == filepath.Join(l.run, "launch.stdout"),
-		p == filepath.Join(l.run, "unit-cgroup.json"):
-		return true
-	default:
-		return l.ctl != "" && p == filepath.Join(l.ctl, "unit-cgroup.json")
-	}
+	return l.run != "" && l.ctl != "" && p == filepath.Join(l.ctl, "unit-cgroup.json")
 }
 
 // rel is p relative to the state folder, or an error when p is not beneath it.
@@ -728,41 +725,17 @@ func (l *logList) cgroupRows(ctx context.Context, rc *runCache, p string, limit 
 	}).rows
 }
 
-// controllerCgroup is frostline_runs.controller_cgroup_path: the installed controller's unit-cgroup.json the launcher
-// named (the last {"controller": ...} line of its stdout), else the run's own; "" when neither is a regular file.
-func (l *logList) controllerCgroup(ctx context.Context, rc *runCache, run string) string {
-	if run == "" {
+// controllerCgroup is frostline_runs.controller_cgroup_path: the unit-cgroup.json of the session's own controller (ownController
+// of unit, the launch unit the session record names), "" when it is not a regular file. Never a controller run/launch.stdout
+// names, nor one in the run folder: the device can write those.
+func (l *logList) controllerCgroup(unit string) string {
+	ctl, ok := ownController(l.state, unit)
+	if !ok || l.run == "" {
 		return ""
 	}
-	for _, rel := range []string{filepath.Join("run", "launch.stdout"), "launch.stdout"} {
-		ctl := l.record(ctx, rc, filepath.Join(run, rel), recordLimit, launcherController).ctl
-		if ctl != "" {
-			l.ctl = filepath.Clean(ctl)
-		}
-		if ctl != "" && l.isFile(ctl, "unit-cgroup.json") {
-			return filepath.Join(ctl, "unit-cgroup.json")
-		}
+	l.ctl = ctl
+	if !l.isFile(ctl, "unit-cgroup.json") {
+		return ""
 	}
-	if l.isFile(run, "unit-cgroup.json") {
-		return filepath.Join(run, "unit-cgroup.json")
-	}
-	return ""
-}
-
-// launcherController is the controller the last {"controller": ...} line of a launcher's stdout names; "" when any
-// such line is not JSON (Python reads every such line or none).
-func launcherController(b []byte) record {
-	var ctl string
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if !strings.HasPrefix(line, `{"controller"`) {
-			continue
-		}
-		var row map[string]json.RawMessage
-		if json.Unmarshal([]byte(line), &row) != nil {
-			return record{}
-		}
-		ctl = ""
-		_ = json.Unmarshal(row["controller"], &ctl)
-	}
-	return record{ctl: ctl}
+	return filepath.Join(ctl, "unit-cgroup.json")
 }

@@ -37,7 +37,7 @@ func (f fakeHost) Liveness(pid int, id string) status.Liveness {
 	}
 	return f.liveness(pid, id)
 }
-func (f fakeHost) Limits(ctx context.Context, run string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error) {
+func (f fakeHost) Limits(ctx context.Context, run, _ string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error) {
 	if f.limits == nil {
 		return ports.RunLimitsResult{}, errors.New("no limits")
 	}

@@ -396,15 +396,59 @@ func TestAnAppThatDiedUnderItsRunnerIsGone(t *testing.T) {
 		t.Fatal("a process outside the runner was taken for the app")
 	}
 	f.session.RunShPID = int64(os.Getpid())
-	launch := filepath.Join(f.run, "run")
-	if err := os.Mkdir(launch, 0o700); err != nil {
-		t.Fatal(err)
+	f.session.Unit = exitUnit
+	if _, gone = ReadAppExit(t.Context(), &f.session); !gone {
+		t.Fatal("before launch.py made the controller the session's unit is not yet the launch's: the runner decides")
 	}
-	if err := os.WriteFile(filepath.Join(launch, "launch.stdout"), []byte("{\"unit\": \"ios-linux-app-x.service\"}\n"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(f.state, "controller-runs", exitController), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, gone = ReadAppExit(t.Context(), &f.session); gone {
 		t.Fatal("a process outside the launch's unit was taken for the app")
+	}
+}
+
+const (
+	exitUnit       = "ios-linux-app-h85-I-20261211T000000Z-0e0e0e"
+	exitController = "app-h85-I-20261211T000000Z-0e0e0e"
+)
+
+// SEC-2668 LOW-1: the launch unit the app's exit is judged by is the session record's, never one run/launch.stdout (the device
+// can write it) names.
+func TestAnAppsExitIsJudgedByTheSessionRecordsUnit(t *testing.T) {
+	f := exitFixture(t, exitedApp(t))
+	pid := appPID(t, f)
+	f.session.AppExit = `{"pid": ` + strconv.Itoa(pid) + `, "exit_status": 3, "verified": true}`
+	f.session.RunShPID = int64(os.Getpid())
+	groups, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
+	if err != nil {
+		t.Skip(err)
+	}
+	line := strings.TrimSpace(string(groups))
+	if err := os.MkdirAll(filepath.Join(f.run, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	forge := func(t *testing.T, unit string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.run, "run", "launch.stdout"), []byte(`{"unit": "`+unit+`"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a launch with no unit of its own (no controller): a record naming some unit does not take the runner's word away
+	forge(t, "ios-linux-app-x")
+	if _, gone := ReadAppExit(t.Context(), &f.session); !gone {
+		t.Fatal("a forged launch record made the app below its runner not the app")
+	}
+	// the session's own unit, made: a record naming the unit the zombie is in does not put it inside the launch
+	f.session.Unit = exitUnit
+	if err := os.MkdirAll(filepath.Join(f.state, "controller-runs", exitController), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if own := line[strings.LastIndex(line, "/")+1:]; strings.HasSuffix(own, ".service") {
+		forge(t, strings.TrimSuffix(own, ".service"))
+	}
+	if _, gone := ReadAppExit(t.Context(), &f.session); gone {
+		t.Fatal("a forged launch record put a process outside the session's unit inside it")
 	}
 }
 

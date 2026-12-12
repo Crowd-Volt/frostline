@@ -82,8 +82,8 @@ func newBurstFixture(t *testing.T) *burstFixture {
 	if err := os.MkdirAll(filepath.Join(run, "run"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	launch := fmt.Sprintf(`{"unit": %q, "other": 1}`+"\n", burstUnit)
-	if err := os.WriteFile(filepath.Join(run, "run", "launch.stdout"), []byte(launch), 0o600); err != nil {
+	// launch.py made the launch's controller (before systemd-run): the session record's unit is the launch's from then on
+	if err := os.MkdirAll(filepath.Join(state, "controller-runs", "app-h85-I-20261125T000000Z-abcdef"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return &burstFixture{doc: []byte(fmt.Sprintf(`{"id":"d","cpus":[%d]}`, first)), run: run, state: state, pid: child.Process.Pid, uid: uid, host: host, first: first, second: second, roots: burstRoots{cgroup: root, proc: "/proc", optIn: optIn, optInOwner: uid}}
@@ -97,7 +97,7 @@ func (f *burstFixture) read() ([]byte, bool, error) { return f.doc, f.doc != nil
 
 // control is the session record the host read for the fixture's device.
 func (f *burstFixture) control() *ControlSession {
-	return &ControlSession{Run: f.run, Endpoint: ControlEndpoint{Root: f.state, UID: f.uid}}
+	return &ControlSession{Run: f.run, Unit: strings.TrimSuffix(burstUnit, ".service"), Endpoint: ControlEndpoint{Root: f.state, UID: f.uid}}
 }
 
 func (f *burstFixture) affinity(t *testing.T) unix.CPUSet {
@@ -161,9 +161,9 @@ func TestCPUBurstIsOffWhenThereIsNothingToWiden(t *testing.T) {
 			}
 			f.setDoc([]byte(`{"id":"d","cpus":` + all + `]}`))
 		},
-		"no launch record": func(t *testing.T, f *burstFixture) {
+		"no controller yet": func(t *testing.T, f *burstFixture) {
 			t.Helper()
-			if err := os.Remove(filepath.Join(f.run, "run", "launch.stdout")); err != nil {
+			if err := os.Remove(filepath.Join(f.state, "controller-runs", "app-h85-I-20261125T000000Z-abcdef")); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -208,18 +208,45 @@ func TestCPUBurstOffSwitch(t *testing.T) {
 	}
 }
 
-func TestLaunchUnit(t *testing.T) {
-	good := `noise "unit": 5 {"x": 1, "unit": "ios-linux-app-h85-I-20261125T1Z-a.service", "y": 2}`
-	if name, ok := launchUnit([]byte(good)); !ok || name != "ios-linux-app-h85-I-20261125T1Z-a.service" {
-		t.Fatalf("launchUnit = %q, %v", name, ok)
+func TestOwnLaunchUnit(t *testing.T) {
+	state := t.TempDir()
+	const unit = "ios-linux-app-h85-I-20261203T231753Z-390fda"
+	session := &ControlSession{Unit: unit, Endpoint: ControlEndpoint{Root: state}}
+	if name, ok := ownLaunchUnit(session); ok {
+		t.Fatalf("before launch.py made the controller: %q", name)
 	}
-	if name, ok := launchUnit([]byte(`{"unit": "ios-linux-app-h85-I-20261203T231753Z-390fda"}`)); !ok || name != "ios-linux-app-h85-I-20261203T231753Z-390fda.service" {
-		t.Fatalf("a bare unit name (as the runner writes it) = %q, %v", name, ok)
+	ctl := filepath.Join(state, "controller-runs", "app-h85-I-20261203T231753Z-390fda")
+	if err := os.MkdirAll(ctl, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	for _, bad := range []string{``, `{"unit": "../../etc/passwd"}`, `{"unit": "ios-linux-app-..a"}`, `{"unit": "other.service"}`, `{"unit": 7}`, `{"unit": "ios-linux-app-x`} {
-		if name, ok := launchUnit([]byte(bad)); ok {
-			t.Fatalf("launchUnit(%q) = %q, want none", bad, name)
+	if name, ok := ownLaunchUnit(session); !ok || name != unit+".service" {
+		t.Fatalf("ownLaunchUnit = %q, %v", name, ok)
+	}
+	for _, bad := range []string{"", unit + ".service", "ios-linux-app-x", "ios-linux-app-h85-I-20261203T231753Z-390fda/..", "other"} {
+		if name, ok := ownLaunchUnit(&ControlSession{Unit: bad, Endpoint: ControlEndpoint{Root: state}}); ok {
+			t.Fatalf("ownLaunchUnit(%q) = %q, want none", bad, name)
 		}
+	}
+	if name, ok := ownLaunchUnit(&ControlSession{Unit: unit, Endpoint: ControlEndpoint{Root: "rel"}}); ok {
+		t.Fatalf("a relative state root: %q", name)
+	}
+	// a link at the controller, or at controller-runs, is not the launch's folder
+	decoy := t.TempDir()
+	if err := os.Remove(ctl); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(decoy, ctl); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := ownLaunchUnit(session); ok {
+		t.Fatalf("a link at the controller: %q", name)
+	}
+	linked := t.TempDir()
+	if err := os.Symlink(filepath.Join(state, "controller-runs"), filepath.Join(linked, "controller-runs")); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := ownLaunchUnit(&ControlSession{Unit: unit, Endpoint: ControlEndpoint{Root: linked}}); ok {
+		t.Fatalf("a link at controller-runs: %q", name)
 	}
 }
 
@@ -339,51 +366,54 @@ func TestCPUBurstEndFallsBackToTheBlockItStartedWith(t *testing.T) {
 	}
 }
 
-func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
-	t.Run("a FIFO in place of the record does not hang", func(t *testing.T) {
+// SEC-2668 LOW-1: the hold widens the unit the session record names, never one run/launch.stdout (the device can write it)
+// names, and does not read that file at all.
+func TestCPUBurstTakesItsUnitFromTheSessionRecord(t *testing.T) {
+	t.Run("a forged launch record names another unit", func(t *testing.T) {
 		f := newBurstFixture(t)
-		path := filepath.Join(f.run, "run", "launch.stdout")
-		if err := os.Remove(path); err != nil {
+		const decoy = "ios-linux-app-h85-I-20261125T000000Z-decoy0"
+		app := filepath.Join(f.roots.cgroup, "user.slice", fmt.Sprintf("user-%d.slice", f.uid), fmt.Sprintf("user@%d.service", f.uid), "app.slice")
+		if err := os.Rename(filepath.Join(app, burstUnit), filepath.Join(app, decoy+".service")); err != nil {
 			t.Fatal(err)
 		}
-		if err := unix.Mkfifo(path, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(f.run, "run", "launch.stdout"), []byte(fmt.Sprintf(`{"unit": %q}`+"\n", decoy)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := f.affinity(t)
+		burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read)
+		if !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
+			t.Fatalf("burst = %v, %v; the forged record's unit was widened", burst.Active(), err)
+		}
+		if got := f.affinity(t); got != before {
+			t.Fatalf("affinity changed to %v", got)
+		}
+	})
+	t.Run("no launch record, or a FIFO in its place, is not read", func(t *testing.T) {
+		f := newBurstFixture(t)
+		if err := unix.Mkfifo(filepath.Join(f.run, "run", "launch.stdout"), 0o600); err != nil {
 			t.Skip(err)
 		}
 		done := make(chan error, 1)
-		go func() { _, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read); done <- err }()
+		go func() {
+			burst, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read)
+			burst.End(f.uid)
+			done <- err
+		}()
 		select {
 		case err := <-done:
-			if !errors.Is(err, ErrNoCPUBurst) {
-				t.Fatalf("err = %v, want no burst", err)
+			if err != nil {
+				t.Fatalf("err = %v, want the session's own unit widened", err)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("a FIFO in the run folder hung the tap")
 		}
 	})
-	t.Run("a run outside the host runs folder is refused", func(t *testing.T) {
+	t.Run("the cgroup of another user is not reached", func(t *testing.T) {
 		f := newBurstFixture(t)
 		session := f.control()
-		session.Run = filepath.Join(f.state, "elsewhere", "run-1")
-		if _, err := beginCPUBurst(t.Context(), f.roots, session, f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
-			t.Fatalf("a run outside runs was read: %v", err)
-		}
-	})
-	t.Run("a record of another user is refused", func(t *testing.T) {
-		f := newBurstFixture(t)
-		session := f.control()
-		session.Endpoint.UID = f.uid + 1 // the host user is someone else: the files are not theirs
+		session.Endpoint.UID = f.uid + 1
 		if _, err := beginCPUBurst(t.Context(), f.roots, session, f.uid+1, f.read); !errors.Is(err, ErrNoCPUBurst) {
-			t.Fatalf("a record of another user was read: %v", err)
-		}
-	})
-	t.Run("an oversized record is refused", func(t *testing.T) {
-		f := newBurstFixture(t)
-		big := strings.Repeat("x", maxRunRecordBytes+1)
-		if err := os.WriteFile(filepath.Join(f.run, "run", "launch.stdout"), []byte(big), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := beginCPUBurst(t.Context(), f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
-			t.Fatalf("an oversized record was read: %v", err)
+			t.Fatalf("another user's unit was widened: %v", err)
 		}
 	})
 }

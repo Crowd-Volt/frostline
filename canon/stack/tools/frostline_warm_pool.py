@@ -322,7 +322,7 @@ def _supervise_standby(
                 fl._claim_bound_check(current, stop_file, update)
                 if stop_file.exists():
                     return False
-            done = fl.launch_controller_done(Path(s["run"]))
+            done = fl.launch_controller_done(s)
             # an expired standby is stopped 2 s after its marker (the runner itself lives on until its DNS-SD bound)
             if done is not None or (expired is not None and time.time() - expired > 2):
                 if (
@@ -486,7 +486,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             )
         run = Path(s["run"])
         if (
-            fl.launch_controller_done(run) is not None
+            fl.launch_controller_done(s) is not None
         ):  # its launch ended; a request would be answered by the timeout
             raise fl.Fail(
                 "no-session",

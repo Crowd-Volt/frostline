@@ -12,7 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/adapters/guest"
-	"frostline/domain/model"
 )
 
 // #2605: every reader of a run's launch.stdout (a file the device can write) reads it by readDeviceFile's rules. Each reader
@@ -36,21 +35,7 @@ func launchReaders() []launchReader {
 			on, _ := WebGLApps{State: state, UID: uid}.LaunchWebGL(run)
 			return on
 		}},
-		{name: "Usage.stoppedFiles", limit: recordLimit, read: func(_ *testing.T, state, run string, uid uint32) bool {
-			return (&Usage{State: state, UID: uid}).stoppedFiles(run) != nil
-		}},
-		{name: "logList.record", limit: recordLimit, read: logListReads},
 	}
-}
-
-func logListReads(t *testing.T, state, run string, uid uint32) bool {
-	root, err := openControlDirectory(t.Context(), model.NewHostPath(state))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(root) //nolint:errcheck // release
-	l := logList{root: root, state: state, run: run, uid: uid}
-	return l.record(t.Context(), NewLimitCache().run(run), filepath.Join(run, "run", "launch.stdout"), recordLimit, launcherController).ctl != ""
 }
 
 // launchText is a launcher's stdout every reader takes something from: the WebGL line, a unit and the controller ctl.

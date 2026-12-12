@@ -1155,7 +1155,7 @@ def test_args(argv: list[str]) -> argparse.Namespace:
 
 def check_test_tree(fl: ModuleType | SimpleNamespace, session: Mapping[str, str], tree: tuple[str, str]) -> None:
     expected, controller = tree
-    if session.get('id') != expected or fl.launch_controller(session.get('run')) != Path(controller):
+    if session.get('id') != expected or fl.launch_controller(session) != Path(controller):
         raise ExecError(EXIT_EXEC, 'the requested headless XCTest device generation is no longer ready')
 
 
@@ -1163,7 +1163,7 @@ def in_launch_tree(command: list[str], session: dict, fl: ModuleType | SimpleNam
     """Run COMMAND, a fixed headless command of this kit, in the launch tree of SESSION's device. -> its exit status."""
     from frostline_tree import headless
 
-    controller = fl.launch_controller(session.get('run'))
+    controller = fl.launch_controller(session)
     if controller is None:
         raise ExecError(EXIT_EXEC, 'a headless run needs an installed launch controller')
     code, message = headless(fl.R, controller, session, command, fl.DEVICE)
