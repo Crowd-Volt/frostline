@@ -1,0 +1,443 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 9 Dec 2026 00:08:01 +0000
+Subject: [PATCH] feat(indium): vertex step rates other than 1 and the Constant
+ step function
+
+What: a vertex buffer layout of the Constant step function (and a per-instance
+rate of 0) is an instance-rate binding of stride 0, so every vertex and
+instance reads element 0, with any base instance and with no device feature.
+PerInstance at rate N is an instance-rate binding of divisor N
+(VK_EXT_vertex_attribute_divisor, only vertexAttributeInstanceRateDivisor
+enabled, up to maxVertexAttribDivisor; past it, or without the extension, every
+instance steps, logged once). PerVertex takes no rate. Only the patch step
+functions (tessellation) are still refused.
+
+Why: pipeline creation threw "TODO: support step rates other than 1" for any
+other rate, including Constant's 0, and "TODO: support step functions other
+than per-vertex and per-instance", so an engine that binds a default attribute
+as Constant or instances at a rate got no pipeline state.
+
+Evidence: test/vertex-step-rates draws four instanced strips whose colour is a
+per-instance attribute over a buffer of four colours. On lavapipe, rate 1
+gives one colour per instance before and after; rate 2 (red red green green),
+rate 3 (red red red green), rate 2 with base instance 1 (element 1 + (i - 1) / 2,
+as in Metal), Constant (red x4) and Constant with base instance 1 threw before
+and give those colours after.
+
+Origin: idea from metal2vulkan (Anees Iqbal),
+https://github.com/x86sim/metal2vulkan/commit/ad09d7496 and
+https://github.com/x86sim/metal2vulkan/commit/8ce0bf3df (the stride-0 binding
+for the constant step). Re-implemented; no code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/indium/device.private.hpp    |   3 +
+ src/indium/device.cpp                        |  30 +++++
+ src/indium/render-pipeline.cpp               |  32 ++++-
+ test/CMakeLists.txt                          |   1 +
+ test/vertex-step-rates/CMakeLists.txt        |  21 +++
+ test/vertex-step-rates/color.frag.spvasm     |  24 ++++
+ test/vertex-step-rates/strips.vert.spvasm    |  45 +++++++
+ test/vertex-step-rates/vertex-step-rates.cpp | 129 +++++++++++++++++++
+ 8 files changed, 280 insertions(+), 5 deletions(-)
+ create mode 100644 test/vertex-step-rates/CMakeLists.txt
+ create mode 100644 test/vertex-step-rates/color.frag.spvasm
+ create mode 100644 test/vertex-step-rates/strips.vert.spvasm
+ create mode 100644 test/vertex-step-rates/vertex-step-rates.cpp
+
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index 1bba07e..daf62cd 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -80,6 +80,7 @@ namespace Indium {
+ 		bool _nullDescriptor = false;
+ 		bool _rasterizationOrderAccess = false;
+ 		bool _dynamicPolygonMode = false;
++		uint32_t _maxVertexAttribDivisor = 1;
+ 		bool _occlusionQueryPrecise = false;
+ 		std::mutex _visibilityResolveMutex;
+ 		std::shared_ptr<ComputePipelineState> _visibilityResolve;
+@@ -177,6 +178,8 @@ namespace Indium {
+ 		bool rasterizationOrderAccessEnabled() const { return _rasterizationOrderAccess; }
+ 		// render pipelines take the polygon mode as dynamic state (Metal's triangle fill mode, set per encoder)
+ 		bool dynamicPolygonModeEnabled() const { return _dynamicPolygonMode; }
++		// the largest instance-rate vertex divisor (Metal's per-instance step rate); 1 without VK_EXT_vertex_attribute_divisor
++		uint32_t maxVertexAttribDivisor() const { return _maxVertexAttribDivisor; }
+ 		bool occlusionQueryPrecise() const { ensureLogicalDevice(); return _occlusionQueryPrecise; }
+ 		// the kernel of visibility-resolve.ll, made on first use
+ 		std::shared_ptr<ComputePipelineState> visibilityResolvePipeline();
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 8422375..6a31a3d 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -398,6 +398,29 @@ Indium::PrivateDevice::PrivateDevice(VkPhysicalDevice physicalDevice):
+ 		}
+ 	}
+ 
++	// Metal's per-instance step rate N is an instance-rate binding of divisor N (VK_EXT_vertex_attribute_divisor; only
++	// vertexAttributeInstanceRateDivisor is enabled: the Constant step function is a binding of stride 0)
++	if (std::any_of(extProps.begin(), extProps.end(), [](const VkExtensionProperties& prop) {
++		return strcmp(prop.extensionName, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) == 0;
++	})) {
++		VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT divisor {};
++		divisor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT;
++		VkPhysicalDeviceFeatures2 query {};
++		query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++		query.pNext = &divisor;
++		DynamicVK::vkGetPhysicalDeviceFeatures2(_physicalDevice, &query);
++		VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT limits {};
++		limits.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT;
++		VkPhysicalDeviceProperties2 properties {};
++		properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++		properties.pNext = &limits;
++		DynamicVK::vkGetPhysicalDeviceProperties2(_physicalDevice, &properties);
++		if (divisor.vertexAttributeInstanceRateDivisor && limits.maxVertexAttribDivisor > 1) {
++			_enabledExtensions.push_back(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
++			_maxVertexAttribDivisor = limits.maxVertexAttribDivisor;
++		}
++	}
++
+ 	_features = indiumFeatures;
+ };
+ 
+@@ -476,6 +499,13 @@ void Indium::PrivateDevice::createLogicalDevice() {
+ 		state3.pNext = features13.pNext;
+ 		features13.pNext = &state3;
+ 	}
++	VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT divisor {};
++	if (_maxVertexAttribDivisor > 1) {
++		divisor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT;
++		divisor.vertexAttributeInstanceRateDivisor = VK_TRUE;
++		divisor.pNext = features13.pNext;
++		features13.pNext = &divisor;
++	}
+ 
+ 	VkDeviceCreateInfo deviceCreateInfo {};
+ 	deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+diff --git a/src/indium/render-pipeline.cpp b/src/indium/render-pipeline.cpp
+index ba260a2..78bce79 100644
+--- a/src/indium/render-pipeline.cpp
++++ b/src/indium/render-pipeline.cpp
+@@ -4,6 +4,8 @@
+ #include <indium/types.private.hpp>
+ #include <indium/dynamic-vk.hpp>
+ 
++#include <atomic>
++#include <cstdio>
+ #include <stdexcept>
+ #include <string>
+ #include <unordered_map>
+@@ -122,6 +124,7 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 
+ 	std::vector<VkVertexInputBindingDescription> vertexBindingDescs;
+ 	std::vector<VkVertexInputAttributeDescription> vertexAttrDescs;
++	std::vector<VkVertexInputBindingDivisorDescriptionEXT> vertexDivisorDescs;
+ 
+ 	if (_vertexDescriptor) {
+ 		const auto& desc = *_vertexDescriptor;
+@@ -133,11 +136,8 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 		for (const auto& [index, layout]: desc.layouts) {
+ 			VkVertexInputBindingDescription bindingDesc {};
+ 
+-			if (layout.stepRate != 1) {
+-				throw std::runtime_error("TODO: support step rates other than 1");
+-			}
+-			if (layout.stepFunction != VertexStepFunction::PerVertex && layout.stepFunction != VertexStepFunction::PerInstance) {
+-				throw std::runtime_error("TODO: support step functions other than per-vertex and per-instance");
++			if (layout.stepFunction != VertexStepFunction::PerVertex && layout.stepFunction != VertexStepFunction::PerInstance && layout.stepFunction != VertexStepFunction::Constant) {
++				throw std::runtime_error("TODO: support the patch step functions (tessellation)");
+ 			}
+ 
+ 			auto vulkanIndex = currIndex;
+@@ -147,6 +147,21 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 			bindingDesc.binding = vulkanIndex;
+ 			bindingDesc.stride = layout.stride;
+ 			bindingDesc.inputRate = (layout.stepFunction == VertexStepFunction::PerVertex) ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE;
++			// Metal's step rate: PerVertex takes no rate; Constant (and a per-instance rate of 0) reads element 0 for every vertex
++			// and instance, which a binding of stride 0 does with any base instance and needs no feature; PerInstance at rate N
++			// gives N instances each element, Vulkan's instance divisor N
++			if (layout.stepFunction == VertexStepFunction::Constant || (layout.stepFunction == VertexStepFunction::PerInstance && layout.stepRate == 0)) {
++				bindingDesc.stride = 0;
++			} else if (layout.stepFunction == VertexStepFunction::PerInstance && layout.stepRate != 1) {
++				if (layout.stepRate <= _privateDevice->maxVertexAttribDivisor()) {
++					vertexDivisorDescs.push_back(VkVertexInputBindingDivisorDescriptionEXT { static_cast<uint32_t>(vulkanIndex), static_cast<uint32_t>(layout.stepRate) });
++				} else {
++					static std::atomic<bool> logged { false };
++					if (!logged.exchange(true)) {
++						fprintf(stderr, "Indium: vertex step rate %zu is past the device's instance divisor limit %u; stepping every instance\n", layout.stepRate, _privateDevice->maxVertexAttribDivisor());
++					}
++				}
++			}
+ 
+ 			vertexBindingDescs.push_back(bindingDesc);
+ 		}
+@@ -182,6 +197,13 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 		}
+ 	}
+ 
++	VkPipelineVertexInputDivisorStateCreateInfoEXT divisorState {};
++	if (!vertexDivisorDescs.empty()) {
++		divisorState.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT;
++		divisorState.vertexBindingDivisorCount = vertexDivisorDescs.size();
++		divisorState.pVertexBindingDivisors = vertexDivisorDescs.data();
++		vertexInputState.pNext = &divisorState;
++	}
+ 	vertexInputState.vertexBindingDescriptionCount = vertexBindingDescs.size();
+ 	vertexInputState.pVertexBindingDescriptions = vertexBindingDescs.data();
+ 	vertexInputState.vertexAttributeDescriptionCount = vertexAttrDescs.size();
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 1c1a52c..8d091c2 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -98,3 +98,4 @@ add_subdirectory(texture-usage)
+ add_subdirectory(local-device-pointers)
+ add_subdirectory(call-signature-mismatch)
+ add_subdirectory(fill-mode-lines)
++add_subdirectory(vertex-step-rates)
+diff --git a/test/vertex-step-rates/CMakeLists.txt b/test/vertex-step-rates/CMakeLists.txt
+new file mode 100644
+index 0000000..fc32e0e
+--- /dev/null
++++ b/test/vertex-step-rates/CMakeLists.txt
+@@ -0,0 +1,21 @@
++project(indium-test-vertex-step-rates)
++
++# the shaders are SPIR-V assembly: without spirv-as (SPIRV-Tools) the test is not built
++find_program(SPIRV_AS spirv-as)
++if(NOT SPIRV_AS)
++	message(STATUS "spirv-as not found: test/vertex-step-rates is not built")
++	return()
++endif()
++
++add_executable(indium-test-vertex-step-rates vertex-step-rates.cpp)
++target_link_libraries(indium-test-vertex-step-rates PRIVATE indium indium_private)
++set_target_properties(indium-test-vertex-step-rates PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
++foreach(shader strips.vert color.frag)
++	string(REPLACE "." "_" name "${shader}")
++	add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.h"
++		COMMAND "${SPIRV_AS}" --target-env vulkan1.1 "${CMAKE_CURRENT_SOURCE_DIR}/${shader}.spvasm" -o "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv"
++		COMMAND xxd -i -n "${name}" "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv" "${CMAKE_CURRENT_BINARY_DIR}/${name}.h"
++		DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${shader}.spvasm")
++	target_sources(indium-test-vertex-step-rates PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${name}.h")
++endforeach()
++target_include_directories(indium-test-vertex-step-rates PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+diff --git a/test/vertex-step-rates/color.frag.spvasm b/test/vertex-step-rates/color.frag.spvasm
+new file mode 100644
+index 0000000..463b22d
+--- /dev/null
++++ b/test/vertex-step-rates/color.frag.spvasm
+@@ -0,0 +1,24 @@
++; SPIR-V
++; Copyright (C) 2026 Darling Developers
++; Fragment shader: the vertex colour
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint Fragment %main "main" %vColor %color
++               OpExecutionMode %main OriginUpperLeft
++               OpDecorate %vColor Location 0
++               OpDecorate %vColor Flat
++               OpDecorate %color Location 0
++       %void = OpTypeVoid
++         %fn = OpTypeFunction %void
++        %f32 = OpTypeFloat 32
++         %v4 = OpTypeVector %f32 4
++      %pinv4 = OpTypePointer Input %v4
++     %poutv4 = OpTypePointer Output %v4
++     %vColor = OpVariable %pinv4 Input
++      %color = OpVariable %poutv4 Output
++       %main = OpFunction %void None %fn
++      %entry = OpLabel
++          %c = OpLoad %v4 %vColor
++               OpStore %color %c
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/vertex-step-rates/strips.vert.spvasm b/test/vertex-step-rates/strips.vert.spvasm
+new file mode 100644
+index 0000000..7e20ffd
+--- /dev/null
++++ b/test/vertex-step-rates/strips.vert.spvasm
+@@ -0,0 +1,45 @@
++; SPIR-V
++; Copyright (C) 2026 Darling Developers
++; Vertex shader: position (location 0) moved right by a quarter of the target per instance (gl_InstanceIndex * 0.5 in
++; clip space), colour (location 1) passed to the fragment shader
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint Vertex %main "main" %inPos %inColor %iid %pos %vColor
++               OpDecorate %inPos Location 0
++               OpDecorate %inColor Location 1
++               OpDecorate %iid BuiltIn InstanceIndex
++               OpDecorate %pos BuiltIn Position
++               OpDecorate %vColor Location 0
++       %void = OpTypeVoid
++         %fn = OpTypeFunction %void
++        %f32 = OpTypeFloat 32
++        %i32 = OpTypeInt 32 1
++         %v2 = OpTypeVector %f32 2
++         %v4 = OpTypeVector %f32 4
++      %pinv2 = OpTypePointer Input %v2
++      %pinv4 = OpTypePointer Input %v4
++       %pini = OpTypePointer Input %i32
++     %poutv4 = OpTypePointer Output %v4
++      %inPos = OpVariable %pinv2 Input
++    %inColor = OpVariable %pinv4 Input
++        %iid = OpVariable %pini Input
++        %pos = OpVariable %poutv4 Output
++     %vColor = OpVariable %poutv4 Output
++       %zero = OpConstant %f32 0
++        %one = OpConstant %f32 1
++       %half = OpConstant %f32 0.5
++       %main = OpFunction %void None %fn
++      %entry = OpLabel
++         %xy = OpLoad %v2 %inPos
++          %i = OpLoad %i32 %iid
++         %fi = OpConvertSToF %f32 %i
++      %shift = OpFMul %f32 %fi %half
++         %x0 = OpCompositeExtract %f32 %xy 0
++          %x = OpFAdd %f32 %x0 %shift
++          %y = OpCompositeExtract %f32 %xy 1
++        %out = OpCompositeConstruct %v4 %x %y %zero %one
++               OpStore %pos %out
++          %c = OpLoad %v4 %inColor
++               OpStore %vColor %c
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/vertex-step-rates/vertex-step-rates.cpp b/test/vertex-step-rates/vertex-step-rates.cpp
+new file mode 100644
+index 0000000..a577346
+--- /dev/null
++++ b/test/vertex-step-rates/vertex-step-rates.cpp
+@@ -0,0 +1,129 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Vertex buffer layouts with a step rate other than 1 and the Constant step function. Pipeline creation threw "TODO:
++// support step rates other than 1" and "TODO: support step functions other than per-vertex and per-instance". Each
++// instance draws one vertical strip (a quarter of a 64x16 target) in the colour its per-instance attribute reads from a
++// buffer of four colours (red, green, blue, white). PerInstance at rate N gives instance i colour i / N; Constant gives
++// every instance colour 0, also with a base instance; with a base instance B, PerInstance reads B + (i - B) / N, as in
++// Metal; PerVertex is unchanged.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <exception>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "strips_vert.h"
++#include "color_frag.h"
++
++namespace {
++
++constexpr size_t width = 64, height = 16;
++constexpr uint32_t clear = 0xff000000;   // opaque black, RGBA8 read as a little-endian word
++constexpr uint32_t colours[4] { 0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff };   // red, green, blue, white
++const float colourData[4][4] { { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 }, { 1, 1, 1, 1 } };
++// one strip at x in [-1, -0.5] (two triangles); the vertex shader moves instance i right by i * 0.5
++const float strip[6][2] { { -1, -1 }, { -0.5f, -1 }, { -1, 1 }, { -0.5f, -1 }, { -0.5f, 1 }, { -1, 1 } };
++
++// the centre pixel of each strip after drawing `instances` instances from `baseInstance`
++std::vector<uint32_t> drawStrips(Indium::Device* device, Indium::CommandQueue* queue, Indium::VertexStepFunction stepFunction, size_t stepRate, size_t instances, size_t baseInstance) {
++	Indium::LibraryReflection vertexReflection, fragmentReflection;
++	vertexReflection.functions["main"].functionType = Indium::FunctionType::Vertex;
++	fragmentReflection.functions["main"].functionType = Indium::FunctionType::Fragment;
++	Indium::RenderPipelineDescriptor pipelineDescriptor {};
++	pipelineDescriptor.vertexFunction = device->newLibrary(strips_vert, strips_vert_len, vertexReflection)->newFunction("main");
++	pipelineDescriptor.fragmentFunction = device->newLibrary(color_frag, color_frag_len, fragmentReflection)->newFunction("main");
++	Indium::RenderPipelineColorAttachmentDescriptor pipelineColor {};
++	pipelineColor.pixelFormat = Indium::PixelFormat::RGBA8Unorm;
++	pipelineDescriptor.colorAttachments.push_back(pipelineColor);
++	Indium::VertexDescriptor vertexDescriptor;
++	vertexDescriptor.attributes[0] = Indium::VertexAttributeDescriptor { Indium::VertexFormat::Float2, 0, 0 };
++	vertexDescriptor.attributes[1] = Indium::VertexAttributeDescriptor { Indium::VertexFormat::Float4, 0, 1 };
++	vertexDescriptor.layouts[0] = Indium::VertexBufferLayoutDescriptor { sizeof(strip[0]), Indium::VertexStepFunction::PerVertex, 1 };
++	vertexDescriptor.layouts[1] = Indium::VertexBufferLayoutDescriptor { sizeof(colourData[0]), stepFunction, stepRate };
++	pipelineDescriptor.vertexDescriptor = vertexDescriptor;
++	auto pipeline = device->newRenderPipelineState(pipelineDescriptor);
++
++	auto descriptor = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, width, height, false);
++	descriptor.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++	auto target = device->newTexture(descriptor);
++	auto positions = device->newBuffer(strip, sizeof(strip), Indium::ResourceOptions::StorageModeShared);
++	auto colourBuffer = device->newBuffer(colourData, sizeof(colourData), Indium::ResourceOptions::StorageModeShared);
++	Indium::RenderPassDescriptor pass {};
++	Indium::RenderPassColorAttachmentDescriptor attachment {};
++	attachment.texture = target;
++	attachment.loadAction = Indium::LoadAction::Clear;
++	attachment.storeAction = Indium::StoreAction::Store;
++	attachment.clearColor = Indium::ClearColor(0, 0, 0, 1);
++	pass.colorAttachments.push_back(attachment);
++	auto commandBuffer = queue->commandBuffer();
++	auto encoder = commandBuffer->renderCommandEncoder(pass);
++	encoder->setRenderPipelineState(pipeline);
++	encoder->setVertexBuffer(positions, 0, 0);
++	encoder->setVertexBuffer(colourBuffer, 0, 1);
++	encoder->drawPrimitives(Indium::PrimitiveType::Triangle, 0, 6, instances, baseInstance);
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++
++	std::vector<uint32_t> pixels(width * height, 0);
++	target->getBytes(Indium::Region::make2D(0, 0, width, height), 0, 0, pixels.data(), width * 4, width * height * 4);
++	std::vector<uint32_t> centres;
++	for (size_t i = 0; i < 4; ++i) {
++		centres.push_back(pixels[(height / 2) * width + i * (width / 4) + width / 8]);
++	}
++	return centres;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	int failures = 0;
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		if (!device) {
++			std::printf("SKIP no device\n");
++			return 0;
++		}
++		std::printf("device: %s\n", device->name().c_str());
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([device, &keepPollingDevice]() {
++			while (keepPollingDevice) {
++				device->pollEvents(UINT64_MAX);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		using Step = Indium::VertexStepFunction;
++		const auto red = colours[0], green = colours[1], blue = colours[2], white = colours[3];
++		const struct { Step step; size_t rate, instances, base; std::vector<uint32_t> want; const char* name; } cases[] {
++			{ Step::PerInstance, 1, 4, 0, { red, green, blue, white }, "PerInstance at rate 1: one colour per instance" },
++			{ Step::PerInstance, 2, 4, 0, { red, red, green, green }, "PerInstance at rate 2: two instances per colour" },
++			{ Step::PerInstance, 3, 4, 0, { red, red, red, green }, "PerInstance at rate 3: three instances per colour" },
++			{ Step::PerInstance, 2, 3, 1, { clear, green, green, blue }, "PerInstance at rate 2 with base instance 1: element 1 + (i - 1) / 2" },
++			{ Step::Constant, 0, 4, 0, { red, red, red, red }, "Constant: every instance reads element 0" },
++			{ Step::Constant, 0, 3, 1, { clear, red, red, red }, "Constant with base instance 1: element 0" },
++		};
++		for (const auto& c: cases) {
++			try {
++				auto got = drawStrips(device.get(), queue.get(), c.step, c.rate, c.instances, c.base);
++				bool ok = got == c.want;
++				std::printf("%s %s: %08x %08x %08x %08x\n", ok ? "PASS" : "FAIL", c.name, got[0], got[1], got[2], got[3]);
++				failures += !ok;
++			} catch (const std::exception& e) {
++				std::printf("FAIL %s: %s\n", c.name, e.what());
++				failures++;
++			}
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+
