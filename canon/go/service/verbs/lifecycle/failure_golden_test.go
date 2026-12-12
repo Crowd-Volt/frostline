@@ -41,7 +41,7 @@ func TestEveryLifecycleRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	g.Both("down/no-session", func(c *service.Request) service.Reply { return (&Down{Reads: reads}).refuse(c, fixed, noSession()) })
 	g.Both("down/all-failure", func(c *service.Request) service.Reply {
 		out := map[string]any{"ok": false, "devices": []string{"a1"}}
-		return (&Down{Reads: reads}).refuse(c, fixed, allFailure(out, []map[string]any{{"device": "a1"}}, []map[string]any{{"pid": 7}}, nil, 3))
+		return (&Down{Reads: reads}).refuse(c, fixed, allFailure(out, []map[string]any{{"device": "a1"}}, []map[string]any{{"pid": 7}}, nil, 3, nil))
 	})
 	g.Both("test/failed", func(c *service.Request) service.Reply {
 		reply, err := (&Test{Reads: reads}).failed(c, fixed, map[string]any{"ok": false, "error": "test-failed", "message": "3 tests failed", "evidence": "/tmp/ev"})

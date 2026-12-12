@@ -573,6 +573,26 @@ class Gate(unittest.TestCase):
         with mock.patch.dict(self.G.NORACE_TESTS, {name: (package, 'why')}, clear=True), self.assertRaisesRegex(ValueError, 'not one test'):
             self.G.norace_tests({}, self.tmp / 'go')
 
+    def test_ruling_files_are_compiled_by_vet_in_every_package_that_holds_one_and_never_run(self):
+        for packages in (['./adapters/x', './cli/y'], []):
+            with mock.patch.object(self.G, 'ruling_packages', return_value=packages):
+                ran = self.gate({}, 'tests')
+            vets = [r for r in ran if r.startswith('go vet -tags rootruling')]
+            self.assertEqual(vets, ['go vet -tags rootruling ' + ' '.join(packages)] if packages else [], ran)
+            self.assertFalse([r for r in ran if 'rootruling' in r and ' test ' in r], ran)
+
+    def test_a_new_ruling_file_is_found_by_its_build_line_and_a_vendored_or_untagged_one_is_not(self):
+        with tempfile.TemporaryDirectory(prefix='rulings-') as tmp:
+            root = Path(tmp)
+            for name, head in (('a/x_test.go', '//go:build linux && rootruling\n\npackage a\n'),
+                               ('b/y_test.go', '//go:build linux\n\npackage b\n// rootruling is a word here\n'),
+                               ('vendor/z/z_test.go', '//go:build rootruling\n\npackage z\n'),
+                               ('c/d/w_test.go', '// the rootruling tests\n//go:build rootruling\n\npackage d\n')):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(head)
+            with mock.patch.object(self.G, 'ROOT', root):
+                self.assertEqual(self.G.ruling_packages(), ['./a', './c/d'])
+
     def test_only_an_explicit_0_leaves_the_pins_out(self):
         for value, runs in (('0', False), ('1', True), ('', True)):
             ran = self.gate({'FROSTLINE_GO_PINS': value}, 'tests')

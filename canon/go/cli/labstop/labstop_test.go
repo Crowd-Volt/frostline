@@ -194,9 +194,9 @@ func (n noStop) Finish(context.Context, ports.RunAs, ports.StopSpec, string, *po
 	n.t.Error("finish")
 	return ports.Teardown{}, nil
 }
-func (n noStop) AllBegin(context.Context, ports.RunAs) (json.RawMessage, error) {
+func (n noStop) AllBegin(context.Context, ports.RunAs) (ports.AllBegun, error) {
 	n.t.Error("all-begin")
-	return nil, nil
+	return ports.AllBegun{}, nil
 }
 func (n noStop) ReleaseStable(context.Context, ports.RunAs) json.RawMessage {
 	n.t.Error("release-stable")
@@ -242,6 +242,14 @@ func TestTheEntryAnswersOneObject(t *testing.T) {
 	}
 	for _, bad := range [][]string{{}, {"--state", "s", "--runs", "/r"}, {"--state", "/s", "--runs", "/r", "x"},
 		{"--state", "/s", "--runs", "/r", "--timeout", "0"}, {"--state", "/s", "--runs", "/r", "--bogus"}} {
+		if code, answer, _, _ := run(t, bad...); code != 2 || answer["error"] != "usage" {
+			t.Fatalf("%q: %d %v", bad, code, answer)
+		}
+	}
+	// a timeout that is no number of seconds is a usage refusal too: NaN passes a bare `<= 0` check, and a deadline made from it
+	// is an undefined conversion
+	for _, word := range []string{"NaN", "Inf", "-Inf", "+Inf", "-1", "-0", "0", "0.0", "86401", "1e300"} {
+		bad := []string{"--state", "/s", "--runs", "/r", "--timeout", word}
 		if code, answer, _, _ := run(t, bad...); code != 2 || answer["error"] != "usage" {
 			t.Fatalf("%q: %d %v", bad, code, answer)
 		}

@@ -361,7 +361,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_host_linux.go:ReadForwards",        // host: the forward records of a device folder the core owns
 		"adapters/hostfacts/lifecycle_host_linux.go:pidStart",            // host: /proc/PID/stat of a forward agent
 		"adapters/hostfacts/lifecycle_host_linux.go:ReadBgFrozen",        // host: the background build pause record in the agent folder
-		"adapters/hostfacts/stophost.go:lock",                            // host: a device's pool.lock in the core's own agent folder, O_NOFOLLOW, flock only
+		"adapters/hostfacts/stophost.go:take",                            // host: a device's pool.lock in the core's own agent folder, O_NOFOLLOW, flock only
 		"adapters/hostfacts/stophost.go:bumpEpoch",                       // host: a device's pool-epoch counter in the core's own agent folder
 		"adapters/hostfacts/stophost.go:refillRequests",                  // host: the names of the pool's refill requests in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
@@ -384,7 +384,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stopask_linux.go:procComm",                   // host: /proc comm of the process that asked for a stop, or its parent
 		"adapters/hostfacts/stopask_linux.go:parentPID",                  // host: /proc stat of a process (its parent)
 		"adapters/hostfacts/stopask_linux.go:procParentUID",              // host: /proc status of the process that asked for a stop (its parent and uid)
-		"adapters/hostfacts/stopask_linux.go:noteStop",                   // host: the run's stop-requests.jsonl, in the run folder refFrameDir pinned, O_NOFOLLOW, appended only
+		"adapters/hostfacts/stopask_linux.go:noteStop",                   // host: the run's stop-requests.jsonl, in the run folder openRunUnder pinned, O_NOFOLLOW, appended only
+		"adapters/hostfacts/stopask_linux.go:openRunUnder",               // host: the configured runs folder's parent, to pin the runs folder and the run folder (O_NOFOLLOW, owner checked)
 		"adapters/hostfacts/stopask_linux.go:stopExecs",                  // host: the device's exec-slots folder and its records in the core's own agent folder
 		"adapters/hostfacts/stopask_linux.go:slotFreed",                  // host: an exec slot's lock, flock only
 		"adapters/hostfacts/stopask_linux.go:slotHeld",                   // host: an exec slot's lock, flock only

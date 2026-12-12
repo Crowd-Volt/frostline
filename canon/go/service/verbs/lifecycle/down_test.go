@@ -213,18 +213,19 @@ func (h *downHarness) down() *Down {
 }
 
 type fakeStopper struct {
-	h          *downHarness
-	err        map[string]error
-	begin      ports.StopBegin
-	withdraw   json.RawMessage
-	freed      json.RawMessage
-	finished   []ports.StopFinish
-	finishSIDs []string
-	targets    []ports.RunAs
-	ask        ports.StopAsk
-	finish     ports.Teardown
-	reap       ports.Teardown
-	slow       bool
+	h           *downHarness
+	err         map[string]error
+	begin       ports.StopBegin
+	withdraw    json.RawMessage
+	unwithdrawn []ports.Unwithdrawn
+	freed       json.RawMessage
+	finished    []ports.StopFinish
+	finishSIDs  []string
+	targets     []ports.RunAs
+	ask         ports.StopAsk
+	finish      ports.Teardown
+	reap        ports.Teardown
+	slow        bool
 }
 
 func (f *fakeStopper) step(name string, t ports.RunAs, w *ports.StopSpec) error {
@@ -267,8 +268,8 @@ func (f *fakeStopper) End(_ context.Context, t ports.RunAs) error { return f.ste
 func (f *fakeStopper) Kick(_ context.Context, t ports.RunAs, w ports.StopSpec, _ string) (map[string]json.RawMessage, error) {
 	return nil, f.step("kick", t, &w)
 }
-func (f *fakeStopper) AllBegin(_ context.Context, t ports.RunAs) (json.RawMessage, error) {
-	return f.withdraw, f.step("all-begin", t, nil)
+func (f *fakeStopper) AllBegin(_ context.Context, t ports.RunAs) (ports.AllBegun, error) {
+	return ports.AllBegun{Withdrawn: f.withdraw, Unwithdrawn: f.unwithdrawn}, f.step("all-begin", t, nil)
 }
 func (f *fakeStopper) ReleaseStable(_ context.Context, t ports.RunAs) json.RawMessage {
 	_ = f.step("release-stable", t, nil)

@@ -35,7 +35,7 @@ type Runtime struct {
 	ReapFn     func(as ports.RunAs, w ports.StopSpec, sid string) (ports.Teardown, error)
 	FinishFn   func(as ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error)
 	EndFn      func(as ports.RunAs) error
-	AllBeginFn func(as ports.RunAs) (json.RawMessage, error)
+	AllBeginFn func(as ports.RunAs) (ports.AllBegun, error)
 	KickFn     func(as ports.RunAs, w ports.StopSpec, sid string) (map[string]json.RawMessage, error)
 	// ReleaseStableFn answers ReleaseStable (nil: none released).
 	ReleaseStableFn func(as ports.RunAs) json.RawMessage
@@ -190,12 +190,12 @@ func (r *Runtime) End(_ context.Context, as ports.RunAs) error {
 }
 
 // AllBegin implements ports.Stopper.
-func (r *Runtime) AllBegin(_ context.Context, as ports.RunAs) (json.RawMessage, error) {
+func (r *Runtime) AllBegin(_ context.Context, as ports.RunAs) (ports.AllBegun, error) {
 	r.note(&Call{Method: "stop.all-begin", As: as})
 	if r.AllBeginFn != nil {
 		return r.AllBeginFn(as)
 	}
-	return json.RawMessage("[]"), nil
+	return ports.AllBegun{Withdrawn: json.RawMessage("[]")}, nil
 }
 
 // ReleaseStable implements ports.Stopper.

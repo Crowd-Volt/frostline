@@ -2,11 +2,16 @@ package lifecycleverbs
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/principal"
 	"frostline/ports"
+	"frostline/service"
 )
 
 // a standby of the tree's: lab_down.py's ask never claimed it; the Go stop takes the standby claim the way a plain `down` does
@@ -58,5 +63,44 @@ func TestTheTreesTimeoutAnswerNamesTheSupervisorAsARemainingResource(t *testing.
 	}
 	if _, old := out["supervisor_pid"]; old {
 		t.Fatalf("the Python field is back: %v", out)
+	}
+}
+
+// The tree's answers that tell the caller to try again name the tree's own lab_down.sh: `frostline down` and `frostline wait` are
+// served by the account's core, which never sees a tree's launch (lab_down.py's timeout answer named nothing).
+func TestTheTreesTimeoutAnswerNamesTheLabCommandAndNotFrostlineDown(t *testing.T) {
+	h := newDown(t, map[string]string{soloKey: treeLiveDoc})
+	h.exitGone = false
+	out := h.down().treeStop(t.Context(), gdtL3cCaller(), "/tree/stack/runs", "", 1)
+	next, _ := out["next"].(string)
+	if !strings.HasPrefix(next, "stack/tools/lab_down.sh --timeout 120 ") || strings.Contains(next, "frostline ") {
+		t.Fatalf("the lab route's timeout answer says %q", next)
+	}
+	long := h.down().treeStop(t.Context(), gdtL3cCaller(), "/tree/stack/runs", "", 100)
+	if next, _ := long["next"].(string); !strings.HasPrefix(next, "stack/tools/lab_down.sh --timeout 200 ") {
+		t.Fatalf("twice a long call's time: %q", next)
+	}
+}
+
+// A warm claim in progress is the tree's busy answer, and it too names the lab command to run again.
+func TestTheTreesBusyAnswerNamesTheLabCommandAndNotFrostlineDown(t *testing.T) {
+	h := newDown(t, map[string]string{soloKey: gdtL3cStandbyDoc})
+	h.claimErr = ports.ErrClaimBusy
+	out := h.down().treeStop(t.Context(), gdtL3cCaller(), "/tree/stack/runs", "s1", 10)
+	next, _ := out["next"].(string)
+	if out["error"] != "busy" || !strings.HasPrefix(next, "stack/tools/lab_down.sh --timeout 120 ") {
+		t.Fatalf("the lab route's busy answer: %v", out)
+	}
+}
+
+// A device's own `down` (not the tree's) keeps naming the CLI's commands.
+func TestADevicesTimeoutAnswerStillNamesFrostlineCommands(t *testing.T) {
+	h := newDown(t, map[string]string{"d1": treeLiveDoc})
+	h.exitGone = false
+	_, err := h.down().one(t.Context(), &service.Request{Caller: service.Caller{Principal: gdtL3cCaller()}}, "d1",
+		lifecycle.DownAsk{Session: "s1"}, downOpts{timeout: 1, wait: true}, time.Now())
+	var f *service.Failure
+	if !errors.As(err, &f) || !strings.Contains(f.Next, "frostline --device d1 wait --for device-gone") {
+		t.Fatalf("next of %v", err)
 	}
 }

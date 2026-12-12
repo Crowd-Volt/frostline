@@ -50,8 +50,8 @@ func (f *stopsOnly) End(context.Context, ports.RunAs) error { return f.note("end
 func (f *stopsOnly) Kick(context.Context, ports.RunAs, ports.StopSpec, string) (map[string]json.RawMessage, error) {
 	return nil, f.note("kick")
 }
-func (f *stopsOnly) AllBegin(context.Context, ports.RunAs) (json.RawMessage, error) {
-	return nil, f.note("all-begin")
+func (f *stopsOnly) AllBegin(context.Context, ports.RunAs) (ports.AllBegun, error) {
+	return ports.AllBegun{}, f.note("all-begin")
 }
 func (f *stopsOnly) ReleaseStable(context.Context, ports.RunAs) json.RawMessage {
 	_ = f.note("release-stable")

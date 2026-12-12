@@ -383,6 +383,22 @@ def lint_packages(paths, lint, cache, host, env):
         lint_modules(lint, cache, host, dict(env, FROSTLINE_GO_LINT_MODULES=' '.join(modules)))
 
 
+def ruling_packages():
+    """The packages (./dir) that hold a test file tagged `rootruling`, found by their `//go:build` line so a new ruling file is
+    picked up. Those tests fail on purpose until the code is changed (canon/ci/unrun_tests.json), so they are only compiled."""
+    found = set()
+    for path in ROOT.rglob('*_test.go'):
+        if 'vendor' in path.relative_to(ROOT).parts:
+            continue
+        for line in path.read_text(errors='replace').splitlines():
+            if line.startswith('package '):
+                break
+            if line.startswith('//go:build') and 'rootruling' in line:
+                found.add('./' + path.parent.relative_to(ROOT).as_posix())
+                break
+    return sorted(found)
+
+
 def check(mode, paths=()):
     host = host_name()
     cache = cache_dir(os.environ)
@@ -433,6 +449,11 @@ def check(mode, paths=()):
 
     def test_lane():
         run('go', 'vet', './...', env=env)
+        # A ruling file (build tag rootruling) is no part of ./... and is never run here, so a rename or a changed signature would
+        # break it unseen: compile it with vet.
+        rulings = ruling_packages()
+        if rulings:
+            run('go', 'vet', '-tags', 'rootruling', *rulings, env=env)
         tests = dict(env)
         if host.startswith('linux'):
             tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))

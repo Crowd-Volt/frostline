@@ -198,22 +198,26 @@ func (s *Stopper) cancelRefill(ctx context.Context, device string, w ports.StopS
 // AllBegin implements ports.Stopper: `down --all` withdraws every pending refill of the account's devices and bumps each
 // device's epoch under its pool lock, before the verb's snapshot, so a refill still deciding finishes first (and its standby is in
 // the snapshot) and none starts after (lab 3 v198, REVIEW-1266 P1-3; the deleted frostline_warm_pool._pool_withdraw_all,
-// testdata/stop_withdraw_golden.json). A device whose lock stays held past the wait is left as it is. It answers the devices
-// whose request it removed.
-func (s *Stopper) AllBegin(ctx context.Context, _ ports.RunAs) (json.RawMessage, error) {
+// testdata/stop_withdraw_golden.json). A device whose lock cannot be opened or stays held past the wait is left as it is, and is
+// named in the answer with why (root ruling 12-08: Python raised on an unopenable lock; skipping it in silence would hide a
+// refill that may still start a standby), so the verb fails the call; the other devices are still withdrawn. It answers the
+// devices whose request it removed.
+func (s *Stopper) AllBegin(ctx context.Context, _ ports.RunAs) (ports.AllBegun, error) {
 	reqs, err := refillRequests(s.State)
 	if err != nil {
-		return nil, err
+		return ports.AllBegun{}, err
 	}
 	withdrawn := []string{}
+	var left []ports.Unwithdrawn
 	for _, req := range reqs { // sorted, as Python's sorted glob
 		dir := filepath.Dir(req)
-		unlock, lerr := s.lock(ctx, filepath.Join(dir, "pool.lock"), filepath.Base(dir))
+		unlock, why, lerr := s.take(ctx, filepath.Join(dir, "pool.lock"))
 		if lerr != nil {
-			if ctx.Err() != nil {
-				return nil, lerr // the call was cancelled
-			}
-			continue // its holder kept it past the wait: that device is left as it is
+			return ports.AllBegun{}, lerr // the call was cancelled
+		}
+		if why != "" {
+			left = append(left, ports.Unwithdrawn{Device: filepath.Base(dir), Why: why})
+			continue // that device is left as it is
 		}
 		if syscall.Unlink(req) == nil { // a file only, as Python's unlink
 			withdrawn = append(withdrawn, filepath.Base(dir))
@@ -221,14 +225,14 @@ func (s *Stopper) AllBegin(ctx context.Context, _ ports.RunAs) (json.RawMessage,
 		_, err = bumpEpoch(dir)
 		unlock()
 		if err != nil {
-			return nil, err
+			return ports.AllBegun{}, err
 		}
 	}
 	out, err := json.Marshal(withdrawn)
 	if err != nil {
-		return nil, fmt.Errorf("the withdrawn devices: %w", err)
+		return ports.AllBegun{}, fmt.Errorf("the withdrawn devices: %w", err)
 	}
-	return out, nil
+	return ports.AllBegun{Withdrawn: out, Unwithdrawn: left}, nil
 }
 
 // refillRequests lists the warm pool's pending refill requests of the core's own devices, sorted.
@@ -263,9 +267,22 @@ func (s *Stopper) record(ctx context.Context, device string) (map[string]any, []
 
 // lock takes the pool lock (frostline_warm_pool._pool_lock), waiting up to LockWait for its holder to let go.
 func (s *Stopper) lock(ctx context.Context, path, device string) (func(), error) {
+	unlock, why, err := s.take(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
+		return nil, busy(device)
+	}
+	return unlock, nil
+}
+
+// take is the pool lock's open and wait. It answers the unlock, or why the lock was not taken (plain words: it could not be opened
+// or a link, or its holder kept it past the wait), or an error when the call was cancelled while it waited.
+func (s *Stopper) take(ctx context.Context, path string) (func(), string, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the device's own pool lock in the core's state
 	if err != nil {
-		return nil, busy(device)
+		return nil, "its pool lock could not be opened (a link, a folder or a file the core cannot use is in its place)", nil //nolint:nilerr // the why is the answer; the caller names the device and goes on
 	}
 	wait := s.LockWait
 	if wait <= 0 {
@@ -274,11 +291,11 @@ func (s *Stopper) lock(ctx context.Context, path, device string) (func(), error)
 	if err := lockwait.Within(ctx, f, syscall.LOCK_EX, wait); err != nil {
 		_ = f.Close()
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("wait for the pool lock: %w", ctx.Err())
+			return nil, "", fmt.Errorf("wait for the pool lock: %w", ctx.Err())
 		}
-		return nil, busy(device)
+		return nil, fmt.Sprintf("its pool lock stayed held for %s s (a refill, up or down is deciding)", pyFloat(wait.Seconds())), nil
 	}
-	return func() { _ = f.Close() }, nil
+	return func() { _ = f.Close() }, "", nil
 }
 
 // busy is the refusal of a stop that never got the pool lock (lab 3 v198, REVIEW-1266 P1-4): it stopped nothing.

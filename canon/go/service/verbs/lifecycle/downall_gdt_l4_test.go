@@ -2,9 +2,12 @@ package lifecycleverbs
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"frostline/ports"
 )
 
 // L4-a (INTENDED, the wait is events, never a timer): a liveness change that is neither an exit the check waits on nor a record
@@ -36,5 +39,39 @@ func TestTheCheckDoesNotCountALiveLookingRecordWithNoSessionId(t *testing.T) {
 	got := h.check(nil, checkIn(false, 0, [2]string{"d1", ""}))
 	if len(got.live) != 0 || !got.settled {
 		t.Fatalf("check %+v", got)
+	}
+}
+
+// L4-b (root ruling 12-08): a device whose pool lock the withdrawal could not take is named in the answer (which device and why, in
+// plain words) and the call fails (cleanup-failed, exit code 1), while every device is still stopped: the withdrawal's trouble never
+// keeps a session up.
+func TestDownAllNamesADeviceWhoseRefillCouldNotBeWithdrawnAndStillStopsEveryDevice(t *testing.T) {
+	doc := func(device, id, pid string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"ready","prefix":"/s/dn-` + id + `/p","t_up":1000,"supervisor_pid":` + pid + `,"supervisor_t":1099.5}`
+	}
+	h := newDown(t, map[string]string{"alice": doc("alice", "s1", "4242"), "bob": doc("bob", "s2", "4343")})
+	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "down_s": 1.5, "leftover": []any{}, "reaped": []any{}})
+	h.stopper.withdraw = json.RawMessage(`["bob"]`)
+	h.stopper.unwithdrawn = []ports.Unwithdrawn{{Device: "alice", Why: "its pool lock could not be opened"}}
+	h.withProcs(proc(70, "/s/dn-s1/p"), proc(71, "/s/dn-s2/p"))
+	reply, obj := h.call(member, "", `{"all":true,"wait":true}`)
+	if reply.Code != 1 || obj["error"] != "cleanup-failed" || obj["ok"] == true {
+		t.Fatalf("down --all: %+v %v", reply, obj)
+	}
+	rows, _ := obj["refills_not_withdrawn"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("refills_not_withdrawn %v", obj["refills_not_withdrawn"])
+	}
+	if row, _ := rows[0].(map[string]any); row["device"] != "alice" || row["why"] != "its pool lock could not be opened" {
+		t.Fatalf("refills_not_withdrawn %v", rows)
+	}
+	if msg := text(obj, "message"); !strings.Contains(msg, "alice") {
+		t.Fatalf("the message does not name the device: %q", msg)
+	}
+	if obj["count"] != float64(2) {
+		t.Fatalf("stopped %v", obj["stopped"])
+	}
+	if len(h.stopper.finished) != 2 {
+		t.Fatalf("%d devices were stopped, want both", len(h.stopper.finished))
 	}
 }

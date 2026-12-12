@@ -269,6 +269,28 @@ func parentPID(pid int) int {
 	return int(ppid)
 }
 
+// openRunUnder pins the run folder run, which must be a direct child of the runs folder (STATE/runs, or the lab's own, under its
+// tree). The runs folder is the host's configured path, opened without following a link at its last name; it and the run folder are
+// the host user's and not writable by others, as refFrameDir demands of STATE/runs. That keeps other accounts out, not the guest:
+// the guest runs as the same uid and only its sandbox keeps it from the tree, so the note is advisory and may be forged or full.
+func openRunUnder(runs, run string, uid uint32) (*os.File, error) {
+	runs = filepath.Clean(runs)
+	if run == "" || !filepath.IsAbs(run) || filepath.Clean(run) != run || filepath.Dir(run) != filepath.Clean(runs) {
+		return nil, ErrRefLocation
+	}
+	parent, err := os.Open(filepath.Dir(runs)) //nolint:gosec // the host's configured runs folder
+	if err != nil {
+		return nil, fmt.Errorf("open the runs folder's parent: %w", err)
+	}
+	defer func() { _ = parent.Close() }()
+	runsDir, err := openShotDirectory(parent, filepath.Base(runs), uid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = runsDir.Close() }()
+	return openShotDirectory(runsDir, filepath.Base(run), uid)
+}
+
 // noteStop appends one stop request to the session's run folder (note_stop): advisory, never failing the stop. The file is 0600,
 // never a link (symbolic or hard) or anything but a regular file, and is capped at stopRequestsMax.
 func (s *Stopper) noteStop(doc map[string]any, entry obj) {
@@ -276,8 +298,7 @@ func (s *Stopper) noteStop(doc map[string]any, entry obj) {
 	if run == "" {
 		return
 	}
-	session := ControlSession{Run: run, Endpoint: ControlEndpoint{Root: s.State, UID: s.uid()}}
-	dir, _, err := refFrameDir(&session)
+	dir, err := openRunUnder(s.runs(), run, s.uid())
 	if err != nil {
 		return
 	}
@@ -314,7 +335,8 @@ func (r rows) encode() json.RawMessage {
 
 // stopExecs ends every `frostline exec` that holds one of the device's slots for session sid (stop_execs, lab 4 t86, REVIEW-1286
 // F6). The holder is the process its slot's record names, trusted only while its start time matches; it and its descendants get
-// SIGTERM, then SIGKILL, exact processes only. A slot recorded for another session is left alone.
+// SIGTERM, then SIGKILL, exact processes only. A slot recorded for another session is left alone, and so is one
+// with no session while the device runs another.
 func (s *Stopper) stopExecs(ctx context.Context, device, sid string) rows {
 	dir := filepath.Join(statelayout.DeviceRoot(s.State, device), "exec-slots")
 	entries, err := os.ReadDir(dir)
@@ -336,7 +358,7 @@ func (s *Stopper) stopExecs(ctx context.Context, device, sid string) rows {
 			continue
 		}
 		row = append(row, kv{k: "pid", v: pid}, kv{k: "program", v: rec["program"]})
-		if other := rec["session"]; truthy(other) && other != sid {
+		if other := rec["session"]; !s.slotIsSessions(ctx, device, other, sid) {
 			out = append(out, append(row, kv{k: "left_alone", v: true}, kv{k: "session", v: other}))
 			continue
 		}
@@ -354,6 +376,22 @@ func (s *Stopper) stopExecs(ctx context.Context, device, sid string) rows {
 		out = append(out, append(row, kv{k: "killed", v: killed}, kv{k: "released", v: !slotHeld(lock)}))
 	}
 	return out
+}
+
+// slotIsSessions says an exec slot belongs to the session sid: its record names sid, or it names none (a slot from before the
+// tagging) and the device runs sid now. The device's record is read again for each such slot, as Python's did: an untagged slot is
+// never ended once the device runs another session, however long the stop has waited on the slots before it. A record that
+// cannot be read is not the session's.
+func (s *Stopper) slotIsSessions(ctx context.Context, device string, tag any, sid string) bool {
+	if truthy(tag) {
+		return tag == sid
+	}
+	doc, _, err := s.record(ctx, device)
+	if err != nil || doc == nil {
+		return false
+	}
+	id, _ := doc["id"].(string)
+	return id == sid
 }
 
 // victim is a process a stop ends, pinned by a pidfd: a signal through it never reaches a later process that reuses the pid.

@@ -36,6 +36,19 @@ type StopBegin struct {
 	Overlay   bool
 }
 
+// AllBegun is what `down --all`'s first step did: the devices whose refill request it removed (a JSON list of names), and the
+// devices it had to leave as they were, each with why. The verb stops the other devices anyway and answers the call as failed.
+type AllBegun struct {
+	Withdrawn   json.RawMessage
+	Unwithdrawn []Unwithdrawn
+}
+
+// Unwithdrawn is a device whose pending refill `down --all` could not withdraw: Why is plain words for the answer.
+type Unwithdrawn struct {
+	Device string `json:"device"`
+	Why    string `json:"why"`
+}
+
 // StopAsk is the stop asked of one session. Changed is set when the device's record is no longer the session asked (Current
 // is the one it holds now); By is the stop record the session keeps as `stop_by`.
 type StopAsk struct {
@@ -113,8 +126,8 @@ type Stopper interface {
 	// Finish is everything after the supervisor is gone. It answers `down`.
 	Finish(ctx context.Context, as RunAs, w StopSpec, sid string, in *StopFinish) (Teardown, error)
 	// AllBegin is `down --all`'s first step: it withdraws every pending refill of the account's devices under each one's pool lock
-	// and answers the devices it withdrew.
-	AllBegin(ctx context.Context, as RunAs) (json.RawMessage, error)
+	// and answers the devices it withdrew and the ones it could not (their lock could not be opened, or stayed held).
+	AllBegin(ctx context.Context, as RunAs) (AllBegun, error)
 	// ReleaseStable is `down --all`'s last step: it releases the shared stable roots no launch uses and answers the targets.
 	ReleaseStable(ctx context.Context, as RunAs) json.RawMessage
 	RuntimeStops

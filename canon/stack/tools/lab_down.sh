@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The lab route's own stop: ends the session a lab tree's `up` started.   lab_down.sh [--session SID]
+# The lab route's own stop: ends the session a lab tree's `up` started.   lab_down.sh [--session SID] [--timeout S]
 #
 # A lab-tree launch runs as the developer, with its state in the tree's own folders, which the account's installed core does not
 # serve: its `down` writes the stop request in the installed state folder, and the lab supervisor never sees it (canary 11-29:

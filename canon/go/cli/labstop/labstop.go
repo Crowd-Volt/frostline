@@ -24,6 +24,10 @@ import (
 	lv "frostline/service/verbs/lifecycle"
 )
 
+// maxTimeout is a day: a larger number of seconds would overflow the stop's deadline (a time.Duration), which wraps or saturates
+// by CPU, so it is refused with the NaN, infinite, zero and negative ones.
+const maxTimeout = 86400
+
 // Usage is the entry's words.
 const Usage = "usage: frostline-core stop --state DIR --runs DIR [--session SID] [--timeout S]"
 
@@ -45,7 +49,7 @@ func Main(ctx context.Context, args []string, out io.Writer, build Wire) int {
 	session := fs.String("session", "", "stop only while the device runs this session")
 	timeout := fs.Float64("timeout", 240, "seconds the supervisor gets to end")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !filepath.IsAbs(*state) || !filepath.IsAbs(*runs) ||
-		*timeout <= 0 || math.IsInf(*timeout, 0) {
+		!(*timeout > 0) || *timeout > maxTimeout {
 		_, _ = fmt.Fprintln(out, `{"ok":false,"error":"usage","message":`+quote(Usage)+`}`)
 		return 2
 	}

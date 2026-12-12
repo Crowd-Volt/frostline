@@ -1,13 +1,19 @@
 package hostfacts
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/ports"
 )
@@ -145,5 +151,83 @@ func TestTheStopFileIsNeverWrittenThroughALink(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(target); string(got) != "keep" { //nolint:gosec // the test's own file
 		t.Fatalf("the stop file wrote through the link: %q", got)
+	}
+}
+
+// gdtL2Records is a StopRecords whose device record becomes then once the file after exists, so a stop that reads
+// the record again after that point sees the newer session however late the reader runs.
+type gdtL2Records struct {
+	inner StopRecords
+	after string
+	then  []byte
+}
+
+func (r *gdtL2Records) OfDevice(ctx context.Context, device string) ([]byte, bool, error) {
+	if r.after != "" {
+		if _, err := os.Stat(r.after); err == nil {
+			return r.then, true, nil
+		}
+	}
+	return r.inner.OfDevice(ctx, device) //nolint:wrapcheck // the fixture passes its inner store through
+}
+
+func (r *gdtL2Records) ForegroundLive(ctx context.Context) (bool, error) {
+	return r.inner.ForegroundLive(ctx) //nolint:wrapcheck // the fixture passes its inner store through
+}
+
+// gdtL2Holder holds slot's lock with an untagged record; with a marker, SIGTERM makes it touch marker and only then exit, so its
+// slot is let go strictly after the marker exists.
+func gdtL2Holder(t *testing.T, slots, slot, marker string) *exec.Cmd {
+	t.Helper()
+	script := "import fcntl,signal,sys,time\nf=open(sys.argv[1],'w')\nfcntl.flock(f,fcntl.LOCK_EX)\n"
+	if marker != "" {
+		script += "def term(*a):\n open(sys.argv[2],'w').close()\n os._exit(0)\nsignal.signal(signal.SIGTERM,term)\n"
+	}
+	script += "print('held',flush=True)\nwhile True: time.sleep(1)"
+	cmd := exec.CommandContext(t.Context(), "python3", "-c", script, filepath.Join(slots, slot+".lock"), marker) //nolint:gosec // the test's own holder
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Skipf("cannot start a holder: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if line, _ := bufio.NewReader(out).ReadString('\n'); !strings.HasPrefix(line, "held") {
+		t.Fatalf("the holder said %q", line)
+	}
+	raw, err := json.Marshal(map[string]any{"pid": cmd.Process.Pid, "start": startTicks(cmd.Process.Pid), "program": "xcodebuild"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slots, slot+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cmd
+}
+
+// L2-d: Go checked "the device runs this session" once, on Ask's entry only; Python re-read the record for every untagged slot
+// (REVIEW F6), so an exec of a session that replaced this one during the stop's waits was ended by Go and is left alone, as Python did.
+func TestAnUntaggedExecSlotIsLeftAloneOnceTheDeviceRunsAnotherSession(t *testing.T) {
+	b, s := askBox(t)
+	marker := filepath.Join(t.TempDir(), "got-term")
+	// the device's session is replaced by another once slot 0's holder gets SIGTERM, that is while the stop waits on it
+	s.Records = &gdtL2Records{inner: b, after: marker, then: []byte(`{"id": "s2", "state": "ready"}`)}
+	slots := filepath.Join(b.d1(), "exec-slots")
+	if err := os.Mkdir(slots, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.execGrace = time.Minute // slot 0 is let go only on SIGTERM, after its marker: no SIGKILL may race the marker
+	gdtL2Holder(t, slots, "0", marker)
+	newer := gdtL2Holder(t, slots, "1", "")
+	got, err := gdtL2Ask(t, s, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("slot 0's holder never got SIGTERM: %v", err)
+	}
+	if !slotHeld(filepath.Join(slots, "1.lock")) {
+		t.Fatalf("slot 1's exec was ended after the device ran another session: %s (pid %s)", got.ExecsStopped, strconv.Itoa(newer.Process.Pid))
 	}
 }

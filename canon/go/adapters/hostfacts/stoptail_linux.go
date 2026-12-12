@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -126,10 +125,12 @@ func (s *Stopper) learnServices(ctx context.Context, device string, rec map[stri
 		return nil
 	}
 	raw, err := s.readRunStdout(ctx, run, learnedStdoutMax)
-	if err != nil || !utf8.Valid(raw) {
-		return nil // a launch with no readable output taught nothing
+	if err != nil {
+		return nil // a launch with no readable output (or one over the cap) taught nothing
 	}
-	stdout := string(raw)
+	// Python read it with read_text(errors='replace'): bytes that are not UTF-8 become U+FFFD and the rest still teaches. The 16 MiB
+	// cap is kept on purpose (Python read any size): a launch's one line is far shorter, and a file that large is no launch output.
+	stdout := strings.ToValidUTF8(string(raw), "\uFFFD")
 	m := servicesLaunchRE.FindStringSubmatch(stdout)
 	if m == nil || !truthy(rec["ready_at"]) {
 		return nil
@@ -169,7 +170,9 @@ func (s *Stopper) learnServices(ctx context.Context, device string, rec map[stri
 		}
 	}
 	all[bid] = put
-	s.learnedWrite(all)
+	if !s.learnedWrite(all, bid) {
+		return nil // a row that is not in the file was not learned
+	}
 	return row
 }
 
@@ -183,7 +186,7 @@ func (s *Stopper) learnedAll() (map[string]any, error) {
 		return map[string]any{}, nil //nolint:nilerr // no file is no rows
 	}
 	var v any
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(bytes.NewReader(nonFiniteAsOverflow(raw)))
 	dec.UseNumber()
 	if dec.Decode(&v) != nil {
 		return map[string]any{}, nil //nolint:nilerr // a file that is not JSON is no rows
@@ -192,21 +195,73 @@ func (s *Stopper) learnedAll() (map[string]any, error) {
 	if !ok {
 		return nil, errors.New("services-learned.json is not an object")
 	}
+	for k, row := range all { // a row that cannot be written back (an overflowing number, a NaN) is dropped alone, never the file
+		if pyDumpsIndent(&bytes.Buffer{}, row, " ") != nil {
+			delete(all, k)
+		}
+	}
 	return all, nil
 }
 
+// nonFiniteAsOverflow reads the NaN, Infinity and -Infinity that Python's json.loads accepts (and Go's decoder refuses outright, which
+// would lose every row of the file) as 1e999, a number pyDumpsIndent cannot write: learnedAll then drops that row and keeps the rest.
+func nonFiniteAsOverflow(raw []byte) []byte {
+	var out []byte
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case inString:
+			out = append(out, c)
+			if c == '\\' && i+1 < len(raw) {
+				i++
+				out = append(out, raw[i])
+			} else if c == '"' {
+				inString = false
+			}
+		case c == '"':
+			inString = true
+			out = append(out, c)
+		default:
+			skip := 0
+			for _, word := range []string{"NaN", "Infinity"} {
+				if bytes.HasPrefix(raw[i:], []byte(word)) {
+					skip = len(word)
+				}
+			}
+			if skip == 0 {
+				out = append(out, c)
+				continue
+			}
+			out = append(out, "1e999"...) // a leading '-' already in out makes -Infinity the overflow too
+			i += skip - 1
+		}
+	}
+	return out
+}
+
 // learnedWrite is the deleted frostline_core._learned_put's write: the whole file as json.dumps(indent=1, sort_keys=True), replaced
-// whole. A write that fails is dropped, as Python drops it.
-func (s *Stopper) learnedWrite(all map[string]any) {
+// whole. A row that cannot be written is left out alone. It answers whether the file now holds bid's row: a write that fails is
+// dropped, as Python drops it, but the stop must not then say it learned.
+func (s *Stopper) learnedWrite(all map[string]any, bid string) bool {
+	for k, row := range all {
+		if pyDumpsIndent(&bytes.Buffer{}, row, " ") != nil {
+			delete(all, k)
+		}
+	}
+	if _, ok := all[bid]; !ok {
+		return false
+	}
 	var b bytes.Buffer
 	if pyDumpsIndent(&b, all, "") != nil {
-		return
+		return false
 	}
 	b.WriteByte('\n')
 	if os.MkdirAll(s.agent(), 0o755) != nil { //nolint:gosec // AGENT_ROOT, the launch reads it
-		return
+		return false
 	}
-	_ = replace(s.learnedPath(), ".services-learned.*", b.Bytes()) // every stop of the core writes here; launch.py reads it
+	// every stop of the core writes here; launch.py reads it
+	return replace(s.learnedPath(), ".services-learned.*", b.Bytes()) == nil
 }
 
 // pyDumpsIndent writes v as Python's json.dumps(v, indent=1, sort_keys=True) writes what json.loads read (ensure_ascii; a
@@ -282,14 +337,16 @@ func pyDumpsIndent(b *bytes.Buffer, v any, indent string) error {
 }
 
 // traceAbort is the deleted frostline_core._trace_abort: a session that started a first-touch tracer and ends with no first UI and
-// no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). The marker is never made through a
-// link.
+// no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). "No stop file" is os.path.exists, as
+// the tracer reads it: a dangling link at the stop path is none (Stat follows it). The path is in the box's readahead folder
+// under a name with a random token, in the record the core wrote; only the core's own uid (and root) can create entries there, the
+// guest kept out by its sandbox, and planting a link at the stop path can then only make the abort fire. The marker itself is never made through a link: O_NOFOLLOW refuses a link at STOP.abort.
 func traceAbort(rec map[string]any) {
 	stop, _ := rec["readahead_trace_stop"].(string)
 	if stop == "" || truthy(rec["first_ui"]) {
 		return
 	}
-	if _, err := os.Lstat(stop); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(stop); err == nil {
 		return
 	}
 	fd, err := syscall.Open(stop+".abort", syscall.O_WRONLY|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o666)

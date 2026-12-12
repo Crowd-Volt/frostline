@@ -70,7 +70,7 @@ func TestAllBeginWithdrawsWhatPythonWithdrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	var withdrawn any
-	if err = json.Unmarshal(got, &withdrawn); err != nil {
+	if err = json.Unmarshal(got.Withdrawn, &withdrawn); err != nil {
 		t.Fatal(err)
 	}
 	gotAll := map[string]any{"withdrawn": withdrawn, "files": withdrawFiles(t, state)}
@@ -101,8 +101,8 @@ func TestAllBeginNamesOnlyTheRequestsItRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "[]" {
-		t.Fatalf("withdrawn %s", got)
+	if string(got.Withdrawn) != "[]" {
+		t.Fatalf("withdrawn %s", got.Withdrawn)
 	}
 	for dev, want := range map[string]string{"d1": "5", "d2": "1"} {
 		if epoch, _ := os.ReadFile(filepath.Join(b.agent(), "devices", dev, "pool-epoch")); string(epoch) != want { //nolint:gosec // the fixture

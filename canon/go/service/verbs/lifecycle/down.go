@@ -84,6 +84,16 @@ func (o downOpts) words(ask lifecycle.DownAsk) ports.StopSpec {
 		Timeout: o.timeout, NoRefill: o.noRefill, Wait: o.wait}
 }
 
+// next is the step a refusal tells its caller to take: normal, or for the lab route's stop (TreeStop) the tree's own
+// lab_down.sh with twice the time, because `frostline down` and `frostline wait` are served by the account's core, which never
+// sees a tree's launch (the reason lab_down exists).
+func (o downOpts) next(normal string) string {
+	if !o.tree {
+		return normal
+	}
+	return fmt.Sprintf("stack/tools/lab_down.sh --timeout %d   (again; it returns when the tree's launch is down)", max(120, 2*int(o.timeout)))
+}
+
 func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
 
 // cliFail is a refusal as the CLI's Fail makes it: a class, its words and the fields the object carries beside them.
@@ -306,7 +316,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	launched, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second)))
 	if !over {
 		return nil, cliFail("timeout", fmt.Sprintf("an up on this device was still starting after %d s; it is asked to stop", int(o.timeout)),
-			map[string]any{"stopping": true, "teardown": "partial", "next": "frostline " + deviceWords(device) + "down   (again)"})
+			map[string]any{"stopping": true, "teardown": "partial", "next": o.next("frostline " + deviceWords(device) + "down   (again)")})
 	}
 	begun, err := h.Stopper.Begin(ctx, tgt, words)
 	if err != nil {
@@ -334,7 +344,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		if err = claimErr; err != nil {
 			if errors.Is(err, ports.ErrClaimBusy) {
 				return nil, cliFail("busy", "a warm claim of the standby on this device is in progress: nothing was stopped",
-					map[string]any{"next": "frostline " + deviceWords(device) + "down   (again, once the claim is done)"})
+					map[string]any{"next": o.next("frostline " + deviceWords(device) + "down   (again, once the claim is done)")})
 			}
 			return nil, err
 		}
@@ -367,7 +377,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		return nil, cliFail("timeout", fmt.Sprintf("the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)", int(o.timeout)),
 			map[string]any{"session": cur.id, "stopping": true, "teardown": "partial",
 				"remaining_resources": []map[string]any{{"kind": "supervisor", "pid": cur.rec.SupervisorPID}},
-				"next":                "frostline " + dv + "wait --for device-gone --timeout 120   (returns when it is down); or frostline " + dv + "down --wait --timeout 120"})
+				"next":                o.next("frostline " + dv + "wait --for device-gone --timeout 120   (returns when it is down); or frostline " + dv + "down --wait --timeout 120")})
 	}
 	// the record read again may be a NEWER session (this one ended, an `up` waiting on the device lock published its own): what
 	// follows acts on the session this down read first, and the newer one is never touched
@@ -479,7 +489,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 		return h.refuse(c, started, cliFail("timeout", fmt.Sprintf("an up was still starting after %d s; it is asked to stop", int(o.timeout)),
 			map[string]any{"stopping": true, "next": "frostline down --all   (again)"})), nil
 	}
-	withdrawn, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
+	begun, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
 	}
@@ -546,7 +556,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 		}
 		stopped = append(stopped, row)
 	}
-	return h.allEnd(ctx, c, started, o, tgt, mine, stopped, withdrawn, late, reserve)
+	return h.allEnd(ctx, c, started, o, tgt, mine, stopped, begun, late, reserve)
 }
 
 func listOr(v any) any {
@@ -596,7 +606,8 @@ func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 }
 
 func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time, o downOpts, tgt ports.RunAs,
-	mine []lifecycle.DownRow, stopped []map[string]any, withdrawn json.RawMessage, late []string, reserve time.Duration) (service.Reply, error) {
+	mine []lifecycle.DownRow, stopped []map[string]any, begun ports.AllBegun, late []string, reserve time.Duration) (service.Reply, error) {
+	withdrawn := begun.Withdrawn
 	prefixes := map[string]bool{}
 	for _, r := range mine {
 		if r.Launch != "" {
@@ -626,7 +637,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 	for _, s := range stopped {
 		stoppedOK = stoppedOK && s["ok"] == true
 	}
-	ok := ended.settled && stoppedOK
+	ok := ended.settled && stoppedOK && len(begun.Unwithdrawn) == 0 // a refill left running may start a standby after the stops
 	left := ended.left
 	live := ended.live
 	if live == nil {
@@ -644,6 +655,9 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		"other_leftover": others}
 	if len(ended.freed) > 0 && string(ended.freed) != "null" && string(ended.freed) != "[]" {
 		out["stable_views_released"] = ended.freed
+	}
+	if len(begun.Unwithdrawn) > 0 {
+		out["refills_not_withdrawn"] = begun.Unwithdrawn
 	}
 	if len(withdrawn) > 0 && string(withdrawn) != "null" && string(withdrawn) != "[]" && string(withdrawn) != "0" && string(withdrawn) != "false" {
 		out["refills_withdrawn"] = withdrawn
@@ -692,7 +706,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		if len(late) > 0 {
 			return h.refuse(c, started, lateFailure(out, late)), nil
 		}
-		return h.refuse(c, started, allFailure(out, stopped, left, live, ended.waited)), nil
+		return h.refuse(c, started, allFailure(out, stopped, left, live, ended.waited, begun.Unwithdrawn)), nil
 	}
 	if !o.wait && len(stopped) > 0 {
 		out["note"] = "add --wait to have the leftover check repeated until nothing is left"
@@ -712,7 +726,7 @@ func lateFailure(out map[string]any, late []string) *service.Failure {
 }
 
 // allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer.
-func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64) *service.Failure {
+func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64, unwithdrawn []ports.Unwithdrawn) *service.Failure {
 	what := "a down failed"
 	next := "frostline device list   (what is still up)"
 	switch {
@@ -727,6 +741,13 @@ func allFailure(out map[string]any, stopped []map[string]any, left []map[string]
 		next = leftoverNext(pids[:min(len(pids), 6)])
 	case len(live) > 0:
 		what = "still live: " + strings.Join(live, ", ")
+	case len(unwithdrawn) > 0:
+		names := make([]string, 0, len(unwithdrawn))
+		for _, u := range unwithdrawn {
+			names = append(names, u.Device)
+		}
+		what = "could not withdraw the pending refill of " + strings.Join(names, ", ") + " (" + unwithdrawn[0].Why + ")"
+		next = "frostline down --all   (again, once nothing holds or blocks the pool lock of " + strings.Join(names, ", ") + ")"
 	}
 	fields := map[string]any{"next": next}
 	for k, v := range out {

@@ -13,6 +13,117 @@ import (
 	"frostline/ports/fake"
 )
 
+const gdtL3bLaunchLine = "canon4.19 launch: services=False auto=True\n"
+
+func gdtL3bLearn(t *testing.T, stdout func(path string), learnedFile string) (row map[string]any, learned string) {
+	t.Helper()
+	b := newTailBox(t)
+	stdout(filepath.Join(b.run, "run", "launch.stdout"))
+	path := filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")
+	if learnedFile != "" {
+		mustWrite(t, path, learnedFile)
+	}
+	s, _ := b.stopper(t, "")
+	row = s.learnServices(t.Context(), "d1", b.record(), false)
+	raw, _ := os.ReadFile(path) //nolint:gosec // the fixture
+	return row, string(raw)
+}
+
+// L3b-a: Python read launch.stdout with errors='replace', so one undecodable byte still taught the services; so does Go.
+func TestGdtL3bALaunchOutputThatIsNotUTF8StillTeachesTheServices(t *testing.T) {
+	row, file := gdtL3bLearn(t, func(p string) { mustWrite(t, p, "\xff\xfe junk\n"+gdtL3bLaunchLine) }, "")
+	if row["state"] != "pending" || !strings.Contains(file, "com.demo") {
+		t.Errorf("row %v, file %q", row, file)
+	}
+}
+
+// L3b-a: Python read any size; the 16 MiB cap is intended (a launch's one line is short): a file over it teaches nothing.
+func TestGdtL3bALaunchOutputOverSixteenMiBTeachesNothing(t *testing.T) {
+	row, file := gdtL3bLearn(t, func(p string) {
+		mustWrite(t, p, gdtL3bLaunchLine)
+		if err := os.Truncate(p, learnedStdoutMax+10); err != nil { // sparse: no 16 MiB is written
+			t.Fatal(err)
+		}
+	}, "")
+	if row != nil || file != "" {
+		t.Errorf("row %v, file %q", row, file)
+	}
+}
+
+// L3b-b: Python's json.loads read NaN and Infinity; the row that holds one is dropped (it cannot be written back) and the other
+// apps' rows stay. Python kept the NaN; root ruled to drop it.
+func TestGdtL3bALearnedFileWithNaNKeepsTheOtherAppsRows(t *testing.T) {
+	for _, bad := range []string{"NaN", "Infinity", "-Infinity"} {
+		_, file := gdtL3bLearn(t, func(string) {},
+			`{"com.bad": {"state": "on", "x": `+bad+`}, "com.other": {"state": "on"}}`)
+		if strings.Contains(file, "com.bad") || !strings.Contains(file, "com.other") || !strings.Contains(file, "com.demo") {
+			t.Errorf("%s: file %q", bad, file)
+		}
+	}
+	// a NaN that is only text stays text
+	_, file := gdtL3bLearn(t, func(string) {}, `{"com.other": {"why": "NaN \" Infinity"}}`)
+	if !strings.Contains(file, `"NaN \" Infinity"`) {
+		t.Errorf("file %q", file)
+	}
+}
+
+// L3b-b: a row is answered as learned only if the file holds it. An overflowing number in another app's row is dropped alone;
+// the row the stop learned is written. Python wrote Infinity; root ruled to drop such rows.
+func TestGdtL3bAnAnsweredLearnedRowIsInTheFile(t *testing.T) {
+	row, file := gdtL3bLearn(t, func(string) {}, `{"com.other": {"x": 1E400}, "com.keep": {"state": "on"}}`)
+	if row == nil || !strings.Contains(file, "com.demo") || strings.Contains(file, "com.other") || !strings.Contains(file, "com.keep") {
+		t.Errorf("answered %v, file %q", row, file)
+	}
+	// a write that cannot happen is not answered as learned
+	b := newTailBox(t)
+	mustWrite(t, filepath.Join(b.run, "run", "launch.stdout"), gdtL3bLaunchLine)
+	s, _ := b.stopper(t, "")
+	if err := os.RemoveAll(statelayout.AgentRoot(b.state)); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, statelayout.AgentRoot(b.state), "a file where the folder should be")
+	if row := s.learnServices(t.Context(), "d1", b.record(), false); row != nil {
+		t.Errorf("answered %v with no file written", row)
+	}
+}
+
+// L3b-c: the tracer polls os.path.exists(stop), false for a dangling link: the abort is written, and never through a link.
+func TestGdtL3bADanglingLinkAtTheTracersStopPathIsNoStopFile(t *testing.T) {
+	dir := t.TempDir()
+	stop := filepath.Join(dir, "trace.stop")
+	if err := os.Symlink(filepath.Join(dir, "nowhere"), stop); err != nil {
+		t.Fatal(err)
+	}
+	traceAbort(map[string]any{"readahead_trace_stop": stop})
+	if _, err := os.Lstat(stop + ".abort"); err != nil {
+		t.Errorf("no abort: %v", err)
+	}
+}
+
+// L3b-c: a link at STOP.abort is not followed (O_NOFOLLOW): its target is not created.
+func TestGdtL3bTheAbortMarkerIsNeverWrittenThroughALink(t *testing.T) {
+	dir := t.TempDir()
+	stop, target := filepath.Join(dir, "trace.stop"), filepath.Join(dir, "elsewhere")
+	if err := os.Symlink(target, stop+".abort"); err != nil {
+		t.Fatal(err)
+	}
+	traceAbort(map[string]any{"readahead_trace_stop": stop})
+	if _, err := os.Lstat(target); err == nil {
+		t.Error("the abort was written through the link")
+	}
+}
+
+// L3b-c: a stop file that exists keeps the abort back.
+func TestGdtL3bAStopFileThatExistsMeansNoAbort(t *testing.T) {
+	dir := t.TempDir()
+	stop := filepath.Join(dir, "trace.stop")
+	mustWrite(t, stop, "")
+	traceAbort(map[string]any{"readahead_trace_stop": stop})
+	if _, err := os.Lstat(stop + ".abort"); err == nil {
+		t.Error("an abort beside a stop file")
+	}
+}
+
 // L3b-b (string row): a learned row that is not an object (the core never writes one) is replaced by the row the stop learns. Python
 // left it alone on the not-pending branch (and answered an error on the pending one); the PR body lists it as intended difference 6.
 func TestGdtL3bALearnedRowThatIsAStringIsReplacedByTheLearnedRow(t *testing.T) {
