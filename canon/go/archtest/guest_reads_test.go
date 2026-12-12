@@ -50,7 +50,13 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:SaveEvidence",      // host: opens the configured host state root; writes the failed expectation's files in the pinned run
 		"adapters/hostfacts/observation_shot_linux.go:writeShot",         // host: creates a file inside the pinned host run
-		"adapters/hostfacts/cpu_burst_linux.go:cpuBurstEnabled",          // host: the admin's root-owned opt-in file, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 16 bytes
+		"adapters/hostfacts/cpu_burst_linux.go:readSwitchFile",           // host: the admin's root-owned switch file (cpu-burst, share-boost), O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 16 bytes
+		"adapters/hostfacts/share_boost_linux.go:beginUnitBoost",         // host: the device unit's cpu.weight (read, then written through writeCgroupFile)
+		"adapters/hostfacts/share_boost_linux.go:eachThread",             // host: the device unit's cgroup.procs and /proc comm and task lists
+		"adapters/hostfacts/share_boost_linux.go:writeCgroupFile",        // host: writes an existing control file of the device unit's cgroup, O_NOFOLLOW, no create
+		"adapters/hostfacts/share_boost_notes_linux.go:save",             // host: the core's own boost note in its runtime folder (0700, owner checked), O_NOFOLLOW, renamed into place
+		"adapters/hostfacts/share_boost_notes_linux.go:readNote",         // host: one such note, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 256 KiB
+		"adapters/hostfacts/share_boost_notes_linux.go:Sweep",            // host: lists that folder (names only; each note is read through readNote)
 		"adapters/hostfacts/run_records_linux.go:AppendRunFile",          // host: appends to a file of the pinned host run, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned
 		"adapters/hostfacts/run_records_linux.go:appendOrRotate",         // host: appends to or rotates that file in the same pinned run folder, O_NOFOLLOW, regular, owner pinned
 		"adapters/hostfacts/run_records_linux.go:rotateRunFile",          // host: stages name.new (O_EXCL, O_NOFOLLOW) in the same pinned run folder, regular, owner and nlink 1 pinned

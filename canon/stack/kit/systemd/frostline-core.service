@@ -35,6 +35,10 @@ MemoryMin=256M
 # unit's default 100: under full load it still gets the CPU when it asks; idle, the weight costs nothing.
 CPUWeight=400
 TasksMax=512
+# The core's verbs (status, look, input) answer while a share device boots with its launch boost (cpu.weight 1000 for 12 s at most,
+# canon/docs/ARBITER.md "Launch-boost tokens"): the core is a sibling of the device units in app.slice, and would otherwise lose a
+# contended CPU 10:1 to a booting device. It is latency-bound and small; the weight only matters while the CPU is contended.
+CPUWeight=1000
 KillMode=process
 
 [Install]

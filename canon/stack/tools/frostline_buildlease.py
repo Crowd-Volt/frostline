@@ -20,7 +20,6 @@ import contextlib
 import fcntl
 import json
 import os
-import select
 import socket
 import sys
 import time
@@ -97,21 +96,6 @@ def holder_name() -> str:
         return "another member"
 
 
-def gone(peer: ARB.PeerLike, conn: socket.socket, seconds: float) -> bool:
-    """True when the caller has gone (its process ended, or it closed the connection: it gives the lease back that way)."""
-    ready, _, _ = select.select([peer.pidfd, conn], [], [], seconds)
-    if peer.pidfd in ready:
-        return True
-    if conn in ready:
-        try:
-            return conn.recv(64, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
-        except BlockingIOError:
-            return False
-        except OSError:
-            return True
-    return False
-
-
 def op_build_lease(
     conn: socket.socket, peer: ARB.PeerLike, req: dict[str, Any], fds: list[int]
 ) -> None:
@@ -174,7 +158,7 @@ def op_build_lease(
                         "why": f"{holder_name()}'s shared-cache build is running: this one starts after it",
                     }
                 )
-            if gone(peer, conn, TICK_S):
+            if ARB.gone(peer, conn, TICK_S):
                 return
         record = {
             "uid": peer.uid,
@@ -229,7 +213,7 @@ def op_build_lease(
                     + ": it starts when devices end",
                 }
             )
-            if gone(peer, conn, TICK_S):
+            if ARB.gone(peer, conn, TICK_S):
                 return
         team, found = ARB.require_member(
             peer
@@ -271,7 +255,7 @@ def op_build_lease(
             }
         )
         checked = began = time.monotonic()
-        while not gone(peer, conn, TICK_S):
+        while not ARB.gone(peer, conn, TICK_S):
             if time.monotonic() - began > LEASE_MAX_S:
                 ended = f"its {int(LEASE_MAX_S // 60)} minutes passed"
                 return  # the build's own bound has passed: the allowance ends with it

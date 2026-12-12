@@ -32,6 +32,8 @@ type Up struct {
 	Add      *Add
 	// Slots is the team box's device-slot precheck (nil on a box with none): a refused slot answers here at once.
 	Slots ports.SlotGate
+	// Boost is the share launch boost (nil: none): told of every launch that started.
+	Boost ports.LaunchBoost
 	// ups are the launches in flight, which a down cancels and waits for (Family shares them with down).
 	ups *launches
 	// Saved is the account's snapshots (nil on a box that keeps none): an agent's up --from may not name another session's.
@@ -358,6 +360,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
+		if h.Boost != nil { // a share device's boot (it decides; a device already running is left as it is)
+			h.Boost.Begin(cmp.Or(begun.Device, tgt.Device))
+		}
 		if h.Add != nil { // started, answered early (--no-wait) or already running: the app is in use (unused.go)
 			h.stampLaunch(ctx, h.Add.Store, cmp.Or(begun.Device, soloKey), deref(args.Target), spec.AppPath)
 		}

@@ -57,6 +57,18 @@ QUEUE_PER_BOX = 64
 QUEUE_GRACE_S = 60.0  # a ticket this long past its bound is out of line whatever its worker does (REV-2646 #1)
 QUEUE_TICK_S = 1.0  # how often a waiting worker looks again (under SLOT_LOCK) and checks that its caller is still there
 TEAM_LOCK = os.path.join(proto.RUN_DIR, "team.lock")
+BOOST_DIR = os.path.join(
+    proto.RUN_DIR, "boost"
+)  # the launch-boost tokens' locks (op_boost_lease)
+BOOST_TTL_S = (
+    12.0  # the longest a launch boost lasts (DESIGN-share-launch-boost.md section 2)
+)
+BOOST_TICK_S = 0.5  # how often a holder's worker looks at its peer
+BOOST_FAIR_S = (
+    2 * BOOST_TTL_S
+)  # how long a refused account counts as waiting, and a released one as just served (SEC-2500 LOW-1)
+BOOST_SWITCH = "/etc/frostline/share-boost"  # the admin's off switch: holding 0, no token is given (SEC-2500 LOW-2)
+BOOST_SWITCH_OWNER = 0  # who must own the switch (root; the unit tests name themselves)
 CLEANUP_TIMER = "frostline-gc.timer"  # the daily cleanup of the member's own state; install.sh enables only its account's
 MEMBER_UNITS = (
     CLEANUP_TIMER,
@@ -2971,8 +2983,239 @@ def rows(
         "team.sync": op_cls(op_team_sync, is_root),
         "forward.lease": op_cls(FLS.op_forward_lease, member),
         "build.lease": op_cls(BL.op_build_lease, member),
+        "boost.lease": op_cls(op_boost_lease, member),
     }
     return table
+
+
+def gone(peer: PeerLike, conn: socket.socket, seconds: float) -> bool:
+    """True when the caller has gone (its process ended, or it closed the connection: it gives a lease back that way)."""
+    ready, _, _ = select.select([peer.pidfd, conn], [], [], seconds)
+    if peer.pidfd in ready:
+        return True
+    if conn in ready:
+        try:
+            return conn.recv(64, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+    return False
+
+
+def boost_tokens() -> int:
+    """the box's launch-boost tokens: one per 8 CPUs this service may use, at least one"""
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except OSError:
+        cpus = os.cpu_count() or 1
+    return max(1, cpus // 8)
+
+
+def _lock_now(path: str) -> int | None:
+    """the lock file at PATH held by this worker (an open descriptor), or None when another holds it"""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+        return None
+
+
+def _lock_wait(path: str) -> int:
+    """the lock file at PATH held by this worker, waited for (the fairness lock: held only for a few file reads)"""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def _stamp(name: str) -> None:
+    """touch BOOST_DIR/NAME (a regular file, no link followed)"""
+    path = os.path.join(BOOST_DIR, name)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.utime(fd)
+    finally:
+        os.close(fd)
+
+
+def _stamped(name: str) -> float | None:
+    """the time BOOST_DIR/NAME was last touched, or None (none, or not a regular file)"""
+    try:
+        st = os.lstat(os.path.join(BOOST_DIR, name))
+    except OSError:
+        return None
+    return st.st_mtime if stat.S_ISREG(st.st_mode) else None
+
+
+def _boost_name(uid: int) -> str:
+    return pwd.getpwuid(uid).pw_name if _known(uid) else f"uid {uid}"
+
+
+def _waiting_since(uid: int, now: float) -> float | None:
+    """when the account was first refused a token, while that wait still counts (BOOST_FAIR_S), else None"""
+    when = _stamped(f"wait-{uid}")
+    return when if when is not None and now - when < BOOST_FAIR_S else None
+
+
+def _first_refusal(uid: int, now: float) -> None:
+    """stamp the account as waiting from now, unless it already waits: a refusal never moves an account's place"""
+    if _waiting_since(uid, now) is None:
+        _stamp(f"wait-{uid}")
+
+
+def _others_waiting(uid: int, now: float, before: float | None) -> bool:
+    """True when another account was refused a token before BEFORE (any time, when None), within BOOST_FAIR_S, and has not been
+    served since"""
+    for name in os.listdir(BOOST_DIR):
+        if not name.startswith("wait-") or name == f"wait-{uid}":
+            continue
+        when = _stamped(name)
+        if (
+            when is not None
+            and now - when < BOOST_FAIR_S
+            and (before is None or when < before)
+        ):
+            return True
+    return False
+
+
+_boost_switch_warned = False  # a writable switch file is said once per worker
+
+
+def boost_switched_off() -> bool:
+    """True when the admin's switch file holds 0, off, false or no (any case). Opened without following a link or blocking; it counts only as a regular file of
+    root's of at most 16 bytes, so anything else is no switch and the boost stays on (the same rules as the core's reader). A
+    switch file its group or others may write is off, said once."""
+    try:
+        fd = os.open(
+            BOOST_SWITCH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != BOOST_SWITCH_OWNER
+            or st.st_size > 16
+        ):
+            return False
+        if (
+            st.st_mode & 0o022
+        ):  # SEC-REV-2500 (d): another account could have flipped it; an admin's mistake, so off
+            global _boost_switch_warned
+            if not _boost_switch_warned:
+                _boost_switch_warned = True
+                print(
+                    f"frostline-nsd: {BOOST_SWITCH} is group- or other-writable: launch boosts are off",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return True
+        word = os.read(fd, 16).decode("ascii", "replace").strip().lower()
+        return word in (
+            "0",
+            "off",
+            "false",
+            "no",
+        )  # REV-2500 N5: the core reads the same words
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def op_boost_lease(
+    conn: socket.socket, peer: PeerLike, req: dict[str, Any], fds: list[int]
+) -> None:
+    """boost.lease {device}: one of the box's launch-boost tokens, which the caller's core uses to give a `--cpus share` device's
+    boot a higher CPU weight and the host's reserve CPUs (DESIGN-share-launch-boost.md). At most boost_tokens() leases at a time
+    on the box and one per account: devices that start together, or one member's, never put every boot onto the reserve CPUs.
+    The lease is the connection: it ends when the caller closes it, when the caller's process ends, or after BOOST_TTL_S. No
+    token is an answer, not a refusal: {"granted": false, "why": ...}; the device then boots as it would without the boost."""
+    require_member(
+        peer
+    )  # a team box refuses a stranger; a personal box has one account
+    device = req.get("device")
+    if not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", device):
+        raise refused("boost.lease needs the device's name", "usage")
+    if (
+        boost_switched_off()
+    ):  # the admin's switch is the box's, whatever an account's core was told
+        proto.send_frame(conn, {"ok": True, "granted": False, "why": "switch off"})
+        return
+    os.makedirs(BOOST_DIR, mode=0o700, exist_ok=True)
+    mine = _lock_now(os.path.join(BOOST_DIR, f"uid-{peer.uid}"))
+    if mine is None:
+        proto.send_frame(
+            conn,
+            {
+                "ok": True,
+                "granted": False,
+                "why": "another of your devices holds a launch boost",
+            },
+        )
+        return
+    token, why, since = None, "", 0.0
+    try:
+        # FIFO across accounts: an account's first refusal stamps it as waiting, and later
+        # refusals keep that time. An account that held a token within BOOST_FAIR_S gives way only to an account refused before it
+        # was (to any waiting account when it waits for none), and waits itself. Being served clears the stamp. Two accounts that
+        # both just held never refuse each other: the one refused first is served.
+        fair = _lock_wait(os.path.join(BOOST_DIR, "fair.lock"))
+        try:
+            now = time.time()
+            held = _stamped(f"held-{peer.uid}")
+            if (
+                held is not None
+                and now - held < BOOST_FAIR_S
+                and _others_waiting(peer.uid, now, _waiting_since(peer.uid, now))
+            ):
+                why = "another account is waiting for a launch boost"
+            else:
+                for k in range(boost_tokens()):
+                    token = _lock_now(os.path.join(BOOST_DIR, f"token-{k}"))
+                    if token is not None:
+                        break
+                why = (
+                    ""
+                    if token is not None
+                    else "every launch boost of this box is taken"
+                )
+            if token is None:
+                _first_refusal(peer.uid, now)
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(BOOST_DIR, f"wait-{peer.uid}"))
+        finally:
+            os.close(fair)
+        if token is None:
+            proto.send_frame(conn, {"ok": True, "granted": False, "why": why})
+            return
+        since = time.monotonic()
+        print(
+            f"frostline-nsd: launch boost to {_boost_name(peer.uid)} for {device}",
+            file=sys.stderr,
+            flush=True,
+        )
+        proto.send_frame(conn, {"ok": True, "granted": True, "ttl_s": BOOST_TTL_S})
+        end = since + BOOST_TTL_S
+        while (left := end - time.monotonic()) > 0 and not gone(
+            peer, conn, min(BOOST_TICK_S, left)
+        ):
+            pass
+    finally:
+        if token is not None:
+            _stamp(f"held-{peer.uid}")
+            os.close(token)
+            print(
+                f"frostline-nsd: launch boost of {_boost_name(peer.uid)} for {device} ended after {time.monotonic() - since:.1f} s",
+                file=sys.stderr,
+                flush=True,
+            )
+        os.close(mine)
 
 
 def select_ready(fd: int, seconds: float = 0) -> bool:

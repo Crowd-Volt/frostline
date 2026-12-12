@@ -41,21 +41,27 @@ func cpuBurstEnabled(roots burstRoots) bool {
 	if env, set := os.LookupEnv("FROSTLINE_CPU_BURST"); set {
 		return env == "1"
 	}
-	// A link is not followed and a FIFO does not block; the file must be a regular file owned by root (the admin) of at most 16
-	// bytes: a larger one is not a switch.
+	text, _, ok := readSwitchFile(roots)
+	return ok && text == "1"
+}
+
+// readSwitchFile reads the admin's switch file roots.optIn: its trimmed text, false when there is none to trust. A link is not
+// followed and a FIFO does not block; the file must be a regular file owned by root (the admin) of at most 16 bytes: a larger one
+// is not a switch. writable says whether its group or others may write it.
+func readSwitchFile(roots burstRoots) (text string, writable, ok bool) {
 	fd, err := syscall.Open(roots.optIn, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return false
+		return "", false, false
 	}
-	file := os.NewFile(uintptr(fd), "cpu-burst")
+	file := os.NewFile(uintptr(fd), filepath.Base(roots.optIn))
 	defer func() { _ = file.Close() }()
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != roots.optInOwner || st.Size > 16 {
-		return false
+		return "", false, false
 	}
 	var buf [16]byte
 	n, _ := file.Read(buf[:])
-	return strings.TrimSpace(string(buf[:n])) == "1"
+	return strings.TrimSpace(string(buf[:n])), st.Mode&0o022 != 0, true
 }
 
 // unitRE matches the systemd launch unit the runner names; anything else in a launch record is refused.

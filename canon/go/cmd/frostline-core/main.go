@@ -377,6 +377,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}
 	runtime := pyruntime.Runtime{CLI: bridge.r}
+	boost := hostfacts.NewShareBoost(ctx, store, uid, slots.BoostLease(""))
 	deps := &lv.Deps{
 		Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
 		Store:  appstore.NewStore(ctx, state, store),
@@ -390,6 +391,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		},
 		Runtime: runtime,
 		Slots:   slots.New(""),
+		Boost:   boost,
 		Tests:   lv.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
 		Files:   appstore.NewPusher(state, space),
 		Saved:   saveddata.Data{State: state},
@@ -419,5 +421,5 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		deps.Family(),
 	}
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
-	return append(families, input), closeInput, err
+	return append(families, input), func() error { boost.Stop(2 * time.Second); return closeInput() }, err
 }

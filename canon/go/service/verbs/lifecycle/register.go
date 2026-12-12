@@ -76,6 +76,8 @@ type Deps struct {
 	Runtime ports.Booter
 	// Slots is the team box's slot precheck for `up` (nil: none).
 	Slots ports.SlotGate
+	// Boost is the share launch boost for `up` (nil: none).
+	Boost ports.LaunchBoost
 	Tests TestHost
 	Files ports.AppFiles
 	// Saved is the saved app data and the snapshots of it (data, snapshot).
@@ -127,7 +129,7 @@ func (d *Deps) Family() service.Family {
 	down.Reads = reads
 	d.stats = &Stats{Reads: reads}
 	down.ups = &launches{}
-	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, Reads: reads}
+	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")

@@ -58,6 +58,9 @@ var (
 	Descendants = Reason{"descendants", "a forked descendant has no event until it is found; a cgroup would give one"}
 	// NoDisplay: a device with no display record has no present count to wait for, so the wait is the period itself.
 	NoDisplay = Reason{"no-display", "no display record exists, so there is no present count to wake on"}
+	// BootThreads: a booting device's new threads are moved onto the host CPUs while its launch boost holds (the share launch boost,
+	// adapters/hostfacts ShareBoost); the kernel announces no thread's birth, so each is found on the next look.
+	BootThreads = Reason{"boot-threads", "the kernel announces no new thread of a unit: the boost finds each on its next look and widens it"}
 	// ForeignFile: a file another tool writes in place on a filesystem without change notification (NFS, some overlays).
 	ForeignFile = Reason{"foreign-file", "the file system does not report changes (inotify unavailable); the fallback samples"}
 )

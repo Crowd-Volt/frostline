@@ -2119,8 +2119,6 @@ def queue_progress(conn: socket.socket, peer: Peer) -> Callable[[dict[str, Any]]
     """A waiting `supervise`'s view of its caller: each turn of the wait sends the ticket's progress when it changed (and every 10 s,
     which also keeps the launcher's read alive), then waits a tick for the caller to go (its process ends or it closes the
     connection). False: the caller is gone, and the ticket with it."""
-    import frostline_buildlease as BLS
-
     last: dict[str, Any] = {"key": None, "t": 0.0}
 
     def waiting(progress: dict[str, Any]) -> bool:
@@ -2141,7 +2139,7 @@ def queue_progress(conn: socket.socket, peer: Peer) -> Callable[[dict[str, Any]]
             finally:
                 conn.settimeout(old)
             last.update(key=key, t=now)
-        if BLS.gone(peer, conn, ARB.QUEUE_TICK_S):
+        if ARB.gone(peer, conn, ARB.QUEUE_TICK_S):
             return False
         rest = ARB.QUEUE_TICK_S - (time.monotonic() - now)
         if (

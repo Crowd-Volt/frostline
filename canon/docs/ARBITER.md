@@ -122,6 +122,7 @@ NAME`), `slots` (a cap is reached; the text says which and how many), `exists`, 
 | `team.set` | root | `{"name":NAME,"slots":N?,"admin":bool?}`, `{"box_slots":N}`, or `{"box_slots":N,"init":NAME}` (a personal box becomes a team box with NAME its first admin; refused with `busy` while another account runs devices) | the member / `{"box_slots":N}` |
 | `team.enroll` | root | `{"name":NAME,"action":"mint"\|"revoke","value":TEXT}` | `{"result":JSON}`: the member's own front's `_team-enroll ACTION VALUE` (it asks the member's core `_enroll ACTION VALUE`), run in the member's own user manager |
 | `forward.lease` | member | `{"device":NAME,"id":ID,"port":P,"name":HOST?,"localhost":bool}` | reply carries one descriptor (the listener) `{"addr":A,"high":H}`; the connection is then the lease's control channel (below) |
+| `boost.lease` | member (any account on a personal box) | `{"device":NAME}` | `{"granted":true,"ttl_s":12}` or `{"granted":false,"why":TEXT}`; the connection is the lease (below) |
 
 `team.add NAME` (as root, idempotent): validates the account (a real login, uid 1000..59999, not root, name `^[a-z_][a-z0-9_-]{0,31}$`),
 assigns the lowest free port and `net`, attaches the member's views of the shared store, turns lingering on, makes the member's
@@ -223,6 +224,53 @@ attach the localhost redirect. The lease ends when the connection closes or its 
 is closed. The box guard (reject unmarked listeners on `127.100.0.0-127.199.255.255`) is asserted by the service at start and on
 every `forward.lease`; per-member limit 8 forwards, per box 128. A box of one account leases the same way (one way): the account needs a live namespace here, and is `net` 0; no other account is given a lease.
 A lease ends when the agent's process ends, when the member leaves the team (checked every few seconds), or when the rules are taken away.
+
+### Launch-boost tokens (`boost.lease`, 12-09)
+
+A `--cpus share` device boots on the box's app CPUs beside every other share device, so a busy neighbour slows its launch
+(MEASURED, 8 vCPU, 4.38.34: K2-ImageViewer booting 5 s after G8-PPSSPP at 3x was ready in 11.6 s under share, 9.4 s under auto). The
+account's core gives a booting share device `cpu.weight` 1000 and every host CPU but darlingserver's and the dedicated CPUs of the
+account's own `--cpus N` devices, read again on every look (a `--cpus N` device the account starts during the boost keeps its CPUs,
+REV-2500 N2; other members' `--cpus N` CPUs are not excluded, as share lists never excluded them, SEC-2500 LOW-3), from its `up`
+until it is ready, for 12 s at most (`adapters/hostfacts` ShareBoost; the kit's `frostline-core.service` has
+`CPUWeight=1000`, so a boot never outranks the core). It asks this service first: `boost.lease` gives at most one token per 8 CPUs
+the service may use (at least one) on the whole box, and at most one to an account at a time, so devices that start together, or
+one member's, never all crowd onto the CPUs apps are otherwise kept off. Weight acts only inside the member's own
+`user@UID.service`: between members the slices' weights still split the CPU.
+
+* **The connection is the lease.** It ends when the core closes it, when the core's process ends, or after 12 s, whichever comes first;
+  the service then closes the connection. The tokens are `flock`s on files in `/run/frostline-nsd/boost/` (0700, root's), one per token
+  and one per account: a worker that ends for any reason gives them back with its descriptors.
+* **A core that stops mid-boot puts the unit back.** On its stop (SIGTERM: a kit switch, a restart) the core ends
+  every boost, putting each unit back and then closing its lease, for 2 s at most. A core that stops without running its stop path
+  (the watchdog, an out-of-memory kill, a panic) leaves the unit boosted while its lease ends with its process, so before a boost
+  changes a unit it writes down what the unit had (its `cpu.weight`, each thread's CPUs) in a note under the core's runtime folder
+  (`$XDG_RUNTIME_DIR/frostline/share-boost/`, 0700), and the core's next start puts back what any note names and removes it.
+* **When the 12 s start.** The boost's 12 s run from the `up`'s launch, not from the app unit's start: a slow phase before the unit
+  exists (an uploaded app's install) takes from them. It ends at `ready`, or as soon as the session is failing, stopping,
+  interrupted or over.
+* **Fair across accounts.** An account refused a token counts as waiting from its first
+  refusal for 24 s (twice the lease); a later refusal keeps that time. An account that held a token within the same 24 s gives way
+  only to an account refused before it was (to any waiting account when it waits for none), and waits itself, so two accounts that
+  keep booting take turns instead of the faster asker keeping the box's only token, and never refuse each other while it is free. The service's journal has one line when a
+  token is given and one when it ends, with the account and the device (`launch boost to NAME for DEVICE`, `... ended after N s`).
+* **No token is an answer, never a wait or a refusal:** `{"granted":false}` with the reason, and the device boots as it would without
+  the boost. A request that names no device (`^[A-Za-z0-9_.-]{1,64}$`) is refused with `usage`; on a team box a stranger is refused
+  with `not-member`.
+* **Off switch:** `/etc/frostline/share-boost` holding `0` (or `off`, `false`, `no`, in any case) turns the boost off for the box: this service then
+  answers every `boost.lease` with `{"granted":false,"why":"switch off"}`, and the cores read the same file. The file must be root's,
+  a regular file of at most 16 bytes, not a link; any other file reads as no switch, so the boost stays on (it fails open, as a
+  default-on optimisation may). A switch file its group or others may write (mode `& 022`) turns the boost off, whatever it says,
+  with one journal line from the service and from each core: any account could have written it.
+  `FROSTLINE_SHARE_BOOST=0` in an account's core environment turns it off for that account only; the
+  environment can never turn it back on over the admin's `0` (the core is the account's own unit). An environment value that is none
+  of `0/off/false/no` or `1/on/true/yes` counts as off, and a file value that is neither leaves the boost on; the core's journal says
+  so once. The core's journal has one `share launch boost` line per share launch: granted or why not, what ended it,
+  how long it held.
+* **Each launch's record says whether it was boosted (design section 8).** When a share launch's boost ends, the core merges a
+  `boost` field into that session's record: `granted`, `why_not` (no token, switch off), `ended_by` (`ready`, `cap`, `stopped`, an
+  ending state), `held_s`, `weight` (the unit's weight was raised) and `widened` (threads given the wider CPU set). Benches and CI
+  read it to tell a boosted launch from one that was not; a device that is not share, or was already running, gets none.
 
 ## The member's units (user units, `/etc/systemd/user`)
 
