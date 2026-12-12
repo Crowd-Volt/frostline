@@ -179,16 +179,19 @@ def read_stat(pid):
 # devices' processes in this run's timeline and doctor (MEASURED lab 4 t80 d3: other members' exec tools in its timeline). Own =
 # the command line names this PREFIX (darlingserver, DisplayHost, the prefix's daemons), or the process is in one of the systemd
 # units this launch named in RUN/launch.stdout (the app unit, observer units): the app and daemons run from shared paths.
-UNIT_RX = __import__('re').compile(r'"unit": "([^"]+)"')
 YOUNG_S = 3.0   # a process this young may still exec into mldr: its comm is read again (fork + exec keeps the pid)
 
 
 def launch_units():
-    try:
-        text = (OUT / 'launch.stdout').read_text(errors='replace')
-    except OSError:
+    """its own app unit (FROSTLINE_LAUNCH_UNIT, as the supervisor or run.sh named it) and the observer units
+    launch.stdout names, read as the app's stderr.log is"""
+    f = _open_guest_stderr(str(OUT / 'launch.stdout'))
+    if f is None:
         return set()
-    units = set(UNIT_RX.findall(text))
+    with f:
+        text = f.read(64 << 10).decode(errors='replace')
+    own = os.environ.get('FROSTLINE_LAUNCH_UNIT')
+    units = {own} if own else set()   # run.sh names it before this starts (SEC-2703 N-6): launch.stdout is the device's to write
     for line in text.splitlines():
         f = line.split()
         if len(f) >= 2 and f[0] in ('OBSERVER', 'OWNED_PORTRAIT_FRAME_OBSERVER'):
@@ -313,13 +316,16 @@ stderr = None
 
 
 def own_stderr():
-    """lab 4 L4-0101: RUN/launch.stdout -> controller -> app.stdout (first line) -> the native run's stderr.log, or None"""
+    """lab 4 L4-0101: this launch's own controller -> app.stdout (first line) -> the native run's stderr.log, or None. The controller
+    is the one of the unit the supervisor named (FROSTLINE_LAUNCH_UNIT), read through its descriptor, never the
+    one RUN/launch.stdout names"""
+    import frostline_launch as FLA
+    raw = FLA.read_controller(FLA.state_root(), os.environ.get('FROSTLINE_LAUNCH_UNIT'), 'app.stdout')
     try:
-        m = __import__('re').search(r'"controller": "([^"]+)"', (OUT / 'launch.stdout').read_text(errors='replace'))
-        run = Path((Path(m.group(1)) / 'app.stdout').read_text(errors='replace').splitlines()[0].strip())
-        cand = run / 'stderr.log'
-        return cand if cand.is_file() else None
-    except (OSError, AttributeError, IndexError, ValueError):
+        run = Path(raw.decode(errors='replace').splitlines()[0].strip()) if raw else None
+        cand = run / 'stderr.log' if run else None
+        return cand if cand and cand.is_file() else None
+    except (OSError, IndexError, ValueError):
         return None
 stderr_offset = 0
 stderr_own = False   # canon4.19 r1

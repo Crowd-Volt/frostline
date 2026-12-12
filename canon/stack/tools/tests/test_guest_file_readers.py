@@ -1008,11 +1008,6 @@ GUEST_NAME = re.compile(
 RAW_READ_ALLOWED = {
     (
         "frostline_core.py",
-        "up_phase_times",
-        "(ctl / 'app.stderr').open(errors='replace')",
-    ): "ctl/app.stderr: the controller's control folder, host-owned",
-    (
-        "frostline_core.py",
         "stop",
         "(self.out / 'flow-recorder-result.json').read_text()",
     ): "the caller's own output folder",

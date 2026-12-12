@@ -52,6 +52,8 @@ def wait_for(pred, timeout=15.0, step=0.05):
     return pred()
 
 
+UNIT = 'ios-linux-app-h85-I-20261211T120000Z-0cafe0'   # the launch unit the supervisor named
+
 class Launch:
     """A fake launch for monitor.py: PREFIX/frames, RUN/launch.stdout -> controller -> app.stdout -> stderr.log."""
     def __init__(self, d, bound, go, extra_env=None):
@@ -59,17 +61,20 @@ class Launch:
         self.prefix, self.out = d / 'dn-0000cafe/p', d / 'x/run'
         (self.prefix / 'frames').mkdir(parents=True)
         self.out.mkdir(parents=True)
-        ctl, self.apprun = d / 'ctl', d / 'apprun'
-        ctl.mkdir()
+        # the launch's own controller, from the unit the supervisor named (FROSTLINE_LAUNCH_UNIT; d is the state root)
+        ctl, self.apprun = d / 'controller-runs' / ('app-h85-I-' + UNIT.rsplit('-I-', 1)[1]), d / 'apprun'
+        ctl.mkdir(parents=True, mode=0o700)
+        ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
         self.apprun.mkdir()
-        (self.out / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': 'ios-linux-app-h85-none'}) + '\n')
+        (self.out / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': UNIT}) + '\n')
         (ctl / 'app.stdout').write_text(str(self.apprun) + '\n')
         self.stderr = self.apprun / 'stderr.log'
         self.stderr.write_text('frostline-milestone name=did-finish-launching\n')
         self.seq = 1
         self.present()
         self.set_frame(frame(b'\x11\x22\x33\xff'))
-        env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching')
+        env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching',
+                   FROSTLINE_LAUNCH_UNIT=UNIT)
         env.pop('FROSTLINE_MONITOR_FRAMES', None)
         env.pop('FROSTLINE_FIXTURE', None)
         if go:

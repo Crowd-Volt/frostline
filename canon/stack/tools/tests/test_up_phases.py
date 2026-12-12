@@ -1,6 +1,7 @@
 """up reports intervals from this run and leaves missing observations unknown."""
 import argparse
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,8 +14,10 @@ class UpPhases(unittest.TestCase):
     def test_own_run_measures_non_overlapping_phases_and_live_cache_admission(self):
         root = Path(scratch_dir(self.addCleanup, prefix='fl-up-phases-'))
         controller = root / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'   # its unit's (SEC-2632 F1); root: the state
-        controller.mkdir(parents=True)
+        controller.mkdir(parents=True, mode=0o700)
+        controller.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
         self.enterContext(mock.patch.object(F, 'R', root))
+        self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(root)}))   # the controllers' state root
         (controller / 'app.stderr').write_text('frostline-preparation {bad json}\n' + ''.join(
             'frostline-preparation ' + json.dumps(dict(stage=stage, elapsed_s=elapsed)) + '\n'
             for stage, elapsed in [('prefix-created', 0.5), ('app-view-ready', 1.25), ('dyld-cache-admitted', 1.4)]))

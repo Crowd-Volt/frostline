@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -496,14 +497,14 @@ func (s *supervisor) unitOOM() bool {
 		case err == nil:
 			s.unitSeen = true
 			if oomKills(string(b)) > 0 {
-				if s.unitRecord != "" && !lexists(s.unitRecord) {
+				if s.unitRecord != "" && !recordExists(s.unitRecord) {
 					saveUnitCounters(s.unitRecord, s.appUnit+".service", dir)
 				}
 				return true
 			}
 		// lab 12-10 (g3, g5): a unit-level kill removes the cgroup about 50 ms after it, before this wakes, and the kernel
 		// kills the stop hook in the over-limit cgroup. The user manager's own unit-result entry still says oom-kill.
-		case os.IsNotExist(err) && s.unitSeen && s.journalRead < journalReads && s.unitRecord != "" && !lexists(s.unitRecord):
+		case os.IsNotExist(err) && s.unitSeen && s.journalRead < journalReads && s.unitRecord != "" && !recordExists(s.unitRecord):
 			s.journalRead++
 			if journalOOM(s.appUnit+".service", uid, managerPID(mgr)) {
 				// the hook's own shape for a killed unit whose counters cannot be read (frostline_cgroup.write_stop_post)
@@ -512,10 +513,10 @@ func (s *supervisor) unitOOM() bool {
 			}
 		}
 	}
-	if !lexists(s.unitRecord) {
+	if !recordExists(s.unitRecord) {
 		return false
 	}
-	b, err := readCapped(s.unitRecord, 64<<10)
+	b, err := readRecord(s.unitRecord, 64<<10)
 	var rec struct {
 		Cgroup struct {
 			Files map[string]any `json:"files"`
@@ -548,24 +549,108 @@ func saveUnitCounters(record, unit, dir string) {
 	writeRecord(record, map[string]any{"cgroup": map[string]any{"unit": unit, "files": files}, "note": savedNote})
 }
 
-// writeRecord creates RECORD with REC in it: never over a record the hook wrote, nor through a link or into a FIFO.
+// writeRecord creates RECORD with REC in it: never over a record the hook wrote, nor through a link or into a FIFO, and only in
+// the launch's own controller folder (controllerFolder).
 func writeRecord(record string, rec map[string]any) {
 	out, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return
 	}
-	dfd, err := syscall.Open(filepath.Dir(record), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
+	dfd, name := controllerFolder(record)
+	if dfd < 0 {
 		return
 	}
 	defer func() { _ = syscall.Close(dfd) }()
-	fd, err := syscall.Openat(dfd, filepath.Base(record), syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o644)
+	fd, err := syscall.Openat(dfd, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return
 	}
 	f := os.NewFile(uintptr(fd), record)
 	defer func() { _ = f.Close() }()
 	_, _ = f.Write(append(out, '\n'))
+}
+
+// controllerFolder opens the folder of a launch's controller record, STATE/controller-runs/CTL/NAME (frostline_runs.unit_record,
+// fixed at park), one folder at a time from descriptors, as frostline_launch._controller_fd does: controller-runs
+// and CTL are opened O_DIRECTORY|O_NOFOLLOW from the folder above them, each must be this account's (guestUID), controller-runs
+// 0700 and CTL writable by nobody else (launch.py's rule). STATE is followed: it is the account's own setting. A folder swapped
+// for a link, or one of another owner, gives -1, never a read or a write elsewhere.
+func controllerFolder(record string) (int, string) {
+	ctl, name := filepath.Split(record)
+	ctl = strings.TrimSuffix(ctl, "/")
+	runs := filepath.Dir(ctl)
+	if !filepath.IsAbs(record) || filepath.Clean(record) != record || filepath.Base(runs) != "controller-runs" || name == "" {
+		return -1, ""
+	}
+	sfd, err := syscall.Open(filepath.Dir(runs), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, ""
+	}
+	defer func() { _ = syscall.Close(sfd) }()
+	rfd := ownFolderAt(sfd, "controller-runs", true)
+	if rfd < 0 {
+		return -1, ""
+	}
+	defer func() { _ = syscall.Close(rfd) }()
+	cfd := ownFolderAt(rfd, filepath.Base(ctl), false)
+	if cfd < 0 {
+		return -1, ""
+	}
+	return cfd, name
+}
+
+// ownFolderAt opens the folder NAME below DFD, never through a link: this account's, 0700 when private is set, else writable by
+// nobody else. -1 when it is not.
+func ownFolderAt(dfd int, name string, private bool) int {
+	fd, err := syscall.Openat(dfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return -1
+	}
+	var st syscall.Stat_t
+	perm := uint32(0o7777)
+	if syscall.Fstat(fd, &st) == nil {
+		perm = st.Mode & 0o7777
+	}
+	if int(st.Uid) != guestUID() || private && perm != 0o700 || !private && perm&0o022 != 0 {
+		_ = syscall.Close(fd)
+		return -1
+	}
+	return fd
+}
+
+// recordExists is lexists of a controller record, in its pinned folder: a link there counts, as a file there.
+func recordExists(record string) bool {
+	dfd, name := controllerFolder(record)
+	if dfd < 0 {
+		return false
+	}
+	defer func() { _ = syscall.Close(dfd) }()
+	fd, err := syscall.Openat(dfd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	_ = syscall.Close(fd)
+	return true
+}
+
+// readRecord is readCapped of a controller record, in its pinned folder (openRegularAt: a regular file of this account's).
+func readRecord(record string, limit int) ([]byte, error) {
+	dfd, name := controllerFolder(record)
+	if dfd < 0 {
+		return nil, errors.New("no controller folder of this account's")
+	}
+	defer func() { _ = syscall.Close(dfd) }()
+	fd, err := openRegularAt(dfd, name, syscall.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	buf := make([]byte, limit+1)
+	n, err := preadFull(fd, buf, 0)
+	if err != nil || n > limit {
+		return nil, errors.New("unreadable or too large")
+	}
+	return buf[:n], nil
 }
 
 // cgroupFS is where the unit cgroups are (a test points it at a folder of its own).

@@ -155,6 +155,12 @@ BUILD_RECORD="$BUILD_OUT/product/build.json"
 BUILD_SHA=$(sha256sum "$BUILD_RECORD" | awk '{print $1}')
 echo "prefix=$PREFIX build_sha=$BUILD_SHA"
 
+# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness, launch.sh) names it here, so
+# that the launcher uses the same name the stop below ends, and before the monitor starts, which follows that unit alone.
+if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
+  FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3
+  export FROSTLINE_LAUNCH_UNIT
+fi
 # canon4.2 H04: the canon copy of lab 2's frame monitor (402x874 frames)
 # canon4.19 r1: launch.stdout exists before the monitor starts, so the monitor waits for THIS launch's own run (launch.stdout ->
 # controller -> app.stdout) and never adopts the newest run of another launch (the background cache build) in the gap
@@ -168,12 +174,6 @@ MPID=$!
 # canon4.6 H08: wait for the monitor's first row (was a fixed 1 s sleep)
 for i in $(seq 1 40); do grep -q monitor-start "$RUN/timeline.jsonl" 2>/dev/null && break; sleep 0.05; done
 phase launch-start
-# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness, launch.sh) names it here, so
-# that the launcher uses the same name the stop below ends.
-if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
-  FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3
-  export FROSTLINE_LAUNCH_UNIT
-fi
 EXTRA=""
 [ "$CACHE" = "on" ] && EXTRA="--cache"
 CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"

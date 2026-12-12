@@ -26,6 +26,14 @@ APP = {'display': 'Hello', 'app_name': 'Hello.app'}
 
 
 class NoSession(unittest.TestCase):
+    def setUp(self) -> None:   # SEC-2703 D-2: the caller's own device and launch unit are no part of these answers
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ('FROSTLINE_LAUNCH_UNIT', 'FROSTLINE_DEVICE'):
+            os.environ.pop(name, None)
+        self.enterContext(mock.patch.object(F, 'DEVICE', None))   # the core reads FROSTLINE_DEVICE once, at import
+
     def test_never_started(self):
         msg, x = ERR.no_session(None, False)
         self.assertIn('nothing has been started', msg)
@@ -233,14 +241,15 @@ class WishlistRound5(unittest.TestCase):
             root = Path(directory)
             unit = 'ios-linux-app-h85-I-20261210T120000Z-00a1b2'
             ctl = root / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'   # its unit's (SEC-2632 F1); root is the state
-            ctl.mkdir(parents=True)
+            ctl.mkdir(parents=True, mode=0o700)
+            ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
             app_run = root / 'app'
             app_run.mkdir()
             (ctl / 'completion.json').write_text(json.dumps({'app_run': str(app_run), 'actual_native_exit': 2}))
             expected = 'xct-run.py: error: --late-ui-observer requires --seconds 600'
             (ctl / 'app.stderr').write_text('usage: xct-run.py…\n' + expected + '\ncontroller cleanup\n')
             s = {'id': 't1', 'state': 'launching', 'run': str(root), 'unit': unit}
-            with mock.patch.object(F, 'R', root):
+            with mock.patch.object(F, 'R', root), mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(root)}):
                 result = F._test_launch_blocked(s, 't1', app_run)
                 self.assertIn('runner exited with status 2', result)
                 self.assertIn(expected, result)

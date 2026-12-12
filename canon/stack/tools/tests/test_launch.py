@@ -180,7 +180,13 @@ class Proxy(unittest.TestCase):
         # lab 7, 12-07: the arbiter refused 4 of 8 concurrent launches here and the words reached only the unit's journal, so each
         # `up` waited 300 s. The launcher writes them into the controller (through `enter`: the controller is a path of the
         # account's namespace), where the core's supervisor fails the launch at once.
-        ctl = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ctl = (
+            Path(self.enterContext(tempfile.TemporaryDirectory()))
+            / "controller-runs"
+            / "app-h85-I-x"
+        )
+        ctl.mkdir(parents=True, mode=0o700)
+        ctl.parent.chmod(0o700)  # as launch.py makes them (SEC-2703 N-3)
         said = "this box already runs 4 devices, its limit (`frostline team ls --devices` shows who holds them)"
 
         def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
@@ -234,14 +240,22 @@ class Proxy(unittest.TestCase):
         self.assertEqual([r["kind"] for r, _ in svc.requests], ["supervise", "enter"])
 
     def test_the_refusal_record_is_never_written_through_a_link(self) -> None:
-        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (d / "real").mkdir()
-        (d / "link").symlink_to(d / "real")
-        self.assertEqual(L.main(["_refusal", str(d / "link"), "slots", "x"]), 2)
+        d = Path(self.enterContext(tempfile.TemporaryDirectory())) / "controller-runs"
+        d.mkdir(mode=0o700)
+        d.chmod(0o700)  # as launch.py makes it
+        real = d / "app-h85-I-real"
+        real.mkdir(mode=0o700)
+        (d / "app-h85-I-link").symlink_to(real)
+        self.assertEqual(
+            L.main(["_refusal", str(d / "app-h85-I-link"), "slots", "x"]), 2
+        )
         self.assertEqual(L.main(["_refusal", "rel", "slots", "x"]), 2)
-        self.assertEqual(list((d / "real").iterdir()), [])
-        self.assertEqual(L.main(["_refusal", str(d / "real"), "", "y" * 5000]), 0)
-        doc = json.loads((d / "real" / L.REFUSAL_FILE).read_text())
+        self.assertEqual(
+            L.main(["_refusal", str(d.parent), "slots", "x"]), 2
+        )  # not a controller
+        self.assertEqual(list(real.iterdir()), [])
+        self.assertEqual(L.main(["_refusal", str(real), "", "y" * 5000]), 0)
+        doc = json.loads((real / L.REFUSAL_FILE).read_text())
         self.assertEqual((doc["code"], len(doc["message"])), (None, L.REFUSAL_MAX))
 
     def test_core_passes_the_socket_activation_descriptors_and_relays_notifications(
