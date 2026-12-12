@@ -42,7 +42,7 @@ const (
 	upAttempts      = 13   // about 3 minutes of 15 s pauses: a first up after an install builds the shared cache
 )
 
-// DevicePrefix names the suite's devices: suite-1 .. suite-4.
+// DevicePrefix names the suite's devices: suite-1 .. suite-N (N at most MaxDevices).
 const DevicePrefix = "suite-"
 
 // Up is how one device came up.

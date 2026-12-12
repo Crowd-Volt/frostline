@@ -7,7 +7,7 @@
 ## Maestro flows on Frostline CI
 
 `maestro-suite.yml` is a GitHub Actions workflow to copy into an app repository (as `.github/workflows/`) to run
-the app's Maestro flows per pull request on one ARM Linux runner with up to four Frostline devices. It is an
+the app's Maestro flows per pull request on one ARM Linux runner with up to eight Frostline devices. It is an
 example for a neutral app: nothing here runs in this repository's own CI, and every name in it (`MyApp`, `app/`,
 `simulator-app`, `/opt/e2e/...`) is a placeholder to replace.
 
@@ -88,9 +88,14 @@ guard in its own `if`.
    `OUT/up-suite-N.log` (each device's up progress).
 
 Measure your own suite on your own runner: how long the reset, the app setup and the flows take, how the time splits
-over 1 to 4 devices, and what a job costs at your runner's price. Frostline supports four local devices per machine
-and each device takes about two vCPUs and a few GiB of memory; `frostline test flow DIR --dry-run` checks every flow
-of the suite against the supported subset without a device. One runner runs one suite; there is no split over runners.
+over 1 to 8 devices, and what a job costs at your runner's price. Start with one device per vCPU, at most eight per
+suite; the box admits a device only while the account has fewer devices than the box has CPUs and about 2.5 GiB of
+memory is free (plus about 0.75 GiB for each device still coming up), so a runner with less memory, or a large app,
+takes fewer (the suite runs on the devices that came up). On an 8-vCPU, 32 GB ARM box a 42-flow suite took about 380 s
+on 8 devices against about 510 s on 4, green in 7 of 7 runs, with the whole box using at most 11.3 GiB; 8 devices on a
+16 GB runner are not measured. Flows that share fixture state run one after another (`--pin`) whatever the device
+count. `frostline test flow DIR --dry-run` checks every flow of the suite against the supported subset without a
+device. One runner runs one suite; there is no split over runners.
 
 ## Runner image
 
@@ -104,6 +109,6 @@ Prepare once, capture, start ephemeral runners from it:
 
 ## Gaps to know about
 
-- At most four local devices per machine.
+- At most eight devices per suite, and the box admits at most one per CPU within its memory.
 - A flow over its `--deadline` (default 240 s) ends with `timeout` and runs once more, then counts as infra; long flows on
   a loaded runner may need more.

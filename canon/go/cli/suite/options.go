@@ -13,8 +13,10 @@ import (
 	"strings"
 )
 
-// MaxDevices is how many devices one suite brings up: four local devices per machine.
-const MaxDevices = 4
+// MaxDevices is how many devices one suite brings up. Eight because an 8-vCPU, 32 GB box ran a full suite on 8 devices:
+// 42 flows, 7 of 7 runs green, ~380 s against ~510 s on 4 (devices come up at once). The box itself still admits at
+// most one device per CPU within its memory (device_budget).
+const MaxDevices = 8
 
 // Options is one suite call.
 type Options struct {
@@ -158,7 +160,7 @@ func Parse(words []string, cwd string) (Options, bool, *Error) {
 		case f.name == "--devices":
 			n, err := strconv.Atoi(f.value)
 			if err != nil || n < 1 || n > MaxDevices {
-				return Options{}, true, usage("--devices takes 1 to %d (local devices on one machine)", MaxDevices)
+				return Options{}, true, usage("--devices takes 1 to %d (devices of one suite; the box admits fewer when it is short of CPUs or memory)", MaxDevices)
 			}
 			o.Devices = n
 		case f.name == "--app":

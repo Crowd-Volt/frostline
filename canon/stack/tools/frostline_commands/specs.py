@@ -568,7 +568,7 @@ class FlowArgs:
         "--devices",
         convert=int,
         metavar="N",
-        help="a suite (FILE is a folder): run its flows on N of your devices (1-4, default 1), all brought up at once, each running flows as soon as it is up, in parallel, longest first; writes junit.xml, summary.json and summary.txt to --output. Exit 0 all passed, 11 a flow failed",
+        help="a suite (FILE is a folder): run its flows on N of your devices (1-8, default 1), all brought up at once, each running flows as soon as it is up, in parallel, longest first; writes junit.xml, summary.json and summary.txt to --output. Exit 0 all passed, 11 a flow failed",
     )
     config: str | None = flag(
         None,

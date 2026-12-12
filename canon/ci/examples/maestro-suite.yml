@@ -2,7 +2,7 @@
 # disposable ARM Linux runner. Copy it to the app repository's .github/workflows/ and adjust the marked values.
 # README.md next to this file has the trust model, the runner image recipe and the knobs.
 #
-# Shape of a job (one ARM runner, up to 4 Frostline devices):
+# Shape of a job (one ARM runner, up to 8 Frostline devices):
 #   1. fixtures reset by a script that lives in the runner image, in the background
 #   2. the app's simulator build, from a trusted producer run, then `frostline app add`
 #   3. `frostline test flow DIR --devices N` over the app's .maestro tree (its config.yaml flow globs)
@@ -26,8 +26,8 @@ on:
   workflow_dispatch:           # needs write access to the repository
     inputs:
       devices:
-        description: Frostline devices per runner (vCPUs / 2; at most 4 per runner)
-        default: '4'
+        description: Frostline devices per runner (one per vCPU, within memory; at most 8 per suite)
+        default: '8'
 
 concurrency:
   group: maestro-frostline-${{ github.ref }}
@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 20
     env:
       OS_ACTIVITY_MODE: disable
-      DEVICES: ${{ inputs.devices || '4' }}
+      DEVICES: ${{ inputs.devices || '8' }}
       PRODUCER: build-simulator-app.yml     # the workflow of THIS repository that builds the simulator .app on main
       APP_NAME: MyApp                       # the .app bundle name the producer uploads
       RESET_FIXTURES: /opt/e2e/reset-fixtures.sh   # image-owned; never a file of the checkout
@@ -121,6 +121,7 @@ jobs:
             ${{ env.OUT }}/summary.json
             ${{ env.OUT }}/summary.txt
             ${{ env.OUT }}/flows/**
+            ${{ env.OUT }}/up-suite-*.log
           retention-days: 14
 
       - name: Clean up

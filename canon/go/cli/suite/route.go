@@ -26,7 +26,7 @@ type Front struct {
 }
 
 // Route runs `frostline test flow DIR ...` and reports whether the words were a suite; a flow file is not, and goes to the box. The
-// suite names its own devices (suite-1 .. suite-4), whatever device the call was given.
+// suite names its own devices (suite-1 .. suite-N), whatever device the call was given.
 func Route(ctx context.Context, tokens []string, f Front) (int, bool) {
 	if len(tokens) < 2 || tokens[0] != "test" || tokens[1] != "flow" {
 		return 0, false

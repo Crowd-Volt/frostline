@@ -55,8 +55,12 @@ func TestParseTellsASuiteFromAFlowFile(t *testing.T) {
 		!slices.Equal(o.Pins, []string{"e2e/buy.yaml"}) || !slices.Equal(o.Pass, []string{"--env", "K=V", "--strict", "--env-file", filepath.Join(cwd, "f.env")}) {
 		t.Fatalf("%+v %v %+v", o, isSuite, problem)
 	}
+	// An 8-vCPU runner runs a full suite on 8 devices (42 flows, 8 devices green 7 of 7, ~380 s against ~510 s on 4).
+	if o, _, problem := suite.Parse([]string{".maestro", "--app", "X", "--devices", "8"}, cwd); problem != nil || o.Devices != 8 {
+		t.Errorf("--devices 8: %+v %+v", o, problem)
+	}
 	for name, words := range map[string][]string{
-		"too many devices":  {".maestro", "--app", "X", "--devices", "5"},
+		"too many devices":  {".maestro", "--app", "X", "--devices", "9"},
 		"devices on a file": {".maestro/top.yaml", "--app", "X", "--devices", "2"},
 		"no app":            {".maestro", "--devices", "2"},
 		"a flow's own root": {".maestro", "--app", "X", "--flow-root", "/x"},
