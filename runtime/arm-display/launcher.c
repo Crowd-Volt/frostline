@@ -221,7 +221,8 @@ struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char ta
                      /* review of #1137: a number for each spawn of this job and whether that process is still running. A pid alone
                       * names nobody: the slot keeps a reaped pid until the next spawn, and the kernel may give it to another process. */
                      unsigned long long instance; int live;
-                     int top_app; };   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
+                     int top_app;
+                     int keyboard; };   /* a keyboard extension job (com.apple.keyboard-service): its touches never take key focus */   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
@@ -825,6 +826,17 @@ long linux_display_job_extension_for_name(const char *name) {
 int linux_display_job_is_extension(long pid) {
  if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
  for(int i=0;i<daemon_count;i++) if(daemon_specs[i].ext&&daemon_pids[i]==pid)return 1;
+ return 0;
+}
+/* A keyboard extension job: the runningboard stub marks it from its bundle's extension point, the view-service HID router reads
+ * it (another thread, so the flag is atomic). The slot is the executable's (its tag), so a respawn keeps the mark. */
+void linux_display_job_set_keyboard(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return;
+ for(int i=0;i<daemon_count;i++) if(daemon_specs[i].ext&&daemon_pids[i]==pid)__atomic_store_n(&daemon_specs[i].keyboard,1,__ATOMIC_RELEASE);
+}
+int linux_display_job_is_keyboard(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++) if(daemon_specs[i].ext&&daemon_pids[i]==pid)return __atomic_load_n(&daemon_specs[i].keyboard,__ATOMIC_ACQUIRE);
  return 0;
 }
 /* lab 2 C73: "tag@ui" entries start once the app's first UI is up (the UI observer touches /frames/frostline-ui-ready at its

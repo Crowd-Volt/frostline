@@ -496,6 +496,7 @@ static void rb_vs_lookup_answer(pid_t pid, const char *why) {
  * default 1 since lab 2 C97: the extension now runs UIKit and draws, xpc_service_role.m). */
 #define RB_EXT_WAIT_S 12
 extern long linux_display_job_spawn_extension(const char *, const char *, const char *, const char *, const char *, int *) __attribute__((weak));
+extern void linux_display_job_set_keyboard(long) __attribute__((weak));
 static NSMutableArray *rb_ext_pending;   /* {peer, event, pid, endpoints (launch id -> name), bid, requester} */
 /* Immutable after publication on rb_queue. Prewarm scans against its own snapshot. */
 static NSDictionary<NSString *, NSString *> *rb_ext_index;
@@ -612,6 +613,12 @@ static void rb_ext_record_attrs(long jp, NSString *bundle, NSString *bid, pid_t 
     if (bundle) a[@"path"] = bundle;
     a[@"bundle-id"] = bid;
     if ([info[@"CFBundleVersion"] isKindOfClass:[NSString class]]) a[@"version"] = info[@"CFBundleVersion"];
+    /* a custom keyboard: its key taps must not move key focus off the field it types into (display.c vs_hid_route) */
+    NSDictionary *ext = [info[@"NSExtension"] isKindOfClass:[NSDictionary class]] ? info[@"NSExtension"] : nil;
+    if ([ext[@"NSExtensionPointIdentifier"] isEqual:@"com.apple.keyboard-service"] && linux_display_job_set_keyboard) {
+        linux_display_job_set_keyboard(jp);
+        RB_LOG("extension-keyboard pid=%ld bundle=%s\n", jp, bid.UTF8String);
+    }
     if (host > 0) { a[@"XPCExtensionHostPID"] = @(host); if (rb_app_bundles[@(host)]) a[@"XPCExtensionHostBundleIdentifier"] = rb_app_bundles[@(host)]; }
     a[@"XPCExtensionPID"] = @(jp);
     @synchronized ([FrostlineRBBundleSource class]) { if (!rb_ext_attrs) rb_ext_attrs = [NSMutableDictionary dictionary]; rb_ext_attrs[@((pid_t)jp)] = a; }

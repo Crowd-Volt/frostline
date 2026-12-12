@@ -2890,6 +2890,7 @@ static pthread_mutex_t vs_hid_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int vs_hid_live;
 static _Atomic long vs_hid_focus_pid;   /* keyboard focus: pid of the last touched view-service scene, 0 = the app */
 static _Atomic uint32_t vs_hid_focus_context;
+extern int linux_display_job_is_keyboard(long pid) __attribute__((weak));   /* launcher.c: a keyboard extension job */
 static int vs_hid_alive(const struct vs_hid *v){ return v->pid>0&&linux_display_job_is_ui_application&&linux_display_job_is_ui_application(v->pid); }
 static int vs_hid_read_lease(void *context,audit_token_t *audit,uint64_t *generation) {
  struct vs_hid *v=context;if(!v||!audit||!generation)return EINVAL;
@@ -2955,7 +2956,11 @@ static int vs_hid_route(double x,double y,int key_only,uint32_t app_context,stru
   pid=hpid;why="hit-test";
   int vs=0;
   if(!e&&pid>0){ pthread_mutex_lock(&vs_hid_lock);for(int k=0;k<VS_HID_MAX;k++)vs|=vs_hid[k].t&&vs_hid[k].pid==pid;pthread_mutex_unlock(&vs_hid_lock); }
-  atomic_store(&vs_hid_focus_pid,vs?pid:0);atomic_store(&vs_hid_focus_context,vs?context:0);
+  /* A custom keyboard's keys and globe are touches in its own process, but the field they type into keeps key focus, as on iOS
+   * (hardware keys never reach a keyboard extension). MEASURED 4.38.36: focus moved to the extension by its globe key sent every
+   * later `type` key there (0/15 landed) until the field was tapped again. */
+  int keyboard=vs&&linux_display_job_is_keyboard&&linux_display_job_is_keyboard(pid);
+  if(!keyboard){ atomic_store(&vs_hid_focus_pid,vs?pid:0);atomic_store(&vs_hid_focus_context,vs?context:0); }
   if(!vs)return ENOENT;   /* the app's (or no one's) scene: the app path */
  }
  pthread_mutex_lock(&vs_hid_lock);
