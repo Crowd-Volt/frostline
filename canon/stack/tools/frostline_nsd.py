@@ -1353,6 +1353,42 @@ def _task_ending(task: str) -> bool:
     return bool(pending & SIGKILL_BIT)
 
 
+CGROUP_USERS = "/sys/fs/cgroup/user.slice"
+
+
+def close_account_cgroups(uid: int, gid: int, root: str = CGROUP_USERS) -> None:
+    """#2124: no other account may read this account's cgroups: its slice's counters (CPU, memory, pressure) and the names and
+    counters of its units and sessions. The slice becomes root:<the account's group> 0750 and its manager 0700 (systemd already made
+    the manager the account's own). Done each time the account's core starts, before it runs: systemd makes a slice afresh, 0755,
+    once the account's last process has ended. A slice or manager that is not there holds nothing to close. Refused if it fails:
+    the core does not start."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        try:
+            slice_fd = os.open(os.path.join(root, f"user-{uid}.slice"), flags)
+        except FileNotFoundError:
+            return
+        try:
+            st = os.fstat(slice_fd)
+            if (st.st_uid, st.st_gid) != (0, gid):
+                os.fchown(slice_fd, 0, gid)
+            os.fchmod(slice_fd, 0o750)
+            try:
+                manager_fd = os.open(f"user@{uid}.service", flags, dir_fd=slice_fd)
+            except FileNotFoundError:
+                return
+            try:
+                os.fchmod(manager_fd, 0o700)
+            finally:
+                os.close(manager_fd)
+        finally:
+            os.close(slice_fd)
+    except OSError as e:
+        raise Refused(
+            f"closing the account's cgroups to other accounts failed: {e}", "cgroup"
+        ) from None
+
+
 def cgroup_dir(path: str) -> str:
     p = os.path.normpath("/sys/fs/cgroup/" + path.lstrip("/"))
     if p != "/sys/fs/cgroup" and not p.startswith("/sys/fs/cgroup/"):
@@ -2071,6 +2107,7 @@ def op_spawn(
         req.get("state"), home
     )  # a spawn that names another folder runs nothing
     if kind == "core":
+        close_account_cgroups(uid, gid)
         ensure_ns(uid, gid, name, state, for_core=True)
     elif not ns_alive(uid):
         raise Refused(

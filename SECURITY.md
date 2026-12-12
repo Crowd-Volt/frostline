@@ -81,8 +81,22 @@ check in the repository), these are open in 0.1:
   Frostline runs devices and their apps. A host
   daemon that must list every account's processes and lacks `CAP_SYS_PTRACE` needs `SupplementaryGroups=frostline-proc` in a
   drop-in; logind and polkit need none (measured: a member's ssh login gets its logind session, and polkit checks its processes).
-- **Resource usage**: The cgroup counters of every account's devices (CPU time, memory, pressure) and the device unit names
-  are readable by every account, so a member can tell when another member's devices run and how hard. No one can change them.
+- **Resource usage**: no other account reads an account's resource usage from its cgroups or from systemd. The namespace service
+  makes `user-UID.slice` root:<the account's primary group> 0750 and `user@UID.service` 0700 when the account's core starts. systemd
+  reads cgroups as root and answers every account on the system bus, so the installer also turns accounting off for every user
+  slice, user manager and login session (systemd reports their memory, CPU, task, IO and IP counters as `[not set]` or `[no data]`,
+  to root too; limits and the controllers delegated to a user manager stay), and lets only root ask systemd for a unit's process
+  list (`GetUnitProcesses`, `GetProcesses`: unit names, pids, command lines). For every account but root, `systemctl status` and
+  `loginctl user-status` now print any unit (its own manager and the box's services too) without its process tree. Still readable:
+  the box-wide totals of `user.slice` (with few members active, a member can subtract its own share and estimate another's,
+  including when their devices start); which accounts are logged in or lingering, and their login sessions as logind describes them
+  (`loginctl list-sessions`, `loginctl show-session`: state, leader pid, service, TTY, remote user and host; whether
+  `user@UID.service` runs); on a personal box, each process's CPU time and cgroup in `/proc` (a team box hides other members'
+  `/proc` entries); which pids exist and each one's account and cgroup, from the kernel's pidfd information or systemd's and
+  logind's by-pid calls (on a team box too); and, until the account's next core start, a slice or manager systemd made afresh (after
+  the account's last process ended, or a restart of its user manager). Accounts that share a primary group, or are supplementary
+  members of another's, read each other's slice: give each member a group of its own (`adduser` does). Monitoring tools read user
+  slices' counters from the cgroup files, as root.
 - **A device's mDNS listener**: Each device's `mdnsd` listens on UDP 5353 and two other ports on all interfaces. It answers
   no query from another account (measured), but it is a listener on the box's network that nothing needs.
 - **Loopback services**: All accounts share the box's loopback, so a service a member starts on `127.0.0.1`, such as a

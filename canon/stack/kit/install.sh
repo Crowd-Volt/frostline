@@ -348,7 +348,9 @@ uninstall_account() {
   [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
   echo "install.sh: these stay; INSTALL.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
     "/etc/frostline, the kits ($PREFIX, ${PREFIX}-kits), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
-    "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, lingering for $ACCOUNT and the account frostline-extract."
+    "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, the resource usage files" \
+    "(/etc/systemd/system/{user-.slice,user@.service,session-.scope}.d/90-frostline-private-usage.conf," \
+    "/etc/dbus-1/system.d/frostline-private-usage.conf), lingering for $ACCOUNT and the account frostline-extract."
 }
 if [ "$MODE" = uninstall ]; then
   [ "$(id -u)" = 0 ] || { echo "install.sh --uninstall must run as root: sudo bash install.sh --uninstall" >&2; exit 2; }
@@ -2004,6 +2006,25 @@ show_processes_for_kit() { # KIT_DIR [FSTAB MOUNTINFO]
 }
 if [ "$PHASE" = apply ]; then
   doit "The /proc the active kit expects" show_processes_for_kit "$(readlink -f -- "$PREFIX")"
+fi
+# A kit whose userns-setup.sh has private_usage (#2124) turns systemd's accounting off for user slices, user managers and login
+# sessions, and keeps units' process lists on the system bus to root: three drop-ins and a bus policy. A switch to a kit from before
+# it (`update --rollback`) leaves them in place, since that kit's userns-setup.sh does not know them, so this step removes them.
+share_usage_for_kit() { # KIT_DIR [SYSTEMD_DIR DBUS_DIR BUS_SOCKET]
+  local kit=$1 systemd=${2:-/etc/systemd/system} dbus=${3:-/etc/dbus-1/system.d} bus=${4:-/run/dbus/system_bus_socket} f had=
+  grep -q '^private_usage()' "$kit/install/userns-setup.sh" 2>/dev/null && return 0
+  for f in "$systemd/user-.slice.d/90-frostline-private-usage.conf" "$systemd/user@.service.d/90-frostline-private-usage.conf" \
+      "$systemd/session-.scope.d/90-frostline-private-usage.conf" "$dbus/frostline-private-usage.conf"; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    rm -f -- "$f" || return 1
+    had=1
+  done
+  [ -n "$had" ] || return 0
+  systemctl daemon-reload || return 1
+  [ ! -S "$bus" ] || busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null || return 1
+}
+if [ "$PHASE" = apply ]; then
+  doit "Resource usage the active kit expects" share_usage_for_kit "$(readlink -f -- "$PREFIX")"
 fi
 
 # ---- 6b. the account's device namespace (the kit's launcher) ------------------------------------------------------------

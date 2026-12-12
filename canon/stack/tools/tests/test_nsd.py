@@ -1829,5 +1829,103 @@ class AdminSettings(unittest.TestCase):
         self.assertIn(W.WARM_POOL_FILE.name, N.ADMIN_FILES)
 
 
+class AccountCgroups(unittest.TestCase):
+    """#2124: another account must not read an account's cgroup counters or unit names; the account itself still reads them."""
+
+    def make(self, tmp: str, uid: int) -> tuple[str, str]:
+        slice_ = os.path.join(tmp, f"user-{uid}.slice")
+        manager = os.path.join(slice_, f"user@{uid}.service")
+        os.makedirs(os.path.join(manager, "app.slice"), mode=0o755)
+        os.chmod(slice_, 0o755)
+        os.chmod(manager, 0o755)
+        return slice_, manager
+
+    def test_the_slice_is_the_accounts_group_only_and_the_manager_the_accounts_only(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            slice_, manager = self.make(tmp, 1000)
+            owners: list[tuple[int, int]] = []
+            with mock.patch.object(
+                N.os, "fchown", lambda _fd, u, g: owners.append((u, g))
+            ):
+                N.close_account_cgroups(1000, 1234, root=tmp)
+            self.assertEqual(owners, [(0, 1234)])
+            self.assertEqual(os.stat(slice_).st_mode & 0o777, 0o750)
+            self.assertEqual(os.stat(manager).st_mode & 0o777, 0o700)
+            # a slice systemd has not made, or one without a manager: nothing to close, nothing refused
+            N.close_account_cgroups(1001, 1234, root=tmp)
+            os.makedirs(os.path.join(tmp, "user-1002.slice"))
+            with mock.patch.object(N.os, "fchown", lambda *_a: None):
+                N.close_account_cgroups(1002, 1234, root=tmp)
+            self.assertEqual(
+                os.stat(os.path.join(tmp, "user-1002.slice")).st_mode & 0o777, 0o750
+            )
+
+    def test_a_link_in_place_of_the_slice_or_a_failure_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "elsewhere"), mode=0o755)
+            os.chmod(os.path.join(tmp, "elsewhere"), 0o755)
+            os.symlink(
+                os.path.join(tmp, "elsewhere"), os.path.join(tmp, "user-1000.slice")
+            )
+            # fchown and fchmod do nothing here, so only O_NOFOLLOW stands between the link and its target
+            with (
+                mock.patch.object(N.os, "fchown", lambda *_a: None),
+                self.assertRaises(N.Refused) as refused,
+            ):
+                N.close_account_cgroups(1000, 1234, root=tmp)
+            self.assertEqual(refused.exception.code, "cgroup")
+            self.assertEqual(
+                os.stat(os.path.join(tmp, "elsewhere")).st_mode & 0o777, 0o755
+            )
+            self.make(tmp, 1001)
+
+            def fail(*_a: object) -> None:
+                raise PermissionError(1, "Operation not permitted")
+
+            with (
+                mock.patch.object(N.os, "fchown", fail),
+                self.assertRaises(N.Refused),
+            ):
+                N.close_account_cgroups(1001, 1234, root=tmp)
+
+    def test_the_core_does_not_start_before_its_cgroups_are_closed(self) -> None:
+        order: list[str] = []
+        peer = mock.Mock(device=False, alone=True, pid=4242, start=1)
+        with (
+            mock.patch.object(N, "check_kit", lambda _r: None),
+            mock.patch.object(N, "account_of", lambda _p: (1000, 1234, "u", "/home/u")),
+            mock.patch.object(
+                N, "own_state", lambda *_a: "/home/u/.local/state/frostline"
+            ),
+            mock.patch.object(
+                N, "close_account_cgroups", lambda *_a: order.append("close")
+            ),
+            mock.patch.object(N, "ensure_ns", lambda *_a, **_k: order.append("ns")),
+            mock.patch.object(N, "Spawn", mock.Mock(side_effect=RuntimeError("stop"))),
+            self.assertRaises(RuntimeError),
+        ):
+            N.op_spawn(mock.Mock(), peer, {"kind": "core"}, [])
+        self.assertEqual(order, ["close", "ns"])
+        order.clear()
+        with (
+            mock.patch.object(N, "check_kit", lambda _r: None),
+            mock.patch.object(N, "account_of", lambda _p: (1000, 1234, "u", "/home/u")),
+            mock.patch.object(
+                N, "own_state", lambda *_a: "/home/u/.local/state/frostline"
+            ),
+            mock.patch.object(
+                N,
+                "close_account_cgroups",
+                mock.Mock(side_effect=N.Refused("no", "cgroup")),
+            ),
+            mock.patch.object(N, "ensure_ns", lambda *_a, **_k: order.append("ns")),
+            self.assertRaises(N.Refused),
+        ):
+            N.op_spawn(mock.Mock(), peer, {"kind": "core"}, [])
+        self.assertEqual(order, [])
+
+
 if __name__ == "__main__":
     unittest.main()

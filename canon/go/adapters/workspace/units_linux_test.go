@@ -172,6 +172,9 @@ func TestAClosedCgroupRefusesOnlyWhereItCouldHideADevice(t *testing.T) {
 		{"a directory that leads to it", "user.slice", true},
 		{"a hardened service elsewhere", "system.slice/hardened.service", false},
 		{"another account's session", fmt.Sprintf("user.slice/user-%d.slice/session-1.scope", uid+7), false},
+		// #2124: the namespace service closes every account's slice (root:<its group> 0750) and manager (0700).
+		{"another account's slice", fmt.Sprintf("user.slice/user-%d.slice", uid+7), false},
+		{"another account's service manager", fmt.Sprintf("user.slice/user-%d.slice/user@%d.service", uid+7, uid+7), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

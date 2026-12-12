@@ -11,6 +11,8 @@
 #   3. privileged ports: a device's forwards listen on 127.100.x.y:PORT, often 80 and 443; the kernel lets an account bind below 1024
 #      only with this sysctl: net.ipv4.ip_unprivileged_port_start=80 (/etc/sysctl.d/62-frostline-ports.conf; --no-low-ports skips it;
 #      ports 1-79 stay root's: ssh, dns, mail). It is box-wide: any account may then bind 80-1023. Reversible by deleting the file.
+#   4. resource usage stays the account's own (#2124): systemd keeps no counters for an account's slice, user manager or login
+#      sessions, and the system bus answers no process list to an account other than root (see private_usage below).
 # Usage: userns-setup.sh --account NAME --kits DIR --kit DIR [--no-low-ports] [--check]
 set -euo pipefail
 ACCOUNT=""; KITS=""; KIT=""; LOWPORTS=1; CHECK=0
@@ -22,6 +24,46 @@ while [ $# -gt 0 ]; do case "$1" in
 say() { printf '%s\n' "$*"; }
 SELFTEST=("$KIT/stack/tools/frostline_launch.py" selftest)
 selftest() { runuser -u "$ACCOUNT" -- "${SELFTEST[@]}" >/dev/null 2>&1; }
+
+# 4. resource usage (#2124). The namespace service closes an account's cgroup files to other accounts when its core starts
+# (frostline_nsd.py close_account_cgroups), but PID 1 reads cgroups as root and answers any local caller on the system bus: without
+# this, `systemctl show user@UID.service -p MemoryCurrent,CPUUsageNSec,TasksCurrent` (by any path that names the unit, escaped
+# differently or by invocation ID) tells one account how hard another's devices run, and `systemctl status` or GetUnitProcesses
+# lists its device units with their pids and command lines. So: accounting is off for every user slice, user manager and login
+# session (systemd answers "[not set]"; the controllers the manager is delegated, and every limit, stay: accounting is only what
+# systemd reports, and root reads the cgroup files), and the system bus refuses process lists of any unit to accounts other than
+# root (their `systemctl status` prints the unit without its process tree). Box-wide; each file says how to undo it.
+private_usage() { # [SYSTEMD_DIR DBUS_DIR]
+  local systemd=${1:-/etc/systemd/system} dbus=${2:-/etc/dbus-1/system.d} unit f text i
+  local undo="# Frostline (userns-setup.sh, #2124): other accounts must not read this account's resource usage. Delete to undo."
+  for unit in user-.slice:Slice user@.service:Service session-.scope:Scope; do
+    f=$systemd/${unit%:*}.d/90-frostline-private-usage.conf
+    text=$(printf '%s\n[%s]\nCPUAccounting=no\nMemoryAccounting=no\nTasksAccounting=no\nIOAccounting=no\nIPAccounting=no' \
+      "$undo" "${unit#*:}")
+    install -d -m 0755 "${f%/*}"
+    printf '%s\n' "$text" > "$f.new"   # one command a line: errexit does not see a failure inside an && list
+    chmod 0644 "$f.new"
+    mv -f "$f.new" "$f"
+  done
+  text='<?xml version="1.0"?>
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN" "https://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<!-- Frostline (userns-setup.sh, #2124): only root gets a unit'"'"'s process list (unit names, pids, command lines). Delete to undo. -->
+<busconfig>
+  <policy context="default">
+    <deny send_destination="org.freedesktop.systemd1" send_interface="org.freedesktop.systemd1.Manager" send_member="GetUnitProcesses"/>'
+  for i in Service Slice Scope Socket Mount Swap; do
+    text+="
+    <deny send_destination=\"org.freedesktop.systemd1\" send_interface=\"org.freedesktop.systemd1.$i\" send_member=\"GetProcesses\"/>"
+  done
+  text+='
+  </policy>
+</busconfig>'
+  f=$dbus/frostline-private-usage.conf
+  install -d -m 0755 "$dbus"
+  printf '%s\n' "$text" > "$f.new"
+  chmod 0644 "$f.new"
+  mv -f "$f.new" "$f"
+}
 
 if [ "$CHECK" = 1 ]; then selftest && say "namespace service: it can make $ACCOUNT's namespace" || { say "namespace service: it cannot make a namespace for $ACCOUNT"; exit 1; }; exit 0; fi
 [ "$(id -u)" = 0 ] || { echo "userns-setup.sh: run as root" >&2; exit 2; }
@@ -54,11 +96,19 @@ while [ "$p" != / ] && [ -n "$p" ]; do
     echo "userns-setup.sh: $p is not root's or can be written by others: the namespace service runs the kit's files as root" >&2; exit 2; }
   p=$(dirname "$p")
 done
+private_usage   # 4., before the daemon-reload below, which applies its drop-ins to the slices and managers that run now
 for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service; do
   sed "s|@PREFIX@|$KIT|g" "$KIT/install/systemd/$u" > "/etc/systemd/system/$u.new"
   mv -f "/etc/systemd/system/$u.new" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
+# the bus reads its policy again now (dbus-broker only reloads when asked); a box without a system bus has nothing to refuse
+if [ -S /run/dbus/system_bus_socket ]; then
+  busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null || {
+    echo "userns-setup.sh: the system bus did not read its policy again; until it does, every account may list another's processes" >&2
+    exit 1; }
+fi
+say "resource usage: no account reads another's counters or process lists from systemd"
 systemctl enable --now frostline-nsd.socket frostline-nsd-root.socket >/dev/null 2>&1
 if systemctl is-active --quiet frostline-nsd.service; then
   # a running service of another kit (or of this one before a change to its files) is replaced: the namespaces it made stay for the
