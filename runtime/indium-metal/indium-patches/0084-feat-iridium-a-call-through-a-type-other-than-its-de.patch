@@ -1,0 +1,502 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline metal-batch lane <noreply@frostline.invalid>
+Date: Mon, 7 Dec 2026 22:14:21 +0000
+Subject: [PATCH] feat(iridium): a call through a type other than its
+ definition's is rebuilt with the definition's type, then inlined
+
+Apple's linker can merge two layouts of one template: RealityKit's fsUnlit calls
+re::createFragmentGeometry<VertexOut> with 12 arguments in one VertexOut layout while the module defines it with 13
+parameters in another. LLVM does not inline a call whose type differs from the callee's (getCalledFunction() is null),
+so Iridium left the entry point out ("TODO: support actual function calls"). Before inlining, such a call is rebuilt
+with the definition's type when the return types agree, argument by argument by position: the same type as is, a
+vector of the same element type shuffled to the parameter's length, any other scalar or vector (or a missing one) undef.
+The rebuilt call is not the program its author meant: values whose layouts differ arrive in the wrong parameter or as
+undef; fsUnlit's call sits on a debug-view path, which is why that is accepted. A call stays refused, as before, when
+the return types differ or when a pointer (or a vector of pointers) or an aggregate sits at a position where the call and the definition disagree:
+an undef pointer would turn the callee's stores into unreachable code, a shifted pointer of the same type would write
+the wrong buffer, and an aggregate would become a whole undef. Test: test/call-signature-mismatch (the rebuilt call,
+plus a shifted pointer, a renamed struct and a vector of pointers that must stay left out).
+---
+ private-include/iridium/dynamic-llvm.hpp      |   2 +
+ src/iridium/air.cpp                           |  96 ++++++++++++++++
+ test/CMakeLists.txt                           |   1 +
+ test/call-signature-mismatch/CMakeLists.txt   |  26 +++++
+ test/call-signature-mismatch/README.md        |  25 +++++
+ .../call-signature-mismatch.cpp               |  89 +++++++++++++++
+ .../call-signature-mismatch.metallib          | Bin 0 -> 3807 bytes
+ .../shadersrc/call-signature-mismatch.ll      | 103 ++++++++++++++++++
+ 8 files changed, 342 insertions(+)
+ create mode 100644 test/call-signature-mismatch/CMakeLists.txt
+ create mode 100644 test/call-signature-mismatch/README.md
+ create mode 100644 test/call-signature-mismatch/call-signature-mismatch.cpp
+ create mode 100644 test/call-signature-mismatch/call-signature-mismatch.metallib
+ create mode 100644 test/call-signature-mismatch/shadersrc/call-signature-mismatch.ll
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 5e6bbfc..97b32a0 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -165,6 +165,8 @@ namespace Iridium {
+ 			_macro(LLVMCreateBuilderInContext) \
+ 			_macro(LLVMPositionBuilderBefore) \
+ 			_macro(LLVMBuildCall2) \
++			_macro(LLVMBuildShuffleVector) \
++			_macro(LLVMConstVector) \
+ 			_macro(LLVMDisposeBuilder) \
+ 			_macro(LLVMGetEntryBasicBlock) \
+ 			_macro(LLVMInt1TypeInContext) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 9e07dc1..6289a90 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -820,6 +820,101 @@ static void linkLibraryFunctions(LLVMModuleRef module, const std::vector<Iridium
+ 	}
+ }
+ 
++// Indium 0084 (Frostline): a direct call whose type differs from the definition of the function it calls. Apple's linker
++// can merge two layouts of one template (RealityKit's fsUnlit calls re::createFragmentGeometry<VertexOut> with 12
++// arguments in one VertexOut layout; the module defines it with 13 parameters in another), and LLVM neither inlines such
++// a call (getCalledFunction() is null for a mismatched type) nor lets Iridium translate it, so the whole entry point was
++// left out ("TODO: support actual function calls"). Calling a function through a different type is undefined behaviour
++// in LLVM, and the rebuilt call is not the program its author meant: when the return types agree the call is rebuilt
++// with the definition's type, argument by argument by position (the same type as is; a vector of the same element type
++// shuffled to the parameter's length; any other scalar or vector, or a missing one, undef) and then inlined like every
++// other helper. Values whose layouts differ arrive in the wrong parameter or as undef; fsUnlit's call sits on a
++// debug-view path, which is why that is accepted. A call is left alone and fails as before when the return types
++// differ, or when a pointer (or a vector of pointers) or an aggregate (struct, array) sits at a position where the call
++// and the definition disagree (including an extra or missing one): an undef pointer turns the callee's stores into
++// unreachable code, a shifted pointer of the same type writes the wrong buffer, and an aggregate would become a whole
++// undef.
++static bool mismatchKeepsRefusal(LLVMTypeRef type) {
++	if (!type) {
++		return false;
++	}
++	auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++	if (kind == LLVMVectorTypeKind) {
++		return DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetElementType(type)) == LLVMPointerTypeKind;
++	}
++	return kind == LLVMPointerTypeKind || kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind;
++}
++
++static size_t rebuildMismatchedCalls(LLVMModuleRef module) {
++	size_t rebuilt = 0;
++	auto context = DynamicLLVM::LLVMGetModuleContext(module);
++	auto i32 = DynamicLLVM::LLVMInt32TypeInContext(context);
++	LLVMBuilderRef builder = nullptr;
++	for (auto func = DynamicLLVM::LLVMGetFirstFunction(module); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
++		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(func); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++			for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; ) {
++				auto next = DynamicLLVM::LLVMGetNextInstruction(inst);
++				auto callee = DynamicLLVM::LLVMIsACallInst(inst) ? DynamicLLVM::LLVMGetCalledValue(inst) : nullptr;
++				if (!callee || DynamicLLVM::LLVMGetValueKind(callee) != LLVMFunctionValueKind || DynamicLLVM::LLVMIsDeclaration(callee)) {
++					inst = next;
++					continue;
++				}
++				auto callType = DynamicLLVM::LLVMGetCalledFunctionType(inst);
++				auto defType = DynamicLLVM::LLVMGlobalGetValueType(callee);
++				if (callType == defType || DynamicLLVM::LLVMGetReturnType(callType) != DynamicLLVM::LLVMGetReturnType(defType)) {
++					inst = next;
++					continue;
++				}
++				unsigned count = DynamicLLVM::LLVMCountParamTypes(defType);
++				unsigned given = DynamicLLVM::LLVMGetNumArgOperands(inst);
++				std::vector<LLVMTypeRef> params(count);
++				DynamicLLVM::LLVMGetParamTypes(defType, params.data());
++				bool refuse = false;
++				for (unsigned i = 0; i < std::max(count, given) && !refuse; i++) {
++					auto param = i < count ? params[i] : nullptr;
++					auto argType = i < given ? DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, i)) : nullptr;
++					refuse = param != argType && (mismatchKeepsRefusal(param) || mismatchKeepsRefusal(argType));
++				}
++				if (refuse) {
++					inst = next;
++					continue;
++				}
++				if (!builder) {
++					builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++				}
++				DynamicLLVM::LLVMPositionBuilderBefore(builder, inst);
++				std::vector<LLVMValueRef> args(count);
++				for (unsigned i = 0; i < count; i++) {
++					auto arg = i < given ? DynamicLLVM::LLVMGetOperand(inst, i) : nullptr;
++					auto argType = arg ? DynamicLLVM::LLVMTypeOf(arg) : nullptr;
++					if (arg && argType == params[i]) {
++						args[i] = arg;
++					} else if (arg && DynamicLLVM::LLVMGetTypeKind(argType) == LLVMVectorTypeKind && DynamicLLVM::LLVMGetTypeKind(params[i]) == LLVMVectorTypeKind &&
++					           DynamicLLVM::LLVMGetElementType(argType) == DynamicLLVM::LLVMGetElementType(params[i])) {
++						unsigned have = DynamicLLVM::LLVMGetVectorSize(argType), want = DynamicLLVM::LLVMGetVectorSize(params[i]);
++						std::vector<LLVMValueRef> mask(want);
++						for (unsigned k = 0; k < want; k++) {
++							mask[k] = k < have ? DynamicLLVM::LLVMConstInt(i32, k, false) : DynamicLLVM::LLVMGetUndef(i32);
++						}
++						args[i] = DynamicLLVM::LLVMBuildShuffleVector(builder, arg, DynamicLLVM::LLVMGetUndef(argType), DynamicLLVM::LLVMConstVector(mask.data(), want), "");
++					} else {
++						args[i] = DynamicLLVM::LLVMGetUndef(params[i]);
++					}
++				}
++				auto call = DynamicLLVM::LLVMBuildCall2(builder, defType, callee, args.data(), count, "");
++				DynamicLLVM::LLVMReplaceAllUsesWith(inst, call);
++				DynamicLLVM::LLVMInstructionEraseFromParent(inst);
++				rebuilt++;
++				inst = next;
++			}
++		}
++	}
++	if (builder) {
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++	}
++	return rebuilt;
++}
++
+ // returns whether it generated a dispatch (whose if-chain simplifycfg turns into a switch, so the caller must lower switches)
+ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<Iridium::AIR::VisibleFunctionSource>* visible) {
+ 	linkLibraryFunctions(module, visible);
+@@ -1032,6 +1127,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// and structurizecfg needs switches lowered first: without lower-switch it folded every comparison to false (MEASURED:
+ 	// the probe's lanes all took the fall-through; `br i1 false` in the dumped IR).
+ 	const bool dispatched = lowerVisibleFunctionTables(moduleRef, visible);
++	rebuildMismatchedCalls(moduleRef);
+ 
+ 	// Metal shaders cannot recurse, and the translation emits a single SPIR-V function per entry point, so every
+ 	// call to a function defined in the module (helpers such as `mod` that the Metal compiler kept out of line)
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index c5759f0..5042036 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -96,3 +96,4 @@ set_target_properties(indium-test-device-order PROPERTIES CXX_STANDARD 17 CXX_ST
+ add_test(NAME device-order COMMAND indium-test-device-order)
+ add_subdirectory(texture-usage)
+ add_subdirectory(local-device-pointers)
++add_subdirectory(call-signature-mismatch)
+diff --git a/test/call-signature-mismatch/CMakeLists.txt b/test/call-signature-mismatch/CMakeLists.txt
+new file mode 100644
+index 0000000..0565322
+--- /dev/null
++++ b/test/call-signature-mismatch/CMakeLists.txt
+@@ -0,0 +1,26 @@
++project(indium-test-call-signature-mismatch)
++
++add_executable(indium-test-call-signature-mismatch call-signature-mismatch.cpp)
++
++add_custom_command(
++	OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/call-signature-mismatch.h"
++	COMMAND xxd -i -n "call_signature_mismatch" "${CMAKE_CURRENT_SOURCE_DIR}/call-signature-mismatch.metallib" "${CMAKE_CURRENT_BINARY_DIR}/call-signature-mismatch.h"
++	DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/call-signature-mismatch.metallib"
++)
++target_sources(indium-test-call-signature-mismatch PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/call-signature-mismatch.h")
++
++target_include_directories(indium-test-call-signature-mismatch PRIVATE
++	"${CMAKE_CURRENT_BINARY_DIR}"
++)
++
++target_link_libraries(indium-test-call-signature-mismatch PRIVATE
++	indium_kit
++	indium_private
++)
++
++set_target_properties(indium-test-call-signature-mismatch
++	PROPERTIES
++		CXX_STANDARD 17
++		CXX_STANDARD_REQUIRED ON
++		CXX_EXTENSIONS OFF
++)
+diff --git a/test/call-signature-mismatch/README.md b/test/call-signature-mismatch/README.md
+new file mode 100644
+index 0000000..34ffa1a
+--- /dev/null
++++ b/test/call-signature-mismatch/README.md
+@@ -0,0 +1,25 @@
++# call-signature-mismatch
++
++A compute kernel that calls a function defined in its own module through a different function type, the shape of
++RealityKit's `fsUnlit`: Apple's linker merged two layouts of `re::createFragmentGeometry<VertexOut>`, so the call passes 12
++arguments and the definition takes 13 parameters of other types. LLVM does not inline such a call (`getCalledFunction()`
++is null for a mismatched type), and Iridium left the whole entry point out ("TODO: support actual function calls").
++
++Iridium now rebuilds such a call with the definition's type when the return types agree, argument by argument by
++position: the same type as is, a vector of the same element type shuffled to the parameter's length, any other scalar or
++vector (or a missing one) undef. Calling through a mismatched type is undefined behaviour in LLVM, and the rebuilt call
++is not what the author meant: values whose layouts differ arrive in the wrong parameter or as undef (fsUnlit's call sits
++on a debug-view path, which is why that is accepted). A call stays refused when the return types differ or when a
++pointer or aggregate sits at a position where the call and the definition disagree: `shifted_pointer` (a pointer moved
++one slot, which would become an undef pointer whose stores are unreachable) and `struct_mismatch` (a struct under a
++second named type of the same layout, which would become a whole undef) and `pointer_vector` (a vector of pointers given
++a vector of integers) must still be left out. Here the call passes `(<4 x float>, <3 x float>, i32)` to a `(<4 x float>, <2 x float>, float, i32)`
++definition that reads only lane 0 of its first argument (`id`) and lane 1 of its second (`20.0`), both of which survive the
++rebuild, so each of the 64 threads must write `id + 20`. Before, `newFunction("mismatched_call")` returned null.
++
++## Provenance of the .metallib
++
++No Metal compiler was used. `shadersrc/call-signature-mismatch.ll` is hand-written AIR, wrapped with air-ops' script:
++
++    llvm-as-19 shadersrc/call-signature-mismatch.ll -o call-signature-mismatch.air
++    ../air-ops/make-metallib.py call-signature-mismatch.air call-signature-mismatch.metallib kernel:mismatched_call kernel:shifted_pointer kernel:struct_mismatch kernel:pointer_vector
+diff --git a/test/call-signature-mismatch/call-signature-mismatch.cpp b/test/call-signature-mismatch/call-signature-mismatch.cpp
+new file mode 100644
+index 0000000..5f8e3f3
+--- /dev/null
++++ b/test/call-signature-mismatch/call-signature-mismatch.cpp
+@@ -0,0 +1,89 @@
++#include "call-signature-mismatch.h"
++
++#include <indium/indium.hpp>
++
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <thread>
++#include <vector>
++
++#ifndef ENABLE_VALIDATION
++	#define ENABLE_VALIDATION (!!getenv("INDIUM_TEST_VALIDATION"))
++#endif
++
++// shadersrc/call-signature-mismatch.ll calls @helper through a type that differs from its definition (the shape of
++// RealityKit's fsUnlit). Iridium rebuilds the call with the definition's type and inlines it; before, the kernel was left
++// out ("TODO: support actual function calls"). @helper adds lane 0 of its first argument (id) and lane 1 of its second
++// (20.0), both of which survive the rebuild, so every thread must write id + 20. shifted_pointer (a pointer moved one
++// slot), struct_mismatch (a struct under a second named type) and pointer_vector (a vector of pointers given a vector of
++// integers) must stay left out: rebuilding them would pass an undef pointer or an undef struct.
++static constexpr uint32_t threads = 64;
++static constexpr float fill = -1.0f;
++
++int main(int argc, char** argv) {
++	Indium::init(nullptr, 0, ENABLE_VALIDATION);
++
++	bool ok = true;
++
++	{
++		auto device = Indium::createSystemDefaultDevice();
++
++		bool keepPollingDevice = true;
++		std::thread devicePollingThread([device, &keepPollingDevice]() {
++			while (keepPollingDevice) {
++				device->pollEvents(UINT64_MAX);
++			}
++		});
++
++		std::vector<float> values(threads, fill);
++		auto out = device->newBuffer(values.data(), values.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++		auto lib = device->newLibrary(call_signature_mismatch, call_signature_mismatch_len);
++		auto function = lib->newFunction("mismatched_call");
++		if (!function) {
++			std::cerr << "Translate ERROR: mismatched_call was left out of the library" << std::endl;
++			ok = false;
++		} else {
++			auto pso = device->newComputePipelineState(function);
++			auto commandQueue = device->newCommandQueue();
++			auto cmdbuf = commandQueue->commandBuffer();
++			auto encoder = cmdbuf->computeCommandEncoder();
++			encoder->setComputePipelineState(pso);
++			encoder->setBuffer(out, 0, 0);
++			encoder->dispatchThreads(Indium::Size { threads, 1, 1 }, Indium::Size { 16, 1, 1 });
++			encoder->endEncoding();
++			cmdbuf->commit();
++			cmdbuf->waitUntilCompleted();
++
++			std::memcpy(values.data(), out->contents(), values.size() * sizeof(float));
++			size_t bad = 0;
++			for (uint32_t id = 0; id < threads; ++id) {
++				if (values[id] != float(id) + 20.0f) {
++					++bad;
++				}
++			}
++			std::cout << bad << " of " << threads << " elements wrong" << std::endl;
++			if (bad != 0) {
++				std::cerr << "Call ERROR: the rebuilt call did not pass the lanes the definition reads (want id + 20)" << std::endl;
++				ok = false;
++			}
++		}
++
++		for (const char* refused : { "shifted_pointer", "struct_mismatch", "pointer_vector" }) {
++			if (lib->newFunction(refused)) {
++				std::cerr << "Refusal ERROR: " << refused << " was rebuilt; a pointer or struct mismatch must leave the call alone" << std::endl;
++				ok = false;
++			} else {
++				std::cout << refused << " left out, as it must be" << std::endl;
++			}
++		}
++
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++
++	Indium::finit();
++
++	return ok ? 0 : 1;
++}
+diff --git a/test/call-signature-mismatch/call-signature-mismatch.metallib b/test/call-signature-mismatch/call-signature-mismatch.metallib
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d00cef83c23b7e3932480146058786f756d29dd
+GIT binary patch
+literal 3807
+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%0Ah3HX
+z17n?)vd7L|U>ovx#W=^3%=q)3O4$b)7dWkgc-Lh0H*I+IMR)7A7v0-z1xFIQZ=NqM
+z-FNZr-!*iV-MG*>ie$&Kpr6ln>wlB2-}c4HZ7=@v(ZlY7VyOgRN3X+~v>j-6mQVtF
+zog8d&MIpX$Xz1o+{#E7K@r_pv_$Y$4P3@t3c3ienADdxo%2)6Pm49reZcTc9<UmRC
+z<meAU)Z=~A;yMx2o)YON0@b52@ekn;QZ6kkml)*=kISn*^$f3^A6L$$f}Nih$!|e`
+zK)iUV?BP_<W&BwSA+`tyNen_>4?7Ibzd4B>+r9vYZYEGNUNsTWpMV2KQau)^g2N^f
+z!&d~)z&!|bGhs-c&-h+ksYiQ(Ae(fE9kNQlLrfX8`0U1a>us9&zJ`dl5+ij)z(DvL
+zrBl5qW1%6(Nu_U`q|P#sP3y#Ci|QqFFCep`5E<y%hlOH}4<o`r6B3~=RgFN^!FB&u
+zL>SDO5}GimWE@TWgk_qN579S+$89ZQ$5D;>m~MzMtSZDSQJXf)F`GafEn`^PUs$~5
+zEyg@ODaw&aCYL#w6P`clb`Eh*1ru|~#T5z@{R`7tO9(BlvfB6U_Zs*DF;@^m?~`Ww
+zLN33W1LDcVGYH{E+I|VtbI(e_oF`bQq6bc|W%#5+8;7k5??zIbe1F|j4wGyW*{Nxp
+zTqGnB!LTQ>$O5{Vm>%|tyo{oDKhptd;>+<i!vu6P>LC?p*ztHU1s~5Kv>_$mR)btL
+z1%gRg`sr1=Ib|tyClk*gbT8EIw6o|SDhcO!8R<v&Azkozr$TJ~qekJ+35bz_jlROj
+z0i>ckK*Do5vF#Y3I;ORb{#%e)=*y`}VzkN7^OY+}U+#<*j0?m{YQB?Jh?ig_m~Ekh
+z)<v&$ShVN@`!EPQv3|<n$Q9W)%@{v4dX--}%!5oG$lU2e?ISo=MuCe^>**6VcqSgz
+z&_g*A3Hb2ZSOP1??+A=vqcpEG&)}c}#(gPpcH)&wr5+}QWd%iV4Wbc3VcqK$e?Vv>
+z`@O_xL<?&1W}e9Cr=Lp8J0M{8Kx30+REzfk_OBT-_MrhXUZEDqIAMzSgJM1EpM*Mo
+zU%Md}K~63{&~!gklk%A2l<vnAzfcjA;>p+hFirA78O8_8rD<Be0C-p~P1Ew<U6)VO
+zv^)-8ET5)n`G<jr@l4aSd_C~+=1bGGJh0FY0ILUp0#>^)1Z|EEmqSSZn%2K}$-70k
+z>x+i(0f*rJ`ZudDCHnQhQn{|IysR89lbt)Z^DbA1V|yoW>vs2-vt{KEm9g%&q$0ug
+ZApS~jcf*~;dwK<sTK{C0!3Q&){tFJyDV+cS
+
+literal 0
+HcmV?d00001
+
+diff --git a/test/call-signature-mismatch/shadersrc/call-signature-mismatch.ll b/test/call-signature-mismatch/shadersrc/call-signature-mismatch.ll
+new file mode 100644
+index 0000000..c083459
+--- /dev/null
++++ b/test/call-signature-mismatch/shadersrc/call-signature-mismatch.ll
+@@ -0,0 +1,103 @@
++; Hand-written AIR (no Metal compiler): the kernel calls @helper through a type that differs from @helper's definition,
++; the shape RealityKit's fsUnlit has (Apple's linker merged two layouts of one template). The call passes
++; (<4 x float>, <3 x float>, i32); the definition takes (<4 x float>, <2 x float>, float, i32). @helper uses only lanes
++; that survive the rebuild (a.x and b.y), so the result is defined: out[id] = id + 20.
++; @shifted_pointer, @struct_mismatch and @pointer_vector must stay refused: a pointer moved one slot (an inserted
++; parameter), a struct passed under a second named type of the same layout, and a vector of pointers given a vector of
++; integers. Rebuilding them would make an undef pointer (stores become unreachable) or a whole undef struct.
++target datalayout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1"
++target triple = "air64-apple-macosx10.15.0"
++
++define internal float @helper(<4 x float> %a, <2 x float> %b, float %c, i32 %d) #0 {
++entry:
++  %ax = extractelement <4 x float> %a, i64 0
++  %by = extractelement <2 x float> %b, i64 1
++  %r = fadd float %ax, %by
++  ret float %r
++}
++
++define void @mismatched_call(ptr addrspace(1) noundef %out, i32 noundef %id) local_unnamed_addr #1 {
++entry:
++  %f = uitofp i32 %id to float
++  %a0 = insertelement <4 x float> poison, float %f, i64 0
++  %a1 = insertelement <4 x float> %a0, float 1.000000e+00, i64 1
++  %a2 = insertelement <4 x float> %a1, float 2.000000e+00, i64 2
++  %a = insertelement <4 x float> %a2, float 3.000000e+00, i64 3
++  %b = insertelement <3 x float> <float 1.000000e+01, float 2.000000e+01, float 3.000000e+01>, float %f, i64 2
++  %r = call float @helper(<4 x float> %a, <3 x float> %b, i32 7)
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %r, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++define internal void @writer(ptr addrspace(1) %p, i32 %i) #0 {
++entry:
++  %idx = zext i32 %i to i64
++  %q = getelementptr inbounds float, ptr addrspace(1) %p, i64 %idx
++  store float 5.000000e+00, ptr addrspace(1) %q, align 4
++  ret void
++}
++
++define void @shifted_pointer(ptr addrspace(1) noundef %out, i32 noundef %id) local_unnamed_addr #1 {
++entry:
++  call void @writer(i32 %id, ptr addrspace(1) %out)
++  ret void
++}
++
++%struct.V = type { float, float }
++%struct.V.0 = type { float, float }
++
++define internal float @reader(%struct.V %v) #0 {
++entry:
++  %x = extractvalue %struct.V %v, 0
++  ret float %x
++}
++
++define void @struct_mismatch(ptr addrspace(1) noundef %out, i32 noundef %id) local_unnamed_addr #1 {
++entry:
++  %f = uitofp i32 %id to float
++  %s0 = insertvalue %struct.V.0 undef, float %f, 0
++  %s = insertvalue %struct.V.0 %s0, float 1.000000e+00, 1
++  %r = call float @reader(%struct.V.0 %s)
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %r, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++define internal void @vwriter(<2 x ptr addrspace(1)> %v, i32 %i) #0 {
++entry:
++  %p0 = extractelement <2 x ptr addrspace(1)> %v, i64 0
++  %idx = zext i32 %i to i64
++  %q = getelementptr inbounds float, ptr addrspace(1) %p0, i64 %idx
++  store float 6.000000e+00, ptr addrspace(1) %q, align 4
++  ret void
++}
++
++define void @pointer_vector(ptr addrspace(1) noundef %out, i32 noundef %id) local_unnamed_addr #1 {
++entry:
++  %a = ptrtoint ptr addrspace(1) %out to i64
++  %v0 = insertelement <2 x i64> poison, i64 %a, i64 0
++  %v = insertelement <2 x i64> %v0, i64 %a, i64 1
++  call void @vwriter(<2 x i64> %v, i32 %id)
++  ret void
++}
++
++attributes #0 = { noinline nounwind }
++attributes #1 = { nounwind }
++
++!air.kernel = !{!0, !7, !8, !9}
++!air.version = !{!5}
++!air.language_version = !{!6}
++
++!0 = !{ptr @mismatched_call, !1, !2}
++!1 = !{}
++!2 = !{!3, !4}
++!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!4 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++!5 = !{i32 2, i32 6, i32 0}
++!6 = !{!"Metal", i32 3, i32 0, i32 0}
++!7 = !{ptr @shifted_pointer, !1, !2}
++!8 = !{ptr @struct_mismatch, !1, !2}
++!9 = !{ptr @pointer_vector, !1, !2}
+-- 
+2.43.0
+
