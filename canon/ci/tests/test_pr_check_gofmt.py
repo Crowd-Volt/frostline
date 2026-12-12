@@ -62,7 +62,7 @@ class GofmtCheck(unittest.TestCase):
         def lint(files):
             self.linted.append(files)
             return lint_rc
-        with patch.object(PC, 'changed_paths', return_value=changed), patch.object(PC, 'fast_tests', return_value=iter(())), \
+        with patch.object(PC, 'changed_paths', return_value=changed), patch.object(PC, 'fast_selection', return_value=([], {})), \
                 patch.object(PC, 'fast_go_lint', side_effect=lint):
             return PC.fast_check([])
 

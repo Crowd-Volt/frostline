@@ -1810,6 +1810,7 @@ def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[s
 
 
 FAST_SECONDS = 15
+FAST_WORKERS = 4
 # golangci-lint over the packages the changed Go files belong to, after the fast tests and outside their FAST_SECONDS: the Go gate's
 # lint is not in the fast check otherwise, and a tests-only Go change merges on it (#2687 put a global the linter refuses on main,
 # 2026-12-11). MEASURED: 18 s for two packages with a warm cache on a loaded box.
@@ -1820,8 +1821,21 @@ FAST_RATCHETS = {
 }
 
 
-def fast_tests(changed, suites):
-    """Select unittest files by filename and direct Python imports."""
+def fast_selection(changed, suites):
+    """-> (the test files a change names directly: the ratchets, changed tests and test_<stem>* files, {changed stem: the test files
+    that import it}). A test file that imports several changed stems is under each of them."""
+    direct, imported = {}, {}
+    for job, via in _fast_candidates(changed, suites):
+        if via is None:
+            direct[job] = None
+        else:
+            for stem in via:
+                imported.setdefault(stem, []).append(job)
+    return list(direct), imported
+
+
+def _fast_candidates(changed, suites):
+    """(suite, name), None for a direct pick or the changed stems it imports."""
     stems = {Path(path).stem for path in changed}
     mentioned = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(stems))) + r')\b') if stems else None
     for suite in suites:
@@ -1835,7 +1849,7 @@ def fast_tests(changed, suites):
                 continue
             if (name == ratchet or path.relative_to(REPO).as_posix() in changed
                     or any(name.startswith('test_' + stem) for stem in stems)):
-                yield suite, name
+                yield (suite, name), None
             elif mentioned:
                 if not mentioned.search(text):
                     continue
@@ -1850,7 +1864,43 @@ def fast_tests(changed, suites):
                     if isinstance(node, ast.ImportFrom) and node.module:
                         imports.add(node.module.rsplit('.', 1)[-1])
                 if stems & imports:
-                    yield suite, name
+                    yield (suite, name), sorted(stems & imports)
+
+
+def fast_scope(changed, suites, durations, room):
+    """-> (the test files the fast check runs, {stem: (its importers left to the full check, their recorded seconds)}).
+    The direct picks always run. Then the importers of each changed module, the cheapest module first, while the recorded seconds of
+    all that runs fit room; the importers of every other module are named and left to the full check
+    (frostline_core alone is imported by over 100 test files, about 375 s, and its fast check ran out of time on every change)."""
+    def seconds(jobs):
+        return sum(durations.get(suite, {}).get(name, 1) for suite, name in jobs)
+
+    direct, imported = fast_selection(changed, suites)
+    taken, left = list(direct), {}
+    room -= seconds(taken)
+    for stem, jobs in sorted(imported.items(), key=lambda item: (seconds(item[1]), item[0])):
+        extra = [job for job in jobs if job not in taken]
+        cost = seconds(extra)
+        if cost > room:
+            left[stem] = (extra, cost)
+            continue
+        taken += extra
+        room -= cost
+    return taken, left
+
+
+def fast_left(left, changed):
+    """What a partial fast check left to the full check. The importers of a changed CI or tool module (one
+    light_path names) are listed by name: RULES row 1 lands such a change on the fast check plus focused tests, and these are them."""
+    jobs = {job for extra, _ in left.values() for job in extra}
+    seconds = sum(s for _, s in left.values())
+    stems = ', '.join(f'{stem} {len(extra)} ({s:.0f} s)' for stem, (extra, s) in sorted(left.items()))
+    line = f'left {len(jobs)} importers ({seconds:.0f} s) to the full check: {stems}'
+    tools = {Path(p).stem for p in changed if light_path(p)}
+    focused = sorted({f'{suite}/{name}' for stem, (extra, _) in left.items() if stem in tools for suite, name in extra})
+    if focused:
+        line += '; run these focused: ' + ' '.join(focused)
+    return line
 
 
 def gofmt_check(paths, deadline):
@@ -1930,11 +1980,18 @@ def fast_check(suites):
         if rc:
             return rc
 
-    selected = list(fast_tests(changed, suites))
+    durations = load_durations()
+    # the recorded seconds are the pool's, one module to a core: four at once on a busy box take longer, and a module can be slower
+    # here than recorded (MEASURED on #2668's change: test_arbiter recorded 0.2 s, 8.4 s here; at half the room 1 of 15 did not finish)
+    room = (deadline - time.monotonic()) * FAST_WORKERS / 3
+    selected, left = fast_scope(changed, suites, durations, room)
     ratchets = [job for job in selected if job[1] == FAST_RATCHETS.get(job[0])]
     modules = [job for job in selected if job not in ratchets]
-    durations = load_durations()
-    modules.sort(key=lambda job: durations.get(job[0], {}).get(job[1], 1))
+    def recorded(job):
+        return durations.get(job[0], {}).get(job[1], 1)
+    # what fits starts longest first, so the last to start is short; a change whose own tests do not fit runs the most it can
+    fits = sum(map(recorded, selected)) <= room
+    modules.sort(key=recorded, reverse=fits)
 
     def run(job):
         suite, name = job
@@ -1965,7 +2022,7 @@ def fast_check(suites):
     deferred = []
     completed = 0
     failed = False
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=FAST_WORKERS) as pool:
         # Finish the ratchets before starting the wider set of tests.
         results = chain(list(pool.map(run, ratchets)), pool.map(run, modules))
         for (suite, name), rc, output in results:
@@ -1986,8 +2043,14 @@ def fast_check(suites):
         return 2
     failed = failed or go_lint == 1
     verdict = 'FAIL' if failed else 'INCOMPLETE' if deferred else 'PASS'
-    say(f'PR-CHECK {verdict} fast {time.monotonic() - start:.2f}s '
-        f'(Python files={len(present)}, unittest modules completed={completed}/{len(selected)}, Go files linted={len(go_files)})')
+    counts = (f'{time.monotonic() - start:.2f}s (Python files={len(present)}, unittest modules completed={completed}/{len(selected)}, '
+              f'Go files linted={len(go_files)})')
+    if verdict == 'PASS' and left:   # never a plain PASS: it did not run every test the change reaches
+        say(f'PR-CHECK FAST PASS (partial): ran {completed}, {fast_left(left, changed)}; fast {counts}')
+    else:
+        say(f'PR-CHECK {verdict} fast {counts}')
+        if left:
+            say(f'PR-CHECK fast: {fast_left(left, changed)}')
     return 1 if failed else 124 if deferred else 0
 
 
