@@ -21,6 +21,57 @@ What is shared is **scarce** and lives in the arbiter, a set of operations of th
 A box with no `team.json` is a personal box (an account's forward range is then its uid modulo 99, so two accounts that attach never share one): no member check, no slot cap beyond the core's own, forwards are bound by the core's
 agent itself. Nothing else differs: one way to run a device for a person, and a team is several persons plus these four things.
 
+**A member's cron and at jobs run in its own slice.** Ubuntu's cron and at open their PAM session through
+`common-session-noninteractive`, which has no `pam_systemd`, so a member's job ran in `system.slice/cron.service`: outside its
+slice, its ceiling and user.slice's cap, where a global OOM kills other members' devices first. On a team box the installer adds the
+pam-auth-update profile `/usr/share/pam-configs/frostline-team-cron` (no package's conffile is edited, so no cron upgrade is held):
+for the services `cron` and `atd` and uids 1000-59999 only, `session required pam_systemd.so`, so the job's session is
+`user-UID.slice/session-N.scope`, and a job logind does not place does not run: pam_systemd skips logind when `/run/systemd/seats`
+is missing, which systemd-tmpfiles makes at sysinit, before cron and atd start, and logind is bus-activated, so a masked or failed
+logind fails the job closed (at boot too, for `@reboot` lines and at jobs that fell due); it also adds no session when the daemon
+itself runs inside one (root started `cron` or `atd` by hand from a login), and then members' jobs run in that login's slice. This
+covers Debian's cron and atd: preflight refuses a team box that runs cronie (PAM service `crond`) or systemd-cron (no PAM). Jobs
+that run as root or a system account (`cron.daily`, root's lines in `/etc/crontab`) and every other service (sudo, su, sshd,
+systemd-user) skip it; a line in `/etc/crontab` or `/etc/cron.d` that names a member is placed like the member's own. Every install
+adds it again if it was taken away, as its first change (a first `--team` install too, before the box is made). Preflight refuses,
+before any change, a box without pam-auth-update or with a cron or atd PAM file that no longer includes the noninteractive session;
+a `common-*` file edited by hand inside pam-auth-update's block (pam-auth-update then changes none of them, unless an admin once
+answered its debconf question to override them) stops the install at that first step, with nothing else changed, and the installer
+says how to move the edits before `--force`. `pam-auth-update --enable` also enables any other profile in `/usr/share/pam-configs`
+it has not seen before, as every package's run of it does. Processes cron or at started before that install stay where they are
+until they end; the installer says how many and whose. A box that is no longer a team box loses the profile at its next install or
+`install.sh --uninstall` (`pam-auth-update --remove`, which also takes the script and `/run/frostline-team-cron`: the generated
+files are byte-identical to before, unless another package added a profile meanwhile, which either run enables; a
+`/usr/local/libexec` the installer made stays, empty), and `labctl restore` takes it out before it runs a release's installer that
+does not know it; `frostline update --rollback` runs this installer over the older kit, so a team box keeps it. A cron job of a
+human account that does not linger now starts its user manager for the job (members linger). A member's job inside its slice may
+also start a device (the namespace service accepts callers below /user.slice). Each member job is now a logind session, and logind's
+`SessionsMax` (8192) is box-wide, so the profile also caps each member's cron and at sessions: before `pam_systemd`,
+`/usr/local/libexec/frostline-team-cron-session begin` (pam_exec, `requisite`) counts the member's sessions in
+`/run/systemd/users/UID` and refuses the job at 64, under a per-member lock that it holds until `pam_systemd` has made the session
+and the profile's last line (`end`) drops, so a burst of jobs cannot pass the cap together. A job at the cap is refused at once,
+before and while it waits for the lock, so a crontab of thousands of lines at the cap costs little root time in cron.service
+The lock is the symlink `/run/frostline-team-cron/UID`, pointing at the pid of the PAM process that holds it:
+it is broken when that process is gone, after 1 s of waiting when that process is already in a user slice (past `pam_systemd`, so
+its session is counted; a member can stop its own new session there and keep the holder alive, SEC-2489-r3), or when it is older
+than 300 s (a reused pid), and `end` removes only its own; a job that waits 10 s for it is refused. Two jobs that break the same
+dead holder's lock together can both pass, so the cap can be passed by a few sessions after a holder died between `begin` and `end`;
+every later job counts again, so the overshoot is bounded and does not build up. 64 keeps a full team (99 members, 6336 sessions)
+well under 8192. The count is of all the member's sessions, ssh logins too, but only cron and at are refused: a member with
+thousands of ssh logins can still fill `SessionsMax`, and then every member's cron and at jobs are refused (fail-closed) and their
+ssh logins, whose `pam_systemd` is `optional`, land in `system.slice/ssh.service`, outside their slices and ceilings (that escape
+predates the profile). The cap is not `pam_limits` `maxlogins`, which counts utmp entries that cron and at never write. Logind's
+`RemoveIPC=yes` (the default) removes an account's System V IPC and POSIX shared memory when its last session ends unless it
+lingers, so a cron or at job of a non-lingering human account in range now takes that account's IPC objects with it when it ends
+(members linger). Schedulers that open no PAM session for `cron` or `atd` still run a member's commands outside its slice: fcron,
+bcron, busybox `crond`, incron, and an MTA delivering to a `|command` in `~/.forward`; a team box installs none of them. `install.sh
+--check` says the profile would be added, but does not predict the hand-edit refusal, which only the install meets. Not yet: a box
+made a team box with `frostline team box` rather than the installer has no profile until the installer runs; the arbiter lending
+nothing while the profile is not in force (after #2425); in a follow-up PR, in this order: first the same cap for members' sshd and
+login, refused before the stock `optional pam_systemd` in `common-session` (so ahead of where the profile's lines are), and only
+then members' ssh and console logins failing closed when logind gives them no session (alone, that would turn the ssh escape into a
+lockout of every member); `doctor` naming a team box without the profile, or with one of those schedulers.
+
 ## `/etc/frostline/team.json`
 
 Root-owned (uid 0), mode 0644, strict JSON, at most 64 KiB, written atomically by the arbiter only (`team.*` operations). Readers

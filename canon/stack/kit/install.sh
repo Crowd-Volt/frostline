@@ -179,6 +179,147 @@ extract_account() {
 }
 as_account() { as_user "$ACCOUNT" XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" "$@"; }
 user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
+# SEC-2425-r3 MED-2 (a team box): Ubuntu's cron and at open their PAM session through common-session-noninteractive, which has no
+# pam_systemd, so a member's cron or at job ran in system.slice/cron.service: outside its own slice, its memory ceiling and user.slice's
+# cap, where a global OOM kills other members' devices first. A pam-auth-update profile (the sanctioned way to add to the common-*
+# files: no package's conffile is edited, so no cron upgrade is held) puts the session of a member's (uid 1000-59999, the arbiter's
+# range) cron or at job in its own user-UID.slice; `required`: a job logind does not place does not run (pam_systemd skips logind when
+# /run/systemd/seats is missing, which systemd-tmpfiles makes at sysinit before cron and atd start, and logind is bus-activated; or when
+# the daemon itself already runs inside a session, which only root can start it in). Debian cron and atd only: cronie's PAM service is
+# crond and systemd-cron has none, so preflight refuses a team box with either.
+# Every other service and account (jobs that run as root or a system account, sudo, su, sshd, systemd-user) skips it. ROOT (the
+# functions' first argument, "" on a box) is pam-auth-update's --root, for the tests.
+# SEC-2489 F1: logind's SessionsMax (8192) is box-wide, and every member job is now a session, so a member that left thousands of them
+# behind would get every other member's cron and at jobs refused. TEAM_CRON_SESSION (pam_exec, as root, around pam_systemd) refuses a
+# member's cron or at job while the member holds TEAM_CRON_SESSIONS sessions (logind's own count, /run/systemd/users/UID, what sd-login
+# reads), one job of the member at a time (a lock per member) so a burst of jobs cannot pass the count together; a job at the cap is
+# refused before it waits for the lock. 64 sessions a member keeps a full team (99 members, 6336) well under logind's limit.
+TEAM_CRON_GATE="pam_succeed_if.so quiet service in cron:atd uid >= 1000 uid < 60000"
+TEAM_CRON_SESSION=/usr/local/libexec/frostline-team-cron-session
+TEAM_CRON_SESSIONS=64
+team_cron_profile() {
+  printf '%s\n' "Name: Frostline team box: a member's cron and at jobs run in its own user slice (install.sh)" "Default: yes" \
+    "Priority: 0" "Session-Type: Additional" "Session:" "	[success=ignore default=3]	$TEAM_CRON_GATE" \
+    "	requisite	pam_exec.so quiet type=open_session $TEAM_CRON_SESSION begin" "	required	pam_systemd.so" \
+    "	optional	pam_exec.so quiet type=open_session $TEAM_CRON_SESSION end"
+}
+# team_cron_session_script [ROOT]: the session check pam_exec runs as root (PAM_USER is the job's account, set by cron or atd). "begin"
+# refuses a member at the cap at once (before and while it waits), else takes the member's lock and checks again under it; "end", after
+# pam_systemd, releases the lock if it is still its own. A lock whose holder is gone is broken at once, one whose holder is already in
+# a user slice (past pam_systemd: a member can stop its own new session there, SEC-2489-r3 N1) after 1 s, one older than 300 s too (a
+# reused pid); two jobs breaking the same dead lock together can both pass, a bounded overshoot that the next count corrects. A job
+# that waits 10 s for its member's lock is refused.
+team_cron_session_script() {
+  local s
+  s=$(cat <<'EOF'
+#!/bin/sh
+# Frostline (install.sh): a team member's cron and at sessions, at most @CAP@ (SEC-2489 F1). begin runs before pam_systemd and end
+# after it, both in the PAM process ($PPID). The lock is a symlink to that process's pid, so a dead holder's lock is broken at once.
+u=$(id -u -- "$PAM_USER" 2>/dev/null) || exit 1
+d='@ROOT@/run/frostline-team-cron'; f='@ROOT@/run/systemd/users/'$u; l=$d/$u
+# brk: breaks the lock of holder $p, only while it is still that holder's (another waiter may have broken it and taken it already)
+brk() { [ "$(readlink -- "$l" 2>/dev/null)" = "$p" ] && rm -f -- "$l"; }
+full() { n=0; if [ -r "$f" ]; then set -- $(sed -n 's/^SESSIONS=//p' "$f"); n=$#; fi; [ "$n" -ge @CAP@ ]; }
+case "$1" in (end) [ "$(readlink -- "$l" 2>/dev/null)" = "$PPID" ] && rm -f -- "$l"; exit 0 ;; (begin) ;; (*) exit 1 ;; esac
+full && exit 1
+mkdir -p -m 0700 -- "$d" || exit 1
+i=0
+until ln -sT -- "$PPID" "$l" 2>/dev/null; do
+  full && exit 1
+  if p=$(readlink -- "$l" 2>/dev/null); then
+    if ! kill -0 "$p" 2>/dev/null; then brk; continue; fi
+    # a holder already in a user slice is past pam_systemd, its session counted (or a reused pid): the lock guards nothing (SEC-2489-r3)
+    if [ "$i" -ge 5 ]; then cg=; { read -r cg < "@ROOT@/proc/$p/cgroup"; } 2>/dev/null; case $cg in (*/user.slice/*) brk; continue ;; esac; fi
+    if [ "$i" -eq 0 ] && t=$(stat -c %Y -- "$l" 2>/dev/null) && [ $(( $(date +%s) - t )) -gt 300 ]; then brk; continue; fi
+  fi
+  i=$((i + 1)); [ "$i" -le 50 ] || exit 1; sleep 0.2
+done
+full && { rm -f -- "$l"; exit 1; }
+exit 0
+EOF
+)
+  s=${s//@ROOT@/"${1:-}"}; s=${s//@CAP@/"$TEAM_CRON_SESSIONS"}
+  printf '%s\n' "$s"
+}
+# team_cron_in_force FILE: the profile's session lines are in FILE, together and as written
+team_cron_in_force() {
+  local want
+  want=$(team_cron_profile | awk 'f { $1 = $1; print "session " $0 } /^Session:/ { f = 1 }')
+  [ "$(awk -v g="$TEAM_CRON_GATE" -v n="$(printf '%s\n' "$want" | wc -l)" 'c >= n { exit } c { $1 = $1; print; c++; next }
+    $1 == "session" && index($0, g) { $1 = $1; print; c = 1 }' "$1" 2>/dev/null)" = "$want" ]
+}
+# team_cron_pam ARG...: pam-auth-update, waiting out debconf's lock (unattended-upgrades, another package's postinst) for up to 10 min,
+# as long as the package steps wait for dpkg's lock
+team_cron_pam() {
+  local out i
+  for i in $(seq 120); do
+    out=$(DEBIAN_FRONTEND=noninteractive pam-auth-update "$@" 2>&1) && { [ -z "$out" ] || printf '%s\n' "$out"; return 0; }
+    case "$out" in (*"locked by another process"*) sleep 5 ;; (*) printf '%s\n' "$out"; return 1 ;; esac
+  done
+  printf '%s\n' "$out"; return 1
+}
+# team_cron_ready [ROOT]: what keeps the profile from working, said, or nothing (preflight runs it, before any change)
+team_cron_ready() {
+  local r=${1:-} s bad=""
+  command -v pam-auth-update >/dev/null || { echo "pam-auth-update is missing: sudo apt-get install libpam-runtime, then run this installer again"; return 1; }
+  for s in cron atd; do   # a PAM file that skips the noninteractive session never reaches the profile
+    [ -f "$r/etc/pam.d/$s" ] || continue
+    grep -qE '^[[:space:]]*(@include|session[[:space:]]+(include|substack))[[:space:]]+common-session-noninteractive([[:space:]]|$)' "$r/etc/pam.d/$s" \
+      || bad+="${bad:+ }/etc/pam.d/$s"
+  done
+  if [ -e "$r/etc/pam.d/crond" ] || [ -e "$r/lib/systemd/system-generators/systemd-crontab-generator" ] || [ -e "$r/usr/lib/systemd/system-generators/systemd-crontab-generator" ]; then
+    echo "this box runs cronie or systemd-cron, which a member's job does not reach Frostline's profile through: a team box runs Debian's cron (sudo apt-get install cron), then this installer again"
+    return 1
+  fi
+  [ -z "$bad" ] || { echo "$bad does not include common-session-noninteractive, so a member's job there is not placed in its slice: put the package's line back (@include common-session-noninteractive), then run this installer again"; return 1; }
+}
+team_cron() {   # team_cron [ROOT]
+  local r=${1:-} p
+  p="$r/usr/share/pam-configs/frostline-team-cron"
+  team_cron_ready "$r" || return 1
+  if [ "$(cat -- "$r$TEAM_CRON_SESSION" 2>/dev/null)" != "$(team_cron_session_script "$r")" ]; then
+    mkdir -p -- "$r${TEAM_CRON_SESSION%/*}" && team_cron_session_script "$r" > "$r$TEAM_CRON_SESSION.new" \
+      && chmod 0755 -- "$r$TEAM_CRON_SESSION.new" && mv -f -- "$r$TEAM_CRON_SESSION.new" "$r$TEAM_CRON_SESSION" \
+      || { rm -f -- "$r$TEAM_CRON_SESSION.new"; return 1; }
+  fi
+  # pam-auth-update reads every file in its folder but one whose name ends in ~: a half-written profile is never one
+  team_cron_profile > "$p.new~" && chmod 0644 -- "$p.new~" && mv -f -- "$p.new~" "$p" || { rm -f -- "$p.new~"; return 1; }
+  team_cron_pam --enable frostline-team-cron ${r:+--root "$r"} || return 1
+  # pam-auth-update leaves all the common-* files as they are, and exits 0, when any of them was edited by hand inside its block
+  team_cron_in_force "$r/etc/pam.d/common-session-noninteractive" && return 0
+  echo "a /etc/pam.d/common-* file was edited by hand inside pam-auth-update's block (or its saved state in /var/lib/pam is missing)," \
+    "so pam-auth-update changed none of them and a member's cron and at jobs still run outside its slice. Move those edits into a" \
+    "profile in /usr/share/pam-configs (or below the '# end of pam-auth-update config' line), then run sudo pam-auth-update --enable" \
+    "frostline-team-cron --force (it writes every common-* file again from the profiles, and hand edits inside the block are lost)," \
+    "then this installer again"
+  return 1
+}
+team_cron_off() {   # team_cron_off [ROOT]
+  local r=${1:-} p
+  p="$r/usr/share/pam-configs/frostline-team-cron"
+  if [ ! -e "$p" ]; then rm -rf -- "$r$TEAM_CRON_SESSION" "$r/run/frostline-team-cron"; return 0; fi
+  team_cron_pam --remove frostline-team-cron ${r:+--root "$r"} || return 1
+  if grep -qF "$TEAM_CRON_GATE" "$r/etc/pam.d/common-session-noninteractive" "$r/etc/pam.d/common-session" 2>/dev/null; then
+    echo "a /etc/pam.d/common-* file was edited by hand, so pam-auth-update did not take Frostline's lines out; $p stays. Move the" \
+      "hand edits into a profile, then run sudo pam-auth-update --remove frostline-team-cron --force and remove $p"
+    return 1
+  fi
+  rm -rf -- "$p" "$r$TEAM_CRON_SESSION" "$r/run/frostline-team-cron"
+}
+# team_cron_left [CGROUP_DIR]: what cron or at started for members before this install (the installer prints it as a WARN)
+team_cron_left() {
+  local cg=${1:-/sys/fs/cgroup/system.slice} s p u n=0 names=""
+  for s in cron atd; do   # what started before this install stays where it is until it ends; no process ids of others
+    [ -r "$cg/$s.service/cgroup.procs" ] || continue
+    while read -r p; do
+      u=$(stat -c %u -- "/proc/$p" 2>/dev/null) || continue
+      [ "$u" -ge 1000 ] && [ "$u" -lt 60000 ] || continue
+      n=$((n + 1)); u=$(id -nu -- "$u" 2>/dev/null || echo "uid $u")
+      case " $names " in (*" $u "*) ;; (*) names+="${names:+, }$u" ;; esac
+    done < "$cg/$s.service/cgroup.procs"
+  done
+  [ "$n" = 0 ] || echo "$n process(es) of $names started by cron or at before this install run outside their slice until they end"
+}
 # the box's old service-user layout (4.38 and older): the facts that mean this install moves it. See "5. the service-user layout".
 OLD_LAYOUT=0
 if [ -e /etc/frostline/user ] || [ -e /etc/sudoers.d/frostline ] || [ -e /etc/systemd/system/frostline-core.service ]; then OLD_LAYOUT=1; fi
@@ -212,6 +353,8 @@ uninstall_account() {
 if [ "$MODE" = uninstall ]; then
   [ "$(id -u)" = 0 ] || { echo "install.sh --uninstall must run as root: sudo bash install.sh --uninstall" >&2; exit 2; }
   uninstall_account
+  # a team box's profile is the box's, not the account's: it goes only when the box is no team box any more
+  [ -f /etc/frostline/team.json ] || team_cron_off || echo "install.sh: the team box's cron profile could not be removed (above)" >&2
   exit 0
 fi
 # run from the installed kit (PREFIX/install/install.sh), to add to it or to resume: that kit
@@ -1302,6 +1445,10 @@ stage_kit() {
   doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
 }
 
+# SEC-2425-r3 MED-2: what would stop the team box's cron and at placement (team_cron) stops the install here, before any change
+if [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; then
+  why=$(team_cron_ready) || bad "team cron" "$why"
+fi
 # ---- the 4.38 team layout: refused, nothing changed (not even with --force) ---------------------------------------------
 if [ "$OLD_TEAM" = 1 ]; then   # --uninstall ended above
   bad "team box" "this box still has the 4.38 team layout (one service user's core for every member); install alpha-4.38.33 first to migrate it, then this release"
@@ -1327,6 +1474,24 @@ fi
 [ "$MODE" = install ] && PHASE=apply
 echo
 export DEBIAN_FRONTEND=noninteractive
+# SEC-2425-r3 MED-2: a team member's cron and at jobs run in its own slice (team_cron, above). Security, so the install's first change:
+# nothing of the kit has changed if it stops, it is not gated on the Self-test, and every install puts it back if a package or an
+# admin took it away. A first --team install adds it too, before the box is made at the end (a failed Self-test then leaves it on a
+# box that is no team box, where the next install removes it). A box that is no longer a team box loses it.
+if [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; then
+  if [ "$PHASE" = apply ]; then
+    DOIT_NEXT="nothing else was changed: fix what the log says, then run this installer again" \
+      doit "Team box: members' cron and at jobs in their own slice" team_cron
+    while IFS= read -r l; do [ -z "$l" ] || warn "team cron" "$l"; done < <(team_cron_left)
+  elif ! team_cron_in_force /etc/pam.d/common-session-noninteractive; then
+    would "Team box: members' cron and at jobs in their own slice"
+  fi
+elif [ -e /usr/share/pam-configs/frostline-team-cron ]; then
+  if [ "$PHASE" != apply ]; then would "Not a team box: its cron and at profile removed"
+  # no security stake on a box that is no team box: a refusal is said, and the install goes on
+  elif team_cron_off >> "$LOG" 2>&1; then ok "team cron" "not a team box: its cron and at profile removed"
+  else warn "team cron" "not a team box, but its cron and at profile could not be removed: see $LOG"; fi
+fi
 # canon4.21 goal 3: binutils (readelf/nm, first needed by setup's first launch, ~10 min later) installs in the background while
 # setup downloads and unpacks; setup's first launch waits for /run/frostline-install-packages.pending to go (MEASURED canon4.21
 # r1 VMs: "Packages (binutils)" 15-23 s in the foreground). Everything else setup needs from the start stays in the foreground.
