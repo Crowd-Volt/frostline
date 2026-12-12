@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:11:52 +0000
+Subject: [PATCH] fix(indium): a sampler min/mag filter of raw value 2 filters
+ as nearest
+
+What: samplerMinMagFilterToVkFilter maps MTLSamplerMinMagFilter's raw value 2
+to VK_FILTER_NEAREST instead of throwing BadEnumValue.
+
+Why: no SDK header declares the value, but Metal makes the state (Apple's
+GL-on-Metal sends it) and x86 Macs read the nearest texel with it; an Apple M3
+Max filters over a wider footprint, which Vulkan has no core filter for.
+Indium threw from newSamplerState, so an app that made such a sampler aborted.
+
+Evidence: test/sampler-filter-raw (run with test/run-air-tests.sh) samples a
+2x1 black/white texture between the texel centres. Linear reads 0.25/0.75 and
+nearest 0/1 before and after; a sampler with raw filter 2 (both filters, and
+as the mag filter alone) threw before and reads 0/1 after, on lavapipe.
+
+Origin: idea from metal2vulkan (Anees Iqbal),
+https://github.com/x86sim/metal2vulkan/commit/6706d5b97 (the Radeon Pro 5300M,
+Intel UHD 630 and M3 Max measurements are its). Re-implemented; no code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/indium/types.private.hpp      |   7 +
+ .../sampler-filter-raw/sampler-filter-raw.cpp | 120 ++++++++++++++++++
+ .../shadersrc/sampler-filter-raw.ll           |  66 ++++++++++
+ 3 files changed, 193 insertions(+)
+ create mode 100644 test/sampler-filter-raw/sampler-filter-raw.cpp
+ create mode 100644 test/sampler-filter-raw/shadersrc/sampler-filter-raw.ll
+
+diff --git a/private-include/indium/types.private.hpp b/private-include/indium/types.private.hpp
+index dedfaba..224e14c 100644
+--- a/private-include/indium/types.private.hpp
++++ b/private-include/indium/types.private.hpp
+@@ -770,6 +770,13 @@ namespace Indium {
+ 			case SamplerMinMagFilter::Nearest: return VK_FILTER_NEAREST;
+ 			case SamplerMinMagFilter::Linear:  return VK_FILTER_LINEAR;
+ 		}
++		// MTLSamplerMinMagFilter's raw value 2 is declared by no SDK header, but Metal makes the state (metal2vulkan
++		// reports that Apple's GL-on-Metal sends it). Nearest is what metal2vulkan measured on x86 Macs; its M3 Max
++		// recording filters wider than linear, and M1/M2 are unmeasured, so this follows the x86 Macs rather than
++		// Apple-silicon parity: making the state at all (it threw) is the fix
++		if (static_cast<size_t>(samplerMinMagFilter) == 2) {
++			return VK_FILTER_NEAREST;
++		}
+ 		throw BadEnumValue();
+ 	};
+ 
+diff --git a/test/sampler-filter-raw/sampler-filter-raw.cpp b/test/sampler-filter-raw/sampler-filter-raw.cpp
+new file mode 100644
+index 0000000..10a3383
+--- /dev/null
++++ b/test/sampler-filter-raw/sampler-filter-raw.cpp
+@@ -0,0 +1,120 @@
++// Copyright (C) 2026 Darling Developers
++//
++// A sampler whose min and mag filter is MTLSamplerMinMagFilter's raw value 2 is made and filters as nearest.
++// No SDK header declares that value, but Apple's own GL-on-Metal sends it and Metal makes the state; x86 Macs read
++// the nearest texel with it. Indium refused it with BadEnumValue. The kernel samples a 2x1 texture (black, white)
++// at u = 0.375 and 0.625, between the texel centres: a linear filter reads 0.25 and 0.75, a nearest one 0 and 1.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "sampler-filter-raw.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <exception>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const std::string& what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++std::vector<float> sampleRow(Indium::Device* device, Indium::CommandQueue* queue, Indium::Library* library, Indium::SamplerMinMagFilter minFilter, Indium::SamplerMinMagFilter magFilter, const char* kernel) {
++	auto descriptor = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, 2, 1, false);
++	auto texture = device->newTexture(descriptor);
++	const uint8_t texels[] { 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff };
++	texture->replaceRegion(Indium::Region::make2D(0, 0, 2, 1), 0, texels, sizeof(texels));
++
++	Indium::SamplerDescriptor samplerDescriptor {};
++	samplerDescriptor.minFilter = minFilter;
++	samplerDescriptor.magFilter = magFilter;
++	auto sampler = device->newSamplerState(samplerDescriptor);
++
++	std::vector<float> poison(2, -1.0f);
++	auto output = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++	auto pipeline = device->newComputePipelineState(library->newFunction(kernel));
++	auto commandBuffer = queue->commandBuffer();
++	auto encoder = commandBuffer->computeCommandEncoder();
++	encoder->setComputePipelineState(pipeline);
++	encoder->setBuffer(output, 0, 0);
++	encoder->setTexture(texture, 0);
++	encoder->setSamplerState(sampler, 0);
++	encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { 2, 1, 1 });
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++
++	std::vector<float> result(2);
++	std::memcpy(result.data(), output->contents(), result.size() * sizeof(float));
++	return result;
++}
++
++void check(Indium::Device* device, Indium::CommandQueue* queue, Indium::Library* library, Indium::SamplerMinMagFilter minFilter, Indium::SamplerMinMagFilter magFilter, const std::vector<float>& want, const std::string& what, const char* kernel = "sample_row") {
++	try {
++		auto got = sampleRow(device, queue, library, minFilter, magFilter, kernel);
++		bool ok = true;
++		for (size_t i = 0; i < want.size(); ++i) {
++			// RGBA8 texels: within one step of 8-bit filtering precision
++			float d = got[i] - want[i];
++			ok = ok && d < 1.0f / 64 && d > -1.0f / 64;
++		}
++		report(ok, what + ": got " + std::to_string(got[0]) + ", " + std::to_string(got[1]));
++	} catch (const std::exception& e) {
++		report(false, what + ": " + e.what());
++	}
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++
++		auto device = Indium::createSystemDefaultDevice();
++		std::printf("device: %s\n", device->name().c_str());
++		// the bounded wait lets the thread see the flag even if the wakeup comes before it waits
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(sampler_filter_raw_metallib, sampler_filter_raw_metallib_len);
++		report(library != nullptr, "the library loads");
++
++		if (library) {
++			using Filter = Indium::SamplerMinMagFilter;
++			const auto raw2 = static_cast<Filter>(2);
++			check(device.get(), queue.get(), library.get(), Filter::Linear, Filter::Linear, { 0.25f, 0.75f }, "a linear sampler blends the two texels");
++			check(device.get(), queue.get(), library.get(), Filter::Nearest, Filter::Nearest, { 0.0f, 1.0f }, "a nearest sampler reads the nearest texel");
++			check(device.get(), queue.get(), library.get(), raw2, raw2, { 0.0f, 1.0f }, "a sampler with raw filter 2 is made and reads the nearest texel");
++			check(device.get(), queue.get(), library.get(), Filter::Linear, raw2, { 0.0f, 1.0f }, "raw filter 2 as the mag filter alone reads the nearest texel at level 0");
++			// at level(0.125) the min filter applies: a linear min filter blends, raw 2 as the min filter reads the nearest texel
++			check(device.get(), queue.get(), library.get(), Filter::Linear, Filter::Nearest, { 0.25f, 0.75f }, "a linear min filter blends at level 0.125", "sample_row_min");
++			check(device.get(), queue.get(), library.get(), raw2, Filter::Linear, { 0.0f, 1.0f }, "raw filter 2 as the min filter reads the nearest texel at level 0.125", "sample_row_min");
++		}
++
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/sampler-filter-raw/shadersrc/sampler-filter-raw.ll b/test/sampler-filter-raw/shadersrc/sampler-filter-raw.ll
+new file mode 100644
+index 0000000..8b88302
+--- /dev/null
++++ b/test/sampler-filter-raw/shadersrc/sampler-filter-raw.ll
+@@ -0,0 +1,66 @@
++; Copyright (C) 2026 Darling Developers
++;
++; Hand-written AIR for:
++;
++;   kernel void sample_row(device float* out [[buffer(0)]], texture2d<float> tex [[texture(0)]],
++;                          sampler s [[sampler(0)]], uint id [[thread_position_in_grid]]) {
++;       out[id] = tex.sample(s, float2(0.375 + 0.25 * id, 0.5), level(0)).x;
++;   }
++;
++; sample_row_min is the same at level(0.125): a positive LOD selects the min filter (the texture has one level, so it still
++; reads level 0), which level(0) never does.
++;
++; The sample call has the form Metal's compiler gives it (see test/sampler-lod). Run by test/run-air-tests.sh.
++
++source_filename = "sampler-filter-raw"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx10.15.0"
++
++define void @sample_row(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) nocapture readonly %tex, ptr addrspace(2) nocapture readonly %s, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idf = uitofp i32 %id to float
++  %step = fmul float %idf, 2.500000e-01
++  %u = fadd float %step, 3.750000e-01
++  %c0 = insertelement <2 x float> <float 0.000000e+00, float 5.000000e-01>, float %u, i32 0
++  %sample = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) nocapture readonly %tex, ptr addrspace(2) nocapture readonly %s, <2 x float> %c0, i1 true, <2 x i32> zeroinitializer, i1 true, float 0.000000e+00, float 0.000000e+00, i32 0)
++  %texel = extractvalue { <4 x float>, i8 } %sample, 0
++  %r = extractelement <4 x float> %texel, i64 0
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %r, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++define void @sample_row_min(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) nocapture readonly %tex, ptr addrspace(2) nocapture readonly %s, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idf = uitofp i32 %id to float
++  %step = fmul float %idf, 2.500000e-01
++  %u = fadd float %step, 3.750000e-01
++  %c0 = insertelement <2 x float> <float 0.000000e+00, float 5.000000e-01>, float %u, i32 0
++  %sample = tail call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) nocapture readonly %tex, ptr addrspace(2) nocapture readonly %s, <2 x float> %c0, i1 true, <2 x i32> zeroinitializer, i1 true, float 1.250000e-01, float 0.000000e+00, i32 0)
++  %texel = extractvalue { <4 x float>, i8 } %sample, 0
++  %r = extractelement <4 x float> %texel, i64 0
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %r, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) nocapture readonly, ptr addrspace(2) nocapture readonly, <2 x float>, i1, <2 x i32>, i1, float, float, i32)
++
++attributes #0 = { norecurse nounwind }
++
++!air.version = !{!0}
++!air.language_version = !{!1}
++!air.kernel = !{!2, !9}
++
++!0 = !{i32 2, i32 2, i32 0}
++!1 = !{!"Metal", i32 2, i32 2, i32 0}
++!2 = !{ptr @sample_row, !3, !4}
++!3 = !{}
++!4 = !{!5, !6, !7, !8}
++!5 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!6 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"tex"}
++!7 = !{i32 2, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s"}
++!8 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++!9 = !{ptr @sample_row_min, !3, !4}
+-- 
+2.43.0
+

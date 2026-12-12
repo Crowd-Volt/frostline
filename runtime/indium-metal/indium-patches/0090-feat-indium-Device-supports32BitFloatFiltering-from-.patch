@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:16:26 +0000
+Subject: [PATCH] feat(indium): Device::supports32BitFloatFiltering from the
+ format features
+
+What: Device::supports32BitFloatFiltering() is true when R32_SFLOAT,
+R32G32_SFLOAT and R32G32B32A32_SFLOAT all have
+SAMPLED_IMAGE_FILTER_LINEAR in their optimal-tiling features.
+
+Why: Metal's -[MTLDevice supports32BitFloatFiltering] had nothing to answer
+from, so the layer answered NO on every device, and an app that picks its
+float-texture path from it took the slower or lower-precision one. lavapipe
+filters all three.
+
+Evidence: test/device-info compares the answer with the formats' features read
+from Vulkan. Before, the accessor does not exist (the test does not build);
+after, it passes and reports yes on lavapipe (Mesa 25.2.8).
+
+Origin: idea from metal2vulkan (Anees Iqbal),
+https://github.com/steelbrain/metal2vulkan/commit/3a9744185. Re-implemented;
+no code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/indium/device.hpp                 |  6 ++++++
+ private-include/indium/device.private.hpp |  1 +
+ src/indium/device.cpp                     | 12 ++++++++++++
+ test/device-info/device-info.cpp          | 10 ++++++++++
+ 4 files changed, 29 insertions(+)
+
+diff --git a/include/indium/device.hpp b/include/indium/device.hpp
+index c1c6487..46c1a28 100644
+--- a/include/indium/device.hpp
++++ b/include/indium/device.hpp
+@@ -117,6 +117,12 @@ namespace Indium {
+ 		 */
+ 		virtual bool supportsTextureSampleCount(uint32_t sampleCount) const = 0;
+ 
++		/**
++		 * Whether textures of `PixelFormat::R32Float`, `RG32Float` and `RGBA32Float` can be sampled with a linear filter
++		 * (Metal's `supports32BitFloatFiltering`).
++		 */
++		virtual bool supports32BitFloatFiltering() const = 0;
++
+ 		virtual std::shared_ptr<CommandQueue> newCommandQueue() = 0;
+ 		virtual std::shared_ptr<RenderPipelineState> newRenderPipelineState(const RenderPipelineDescriptor& descriptor) = 0;
+ 		virtual std::shared_ptr<ComputePipelineState> newComputePipelineState(const ComputePipelineDescriptor& descriptor, PipelineOption options, std::shared_ptr<ComputePipelineReflection> reflection) = 0;
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index 248a6ae..5444461 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -123,6 +123,7 @@ namespace Indium {
+ 		virtual std::optional<uint32_t> memoryTypeIndex(uint32_t memoryTypeBits, StorageMode storageMode) const override;
+ 		virtual bool supportsDepth24Stencil8PixelFormat() const override;
+ 		virtual bool supportsTextureSampleCount(uint32_t sampleCount) const override;
++		virtual bool supports32BitFloatFiltering() const override;
+ 		virtual std::shared_ptr<CommandQueue> newCommandQueue() override;
+ 		virtual std::shared_ptr<RenderPipelineState> newRenderPipelineState(const RenderPipelineDescriptor& descriptor) override;
+ 		virtual std::shared_ptr<ComputePipelineState> newComputePipelineState(const ComputePipelineDescriptor& descriptor, PipelineOption options, std::shared_ptr<ComputePipelineReflection> reflection) override;
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 94f8cb1..9782402 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -672,6 +672,18 @@ bool Indium::PrivateDevice::supportsTextureSampleCount(uint32_t sampleCount) con
+ 	return (limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts & sampleCount) != 0;
+ };
+ 
++bool Indium::PrivateDevice::supports32BitFloatFiltering() const {
++	// Metal answers for all three: a single-channel float texture is filtered like a four-channel one
++	for (auto format: { VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT }) {
++		VkFormatProperties properties {};
++		DynamicVK::vkGetPhysicalDeviceFormatProperties(_physicalDevice, format, &properties);
++		if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
++			return false;
++		}
++	}
++	return true;
++};
++
+ uint32_t Indium::PrivateDevice::vendorID() const {
+ 	return _properties.vendorID;
+ };
+diff --git a/test/device-info/device-info.cpp b/test/device-info/device-info.cpp
+index 88b54e4..8cbae75 100644
+--- a/test/device-info/device-info.cpp
++++ b/test/device-info/device-info.cpp
+@@ -70,6 +70,16 @@ int main() {
+ 		}
+ 		report(sampleCountsMatch, "texture sample counts");
+ 
++		// 32-bit float filtering is the linear-filter feature of all three float formats
++		bool floatFiltering = true;
++		for (auto format: { VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT }) {
++			VkFormatProperties formatProperties {};
++			Indium::DynamicVK::vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &formatProperties);
++			floatFiltering = floatFiltering && (formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
++		}
++		std::printf("     32-bit float filtering: %s\n", floatFiltering ? "yes" : "no");
++		report(device->supports32BitFloatFiltering() == floatFiltering, "32-bit float filtering");
++
+ 		auto all = Indium::copyAllDevices();
+ 		report(!all.empty() && all.front() == device, "the default device comes first");
+ 		report(Indium::createSystemDefaultDevice("0") == all.front() && Indium::createSystemDefaultDevice(std::to_string(all.size() - 1)) == all.back(), "a device chosen by index");
+-- 
+2.43.0
+

@@ -1682,7 +1682,7 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 - (BOOL)supportsRaytracing { return NO; }
 - (BOOL)supportsFunctionPointers { return NO; }
 - (BOOL)supportsDynamicLibraries { return NO; }
-- (BOOL)supports32BitFloatFiltering { return NO; }
+- (BOOL)supports32BitFloatFiltering { return fl_idev->supports32BitFloatFiltering(); }   // Indium 0090: linear filtering of R32/RG32/RGBA32Float
 - (BOOL)supports32BitMSAA { return NO; }
 - (BOOL)supportsBCTextureCompression { return NO; }
 - (BOOL)supportsPullModelInterpolation { return NO; }
