@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 12 Dec 2026 13:00:00 +0000
+Subject: [PATCH] fix(darlingserver): a fired timer leaves nothing armed, so a
+ callout's own timed wait ends (D347)
+
+The epoll loop cleared _timerPending when it read a timerfd expiry but kept the fired deadline as _currentTimerDeadline. Until
+dtape_timer_fired's closing re-arm, every non-override arm (a call inserted at the queue's head) compared later than that
+stale deadline and returned without arming. A timer callout that waits on a timer of its own therefore waited for ever, and
+so did every other timer of the server, the kernelAsync runners' 200 ms rechecks included. thread_timer_expire ->
+clear_wait_internal does that: when its waitq try fails (D170 trylock-busy), it retries after delay(1), a 1 us timed wait,
+inside dtape_timer_fired. MEASURED (workloop_pump_wait, 4 at a time with heavy writeback, sealed .36): 19 of 176 runs hung,
+every one with trylock-busy from that path; the trace stops at the delay; 0 of 88 with D170's kill switch. A timerfd deadline
+fires once, so after the read nothing is armed: the current deadline is now 0.
+
+---
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -1056,6 +1056,13 @@
+ 				}
+ 
+ 				_timerPending = false;   // D254: the armed deadline has fired; the same deadline may be armed again
++				// Darling D347: and nothing is armed now (a timerfd deadline fires once). Keeping the fired deadline as the
++				// current one made every non-override arm until dtape_timer_fired's closing re-arm look "later than armed"
++				// and return unarmed. A callout that waits on a timer of its own then waited for ever, and with it every
++				// timer of the server: thread_timer_expire -> clear_wait_internal, whose waitq try failed (D170 busy), took
++				// its delay(1) as a 1 us timed wait inside dtape_timer_fired (MEASURED: the trace stops at the delay; guest
++				// timed waits never end, 19 of 176 workloop_pump_wait runs under 4-at-a-time load).
++				_currentTimerDeadline = 0;
+ 
+ 				// we're done handling the timerfd;
+ 				// we don't need to lock anymore (and the following call might need to arm the timer again)
+-- 
+2.43.0
