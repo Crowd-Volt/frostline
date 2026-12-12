@@ -1,0 +1,790 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:28:21 +0000
+Subject: [PATCH] feat(indium): dispatchThreads runs a grid that is not whole
+ threadgroups
+
+What: dispatchThreads with a grid that is not a multiple of the threadgroup
+size is dispatched as up to 8 blocks: along each axis the whole threadgroups,
+then the threads left over as one threadgroup of that size. Each block runs at
+its own threadgroup size (a pipeline per size, as every dispatch already has)
+and gets three specialisation constants, uvec3 each (IDs 3-5 its origin in
+Metal's grid, 6-8 Metal's grid, 9-11 the threadgroup size given at dispatch;
+0 for every other dispatch). From them Iridium gives Metal's values for
+thread_position_in_grid, threadgroup_position_in_grid, threads_per_grid,
+threadgroups_per_grid, dispatch_threads_per_threadgroup and the dispatch_
+SIMD- and quad-group counts, and the compute stage_in index. Inside a block,
+threads_per_threadgroup, the positions in the threadgroup and the SIMD-group
+counts are the edge threadgroup's own. No invocation runs past Metal's grid,
+so nothing needs predicating and barriers stay uniform.
+
+Why: the call threw "TODO: support partial threadgroups" through the layer's
+Objective-C frames, so an app that sizes its grid to an image (Apple's sample
+pattern, which does not check the GPU family) aborted.
+
+Metal's rule: "the actual threadgroup size of a specific threadgroup may be
+smaller than the threadgroup size specified in the dispatch. The
+[[threads_per_threadgroup]] attribute specifies the actual threadgroup size
+for a given threadgroup executing the kernel. The
+[[dispatch_threads_per_threadgroup]] attribute is the threadgroup size
+specified at dispatch." (Metal Shading Language Specification, kernel function
+input attributes, 2026-06-04 edition.)
+
+Evidence: test/dispatch-threads-ragged (run with test/run-air-tests.sh). A
+record kernel writes 14 words per thread (its grid position, every grid and
+threadgroup built-in) and counts threads with an atomic; group_sum sums over
+each threadgroup through threadgroup memory and a barrier; simd_counts reads
+the SIMD- and quad-group counts. 100x1 in 64, 33x17 in 8x8 and 5x3 in 8x8:
+every cell holds Metal's values, the count is the grid's size, the canary
+after the grid is untouched, and the edge threadgroup sums only its 36
+threads. On lavapipe the five ragged checks throw before and pass after; the
+whole-threadgroup checks pass both ways.
+
+Origin: idea from metal2vulkan (Anees Iqbal),
+https://github.com/x86sim/metal2vulkan/commit/fc9ebee2f and
+https://github.com/x86sim/metal2vulkan/commit/ddfc3a6da (its partial-
+threadgroups variant predicates a full-size dispatch instead; this splits the
+grid). Re-implemented; no code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../compute-command-encoder.private.hpp       |   1 +
+ .../indium/compute-pipeline.private.hpp       |  11 +-
+ src/indium/compute-command-encoder.cpp        |  55 +++--
+ src/indium/compute-pipeline.cpp               |  14 +-
+ src/iridium/air.cpp                           | 106 +++++++--
+ .../dispatch-threads-ragged.cpp               | 208 ++++++++++++++++++
+ .../shadersrc/dispatch-threads-ragged.ll      | 159 +++++++++++++
+ 7 files changed, 521 insertions(+), 33 deletions(-)
+ create mode 100644 test/dispatch-threads-ragged/dispatch-threads-ragged.cpp
+ create mode 100644 test/dispatch-threads-ragged/shadersrc/dispatch-threads-ragged.ll
+
+diff --git a/private-include/indium/compute-command-encoder.private.hpp b/private-include/indium/compute-command-encoder.private.hpp
+index 9e6be00..847e744 100644
+--- a/private-include/indium/compute-command-encoder.private.hpp
++++ b/private-include/indium/compute-command-encoder.private.hpp
+@@ -28,6 +28,7 @@ namespace Indium {
+ 		std::map<size_t, size_t> _threadgroupMemoryLengths;
+ 
+ 		void updateBindings();
++		void dispatchBlock(Size threadgroupsPerGrid, Size threadsPerThreadgroup, const ComputeGridBlock& block);
+ 
+ 	public:
+ 		PrivateComputeCommandEncoder(std::shared_ptr<PrivateCommandBuffer> commandBuffer, const ComputePassDescriptor& descriptor);
+diff --git a/private-include/indium/compute-pipeline.private.hpp b/private-include/indium/compute-pipeline.private.hpp
+index e0d321f..c467f32 100644
+--- a/private-include/indium/compute-pipeline.private.hpp
++++ b/private-include/indium/compute-pipeline.private.hpp
+@@ -8,6 +8,14 @@
+ namespace Indium {
+ 	class PrivateDevice;
+ 
++	// One block of a dispatchThreads grid that is not whole threadgroups (Iridium's specialisation constants 3-11): its origin
++	// in Metal's grid, Metal's grid and the threadgroup size given at dispatch. All zero for any other dispatch.
++	struct ComputeGridBlock {
++		Size origin { 0, 0, 0 };
++		Size threadsPerGrid { 0, 0, 0 };
++		Size dispatchThreadsPerThreadgroup { 0, 0, 0 };
++	};
++
+ 	class PrivateComputePipelineState: public ComputePipelineState {
+ 	private:
+ 		std::shared_ptr<PrivateDevice> _privateDevice;
+@@ -24,7 +32,8 @@ namespace Indium {
+ 		// that we can set it at pipeline-creation time. thus, we have to create a new pipeline with an updated set of specialization constants
+ 		// when dispatching the work.
+ 		// lab 3 v69: threadgroupMemoryLengths (index -> bytes, from the encoder) size the function's threadgroup arguments
+-		VkPipeline createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths = {});
++		// block: see ComputeGridBlock
++		VkPipeline createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths = {}, const ComputeGridBlock& block = {});
+ 
+ 		const FunctionInfo& functionInfo() const;
+ 
+diff --git a/src/indium/compute-command-encoder.cpp b/src/indium/compute-command-encoder.cpp
+index 0204d6e..55936c5 100644
+--- a/src/indium/compute-command-encoder.cpp
++++ b/src/indium/compute-command-encoder.cpp
+@@ -83,6 +83,10 @@ void Indium::PrivateComputeCommandEncoder::setThreadgroupMemoryLength(size_t len
+ };
+ 
+ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(Size threadgroupsPerGrid, Size threadsPerThreadgroup) {
++	dispatchBlock(threadgroupsPerGrid, threadsPerThreadgroup, {});
++};
++
++void Indium::PrivateComputeCommandEncoder::dispatchBlock(Size threadgroupsPerGrid, Size threadsPerThreadgroup, const ComputeGridBlock& block) {
+ 	// lab 3 v80 (L3-0404): no compute pipeline (none set, or set to nil after it failed to build) = the dispatch is skipped,
+ 	// as the render encoder's draws already are
+ 	if (!_pso) {
+@@ -90,7 +94,7 @@ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(Size threadgroup
+ 	}
+ 	auto buf = _privateCommandBuffer.lock();
+ 
+-	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths);
++	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths, block);
+ 	if (pipeline == VK_NULL_HANDLE) {
+ 		return;   // L3-0350: not created (logged there)
+ 	}
+@@ -130,22 +134,45 @@ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(const std::share
+ 	_savedFunctionResources.push_back(_functionResources);
+ };
+ 
++// A grid that is not whole threadgroups (Metal makes the threadgroups at its edges smaller) is dispatched as up to 8 blocks:
++// along each axis the whole threadgroups, then the threads left over as one threadgroup of that size. Each block runs at
++// its own threadgroup size (a pipeline per size, as every dispatch has) and is told its origin in Metal's grid, Metal's grid
++// and the dispatch's threadgroup size, from which Iridium gives thread_position_in_grid, threadgroup_position_in_grid,
++// threads_per_grid, threadgroups_per_grid and dispatch_threads_per_threadgroup Metal's values; threads_per_threadgroup and
++// the positions in the threadgroup are the edge threadgroup's own, as on Metal. No invocation runs past Metal's grid.
+ void Indium::PrivateComputeCommandEncoder::dispatchThreads(Size threadsPerGrid, Size threadsPerThreadgroup) {
+-	Size threadgroupsPerGrid {
+-		threadsPerGrid.width / threadsPerThreadgroup.width,
+-		threadsPerGrid.height / threadsPerThreadgroup.height,
+-		threadsPerGrid.depth / threadsPerThreadgroup.depth,
+-	};
+-
+-	if (
+-		(threadgroupsPerGrid.width * threadsPerThreadgroup.width != threadsPerGrid.width) ||
+-		(threadgroupsPerGrid.height * threadsPerThreadgroup.height != threadsPerGrid.height) ||
+-		(threadgroupsPerGrid.depth * threadsPerThreadgroup.depth != threadsPerGrid.depth)
+-	) {
+-		throw std::runtime_error("TODO: support partial threadgroups");
++	const size_t grid[3] { threadsPerGrid.width, threadsPerGrid.height, threadsPerGrid.depth };
++	const size_t group[3] { threadsPerThreadgroup.width, threadsPerThreadgroup.height, threadsPerThreadgroup.depth };
++	if (!grid[0] || !grid[1] || !grid[2] || !group[0] || !group[1] || !group[2]) {
++		return;   // an empty grid runs nothing; a zero threadgroup size is invalid in Metal
++	}
++	if (grid[0] % group[0] == 0 && grid[1] % group[1] == 0 && grid[2] % group[2] == 0) {
++		return dispatchThreadgroups(Size { grid[0] / group[0], grid[1] / group[1], grid[2] / group[2] }, threadsPerThreadgroup);
+ 	}
+ 
+-	return dispatchThreadgroups(threadgroupsPerGrid, threadsPerThreadgroup);
++	// per axis: (origin, threadgroups, threadgroup size) of the whole part and of the edge part, each when not empty
++	struct Part { size_t origin, groups, size; };
++	std::vector<Part> parts[3];
++	for (int axis = 0; axis < 3; ++axis) {
++		size_t whole = grid[axis] / group[axis], edge = grid[axis] % group[axis];
++		if (whole) {
++			parts[axis].push_back(Part { 0, whole, group[axis] });
++		}
++		if (edge) {
++			parts[axis].push_back(Part { whole * group[axis], 1, edge });
++		}
++	}
++	for (const auto& x: parts[0]) {
++		for (const auto& y: parts[1]) {
++			for (const auto& z: parts[2]) {
++				ComputeGridBlock block;
++				block.origin = Size { x.origin, y.origin, z.origin };
++				block.threadsPerGrid = threadsPerGrid;
++				block.dispatchThreadsPerThreadgroup = threadsPerThreadgroup;
++				dispatchBlock(Size { x.groups, y.groups, z.groups }, Size { x.size, y.size, z.size }, block);
++			}
++		}
++	}
+ };
+ 
+ void Indium::PrivateComputeCommandEncoder::setImageblockSize(size_t width, size_t height) {
+diff --git a/src/indium/compute-pipeline.cpp b/src/indium/compute-pipeline.cpp
+index c965205..838cb0f 100644
+--- a/src/indium/compute-pipeline.cpp
++++ b/src/indium/compute-pipeline.cpp
+@@ -53,7 +53,7 @@ Indium::PrivateComputePipelineState::~PrivateComputePipelineState() {
+ 	}
+ };
+ 
+-VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths) {
++VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths, const ComputeGridBlock& block) {
+ 	// TODO: optimize this by using pipeline caches.
+ 	//       also, we can store the most recent pipeline and, if the number of threads per threadgroup stays the same,
+ 	//       we can just return that instead (wrapped in a reference counting object).
+@@ -64,6 +64,15 @@ VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerTh
+ 	auto funcName = func->name();
+ 
+ 	std::vector<uint32_t> threadsPerThreadgroupData = { static_cast<uint32_t>(threadsPerThreadgroup.width), static_cast<uint32_t>(threadsPerThreadgroup.height), static_cast<uint32_t>(threadsPerThreadgroup.depth) };
++	// constant IDs: 0-2 the local size, 3-11 the grid block (Iridium 0091), then one per threadgroup argument
++	std::vector<uint32_t> constantIDs = { 0, 1, 2 };
++	uint32_t blockID = 3;
++	for (const auto& size: { block.origin, block.threadsPerGrid, block.dispatchThreadsPerThreadgroup }) {
++		for (auto value: { size.width, size.height, size.depth }) {
++			threadsPerThreadgroupData.push_back(static_cast<uint32_t>(value));
++			constantIDs.push_back(blockID++);
++		}
++	}
+ 
+ 	// lab 3 v69 (L3-0369): each threadgroup argument's element count = setThreadgroupMemoryLength:atIndex: / element size
+ 	// (Metal: the length is a multiple of 16; an unset length is 0, which Vulkan cannot declare, so 1 element)
+@@ -81,6 +90,7 @@ VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerTh
+ 		}
+ 		dynamicBytes += count * tg.elementSize;
+ 		threadsPerThreadgroupData.push_back(static_cast<uint32_t>(count));
++		constantIDs.push_back(tg.specializationID);
+ 	}
+ 	if (_maxThreadgroupMemory && staticThreadgroupMemoryLength() + dynamicBytes > _maxThreadgroupMemory) {
+ 		static int warned = 0;
+@@ -92,7 +102,7 @@ VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerTh
+ 	std::vector<VkSpecializationMapEntry> mapEntries(threadsPerThreadgroupData.size());
+ 
+ 	for (size_t i = 0; i < mapEntries.size(); ++i) {
+-		mapEntries[i].constantID = i < 3 ? i : functionInfo().threadgroupArguments[i - 3].specializationID;
++		mapEntries[i].constantID = constantIDs[i];
+ 		mapEntries[i].offset = i * sizeof(uint32_t);
+ 		mapEntries[i].size = sizeof(uint32_t);
+ 	}
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 5167807..b2a35b3 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3034,7 +3034,7 @@ static Iridium::SPIRV::ResultID widenImageInteger(Iridium::SPIRV::Builder& build
+ // from the attribute format, missing components filled as (0, 0, 0, 1). Formats: float1-4, int1-4, uint1-4, half2/half4,
+ // uchar4/char4 normalized; anything else leaves the function out. The stage-in region's origin is taken as 0.
+ static Iridium::SPIRV::ResultID stageInFetch(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID basePointer,
+-	Iridium::SPIRV::ResultID gidVar, uint32_t format, uint32_t offset, uint32_t stride, uint32_t step, uint32_t rate,
++	Iridium::SPIRV::ResultID gid, uint32_t format, uint32_t offset, uint32_t stride, uint32_t step, uint32_t rate,
+ 	Iridium::SPIRV::ResultID paramType) {
+ 	using namespace Iridium::SPIRV;
+ 	builder.requireCapability(Capability::Int64);
+@@ -3044,13 +3044,11 @@ static Iridium::SPIRV::ResultID stageInFetch(Iridium::SPIRV::Builder& builder, I
+ 	auto f32 = builder.declareType(Type(Type::FloatTag {}, 32));
+ 	auto op = [&](Opcode o, ResultID type, std::vector<ResultID> args) { auto r = builder.encodeOp(o, type, args); builder.setResultType(r, type); return r; };
+ 	ResultID index;
+-	if (step == 0 || gidVar == ResultIDInvalid) {
++	if (step == 0 || gid == ResultIDInvalid) {
+ 		if (step != 0) throw ImpossibleResultID("compute stage_in without thread_position_in_grid");
+ 		index = builder.declareConstantScalar<uint32_t>(0);
+ 	} else {
+ 		if (step != 5 && step != 6) throw ImpossibleResultID("compute stage_in step function " + std::to_string(step));
+-		auto uvec3 = builder.declareType(Type(Type::VectorTag {}, 3, u32));
+-		auto gid = builder.encodeLoad(uvec3, gidVar);
+ 		index = builder.encodeCompositeExtract(u32, gid, { step == 6 ? 1u : 0u });
+ 		if (rate > 1) index = op(Opcode::UDiv, u32, { index, builder.declareConstantScalar<uint32_t>(rate) });
+ 	}
+@@ -4602,6 +4600,59 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		}
+ 		return builder.encodeLoad(valueType, it->second);
+ 	};
++
++	auto typed = [&](SPIRV::ResultID id, SPIRV::ResultID type) {
++		builder.setResultType(id, type);
++		return id;
++	};
++	auto uvec3Constant = [&](uint32_t value) {
++		auto c = builder.declareConstantScalar<uint32_t>(value);
++		return builder.declareConstantComposite(uvec3Type, { c, c, c });
++	};
++	// Indium (0091) dispatches a dispatchThreads grid that is not whole threadgroups as up to 8 blocks: the whole threadgroups,
++	// then each edge as one threadgroup of the size left over. Every block's pipeline gets these specialisation constants, a
++	// uvec3 each, all 0 for any other dispatch: 3-5 the block's origin in Metal's grid, 6-8 Metal's grid (threadsPerGrid),
++	// 9-11 the threadgroup size given at dispatch. Vulkan ignores map entries a module does not use.
++	// each SpecId is declared once (a module-scope OpSpecConstant), however many builtins read it
++	std::map<uint32_t, SPIRV::ResultID> raggedSpecScalars;
++	auto raggedGridSpec = [&](uint32_t firstSpecID) {
++		std::vector<SPIRV::ResultID> lanes;
++		for (uint32_t i = 0; i < 3; ++i) {
++			auto [it, inserted] = raggedSpecScalars.try_emplace(firstSpecID + i);
++			if (inserted) {
++				it->second = builder.declareConstantScalar<uint32_t>(0, firstSpecID + i);
++			}
++			lanes.push_back(it->second);
++		}
++		return typed(builder.encodeOp(SPIRV::Opcode::CompositeConstruct, uvec3Type, lanes), uvec3Type);
++	};
++	auto raggedUnset = [&](SPIRV::ResultID value) {
++		auto bvec3Type = builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, 3, builder.declareType(SPIRV::Type(SPIRV::Type::BooleanTag {}))));
++		return typed(builder.encodeOp(SPIRV::Opcode::IEqual, bvec3Type, { value, uvec3Constant(0) }), bvec3Type);
++	};
++	// the dispatch's threadgroup size, 1 where it is unset (only a divisor, multiplied by a zero origin or grid there)
++	auto dispatchGroupSizeOrOne = [&]() {
++		auto dispatchSize = raggedGridSpec(9);
++		return typed(builder.encodeOp(SPIRV::Opcode::Select, uvec3Type, { raggedUnset(dispatchSize), uvec3Constant(1), dispatchSize }), uvec3Type);
++	};
++	// the number of threads in a threadgroup of the size given at dispatch (the local size outside a ragged grid)
++	auto dispatchThreadCount = [&]() {
++		auto product = [&](SPIRV::ResultID v) {
++			auto x = typed(builder.encodeCompositeExtract(u32Type, v, { 0 }), u32Type);
++			auto y = typed(builder.encodeCompositeExtract(u32Type, v, { 1 }), u32Type);
++			auto z = typed(builder.encodeCompositeExtract(u32Type, v, { 2 }), u32Type);
++			return typed(builder.encodeArithBinop(SPIRV::Opcode::IMul, u32Type, typed(builder.encodeArithBinop(SPIRV::Opcode::IMul, u32Type, x, y), u32Type), z), u32Type);
++		};
++		auto local = typed(builder.encodeOp(SPIRV::Opcode::CompositeConstruct, uvec3Type, { computeLocalSizeX, computeLocalSizeY, computeLocalSizeZ }), uvec3Type);
++		auto dispatchSize = raggedGridSpec(9);
++		auto chosen = typed(builder.encodeOp(SPIRV::Opcode::Select, uvec3Type, { raggedUnset(dispatchSize), local, dispatchSize }), uvec3Type);
++		return product(chosen);
++	};
++	// thread_position_in_grid: the invocation's global ID plus its block's origin
++	auto metalGridPosition = [&]() {
++		auto gid = typed(builder.encodeLoad(uvec3Type, globalInvocationIdVar), uvec3Type);
++		return typed(builder.encodeArithBinop(SPIRV::Opcode::IAdd, uvec3Type, gid, raggedGridSpec(3)), uvec3Type);
++	};
+ 	// a 32-bit built-in as the integer type of a parameter, which may be narrower or wider and has no signedness in LLVM
+ 	auto asParameterType = [&](SPIRV::ResultID value, SPIRV::ResultID type) {
+ 		if (builder.reverseLookupType(type)->scalarWidth != 32) {
+@@ -4727,7 +4778,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 		funcInfo.type = FunctionType::Kernel;
+ 
+-		// declare the local size specialized constants
++		// declare the local size specialized constants (0-2; 3-11 are the ragged grid's, see raggedGridSpec)
+ 		computeLocalSizeX = builder.declareConstantScalar<uint32_t>(0, 0);
+ 		computeLocalSizeY = builder.declareConstantScalar<uint32_t>(0, 1);
+ 		computeLocalSizeZ = builder.declareConstantScalar<uint32_t>(0, 2);
+@@ -5111,7 +5162,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				auto base = builder.encodeLoad(ptrType, access);
+ 				builder.setResultType(base, ptrType);
+ 				++bufferIndex;
+-				value = stageInFetch(builder, base, globalInvocationIdVar, attribute->format, attribute->offset, layout->second.stride,
++				value = stageInFetch(builder, base, globalInvocationIdVar == SPIRV::ResultIDInvalid ? SPIRV::ResultIDInvalid : metalGridPosition(), attribute->format, attribute->offset, layout->second.stride,
+ 					layout->second.stepFunction, layout->second.stepRate, type);
+ 			} else {
+ 				value = builder.declareNullValue(type);
+@@ -5350,7 +5401,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				: (kind == "air.threads_per_simdgroup" ? SPIRV::BuiltinID::SubgroupSize
+ 				: (kind == "air.simdgroup_index_in_threadgroup" ? SPIRV::BuiltinID::SubgroupId : SPIRV::BuiltinID::NumSubgroups));
+ 			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+-			auto load = asParameterType(builtinInput(builtin, u32Type), type);
++			auto value = builtinInput(builtin, u32Type);
++			if (kind == "air.dispatch_simdgroups_per_threadgroup" && funcInfo.type == FunctionType::Kernel) {
++				// an edge threadgroup of a ragged grid has fewer subgroups than one of the size given at dispatch
++				auto subgroupSize = builtinInput(SPIRV::BuiltinID::SubgroupSize, u32Type);
++				auto rounded = typed(builder.encodeArithBinop(SPIRV::Opcode::IAdd, u32Type, dispatchThreadCount(), typed(builder.encodeArithBinop(SPIRV::Opcode::ISub, u32Type, subgroupSize, builder.declareConstantScalar<uint32_t>(1)), u32Type)), u32Type);
++				auto boolType = builder.declareType(SPIRV::Type(SPIRV::Type::BooleanTag {}));
++				auto unset = typed(builder.encodeOp(SPIRV::Opcode::IEqual, boolType, { typed(builder.encodeCompositeExtract(u32Type, raggedGridSpec(9), { 0 }), u32Type), builder.declareConstantScalar<uint32_t>(0) }), boolType);
++				value = typed(builder.encodeOp(SPIRV::Opcode::Select, u32Type, { unset, value, typed(builder.encodeOp(SPIRV::Opcode::UDiv, u32Type, { rounded, subgroupSize }), u32Type) }), u32Type);
++			}
++			auto load = asParameterType(value, type);
+ 			builder.associateExistingResultID(load, llparamVal);
+ 			builder.setResultType(load, type);
+ 		} else if (funcInfo.type == FunctionType::Kernel && (kind == "air.thread_index_in_quadgroup" || kind == "air.quadgroup_index_in_threadgroup"
+@@ -5369,7 +5429,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					load = builder.encodeArithBinop(SPIRV::Opcode::IAdd, u32Type, first, builder.encodeArithBinop(SPIRV::Opcode::ShiftRightLogical, u32Type, lane, two));
+ 				}
+ 			} else {
+-				auto threads = builder.encodeArithBinop(SPIRV::Opcode::IMul, u32Type, builder.encodeArithBinop(SPIRV::Opcode::IMul, u32Type, computeLocalSizeX, computeLocalSizeY), computeLocalSizeZ);
++				// the dispatch_ form counts the threadgroup size given at dispatch (a ragged grid's edge threadgroups are smaller)
++				auto threads = kind == "air.dispatch_quadgroups_per_threadgroup" ? dispatchThreadCount()
++					: builder.encodeArithBinop(SPIRV::Opcode::IMul, u32Type, builder.encodeArithBinop(SPIRV::Opcode::IMul, u32Type, computeLocalSizeX, computeLocalSizeY), computeLocalSizeZ);
+ 				load = builder.encodeArithBinop(SPIRV::Opcode::ShiftRightLogical, u32Type, builder.encodeArithBinop(SPIRV::Opcode::IAdd, u32Type, threads, builder.declareConstantScalar<uint32_t>(3)), two);
+ 			}
+ 			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+@@ -5392,21 +5454,33 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+ 			SPIRV::ResultID load;
+ 			if (kind == "air.thread_position_in_grid") {
+-				load = builder.encodeLoad(uvec3Type, globalInvocationIdVar);
++				load = metalGridPosition();
+ 			} else if (kind == "air.thread_position_in_threadgroup") {
+ 				load = builtinInput(SPIRV::BuiltinID::LocalInvocationId, uvec3Type);
+ 			} else if (kind == "air.threadgroup_position_in_grid") {
+-				load = builtinInput(SPIRV::BuiltinID::WorkgroupId, uvec3Type);
++				// a block's first threadgroup is grid origin / the dispatch's threadgroup size in Metal's grid
++				auto groups = typed(builder.encodeOp(SPIRV::Opcode::UDiv, uvec3Type, { raggedGridSpec(3), dispatchGroupSizeOrOne() }), uvec3Type);
++				load = typed(builder.encodeArithBinop(SPIRV::Opcode::IAdd, uvec3Type, builtinInput(SPIRV::BuiltinID::WorkgroupId, uvec3Type), groups), uvec3Type);
+ 			} else if (kind == "air.threadgroups_per_grid") {
+-				load = builtinInput(SPIRV::BuiltinID::NumWorkgroups, uvec3Type);
++				// a ragged grid: Metal's count of threadgroups, the edge ones included (ceil(grid / dispatch size))
++				auto metalGrid = raggedGridSpec(6);
++				auto rounded = typed(builder.encodeArithBinop(SPIRV::Opcode::IAdd, uvec3Type, metalGrid, typed(builder.encodeArithBinop(SPIRV::Opcode::ISub, uvec3Type, dispatchGroupSizeOrOne(), uvec3Constant(1)), uvec3Type)), uvec3Type);
++				auto metalGroups = typed(builder.encodeOp(SPIRV::Opcode::UDiv, uvec3Type, { rounded, dispatchGroupSizeOrOne() }), uvec3Type);
++				load = typed(builder.encodeOp(SPIRV::Opcode::Select, uvec3Type, { raggedUnset(metalGrid), builtinInput(SPIRV::BuiltinID::NumWorkgroups, uvec3Type), metalGroups }), uvec3Type);
+ 			} else {
+ 				// lab 3 v115: threads_per_threadgroup (SceneKit's SSAO blur "tileSize") is the local size, which Iridium already
+-				// declares as the specialisation constants LocalSizeId takes; the dispatch supplies them. A threadgroup the grid
+-				// edge cuts has that size too, so the size given at dispatch is the same.
+-				load = builder.encodeOp(SPIRV::Opcode::CompositeConstruct, uvec3Type, { computeLocalSizeX, computeLocalSizeY, computeLocalSizeZ });
++				// declares as the specialisation constants LocalSizeId takes; the dispatch supplies them. A threadgroup the edge
++				// of a ragged grid cuts is dispatched at its own, smaller size, which is what Metal reports for it there.
++				load = typed(builder.encodeOp(SPIRV::Opcode::CompositeConstruct, uvec3Type, { computeLocalSizeX, computeLocalSizeY, computeLocalSizeZ }), uvec3Type);
+ 				if (kind == "air.threads_per_grid") {
+-					// whole threadgroups: dispatchThreads rounds the grid up to them
+-					load = builder.encodeArithBinop(SPIRV::Opcode::IMul, uvec3Type, load, builtinInput(SPIRV::BuiltinID::NumWorkgroups, uvec3Type));
++					// whole threadgroups: the grid is NumWorkgroups of them; a ragged grid: Metal's grid
++					auto whole = typed(builder.encodeArithBinop(SPIRV::Opcode::IMul, uvec3Type, load, builtinInput(SPIRV::BuiltinID::NumWorkgroups, uvec3Type)), uvec3Type);
++					auto metalGrid = raggedGridSpec(6);
++					load = typed(builder.encodeOp(SPIRV::Opcode::Select, uvec3Type, { raggedUnset(metalGrid), whole, metalGrid }), uvec3Type);
++				} else if (kind == "air.dispatch_threads_per_threadgroup") {
++					// the size given at dispatch, also in a ragged grid's edge threadgroups
++					auto dispatchSize = raggedGridSpec(9);
++					load = typed(builder.encodeOp(SPIRV::Opcode::Select, uvec3Type, { raggedUnset(dispatchSize), load, dispatchSize }), uvec3Type);
+ 				}
+ 			}
+ 			auto typeInst = *builder.reverseLookupType(type);
+diff --git a/test/dispatch-threads-ragged/dispatch-threads-ragged.cpp b/test/dispatch-threads-ragged/dispatch-threads-ragged.cpp
+new file mode 100644
+index 0000000..501dce0
+--- /dev/null
++++ b/test/dispatch-threads-ragged/dispatch-threads-ragged.cpp
+@@ -0,0 +1,208 @@
++// Copyright (C) 2026 Darling Developers
++//
++// dispatchThreads with a grid that is not whole threadgroups. Metal runs exactly the grid's threads and makes the
++// threadgroups at its edges smaller; Indium threw "TODO: support partial threadgroups". The record kernel writes 14 words
++// per thread at its cell of the grid (its position, threads_per_grid, threadgroup_position_in_grid, threadgroups_per_grid,
++// threads_per_threadgroup, thread_position_in_threadgroup, dispatch_threads_per_threadgroup) and counts its threads with an
++// atomic; every cell must hold Metal's values, the count must be the grid's size and the words after the grid must stay
++// untouched. group_sum sums thread_position_in_grid + 1 over each threadgroup through threadgroup memory and a barrier, so
++// an edge threadgroup sums only Metal's threads. Whole-threadgroup dispatches are checked the same way.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "dispatch-threads-ragged.h"
++
++#include <indium/indium.hpp>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <exception>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++constexpr uint32_t poison = 0xA5A5A5A5u;
++constexpr size_t words = 14;
++constexpr size_t canaryCells = 64;
++
++void report(bool ok, const std::string& what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++struct Context {
++	Indium::Device* device;
++	Indium::CommandQueue* queue;
++	Indium::Library* library;
++};
++
++// Runs `kernel` with `encode` choosing the dispatch, over buffers given as word vectors; returns them after the run.
++std::vector<std::vector<uint32_t>> run(const Context& c, const char* kernel, std::vector<std::vector<uint32_t>> buffers, void (*encode)(Indium::ComputeCommandEncoder*, Indium::Size, Indium::Size), Indium::Size a, Indium::Size b) {
++	auto pipeline = c.device->newComputePipelineState(c.library->newFunction(kernel));
++	if (!pipeline) {
++		throw std::runtime_error(std::string(kernel) + " did not load");
++	}
++	std::vector<std::shared_ptr<Indium::Buffer>> gpu;
++	auto commandBuffer = c.queue->commandBuffer();
++	auto encoder = commandBuffer->computeCommandEncoder();
++	encoder->setComputePipelineState(pipeline);
++	for (size_t i = 0; i < buffers.size(); ++i) {
++		gpu.push_back(c.device->newBuffer(buffers[i].data(), buffers[i].size() * sizeof(uint32_t), Indium::ResourceOptions::StorageModeShared));
++		encoder->setBuffer(gpu.back(), 0, i);
++	}
++	encode(encoder.get(), a, b);
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++	for (size_t i = 0; i < buffers.size(); ++i) {
++		std::memcpy(buffers[i].data(), gpu[i]->contents(), buffers[i].size() * sizeof(uint32_t));
++	}
++	return buffers;
++}
++
++void dispatchThreads(Indium::ComputeCommandEncoder* encoder, Indium::Size grid, Indium::Size group) {
++	encoder->dispatchThreads(grid, group);
++}
++
++void dispatchThreadgroups(Indium::ComputeCommandEncoder* encoder, Indium::Size groups, Indium::Size group) {
++	encoder->dispatchThreadgroups(groups, group);
++}
++
++// grid W x H in threadgroups of DX x DY; `threadgroups`: dispatched as whole threadgroups (W, H multiples of DX, DY)
++void checkRecord(const Context& c, uint32_t W, uint32_t H, uint32_t DX, uint32_t DY, bool threadgroups) {
++	std::string what = "record " + std::to_string(W) + "x" + std::to_string(H) + " in " + std::to_string(DX) + "x" + std::to_string(DY) + (threadgroups ? " (dispatchThreadgroups)" : " (dispatchThreads)");
++	try {
++		size_t cells = size_t(W) * H;
++		std::vector<uint32_t> out((cells + canaryCells) * words, poison), count { 0 }, width { W };
++		auto result = threadgroups
++			? run(c, "record", { out, count, width }, dispatchThreadgroups, Indium::Size { W / DX, H / DY, 1 }, Indium::Size { DX, DY, 1 })
++			: run(c, "record", { out, count, width }, dispatchThreads, Indium::Size { W, H, 1 }, Indium::Size { DX, DY, 1 });
++		const auto& got = result[0];
++		size_t bad = 0;
++		for (uint32_t y = 0; y < H; ++y) {
++			for (uint32_t x = 0; x < W; ++x) {
++				uint32_t gx = x / DX, gy = y / DY;
++				uint32_t want[words] {
++					x + 1, y + 1, W, H, gx, gy, (W + DX - 1) / DX, (H + DY - 1) / DY,
++					std::min(DX, W - gx * DX), std::min(DY, H - gy * DY), x % DX, y % DY, DX, DY,
++				};
++				const uint32_t* cell = &got[(size_t(y) * W + x) * words];
++				if (std::memcmp(cell, want, sizeof(want)) != 0) {
++					if (bad++ < 4) {
++						std::printf("  %s: cell (%u, %u): got", what.c_str(), x, y);
++						for (size_t k = 0; k < words; ++k) std::printf(" %u", cell[k]);
++						std::printf(", expected");
++						for (size_t k = 0; k < words; ++k) std::printf(" %u", want[k]);
++						std::printf("\n");
++					}
++				}
++			}
++		}
++		bool canary = std::all_of(got.begin() + cells * words, got.end(), [](uint32_t w) { return w == poison; });
++		std::printf("  %s: %zu of %zu cells differ, count %u (want %zu), canary past the grid %s\n", what.c_str(), bad, cells, result[1][0], cells, canary ? "untouched" : "WRITTEN");
++		report(bad == 0 && result[1][0] == cells && canary, what);
++	} catch (const std::exception& e) {
++		report(false, what + ": " + e.what());
++	}
++}
++
++// grid N in threadgroups of D: group g sums gid + 1 over its threads
++void checkGroupSum(const Context& c, uint32_t N, uint32_t D) {
++	std::string what = "group_sum " + std::to_string(N) + " in " + std::to_string(D) + " (threadgroup memory and a barrier)";
++	try {
++		uint32_t groups = (N + D - 1) / D;
++		std::vector<uint32_t> sums(groups + 4, poison);
++		auto got = run(c, "group_sum", { sums }, dispatchThreads, Indium::Size { N, 1, 1 }, Indium::Size { D, 1, 1 })[0];
++		bool ok = true;
++		for (uint32_t g = 0; g < groups + 4; ++g) {
++			uint32_t want = poison;
++			if (g < groups) {
++				uint32_t first = g * D + 1, last = std::min(N, (g + 1) * D);
++				want = (first + last) * (last - first + 1) / 2;
++			}
++			if (got[g] != want) {
++				std::printf("  %s: group %u: got %u, expected %u\n", what.c_str(), g, got[g], want);
++				ok = false;
++			}
++		}
++		report(ok, what);
++	} catch (const std::exception& e) {
++		report(false, what + ": " + e.what());
++	}
++}
++
++// grid N in threadgroups of D: SIMD- and quad-group counts of the actual and of the dispatched threadgroup size
++void checkSimdCounts(const Context& c, uint32_t N, uint32_t D) {
++	std::string what = "simd_counts " + std::to_string(N) + " in " + std::to_string(D) + " (simdgroups and quadgroups per threadgroup)";
++	try {
++		std::vector<uint32_t> out(size_t(N) * 5 + 64, poison);
++		auto got = run(c, "simd_counts", { out }, dispatchThreads, Indium::Size { N, 1, 1 }, Indium::Size { D, 1, 1 })[0];
++		uint32_t width = got[4];
++		bool ok = width != 0 && width != poison && std::all_of(got.begin() + size_t(N) * 5, got.end(), [](uint32_t w) { return w == poison; });
++		for (uint32_t t = 0; ok && t < N; ++t) {
++			uint32_t size = std::min(D, N - t / D * D);
++			uint32_t want[5] { (size + width - 1) / width, (D + width - 1) / width, (size + 3) / 4, (D + 3) / 4, width };
++			if (std::memcmp(&got[size_t(t) * 5], want, sizeof(want)) != 0) {
++				std::printf("  %s: thread %u: got %u %u %u %u, expected %u %u %u %u\n", what.c_str(), t, got[t * 5], got[t * 5 + 1], got[t * 5 + 2], got[t * 5 + 3], want[0], want[1], want[2], want[3]);
++				ok = false;
++			}
++		}
++		std::printf("  %s: SIMD width %u\n", what.c_str(), width);
++		report(ok, what);
++	} catch (const std::exception& e) {
++		report(false, what + ": " + e.what());
++	}
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++
++		auto device = Indium::createSystemDefaultDevice();
++		std::printf("device: %s\n", device->name().c_str());
++		// the bounded wait lets the thread see the flag even if the wakeup comes before it waits
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(dispatch_threads_ragged_metallib, dispatch_threads_ragged_metallib_len);
++		report(library != nullptr, "the library loads");
++
++		if (library) {
++			Context c { device.get(), queue.get(), library.get() };
++			checkRecord(c, 100, 1, 64, 1, false);   // one whole threadgroup and an edge of 36
++			checkRecord(c, 33, 17, 8, 8, false);    // ragged in both axes: whole, two edges and the corner
++			checkRecord(c, 5, 3, 8, 8, false);      // smaller than one threadgroup: only the corner
++			checkRecord(c, 128, 1, 64, 1, false);   // whole threadgroups through dispatchThreads
++			checkRecord(c, 16, 8, 8, 4, true);      // dispatchThreadgroups is unchanged
++			checkGroupSum(c, 100, 64);
++			checkGroupSum(c, 128, 64);
++			checkSimdCounts(c, 100, 64);
++			checkSimdCounts(c, 128, 64);
++		}
++
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/dispatch-threads-ragged/shadersrc/dispatch-threads-ragged.ll b/test/dispatch-threads-ragged/shadersrc/dispatch-threads-ragged.ll
+new file mode 100644
+index 0000000..7772047
+--- /dev/null
++++ b/test/dispatch-threads-ragged/shadersrc/dispatch-threads-ragged.ll
+@@ -0,0 +1,159 @@
++; Copyright (C) 2026 Darling Developers
++;
++; Hand-written AIR for the dispatch-threads-ragged test.
++;
++;   kernel void record(device uint* out [[buffer(0)]], device atomic_uint* count [[buffer(1)]], device const uint* width [[buffer(2)]],
++;                      uint2 gid [[thread_position_in_grid]], uint2 grid [[threads_per_grid]],
++;                      uint2 group [[threadgroup_position_in_grid]], uint2 groups [[threadgroups_per_grid]],
++;                      uint2 size [[threads_per_threadgroup]], uint2 lid [[thread_position_in_threadgroup]],
++;                      uint2 dispatchSize [[dispatch_threads_per_threadgroup]]) {
++;       device uint* r = out + (gid.y * *width + gid.x) * 14;
++;       r[0..13] = { gid.x + 1, gid.y + 1, grid, group, groups, size, lid, dispatchSize };
++;       atomic_fetch_add_explicit(count, 1, memory_order_relaxed);
++;   }
++;
++;   kernel void simd_counts(device uint* out [[buffer(0)]], uint gid [[thread_position_in_grid]],
++;                           uint simdgroups [[simdgroups_per_threadgroup]], uint dispatchSimdgroups [[dispatch_simdgroups_per_threadgroup]],
++;                           uint quadgroups [[quadgroups_per_threadgroup]], uint dispatchQuadgroups [[dispatch_quadgroups_per_threadgroup]],
++;                           uint width [[threads_per_simdgroup]]) {
++;       out[gid * 5 + 0..4] = { simdgroups, dispatchSimdgroups, quadgroups, dispatchQuadgroups, width };
++;   }
++;
++;   kernel void group_sum(device uint* sums [[buffer(0)]], uint gid [[thread_position_in_grid]], uint lid [[thread_position_in_threadgroup]],
++;                         uint size [[threads_per_threadgroup]], uint group [[threadgroup_position_in_grid]]) {
++;       threadgroup uint shared[64];
++;       shared[lid] = gid + 1;
++;       threadgroup_barrier(mem_flags::mem_threadgroup);
++;       if (lid == 0) { uint s = 0; for (uint i = 0; i < size; ++i) s += shared[i]; sums[group] = s; }
++;   }
++;
++; Run by test/run-air-tests.sh.
++
++source_filename = "dispatch-threads-ragged"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx10.15.0"
++
++@shared = internal addrspace(3) global [64 x i32] undef, align 4
++
++define void @record(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) noalias nocapture %count, ptr addrspace(1) noalias nocapture readonly %width, <2 x i32> %gid, <2 x i32> %grid, <2 x i32> %group, <2 x i32> %groups, <2 x i32> %size, <2 x i32> %lid, <2 x i32> %dsize) local_unnamed_addr #0 {
++entry:
++  %w = load i32, ptr addrspace(1) %width, align 4
++  %x = extractelement <2 x i32> %gid, i64 0
++  %y = extractelement <2 x i32> %gid, i64 1
++  %row = mul i32 %y, %w
++  %cell = add i32 %row, %x
++  %base32 = mul i32 %cell, 14
++  %base = zext i32 %base32 to i64
++  %x1 = add i32 %x, 1
++  %y1 = add i32 %y, 1
++  %p0 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %base
++  store i32 %x1, ptr addrspace(1) %p0, align 4
++  %p1 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 1
++  store i32 %y1, ptr addrspace(1) %p1, align 4
++  %p2 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 2
++  store <2 x i32> %grid, ptr addrspace(1) %p2, align 4
++  %p4 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 4
++  store <2 x i32> %group, ptr addrspace(1) %p4, align 4
++  %p6 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 6
++  store <2 x i32> %groups, ptr addrspace(1) %p6, align 4
++  %p8 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 8
++  store <2 x i32> %size, ptr addrspace(1) %p8, align 4
++  %p10 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 10
++  store <2 x i32> %lid, ptr addrspace(1) %p10, align 4
++  %p12 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 12
++  store <2 x i32> %dsize, ptr addrspace(1) %p12, align 4
++  %old = call i32 @air.atomic.global.add.u.i32(ptr addrspace(1) %count, i32 1, i32 0, i32 2, i1 true) #1
++  ret void
++}
++
++define void @group_sum(ptr addrspace(1) noalias nocapture %sums, i32 %gid, i32 %lid, i32 %size, i32 %group) local_unnamed_addr #0 {
++entry:
++  %lidx = zext i32 %lid to i64
++  %slot = getelementptr inbounds [64 x i32], ptr addrspace(3) @shared, i64 0, i64 %lidx
++  %v = add i32 %gid, 1
++  store i32 %v, ptr addrspace(3) %slot, align 4
++  call void @air.wg.barrier(i32 2, i32 1) #1
++  %first = icmp eq i32 %lid, 0
++  br i1 %first, label %loop, label %done
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %next, %loop ]
++  %s = phi i32 [ 0, %entry ], [ %sum, %loop ]
++  %ix = zext i32 %i to i64
++  %pi = getelementptr inbounds [64 x i32], ptr addrspace(3) @shared, i64 0, i64 %ix
++  %e = load i32, ptr addrspace(3) %pi, align 4
++  %sum = add i32 %s, %e
++  %next = add i32 %i, 1
++  %more = icmp ult i32 %next, %size
++  br i1 %more, label %loop, label %store
++
++store:
++  %gx = zext i32 %group to i64
++  %ps = getelementptr inbounds i32, ptr addrspace(1) %sums, i64 %gx
++  store i32 %sum, ptr addrspace(1) %ps, align 4
++  br label %done
++
++done:
++  ret void
++}
++
++define void @simd_counts(ptr addrspace(1) noalias nocapture %out, i32 %gid, i32 %sg, i32 %dsg, i32 %qg, i32 %dqg, i32 %w) local_unnamed_addr #0 {
++entry:
++  %b32 = mul i32 %gid, 5
++  %b = zext i32 %b32 to i64
++  %p0 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %b
++  store i32 %sg, ptr addrspace(1) %p0, align 4
++  %p1 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 1
++  store i32 %dsg, ptr addrspace(1) %p1, align 4
++  %p2 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 2
++  store i32 %qg, ptr addrspace(1) %p2, align 4
++  %p3 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 3
++  store i32 %dqg, ptr addrspace(1) %p3, align 4
++  %p4 = getelementptr inbounds i32, ptr addrspace(1) %p0, i64 4
++  store i32 %w, ptr addrspace(1) %p4, align 4
++  ret void
++}
++
++declare i32 @air.atomic.global.add.u.i32(ptr addrspace(1), i32, i32, i32, i1) local_unnamed_addr #1
++declare void @air.wg.barrier(i32, i32) local_unnamed_addr #1
++
++attributes #0 = { nounwind }
++attributes #1 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!10, !11, !12}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 2, i32 0}
++!2 = !{!"Metal", i32 2, i32 2, i32 0}
++!3 = !{}
++!4 = !{!20, !21, !22, !23, !24, !25, !26, !27, !28, !29}
++!20 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!21 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"count"}
++!22 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"width"}
++!23 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}
++!24 = !{i32 4, !"air.threads_per_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"grid"}
++!25 = !{i32 5, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"group"}
++!26 = !{i32 6, !"air.threadgroups_per_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"groups"}
++!27 = !{i32 7, !"air.threads_per_threadgroup", !"air.arg_type_name", !"uint2", !"air.arg_name", !"size"}
++!28 = !{i32 8, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"uint2", !"air.arg_name", !"lid"}
++!29 = !{i32 9, !"air.dispatch_threads_per_threadgroup", !"air.arg_type_name", !"uint2", !"air.arg_name", !"dsize"}
++!5 = !{!30, !31, !32, !33, !34}
++!30 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"sums"}
++!31 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}
++!32 = !{i32 2, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"lid"}
++!33 = !{i32 3, !"air.threads_per_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"size"}
++!34 = !{i32 4, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"group"}
++!6 = !{!40, !41, !42, !43, !44, !45, !46}
++!40 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!41 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}
++!42 = !{i32 2, !"air.simdgroups_per_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"simdgroups"}
++!43 = !{i32 3, !"air.dispatch_simdgroups_per_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"dispatchSimdgroups"}
++!44 = !{i32 4, !"air.quadgroups_per_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"quadgroups"}
++!45 = !{i32 5, !"air.dispatch_quadgroups_per_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"dispatchQuadgroups"}
++!46 = !{i32 6, !"air.threads_per_simdgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"width"}
++!10 = !{ptr @record, !3, !4}
++!11 = !{ptr @group_sum, !3, !5}
++!12 = !{ptr @simd_counts, !3, !6}
+-- 
+2.43.0
+
