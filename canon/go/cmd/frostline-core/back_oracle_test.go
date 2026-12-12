@@ -56,6 +56,7 @@ func edgeOf(o model.Orientation) (edge, drag []float64) {
 // group), nav_changed with no least number of labels, and the left-edge drag. Random screens go through the real Python
 // functions and through the Go tree decoder, and every answer must agree.
 func TestBackRulesAgreeWithPython(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}

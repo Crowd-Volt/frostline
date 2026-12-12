@@ -39,8 +39,9 @@ import (
 // does not take, a field the step does not know and a protocol of another version each fail here. Before this, the verbs' tests
 // stubbed the runner, so `test xctest` sent a doubled verb for a day (#1952).
 //
-// None of these runs in parallel, and each test shares one core: a hundred cores starting Python at once starved the package's
-// timing tests under the race detector.
+// Each test shares one core and runs its command lines one after another, so the five tests start at most five Pythons at once
+// beside the package's other parallel tests. Running every command line in parallel did not work: a hundred cores starting Python
+// at once starved the package's timing tests under the race detector.
 
 // seam is one core's view of the Python runtime: its runner, and the log of what the real parsers were asked.
 type seam struct {
@@ -377,7 +378,8 @@ func seamSteps(t *testing.T) map[string]seamStep {
 
 // Every method of the typed protocol (and the warm-up beside it) against the real Python runtime. A method added to the adapter
 // with no row here fails.
-func TestEveryRuntimeStepReachesTheRealPython(t *testing.T) { //nolint:paralleltest // see the file's comment
+func TestEveryRuntimeStepReachesTheRealPython(t *testing.T) {
+	t.Parallel()
 	steps := seamSteps(t)
 	kind := reflect.TypeOf(pyruntime.Runtime{})
 	var methods []string
@@ -451,7 +453,8 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 }
 
 // Every flag of `up` and `relaunch`, typed, reaches the real Python parser as the words the core writes for it.
-func TestEveryLaunchFlagReachesTheRealPythonGrammar(t *testing.T) { //nolint:paralleltest // see the file's comment
+func TestEveryLaunchFlagReachesTheRealPythonGrammar(t *testing.T) {
+	t.Parallel()
 	s := newSeam(t)
 	for _, verb := range []string{"up", "relaunch"} {
 		base := []string{verb}
@@ -477,7 +480,8 @@ func TestEveryLaunchFlagReachesTheRealPythonGrammar(t *testing.T) { //nolint:par
 
 // A take, a flow and a warm-up, typed, through the verbs the core serves them with: the capture step, `test flow` and the words
 // inside them are the real parser's to take.
-func TestTheRecordAndFlowCommandLinesReachTheRealPython(t *testing.T) { //nolint:paralleltest // see the file's comment
+func TestTheRecordAndFlowCommandLinesReachTheRealPython(t *testing.T) {
+	t.Parallel()
 	for name, line := range map[string][]string{
 		"record":     {"record", "/caller/take", "--seconds", "1"},
 		"background": {"record", "/caller/take", "--background", "--seconds", "1"},
@@ -498,7 +502,8 @@ func TestTheRecordAndFlowCommandLinesReachTheRealPython(t *testing.T) { //nolint
 
 // `test xctest` from the command line a caller types to the answer of the real Python `_test-step`, every flag on a listing and
 // the three phases. Only the unpacking of the caller's products is a test's.
-func TestTheXCTestCommandLinesReachTheRealPythonStep(t *testing.T) { //nolint:paralleltest // see the file's comment
+func TestTheXCTestCommandLinesReachTheRealPythonStep(t *testing.T) {
+	t.Parallel()
 	s := newSeam(t)
 	run := func(t *testing.T, line []string) (int, string, string, []parseRow) {
 		t.Helper()
@@ -556,7 +561,8 @@ var coreAlone = map[string]string{
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.
-func TestEveryFlowFlagReachesTheRealPythonGrammar(t *testing.T) { //nolint:paralleltest // see the file's comment
+func TestEveryFlowFlagReachesTheRealPythonGrammar(t *testing.T) {
+	t.Parallel()
 	s := newSeam(t)
 	file := filepath.Join(t.TempDir(), "flow.yaml")
 	must(t, os.WriteFile(file, []byte("appId: com.example.demo\n---\n- launchApp\n"), 0o600))

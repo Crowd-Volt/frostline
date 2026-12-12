@@ -175,6 +175,7 @@ func goEffectAnswer(t *testing.T, c *effectCase) effectAnswer {
 // The reply's target, target_hittable, covered, tree_changed and navigated come from rules Go repeats from Python. Random
 // screens go through the real Python functions and through the Go tree decoder, and every answer must agree.
 func TestTapEffectRulesAgreeWithPython(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
