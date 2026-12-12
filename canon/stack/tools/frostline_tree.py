@@ -298,9 +298,9 @@ PIDFD_INFO = struct.Struct(
     "=QQ12I"
 )  # mask, cgroupid, pid tgid ppid ruid rgid euid egid suid sgid fsuid fsgid, spare
 LAUNCH_UNIT = re.compile(r"ios-linux-app-[A-Za-z0-9_.@-]+\.service")
-# The rule is "a process of the account in the core's cgroup". It holds because nothing in that cgroup is a device: the
-# namespace service puts what it starts in its caller's cgroup, and the core starts device trees only from a launch unit
-# (`ios-linux-app-*`), never from its own. A change that has the core ask for a `tree` from its own cgroup breaks this rule.
+# The rule is "a process of the account in the core's cgroup". The namespace service starts no device tree there (op_spawn
+# refuses a `tree` from the core's cgroup or a child of it; the real asker is the supervisor's child in a launch unit). The
+# account can move its own processes into that cgroup, which gains it nothing: the core is its own (a device cannot: read-only).
 CORE_UNIT = "frostline-core.service"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 NO_PIDFD_INFO = (

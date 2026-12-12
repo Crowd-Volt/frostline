@@ -8,6 +8,7 @@ kernel (SO_PEERCRED, SO_PEERPIDFD, /proc of that pidfd's process), never from th
   root     uid 0 (the installer): may drop an account's namespace
   device   a process of a device's launch unit (cgroup ios-linux-app-*, or any thread with no_new_privs)
   account  everything else of a non-root uid
+A peer of either class in the core's cgroup (frostline-core.service, or a child cgroup of it) may not ask for a device tree.
 FIXED OPERATIONS (frostline_nsproto.py has the table). Nothing here mounts, execs or opens a path because a message names it:
   the namespace is built from the kit this service runs from, the store pointer root wrote (/etc/frostline/store), the account's
   own views in the store, and the account's own state folder (a folder it owns, 0700); the programs are a fixed table of the
@@ -1151,6 +1152,9 @@ def join_ns(uid: int) -> None:
 # ---- the callers --------------------------------------------------------------------------------------------------------------
 
 
+CORE_UNIT = "frostline-core.service"  # the account's core: no device tree is started from its cgroup (op_spawn)
+
+
 class Peer:
     """Who is on the other end of a connection, as the kernel says."""
 
@@ -2034,6 +2038,14 @@ def op_spawn(
         pass
     else:
         raise Refused(f"unknown kind {kind!r}")
+    if kind == "tree" and CORE_UNIT in peer.cgroup.split("/"):
+        # the headless listener (frostline_tree.py) admits the account's processes in the core's cgroup, so no device tree is
+        # started there (its real asker is the supervisor's child in a launch unit). peer.cgroup, read once at connect, is the
+        # cgroup Spawn.run puts the child in, so a peer that moves after this check still gets its tree where it was judged
+        raise Refused(
+            "the core may not ask for a device tree: no tree is started in the core's cgroup",
+            "permission",
+        )
     if peer.device:  # a process of a device unit
         if kind == "tree":
             pass  # a supervisor's own child, or an app asking for a sandbox of its own: no more than it has

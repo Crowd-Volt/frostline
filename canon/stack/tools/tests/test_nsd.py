@@ -17,7 +17,7 @@ import types
 import unittest
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -376,6 +376,114 @@ class Who(unittest.TestCase):
             [x for x in err.getvalue().splitlines() if x.startswith("frostline-nsd:")],
             [],
         )
+
+    # sec-hardening-16 (finding 5 of the v2 headless read): the headless listener admits "the account's process in
+    # frostline-core.service", which holds only while nothing in the core's cgroup is a device. A device tree starts from a
+    # launch unit (the supervisor's child, `frostline_launch.py tree`); census of a team-layout canary-lite, 12-08: 30 tree
+    # requests, every one from an ios-linux-app-* unit, none from the core's. So the core's cgroup may not ask for one.
+    CORE = (
+        "/user.slice/user-1000.slice/user@1000.service/app.slice/frostline-core.service"
+    )
+    LAUNCH = "/user.slice/user-1000.slice/user@1000.service/app.slice/ios-linux-app-h85-I-20261208T172120Z-ba166c.service"
+
+    def test_the_core_may_not_ask_for_a_tree(self) -> None:
+        # a thread with no_new_privs makes a process a device process: in the core's cgroup it is still the core's
+        for cgroup, device in (
+            (self.CORE, False),
+            (self.CORE + "/child", False),
+            (self.CORE + "/a/b", False),
+            (self.CORE, True),
+        ):
+            with self.subTest(cgroup=cgroup, device=device):
+                answer = self.spawn("tree", peer(device=device, cgroup=cgroup))
+                self.assertEqual(answer.get("code"), "permission", answer)
+                self.assertIn("tree", answer["refused"])
+
+    def test_a_launch_unit_still_asks_for_its_tree(self) -> None:
+        for p in (peer(device=True, cgroup=self.LAUNCH), peer(cgroup=self.LAUNCH)):
+            with self.subTest(device=p.device):
+                self.assertNotEqual(self.spawn("tree", p).get("code"), "permission")
+
+    def test_the_core_asks_for_the_rest_as_before(self) -> None:
+        for kind in ("core", "enter", "supervise"):
+            with self.subTest(kind=kind):
+                self.assertNotEqual(
+                    self.spawn(kind, peer(cgroup=self.CORE)).get("code"), "permission"
+                )
+
+    # race-free only because the cgroup judged is the cgroup the child is put in: both are peer.cgroup, read once at connect.
+    # A peer that moves to another cgroup after connecting still gets its tree where it was judged (reviews A, F2).
+    def test_the_tree_is_placed_in_the_cgroup_that_was_judged(self) -> None:
+        class Placed(
+            BaseException
+        ):  # not an Exception: nothing in run() may swallow it
+            pass
+
+        def reread(*_: object) -> NoReturn:
+            raise AssertionError("the caller's cgroup was read again after the check")
+
+        placed: list[str] = []
+
+        def procs_of(p: N.Peer) -> NoReturn:
+            placed.append(p.cgroup)
+            raise Placed
+
+        p = peer(cgroup=self.LAUNCH)  # this test process's own cgroup is another one
+        fds = [
+            os.open(os.devnull, os.O_RDWR) for _ in range(3)
+        ]  # stdin, stdout, stderr
+        for fd in fds:
+            self.addCleanup(os.close, fd)
+        spawn = N.Spawn("tree", {"argv": ["/w/worker.py"], "nfds": 0}, fds, p)
+        self.assertIs(spawn.peer, p)
+        with (
+            mock.patch.object(N, "cgroup_and_nnp", reread),
+            mock.patch.object(N, "classify", reread),
+            mock.patch.object(N, "cgroup_procs_of", procs_of),
+            self.assertRaises(Placed),
+        ):
+            spawn.run(1000, 1000, "nobody", "/nonexistent", -1)
+        self.assertEqual(placed, [self.LAUNCH])
+
+        # and op_spawn itself reads nothing again on the way to the fork (namespace and stand-in stubbed so it gets there)
+        class Forked(BaseException):
+            pass
+
+        forked: list[str] = []
+
+        def fork() -> NoReturn:
+            forked.append(p.cgroup)
+            raise Forked
+
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        with (
+            mock.patch.object(
+                N, "account_of", lambda _p: (1000, 1000, "acct", "/nonexistent")
+            ),
+            mock.patch.object(N, "ns_alive", lambda _uid: True),
+            mock.patch.object(N, "register_standin", lambda *_: None),
+            mock.patch.object(N, "cgroup_and_nnp", reread),
+            mock.patch.object(N, "classify", reread),
+            mock.patch.object(N.os, "fork", fork),
+            self.assertRaises(Forked),
+        ):
+            N.op_spawn(a, p, {"kind": "tree", "argv": ["/w/worker.py"], "nfds": 0}, fds)
+        self.assertEqual(forked, [self.LAUNCH])
+
+    def test_only_the_units_own_name_counts(
+        self,
+    ) -> None:  # a look-alike unit name is not the core's
+        for cgroup in (
+            self.CORE.replace("frostline-core.service", "frostline-core.service.d"),
+            self.CORE.replace("frostline-core.service", "my-frostline-core.service"),
+            self.CORE.replace("frostline-core.service", "frostline-core.scope"),
+        ):
+            with self.subTest(cgroup=cgroup):
+                self.assertNotEqual(
+                    self.spawn("tree", peer(cgroup=cgroup)).get("code"), "permission"
+                )
 
     def test_an_unknown_kind_is_refused(self) -> None:
         self.assertIn("unknown kind", self.spawn("shell", peer()).get("refused", ""))
