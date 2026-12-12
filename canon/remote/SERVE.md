@@ -29,7 +29,7 @@ The steps are in `canon/docs/ALPHA-QUICKSTART.md`, under the heading of the same
 
 The installer writes into the invite the address the laptop dialed, so an install through a tunnel needs nothing but the tunnel's port in the line's URL; a tool that logs in with the `invite` field of `--json` passes `--address HOST:PORT` to `frostline login` for the same. Either changes the address only: the front still accepts nothing but the pinned key, so no key is ever trusted on first use. A proxy that ends TLS cannot sit between them.
 
-**Public exposure is not supported in 0.1.** No threat model for what a peer reaches before it shows a token (TLS and HTTP/2, the invite and client download routes, the connection limits, which are a mitigation only) has been reviewed. Do not use `--i-understand-public` outside a lab.
+**Public exposure is not supported in 0.1.** No threat model for what a peer reaches before it shows a token (TLS and HTTP/2, the invite and client download routes, the connection limits, which are a mitigation only) has been reviewed. Do not use `--i-understand-public` outside a lab. A private address (10.x, 172.16 to 31.x, 192.168.x) is not proof that the serve is unreachable from the internet: `serve` treats it as not exposed, but on a cloud VM it can be reached through 1:1 NAT or a load balancer when the cloud firewall allows the port. Keep the serve's port closed in the cloud firewall (or security group) and use the tailnet, a VPN or an ssh tunnel.
 
 ## Requirements for outside users
 

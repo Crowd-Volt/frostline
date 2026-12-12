@@ -75,9 +75,9 @@ umask and `oom_score_adj` are copied), then becomes the account:
 | `core` | `<kit>/libexec/frostline-core ARGS` | kept | none | no (the core refuses callers that have it) | the socket-activation descriptors (fd 3...), `LISTEN_PID` and `WATCHDOG_PID` renamed for the new pid; `FROSTLINE_HOME`/`FROSTLINE_STATE` set. Before it starts, the account's `user-UID.slice` is made root:<its group> 0750 and its `user@UID.service` 0700 (#2124: no other account reads its counters or unit names from the cgroup files; `userns-setup.sh` closes the same over the system bus); the core does not start if that fails |
 | `enter` | `python3 [-B -I -S] <kit tool> ARGS` | kept | none | no | the Python verbs the core does not serve; a unit's `ExecStopPost` |
 | `supervise` | `python3 -B <kit>/stack/tools/frostline_tree.py host ARGS` | **none** | none | yes | its own mount namespace: the core's private staging masked at both paths of the state, the home folder hidden |
-| `tree` | `python3 -B -E <kit>/stack/tools/frostline_tree.py tree python3 -B -I WORKER.py ARGS` (the supervisor's child): the program is the service's; the client sends only the worker script (an absolute `.py` path), its arguments and a typed environment (`tree_env`: names and strings, no `LD_*`, `SUDO_*` or `FROSTLINE_NSGUARD*`) | **none** | none | yes | its own mount, IPC and devpts namespaces, the session hidden, Landlock (needs ABI 6, Linux 6.12), the cgroup files read-only, private `/tmp`, `/var/tmp`, `/dev/shm` |
+| `tree` | `python3 -B -E <kit>/stack/tools/frostline_tree.py tree python3 -B -I WORKER.py ARGS` (the supervisor's child): the program is the service's; the client sends only the worker script (an absolute `.py` path), its arguments and a typed environment (`tree_env`: names and strings; the service refuses `LD_*` and `FROSTLINE_NSGUARD*` names and does not filter `SUDO_*`) | **none** | none | yes | its own mount, IPC and devpts namespaces, the session hidden, Landlock (needs ABI 6, Linux 6.12), the cgroup files read-only, private `/tmp`, `/var/tmp`, `/dev/shm` |
 
-Every environment variable the caller sends is passed on except `LD_*`, `PYTHON*` and `SUDO_*`; a `tree` gets `PATH`, `LANG`, the environment it asked for (`tree_env`, checked as above) and its own markers.
+Every environment variable the caller sends is passed on except `LD_*` and `PYTHON*`; a `tree` gets `PATH`, `LANG`, the environment it asked for (`tree_env`, checked as above) and its own markers.
 Descriptors 0, 1, 2 and the `nfds` more are the caller's own, passed over the socket; nothing else is inherited. The client
 (`frostline_launch.py`) stays as the unit's main process: it relays signals and exit status, and for the core it relays the unit's
 notifications (the core is given a socket of the client as `NOTIFY_SOCKET`; a `Type=notify` unit listens for its main process). It is
@@ -184,9 +184,10 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   measure. (b) Landlock network rules (ABI 4): they allow or refuse TCP ports, not addresses, so they cannot say "only Metro's port" for apps that
   connect to arbitrary ports; not usable as an allowlist. (c) an nftables rule on the device cgroup (`socket cgroupv2`) refusing loopback
   except the leased addresses: the forward guard's family; no plumbing change, nothing for UDP/abstract sockets. Recommendation: (a) with the arbiter.
-- **`/proc`.** `cmdline` and `status` of the host's processes stay readable, and an app can open `/proc/<pid of another account process>/root`
-  (Landlock limits what it can read through it to what the domain allows, which includes the state folder). A PID namespace per tree is
-  now possible (the service is root) and is the fix; it changes every pid the runtime reports across the boundary and needs an audit first.
+- **`/proc`.** Each tree mounts a procfs of its own with `hidepid=invisible`, so a device lists and reads only the processes it may ptrace
+  (its own Landlock domain's and the ones nested in it), not another account's, a sibling device's or the host's. The tree shares the host's
+  PID namespace; a PID namespace per tree is possible (the service is root), changes every pid the runtime reports across the boundary and
+  needs an audit first.
 - **Group sockets made later.** The folders of those daemons are covered when they exist at start; `/run/docker.sock` sits in `/run` itself, so a
   docker daemon that restarts after a device started makes a socket the device can reach. An account in the `docker` group is root on the host
   whatever the device does: keep device accounts out of it. (With no supplementary group the device's own access through the `docker` group is

@@ -2,7 +2,7 @@
 
 One unix stream socket, `/run/frostline-nsd/nsd.sock` (made by the systemd socket unit, mode 0666: every account may connect, the
 service learns who it is from the kernel, never from the message). A message is a 4-byte big-endian length and a JSON object of at
-most 64 KiB; file descriptors ride (SCM_RIGHTS) on the first message of a connection only.
+most 1 MiB (`MAX_FRAME`); file descriptors ride (SCM_RIGHTS) on the first message of a connection only.
 
 Request   {"v": 1, "op": "<name>", ...fields}
 Reply     {"ok": true, ...} or {"ok": false, "err": "<one line>", "code": "<class>"}
