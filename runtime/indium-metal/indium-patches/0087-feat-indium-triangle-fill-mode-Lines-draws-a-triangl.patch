@@ -1,0 +1,461 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 9 Dec 2026 00:02:38 +0000
+Subject: [PATCH] feat(indium): triangle fill mode Lines draws a triangle's
+ edges
+
+What: setTriangleFillMode(Lines) draws triangles as their edges
+(VK_POLYGON_MODE_LINE), Metal's wireframe. Render pipelines take the polygon
+mode as dynamic state where the device has VK_EXT_extended_dynamic_state3's
+extendedDynamicState3PolygonMode and fillModeNonSolid (Indium enables only that
+feature of the extension), and each draw sets the encoder's mode, so no extra
+pipelines are made. Any other value fills, including the raw value 2 that no
+SDK header declares (Apple's OpenGL renderer sends it for GL_POINT). On a
+device without dynamic polygon mode Lines draws filled, logged once.
+
+Why: the setter threw "TODO: support changing fill mode" through the layer's
+Objective-C frames, so a wireframe view (debug overlays, model viewers) aborted
+the app.
+
+Evidence: test/fill-mode-lines draws a triangle over most of a 64x64 target.
+On lavapipe, Fill gives 1682 blue pixels with a blue centre before and after;
+Lines and raw 2 threw before; after, Lines gives 172 blue pixels (the
+outline) with a black centre and raw 2 fills (1682). render-pass-attachments
+and encoder-interface pass unchanged.
+
+Origin: idea from metal2vulkan (Anees Iqbal),
+https://github.com/x86sim/metal2vulkan/commit/2dc8b1c00 (raw value 2 as Fill;
+the Mac measurements are its). Re-implemented; no code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/indium/device.private.hpp     |   3 +
+ private-include/indium/dynamic-vk.hpp         |   1 +
+ .../indium/render-command-encoder.private.hpp |   1 +
+ src/indium/device.cpp                         |  28 ++++
+ src/indium/render-command-encoder.cpp         |  19 ++-
+ src/indium/render-pipeline.cpp                |   6 +-
+ test/CMakeLists.txt                           |   1 +
+ test/fill-mode-lines/CMakeLists.txt           |  21 +++
+ test/fill-mode-lines/blue.frag.spvasm         |  22 +++
+ test/fill-mode-lines/fill-mode-lines.cpp      | 130 ++++++++++++++++++
+ test/fill-mode-lines/triangle.vert.spvasm     |  43 ++++++
+ 11 files changed, 267 insertions(+), 8 deletions(-)
+ create mode 100644 test/fill-mode-lines/CMakeLists.txt
+ create mode 100644 test/fill-mode-lines/blue.frag.spvasm
+ create mode 100644 test/fill-mode-lines/fill-mode-lines.cpp
+ create mode 100644 test/fill-mode-lines/triangle.vert.spvasm
+
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index 0205027..1bba07e 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -79,6 +79,7 @@ namespace Indium {
+ 		std::shared_ptr<SamplerState> _fallbackSampler;
+ 		bool _nullDescriptor = false;
+ 		bool _rasterizationOrderAccess = false;
++		bool _dynamicPolygonMode = false;
+ 		bool _occlusionQueryPrecise = false;
+ 		std::mutex _visibilityResolveMutex;
+ 		std::shared_ptr<ComputePipelineState> _visibilityResolve;
+@@ -174,6 +175,8 @@ namespace Indium {
+ 		 */
+ 		bool nullDescriptorEnabled() const { return _nullDescriptor; }
+ 		bool rasterizationOrderAccessEnabled() const { return _rasterizationOrderAccess; }
++		// render pipelines take the polygon mode as dynamic state (Metal's triangle fill mode, set per encoder)
++		bool dynamicPolygonModeEnabled() const { return _dynamicPolygonMode; }
+ 		bool occlusionQueryPrecise() const { ensureLogicalDevice(); return _occlusionQueryPrecise; }
+ 		// the kernel of visibility-resolve.ll, made on first use
+ 		std::shared_ptr<ComputePipelineState> visibilityResolvePipeline();
+diff --git a/private-include/indium/dynamic-vk.hpp b/private-include/indium/dynamic-vk.hpp
+index 0c2a43d..bd4b8d3 100644
+--- a/private-include/indium/dynamic-vk.hpp
++++ b/private-include/indium/dynamic-vk.hpp
+@@ -122,6 +122,7 @@ namespace Indium {
+ 			_macro(vkCmdSetDepthWriteEnable) \
+ 			_macro(vkCmdSetFrontFace) \
+ 			_macro(vkCmdSetPrimitiveRestartEnable) \
++			_macro(vkCmdSetPolygonModeEXT) \
+ 			_macro(vkCmdSetPrimitiveTopology) \
+ 			_macro(vkCmdSetRasterizerDiscardEnable) \
+ 			_macro(vkCmdSetScissorWithCount) \
+diff --git a/private-include/indium/render-command-encoder.private.hpp b/private-include/indium/render-command-encoder.private.hpp
+index a228a61..2f08cd5 100644
+--- a/private-include/indium/render-command-encoder.private.hpp
++++ b/private-include/indium/render-command-encoder.private.hpp
+@@ -35,6 +35,7 @@ namespace Indium {
+ 		// whether _renderPass is shared through the device's render pass cache
+ 		bool _renderPassDeviceOwned = false;
+ 		DescriptorPoolChain _descriptorPools;
++		TriangleFillMode _triangleFillMode = TriangleFillMode::Fill;
+ 
+ 		std::vector<FunctionResources> _savedFunctionResources;
+ 
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 81c4b23..8422375 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -377,6 +377,27 @@ Indium::PrivateDevice::PrivateDevice(VkPhysicalDevice physicalDevice):
+ 		}
+ 	}
+ 
++	// Metal's triangle fill mode Lines (wireframe) is encoder state: the polygon mode is made dynamic, which needs only
++	// extendedDynamicState3PolygonMode of VK_EXT_extended_dynamic_state3, and fillModeNonSolid for VK_POLYGON_MODE_LINE
++	// (fillModeNonSolid is enabled with every other supported core feature by createLogicalDevice, which passes the whole
++	// queried feature set; LINE mode depends on that)
++	if (std::any_of(extProps.begin(), extProps.end(), [](const VkExtensionProperties& prop) {
++		return strcmp(prop.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) == 0;
++	})) {
++		VkPhysicalDeviceExtendedDynamicState3FeaturesEXT state3 {};
++		state3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
++		VkPhysicalDeviceFeatures2 query {};
++		query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++		query.pNext = &state3;
++		DynamicVK::vkGetPhysicalDeviceFeatures2(_physicalDevice, &query);
++		if (state3.extendedDynamicState3PolygonMode && query.features.fillModeNonSolid) {
++			if (std::find_if(_enabledExtensions.begin(), _enabledExtensions.end(), [](const char* name) { return strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) == 0; }) == _enabledExtensions.end()) {
++				_enabledExtensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);   // once, whichever feature asks first
++			}
++			_dynamicPolygonMode = true;
++		}
++	}
++
+ 	_features = indiumFeatures;
+ };
+ 
+@@ -448,6 +469,13 @@ void Indium::PrivateDevice::createLogicalDevice() {
+ 		order.pNext = features13.pNext;
+ 		features13.pNext = &order;
+ 	}
++	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT state3 {};
++	if (_dynamicPolygonMode) {
++		state3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
++		state3.extendedDynamicState3PolygonMode = VK_TRUE;
++		state3.pNext = features13.pNext;
++		features13.pNext = &state3;
++	}
+ 
+ 	VkDeviceCreateInfo deviceCreateInfo {};
+ 	deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index 8165bc3..7717cc5 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -15,7 +15,9 @@
+ #include <indium/dynamic-vk.hpp>
+ #include <vulkan/vulkan_core.h>
+ 
++#include <atomic>
+ #include <cstdint>
++#include <cstdio>
+ 
+ Indium::RenderCommandEncoder::~RenderCommandEncoder() {};
+ 
+@@ -548,6 +550,9 @@ void Indium::PrivateRenderCommandEncoder::bindForDraw(PrimitiveType primitiveTyp
+ 	DynamicVK::vkCmdBindPipeline(buf->commandBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+ 
+ 	DynamicVK::vkCmdSetPrimitiveTopology(buf->commandBuffer(), primitiveTypeToVkPrimitiveTopology(primitiveType));
++	if (_privateDevice->dynamicPolygonModeEnabled()) {
++		DynamicVK::vkCmdSetPolygonModeEXT(buf->commandBuffer(), _triangleFillMode == TriangleFillMode::Lines ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL);
++	}
+ 	DynamicVK::vkCmdSetPrimitiveRestartEnable(buf->commandBuffer(), (primitiveType == PrimitiveType::LineStrip || primitiveType == PrimitiveType::TriangleStrip) ? VK_TRUE : VK_FALSE);
+ 
+ 	// TODO: avoid re-binding descriptors on every draw.
+@@ -786,13 +791,15 @@ void Indium::PrivateRenderCommandEncoder::setDepthStencilState(const std::shared
+ 	}
+ };
+ 
++// Lines draws a triangle's edges (VK_POLYGON_MODE_LINE, set with each draw); any other value, including the raw 2 that no SDK
++// header declares, fills. Without dynamic polygon mode the triangles are drawn filled (logged once).
+ void Indium::PrivateRenderCommandEncoder::setTriangleFillMode(TriangleFillMode triangleFillMode) {
+-	if (triangleFillMode != TriangleFillMode::Fill) {
+-		// we might have to just create duplicate pipelines for each possible fill mode;
+-		// there's only 2 at the moment, but this has to multiplied by the number of pipelines required
+-		// for other combinations. for example, we currently have to create a pipeline for each topology class
+-		// and there's 3 of those, so we would need 6 pipelines total. yikes.
+-		throw std::runtime_error("TODO: support changing fill mode");
++	_triangleFillMode = triangleFillMode == TriangleFillMode::Lines ? TriangleFillMode::Lines : TriangleFillMode::Fill;
++	if (_triangleFillMode == TriangleFillMode::Lines && !_privateDevice->dynamicPolygonModeEnabled()) {
++		static std::atomic<bool> logged { false };
++		if (!logged.exchange(true)) {
++			fprintf(stderr, "Indium: triangle fill mode Lines needs VK_EXT_extended_dynamic_state3 polygon mode and fillModeNonSolid; drawing filled\n");
++		}
+ 	}
+ };
+ 
+diff --git a/src/indium/render-pipeline.cpp b/src/indium/render-pipeline.cpp
+index 1d9bab3..ba260a2 100644
+--- a/src/indium/render-pipeline.cpp
++++ b/src/indium/render-pipeline.cpp
+@@ -198,8 +198,7 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 
+ 	VkPipelineRasterizationStateCreateInfo rasterizationState {};
+ 	rasterizationState.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+-	// TODO: figure out how to set `depthClampEnable` and `polgygonMode` dynamically;
+-	//       might have to just create multiple pipelines
++	// TODO: figure out how to set `depthClampEnable` dynamically; the polygon mode is dynamic where the device allows it
+ 	rasterizationState.polygonMode = VK_POLYGON_MODE_FILL;
+ 	rasterizationState.lineWidth = 1.0f;
+ 
+@@ -263,6 +262,9 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 		VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+ 		VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE,
+ 	};
++	if (_privateDevice->dynamicPolygonModeEnabled()) {
++		dynamicStates.push_back(VK_DYNAMIC_STATE_POLYGON_MODE_EXT);   // Metal's triangle fill mode
++	}
+ 	VkPipelineDynamicStateCreateInfo dynamicState {};
+ 	dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+ 	dynamicState.dynamicStateCount = dynamicStates.size();
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 5042036..1c1a52c 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -97,3 +97,4 @@ add_test(NAME device-order COMMAND indium-test-device-order)
+ add_subdirectory(texture-usage)
+ add_subdirectory(local-device-pointers)
+ add_subdirectory(call-signature-mismatch)
++add_subdirectory(fill-mode-lines)
+diff --git a/test/fill-mode-lines/CMakeLists.txt b/test/fill-mode-lines/CMakeLists.txt
+new file mode 100644
+index 0000000..710b1d1
+--- /dev/null
++++ b/test/fill-mode-lines/CMakeLists.txt
+@@ -0,0 +1,21 @@
++project(indium-test-fill-mode-lines)
++
++# the shaders are SPIR-V assembly: without spirv-as (SPIRV-Tools) the test is not built
++find_program(SPIRV_AS spirv-as)
++if(NOT SPIRV_AS)
++	message(STATUS "spirv-as not found: test/fill-mode-lines is not built")
++	return()
++endif()
++
++add_executable(indium-test-fill-mode-lines fill-mode-lines.cpp)
++target_link_libraries(indium-test-fill-mode-lines PRIVATE indium indium_private)
++set_target_properties(indium-test-fill-mode-lines PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
++foreach(shader triangle.vert blue.frag)
++	string(REPLACE "." "_" name "${shader}")
++	add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.h"
++		COMMAND "${SPIRV_AS}" --target-env vulkan1.1 "${CMAKE_CURRENT_SOURCE_DIR}/${shader}.spvasm" -o "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv"
++		COMMAND xxd -i -n "${name}" "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv" "${CMAKE_CURRENT_BINARY_DIR}/${name}.h"
++		DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${shader}.spvasm")
++	target_sources(indium-test-fill-mode-lines PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${name}.h")
++endforeach()
++target_include_directories(indium-test-fill-mode-lines PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+diff --git a/test/fill-mode-lines/blue.frag.spvasm b/test/fill-mode-lines/blue.frag.spvasm
+new file mode 100644
+index 0000000..64bee86
+--- /dev/null
++++ b/test/fill-mode-lines/blue.frag.spvasm
+@@ -0,0 +1,22 @@
++; SPIR-V
++; Copyright (C) 2026 Darling Developers
++; Fragment shader: opaque blue
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint Fragment %main "main" %color
++               OpExecutionMode %main OriginUpperLeft
++               OpDecorate %color Location 0
++       %void = OpTypeVoid
++         %fn = OpTypeFunction %void
++        %f32 = OpTypeFloat 32
++         %v4 = OpTypeVector %f32 4
++     %poutv4 = OpTypePointer Output %v4
++      %color = OpVariable %poutv4 Output
++       %zero = OpConstant %f32 0
++        %one = OpConstant %f32 1
++       %blue = OpConstantComposite %v4 %zero %zero %one %one
++       %main = OpFunction %void None %fn
++      %entry = OpLabel
++               OpStore %color %blue
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/fill-mode-lines/fill-mode-lines.cpp b/test/fill-mode-lines/fill-mode-lines.cpp
+new file mode 100644
+index 0000000..a76a28f
+--- /dev/null
++++ b/test/fill-mode-lines/fill-mode-lines.cpp
+@@ -0,0 +1,130 @@
++// Copyright (C) 2026 Darling Developers
++//
++// setTriangleFillMode(Lines) draws a triangle's edges, as Metal does; it threw "TODO: support changing fill mode". A
++// triangle covering most of a 64x64 target is drawn in blue over black: filled, the centre is blue and about half the
++// pixels are; as lines, the centre stays black and only the outline (a few hundred pixels) is blue. A fill mode of raw
++// value 2 (in no SDK header) draws filled. The lines need dynamic polygon mode (VK_EXT_extended_dynamic_state3) and
++// fillModeNonSolid; without them the triangle is drawn filled, and the Lines case expects that fallback.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include <indium/indium.hpp>
++#include <indium/device.private.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <exception>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "triangle_vert.h"
++#include "blue_frag.h"
++
++namespace {
++
++constexpr size_t size = 64;
++constexpr uint32_t blue = 0xffff0000;   // RGBA8 (0, 0, 1, 1) read as a little-endian word
++
++struct Drawn {
++	size_t bluePixels = 0;
++	bool centreBlue = false;
++	bool bottomEdgeBlue = false;
++};
++
++Drawn draw(Indium::Device* device, Indium::CommandQueue* queue, std::shared_ptr<Indium::RenderPipelineState> pipeline, Indium::TriangleFillMode mode) {
++	auto descriptor = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, size, size, false);
++	descriptor.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++	auto target = device->newTexture(descriptor);
++	Indium::RenderPassDescriptor pass {};
++	Indium::RenderPassColorAttachmentDescriptor attachment {};
++	attachment.texture = target;
++	attachment.loadAction = Indium::LoadAction::Clear;
++	attachment.storeAction = Indium::StoreAction::Store;
++	attachment.clearColor = Indium::ClearColor(0, 0, 0, 1);
++	pass.colorAttachments.push_back(attachment);
++	auto commandBuffer = queue->commandBuffer();
++	auto encoder = commandBuffer->renderCommandEncoder(pass);
++	encoder->setRenderPipelineState(pipeline);
++	encoder->setTriangleFillMode(mode);
++	encoder->drawPrimitives(Indium::PrimitiveType::Triangle, 0, 3);
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++
++	std::vector<uint32_t> pixels(size * size, 0);
++	target->getBytes(Indium::Region::make2D(0, 0, size, size), 0, 0, pixels.data(), size * 4, size * size * 4);
++	Drawn drawn;
++	for (auto pixel: pixels) {
++		drawn.bluePixels += pixel == blue;
++	}
++	drawn.centreBlue = pixels[(size / 2) * size + size / 2] == blue;
++	// the edge from (-0.9, -0.9) to (0.9, -0.9) is a row near the top or the bottom (whichever way Y points), across the middle
++	for (size_t y = 0; y < size; ++y) {
++		bool middle = pixels[y * size + size / 2] == blue && pixels[y * size + size / 4] == blue && pixels[y * size + 3 * size / 4] == blue;
++		drawn.bottomEdgeBlue = drawn.bottomEdgeBlue || middle;
++	}
++	return drawn;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	int failures = 0;
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		if (!device) {
++			std::printf("SKIP no device\n");
++			return 0;
++		}
++		std::printf("device: %s\n", device->name().c_str());
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([device, &keepPollingDevice]() {
++			while (keepPollingDevice) {
++				device->pollEvents(UINT64_MAX);
++			}
++		});
++		auto report = [&](bool ok, const std::string& what, const Drawn& d) {
++			std::printf("%s %s (%zu blue pixels, centre %s)\n", ok ? "PASS" : "FAIL", what.c_str(), d.bluePixels, d.centreBlue ? "blue" : "black");
++			failures += !ok;
++		};
++		auto queue = device->newCommandQueue();
++		Indium::LibraryReflection vertexReflection, fragmentReflection;
++		vertexReflection.functions["main"].functionType = Indium::FunctionType::Vertex;
++		fragmentReflection.functions["main"].functionType = Indium::FunctionType::Fragment;
++		Indium::RenderPipelineDescriptor pipelineDescriptor {};
++		pipelineDescriptor.vertexFunction = device->newLibrary(triangle_vert, triangle_vert_len, vertexReflection)->newFunction("main");
++		pipelineDescriptor.fragmentFunction = device->newLibrary(blue_frag, blue_frag_len, fragmentReflection)->newFunction("main");
++		Indium::RenderPipelineColorAttachmentDescriptor pipelineColor {};
++		pipelineColor.pixelFormat = Indium::PixelFormat::RGBA8Unorm;
++		pipelineDescriptor.colorAttachments.push_back(pipelineColor);
++		auto pipeline = device->newRenderPipelineState(pipelineDescriptor);
++
++		auto privateDevice = std::dynamic_pointer_cast<Indium::PrivateDevice>(device);
++		const bool linesSupported = privateDevice && privateDevice->dynamicPolygonModeEnabled();
++		std::printf("dynamic polygon mode: %s\n", linesSupported ? "yes" : "no");
++		const struct { Indium::TriangleFillMode mode; const char* name; bool lines; } cases[] {
++			{ Indium::TriangleFillMode::Fill, "fill mode Fill draws the triangle filled", false },
++			{ Indium::TriangleFillMode::Lines, linesSupported ? "fill mode Lines draws only the triangle's edges" : "fill mode Lines falls back to filled (no dynamic polygon mode)", linesSupported },
++			{ static_cast<Indium::TriangleFillMode>(2), "fill mode raw 2 draws the triangle filled", false },
++		};
++		for (const auto& c: cases) {
++			try {
++				auto d = draw(device.get(), queue.get(), pipeline, c.mode);
++				bool ok = c.lines
++					? !d.centreBlue && d.bottomEdgeBlue && d.bluePixels > 50 && d.bluePixels < 500
++					: d.centreBlue && d.bluePixels > 1000;
++				report(ok, c.name, d);
++			} catch (const std::exception& e) {
++				std::printf("FAIL %s: %s\n", c.name, e.what());
++				failures++;
++			}
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/fill-mode-lines/triangle.vert.spvasm b/test/fill-mode-lines/triangle.vert.spvasm
+new file mode 100644
+index 0000000..14a4f02
+--- /dev/null
++++ b/test/fill-mode-lines/triangle.vert.spvasm
+@@ -0,0 +1,43 @@
++; SPIR-V
++; Copyright (C) 2026 Darling Developers
++; Vertex shader: the triangle (-0.9, -0.9), (0.9, -0.9), (0, 0.9) by gl_VertexIndex
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint Vertex %main "main" %vid %pos
++               OpDecorate %vid BuiltIn VertexIndex
++               OpDecorate %pos BuiltIn Position
++       %void = OpTypeVoid
++         %fn = OpTypeFunction %void
++        %f32 = OpTypeFloat 32
++        %i32 = OpTypeInt 32 1
++        %u32 = OpTypeInt 32 0
++         %v2 = OpTypeVector %f32 2
++         %v4 = OpTypeVector %f32 4
++         %u3 = OpConstant %u32 3
++        %arr = OpTypeArray %v2 %u3
++       %parr = OpTypePointer Function %arr
++        %pv2 = OpTypePointer Function %v2
++       %pini = OpTypePointer Input %i32
++     %poutv4 = OpTypePointer Output %v4
++        %vid = OpVariable %pini Input
++        %pos = OpVariable %poutv4 Output
++        %m09 = OpConstant %f32 -0.9
++        %p09 = OpConstant %f32 0.9
++       %zero = OpConstant %f32 0
++        %one = OpConstant %f32 1
++          %a = OpConstantComposite %v2 %m09 %m09
++          %b = OpConstantComposite %v2 %p09 %m09
++          %c = OpConstantComposite %v2 %zero %p09
++        %tri = OpConstantComposite %arr %a %b %c
++       %main = OpFunction %void None %fn
++      %entry = OpLabel
++        %var = OpVariable %parr Function %tri
++          %i = OpLoad %i32 %vid
++          %p = OpAccessChain %pv2 %var %i
++         %xy = OpLoad %v2 %p
++          %x = OpCompositeExtract %f32 %xy 0
++          %y = OpCompositeExtract %f32 %xy 1
++        %out = OpCompositeConstruct %v4 %x %y %zero %one
++               OpStore %pos %out
++               OpReturn
++               OpFunctionEnd
+-- 
+2.43.0
+
