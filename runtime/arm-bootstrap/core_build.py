@@ -25,7 +25,10 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import time
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -105,6 +108,19 @@ def run_logged(cmd, logf, env=None, cwd=None, limited=True):
 
 
 # ---- source -------------------------------------------------------------------
+def cache_checkouts(cache):
+    """Every directory below the cache's top that is a git checkout of its own (holds .git), not descending into one: the
+    submodules as they sit on disk, whatever .gitmodules says."""
+    found = []
+    for root, dirs, files in os.walk(cache):
+        if root != cache and (".git" in dirs or ".git" in files):
+            found.append(os.path.relpath(root, cache))
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+    return sorted(found)
+
+
 def step_source(args):
     pin = LOCK["darling"]
     cache = pin["cache"]
@@ -137,8 +153,16 @@ def step_source(args):
         if git("rev-parse", "HEAD", cwd=target) != sha:
             raise SystemExit("submodule %s not at %s" % (path, sha))
         present.append({"path": path, "sha": sha})
-    if len(present) != pin["submodules_expected"]:
-        raise SystemExit("expected %d fetched submodules, found %d" % (pin["submodules_expected"], len(present)))
+    fetched = {p["path"] for p in present}
+    missing = [p for p in pin["submodules_required"] if p not in fetched]
+    if missing:
+        raise SystemExit("required submodules not fetched in the cache: %s (a public clone: canon/darling/base_replay.py "
+                         "fetch --all)" % ", ".join(missing))
+    linked = {path for path, _ in gitlinks}
+    extra = [p for p in cache_checkouts(cache) if p not in linked]
+    if extra:
+        raise SystemExit("the cache holds checkouts at paths no gitlink of %s names (extra or moved submodules): %s"
+                         % (pin["commit"][:12], ", ".join(extra)))
     nested, nested_absent = populate_nested(dest, cache, [p["path"] for p in present])
     applied = []
     if args.patched:
@@ -274,6 +298,32 @@ def step_toolchain(args):
 
 
 # ---- private host packages -------------------------------------------------------------
+# A pinned package the archive has superseded is gone from apt's index; Launchpad keeps every published file under its
+# exact name (the version without its epoch). MEASURED 12-12: all 21 deps pins there, none left in the ports pool.
+LAUNCHPAD = "https://launchpad.net/ubuntu/+archive/primary/+files/"
+
+
+def launchpad_fetch(pkg, deb):
+    """Fetch one pinned .deb from Launchpad by its exact file name; refuse it unless its sha256 is the pin."""
+    name = "%s_%s_arm64.deb" % (pkg["name"], pkg["version"].split(":", 1)[-1])
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.+~-]*_[A-Za-z0-9.+~-]+_arm64\.deb", name):
+        raise SystemExit("refusing a package file name outside Debian's alphabet: %r" % name)
+    tmp = deb + ".partial-%d" % os.getpid()
+    try:
+        try:
+            with urllib.request.urlopen(LAUNCHPAD + name, timeout=120) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f)
+        except (OSError, urllib.error.URLError) as e:
+            raise SystemExit("package %s: apt does not serve it and Launchpad gave no file: %s" % (name, e))
+        digest = sha256_file(tmp)
+        if digest != pkg["sha256"]:
+            raise SystemExit("package hash mismatch from Launchpad: %s %s (pin %s)" % (name, digest, pkg["sha256"]))
+        os.rename(tmp, deb)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def deps_root():
     return os.path.join(PRIVATE, "deps", LOCK["deps"]["name"])
 
@@ -293,10 +343,20 @@ def step_deps(args):
     for pkg in spec["packages"]:
         deb = os.path.join(debdir, "%s_%s_arm64.deb" % (pkg["name"], pkg["version"].replace(":", "%3a")))
         if not os.path.exists(deb):
-            subprocess.run(["apt-get", "download", "-q", "%s=%s" % (pkg["name"], pkg["version"])], cwd=debdir,
-                           check=True)
+            try:
+                apt = subprocess.run(["apt-get", "download", "-q", "%s=%s" % (pkg["name"], pkg["version"])],
+                                     cwd=debdir).returncode
+            except FileNotFoundError:
+                apt = "no apt-get"
+            if apt:
+                try:
+                    launchpad_fetch(pkg, deb)
+                except SystemExit:
+                    shutil.rmtree(staging)
+                    raise
         digest = sha256_file(deb)
         if digest != pkg["sha256"]:
+            shutil.rmtree(staging)
             raise SystemExit("package hash mismatch: %s %s" % (pkg["name"], digest))
         subprocess.run(["dpkg-deb", "-x", deb, staging], check=True)
         got.append({"name": pkg["name"], "version": pkg["version"], "sha256": digest})
@@ -315,12 +375,20 @@ def build_env():
     return env
 
 
+# the build's host tools outside the toolchain: CMake's generator and Darling's bootstrap_cmds (BISON_TARGET)
+HOST_TOOLS = {"cmake": "cmake", "ninja": "ninja-build", "bison": "bison", "flex": "flex"}
+
+
 def step_configure(args):
     src = os.path.join(PRIVATE, "src", "darling-" + (args.source_label or args.label))
     build = os.path.join(PRIVATE, "build", args.label)
     if os.path.exists(build):
         raise SystemExit("build tree exists: %s" % build)
     tc = os.path.join(toolchain_dir(), "usr", "bin")
+    lacking = [t for t in HOST_TOOLS if not shutil.which(t, path=build_env()["PATH"])]
+    if lacking:
+        raise SystemExit("host tools missing: %s (Ubuntu: apt install %s)"
+                         % (" ".join(lacking), " ".join(HOST_TOOLS[t] for t in lacking)))
     cmd = ["cmake", "-G", "Ninja", "-S", src, "-B", build,
            "-DCMAKE_C_COMPILER=" + os.path.join(tc, "clang"),
            "-DCMAKE_CXX_COMPILER=" + os.path.join(tc, "clang++")] + LOCK["cmake_profile"]

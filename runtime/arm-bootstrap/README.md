@@ -12,8 +12,15 @@ cache in `arm64-bootstrap/src/darling-arm64` is only read, through
 
 ## Core build
 
-`inputs.lock.json` pins the fork (b91f0948, tree 149df6c3, 135 fetched
-submodules) and a private Swift 6.3.3 toolchain (Clang 21). It also lists
+`inputs.lock.json` pins the fork (b91f0948, tree 149df6c3) and a private
+Swift 6.3.3 toolchain (Clang 21). It names the 46 top-level submodules the
+core build reads (`submodules_required`, MEASURED from a full core build's
+ninja graph and confirmed by a build from a cache holding only those; the base
+replay alone needs 5 of them): `source` refuses a cache without one of them,
+checks every fetched submodule out at its gitlink, and refuses a checkout at a
+path no gitlink names (an extra or a moved submodule). That last check is a
+layout sanity check, not an integrity one: it sees checkouts with a `.git`
+entry and does not follow symlinks, and nothing outside the gitlinks is read. It also lists
 Boost packages for `src/buildtools/Rez`, but the measured baseline configured
 without them: `COMPONENTS=core` does not configure Rez, so `deps` and
 `--with-deps` are not part of the core build.
@@ -23,7 +30,9 @@ by hash in `inputs.lock.json`, and are applied only to a fresh source label
 created with `source --patched`; each states the failing build record it
 answers and the source it was checked against.
 
-The cache holds the 135 top-level submodules but none of the 11 nested ones
+The lab cache holds 135 of the 149 top-level submodules; a public clone made
+with `canon/darling/base_replay.py fetch --all` holds all 149 (the fork hosts
+31, the rest come from darlinghq). Neither holds the 11 nested ones
 (submodules of submodules). Only nested commits a core build needs are pinned
 in `nested_submodules`, with the failing record that showed the need. `nested`
 fetches each pinned commit by id into its own private bare mirror under
@@ -43,6 +52,13 @@ python3 core_build.py configure --label L [--with-deps]
 python3 core_build.py build --label L
 python3 core_build.py inspect --label L
 ```
+
+`deps` downloads each pinned package with `apt-get download`; when the archive
+has superseded the pinned version, it takes the file of that exact name from
+Launchpad (`https://launchpad.net/ubuntu/+archive/primary/+files/`) and
+refuses it unless its sha256 is the pin. `configure` needs `cmake`, `ninja`,
+`bison` and `flex` on the host (Ubuntu: `apt install cmake ninja-build bison
+flex`) and names any that is missing before cmake runs.
 
 Configure uses `COMPONENTS=core`, arm64 only, no Metal, no Python 2 bytecode
 and no ccache. Builds run under `taskset -c 2,3`, `ninja -j2` and a 12 GiB

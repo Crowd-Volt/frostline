@@ -54,7 +54,7 @@ class Logs(unittest.TestCase):
         cb.PRIVATE, cb.LIMIT = self.tmp, []
         bindir = os.path.join(cb.toolchain_dir(), "usr", "bin")
         os.makedirs(bindir)
-        for tool in ("cmake", "ninja"):
+        for tool in ("cmake", "ninja", "bison", "flex"):  # configure refuses before cmake without bison and flex
             with open(os.path.join(bindir, tool), "w") as f:
                 f.write(FAKE)
             os.chmod(os.path.join(bindir, tool), 0o755)
