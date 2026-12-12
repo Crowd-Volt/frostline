@@ -236,18 +236,15 @@ class MonitorIdleAndRelease(unittest.TestCase):
             prefix, out = d / 'dn-00001111/p', d / 'run'
             (prefix / 'frames').mkdir(parents=True)
             out.mkdir()
-            unit = 'ios-linux-app-h85-I-20261211T120000Z-011110'   # the launch unit the supervisor named; d is the state root
-            ctl, apprun = d / 'controller-runs' / 'app-h85-I-20261211T120000Z-011110', d / 'apprun'
-            ctl.mkdir(parents=True, mode=0o700)
-            ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
-            apprun.mkdir()
-            (out / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': unit}) + '\n')
+            ctl, apprun = d / 'ctl', d / 'apprun'
+            ctl.mkdir(); apprun.mkdir()
+            (out / 'launch.stdout').write_text(json.dumps({'controller': str(ctl), 'unit': 'ios-linux-app-h85-none'}) + '\n')
             (ctl / 'app.stdout').write_text(str(apprun) + '\n')
             (apprun / 'stderr.log').write_text('frostline-milestone name=did-finish-launching\n')
             (prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQ', 0x52504c46, 1, 2, 1) + b'\0' * 48)
             (prefix / 'frames/display.rgba').write_bytes(b'\x11\x22\x33\xff' * (402 * 874))
             env = dict(os.environ, FROSTLINE_HOME=str(TOOLS.parent), FROSTLINE_STATE=str(d),
-                       FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching', FROSTLINE_LAUNCH_UNIT=unit)
+                       FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching')
             p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '30'],
                                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             import hashlib

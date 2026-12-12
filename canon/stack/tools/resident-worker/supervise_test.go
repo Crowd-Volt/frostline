@@ -38,7 +38,7 @@ func TestClaimBoundWait(t *testing.T) {
 // oom-kill result, or a kernel OOM kill counted in the unit's memory.events (systemd may record the group kill as signal).
 // A link or a FIFO at the record is refused, never followed or waited on.
 func TestUnitOOM(t *testing.T) {
-	dir := controllerDir(t)
+	dir := t.TempDir()
 	write := func(name, body string) string {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -78,110 +78,6 @@ func TestUnitOOM(t *testing.T) {
 	}
 }
 
-// controllerDir makes STATE/controller-runs/CTL as launch.py does (0700, this account's) and gives CTL's path.
-func controllerDir(t *testing.T) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "controller-runs", "app-h85-I-test")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-// TestUnitOOMKeepsToTheLaunchsOwnControllerFolder: the record is read and created only in the launch's own
-// controller folder. A controller or a controller-runs swapped for a link to a decoy with an oom-kill record, a folder another
-// account owns, a controller-runs that is not 0700 or a controller others can write: none ends the session, and no record is
-// created in a decoy.
-func TestUnitOOMKeepsToTheLaunchsOwnControllerFolder(t *testing.T) {
-	oom := []byte(`{"service_result": "oom-kill"}`)
-	layout := func(t *testing.T) (state, record, decoyRuns string) {
-		t.Helper()
-		ctl := controllerDir(t)
-		state = filepath.Dir(filepath.Dir(ctl))
-		decoyRuns = filepath.Join(t.TempDir(), "decoy-runs")
-		if err := os.MkdirAll(filepath.Join(decoyRuns, "app-h85-I-test"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(decoyRuns, "app-h85-I-test", "unit-cgroup.json"), oom, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return state, filepath.Join(ctl, "unit-cgroup.json"), decoyRuns
-	}
-	swap := func(t *testing.T, folder, to string) {
-		t.Helper()
-		if err := os.RemoveAll(folder); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(to, folder); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Run("its own record ends it", func(t *testing.T) {
-		_, record, _ := layout(t)
-		if err := os.WriteFile(record, oom, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if !(&supervisor{unitRecord: record}).unitOOM() {
-			t.Fatal("the launch's own oom-kill record did not end the session")
-		}
-	})
-	for _, tc := range []struct {
-		name  string
-		spoil func(t *testing.T, state, record, decoyRuns string)
-	}{
-		{"the controller swapped for a link", func(t *testing.T, _, record, decoyRuns string) {
-			swap(t, filepath.Dir(record), filepath.Join(decoyRuns, "app-h85-I-test"))
-		}},
-		{"controller-runs swapped for a link", func(t *testing.T, state, _, decoyRuns string) {
-			swap(t, filepath.Join(state, "controller-runs"), decoyRuns)
-		}},
-		{"controller-runs not 0700", func(t *testing.T, state, record, _ string) {
-			if err := os.WriteFile(record, oom, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(filepath.Join(state, "controller-runs"), 0o750); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"a controller others can write", func(t *testing.T, _, record, _ string) {
-			if err := os.WriteFile(record, oom, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(filepath.Dir(record), 0o770); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"folders of another account", func(t *testing.T, _, record, _ string) {
-			if err := os.WriteFile(record, oom, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			was := guestUID
-			guestUID = func() int { return was() + 1 }
-			t.Cleanup(func() { guestUID = was })
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state, record, decoyRuns := layout(t)
-			tc.spoil(t, state, record, decoyRuns)
-			if (&supervisor{unitRecord: record}).unitOOM() {
-				t.Fatal("the session was ended by a record outside the launch's own controller folder")
-			}
-		})
-	}
-	t.Run("no record is created through a linked controller-runs", func(t *testing.T) {
-		state, record, decoyRuns := layout(t)
-		decoy := filepath.Join(decoyRuns, "app-h85-I-test", "unit-cgroup.json")
-		if err := os.Remove(decoy); err != nil {
-			t.Fatal(err)
-		}
-		swap(t, filepath.Join(state, "controller-runs"), decoyRuns)
-		writeRecord(record, map[string]any{"service_result": "oom-kill"})
-		if _, err := os.Lstat(decoy); !os.IsNotExist(err) {
-			t.Fatalf("a record was created in the decoy (%v)", err)
-		}
-	})
-}
-
 // TestUnitOOMReadsTheLiveUnit: with no stop record (systemd killed its writer), the unit's own memory.events, read while
 // its cgroup is there, ends the session; a unit with no OOM kill, or another unit's, does not.
 func TestUnitOOMReadsTheLiveUnit(t *testing.T) {
@@ -194,7 +90,7 @@ func TestUnitOOMReadsTheLiveUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := filepath.Join(unit, "memory.events")
-	s := &supervisor{appUnit: "ios-linux-app-x", unitRecord: filepath.Join(controllerDir(t), "unit-cgroup.json")}
+	s := &supervisor{appUnit: "ios-linux-app-x", unitRecord: filepath.Join(root, "no-record.json")}
 	for _, tc := range []struct {
 		name, events string
 		want         bool
@@ -303,7 +199,7 @@ func TestUnitOOMReadsTheJournalWhenTheUnitIsGone(t *testing.T) {
 		if err := os.WriteFile(entries, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		s := &supervisor{appUnit: "ios-linux-app-g5", unitRecord: filepath.Join(controllerDir(t), "unit-cgroup.json")}
+		s := &supervisor{appUnit: "ios-linux-app-g5", unitRecord: filepath.Join(t.TempDir(), "unit-cgroup.json")}
 		if s.unitOOM() {
 			t.Fatal("a running unit with no OOM kill ended the session")
 		}
@@ -376,7 +272,7 @@ func TestUnitOOMReadsTheJournalWhenTheUnitIsGone(t *testing.T) {
 	t.Run("a unit never seen is not read", func(t *testing.T) {
 		_ = os.RemoveAll(mgr)
 		_ = os.Remove(calls)
-		s := &supervisor{appUnit: "ios-linux-app-g5", unitRecord: filepath.Join(controllerDir(t), "unit-cgroup.json")}
+		s := &supervisor{appUnit: "ios-linux-app-g5", unitRecord: filepath.Join(t.TempDir(), "unit-cgroup.json")}
 		if s.unitOOM() || nCalls() != 0 {
 			t.Fatal("the journal was read for a unit whose cgroup was never there")
 		}

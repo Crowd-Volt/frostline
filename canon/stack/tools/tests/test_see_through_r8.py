@@ -107,10 +107,7 @@ class HelperLine(unittest.TestCase):
         ctl, app_run = self.d / 'controller-runs' / 'app-h85-I-20261118T000000Z-00aaaa', self.d / 'r' / '20261118T000000Z-aaaa'
         for p in (ctl, app_run):
             p.mkdir(parents=True)
-        ctl.chmod(0o700)
-        ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
         self.enterContext(mock.patch.object(F, 'R', self.d))
-        self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.d)}))   # the controllers' state root
         (ctl / 'app.stderr').write_text('Traceback ...\n')
         (ctl / 'completion.json').write_text(json.dumps({'app_run': str(app_run)}))
         (app_run / 'result.json').write_text(json.dumps({'error': 'RuntimeError(actual private DNS-SD socket startup failed: the daemon '

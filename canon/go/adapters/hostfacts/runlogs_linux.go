@@ -725,10 +725,9 @@ func (l *logList) cgroupRows(ctx context.Context, rc *runCache, p string, limit 
 	}).rows
 }
 
-// controllerCgroup is frostline_runs.unit_record, which frostline_runs.controller_cgroup reads: the unit-cgroup.json of the
-// session's own controller (ownController of unit, the launch unit the session record names), "" when it is not a regular
-// file. Never a controller run/launch.stdout names, nor one in the run folder: the device can write those (SEC-2632 F1,
-// SEC-2668 LOW-2).
+// controllerCgroup is frostline_runs.controller_cgroup_path: the unit-cgroup.json of the session's own controller (ownController
+// of unit, the launch unit the session record names), "" when it is not a regular file. Never a controller run/launch.stdout
+// names, nor one in the run folder: the device can write those.
 func (l *logList) controllerCgroup(unit string) string {
 	ctl, ok := ownController(l.state, unit)
 	if !ok || l.run == "" {

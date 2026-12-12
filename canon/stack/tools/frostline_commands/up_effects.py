@@ -17,7 +17,6 @@ from typing import Any, cast
 
 import frostline_guard as GUARD
 import frostline_labels as LBL
-import frostline_runs as FRU
 import frostline_sessions as SS
 import frostline_stats as ST
 
@@ -1290,10 +1289,12 @@ def finish_launch(
         pass
     # canon4.22 goal 1: the Flutter Metal rule's decision (launch.py: on, or the one-line fallback hint)
     try:
-        # the run folder is the device's to write: bounded, no link, no FIFO that hangs `up` (no record: no Metal/WebGL line)
-        if (lo := FRU.own_text(run / "run/launch.stdout")) is None:
-            raise OSError("no launch record")
-        le = FRU.own_text(run / "run/launch.stderr") or ""
+        lo = (run / "run/launch.stdout").read_text(errors="replace")
+        le = (
+            (run / "run/launch.stderr").read_text(errors="replace")
+            if (run / "run/launch.stderr").exists()
+            else ""
+        )
         m = re.search(
             r"canon4\.22 launch: indiummetal on for this (?:Flutter|Metal) app \(([^;]*);",
             lo,

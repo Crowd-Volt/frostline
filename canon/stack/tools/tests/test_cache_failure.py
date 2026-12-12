@@ -143,8 +143,7 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(F._bb().oom_kill(session, cg), {'unit': unit, 'kills': 1, 'limit': 5800000000, 'peak': 5799000000})
         # the unit is gone (--collect): the stop hook's record is what is left
         ctl = self.root / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'   # its unit's (SEC-2632 F1)
-        ctl.mkdir(parents=True, mode=0o700)
-        ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
+        ctl.mkdir(parents=True)
         (ctl / 'unit-cgroup.json').write_text(json.dumps({'cgroup': {'memory': {'oom_kill': 1, 'max': 5, 'peak': 6}}}))
         with mock.patch.dict(F.os.environ, {'FROSTLINE_STATE': str(self.root)}):
             gone = F._bb().oom_kill(session, self.root / 'none')

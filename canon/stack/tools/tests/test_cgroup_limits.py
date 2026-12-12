@@ -296,8 +296,7 @@ class Readers(unittest.TestCase):
     def test_run_limits_read_controller_unit_cgroup_after_runner_sigkill(self):
         # Runner was SIGKILLed before reaching finally: result.json has no cgroup, only controller's unit-cgroup.json does.
         ctl = Path(self.tmp.name, 'controller-runs', LAUNCH_CTL)
-        ctl.mkdir(parents=True, mode=0o700)
-        ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
+        ctl.mkdir(parents=True)
         (ctl / 'unit-cgroup.json').write_text(json.dumps({
             'service_result': 'oom-kill', 'exit_code': 'killed', 'exit_status': 'KILL',
             'cgroup': {'unit': 'ios-linux-app-h85-I-1.service',
@@ -343,8 +342,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         self.run_dir = Path(self.tmp.name, 'runs', 'agent-1')
         self.ctl = Path(self.tmp.name, 'controller-runs', LAUNCH_CTL)   # the state root is self.tmp
         (self.run_dir / 'run').mkdir(parents=True)
-        self.ctl.mkdir(parents=True, mode=0o700)
-        self.ctl.parent.chmod(0o700)   # as launch.py makes them (SEC-2703 N-1)
+        self.ctl.mkdir(parents=True)
         patch = mock.patch.dict(os.environ, {'FROSTLINE_STATE': self.tmp.name})
         patch.start()
         self.addCleanup(patch.stop)
@@ -358,9 +356,9 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
     def test_the_record_is_named_before_the_unit_writes_it(self) -> None:
         want = str(self.ctl / 'unit-cgroup.json')
         self.assertEqual(FRU.unit_record(self.session), want)   # the supervisor parks before the unit has ended
-        self.assertIsNone(FRU.controller_cgroup(self.session))
+        self.assertIsNone(FRU.controller_cgroup_path(self.session))
         self.stop_record('oom-kill')
-        self.assertEqual(FRU.controller_cgroup(self.session)['unit'], LAUNCH_UNIT + '.service')
+        self.assertEqual(FRU.controller_cgroup_path(self.session), Path(want))
         self.assertEqual(FRU.unit_record(dict(self.session, unit='ios-linux-app-h85-I-1')), '')   # not a launch unit name
         self.assertEqual(FRU.unit_record(dict(self.session, unit=None)), '')
         self.assertEqual(FRU.unit_record(None), '')
@@ -479,9 +477,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         self.assertEqual(self._returns(FRU.unit_record, self.session), str(record))
         launch.unlink()
         os.mkfifo(launch)
-        recorded = self._returns(FRU.controller_cgroup, self.session)
-        assert isinstance(recorded, dict)
-        self.assertEqual(recorded['unit'], LAUNCH_UNIT + '.service')
+        self.assertEqual(self._returns(FRU.controller_cgroup_path, self.session), record)
         self.assertTrue(self._returns(FRU.unit_oom, self.session, update))
 
     def _end(self, session: dict[str, Any], stop_file: Path) -> list[dict[str, object]]:
@@ -654,13 +650,6 @@ def _parse_systemd_exec_words(text):
 class LaunchExecStopPost(unittest.TestCase):
     """P2: canon/stack/runner/launch.py attaches ExecStopPost to the collected unit so counters survive SIGKILL."""
     LAUNCH_PY = STACK / 'runner' / 'launch.py'
-
-    def setUp(self) -> None:   # SEC-2703 D-2: what the caller's shell names is no part of the launch these build
-        patch = mock.patch.dict(os.environ)
-        patch.start()
-        self.addCleanup(patch.stop)
-        for name in ('FROSTLINE_LAUNCH_UNIT', 'FROSTLINE_DEVICE'):
-            os.environ.pop(name, None)
 
     def _launch_ns(self, fl_home, fl_state, fake_run, personal: bool = False):
         import importlib.util

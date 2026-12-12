@@ -143,9 +143,8 @@ def oom_kill(s: dict[str, Any], cgroup_dir: Path | None) -> dict[str, Any] | Non
                 "limit": num(d / "memory.max"),
                 "peak": num(d / "memory.peak"),
             }
-    mem = (FRU.controller_cgroup(s) or {}).get(
-        "memory"
-    ) or {}  # its own controller (SEC-2632 F1)
+    rec = FRU.controller_cgroup_path(s)  # its own controller (SEC-2632 F1)
+    mem = ((FRU.recorded_cgroup(rec) if rec else None) or {}).get("memory") or {}
     if mem.get("oom_kill"):
         return {
             "unit": unit,

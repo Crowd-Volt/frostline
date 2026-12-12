@@ -483,16 +483,9 @@ class ParkedSupervisor(unittest.TestCase):
         self.assertIn(f"resume claim-bound pid={p.pid} lock=True", self.events())
         self.assertFalse((self.t / 'state' / 'stop-sid1').exists())
 
-    def controller_record(self) -> Path:
-        """the launch's own STATE/controller-runs/CTL/unit-cgroup.json, its folders made as launch.py makes them"""
-        ctl = self.t / 'controller-runs' / 'app-h85-I-20261210T120000Z-00a1b2'
-        ctl.mkdir(parents=True, mode=0o700)
-        ctl.parent.chmod(0o700)
-        return ctl / 'unit-cgroup.json'
-
     def test_a_unit_memory_kill_returns_to_python(self) -> None:
         # #2513 r2: the device's unit was killed whole (OOMPolicy=kill) while run.sh waits on its bound; its stop record says so
-        unit = self.controller_record()
+        unit = self.t / 'control' / 'unit-cgroup.json'
         p = self.start(T_UNIT_RECORD=str(unit))
         self.assertTrue(wait_for(lambda: comm(p.pid) == COMM), self.events())
         unit.write_text(json.dumps({'service_result': 'oom-kill', 'exit_code': 'killed'}))
@@ -501,7 +494,7 @@ class ParkedSupervisor(unittest.TestCase):
         self.assertIn('runsh_exit=-15', self.events())
 
     def test_a_unit_that_ended_otherwise_keeps_the_session(self) -> None:
-        unit = self.controller_record()
+        unit = self.t / 'control' / 'unit-cgroup.json'
         unit.write_text(json.dumps({'service_result': 'success'}))
         p = self.start(T_UNIT_RECORD=str(unit))
         self.assertTrue(wait_for(lambda: comm(p.pid) == COMM), self.events())

@@ -155,12 +155,6 @@ BUILD_RECORD="$BUILD_OUT/product/build.json"
 BUILD_SHA=$(sha256sum "$BUILD_RECORD" | awk '{print $1}')
 echo "prefix=$PREFIX build_sha=$BUILD_SHA"
 
-# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness, launch.sh) names it here, so
-# that the launcher uses the same name the stop below ends, and before the monitor starts, which follows that unit alone.
-if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
-  FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3
-  export FROSTLINE_LAUNCH_UNIT
-fi
 # canon4.2 H04: the canon copy of lab 2's frame monitor (402x874 frames)
 # canon4.19 r1: launch.stdout exists before the monitor starts, so the monitor waits for THIS launch's own run (launch.stdout ->
 # controller -> app.stdout) and never adopts the newest run of another launch (the background cache build) in the gap
@@ -174,6 +168,12 @@ MPID=$!
 # canon4.6 H08: wait for the monitor's first row (was a fixed 1 s sleep)
 for i in $(seq 1 40); do grep -q monitor-start "$RUN/timeline.jsonl" 2>/dev/null && break; sleep 0.05; done
 phase launch-start
+# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness, launch.sh) names it here, so
+# that the launcher uses the same name the stop below ends.
+if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
+  FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3
+  export FROSTLINE_LAUNCH_UNIT
+fi
 EXTRA=""
 [ "$CACHE" = "on" ] && EXTRA="--cache"
 CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"
@@ -224,9 +224,8 @@ if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" 
 fi
 [ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" 2>&1 | tail -3
 # canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it
-# printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only: the folder's last name must be
-# [A-Za-z0-9_.-] (systemctl takes a name with *, ? or [ as a pattern over all of the account's units), given in full with .service.
-for o in $(fl_guest_read "$RUN/launch.stdout" | awk '$1=="OBSERVER"||$1=="OWNED_PORTRAIT_FRAME_OBSERVER"{n=$2; sub(/\/+$/, "", n); sub(/.*\//, "", n); if (n ~ /^[A-Za-z0-9_.-]+$/) print ($1=="OBSERVER" ? "ios-linux-obs-" : "ios-linux-opobs85-") n ".service"}' 2>/dev/null); do
+# printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only.
+for o in $(fl_guest_read "$RUN/launch.stdout" | awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]+$/))} $1=="OWNED_PORTRAIT_FRAME_OBSERVER"{print "ios-linux-opobs85-" substr($2, match($2, /[^/]+$/))}' 2>/dev/null); do
   systemctl --user stop "$o" 2>/dev/null || true
 done
 phase cleanup-done
