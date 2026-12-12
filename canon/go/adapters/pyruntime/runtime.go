@@ -169,20 +169,7 @@ func (r Runtime) stop(ctx context.Context, as ports.RunAs, method string, spec a
 	return r.call(ctx, as, "down", method, spec)
 }
 
-// Begin implements ports.Stopper.
-func (r Runtime) Begin(ctx context.Context, as ports.RunAs, w ports.StopSpec) (ports.StopBegin, error) {
-	obj, err := r.stop(ctx, as, "stop.begin", words(w))
-	if err != nil {
-		return ports.StopBegin{}, err
-	}
-	var out ports.StopBegin
-	if err := field(obj, "pool_epoch", &out.PoolEpoch); err != nil {
-		return ports.StopBegin{}, err
-	}
-	return out, field(obj, "overlay", &out.Overlay)
-}
-
-// Refuse implements ports.Stopper.
+// Refuse implements ports.Stopper (through hostfacts.Stopper, which does its begin and end itself).
 func (r Runtime) Refuse(ctx context.Context, as ports.RunAs, w ports.StopSpec, message string) error {
 	req := words(w)
 	req.Message = message
@@ -241,12 +228,6 @@ func (r Runtime) Finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, s
 		req.Audio = in.Audio
 	}
 	return teardown(r.stop(ctx, as, "stop.finish", &req))
-}
-
-// End implements ports.Stopper.
-func (r Runtime) End(ctx context.Context, as ports.RunAs) error {
-	_, err := r.stop(ctx, as, "stop.end", struct{}{})
-	return err
 }
 
 // AllBegin implements ports.Stopper.

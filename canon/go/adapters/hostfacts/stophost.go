@@ -1,0 +1,424 @@
+package hostfacts
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"frostline/domain/lifecycle"
+	"frostline/internal/lockwait"
+	"frostline/internal/statelayout"
+	"frostline/ports"
+)
+
+// The background build's pause (frostline_core BG_HOLD_S and BG_FROZEN_MAX_S, root's decision of 2026-11-19): during its cache
+// generation the build stays paused this long after the user's last launch or down, for at most this long in all per build.
+const (
+	bgHoldS      = 25.0
+	bgFrozenMaxS = 120.0
+	// a launch whose pause record is younger than this (and whose process lives) is still booting
+	bgBootingS = 180.0
+	// PoolLockWait is how long a stop waits for a device's pool lock (frostline_warm_pool.POOL_LOCK_WAIT_S).
+	PoolLockWait = 30 * time.Second
+	bgDevice     = "bgcache"
+	thawTimeout  = 15 * time.Second
+)
+
+// Stopper is ports.Stopper with the stop's begin and end done in the core itself: the device's pool (its refill request and
+// epoch, under its pool lock) and the background build's pause (AGENT_ROOT/bgcache.frozen). These are the files the warm
+// pool and the background worker share with it, written in the formats they read. The other phases are the runtime's.
+type Stopper struct {
+	ports.RuntimeStops
+	// Records are the session records the stop is judged by (the core's `down`).
+	Records StopRecords
+	// Thaw resumes a paused systemd unit (systemctl --user thaw); nil runs systemctl.
+	Thaw  func(ctx context.Context, unit string) error
+	Now   func() time.Time
+	State string
+	// LockWait is the pool lock's wait (PoolLockWait when zero).
+	LockWait time.Duration
+	// bg makes each read, decision and write of the background build's records one step: the core is one process and two
+	// devices' downs run in it at once, where Python ran each stop step as its own process.
+	bg sync.Mutex
+}
+
+var _ ports.Stopper = (*Stopper)(nil)
+
+// StopRecords are the session records a stop's begin reads: a device's own ("" is the solo device), and whether a foreground
+// session (any device but the background one) is booting or running.
+type StopRecords interface {
+	OfDevice(ctx context.Context, device string) ([]byte, bool, error)
+	ForegroundLive(ctx context.Context) (bool, error)
+}
+
+func (s *Stopper) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Stopper) agent() string { return statelayout.AgentRoot(s.State) }
+
+// Begin implements ports.Stopper (frostline_commands.lifecycle.down_step "begin"): the device's refill is withdrawn and its
+// epoch bumped under its pool lock, unless the session is a developer overlay or the stop means another session; then the
+// background build is thawed (its own device: a frozen unit takes no stop signal) or released when its pause is due.
+func (s *Stopper) Begin(ctx context.Context, as ports.RunAs, w ports.StopSpec) (ports.StopBegin, error) {
+	var out ports.StopBegin
+	doc, epoch, err := s.cancelRefill(ctx, as.Device, w)
+	if err != nil {
+		return out, err
+	}
+	out.PoolEpoch = epoch
+	if truthy(doc["dev_overlay"]) {
+		out.Overlay = true
+		return out, nil
+	}
+	s.bg.Lock()
+	defer s.bg.Unlock()
+	if as.Device == bgDevice {
+		s.thaw(ctx)
+	} else {
+		s.releaseIfDue(ctx)
+	}
+	return out, nil
+}
+
+// End implements ports.Stopper (down_step "end", frostline_core._bg_hold): the hold counts from the user's last down.
+func (s *Stopper) End(ctx context.Context, _ ports.RunAs) error {
+	s.bg.Lock()
+	defer s.bg.Unlock()
+	rec := s.frozen()
+	if rec == nil {
+		return nil
+	}
+	end := s.holdEnd(rec)
+	if !s.generating() || end <= epochS(s.now()) {
+		s.thaw(ctx)
+		return nil
+	}
+	rec["launching"], rec["hold_until"] = false, end
+	s.writeFrozen(rec)
+	return nil
+}
+
+// cancelRefill is frostline_warm_pool._pool_down_cancel: the record, and the epoch when the refill was withdrawn.
+func (s *Stopper) cancelRefill(ctx context.Context, device string, w ports.StopSpec) (map[string]any, *int, error) {
+	dir := statelayout.DeviceRoot(s.State, device)
+	if st, err := os.Stat(dir); device == "" || err != nil || !st.IsDir() {
+		doc, _, err := s.record(ctx, device)
+		return doc, nil, err
+	}
+	unlock, err := s.lock(ctx, filepath.Join(dir, "pool.lock"), device)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+	doc, raw, err := s.record(ctx, device)
+	if err != nil {
+		return nil, nil, err
+	}
+	ask := lifecycle.DownAsk{Session: w.Session, StartedBefore: w.StartedBefore, Unclaimed: w.Unclaimed}
+	if truthy(doc["dev_overlay"]) || lifecycle.DownMismatch(ask, device, lifecycle.DownSessionOf(raw)) != "" {
+		return doc, nil, nil
+	}
+	if rmErr := os.Remove(filepath.Join(dir, "pool-refill.json")); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("withdraw the device's refill: %w", rmErr)
+	}
+	n, err := bumpEpoch(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return doc, &n, nil
+}
+
+func (s *Stopper) record(ctx context.Context, device string) (map[string]any, []byte, error) {
+	raw, found, err := s.Records.OfDevice(ctx, device)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the device's session record: %w", err)
+	}
+	var doc map[string]any
+	if !found || json.Unmarshal(raw, &doc) != nil {
+		return nil, nil, nil //nolint:nilerr // a record that is not a session is none, as the verb reads it
+	}
+	return doc, raw, nil
+}
+
+// lock takes the pool lock (frostline_warm_pool._pool_lock), waiting up to LockWait for its holder to let go.
+func (s *Stopper) lock(ctx context.Context, path, device string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the device's own pool lock in the core's state
+	if err != nil {
+		return nil, busy(device)
+	}
+	wait := s.LockWait
+	if wait <= 0 {
+		wait = PoolLockWait
+	}
+	if err := lockwait.Within(ctx, f, syscall.LOCK_EX, wait); err != nil {
+		_ = f.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("wait for the pool lock: %w", ctx.Err())
+		}
+		return nil, busy(device)
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// busy is the refusal of a stop that never got the pool lock (lab 3 v198, REVIEW-1266 P1-4): it stopped nothing.
+func busy(device string) error {
+	next, _ := json.Marshal("frostline --device " + device + " down   (again)")
+	return &ports.StopFailure{Class: "busy", Message: fmt.Sprintf(
+		"this device's pool lock stayed held for %s s (a refill, up or down is deciding); nothing was stopped", pyFloat(PoolLockWait.Seconds())),
+		Fields: map[string]json.RawMessage{"next": next}}
+}
+
+// bumpEpoch is frostline_warm_pool._pool_epoch(bump=True): STATE/pool-epoch, one more, replaced whole.
+func bumpEpoch(dir string) (int, error) {
+	p := filepath.Join(dir, "pool-epoch")
+	n := 0
+	if b, err := os.ReadFile(p); err == nil { //nolint:gosec // the device's own epoch file
+		if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			n = v
+		}
+	}
+	n++
+	if err := replace(p, ".pool-epoch.*", []byte(strconv.Itoa(n))); err != nil {
+		return 0, fmt.Errorf("bump the device's pool epoch: %w", err)
+	}
+	return n, nil
+}
+
+// releaseIfDue is frostline_core._bg_release_if_due: resume the build when no launch is booting and it is outside its
+// generation, or its frozen time is used up, or its hold ended with no foreground session.
+func (s *Stopper) releaseIfDue(ctx context.Context) {
+	rec := s.frozen()
+	if rec == nil {
+		return
+	}
+	now := epochS(s.now())
+	if truthy(rec["launching"]) && now-num(rec["t"]) < bgBootingS && pidExists(rec["pid"]) {
+		return
+	}
+	if !s.generating() || now >= s.holdEnd(rec) {
+		s.thaw(ctx)
+		return
+	}
+	if now >= num(rec["hold_until"]) {
+		if live, err := s.Records.ForegroundLive(ctx); err == nil && !live {
+			s.thaw(ctx)
+		}
+	}
+}
+
+// thaw is frostline_core._bg_thaw: the unit resumed, the pause record removed, its time added to the build's frozen time.
+func (s *Stopper) thaw(ctx context.Context) {
+	rec := s.frozen()
+	if rec == nil {
+		return
+	}
+	if unit, ok := rec["unit"].(string); ok {
+		_ = s.thawUnit(ctx, unit)
+	}
+	_ = os.Remove(filepath.Join(s.agent(), "bgcache.frozen"))
+	b := s.build()
+	if len(b) == 0 || num(rec["since"]) == 0 {
+		return
+	}
+	frozen := num(b["frozen_s"]) + max(0, epochS(s.now())-num(rec["since"]))
+	b["frozen_s"] = json.Number(pyFloat(roundTenth(frozen)))
+	s.writeBuild(b)
+}
+
+func (s *Stopper) thawUnit(ctx context.Context, unit string) error {
+	if s.Thaw != nil {
+		return s.Thaw(ctx, unit)
+	}
+	ctx, done := context.WithTimeout(ctx, thawTimeout)
+	defer done()
+	if err := exec.CommandContext(ctx, "systemctl", "--user", "thaw", unit).Run(); err != nil { //nolint:gosec // a unit name the pause record holds
+		return fmt.Errorf("thaw %s: %w", unit, err)
+	}
+	return nil
+}
+
+// holdEnd is frostline_core._bg_hold_end: BG_HOLD_S from now, within the build's BG_FROZEN_MAX_S.
+func (s *Stopper) holdEnd(rec map[string]any) float64 {
+	now := epochS(s.now())
+	left := bgFrozenMaxS - num(s.build()["frozen_s"])
+	since := now
+	if v, ok := rec["since"]; ok {
+		since = num(v)
+	}
+	return min(now+bgHoldS, since+left)
+}
+
+// generating is frostline_core._bg_generating: the build is inside its cache generation while protected/dyld holds a staging
+// directory.
+func (s *Stopper) generating() bool {
+	entries, err := os.ReadDir(filepath.Join(s.State, "protected", "dyld"))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".staging-") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Stopper) frozen() map[string]any {
+	return readJSON(filepath.Join(s.agent(), "bgcache.frozen"))
+}
+
+func (s *Stopper) build() map[string]any {
+	if m := readJSON(filepath.Join(s.agent(), "bgcache.json")); m != nil {
+		return m
+	}
+	return map[string]any{}
+}
+
+// writeFrozen is frostline_core._bg_frozen_write: replaced whole; a write that fails is skipped, as there.
+func (s *Stopper) writeFrozen(rec map[string]any) {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	_ = replace(filepath.Join(s.agent(), "bgcache.frozen"), "bgcache.frozen.*", append(b, '\n'))
+}
+
+// writeBuild is frostline_core._bg_write: the build record, indented by one space with its keys sorted, replaced whole.
+func (s *Stopper) writeBuild(rec map[string]any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", " ")
+	if enc.Encode(rec) != nil {
+		return
+	}
+	_ = replace(filepath.Join(s.agent(), "bgcache.json"), "bgcache.json.*", asciiOnly(buf.Bytes()))
+}
+
+// replace writes path whole through a temporary file of its own (os.CreateTemp's pattern), then renames it over: the core's
+// concurrent stops never share one.
+func replace(path, pattern string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), pattern)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(0o644) //nolint:gosec // read by the warm pool and the background worker as this user
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("replace %s: %w", path, err)
+	}
+	return nil
+}
+
+// readJSON reads a JSON object with its numbers kept as written (a record the Python worker writes back keeps its ints).
+func readJSON(path string) map[string]any {
+	b, err := os.ReadFile(path) //nolint:gosec // a record in the core's own agent folder
+	if err != nil {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var m map[string]any
+	if dec.Decode(&m) != nil {
+		return nil
+	}
+	return m
+}
+
+// asciiOnly escapes every non-ASCII rune as \uXXXX (Python's json.dumps(ensure_ascii=True)); only JSON strings hold any.
+func asciiOnly(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for _, r := range string(b) {
+		switch {
+		case r < 0x80:
+			out = append(out, byte(r))
+		case r > 0xffff:
+			r -= 0x10000
+			out = fmt.Appendf(out, `\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+		default:
+			out = fmt.Appendf(out, `\u%04x`, r)
+		}
+	}
+	return out
+}
+
+func num(v any) float64 {
+	switch n := v.(type) {
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	case float64:
+		return n
+	}
+	return 0
+}
+
+// truthy is Python's truth of a JSON value.
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case float64:
+		return x != 0
+	case json.Number:
+		return num(x) != 0
+	case map[string]any:
+		return len(x) > 0
+	case []any:
+		return len(x) > 0
+	}
+	return true
+}
+
+func pidExists(v any) bool {
+	pid := int(num(v))
+	if pid <= 0 {
+		return false
+	}
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return err == nil
+}
+
+func epochS(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
+
+func roundTenth(v float64) float64 {
+	f, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'f', 1, 64), 64)
+	return f
+}
+
+// pyFloat is Python's repr of a float: the shortest form, with ".0" when it is whole.
+func pyFloat(v float64) string {
+	s := strconv.FormatFloat(v, 'f', -1, 64)
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
+}

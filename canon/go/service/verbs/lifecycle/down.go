@@ -179,20 +179,16 @@ func (r *downRec) session() *lifecycle.DownSession {
 	if r == nil {
 		return nil
 	}
-	s := &lifecycle.DownSession{ID: r.id}
-	s.TUp, _ = r.doc["t_up"].(float64)
-	s.Continues, _ = r.doc[continuesField].(float64)
-	lineage, _ := r.doc[continuesSessionsField].([]any)
-	for _, id := range lineage {
-		if id, ok := id.(string); ok && id != "" {
-			s.Lineage = append(s.Lineage, id)
-		}
+	return lifecycle.DownSessionOf(r.raw)
+}
+
+// OfDevice is the stored session record of a device ("" for the solo device): the record the core's own stop begin judges
+// (adapters/hostfacts.Stopper).
+func (h *Down) OfDevice(ctx context.Context, device string) ([]byte, bool, error) {
+	if device == "" {
+		device = soloKey
 	}
-	if sb, ok := r.doc["standby"].(map[string]any); ok {
-		s.ClaimedAt, _ = sb["claimed_at"].(float64)
-		s.ClaimBundleID = str(sb, "claim_bundle_id")
-	}
-	return s
+	return h.Sessions.Get(ctx, device)
 }
 
 func (r *downRec) value(key string) any {

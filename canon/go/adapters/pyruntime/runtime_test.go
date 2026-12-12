@@ -81,9 +81,9 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Boot(t.Context(), as, &ports.BootSpec{}) }},
 		{name: "relaunch", as: ports.RunAs{Device: "alice", RunOwnerOnly: true}, want: "--run-owner-only --device alice _runtime relaunch",
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Relaunch(t.Context(), as, &ports.RelaunchSpec{}) }},
-		{name: "stop, no device", as: ports.RunAs{Solo: true}, want: "--solo _runtime down", do: func(r Runtime, as ports.RunAs) { _ = r.End(t.Context(), as) }},
+		{name: "stop, no device", as: ports.RunAs{Solo: true}, want: "--solo _runtime down", do: func(r Runtime, as ports.RunAs) { _, _ = r.AllBegin(t.Context(), as) }},
 		{name: "stop on a device", as: ports.RunAs{Device: "alice", Solo: true}, want: "--device alice _runtime down",
-			do: func(r Runtime, as ports.RunAs) { _ = r.End(t.Context(), as) }},
+			do: func(r Runtime, as ports.RunAs) { _, _ = r.AllBegin(t.Context(), as) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := &recorder{}
@@ -228,8 +228,8 @@ func TestRuntimeRequestsCarryTheCoresMarkerAndACallersNeverArrives(t *testing.T)
 func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 	cli := &recorder{}
 	r := Runtime{CLI: cli}
-	_ = r.End(t.Context(), ports.RunAs{Device: "d1", Solo: true})
-	_ = r.End(t.Context(), ports.RunAs{Solo: true})
+	_, _ = r.AllBegin(t.Context(), ports.RunAs{Device: "d1", Solo: true})
+	_, _ = r.AllBegin(t.Context(), ports.RunAs{Solo: true})
 	_, _ = r.Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{})
 	got := []string{strings.Join(cli.argv[0], " "), strings.Join(cli.argv[1], " "), strings.Join(cli.argv[2], " ")}
 	want := []string{"--device d1 _runtime down", "--solo _runtime down", "_runtime up"}

@@ -300,10 +300,6 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Relaunch(ctx, as, &ports.RelaunchSpec{App: &app, Timeout: &one})
 			return run(err)
 		}},
-		"Runtime.Begin": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			_, err := runtime(s).Begin(ctx, as, stop)
-			return run(err)
-		}},
 		"Runtime.Refuse": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			return runtime(s).Refuse(ctx, as, stop, "refused by the seam test")
 		}},
@@ -320,9 +316,6 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Finish(ctx, as, stop, "gone", &ports.StopFinish{PoolEpoch: &epoch, Execs: json.RawMessage(`[]`),
 				Audio: json.RawMessage(`null`), Started: 1, Deadline: 2, AliveAtDown: true})
 			return run(err)
-		}},
-		"Runtime.End": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			return runtime(s).End(ctx, as)
 		}},
 		"Runtime.AllBegin": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			_, err := runtime(s).AllBegin(ctx, as)

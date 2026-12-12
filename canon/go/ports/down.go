@@ -107,12 +107,19 @@ func (t *Teardown) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Stopper is the runtime's part of `down`: what only the host can do (the pool, the background build, the execs, the launch's
+// Stopper is the host's part of `down`: what only the host can do (the pool, the background build, the execs, the launch's
 // processes and mounts). The verb decides and orders them; each call is one request, run as the caller. A request that fails
-// answers *StopFailure.
+// answers *StopFailure. The core does the begin and the end itself (adapters/hostfacts.Stopper); the rest are RuntimeStops.
 type Stopper interface {
 	// Begin cancels the pool's refills of the device under its lock and thaws or releases the background build.
 	Begin(ctx context.Context, as RunAs, w StopSpec) (StopBegin, error)
+	// End starts the background build's hold, after a stop that did not end in a developer overlay.
+	End(ctx context.Context, as RunAs) error
+	RuntimeStops
+}
+
+// RuntimeStops are the phases of a stop the device runtime still does.
+type RuntimeStops interface {
 	// Refuse notes in the session's run folder that a stop meant for another session was refused.
 	Refuse(ctx context.Context, as RunAs, w StopSpec, message string) error
 	// Ask stops the session's execs, keeps its audio, asks its standby to tear down and writes the stop file.
@@ -121,8 +128,6 @@ type Stopper interface {
 	Reap(ctx context.Context, as RunAs, w StopSpec, sid string) (Teardown, error)
 	// Finish is everything after the supervisor is gone. It answers `down`.
 	Finish(ctx context.Context, as RunAs, w StopSpec, sid string, in *StopFinish) (Teardown, error)
-	// End starts the background build's hold, after a stop that did not end in a developer overlay.
-	End(ctx context.Context, as RunAs) error
 	// AllBegin withdraws the pool's refills of the devices the caller may stop (a member's own, every account's for an admin or the
 	// service: the runtime decides from the caller it runs as) and answers what it withdrew.
 	AllBegin(ctx context.Context, as RunAs) (json.RawMessage, error)

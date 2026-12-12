@@ -49,7 +49,7 @@ class NobodyRunsTheStep(unittest.TestCase):
     def test_the_cli_refuses_it_without_the_cores_marker_whoever_calls(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             for argv, request in (
-                (["_runtime", "down"], _stop("stop.begin", timeout=1)),
+                (["_runtime", "down"], _stop("stop.refuse", timeout=1)),
                 (["_runtime", "down"], _stop("stop.all-begin")),
                 (
                     ["--device", "d1", "_runtime", "down"],
@@ -77,11 +77,11 @@ class NobodyRunsTheStep(unittest.TestCase):
         with (
             mock.patch.object(core, "CORE_STEP", False),
             mock.patch.object(
-                sys, "stdin", io.StringIO(json.dumps(_stop("stop.begin", timeout=1)))
+                sys, "stdin", io.StringIO(json.dumps(_stop("stop.refuse", timeout=1)))
             ),
             self.assertRaises(core.Fail) as raised,
         ):
-            core.cmd_runtime(_args("begin", serves="down"))
+            core.cmd_runtime(_args("refuse", serves="down"))
         self.assertEqual(raised.exception.kind, "usage")
 
     def test_the_marker_is_not_passed_on_to_what_the_step_starts(self) -> None:

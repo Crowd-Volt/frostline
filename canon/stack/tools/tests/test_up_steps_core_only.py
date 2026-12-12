@@ -56,7 +56,7 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     ["--device", "d1", "_runtime", "relaunch"],
                     _ask("boot.relaunch", clear_state=True),
                 ),
-                (["_runtime", "down"], _ask("stop.begin", timeout=240)),
+                (["_runtime", "down"], _ask("stop.refuse", timeout=240)),
                 (
                     ["--device", "d1", "_runtime", "down"],
                     _ask("stop.finish", sid="x", started=1, finish_by=2, timeout=1),
@@ -83,7 +83,7 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     _ask("boot.settle", spec={}, token={}, running=True, transient={}),
                 ),
                 (["_runtime", "relaunch"], _ask("boot.relaunch")),
-                (["_runtime", "down"], _ask("stop.begin", timeout=1)),
+                (["_runtime", "down"], _ask("stop.refuse", timeout=1)),
             ):
                 out = _cli(*argv, state=state, request=request, FROSTLINE_GATED="alice")
                 self.assertIn("unknown command _runtime", out.stdout, request["method"])
@@ -132,8 +132,8 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                 ),
                 (
                     ["_runtime", "up"],
-                    _ask("stop.begin", timeout=1),
-                    "the runtime has no request 'stop.begin' of up",
+                    _ask("stop.refuse", timeout=1),
+                    "the runtime has no request 'stop.refuse' of up",
                 ),
                 (
                     ["_runtime", "relaunch"],
@@ -182,7 +182,7 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                 "_runtime",
                 "down",
                 state=state,
-                request={"v": 2, "method": "stop.end", "spec": {}},
+                request={"v": 2, "method": "stop.refuse", "spec": {}},
                 FROSTLINE_CORE_STEP="1",
             )
             self.assertIn("version 1 of its protocol", out.stdout)

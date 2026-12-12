@@ -174,3 +174,17 @@ func psFailure(c *service.Request, class service.Class, message, next string) se
 	f.Human = func(status.Marks) []string { return []string{"frostline: " + message, "  Next:  " + next} }
 	return f.Reply(c, status.UnicodeMarks)
 }
+
+// ForegroundLive is frostline_core._bg_fg_live: a session of any device but the background one is booting or running.
+func (r *Reads) ForegroundLive(ctx context.Context) (bool, error) {
+	all, err := r.load(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range all {
+		if s.key != bgDevice && s.alive && !terminal(str(s.doc, "state")) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

@@ -13,7 +13,7 @@ import (
 // phase is one typed request and one typed answer, never a command line and never a map.
 type Runtime interface {
 	Booter
-	Stopper
+	RuntimeStops
 	Reader
 }
 

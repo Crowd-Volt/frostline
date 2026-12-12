@@ -121,8 +121,7 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
 _STOP = {
-    f"stop.{p}": p
-    for p in ("begin", "refuse", "ask", "reap", "finish", "end", "all-begin", "all-end")
+    f"stop.{p}": p for p in ("refuse", "ask", "reap", "finish", "all-begin", "all-end")
 }  # method: phase of `down_step`
 _STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait message sid started finish_by execs audio alive_at_down pool_epoch prefixes meant"
 _BOOT = {
@@ -188,14 +187,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         for key in ("execs", "audio", "prefixes", "meant"):  # JSON text
             if spec.get(key) is not None:
                 stop[key] = json.dumps(spec[key])
-        out = down_step(argparse.Namespace(**stop), host)
-        if method != "stop.begin":
-            return out
-        started = cast("dict[str, Any]", out.get("session") or {})
-        return {
-            "pool_epoch": out.get("pool_epoch"),
-            "overlay": bool(started.get("dev_overlay")),
-        }
+        return down_step(argparse.Namespace(**stop), host)
     carried = {}
     if method == "boot.settle":  # the launch's own spec, beside what the settle adds
         carried, spec = spec, spec.get("spec") or {}
@@ -396,38 +388,13 @@ def _teardown_result(out: Result) -> Result:
     return out
 
 
-def _down_args(a: argparse.Namespace) -> argparse.Namespace:
-    """the `down` words a step needs (the pool's cancel judges `down_mismatch` of them)"""
-    return argparse.Namespace(
-        session=a.session,
-        started_before=a.started_before,
-        unclaimed=a.unclaimed,
-        timeout=a.timeout,
-        no_refill=a.no_refill,
-        wait=a.wait,
-        why=a.why,
-    )
-
-
 def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: begin (the pool's cancel, the background build's thaw), refuse (a refused stop is noted), ask (execs, audio, the
-    standby's teardown, the stop file), reap (an ended session with no supervisor), finish (everything after the supervisor is
-    gone), end (the background build's hold), all-begin / all-end (`down --all`). Go decides; these do what only the host can,
+    the caller: refuse (a refused stop is noted), ask (execs, audio, the standby's teardown, the stop file), reap (an ended
+    session with no supervisor), finish (everything after the supervisor is gone), all-begin / all-end (`down --all`). The core
+    does the begin and the end itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can,
     on the record the store holds for --sid and for the caller they run as (never a record or a scope they are handed)."""
     phase = a.phase
-    if phase == "begin":
-        s, epoch = host._pool_down_cancel(_down_args(a))
-        if (s or {}).get("dev_overlay"):
-            return {"session": s, "pool_epoch": epoch}
-        if host.DEVICE == host.BG_DEVICE:
-            host._bg_thaw()  # a frozen unit takes no stop signal: its own `down` resumes it first (lab 2 t127)
-        else:
-            host._bg_release_if_due()  # canon4.15/4.16
-        return {"session": s, "pool_epoch": epoch}
-    if phase == "end":
-        host._bg_hold()  # canon4.16: the hold counts from the user's last down
-        return {}
     if phase == "all-begin":
         # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it
         return {"withdrawn": host._pool_withdraw_all()}

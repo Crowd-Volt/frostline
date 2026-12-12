@@ -28,6 +28,7 @@ var frontFiles = []string{
 var hostPrograms = map[string]string{
 	"adapters/hostfacts/ocr_linux.go":       "the OCR engine",
 	"adapters/hostfacts/recording_linux.go": "the kit's media probe",
+	"adapters/hostfacts/stophost.go":        "systemctl --user thaw of the paused background build's unit",
 	"adapters/pyruntime/tools.go":           "a kit tool by its path",
 	"adapters/sqlite/boot_darwin.go":        "sysctl",
 	"cli/agentdevice/run.go":                "the caller's own agent-device client, as typed after --",

@@ -54,7 +54,6 @@ class Stops(unittest.TestCase):
         "wait": True,
     }
     SPECS = {
-        "stop.begin": ("begin", BASE),
         "stop.refuse": ("refuse", {**BASE, "message": "not that one"}),
         "stop.ask": ("ask", {**BASE, "sid": "s1"}),
         "stop.reap": ("reap", {**BASE, "sid": "s1"}),
@@ -70,7 +69,6 @@ class Stops(unittest.TestCase):
                 "pool_epoch": 4,
             },
         ),
-        "stop.end": ("end", {}),
         "stop.all-begin": ("all-begin", {}),
         "stop.all-end": (
             "all-end",
@@ -100,25 +98,16 @@ class Stops(unittest.TestCase):
     # A stop that names no device is asked with --solo, the admins' whole-box session. `down --all` asks its two phases that
     # way for every caller, and the gate refused a member's, so no member's `down --all` ran on a team box.
 
-    def test_begin_answers_the_epoch_and_the_overlay(self) -> None:
-        with mock.patch.object(
-            lifecycle,
-            "down_step",
-            return_value={"session": {"dev_overlay": True}, "pool_epoch": 7},
-        ):
-            self.assertEqual(
-                ask("down", "stop.begin", self.BASE)[0],
-                {"pool_epoch": 7, "overlay": True},
-            )
-
     def test_a_request_of_another_verb_or_with_a_field_of_no_stop_is_refused(
         self,
     ) -> None:
         for serves, method, spec in (
-            ("up", "stop.begin", self.BASE),
+            ("up", "stop.refuse", self.BASE),
             ("down", "boot.launch", {}),
-            ("down", "stop.begin", {**self.BASE, "record": {}}),
-            ("down", "stop.begin", {**self.BASE, "member": "x"}),
+            ("down", "stop.begin", self.BASE),
+            ("down", "stop.end", {}),
+            ("down", "stop.refuse", {**self.BASE, "record": {}}),
+            ("down", "stop.refuse", {**self.BASE, "member": "x"}),
         ):
             with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
                 ask(serves, method, spec)

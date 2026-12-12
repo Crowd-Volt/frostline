@@ -361,6 +361,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_host_linux.go:ReadForwards",        // host: the forward records of a device folder the core owns
 		"adapters/hostfacts/lifecycle_host_linux.go:pidStart",            // host: /proc/PID/stat of a forward agent
 		"adapters/hostfacts/lifecycle_host_linux.go:ReadBgFrozen",        // host: the background build pause record in the agent folder
+		"adapters/hostfacts/stophost.go:lock",                            // host: a device's pool.lock in the core's own agent folder, O_NOFOLLOW, flock only
+		"adapters/hostfacts/stophost.go:bumpEpoch",                       // host: a device's pool-epoch counter in the core's own agent folder
+		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
+		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadApps",           // host: the app registry folder (STATE/apps), bundle names only
 		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles

@@ -53,7 +53,6 @@ NAMES = {
     "_pool_evict_for_capacity",
     "_session_bound_end",
     "_claim_bound_check",
-    "_pool_down_cancel",
     "_learn_services_at_down",
     "_standby_variant_refused",
     "_pool_epoch",
@@ -90,6 +89,18 @@ CONSTS = {
     "POOL_REQUEST_TTL_S",
     "WARM_POOL_IDLE_MAX_MIN",
 }
+
+
+def go_down_begin(ns: Record, state: Path) -> int:
+    """the Go core's stop begin (adapters/hostfacts.Stopper.Begin) as the pool sees it: under the device's pool lock, the refill
+    request withdrawn and the epoch bumped. stophost_test.go pins the Go side to these same files."""
+    fd = os.open(state / "pool.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        ns["_pool_cancel_request"]()
+        return ns["_pool_epoch"](bump=True)
+    finally:
+        os.close(fd)
 
 
 class Fail(Exception):
@@ -652,7 +663,7 @@ class Refill(unittest.TestCase):
         self.addCleanup(guard._RETURN.clear)
         guard._RETURN[:] = [step]
         epoch = kw.pop("_epoch", None)
-        s, read_epoch = ns["_pool_down_cancel"]()
+        read_epoch = go_down_begin(ns, self.box.state)
         out = ns["_pool_request_refill"](
             dict(self.session, **kw),
             {"ok": True},
@@ -686,7 +697,7 @@ class Refill(unittest.TestCase):
 
     def test_a_step_with_no_return_socket_asks_for_no_refill(self) -> None:
         self.ns["GUARD"]._RETURN.clear()
-        s, read_epoch = self.ns["_pool_down_cancel"]()
+        read_epoch = go_down_begin(self.ns, self.box.state)
         out = self.ns["_pool_request_refill"](
             dict(self.session), {"ok": True}, read_epoch
         )
@@ -779,7 +790,7 @@ class Refill(unittest.TestCase):
 
     def test_a_later_up_or_down_withdraws_the_request(self) -> None:
         out, _ = self.request()
-        self.ns["_pool_down_cancel"]()  # down racing the refill
+        go_down_begin(self.ns, self.box.state)  # down racing the refill
         self.assertIn(
             "withdrawn", self.ns["_pool_refill_decision"](out["requested"])[0]
         )
@@ -795,7 +806,7 @@ class Refill(unittest.TestCase):
 
     def test_an_up_that_began_during_the_down_gets_no_refill(self) -> None:
         # pool.py's race: the down read the device, an up found it empty, then the down asked for a standby that held the device
-        s, epoch = self.ns["_pool_down_cancel"]()
+        epoch = go_down_begin(self.ns, self.box.state)
         self.ns["_pool_up"](up_args())
         out = self.ns["_pool_request_refill"](self.session, {"ok": True}, epoch)
         self.assertIn("an up began", out["skipped"])

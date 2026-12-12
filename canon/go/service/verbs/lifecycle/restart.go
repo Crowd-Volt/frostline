@@ -23,13 +23,6 @@ import (
 // keptField is where a session record keeps what a relaunch that starts the device again needs of its `up`.
 const keptField = "up_words"
 
-// continuesField is where the record of a launch a restart made says when the launch it replaced began, and
-// continuesSessionsField the ids of the launches it takes the place of (service.Continued).
-const (
-	continuesField         = "continues_t_up"
-	continuesSessionsField = "continues_sessions"
-)
-
 // keepContinued writes on the new launch's record the launch it takes the place of (service.ContinuedOf).
 func (h *Up) keepContinued(ctx context.Context, key, session string) {
 	was := service.ContinuedOf(ctx)
@@ -38,10 +31,10 @@ func (h *Up) keepContinued(ctx context.Context, key, session string) {
 	}
 	fields, keys := map[string]any{"id": session}, []string{}
 	if was.Since > 0 {
-		fields[continuesField], keys = was.Since, append(keys, continuesField)
+		fields[lifecycle.ContinuesField], keys = was.Since, append(keys, lifecycle.ContinuesField)
 	}
 	if len(was.Sessions) > 0 {
-		fields[continuesSessionsField], keys = was.Sessions, append(keys, continuesSessionsField)
+		fields[lifecycle.ContinuesSessionsField], keys = was.Sessions, append(keys, lifecycle.ContinuesSessionsField)
 	}
 	id, _ := json.Marshal(session) //nolint:errchkjson // a string
 	doc, err := json.Marshal(fields)

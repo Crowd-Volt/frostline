@@ -1701,31 +1701,3 @@ def _pool_withdraw_all(fl: ModuleType) -> list[str]:
         finally:
             os.close(fd)
     return out
-
-
-def _pool_down_cancel(
-    fl: ModuleType, args: argparse.Namespace | None = None
-) -> tuple[Record | None, int | None]:
-    """lab 3 v197: a down withdraws the refill a previous down asked for, under the device's pool lock: a refill that already
-    decided has written its standby's session by then (and this down stops it), one that has not finds no request"""
-    if not fl.DEVICE or not fl.STATE.is_dir():
-        return fl.read_session(), None
-    fd = fl._pool_lock(fl.STATE / "pool.lock", POOL_LOCK_WAIT_S)
-    if (
-        fd is None
-    ):  # lab 3 v198 (REVIEW-1266 P1-4): never past a refill still deciding; down said nothing it did not do
-        raise fl.Fail(
-            "busy",
-            f"this device's pool lock stayed held for {POOL_LOCK_WAIT_S} s (a refill, up or down is deciding); nothing was stopped",
-            next=f"frostline --device {fl.DEVICE} down   (again)",
-        )
-    try:
-        s = fl.read_session()
-        if (s or {}).get("dev_overlay") or (
-            args is not None and fl.down_mismatch(args, s)
-        ):
-            return s, None
-        fl._pool_cancel_request()
-        return s, fl._pool_epoch(bump=True)
-    finally:
-        os.close(fd)

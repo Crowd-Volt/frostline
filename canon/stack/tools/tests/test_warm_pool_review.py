@@ -222,8 +222,8 @@ class P1DownFencing(unittest.TestCase):
         box = T.Box(self)
         ns = box_ns(self, box)
         box.put({"id": "s1", "state": "ready"})
-        _s, e1 = ns["_pool_down_cancel"]()
-        ns["_pool_down_cancel"]()  # a second named down
+        e1 = T.go_down_begin(ns, box.state)
+        T.go_down_begin(ns, box.state)  # a second named down
         s = {
             "id": "s1",
             "app": {"source": str(box.app), "dir": str(box.root)},
@@ -233,17 +233,6 @@ class P1DownFencing(unittest.TestCase):
         out = ns["_pool_request_refill"](s, {"ok": True}, e1)
         self.assertFalse((box.state / "pool-refill.json").exists())
         self.assertIn("skipped", out or {"skipped": 1})
-
-    def test_a_down_that_cannot_take_the_pool_lock_does_not_go_on(self) -> None:
-        box = T.Box(self)
-        ns = box_ns(self, box)
-        box.put({"id": "s1", "state": "ready"})
-        fd = os.open(box.state / "pool.lock", os.O_RDWR | os.O_CREAT)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        self.addCleanup(os.close, fd)
-        with self.assertRaises(Fail) as cm:
-            ns["_pool_down_cancel"]()
-        self.assertEqual(cm.exception.kind, "busy")
 
 
 class P1SupervisorKeepsAnAcceptedStop(unittest.TestCase):

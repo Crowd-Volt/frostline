@@ -68,33 +68,10 @@ def _host(state: Path, session: dict | None) -> mock.MagicMock:
     host.read_session.return_value = session
     host.stop_requester.return_value = {"why": "test", "verb": "down"}
     host.time.time.return_value = 110.0
-    host._pool_down_cancel.return_value = (session, 7)
     return host
 
 
 class DownStepTests(unittest.TestCase):
-    def test_begin_cancels_the_pool_and_releases_the_background_build(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), {"id": "s1"})
-            out = lifecycle.down_step(_args("begin"), host)
-        self.assertEqual(out, {"session": {"id": "s1"}, "pool_epoch": 7})
-        host._bg_release_if_due.assert_called_once()
-        host._bg_thaw.assert_not_called()
-
-    def test_begin_of_the_background_device_thaws_it_first(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), {"id": "s1"})
-            host.DEVICE = "bgcache"
-            lifecycle.down_step(_args("begin"), host)
-        host._bg_thaw.assert_called_once()
-
-    def test_begin_of_an_overlay_session_touches_no_background_build(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), {"id": "s1", "dev_overlay": True})
-            lifecycle.down_step(_args("begin"), host)
-        host._bg_thaw.assert_not_called()
-        host._bg_release_if_due.assert_not_called()
-
     def test_ask_writes_the_stop_file_and_notes_it(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             host = _host(Path(d), {"id": "s1"})
@@ -138,12 +115,6 @@ class DownStepTests(unittest.TestCase):
             out = lifecycle.down_step(_args("reap"), host)
         self.assertTrue(out["ok"] and out["already"])
         self.assertEqual((out["reaped"], out["teardown"]), ([5], "already-stopped"))
-
-    def test_end_holds_the_background_build(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), None)
-            self.assertEqual(lifecycle.down_step(_args("end"), host), {})
-        host._bg_hold.assert_called_once()
 
     def test_finish_reports_what_was_left_and_skips_the_refill_when_it_is_not_ok(
         self,

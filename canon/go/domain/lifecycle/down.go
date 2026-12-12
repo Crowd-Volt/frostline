@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -30,6 +31,37 @@ type DownSession struct {
 	TUp       float64
 	ClaimedAt float64 // standby.claimed_at, 0 while the standby is unclaimed
 	Continues float64 // continues_t_up: when the launch a restart replaced began (0: this launch continues none)
+}
+
+// ContinuesField is where the record of a launch a restart made says when the launch it replaced began, and
+// ContinuesSessionsField the ids of the launches it takes the place of (service.Continued).
+const (
+	ContinuesField         = "continues_t_up"
+	ContinuesSessionsField = "continues_sessions"
+)
+
+// DownSessionOf is the part of a stored session record (its JSON) a stop is judged by; nil for no record or one that is not an
+// object.
+func DownSessionOf(raw []byte) *DownSession {
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil
+	}
+	s := &DownSession{}
+	s.ID, _ = doc["id"].(string)
+	s.TUp, _ = doc["t_up"].(float64)
+	s.Continues, _ = doc[ContinuesField].(float64)
+	lineage, _ := doc[ContinuesSessionsField].([]any)
+	for _, id := range lineage {
+		if id, ok := id.(string); ok && id != "" {
+			s.Lineage = append(s.Lineage, id)
+		}
+	}
+	if sb, ok := doc["standby"].(map[string]any); ok {
+		s.ClaimedAt, _ = sb["claimed_at"].(float64)
+		s.ClaimBundleID, _ = sb["claim_bundle_id"].(string)
+	}
+	return s
 }
 
 // Started is when the session's present occupant began: its `up`, or the warm claim that turned a standby into this
