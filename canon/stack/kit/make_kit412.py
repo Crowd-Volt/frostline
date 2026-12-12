@@ -85,6 +85,15 @@ def put(rel, src=None, text=None, mode=0o644):
     return d
 
 
+def tpidrro_problems(art, darling):
+    """D65's TPIDRRO kit row: the kernels in ART must name ART's libsystem_pthread, or mldr never prebinds it and no app
+    reaches a first screen (lab 6 12-12). One rule for core_public.py, this recipe and labctl overlay: DARLING/tpidrro_rows.py"""
+    import sys as _sys
+    _sys.path.insert(0, str(darling))
+    import tpidrro_rows
+    return tpidrro_rows.check_dir(art)
+
+
 def apple_sourced(setup):
     """the files setup/tools.json records as downloaded from apple.com: {'files': names under SETUP, 'sha256': digests}.
     Apple's files never ship in a kit; `frostline setup` fetches each from Apple on the user's machine."""
@@ -491,6 +500,9 @@ core = json.loads((C / 'core/core.json').read_text())
 for rel, art in core['build']['artifacts'].items():
     assert sha(art['path']) == art['sha256']
     put('core/artifacts/' + Path(rel).name, art['path'], mode=0o755 if os.access(art['path'], os.X_OK) else 0o644)
+_rows = tpidrro_problems(STAGE / 'core/artifacts', Path(__file__).resolve().parents[2] / 'darling')
+if _rows:
+    raise SystemExit('make_kit: ' + '; '.join(_rows))
 put('core/core.template.json', text=json.dumps(portable_core_record(core), indent=2, sort_keys=True) + '\n')
 put('core/fastloop-build-receipt.template.json', text=json.dumps(
     portable_core_record(json.loads((C / 'core/fastloop-build-receipt.json').read_text())), indent=2, sort_keys=True) + '\n')
