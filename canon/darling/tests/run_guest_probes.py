@@ -31,6 +31,7 @@ PROBES = (
     "commpage_cpu_fields",
     "vm_task_pages",
     "rpc_slot_reuse",
+    "mach_msg_short_receive",
 )
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}

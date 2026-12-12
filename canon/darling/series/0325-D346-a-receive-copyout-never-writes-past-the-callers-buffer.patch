@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 12 Dec 2026 07:40:27 +0000
+Subject: [PATCH] fix(darlingserver): a receive copyout never writes past the
+ caller's buffer (D346)
+
+Modern XNU trims the trailer to rcv_size on every non-linear copyout and refuses a buffer too small for the message
+proper (radar 81193887). The duct-tape copy clamped only the minimal vector form, so a legacy receive shorter than
+header + trailer without MACH_RCV_LARGE wrote the trailer into the next heap block.
+
+---
+ .../duct-tape/xnu/osfmk/ipc/ipc_kmsg.c            | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+index 03110fc..6f7a561 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+@@ -2531,10 +2531,21 @@ ipc_kmsg_put_internal(
+ 			rcv_addr += rcv_size - size - aux_size;
+ 		aux_addr = rcv_addr + size;
+ 	} else {
++		/* Darling D346: never write past the receive buffer. Modern XNU (81193887) trims the trailer to rcv_size on
++		 * every non-linear copyout, and refuses a buffer too small for the message proper unless the caller asked
++		 * for the minimal (vector) form, which it truncates. This path used to copy header + trailer whole: a short
++		 * receive without MACH_RCV_LARGE wrote the trailer into the next heap block. */
++		if (size > rcv_size) {
++			if (!minimal && size - trailer_size > rcv_size) {
++				ipc_kmsg_free(kmsg);
++				if (sizep)
++					*sizep = 0;
++				return MACH_RCV_INVALID_DATA;
++			}
++			size = rcv_size;
++		}
+ 		if (option & MACH_RCV_STACK)
+ 			rcv_addr += rcv_size - size;
+-		if (minimal && size > rcv_size)
+-			size = rcv_size;
+ 		if (aux_addr && (minimal || !aux_size)) {
+ 			aux = aux_header;
+ 			aux_size = sizeof(aux_header);
+-- 
+2.43.0
+
