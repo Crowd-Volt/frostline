@@ -74,6 +74,8 @@ canon/darling/normalize_headers.py
 canon/darling/series/
 canon/darling/tests/
 canon/darling/tpidrro-pins/
+# the one TPIDRRO kit-row check that core_public.py, make_kit412.py and labctl overlay apply (#2719)
+canon/darling/tpidrro_rows.py
 canon/docs/ALPHA-KNOWN-ISSUES.md
 canon/docs/ALPHA-QUICKSTART.md
 canon/docs/ALPHA-UPDATE.md
