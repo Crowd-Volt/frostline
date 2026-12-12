@@ -88,10 +88,25 @@ def put(rel, src=None, text=None, mode=0o644):
 def tpidrro_problems(art, darling):
     """D65's TPIDRRO kit row: the kernels in ART must name ART's libsystem_pthread, or mldr never prebinds it and no app
     reaches a first screen (lab 6 12-12). One rule for core_public.py, this recipe and labctl overlay: DARLING/tpidrro_rows.py"""
-    import sys as _sys
-    _sys.path.insert(0, str(darling))
-    import tpidrro_rows
-    return tpidrro_rows.check_dir(art)
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('tpidrro_rows', Path(darling) / 'tpidrro_rows.py')
+    if spec is None or spec.loader is None:
+        raise SystemExit('make_kit: cannot load %s/tpidrro_rows.py' % darling)
+    rows = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rows)
+    return rows.check_dir(art)
+
+
+def darling_tools(env, here):
+    """the folder holding the repository's canon/darling/tpidrro_rows.py: FROSTLINE_DARLING_TOOLS when set, else the
+    repository layout (canon/stack/kit -> canon/darling). The lab tree's stack/ sits in frostline-canon3/, whose darling/ is
+    the Darling source checkout, so the canary's build.sh names its composed checkout's canon/darling (12-12 batch RED)."""
+    from pathlib import Path
+    d = Path(env['FROSTLINE_DARLING_TOOLS']) if env.get('FROSTLINE_DARLING_TOOLS') else Path(here).resolve().parents[2] / 'darling'
+    if not (d / 'tpidrro_rows.py').is_file():
+        raise SystemExit('make_kit: %s has no tpidrro_rows.py: set FROSTLINE_DARLING_TOOLS to the repository\'s canon/darling' % d)
+    return d
 
 
 def apple_sourced(setup):
@@ -500,7 +515,7 @@ core = json.loads((C / 'core/core.json').read_text())
 for rel, art in core['build']['artifacts'].items():
     assert sha(art['path']) == art['sha256']
     put('core/artifacts/' + Path(rel).name, art['path'], mode=0o755 if os.access(art['path'], os.X_OK) else 0o644)
-_rows = tpidrro_problems(STAGE / 'core/artifacts', Path(__file__).resolve().parents[2] / 'darling')
+_rows = tpidrro_problems(STAGE / 'core/artifacts', darling_tools(os.environ, __file__))
 if _rows:
     raise SystemExit('make_kit: ' + '; '.join(_rows))
 put('core/core.template.json', text=json.dumps(portable_core_record(core), indent=2, sort_keys=True) + '\n')

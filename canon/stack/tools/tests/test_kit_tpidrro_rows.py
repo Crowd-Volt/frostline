@@ -79,5 +79,56 @@ class KitTpidrroRows(unittest.TestCase):
             self.assertEqual(problems(art, DARLING), [])
 
 
+class KitFindsTheHelper(unittest.TestCase):
+    """12-12 lab 3 batch RED at build: the lab tree's stack/ sits in frostline-canon3/, whose darling/ is the Darling source
+    checkout, so make_kit412.py found no tpidrro_rows.py. The canary names the composed checkout's canon/darling."""
+
+    def setUp(self) -> None:
+        self.tools = load_function(STACK / "kit/make_kit412.py", "darling_tools")
+
+    def test_the_variable_names_the_folder(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kit-tools-") as d:
+            (Path(d) / "tpidrro_rows.py").write_text("")
+            here = Path(d) / "lab/stack/kit/make_kit412.py"
+            self.assertEqual(self.tools({"FROSTLINE_DARLING_TOOLS": d}, here), Path(d))
+
+    def test_unset_is_the_repository_layout(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kit-tools-") as d:
+            (Path(d) / "canon/darling").mkdir(parents=True)
+            (Path(d) / "canon/darling/tpidrro_rows.py").write_text("")
+            here = Path(d) / "canon/stack/kit/make_kit412.py"
+            self.assertEqual(
+                self.tools({}, here), (Path(d) / "canon/darling").resolve()
+            )
+            self.assertEqual(
+                self.tools({"FROSTLINE_DARLING_TOOLS": ""}, here),
+                (Path(d) / "canon/darling").resolve(),
+            )
+
+    def test_a_folder_without_the_helper_stops_the_kit_naming_the_variable(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="kit-tools-") as d:
+            (Path(d) / "frostline-canon3/darling/src").mkdir(parents=True)
+            here = Path(d) / "frostline-canon3/stack/kit/make_kit412.py"
+            for env in ({}, {"FROSTLINE_DARLING_TOOLS": str(Path(d) / "nowhere")}):
+                with self.assertRaises(SystemExit) as cm:
+                    self.tools(env, here)
+                self.assertIn("FROSTLINE_DARLING_TOOLS", str(cm.exception.code))
+
+    def test_the_canary_build_names_its_checkout_before_any_kit_build(self) -> None:
+        recipe = STACK.parent / "valtools/release-driver/canary/build.sh"
+        if not recipe.is_file():
+            self.skipTest("canon/valtools is not in this copy of the tree")
+        lines = recipe.read_text().splitlines()
+        export = next(
+            i
+            for i, line in enumerate(lines)
+            if line == 'export FROSTLINE_DARLING_TOOLS="$PWD/canon/darling"'
+        )
+        first_kit = next(i for i, line in enumerate(lines) if "/kit/build.sh" in line)
+        self.assertLess(export, first_kit)
+
+
 if __name__ == "__main__":
     unittest.main()
