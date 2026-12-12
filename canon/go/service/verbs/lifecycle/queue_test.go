@@ -140,11 +140,46 @@ func (r recordSessions) Get(context.Context, string) ([]byte, bool, error) {
 type askStopper struct {
 	ports.Stopper
 	asked []ports.StopSpec
+	to    []ports.RunAs
 }
 
-func (a *askStopper) Ask(_ context.Context, _ ports.RunAs, w ports.StopSpec, _ string) (ports.StopAsk, error) {
+func (a *askStopper) Ask(_ context.Context, to ports.RunAs, w ports.StopSpec, _ string) (ports.StopAsk, error) {
 	a.asked = append(a.asked, w)
+	a.to = append(a.to, to)
 	return ports.StopAsk{}, nil
+}
+
+// goneLauncher is a launch whose caller goes away as soon as it starts.
+type goneLauncher struct {
+	gone context.CancelFunc
+	recLauncher
+}
+
+func (l *goneLauncher) Boot(ctx context.Context, t ports.RunAs, s *ports.BootSpec) (ports.Launch, error) {
+	l.gone()
+	return l.recLauncher.Boot(ctx, t, s)
+}
+
+// O1: an `up --device auto --queue` whose caller went away in line stops its launch on the device the launch
+// took, not on "auto", which names no device's record.
+func TestACallerGoneInLineStopsTheDeviceAutoTook(t *testing.T) {
+	t.Parallel()
+	ctx, gone := context.WithCancel(t.Context())
+	defer gone()
+	waiting := map[string]any{"position": 1.0, "box_held": 4.0, "box_slots": 4.0}
+	boot := &goneLauncher{recLauncher: recLauncher{Runtime: &fake.Runtime{}, device: "d3"}, gone: gone}
+	stop := &askStopper{}
+	h := &Up{Runtime: boot, Sessions: recordSessions{doc: map[string]any{"id": "s1", "queue": waiting}}, Slots: &gateStub{}, Stopper: stop}
+	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+	var out strings.Builder
+	c := &service.Request{Device: "auto", Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: queueUpArgs(t, 600)}
+	_, _ = h.Handle(ctx, c) //nolint:errcheck // the caller is gone: only the stop it left behind is checked
+	if len(boot.launch) != 1 || len(stop.to) != 1 {
+		t.Fatalf("launched %d, stops asked %d, want 1 and 1: %s", len(boot.launch), len(stop.to), out.String())
+	}
+	if stop.to[0].Device != "d3" || stop.asked[0].Session != "s1" {
+		t.Errorf("the stop went to device %q, session %q; want d3, s1", stop.to[0].Device, stop.asked[0].Session)
+	}
 }
 
 // The connection is the ticket: an `up --queue` whose caller went away before its launch was granted stops that launch, while it

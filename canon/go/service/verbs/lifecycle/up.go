@@ -388,16 +388,16 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if begun.Device != "" {
 		key = begun.Device
 	}
+	// `auto`, or a plain up whose launch moved to a free device (reserve_launch, L4-0232 c), was the launch's to resolve:
+	// the answer is read, and a stop for a caller gone from the line asked, on the device it took (REVIEW-1799 N1, REV-2495)
+	if (tgt.Device == "auto" || tgt.Device == "") && key != soloKey {
+		tgt.Device = key
+	}
 	running, transient := h.follow(ctx, key, &begun, h.progress(c, args))
 	if ctx.Err() != nil && queued {
 		h.leaveLine(context.WithoutCancel(ctx), tgt, key, begun.Session)
 	}
 	spec.Secrets = nil // the launch has read them
-	// `auto`, or a plain up whose launch moved to a free device (reserve_launch, L4-0232 c), was the launch's to resolve:
-	// the answer is read on the device it took (REVIEW-1799 N1, REV-2495)
-	if (tgt.Device == "auto" || tgt.Device == "") && key != soloKey {
-		tgt.Device = key
-	}
 	finished, err := h.Runtime.Settle(context.WithoutCancel(ctx), tgt, &spec, &begun, ports.Observed{Running: running, Transient: transient})
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
