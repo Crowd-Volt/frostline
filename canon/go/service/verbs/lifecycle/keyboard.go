@@ -110,12 +110,16 @@ func (h Keyboard) Handle(ctx context.Context, c *service.Request) (service.Reply
 // notAvailable is add's refusal of an id the device has not registered: it names the ones it has.
 func notAvailable(id string, available []string) string {
 	if len(available) == 0 {
-		return strconv.Quote(id) + " is not a keyboard on this device: the app it runs has no keyboard extension. A keyboard " +
-			"extension is there when the app that contains it is the one up: frostline up THAT_APP"
+		return strconv.Quote(id) + " is not a keyboard on this device: the apps this session ran have no keyboard extension. " +
+			otherApp
 	}
-	return strconv.Quote(id) + " is not a keyboard on this device. Its keyboards (the up app's keyboard extensions): " +
-		strings.Join(available, ", ")
+	return strconv.Quote(id) + " is not a keyboard on this device. Its keyboards (of the apps this session ran): " +
+		strings.Join(available, ", ") + ". " + otherApp
 }
+
+// otherApp is how a keyboard of another app gets on the device: the device registers the keyboards of each app it runs.
+const otherApp = "For another app's keyboard, in a session started with up --dev: frostline relaunch --app THAT_APP, " +
+	"device keyboard add ID, then relaunch --app back to the app under test"
 
 // deviceTool runs one of the device's own tools (argv[0] and its words) in the up device's launch tree, as `device spawn` does,
 // and answers what it printed and its exit status.
@@ -157,7 +161,7 @@ func (h Keyboard) keyboardReply(c *service.Request, started time.Time, change, i
 	case change == "add":
 		res["next"] = "tap a text field: the keyboard's globe key (Next keyboard) switches to it, and its keys are in frostline look"
 	case change == "list" && len(available) == 0:
-		res["next"] = "the up app has no keyboard extension; up the app that contains the keyboard"
+		res["next"] = otherApp
 	}
 	return h.reply(c, "device keyboard", started, res, func(status.Marks) []string { return keyboardLines(change, id, enabled, available) })
 }
@@ -174,7 +178,7 @@ func keyboardLines(change, id string, enabled, available []string) []string {
 	lines = append(lines, "Enabled on this device: "+strings.Join(enabled, ", "))
 	if change == "list" {
 		if len(available) == 0 {
-			lines = append(lines, "The up app has no keyboard extension.")
+			lines = append(lines, "The apps this session ran have no keyboard extension. "+otherApp+".")
 		} else {
 			lines = append(lines, "Keyboards to add: "+strings.Join(available, ", "))
 		}

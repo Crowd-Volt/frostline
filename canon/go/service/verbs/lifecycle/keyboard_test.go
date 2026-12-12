@@ -15,7 +15,7 @@ import (
 // keyboardDevice is a device's global keyboard preferences, as its `defaults` and `notifyutil` see them.
 type keyboardDevice struct {
 	list     []string
-	plugins  []string // what pluginkit has registered: the up app's keyboard extensions
+	plugins  []string // what pluginkit has registered: the keyboard extensions of the apps the session ran
 	posted   []string
 	argvs    [][]string
 	set      bool
@@ -141,8 +141,8 @@ func TestKeyboardAddRefusesAnIDThatIsNotAnInstalledKeyboard(t *testing.T) {
 		want    string
 		plugins []string
 	}{
-		{"Its keyboards (the up app's keyboard extensions): dev.frostline.typelab.keyboard", []string{typelabKeyboard}},
-		{"frostline up THAT_APP", nil},
+		{"Its keyboards (of the apps this session ran): dev.frostline.typelab.keyboard. For another app's keyboard", []string{typelabKeyboard}},
+		{"have no keyboard extension. For another app's keyboard, in a session started with up --dev: frostline relaunch --app THAT_APP", nil},
 	} {
 		dev := &keyboardDevice{plugins: tc.plugins}
 		s := keyboardStage(t, dev)

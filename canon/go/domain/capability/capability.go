@@ -83,9 +83,10 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "keyboard", Title: "System keyboard", Status: Supported, Services: []string{"com.apple.TextInput.kbd"},
 		Off: []string{"nokbd", "noservices"}},
 	{Name: "keyboard-extensions", Title: "Third-party keyboards", Status: Supported,
-		Detail: "frostline device keyboard add enables a keyboard extension of the up app on the running device, and the globe " +
-			"key switches to it; the device has the up app's keyboards only",
-		Next: "frostline device keyboard list names the up app's keyboards"},
+		Detail: "frostline device keyboard add enables a keyboard extension of an app this session ran, and the globe key " +
+			"switches to it. A separate keyboard app: up the app under test with --dev, relaunch --app the keyboard app, add " +
+			"its keyboard, relaunch --app back",
+		Next: "frostline device keyboard list names the keyboards there are"},
 	{Name: "keychain", Title: "Keychain", Status: Supported, Services: []string{"com.apple.securityd"}, Off: []string{"nosecd"},
 		Detail: "kept with the app's data; up --clear-state erases it unless --keep-keychain"},
 	{Name: "live-activities", Title: "Live Activities (ActivityKit)", Status: Supported,

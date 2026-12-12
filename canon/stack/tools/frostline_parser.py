@@ -339,7 +339,7 @@ def build_parser(
         CU.catalog_parser(
             group,
             "device keyboard",
-            "enable or disable a third-party keyboard (a keyboard extension of the up app), or list them",
+            "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them",
         )
         group.add_parser(
             "shake",

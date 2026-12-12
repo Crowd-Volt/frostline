@@ -66,8 +66,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **No camera.**
 - **No photo library or contacts seeding.** `frostline state push` puts photos, videos, `.vcf` files and other files where
   the app can import them (`frostline help media`, on the box).
-- **A third-party keyboard types in the app that contains it** (`frostline device keyboard add` while that app is up); the
-  device has the up app's keyboard extensions only.
+- **A third-party keyboard is one of an app the session ran** (`frostline device keyboard add`). A separate keyboard
+  app: `up` the app under test with `--dev`, `relaunch --app` the keyboard app, add its keyboard, `relaunch --app` back.
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre) need `clang-19`, `llvm-19` and
   `llvm-19-dev` on the box. The installer adds them in the background; `frostline doctor` says whether they work.
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
