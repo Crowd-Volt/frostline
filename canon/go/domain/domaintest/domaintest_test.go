@@ -46,6 +46,21 @@ func TestNoneStartedFailsOnlyWhenTheTestLeavesAGoroutine(t *testing.T) {
 		t.Fatalf("a goroutine that ended during the test was a finding: %v", f.errors)
 	}
 
+	// a goroutine the test's own calls started and that ends just after the test returns: the count settles
+	if !raceDetector {
+		f = &fakeTB{}
+		NoneStarted(f)
+		ending := make(chan struct{})
+		go func() { <-ending; time.Sleep(50 * time.Millisecond) }()
+		close(ending)
+		f.end()
+		if len(f.errors) != 0 {
+			t.Fatalf("a goroutine that ended while the count settled was a finding: %v", f.errors)
+		}
+	}
+
+	defer func(was time.Duration) { noneStartedWithin = was }(noneStartedWithin)
+	noneStartedWithin = 100 * time.Millisecond
 	started := make(chan struct{})
 	stop := make(chan struct{})
 	defer close(stop)

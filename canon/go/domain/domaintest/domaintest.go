@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"runtime"
 	"testing"
+	"time"
 
 	"frostline/domain/model"
 	"frostline/domain/settle"
@@ -99,8 +100,10 @@ func Rand(seed uint64) *rand.Rand {
 
 // NoneStarted fails t if the test ends with more goroutines than it began with. A test the Go gate runs without the race
 // detector (canon/go/tools/check.py NORACE_TESTS) calls it first: one that starts goroutines belongs in the race run.
-// Under -race (a release check runs every test there) it checks nothing: the test is in the race run. Fewer at the end is
-// no finding either: a goroutine an earlier test left behind may exit meanwhile (4 at the start, 3 at the end, 12-12).
+// Under -race (a release check runs every test there) it checks nothing: the test is in the race run. The count is read until
+// it settles, up to noneStartedWithin: a goroutine the test's own calls end just after they return is gone by then (2 at the
+// start, 3 at the one moment the check looked, 12-12), and fewer is no finding either: a goroutine an earlier test left
+// behind may exit meanwhile (4 at the start, 3 at the end, 12-12).
 func NoneStarted(t testing.TB) {
 	t.Helper()
 	if raceDetector {
@@ -108,8 +111,18 @@ func NoneStarted(t testing.TB) {
 	}
 	before := runtime.NumGoroutine()
 	t.Cleanup(func() {
-		if after := runtime.NumGoroutine(); after > before {
-			t.Errorf("%d goroutines at the start, %d at the end: this test starts goroutines, so it belongs in the race run", before, after)
+		const step = 5 * time.Millisecond
+		after := runtime.NumGoroutine()
+		for waited := time.Duration(0); after > before && waited < noneStartedWithin; after = runtime.NumGoroutine() {
+			time.Sleep(step)
+			waited += step
+		}
+		if after > before {
+			t.Errorf("%d goroutines at the start, still %d %v after the end: this test starts goroutines, so it belongs in the race run",
+				before, after, noneStartedWithin)
 		}
 	})
 }
+
+// noneStartedWithin is how long NoneStarted waits for the count to settle.
+var noneStartedWithin = 2 * time.Second //nolint:gochecknoglobals // the domaintest test shortens it
