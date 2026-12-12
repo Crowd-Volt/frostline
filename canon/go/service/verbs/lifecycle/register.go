@@ -82,7 +82,9 @@ type Deps struct {
 	Files ports.AppFiles
 	// Saved is the saved app data and the snapshots of it (data, snapshot).
 	Saved ports.SavedData
-	Push  PushBudget
+	// AfterUp is what follows a launch's answer (nil: nothing).
+	AfterUp ports.AfterLaunch
+	Push    PushBudget
 	// Lent is where up and down are made available to the verbs that run them as part of their own work.
 	Lent   *service.Lent
 	Host   *RuntimeReads
@@ -129,7 +131,7 @@ func (d *Deps) Family() service.Family {
 	down.Reads = reads
 	d.stats = &Stats{Reads: reads}
 	down.ups = &launches{}
-	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, Reads: reads}
+	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")

@@ -340,3 +340,49 @@ func TestTheWaitEndsWhenTheRecordSaysReadyAndNotLater(t *testing.T) {
 		t.Fatalf("the record was read %d times: a wait on events reads when something changed", reads)
 	}
 }
+
+type afterUps struct{ as []ports.RunAs }
+
+func (a *afterUps) AfterUp(_ context.Context, as ports.RunAs) { a.as = append(a.as, as) }
+
+func TestALaunchThatAnsweredOkStartsWhatFollowsItAndARefusalStartsNothing(t *testing.T) {
+	t.Parallel()
+	// go-port-lifecycle round 10: the records' retention pass is the core's to start after a launch's answer, never the launch's
+	reply := ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`), "session": json.RawMessage(`"s1"`),
+		"device": json.RawMessage(`"d1"`)}
+	after := &afterUps{}
+	h := &Up{Sessions: emptySessions{}, After: after, Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: reply}}}
+	c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t),
+		Env: map[string]string{"HOME": "/home/u"}}
+	if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if len(after.as) != 1 || after.as[0].Env["HOME"] != "/home/u" {
+		t.Fatalf("after an ok launch: %+v", after.as)
+	}
+	tUp := float64(time.Now().UnixNano()) / 1e9 // the launch the core follows to its record's ready, then settles
+	sessions := &changingSessions{doc: fmt.Sprintf(`{"id":"s","state":"ready","t_up":%f,"supervisor_pid":%d,"supervisor_t":%f}`, tUp, os.Getpid(), tUp),
+		changed: make(chan struct{})}
+	followed := &afterUps{}
+	h = &Up{Sessions: sessions, After: followed, Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Session: "s", WaitS: 5}, finish: reply}}
+	h.Now = time.Now
+	h.Judge = func() service.Judge {
+		return service.Judge{Runs: func(pid int, _ uint64) bool { return pid == os.Getpid() }, Now: time.Now()}
+	}
+	c = &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t), Env: c.Env}
+	if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if len(followed.as) != 1 {
+		t.Fatalf("after a followed launch: %+v", followed.as)
+	}
+	refused := &afterUps{}
+	h = &Up{After: refused, Runtime: &launcherStub{Runtime: &fake.Runtime{}, err: stepErr("busy", "Demo is already running on this device.", nil)}}
+	c = &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t)}
+	if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 4 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if len(refused.as) != 0 {
+		t.Fatalf("a refused launch started %+v", refused.as)
+	}
+}

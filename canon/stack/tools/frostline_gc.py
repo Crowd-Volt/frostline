@@ -30,6 +30,7 @@ import sys
 import time
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
+from typing import Any
 
 ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # demoapp-launch/r/20261031T113315Z-9c74: no lab may delete it
 PIN_FILES = ('PINNED', 'KEEP', '.pin')
@@ -639,41 +640,116 @@ def trim_spills(launch_r: str | os.PathLike | list, pin_names: set, live: list, 
     return out
 
 
-def _cap_items(runs_dir: str | os.PathLike, launch_list: list, protected: set, pin_names: set, max_bytes: int, keep: int, now: float,
-               skip: set, budget_s: float, clock: Callable[[], float], status: dict | None = None) -> list[dict]:
+INDEX_FILE = 'gc-index.json'   # STATE/gc-index.json: each record's facts as measured (auto() writes it under its lock)
+INDEX_REMEASURE_S, INDEX_REFRESH = 3600.0, 64   # a record that may still be written is measured again after an hour, 64 a pass
+
+
+def _record_rows(state_dir: Path, roots: list, now: float) -> tuple[list[dict], int]:
+    """the facts of every record in ROOTS [(kind, root)] (last_change, _entry_change, _finished; bytes once _cap_items needed them),
+    measured again only for a new record, a folder whose inode or ctime moved (an entry added, removed or renamed, a pin, gc's own
+    changes) and the INDEX_REFRESH oldest measurements of records that may still be written. Round 9 (MEASURED, lab 6: 2315 records,
+    ~233 files each): every pass stat'ed every file three times, 757k stats, 4.3 s warm; now a stat per record. The facts only lag
+    behind a writer, and only nominate: work() checks a record again (_still_due). -> (rows, how many it measured)"""
+    try:
+        old = json.loads((state_dir / INDEX_FILE).read_text())['records']
+    except (OSError, ValueError, KeyError, TypeError):
+        old = {}
+    rows: list[dict[str, Any]] = []
+    for kind, root in roots:
+        with contextlib.suppress(OSError):
+            real = os.path.realpath(root)
+            for e in os.scandir(root):
+                if not e.name.startswith('.') and e.is_dir(follow_symlinks=False):
+                    st, f = e.stat(follow_symlinks=False), old.get(e.path) if isinstance(old, dict) else None
+                    row = {'kind': kind, 'root': str(root), 'path': e.path, 'real': os.path.join(real, e.name), 'ident': [st.st_ino, st.st_ctime_ns]}
+                    if isinstance(f, dict) and f.get('ident') == row['ident']:
+                        row.update((k, v) for k, v in f.items() if k != 'ident' and v is not None)
+                    rows.append(row)
+    stale = sorted((r for r in rows if 'at' in r and not r['fin'] and r['at'] - r['entry'] < SPILL_STALE_H * 3600
+                    and now - r['at'] >= INDEX_REMEASURE_S), key=lambda r: r['at'])[:INDEX_REFRESH]
+    todo = [r for r in rows if 'at' not in r] + stale
+    for r in todo:
+        r.pop('bytes', None)
+        with contextlib.suppress(OSError):
+            entry, st = _entry_change(Path(r['path'])), os.stat(r['path'], follow_symlinks=False)
+            r.update(ident=[st.st_ino, st.st_ctime_ns], last=max(st.st_mtime, entry), entry=entry, fin=_finished(r['path']), at=now)
+    measured = {r['path'] for r in todo}
+    for r in rows:   # a runner's lock frees with no change to its record (`down` kills it, #2277): one unfinished is read every pass
+        if 'at' in r and r['path'] not in measured and not r['fin'] and now - r['entry'] < SPILL_STALE_H * 3600:
+            r['fin'] = _finished(r['path'])
+    return [r for r in rows if 'at' in r], len(todo)
+
+
+def _locked(row: dict, protected: frozenset, pin_names: set) -> bool:
+    """pinned or in use (a record is a direct, non-link child of its root: its real path is the root's and its name)"""
+    return is_pinned(row['path'], pin_names) or row['path'] in protected or row['real'] in protected
+
+
+def _item(r: dict, now: float, min_age_h: float, after: float | None, **more: object) -> dict:
+    """a removal the facts nominate, with what _still_due checks on the spot: its minimum age, and the newest time it may have and
+    still be past the newest KEEP (AFTER)"""
+    return {'kind': r['kind'], 'name': os.path.basename(r['path']), 'path': r['path'], 'age_h': round((now - r['last']) / 3600.0, 1),
+            'bytes': r.get('bytes'), 'min_age_h': min_age_h, 'after': after, **more}
+
+
+def _age_items(rows: list[dict], protected: frozenset, pin_names: set, older_than_h: float, keep: int, now: float) -> list[dict]:
+    """plan()'s age rule over the facts: per folder, past the newest KEEP neither pinned nor in use, the records not changed for
+    OLDER_THAN_H hours (never under MIN_AGE_H)"""
+    older_than_h, items, spared = max(float(older_than_h), MIN_AGE_H), [], {}
+    for r in sorted(rows, key=lambda r: -r['last']):
+        if _locked(r, protected, pin_names):
+            continue
+        n, after = spared.get(r['root'], (0, None))
+        if n < keep:
+            spared[r['root']] = (n + 1, r['last'])
+        elif (now - r['last']) / 3600.0 >= older_than_h:
+            items.append(_item(r, now, older_than_h, after))
+    return items
+
+
+def _cap_items(rows: list[dict], protected: frozenset, pin_names: set, max_bytes: int, keep: int, now: float, t_end: float,
+               clock: Callable[[], float], status: dict | None = None) -> list[dict]:
     """records beyond a size bound, oldest first: walk every record newest first adding up its bytes on disk; once the sum would pass
     MAX_BYTES, every older record that is not pinned, in use, among the newest KEEP or under 15 minutes old is an item. Pinned and
-    in-use records count toward the sum and are never items. Stops measuring after BUDGET_S (the next pass goes on) and then sets
-    STATUS['incomplete'] (the bound was not checked)."""
-    rows = []
-    for kind, root in [('run', runs_dir)] + [('launch', r) for r in launch_list]:
-        for p in _children(root):
-            try:
-                rows.append((last_change(p), kind, p))
-            except OSError:
-                continue
-    rows.sort(key=lambda x: x[0], reverse=True)
-    total, spared, over, items, t_end = 0, 0, False, [], clock() + budget_s
-    for mt, kind, p in rows:
-        locked = is_pinned(p, pin_names) or str(p) in protected or str(p.resolve()) in protected
-        age_h = (now - mt) / 3600.0
-        if over:
-            if not locked and age_h >= MIN_AGE_H and str(p) not in skip:
-                items.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round(age_h, 1), 'bytes': None, 'by': 'size'})
-            continue
-        if clock() >= t_end:
-            if status is not None:
-                status['incomplete'] = True
-            break
-        size, _ = tree_bytes(p)
-        if total + size > max_bytes and not locked and spared >= keep:
+    in-use records count toward the sum and are never items. A size the facts lack is measured (and kept); measuring stops at T_END
+    (the next pass goes on) and then sets STATUS['incomplete'] (the bound was not checked)."""
+    total, spared, over, items, after = 0, 0, False, [], None
+    for r in sorted(rows, key=lambda r: -r['last']):
+        if not over and r.get('bytes') is None:
+            if clock() >= t_end:
+                if status is not None:
+                    status['incomplete'] = True
+                break
+            r['bytes'] = tree_bytes(r['path'])[0]
+        locked = _locked(r, protected, pin_names)
+        if over or (total + r['bytes'] > max_bytes and not locked and spared >= keep):
             over = True
-            if age_h >= MIN_AGE_H and str(p) not in skip:
-                items.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round(age_h, 1), 'bytes': size, 'by': 'size'})
+            if not locked and (now - r['last']) / 3600.0 >= MIN_AGE_H:
+                items.append(_item(r, now, MIN_AGE_H, after, by='size'))
             continue
-        total += size
-        spared += 0 if locked else 1
+        total += r['bytes']
+        if not locked:
+            spared, after = spared + 1, r['last']
     return items
+
+
+def _write_json(path: Path, obj: object) -> None:
+    """OBJ as PATH's whole content, atomically (a temporary beside it, then a rename); a failure leaves the old one"""
+    with contextlib.suppress(OSError):
+        tmp = path.with_name(path.name + '.tmp')
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'w') as f:
+            json.dump(obj, f, separators=(',', ':'))
+        os.replace(tmp, path)
+
+
+def _still_due(it: dict, now: float) -> bool:
+    """a nominated record, checked again before it goes (a fact only lags: a stale time is older, a size smaller, a finish false):
+    still past its age rule, still past the newest KEEP, and for a launch record no runner that may be alive"""
+    with contextlib.suppress(OSError):
+        last = last_change(Path(it['path']))
+        return ((now - last) / 3600.0 >= it['min_age_h'] and (it['after'] is None or last <= it['after'])
+                and not (it['kind'] == 'launch' and _running(Path(it['path']), now)))
+    return False
 
 
 def open_session_devices(state_dir: str | os.PathLike) -> set:
@@ -747,6 +823,15 @@ def auto_settings(env: Mapping[str, str] | None = None) -> dict:
             'older_than_h': num('FROSTLINE_RUNS_MAX_AGE_H', AUTO_OLDER_THAN_H), 'keep': AUTO_KEEP_NEWEST, 'every_s': AUTO_EVERY_S}
 
 
+def _stamp(state_dir: Path) -> tuple[float, bool]:
+    """(when the last pass ran, whether it left work)"""
+    try:
+        stamp = json.loads((state_dir / AUTO_STAMP).read_text())
+        return float(stamp.get('t') or 0), bool(stamp.get('more'))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0.0, False
+
+
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
          pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
          clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = ()) -> dict:
@@ -768,12 +853,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return {'ran': False, 'skipped': 'another pass is running'}
-        more = False
-        try:
-            stamp = json.loads((state_dir / AUTO_STAMP).read_text())
-            last, more = float(stamp.get('t') or 0), bool(stamp.get('more'))
-        except (OSError, ValueError, AttributeError, TypeError):
-            last = 0.0
+        last, more = _stamp(state_dir)
         wait = AUTO_MORE_EVERY_S if more else cfg['every_s']   # a pass that left work behind is followed by one soon
         if not force and 0 <= now - last < wait:
             return {'ran': False, 'skipped': f'ran {int(now - last)} s ago'}
@@ -782,44 +862,58 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
         launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
         out: dict = {'ran': True,
                      'rule': {'older_than_h': cfg['older_than_h'], 'keep': cfg['keep'], 'max_gb': round(cfg['max_bytes'] / 1e9, 2)}}
+        rows = []
         try:
+            rows, measured = _record_rows(state_dir, [('run', runs_dir)] + [('launch', r) for r in launch_list], now)
+            out['records'] = {'count': len(rows), 'measured': measured}
+            by_path = {r['path']: r for r in rows}
+
+            def forget(path: str) -> None:   # a record gc changed or removed: measured again next pass, out of this one's sums
+                by_path.get(path, {}).pop('at', None)
+
             out['spills'] = trim_spills(launch_list, pin_names, live, now, t_end, clock)
-            # a launch record whose runner may still be alive is in use, whatever the sessions say
-            held = [str(p) for r in launch_list for p in _children(r) if _running(p, now)]
+            for x in out['spills']:
+                forget(os.path.dirname(x['path']))
+            held = [r['path'] for r in rows if r['kind'] == 'launch' and not r['fin'] and now - r['entry'] < SPILL_STALE_H * 3600]   # _running
             protected = _real([*protected, *held])
             out['running_records'] = len(held)
             done, refused, deferred = [], [], 0
 
             def work(items: list[dict]) -> int:
                 """remove ITEMS oldest first until T_END (a few attempts per pass whatever the budget, so a slow disk still makes progress, and no
-                more than a few when every one is refused); -> how many wait"""
+                more than a few when every one is refused), each checked again on its record first (_still_due); -> how many wait"""
                 items.sort(key=lambda it: -it['age_h'])
                 for n, it in enumerate(items):
                     if (done or out['spills'] or n >= WORK_MIN_ATTEMPTS) and clock() >= t_end:
                         return len(items) - n
+                    if not _still_due(it, now):
+                        forget(it['path'])
+                        continue
                     if it.get('bytes') is None:
                         it['bytes'] = tree_bytes(it['path'])[0]
                     d, r = remove([it], runs_dir, launch_list, pin_names, protected)
                     done.extend(d)
                     refused.extend(r)
+                    forget(it['path'])
                 return 0
 
             if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
-                deferred += work(plan(runs_dir, launch_list, protected, pin_names, cfg['older_than_h'], cfg['keep'], now,
-                                      sizes=False)['remove'])
+                deferred += work(_age_items([r for r in rows if 'at' in r], protected, pin_names, cfg['older_than_h'], cfg['keep'], now))
             sdata = reclaim_session_data(appdata_root, {*live_devices, *open_session_devices(state_dir)}, SESSION_DATA_IDLE_H, now, t_end,
                                          clock, pin_names) if appdata_root else {}
             deferred += sdata.get('deferred', 0)
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
-                deferred += work(_cap_items(runs_dir, launch_list, protected, pin_names, cfg['max_bytes'], cfg['keep'], now,
-                                            set(), max(0.0, t_end - clock()), clock, cap_status))
+                deferred += work(_cap_items([r for r in rows if 'at' in r], protected, pin_names, cfg['max_bytes'], cfg['keep'], now, t_end,
+                                            clock, cap_status))
             elif cfg['max_bytes'] > 0:
                 cap_status['incomplete'] = True   # no time left to look at the size bound
             if cap_status.get('incomplete'):
                 out['cap_incomplete'] = True   # the size bound was not checked this pass (the age bound still holds)
             trim_status: dict = {}   # after the deletions: only what survives them is cut, and the deletions get the budget first
             out['stderr_trimmed'] = trim_stderr(launch_list, pin_names, protected | _real(live), now, t_end, clock, status=trim_status)
+            for x in out['stderr_trimmed']:
+                forget(os.path.dirname(x['path']))
             if trim_status.get('deferred'):
                 out['stderr_deferred'] = True
                 if out['stderr_trimmed']:
@@ -835,14 +929,11 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
                        + sum(x['bytes'] for x in out.get('stderr_trimmed', [])))
         except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
             out['error'] = repr(e)[:300]
-        try:
-            tmp = state_dir / (AUTO_STAMP + '.tmp')
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'w') as f:
-                json.dump({'t': now, 'more': more, 'cap_incomplete': bool(out.get('cap_incomplete')), 'last': {k: v for k, v in out.items() if k != 'removed'}}, f)
-            os.replace(tmp, state_dir / AUTO_STAMP)
-        except OSError:
-            pass
+        if rows:   # what was measured, less what this pass removed or changed
+            _write_json(state_dir / INDEX_FILE, {'records': {r['path']: {k: r.get(k) for k in ('ident', 'last', 'entry', 'fin', 'bytes', 'at')}
+                                                             for r in rows if 'at' in r}})
+        _write_json(state_dir / AUTO_STAMP, {'t': now, 'more': more, 'cap_incomplete': bool(out.get('cap_incomplete')),
+                                             'last': {k: v for k, v in out.items() if k != 'removed'}})
         return out
     finally:
         os.close(lock)

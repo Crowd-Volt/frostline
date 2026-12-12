@@ -10723,6 +10723,20 @@
      "metavar": null,
      "const": true,
      "reach": "none"
+    },
+    {
+     "name": "retention",
+     "flags": ["--retention"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": true,
+     "reach": "none"
     }
    ],
    "cli": {
@@ -10735,7 +10749,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3]}
     ],
     "mutex": []
    }

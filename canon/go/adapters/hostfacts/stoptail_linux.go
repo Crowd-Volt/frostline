@@ -75,7 +75,7 @@ func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, re
 		return
 	}
 	if s.Jobs != nil { // lab 4 L4-0122 + round 8: an order-record pass that left apps pending starts again, the retention pass runs
-		s.afterDown(ctx, as)
+		s.StartJob(ctx, as, ports.JobAfterDown)
 	}
 	if !w.NoRefill { // lab 3 v197: the warm pool boots this device's next standby
 		if pool := s.requestRefill(ctx, as, rec, in.OK, in.PoolEpoch); pool != nil {
@@ -586,17 +586,26 @@ func (s *Stopper) warmKitID() string {
 	return hex.EncodeToString(h.Sum(nil))[:20]
 }
 
-// afterDown starts the job that follows a clean stop (ports.JobAfterDown), one at a time: while one runs, a second would find the
-// same work, so it is skipped (the next clean stop asks again). The start is a task of the core's drain (Background): a stop of the
-// core waits for a start in flight, bounded by jobStartTimeout, never for the job, and starts none once it is stopping.
-func (s *Stopper) afterDown(ctx context.Context, as ports.RunAs) {
+// AfterUp implements ports.AfterLaunch: the records' retention pass, when its stamp says one is due (retentionDue). It needs no
+// device: the job runs as the caller, with the caller's environment.
+func (s *Stopper) AfterUp(ctx context.Context, as ports.RunAs) {
+	if s.Jobs != nil && retentionDue(s.State, as.Env, s.now()) {
+		s.StartJob(ctx, ports.RunAs{Env: as.Env}, ports.JobRetention)
+	}
+}
+
+// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, or a due retention pass, ports.JobRetention), one
+// at a time: while one runs, a second would find the same work (both run the retention pass), so it is skipped (the next stop or
+// launch asks again). The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
+// bounded by jobStartTimeout, never for the job, and starts none once it is stopping.
+func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
 	if !s.kicking.CompareAndSwap(false, true) {
 		return
 	}
 	start := func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobStartTimeout)
 		defer cancel()
-		started, err := s.Jobs.Start(sctx, as, ports.JobAfterDown)
+		started, err := s.Jobs.Start(sctx, as, job)
 		if err != nil || started.Exited == nil {
 			s.kicking.Store(false)
 			return

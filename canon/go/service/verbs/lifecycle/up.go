@@ -40,6 +40,8 @@ type Up struct {
 	Saved ports.SavedData
 	// Stopper is down's: an `up --queue` whose caller went away while its launch waited in line asks that launch to stop (nil: none).
 	Stopper ports.Stopper
+	// After is what follows a launch's answer: the records' retention pass when one is due (nil: nothing, the lab route).
+	After ports.AfterLaunch
 	Reads
 }
 
@@ -378,6 +380,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
 		} else if ok, _ := answer["ok"].(bool); ok {
 			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
+			h.afterLaunch(ctx, tgt)
 		}
 		return h.answerUp(c, started, h.withPressure(ctx, answer))
 	}
@@ -410,6 +413,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	answer := saved.tell(plain(finished))
 	if ok, _ := answer["ok"].(bool); ok {
 		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
+		h.afterLaunch(ctx, tgt)
 	}
 	return h.answerUp(c, started, h.withPressure(ctx, answer))
 }
@@ -428,6 +432,14 @@ func (h *Up) leaveLine(ctx context.Context, tgt ports.RunAs, key, session string
 	}
 	why := "the up that waited in line for a device slot ended"
 	_, _ = h.Stopper.Ask(ctx, tgt, ports.StopSpec{Session: session, Why: why}, session) //nolint:errcheck // best effort: the bound ends it anyway
+}
+
+// afterLaunch is what follows a launch that answered ok: the records' retention pass, never on the launch's path (go-port-lifecycle
+// round 10: up to 5 s of a launch's preflight before).
+func (h *Up) afterLaunch(ctx context.Context, as ports.RunAs) {
+	if h.After != nil {
+		h.After.AfterUp(ctx, as)
+	}
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.

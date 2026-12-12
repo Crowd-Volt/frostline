@@ -46,7 +46,9 @@ class AfterDownTests(unittest.TestCase):
             mock.patch.object(core, "_cache_reorder_kick", order),
             mock.patch.object(core, "auto_gc", retention),
         ):
-            out = core.cmd_cache_kick(argparse.Namespace(app=None, after_down=True))
+            out = core.cmd_cache_kick(
+                argparse.Namespace(app=None, after_down=True, retention=False)
+            )
         return out, order, retention
 
     def test_the_job_runs_the_retention_pass_after_the_order_kick(self) -> None:
@@ -65,7 +67,9 @@ class AfterDownTests(unittest.TestCase):
                 side_effect=lambda: calls.append("retention") or {"ran": True},
             ),
         ):
-            out = core.cmd_cache_kick(argparse.Namespace(app=None, after_down=True))
+            out = core.cmd_cache_kick(
+                argparse.Namespace(app=None, after_down=True, retention=False)
+            )
         self.assertEqual(calls, ["order", "retention"])
         self.assertEqual(
             out,
@@ -102,7 +106,9 @@ class AfterDownTests(unittest.TestCase):
                 self.subTest(app=app, after=after),
                 self.assertRaises(core.Fail) as raised,
             ):
-                core.cmd_cache_kick(argparse.Namespace(app=app, after_down=after))
+                core.cmd_cache_kick(
+                    argparse.Namespace(app=app, after_down=after, retention=False)
+                )
             self.assertEqual(raised.exception.kind, "usage")
 
     def test_every_caller_kicks_an_app_through_one_function(self) -> None:
@@ -125,11 +131,36 @@ class AfterDownTests(unittest.TestCase):
             )
             self.assertEqual(
                 core.cmd_cache_kick(
-                    argparse.Namespace(app="/apps/Demo.app", after_down=False)
+                    argparse.Namespace(
+                        app="/apps/Demo.app", after_down=False, retention=False
+                    )
                 )["shared_cache"],
                 {"state": "building"},
             )
         self.assertEqual(spawn.call_args.args[:2], ("/apps/Demo.app", "v1"))
+
+    def test_retention_alone_runs_the_pass(self) -> None:
+        """go-port-lifecycle round 10: the pass the core starts after a launch (ports.JobRetention) runs alone, no order kick"""
+        import frostline_core as core
+
+        kick, retention = mock.Mock(), mock.Mock(return_value={"ran": True})
+        with (
+            mock.patch.object(core, "_cache_reorder_kick", kick),
+            mock.patch.object(core, "auto_gc", retention),
+        ):
+            out = core.cmd_cache_kick(
+                argparse.Namespace(app=None, after_down=False, retention=True)
+            )
+        self.assertEqual(out, {"ok": True, "retention": {"ran": True}})
+        kick.assert_not_called()
+        for a in (("/apps/Demo.app", False, True), (None, True, True)):
+            with self.subTest(a=a), self.assertRaises(core.Fail):
+                core.cmd_cache_kick(
+                    argparse.Namespace(app=a[0], after_down=a[1], retention=a[2])
+                )
+        self.assertTrue(
+            core.parser().parse_args(["_cache-kick", "--retention"]).retention
+        )
 
     def test_the_parser_takes_the_job_words(self) -> None:
         import frostline_core as core

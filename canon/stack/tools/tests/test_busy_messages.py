@@ -144,7 +144,7 @@ class BackgroundBuildStarting(_Box):
             return io.BytesIO(b'mldr\n') if path == comm else real_open(path, mode)
 
         with mock.patch.object(F, 'DEVICE', None), mock.patch.object(F, 'INSTALLED', True), \
-                mock.patch.object(F, 'auto_gc'), mock.patch.object(F.FC, 'min_free_gb', lambda cfg: 0), \
+                mock.patch.object(F.FC, 'min_free_gb', lambda cfg: 0), \
                 mock.patch.object(F.os, 'listdir', lambda path: [str(p.pid)] if path == '/proc' else listdir(path)), \
                 mock.patch.object(F, 'open', opened, create=True), \
                 mock.patch.object(F.os, 'getuid', return_value=os.getuid() if uid is None else uid), \

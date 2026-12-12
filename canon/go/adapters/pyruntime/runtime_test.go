@@ -91,6 +91,8 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobAfterDown) }},
 		{name: "a stop's job on a device", as: ports.RunAs{Device: "alice", Solo: true}, want: "--device alice _cache-kick --after-down",
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobAfterDown) }},
+		{name: "a launch's retention pass", as: ports.RunAs{}, want: "_cache-kick --retention",
+			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobRetention) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := &recorder{}

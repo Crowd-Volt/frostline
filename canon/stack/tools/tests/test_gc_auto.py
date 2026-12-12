@@ -8,6 +8,8 @@ Run: python3 -m unittest canon/stack/tools/tests/test_gc_auto.py"""
 import itertools
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -394,13 +396,14 @@ class RunnerLock(Box):
             os.utime(x, (t, t), follow_symlinks=False)
         return child
 
-    def bounded(self) -> dict:
+    def bounded(self, force: bool = False) -> dict:
         with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
             return self.auto(
                 env={
                     "FROSTLINE_RUNS_MAX_GB": "0.000001",
                     "FROSTLINE_RUNS_MAX_AGE_H": "2",
-                }
+                },
+                force=force,
             )
 
     def test_a_live_runners_record_is_held_whatever_its_result_says(self) -> None:
@@ -423,6 +426,21 @@ class RunnerLock(Box):
         self.assertFalse(GC._running(d, self.now))
         self.assertTrue(GC._finished(d))
         self.bounded()
+        self.assertFalse(d.exists())
+
+    def test_a_runner_killed_after_a_pass_is_finished_at_the_next(self) -> None:
+        """the facts index measured it while its runner lived; the kill changes nothing in the record, so the index reads its
+        lock again rather than keep the fact for an hour"""
+        d = self.record(self.lr, "killed-later", 5, size=MIB, finished=False)
+        child = self.runner(d)
+        out = self.bounded()
+        self.assertTrue(d.exists())
+        self.assertEqual(out["running_records"], 1)
+        child.kill()
+        child.wait()
+        self.now += 60
+        out = self.bounded(force=True)
+        self.assertEqual(out["running_records"], 0)
         self.assertFalse(d.exists())
 
     def test_a_record_from_before_the_lock_keeps_the_finished_rule(self) -> None:
@@ -1240,14 +1258,399 @@ class Pass(Box):
         self.assertTrue((self.lr / "old").exists())
 
 
-class Wiring(unittest.TestCase):
-    """Guard: the default install path runs the pass at launch and after a clean stop's answer (never on the stop's path), and never
-    fails either over housekeeping."""
+class Index(Box):
+    """go-port-lifecycle round 9 (MEASURED, lab 6): a pass stat'ed every file directly in every record three times (the age rule,
+    the held list, the size rule) and walked every record's tree for the size rule, ~1.6 M stats and 4.5 s warm, every pass. The
+    facts index (STATE/gc-index.json) measures a record once and again only when its folder changed or it may still be written;
+    the facts only nominate, and a record is checked on the spot before it goes."""
 
-    def test_preflight_runs_it_before_the_free_space_check(self) -> None:
-        body = CORE[CORE.index("def preflight():") : CORE.index("def selftest_checks")]
-        self.assertIn("auto_gc(", body)
-        self.assertLess(body.index("auto_gc("), body.index("statvfs"))
+    def counting(self) -> tuple[dict, list]:
+        calls = {"entry": 0, "tree": 0}
+        entry, tree = GC._entry_change, GC.tree_bytes
+
+        def count_entry(p: Path) -> float:
+            calls["entry"] += 1
+            return entry(p)
+
+        def count_tree(
+            p: str | os.PathLike, cap_files: int = 400000
+        ) -> tuple[int, bool]:
+            calls["tree"] += 1
+            return tree(p, cap_files)
+
+        return calls, [
+            mock.patch.object(GC, "_entry_change", count_entry),
+            mock.patch.object(GC, "tree_bytes", count_tree),
+        ]
+
+    def passes(self, n: int, env: dict | None = None) -> list[dict]:
+        calls, patches = self.counting()
+        out = []
+        with patches[0], patches[1]:
+            for _ in range(n):
+                before = dict(calls)
+                r = self.auto(env=env or {"FROSTLINE_RUNS_MAX_GB": "4"}, force=True)
+                r["calls"] = {k: calls[k] - before[k] for k in calls}
+                out.append(r)
+        return out
+
+    def test_a_pass_over_unchanged_records_reads_no_record_again(self) -> None:
+        for i in range(8):
+            self.record(self.lr, f"f{i}", 1 + i, size=1000, finished=True)
+            self.record(self.runs, f"r{i}", 1 + i, size=1000, finished=None)
+        first, second = self.passes(2)
+        self.assertEqual(
+            first["calls"],
+            {"entry": 16, "tree": 16},
+            "the first pass measures each record once",
+        )
+        self.assertEqual(
+            second["calls"],
+            {"entry": 0, "tree": 0},
+            "the next one reads only the folders",
+        )
+        self.assertEqual(second["records"], {"count": 16, "measured": 0})
+        self.assertEqual(first["running_records"], second["running_records"])
+
+    def test_a_record_whose_folder_changed_is_measured_again(self) -> None:
+        d = self.record(self.lr, "f0", 2, size=1000, finished=True)
+        self.record(self.lr, "f1", 3, size=1000, finished=True)
+        self.passes(1)
+        (d / "more.log").write_bytes(b"x" * 5000)
+        _, again = self.passes(1) + self.passes(1)
+        index = json.loads((self.root / GC.INDEX_FILE).read_text())["records"]
+        self.assertEqual(
+            index[str(d)]["bytes"],
+            6000 + len((d / "result.json").read_bytes()),
+            "its new size is the one kept",
+        )
+        self.assertEqual(again["calls"], {"entry": 0, "tree": 0})
+
+    def test_a_record_that_may_still_be_written_is_measured_again_within_the_refresh_cap(
+        self,
+    ) -> None:
+        for i in range(GC.INDEX_REFRESH + 6):
+            self.record(self.lr, f"u{i:03d}", 1, size=10, finished=False)
+        self.passes(1)
+        self.assertEqual(
+            self.passes(1)[0]["calls"]["entry"], 0, "not before INDEX_REMEASURE_S"
+        )
+        for d in (
+            self.lr.iterdir()
+        ):  # each runner wrote more, in place: no folder time moves
+            with (d / "stderr.log").open("ab") as f:
+                f.write(b"y" * 100)
+        self.now += GC.INDEX_REMEASURE_S + 1
+        later = self.passes(1)[0]
+        self.assertEqual(
+            later["calls"]["entry"], GC.INDEX_REFRESH, "at most INDEX_REFRESH a pass"
+        )
+        index = json.loads((self.root / GC.INDEX_FILE).read_text())["records"]
+        grown = 110 + len((self.lr / "u000" / "result.json").read_bytes())
+        self.assertEqual(
+            sum(1 for r in index.values() if r.get("bytes") == grown),
+            GC.INDEX_REFRESH,
+            "a record measured again is sized again (REV-2271 M15)",
+        )
+
+    def test_a_record_written_since_it_was_measured_is_not_removed(self) -> None:
+        """a writer that appends to a file changes no folder time: the index still says old, the check on the spot says young"""
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
+            d = self.record(self.lr, "w0", 30, size=1000, finished=False)
+            self.now -= 20 * 3600  # measured 20 h ago: 10 h old then
+            self.passes(1, env={"FROSTLINE_RUNS_MAX_GB": "0"})
+            self.now += 20 * 3600
+            t = self.now - 600  # its runner wrote ten minutes ago
+            os.utime(d / "stderr.log", (t, t))
+            out = self.passes(1, env={"FROSTLINE_RUNS_MAX_GB": "0"})[0]
+        self.assertTrue(d.exists())
+        self.assertEqual(out["removed_count"], 0)
+
+    def test_a_stale_index_takes_nothing_the_rules_keep(self) -> None:
+        """the same records and bounds, with and without an index: the same records go"""
+
+        def make() -> None:
+            for i in range(30):
+                self.record(self.lr, f"s{i:02d}", 20 + i, size=MIB, finished=True)
+                self.record(
+                    self.runs, f"r{i:02d}", 20 + i, size=MIB // 2, finished=None
+                )
+
+        env = {"FROSTLINE_RUNS_MAX_GB": str(10 * MIB / 1e9)}
+        make()
+        self.auto(env=env, force=True)
+        with_index = sorted(
+            p.name for root in (self.runs, self.lr) for p in root.iterdir()
+        )
+        for root in (self.runs, self.lr):
+            for p in root.iterdir():
+                shutil.rmtree(p)
+        (self.root / GC.INDEX_FILE).unlink()
+        make()
+        self.passes(
+            1, env={"FROSTLINE_RUNS_MAX_GB": "0", "FROSTLINE_RUNS_MAX_AGE_H": "0"}
+        )  # an index, nothing removed
+        self.auto(env=env, force=True)
+        self.assertEqual(
+            sorted(p.name for root in (self.runs, self.lr) for p in root.iterdir()),
+            with_index,
+        )
+
+    def test_a_bad_index_is_read_as_none(self) -> None:
+        self.record(self.lr, "old", 40, size=1000, finished=True)
+        (self.root / GC.INDEX_FILE).write_text("{not json")
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
+            out = self.auto(env={"FROSTLINE_RUNS_MAX_GB": "4"}, force=True)
+        self.assertEqual(out["removed_count"], 1)
+        self.assertEqual(
+            json.loads((self.root / GC.INDEX_FILE).read_text())["records"], {}
+        )
+
+    def test_a_cut_log_is_measured_again(self) -> None:
+        d = self.record(self.lr, "big", 2, size=3 * GC.STDERR_KEEP, finished=True)
+        first = self.passes(
+            1, env={"FROSTLINE_RUNS_MAX_GB": "4", "FROSTLINE_RUNS_MAX_AGE_H": "0"}
+        )[0]
+        self.assertTrue(first["stderr_trimmed"])
+        self.passes(1)
+        index = json.loads((self.root / GC.INDEX_FILE).read_text())["records"]
+        self.assertEqual(index[str(d)]["bytes"], GC.tree_bytes(d)[0])
+
+    def test_a_spill_dropped_this_pass_does_not_reorder_keep(self) -> None:
+        """REV-2271 finding 1: dropping a spill that was a record's newest entry makes it older than its fact; the age rule leaves
+        it to the next pass rather than let it hold a KEEP slot over a record that is really newer"""
+        x = self.record(
+            self.lr, "x", 40, size=10, finished=False
+        )  # a runner from before the lock, killed
+        (x / GC.SPILL_FILE).write_bytes(b"s" * 100)
+        t = self.now - 25 * 3600
+        for p in (x / GC.SPILL_FILE, x):
+            os.utime(p, (t, t), follow_symlinks=False)
+        w = self.record(self.lr, "w", 30, size=10, finished=True)
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 1):
+            self.auto(
+                env={"FROSTLINE_RUNS_MAX_GB": "4", "FROSTLINE_RUNS_MAX_AGE_H": "1000"},
+                force=True,
+            )
+            self.assertTrue(
+                (x / GC.SPILL_FILE).exists(), "measured while its spill may be read"
+            )
+            self.now += 2 * 3600  # the spill is stale now: this pass drops it
+            self.auto(
+                env={"FROSTLINE_RUNS_MAX_GB": "4", "FROSTLINE_RUNS_MAX_AGE_H": "2"},
+                force=True,
+            )
+        self.assertFalse((x / GC.SPILL_FILE).exists())
+        self.assertTrue(w.exists(), "w is the newest record: the one KEEP keeps")
+
+    def keep_rank(self, env: dict) -> Path:
+        """b is indexed as the older record, then written in place (no folder time moves) so it is the newer one"""
+        self.record(self.lr, "a", 30, size=MIB, finished=True)
+        b = self.record(self.lr, "b", 40, size=MIB, finished=True)
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 1):
+            self.auto(
+                env={"FROSTLINE_RUNS_MAX_GB": "4", "FROSTLINE_RUNS_MAX_AGE_H": "1000"},
+                force=True,
+            )
+            with (b / "stderr.log").open("ab") as f:
+                f.write(b"z")
+            t = self.now - 26 * 3600
+            os.utime(b / "stderr.log", (t, t))
+            self.auto(env=env, force=True)
+        return b
+
+    def test_the_age_rule_checks_the_newest_kept_on_the_spot(self) -> None:
+        """REV-2271 finding 4: the record the facts rank past KEEP is checked against the kept one's time before it goes"""
+        b = self.keep_rank(
+            {"FROSTLINE_RUNS_MAX_GB": "4", "FROSTLINE_RUNS_MAX_AGE_H": "2"}
+        )
+        self.assertTrue(b.exists(), "b is now newer than the record KEEP kept")
+
+    def test_the_size_rule_checks_the_newest_kept_on_the_spot(self) -> None:
+        b = self.keep_rank(
+            {"FROSTLINE_RUNS_MAX_GB": str(MIB / 1e9), "FROSTLINE_RUNS_MAX_AGE_H": "0"}
+        )
+        self.assertTrue(b.exists(), "b is now newer than the record KEEP kept")
+
+    def test_a_nominated_record_is_checked_on_the_spot(self) -> None:
+        """the facts only nominate: _still_due reads the record again for its age, the newest KEEP and a live runner"""
+        old = self.record(self.lr, "old", 5, size=10, finished=True)
+        young = self.record(self.lr, "young", 0.1, size=10, finished=True)
+        live = self.record(self.lr, "live", 5, size=10, finished=False)
+        t_old = self.now - 5 * 3600
+
+        def item(d: Path, **kw: object) -> dict:
+            return {
+                "kind": "launch",
+                "path": str(d),
+                "min_age_h": 1.0,
+                "after": None,
+                **kw,
+            }
+
+        self.assertTrue(GC._still_due(item(old), self.now))
+        self.assertFalse(GC._still_due(item(young), self.now), "under its minimum age")
+        self.assertFalse(
+            GC._still_due(item(old, after=t_old - 60), self.now),
+            "changed after the newest record the rule keeps",
+        )
+        self.assertTrue(GC._still_due(item(old, after=t_old + 60), self.now))
+        self.now = t_old + (GC.SPILL_STALE_H - 1) * 3600  # its runner may be alive
+        self.assertFalse(
+            GC._still_due(item(live), self.now), "a runner that may be alive"
+        )
+        self.assertTrue(GC._still_due(item(live, kind="run"), self.now))
+
+    def test_a_record_gc_spilled_leaves_this_passes_sums(self) -> None:
+        """a spill removed in this pass leaves the record's measured size stale: the record is out of this pass's size sums
+        (and measured again next pass), so it cannot push an older record past the bound"""
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
+            a = self.record(
+                self.lr, "a", 1, size=MIB // 2, spill=2 * MIB, finished=False
+            )
+            b = self.record(self.lr, "b", 3, size=MIB, finished=True)
+            env = {
+                "FROSTLINE_RUNS_MAX_GB": str(1.6 * MIB / 1e9),
+                "FROSTLINE_RUNS_MAX_AGE_H": "0",
+            }
+            self.auto(
+                env={
+                    "FROSTLINE_RUNS_MAX_GB": str(10 * MIB / 1e9),
+                    "FROSTLINE_RUNS_MAX_AGE_H": "0",
+                },
+                force=True,
+            )  # measured
+            self.assertTrue(
+                (a / GC.SPILL_FILE).exists(), "a's runner may be alive: its spill stays"
+            )
+            self.assertGreater(
+                json.loads((self.root / GC.INDEX_FILE).read_text())["records"][str(a)][
+                    "bytes"
+                ],
+                2 * MIB,
+            )
+            (a / "result.json").write_text(
+                json.dumps({"status": "ok", "finished_utc": "2026-11-25T11:00:00Z"})
+            )
+            t = self.now - 3600
+            os.utime(a / "result.json", (t, t))
+            out = self.auto(env=env, force=True)
+        self.assertTrue(out["spills"], "a's spill went this pass")
+        self.assertTrue(b.exists(), "a's old size did not count")
+        self.assertEqual(out["removed_count"], 0)
+
+    def test_a_record_not_due_on_the_spot_is_measured_again(self) -> None:
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
+            d = self.record(self.lr, "w0", 30, size=1000, finished=True)
+            self.now -= 20 * 3600
+            self.passes(
+                1, env={"FROSTLINE_RUNS_MAX_GB": "0", "FROSTLINE_RUNS_MAX_AGE_H": "0"}
+            )
+            self.now += 20 * 3600
+            t = self.now - 600  # written ten minutes ago: the index still says 10 h
+            os.utime(d / "stderr.log", (t, t))
+            out = self.passes(1, env={"FROSTLINE_RUNS_MAX_GB": "0"})[0]
+            again = self.passes(1, env={"FROSTLINE_RUNS_MAX_GB": "0"})[0]
+        self.assertTrue(d.exists())
+        self.assertEqual(out["removed_count"], 0)
+        self.assertEqual(again["records"]["measured"], 1, "its facts were dropped")
+
+    def test_records_past_the_size_bound_that_cannot_go_are_not_measured(self) -> None:
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 1):
+            self.record(self.lr, "a", 1, size=2 * MIB, finished=True)
+            self.record(self.lr, "b", 2, size=MIB, finished=True)
+            self.record(self.lr, "c", 3, size=MIB, finished=True, pin=True)
+            self.record(self.lr, "d", 4, size=MIB, finished=True, pin=True)
+            out = self.passes(
+                1,
+                env={
+                    "FROSTLINE_RUNS_MAX_GB": str(MIB / 1e9),
+                    "FROSTLINE_RUNS_MAX_AGE_H": "0",
+                },
+            )[0]
+        self.assertEqual(out["removed_count"], 1, out)
+        self.assertEqual(
+            out["calls"]["tree"],
+            2,
+            "a and b: the pinned ones past the bound are never sized",
+        )
+
+
+class Wiring(unittest.TestCase):
+    """Guard: the default install path starts the pass from a launch and after a clean stop's answer, detached (never on either's
+    path, unless the launch is below its disk floor), and never fails either over housekeeping."""
+
+    def preflight(self, free: list[float]) -> tuple[mock.Mock, mock.Mock]:
+        """F.preflight with the state disk's free space reading FREE in turn, a floor of 10 GB and no process scan"""
+        gc, popen = (
+            mock.Mock(return_value={"ran": True}),
+            mock.Mock(return_value=mock.Mock(pid=4242)),
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(F, "_state_free_gb", side_effect=free),
+            mock.patch.object(F.FC, "min_free_gb", return_value=10.0),
+            mock.patch.object(F, "auto_gc", gc),
+            mock.patch.object(F, "DEVICE", "d1"),
+            mock.patch.object(F, "INSTALLED", True),
+            mock.patch.object(F, "AGENT_ROOT", Path(tmp)),
+            mock.patch.object(F.subprocess, "Popen", popen),
+        ):
+            self.free_after = F.preflight()
+        return gc, popen
+
+    def test_a_launch_above_its_floor_runs_no_pass_and_starts_none(self) -> None:
+        """go-port-lifecycle round 10 (root's ruling): the pass (up to 5 s here before) is off the launch's path; the core starts it
+        after the answer when it is due (ports.JobRetention), so the runtime has no launcher of its own"""
+        gc, popen = self.preflight([100.0])
+        gc.assert_not_called()
+        popen.assert_not_called()
+
+    def test_a_launch_below_its_floor_runs_the_pass_first_then_checks_again(
+        self,
+    ) -> None:
+        gc, popen = self.preflight([5.0, 50.0])
+        gc.assert_called_once_with(budget_s=5.0)
+        popen.assert_not_called()
+        self.assertEqual(self.free_after, 50.0)
+
+    def test_a_launch_still_below_its_floor_is_refused(self) -> None:
+        with self.assertRaises(F.Fail) as raised:
+            self.preflight([5.0, 6.0])
+        self.assertEqual(raised.exception.kind, "disk")
+
+    def test_the_core_reads_the_stamp_the_pass_writes(self) -> None:
+        """the core decides whether a pass is due from this stamp (hostfacts retentionDue): its name, its keys and both waits"""
+        source = HERE.parents[1] / "go/adapters/hostfacts/retention_linux.go"
+        if not source.is_file():
+            self.skipTest("the Go core is outside this copy")
+        go = source.read_text()
+        self.assertRegex(go, rf'retentionStamp\s+= "{re.escape(GC.AUTO_STAMP)}"')
+        self.assertRegex(
+            go, rf"retentionEvery\s+= {int(GC.AUTO_EVERY_S)} \* time.Second"
+        )
+        self.assertRegex(
+            go, rf"retentionMoreEvery\s+= {int(GC.AUTO_MORE_EVERY_S)} \* time.Second"
+        )
+        self.assertIn('json:"t"', go)
+        self.assertIn('json:"more"', go)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, now = Path(tmp), 1_000_000.0
+            for t, more, want in (
+                (now - 30, False, False),
+                (now - 601, False, True),
+                (now - 30, True, False),
+                (now - 61, True, True),
+            ):
+                (root / GC.AUTO_STAMP).write_text(json.dumps({"t": t, "more": more}))
+                with mock.patch.object(GC.time, "time", return_value=now):
+                    self.assertEqual(
+                        GC.auto(
+                            root, root / "runs", root / "lr", [], [], set(), env={}
+                        )["ran"],
+                        want,
+                        (t, more),
+                    )
 
     def test_the_session_end_drops_the_spill_and_runs_no_pass(self) -> None:
         body = CORE[

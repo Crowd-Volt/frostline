@@ -140,6 +140,15 @@ type Job string
 // order-record pass that left apps pending starts again, and the records' retention pass runs if one is due.
 const JobAfterDown Job = "after-down"
 
+// JobRetention is `frostline _cache-kick --retention`: the records' retention pass, started after a launch's answer when one is due.
+const JobRetention Job = "retention"
+
+// AfterLaunch is what follows a launch's answer: the records' retention pass when one is due (JobRetention), started through the
+// same launcher, one job at a time with the one that follows a clean stop.
+type AfterLaunch interface {
+	AfterUp(ctx context.Context, as RunAs)
+}
+
 // Started is a job the launcher started: its process, and Exited, closed once it has ended and been reaped.
 type Started struct {
 	Exited <-chan struct{}
