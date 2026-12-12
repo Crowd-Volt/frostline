@@ -37,7 +37,8 @@ type Runtime struct {
 	EndFn      func(as ports.RunAs) error
 	AllBeginFn func(as ports.RunAs) (json.RawMessage, error)
 	KickFn     func(as ports.RunAs, w ports.StopSpec, sid string) (map[string]json.RawMessage, error)
-	AllEndFn   func(as ports.RunAs, in ports.AllEnd) (ports.AllEnded, error)
+	// ReleaseStableFn answers ReleaseStable (nil: none released).
+	ReleaseStableFn func(as ports.RunAs) json.RawMessage
 
 	StatusFn     func(as ports.RunAs) (ports.Report, error)
 	BackgroundFn func(as ports.RunAs) (ports.Background, error)
@@ -197,13 +198,13 @@ func (r *Runtime) AllBegin(_ context.Context, as ports.RunAs) (json.RawMessage, 
 	return json.RawMessage("[]"), nil
 }
 
-// AllEnd implements ports.Stopper.
-func (r *Runtime) AllEnd(_ context.Context, as ports.RunAs, in ports.AllEnd) (ports.AllEnded, error) {
-	r.note(&Call{Method: "stop.all-end", As: as})
-	if r.AllEndFn != nil {
-		return r.AllEndFn(as, in)
+// ReleaseStable implements ports.Stopper.
+func (r *Runtime) ReleaseStable(_ context.Context, as ports.RunAs) json.RawMessage {
+	r.note(&Call{Method: "stop.release-stable", As: as})
+	if r.ReleaseStableFn != nil {
+		return r.ReleaseStableFn(as)
 	}
-	return ports.AllEnded{Settled: true}, nil
+	return json.RawMessage("[]")
 }
 
 // Status implements ports.Reader.

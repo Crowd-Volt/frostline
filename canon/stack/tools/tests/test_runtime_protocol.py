@@ -55,11 +55,6 @@ class Stops(unittest.TestCase):
     }
     SPECS = {
         "stop.kick": ("kick", {**BASE, "sid": "s1"}),
-        "stop.all-begin": ("all-begin", {}),
-        "stop.all-end": (
-            "all-end",
-            {"prefixes": ["/p"], "meant": [["d1", "s1"]], "timeout": 240, "wait": True},
-        ),
     }
 
     def test_each_request_reaches_its_phase(self) -> None:
@@ -74,15 +69,8 @@ class Stops(unittest.TestCase):
                 got = step.call_args.args[0]
                 self.assertEqual(got.phase, phase)
                 for key, value in spec.items():
-                    shown = (
-                        json.dumps(value)
-                        if key in ("execs", "audio", "prefixes", "meant")
-                        else value
-                    )
+                    shown = json.dumps(value) if key in ("execs", "audio") else value
                     self.assertEqual(getattr(got, key), shown, (method, key))
-
-    # A stop that names no device is asked with --solo, the admins' whole-box session. `down --all` asks its two phases that
-    # way for every caller, and the gate refused a member's, so no member's `down --all` ran on a team box.
 
     def test_a_request_of_another_verb_or_with_a_field_of_no_stop_is_refused(
         self,

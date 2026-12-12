@@ -231,6 +231,10 @@ func (h *tdHelpers) Unmount(_ context.Context, target string) error {
 	return h.unmount(target)
 }
 
+func (h *tdHelpers) ReleaseStable(context.Context) json.RawMessage {
+	return json.RawMessage(`["/s/sr-0001/p/runtime-resources"]`)
+}
+
 func (h *tdHelpers) StartRefill(_ context.Context, as ports.RunAs, token string) {
 	if h.start != nil {
 		h.start(as, token)
@@ -745,4 +749,16 @@ func tdGolden(t *testing.T) map[string]any {
 		out[name] = row
 	}
 	return out
+}
+
+// `down --all`'s last step is the kit's stable-root release; a stop with no kit (the lab tree's) releases none.
+func TestReleaseStableIsTheKitsOrNoneWithoutAKit(t *testing.T) {
+	s := &Stopper{}
+	if got := string(s.ReleaseStable(t.Context(), ports.RunAs{})); got != "[]" {
+		t.Fatalf("no kit: %s", got)
+	}
+	s.Kit = &tdHelpers{}
+	if got := string(s.ReleaseStable(t.Context(), ports.RunAs{})); got != `["/s/sr-0001/p/runtime-resources"]` {
+		t.Fatalf("the kit's: %s", got)
+	}
 }

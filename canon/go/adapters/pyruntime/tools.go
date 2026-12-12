@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,8 +27,10 @@ type Tools struct {
 }
 
 const (
-	setupTimeout  = 120 * time.Second
-	toolFileLimit = 1 << 20
+	setupTimeout = 120 * time.Second
+	// releaseStableTimeout bounds the kit's stable-root release: each umount it runs is bounded at 30 s.
+	releaseStableTimeout = 120 * time.Second
+	toolFileLimit        = 1 << 20
 )
 
 func (t Tools) python() string {
@@ -90,6 +93,19 @@ func (l *capped) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// tailOf keeps the last toolFileLimit bytes written to it (the stable-root release's answer is its last line).
+type tailOf struct{ b []byte }
+
+func (l *tailOf) Write(p []byte) (int, error) {
+	l.b = append(l.b, p...)
+	if over := len(l.b) - toolFileLimit; over > 0 {
+		l.b = append(l.b[:0], l.b[over:]...)
+	}
+	return len(p), nil
+}
+
+func (l *tailOf) String() string { return string(l.b) }
+
 // unmountTimeout bounds the kit mount helper's umount (frostline_shutdown.release_dead_mounts).
 const unmountTimeout = 30 * time.Second
 
@@ -110,8 +126,32 @@ func (t Tools) Unmount(ctx context.Context, target string) error {
 	return nil
 }
 
-// StopHelpers are the kit's own helpers a stop runs (hostfacts.StopHelpers): the mount helper and the warm pool's refill launch,
-// from the installed kit.
+// ReleaseStable runs the kit's release of the shared stable roots no launch uses (frostline_views.py --release-stable, the step a
+// kit update runs too, so there is one implementation) and answers the targets it released. It is best effort, as the deleted
+// frostline_core._release_stale_stable_roots was: any failure answers none.
+func (t Tools) ReleaseStable(ctx context.Context) json.RawMessage {
+	ctx, cancel := context.WithTimeout(ctx, releaseStableTimeout)
+	defer cancel()
+	tool := filepath.Join(t.Kit, "stack", "tools", "frostline_views.py")
+	cmd := exec.CommandContext(ctx, t.python(), "-B", tool, "--release-stable") //nolint:gosec // the kit's own tool
+	var out tailOf
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &out, io.Discard, 5*time.Second
+	var doc struct {
+		Released []struct {
+			Target string `json:"target"`
+		} `json:"released"`
+	}
+	freed := []string{}
+	if cmd.Run() == nil && json.Unmarshal([]byte(out.String()), &doc) == nil {
+		for _, r := range doc.Released {
+			freed = append(freed, r.Target)
+		}
+	}
+	return facts(freed)
+}
+
+// StopHelpers are the kit's own helpers a stop runs (hostfacts.StopHelpers): the mount helper, the stable-root release and the warm
+// pool's refill launch, from the installed kit.
 type StopHelpers struct {
 	CLI *Runner
 	Kit string
@@ -123,6 +163,11 @@ func StopKit(kit string, cli *Runner) StopHelpers { return StopHelpers{Kit: kit,
 // Unmount is the kit mount helper's umount (Tools.Unmount).
 func (h StopHelpers) Unmount(ctx context.Context, target string) error {
 	return Tools{Kit: h.Kit}.Unmount(ctx, target)
+}
+
+// ReleaseStable is the kit's release of the stable roots no launch uses (Tools.ReleaseStable).
+func (h StopHelpers) ReleaseStable(ctx context.Context) json.RawMessage {
+	return Tools{Kit: h.Kit}.ReleaseStable(ctx)
 }
 
 // StartRefill starts the warm pool's refill (Runner.StartRefill).

@@ -53,8 +53,9 @@ func (f *stopsOnly) Kick(context.Context, ports.RunAs, ports.StopSpec, string) (
 func (f *stopsOnly) AllBegin(context.Context, ports.RunAs) (json.RawMessage, error) {
 	return nil, f.note("all-begin")
 }
-func (f *stopsOnly) AllEnd(context.Context, ports.RunAs, ports.AllEnd) (ports.AllEnded, error) {
-	return ports.AllEnded{Settled: true}, f.note("all-end")
+func (f *stopsOnly) ReleaseStable(context.Context, ports.RunAs) json.RawMessage {
+	_ = f.note("release-stable")
+	return nil
 }
 
 // realStore is a core store with one device's record (launching, supervisor 4242 alive in a fake /proc), and a Down over it.

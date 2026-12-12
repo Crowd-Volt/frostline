@@ -95,6 +95,8 @@ type StopHelpers interface {
 	// StartRefill starts the warm pool's refill of the caller's device for a request token as the core's own step; it
 	// outlives the stop.
 	StartRefill(ctx context.Context, as ports.RunAs, token string)
+	// ReleaseStable releases the shared stable roots no launch uses (`down --all`'s last step) and answers the targets released.
+	ReleaseStable(ctx context.Context) json.RawMessage
 	// KitHome is the installed kit's folder (the warm pool's kit id).
 	KitHome() string
 }
@@ -191,6 +193,60 @@ func (s *Stopper) cancelRefill(ctx context.Context, device string, w ports.StopS
 		return nil, nil, err
 	}
 	return doc, &n, nil
+}
+
+// AllBegin implements ports.Stopper: `down --all` withdraws every pending refill of the account's devices and bumps each
+// device's epoch under its pool lock, before the verb's snapshot, so a refill still deciding finishes first (and its standby is in
+// the snapshot) and none starts after (lab 3 v198, REVIEW-1266 P1-3; the deleted frostline_warm_pool._pool_withdraw_all,
+// testdata/stop_withdraw_golden.json). A device whose lock stays held past the wait is left as it is. It answers the devices
+// whose request it removed.
+func (s *Stopper) AllBegin(ctx context.Context, _ ports.RunAs) (json.RawMessage, error) {
+	reqs, err := refillRequests(s.State)
+	if err != nil {
+		return nil, err
+	}
+	withdrawn := []string{}
+	for _, req := range reqs { // sorted, as Python's sorted glob
+		dir := filepath.Dir(req)
+		unlock, lerr := s.lock(ctx, filepath.Join(dir, "pool.lock"), filepath.Base(dir))
+		if lerr != nil {
+			if ctx.Err() != nil {
+				return nil, lerr // the call was cancelled
+			}
+			continue // its holder kept it past the wait: that device is left as it is
+		}
+		if syscall.Unlink(req) == nil { // a file only, as Python's unlink
+			withdrawn = append(withdrawn, filepath.Base(dir))
+		}
+		_, err = bumpEpoch(dir)
+		unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	out, err := json.Marshal(withdrawn)
+	if err != nil {
+		return nil, fmt.Errorf("the withdrawn devices: %w", err)
+	}
+	return out, nil
+}
+
+// refillRequests lists the warm pool's pending refill requests of the core's own devices, sorted.
+func refillRequests(state string) ([]string, error) {
+	reqs, err := filepath.Glob(filepath.Join(statelayout.AgentRoot(state), "devices", "*", "pool-refill.json"))
+	if err != nil {
+		return nil, fmt.Errorf("list the refill requests: %w", err)
+	}
+	return reqs, nil
+}
+
+// ReleaseStable implements ports.Stopper: the kit's release of the shared stable roots no launch uses, after `down --all` stopped
+// its devices. A stop with no kit (the lab tree's) releases none.
+func (s *Stopper) ReleaseStable(ctx context.Context, _ ports.RunAs) json.RawMessage {
+	if s.Kit == nil {
+		return json.RawMessage("[]")
+	}
+	return s.Kit.ReleaseStable(ctx)
 }
 
 func (s *Stopper) record(ctx context.Context, device string) (map[string]any, []byte, error) {

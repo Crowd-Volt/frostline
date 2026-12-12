@@ -61,26 +61,6 @@ type StopFinish struct {
 // StopAnswer is a step's answer as the JSON object it printed (the steps that are not yet runtime phases answer with it).
 type StopAnswer map[string]json.RawMessage
 
-// AllEnd is what `down --all` asks of the host after its devices were stopped: the processes of their launches and the
-// devices still live among those it meant. Whether anyone else's leftover is named too is the step's own call, from the
-// caller it runs as.
-type AllEnd struct {
-	Prefixes []string
-	Meant    [][2]string // (device, session)
-	Timeout  float64
-	Wait     bool
-}
-
-// AllEnded is the host's answer to AllEnd.
-type AllEnded struct {
-	Freed   json.RawMessage
-	Left    json.RawMessage // the processes left: a list of {pid, comm, prefix, age_s}
-	Live    []string
-	Others  json.RawMessage // what others left over: a list of {prefix, pids, count, names, oldest_s}
-	Waited  float64
-	Settled bool
-}
-
 // Resource is something a stop left behind: a kind of leftover (a runtime process, a private mount, an exec) and what names it.
 type Resource struct {
 	Count *int   `json:"count,omitempty"`
@@ -132,6 +112,11 @@ type Stopper interface {
 	Reap(ctx context.Context, as RunAs, w StopSpec, sid string) (Teardown, error)
 	// Finish is everything after the supervisor is gone. It answers `down`.
 	Finish(ctx context.Context, as RunAs, w StopSpec, sid string, in *StopFinish) (Teardown, error)
+	// AllBegin is `down --all`'s first step: it withdraws every pending refill of the account's devices under each one's pool lock
+	// and answers the devices it withdrew.
+	AllBegin(ctx context.Context, as RunAs) (json.RawMessage, error)
+	// ReleaseStable is `down --all`'s last step: it releases the shared stable roots no launch uses and answers the targets.
+	ReleaseStable(ctx context.Context, as RunAs) json.RawMessage
 	RuntimeStops
 }
 
@@ -140,11 +125,6 @@ type RuntimeStops interface {
 	// Kick is the order-record kick after a foreground stop that ended clean, outside a developer overlay: an order-record pass
 	// that left apps pending starts again. Advisory; the core asks it after the stop has answered (L5 moves it into the core).
 	Kick(ctx context.Context, as RunAs, w StopSpec, sid string) (map[string]json.RawMessage, error)
-	// AllBegin withdraws the pool's refills of the devices the caller may stop (a member's own, every account's for an admin or the
-	// service: the runtime decides from the caller it runs as) and answers what it withdrew.
-	AllBegin(ctx context.Context, as RunAs) (json.RawMessage, error)
-	// AllEnd waits (when asked) until the launches are gone, then reports what is left and frees the shared roots no launch uses.
-	AllEnd(ctx context.Context, as RunAs, in AllEnd) (AllEnded, error)
 }
 
 // StopFailure is a step the host refused: its class and words, with the other fields it answered with.

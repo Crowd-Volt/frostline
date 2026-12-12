@@ -120,12 +120,8 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 # {"v": 1, "method": "boot.launch", "spec": {...}}: a stop's typed words, or a launch's `words` (its `up`), `app_path`, `secrets`.
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
-_STOP = {
-    f"stop.{p}": p for p in ("kick", "all-begin", "all-end")
-}  # method: phase of `down_step`
-_STOP_FIELDS = (
-    "session started_before why timeout unclaimed no_refill wait sid prefixes meant"
-)
+_STOP = {"stop.kick": "kick"}  # method: phase of `down_step`
+_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait sid"
 _BOOT = {
     "boot.admit": "check",
     "boot.launch": "launch",
@@ -184,9 +180,9 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
             "sid session started_before why message execs audio pool_epoch".split()
         )
         stop |= dict.fromkeys("unclaimed no_refill wait alive_at_down".split(), False)
-        stop |= dict(timeout=240, started=0.0, finish_by=0.0, prefixes="[]", meant="[]")
+        stop |= dict(timeout=240, started=0.0, finish_by=0.0)
         stop |= {**spec, "phase": _STOP[method]}
-        for key in ("execs", "audio", "prefixes", "meant"):  # JSON text
+        for key in ("execs", "audio"):  # JSON text
             if spec.get(key) is not None:
                 stop[key] = json.dumps(spec[key])
         return down_step(argparse.Namespace(**stop), host)
@@ -354,16 +350,11 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
 
 def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: kick (the order-record kick after a clean stop, until L5 starts runtime jobs from Go), all-begin / all-end
-    (`down --all`). The core does the rest itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can, for
+    the caller: kick (the order-record kick after a clean stop, until L5 starts runtime jobs from Go). The core does the rest
+    itself (adapters/hostfacts.Stopper, and `down --all`'s withdrawal and check). Go decides; these do what only the host can, for
     the caller they run as (never a record or a scope they are handed). The lab route's stop is the tree's own core's
     (`frostline-core stop`, stack/tools/lab_down.sh)."""
     phase = a.phase
-    if phase == "all-begin":
-        # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it
-        return {"withdrawn": host._pool_withdraw_all()}
-    if phase == "all-end":
-        return _down_all_end(a, host)
     if (
         phase == "kick"
     ):  # lab 4 L4-0122: after a foreground stop that ended clean, outside a developer overlay (the core decides)
@@ -373,63 +364,6 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
             kick = {"error": repr(error)[:200]}
         return {"order_records": kick} if kick else {}
     raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
-
-
-def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
-    """`down --all` after its devices were stopped: until none of their launch's processes and none of the devices the verb meant
-    is left (--wait, up to --timeout), else what is there now; what anyone else left over; the shared roots no launch uses"""
-    import frostline_sessions as S
-
-    prefixes = set(json.loads(a.prefixes))
-    meant = {(device or "", sid) for device, sid in json.loads(a.meant)}
-
-    def live_fn() -> list[str]:
-        return sorted(
-            str(x["device"])
-            for x in S.live(include_internal=False)
-            if ((x["device"] or ""), x.get("session")) in meant
-        )
-
-    if a.wait:
-        ok, waited, left, live = _wait_gone(
-            host, prefixes, S.scan, live_fn, timeout=a.timeout
-        )
-    else:
-        left, live = [p for p in S.scan() if p.get("prefix") in prefixes], live_fn()
-        ok, waited = not left and not live, 0.0
-    release = getattr(host, "_release_stale_stable_roots", None)
-    return {
-        "settled": ok,
-        "waited": waited,
-        "left": [
-            {k: p.get(k) for k in ("pid", "comm", "prefix", "age_s")} for p in left
-        ],
-        "live": live,
-        "others": S.ps()["leftover"],
-        "freed": release() if release else [],
-    }
-
-
-def _wait_gone(
-    host: Host,
-    prefixes: set[str],
-    scan_fn: Callable[[], list[dict[str, Any]]],
-    live_fn: Callable[[], list[str]],
-    timeout: float = 60.0,
-    period: float = 0.25,
-) -> tuple[bool, float, list[dict[str, Any]], list[str]]:
-    """until no process names one of `prefixes` and live_fn() (device names still live) is empty, or timeout.
-    -> (ok, waited_s, left processes, still-live devices)"""
-    t0 = host.time.time()
-    while True:
-        left = [p for p in scan_fn() if p.get("prefix") in prefixes]
-        live = live_fn()
-        waited = host.time.time() - t0
-        if not left and not live:
-            return True, round(waited, 2), [], []
-        if waited >= timeout:
-            return False, round(waited, 2), left, live
-        host.time.sleep(period)
 
 
 def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:

@@ -169,32 +169,3 @@ func (r Runtime) Kick(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid
 	req.Sid = sid
 	return r.stop(ctx, as, "stop.kick", &req)
 }
-
-// AllBegin implements ports.Stopper.
-func (r Runtime) AllBegin(ctx context.Context, as ports.RunAs) (json.RawMessage, error) {
-	obj, err := r.stop(ctx, as, "stop.all-begin", struct{}{})
-	if err != nil {
-		return nil, err
-	}
-	return obj["withdrawn"], nil
-}
-
-// AllEnd implements ports.Stopper.
-func (r Runtime) AllEnd(ctx context.Context, as ports.RunAs, in ports.AllEnd) (ports.AllEnded, error) {
-	obj, err := r.stop(ctx, as, "stop.all-end", struct {
-		Prefixes []string    `json:"prefixes"`
-		Meant    [][2]string `json:"meant"`
-		Timeout  float64     `json:"timeout"`
-		Wait     bool        `json:"wait,omitempty"`
-	}{Prefixes: nonNil(in.Prefixes), Meant: nonNil(in.Meant), Timeout: in.Timeout, Wait: in.Wait}) // lists, never null: a null is not iterable
-	if err != nil {
-		return ports.AllEnded{}, err
-	}
-	out := ports.AllEnded{Freed: obj["freed"], Left: obj["left"], Others: obj["others"]}
-	for key, into := range map[string]any{"live": &out.Live, "waited": &out.Waited, "settled": &out.Settled} {
-		if e := field(obj, key, into); e != nil {
-			return ports.AllEnded{}, e
-		}
-	}
-	return out, nil
-}

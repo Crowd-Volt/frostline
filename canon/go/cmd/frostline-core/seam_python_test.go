@@ -304,14 +304,6 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Kick(ctx, as, stop, "gone")
 			return run(err)
 		}},
-		"Runtime.AllBegin": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			_, err := runtime(s).AllBegin(ctx, as)
-			return run(err)
-		}},
-		"Runtime.AllEnd": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			_, err := runtime(s).AllEnd(ctx, as, ports.AllEnd{Timeout: 1})
-			return run(err)
-		}},
 		"Runtime.Status": {parsed: step("state"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			_, err := runtime(s).Status(ctx, as)
 			return run(err)

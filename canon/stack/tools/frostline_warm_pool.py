@@ -1682,22 +1682,3 @@ def _claim_bound_check(
     ):
         update(reason="session bound (claimed standby)")
         stop_file.write_text(str(time.time()))
-
-
-def _pool_withdraw_all(fl: ModuleType) -> list[str]:
-    """lab 3 v198 (REVIEW-1266 P1-3): `down --all` withdraws every pending refill of the account's devices and bumps each device's
-    epoch under its pool lock: a refill still deciding finishes first (and its standby is in the snapshot), none starts after"""
-    out = []
-    for req in sorted((fl.AGENT_ROOT / "devices").glob("*/pool-refill.json")):
-        d = req.parent
-        fd = fl._pool_lock(d / "pool.lock", POOL_LOCK_WAIT_S)
-        if fd is None:
-            continue
-        try:
-            with contextlib.suppress(OSError):
-                req.unlink()
-                out.append(d.name)
-            fl._pool_epoch(bump=True, state=d)
-        finally:
-            os.close(fd)
-    return out

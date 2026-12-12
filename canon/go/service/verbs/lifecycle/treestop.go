@@ -72,6 +72,8 @@ func treeFailure(f *service.Failure) map[string]any {
 	return out
 }
 
-// TreeJudge is the supervisor judge of a process with no store of its own: the supervisor's pidfs inode (events.Runs) and the
-// host's boot, at each read.
-func TreeJudge() service.Judge { return service.Judge{Now: time.Now(), BootID: service.HostBootID()} }
+// TreeJudge is the supervisor judge of a process with no store of its own: the host's processes (a supervisor runs while its
+// pid still has the pidfs inode the record names, events.Runs) and boot, at each read.
+func TreeJudge() service.Judge {
+	return service.Judge{Now: time.Now(), BootID: service.HostBootID()}
+}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -26,17 +27,27 @@ import (
 // downHarness is a host with session records, a stopper that records every step and a supervisor that ends when it is waited
 // for. log is the one order every effect lands in: the steps of the stopper, the store's writes, the wait.
 type downHarness struct {
-	t        *testing.T
+	t       *testing.T
+	docs    map[string]string
+	stopper *fakeStopper
+	watch   *webgl.Watch
+	// the device processes the host lists (by pid; an exit wait on one removes it unless it stays listed)
+	procs map[int]lifecycle.DeviceProc
+	stays map[int]bool
+	live  map[int]bool // the supervisors that run (service.Judge.Runs)
+	// exitHook replaces the exit wait (nil: the process is gone when waited for, while exitGone); changed answers Changed;
+	// clock replaces the fixed time of the calls
+	exitHook func(ctx context.Context, pid int, within time.Duration) (bool, error)
+	changed  func(key string) <-chan struct{}
+	clock    func() time.Time
 	claimErr error
-	docs     map[string]string
-	stopper  *fakeStopper
-	live     map[int]bool // the supervisors that run (service.Judge.Runs)
-	watch    *webgl.Watch
 	log      []string
 	words    []ports.StopSpec
 	asked    []string
-	claimed  []string // the device each claim was for
-	sent     []string // the documents merged into a record, as sent
+	claimed  []string        // the device each claim was for
+	sent     []string        // the documents merged into a record, as sent
+	procsErr []error         // each process query's context error when it started
+	within   []time.Duration // how long each exit wait was given
 	liveMu   sync.Mutex
 	mu       sync.Mutex // the records: an up and a down read them at once
 	claims   int
@@ -70,7 +81,35 @@ func (h *downHarness) end(pid int) {
 	delete(h.live, pid)
 }
 
-func (h *downHarness) Changed(string) <-chan struct{} { return nil }
+func (h *downHarness) Changed(key string) <-chan struct{} {
+	if h.changed != nil {
+		return h.changed(key)
+	}
+	return nil
+}
+
+// proc is a device process on a launch's prefix.
+func proc(pid int, prefix string) lifecycle.DeviceProc {
+	return lifecycle.DeviceProc{PID: pid, Comm: "mldr", Folder: prefix}
+}
+
+func (h *downHarness) withProcs(procs ...lifecycle.DeviceProc) *downHarness {
+	h.procs = map[int]lifecycle.DeviceProc{}
+	for _, p := range procs {
+		h.procs[p.PID] = p
+	}
+	return h
+}
+
+func (h *downHarness) exits() []string {
+	var out []string
+	for _, l := range h.log {
+		if strings.HasPrefix(l, "exit:") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
 
 func (h *downHarness) Get(_ context.Context, key string) ([]byte, bool, error) {
 	h.mu.Lock()
@@ -123,7 +162,26 @@ func (h *downHarness) down() *Down {
 			return out, nil
 		},
 		Judge: func() service.Judge { return service.Judge{Runs: h.runs, Now: time.Unix(1100, 0)} },
-		Now:   func() time.Time { return time.Unix(1100, 0) },
+		Now: func() time.Time {
+			if h.clock != nil {
+				return h.clock()
+			}
+			return time.Unix(1100, 0)
+		},
+		Procs: func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if !scope.AllServed {
+				return nil, errors.New("not _ps's scope")
+			}
+			h.procsErr = append(h.procsErr, ctx.Err())
+			out := []lifecycle.DeviceProc{}
+			for _, p := range h.procs {
+				out = append(out, p)
+			}
+			slices.SortFunc(out, func(a, b lifecycle.DeviceProc) int { return a.PID - b.PID })
+			return out, nil
+		},
 	}
 	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, WebGL: h.watch, Appear: 50 * time.Millisecond,
 		Claim: func(_ context.Context, device string, _ time.Duration) (func(), error) {
@@ -132,11 +190,23 @@ func (h *downHarness) down() *Down {
 			h.log = append(h.log, "claim")
 			return func() { h.log = append(h.log, "unclaim") }, h.claimErr
 		},
-		Exit: func(_ context.Context, pid int, _ time.Duration) (bool, error) {
+		Exit: func(ctx context.Context, pid int, within time.Duration) (bool, error) {
+			h.mu.Lock()
 			h.log = append(h.log, fmt.Sprintf("exit:%d", pid))
+			h.within = append(h.within, within)
+			hook := h.exitHook
+			h.mu.Unlock()
+			if hook != nil {
+				return hook(ctx, pid, within)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
 			h.gone = h.exitGone
 			if h.exitGone {
 				h.end(pid)
+				if !h.stays[pid] {
+					delete(h.procs, pid)
+				}
 			}
 			return h.exitGone, nil
 		}}
@@ -146,16 +216,14 @@ type fakeStopper struct {
 	h          *downHarness
 	err        map[string]error
 	begin      ports.StopBegin
-	allEndErr  []error // the state of the context of each all-end when it started
-	allEnd     []ports.AllEnd
 	withdraw   json.RawMessage
+	freed      json.RawMessage
 	finished   []ports.StopFinish
 	finishSIDs []string
 	targets    []ports.RunAs
 	ask        ports.StopAsk
 	finish     ports.Teardown
 	reap       ports.Teardown
-	allEnded   ports.AllEnded
 	slow       bool
 }
 
@@ -202,9 +270,9 @@ func (f *fakeStopper) Kick(_ context.Context, t ports.RunAs, w ports.StopSpec, _
 func (f *fakeStopper) AllBegin(_ context.Context, t ports.RunAs) (json.RawMessage, error) {
 	return f.withdraw, f.step("all-begin", t, nil)
 }
-func (f *fakeStopper) AllEnd(ctx context.Context, t ports.RunAs, in ports.AllEnd) (ports.AllEnded, error) {
-	f.allEnd, f.allEndErr = append(f.allEnd, in), append(f.allEndErr, ctx.Err())
-	return f.allEnded, f.step("all-end", t, nil)
+func (f *fakeStopper) ReleaseStable(_ context.Context, t ports.RunAs) json.RawMessage {
+	_ = f.step("release-stable", t, nil)
+	return f.freed
 }
 
 func copyAnswer(a ports.Teardown) ports.Teardown {
@@ -517,9 +585,10 @@ func TestDownAllStopsEveryDeviceBySession(t *testing.T) {
 	}
 	h := newDown(t, map[string]string{"alice": doc("alice", "s1", "4242", "ready"), "bob": doc("bob", "s2", "4343", "ready")})
 	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "down_s": 1.5, "leftover": []any{}, "reaped": []any{}})
-	h.stopper.allEnded = ports.AllEnded{Settled: true, Freed: json.RawMessage(`["v1"]`)}
+	h.stopper.freed = json.RawMessage(`["v1"]`)
+	h.withProcs(proc(70, "/s/dn-s1/p"), proc(71, "/s/dn-s2/p")) // the launches' processes, gone when waited for
 	h.stopper.withdraw = json.RawMessage(`1`)
-	reply, obj := h.call(member, "", `{"all":true}`)
+	reply, obj := h.call(member, "", `{"all":true,"wait":true}`)
 	if reply.Err != nil || obj["ok"] != true || obj["count"] != float64(2) || obj["teardown"] != "complete" || obj["stable_views_released"] == nil {
 		t.Fatalf("down --all: %+v %v", reply.Err, obj)
 	}
@@ -537,8 +606,11 @@ func TestDownAllStopsEveryDeviceBySession(t *testing.T) {
 	if h.state("bob") == "ready" {
 		t.Fatal("a device was left up")
 	}
-	if h.log[0] != "all-begin" || h.log[len(h.log)-1] != "all-end" {
+	if h.log[0] != "all-begin" || h.log[len(h.log)-1] != "release-stable" {
 		t.Fatalf("order %q", h.log)
+	}
+	if ex := h.exits(); !slices.Contains(ex, "exit:70") || !slices.Contains(ex, "exit:71") {
+		t.Fatalf("the check did not wait for the launches' processes: %q", ex)
 	}
 }
 
@@ -550,7 +622,6 @@ func TestDownAllAlsoStopsAnOrphanedSession(t *testing.T) {
 		"gone":  `{"id":"s9","device":"gone","state":"ready","prefix":"/s/dn-g/p","t_up":900,"supervisor_pid":9999,"supervisor_t":900}`,
 	})
 	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "failed", "down_s": 1.5, "leftover": []any{}, "reaped": []any{}}) // an orphan reads failed
-	h.stopper.allEnded = ports.AllEnded{Settled: true}
 	reply, obj := h.call(member, "", `{"all":true}`)
 	if reply.Err != nil || obj["ok"] != true || obj["count"] != float64(2) {
 		t.Fatalf("down --all: %+v %v", reply.Err, obj)
@@ -567,7 +638,6 @@ func TestDownAllAlsoEndsALaunchWithNoSupervisor(t *testing.T) {
 		"alice": `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-a/p","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5}`,
 		"boot":  `{"id":"s8","device":"boot","state":"booting","t_up":1099}`,
 	})
-	h.stopper.allEnded = ports.AllEnded{Settled: true}
 	reply, obj := h.call(member, "", `{"all":true}`)
 	if reply.Err != nil || obj["count"] != float64(2) {
 		t.Fatalf("down --all: %+v %v", reply.Err, obj)
@@ -580,11 +650,31 @@ func TestDownAllAlsoEndsALaunchWithNoSupervisor(t *testing.T) {
 func TestDownAllThatLeavesProcessesIsCleanupFailed(t *testing.T) {
 	h := newDown(t, map[string]string{"alice": `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-a/p","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5}`})
 	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "leftover": []any{}})
-	h.stopper.allEnded = ports.AllEnded{Left: json.RawMessage(`[{"pid":77,"comm":"mldr","prefix":"/s/dn-a/p","age_s":3}]`), Waited: 12}
-	reply, obj := h.call(member, "", `{"all":true,"wait":true}`)
+	h.withProcs(proc(77, "/s/dn-a/p"), proc(90, "/s/other/p"))
+	h.exitHook = func(_ context.Context, pid int, _ time.Duration) (bool, error) { // the supervisor goes, its processes outlast every wait
+		if pid == 4242 {
+			h.end(4242)
+			return true, nil
+		}
+		return false, nil
+	}
+	t0 := time.Unix(1100, 0)
+	h.clock = func() time.Time { t0 = t0.Add(time.Second); return t0 }
+	reply, obj := h.call(member, "", `{"all":true,"wait":true,"timeout":12}`)
 	if reply.Code != 1 || obj["error"] != "cleanup-failed" || obj["teardown"] != "partial" ||
-		obj["message"] != "down --all stopped 1 device(s) but 1 process(es) are left after 12 s" || !strings.HasSuffix(text(obj, "next"), "kill 77") {
+		!strings.HasPrefix(text(obj, "message"), "down --all stopped 1 device(s) but 1 process(es) are left after ") || !strings.HasSuffix(text(obj, "next"), "kill 77") {
 		t.Fatalf("down --all: %+v %v", reply, obj)
+	}
+	// the call's own launch is in left_processes, not in what others left over
+	if left, _ := obj["left_processes"].([]any); len(left) != 1 {
+		t.Fatalf("left %v", obj["left_processes"])
+	}
+	others, _ := obj["other_leftover"].([]any)
+	if len(others) != 1 {
+		t.Fatalf("other_leftover %v", obj["other_leftover"])
+	}
+	if first, _ := others[0].(map[string]any); first["prefix"] != "/s/other/p" {
+		t.Fatalf("other_leftover %v", obj["other_leftover"])
 	}
 }
 
@@ -729,7 +819,24 @@ func TestADownAllThatRunsOutOfTimeStillChecksAndNamesWhatIsLeft(t *testing.T) {
 	}
 	h := newDown(t, map[string]string{"alice": doc("alice", "s1", "4242"), "bob": doc("bob", "s2", "4343")})
 	h.stopper.slow = true
-	h.stopper.allEnded = ports.AllEnded{Live: []string{"alice", "bob"}}
+	h.withProcs(proc(70, "/s/dn-s1/p")) // a process of alice's launch outlasts the check
+	var checkMu sync.Mutex
+	var checkWaits []time.Duration // the check's own waits (on 70); a check left no time does one read and none
+	h.exitHook = func(ctx context.Context, pid int, within time.Duration) (bool, error) {
+		if pid != 70 {
+			h.end(pid)
+			return true, nil
+		}
+		checkMu.Lock()
+		checkWaits = append(checkWaits, within)
+		checkMu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(within):
+		}
+		return false, nil
+	}
+	h.clock = time.Now
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	reply, obj := h.callCtx(ctx, member, "", `{"all":true,"wait":true}`)
@@ -742,11 +849,15 @@ func TestADownAllThatRunsOutOfTimeStillChecksAndNamesWhatIsLeft(t *testing.T) {
 	if !strings.Contains(text(obj, "next"), "frostline down --all") {
 		t.Fatalf("next %q", text(obj, "next"))
 	}
-	if len(h.stopper.allEnd) != 1 || h.stopper.allEndErr[0] != nil {
-		t.Fatalf("the last check: %d runs, context %v", len(h.stopper.allEnd), h.stopper.allEndErr)
+	if len(h.procsErr) == 0 || h.procsErr[0] != nil {
+		t.Fatalf("the last check: %d reads, context %v", len(h.procsErr), h.procsErr)
 	}
-	if got := h.stopper.allEnd[0].Timeout; got > 1 {
-		t.Fatalf("the check may wait %.1f s of a call that has about 1 s left", got)
+	checkMu.Lock()
+	defer checkMu.Unlock()
+	for _, got := range checkWaits { // never a device stop's own wait
+		if got > time.Second {
+			t.Fatalf("the check may wait %s of a call that has about 1 s left", got)
+		}
 	}
 	rows, _ := obj["stopped"].([]any)
 	if len(rows) != 2 {

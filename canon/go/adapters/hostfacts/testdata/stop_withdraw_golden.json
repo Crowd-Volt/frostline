@@ -1,0 +1,22 @@
+{
+ "files": {
+  "bgcache": {},
+  "d1": {
+   "epoch": "4"
+  },
+  "d2": {
+   "epoch": "5"
+  },
+  "d3": {
+   "epoch": "7",
+   "request": true
+  },
+  "d4": {
+   "epoch": "1"
+  }
+ },
+ "withdrawn": [
+  "d1",
+  "d4"
+ ]
+}

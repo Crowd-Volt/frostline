@@ -134,15 +134,6 @@ func plain(a map[string]json.RawMessage) map[string]any {
 	return out
 }
 
-// rowsOf is a JSON list of objects (nil for none).
-func rowsOf(raw json.RawMessage) []map[string]any {
-	rows := []map[string]any{}
-	if json.Unmarshal(raw, &rows) != nil || rows == nil {
-		return []map[string]any{}
-	}
-	return rows
-}
-
 // failureOf is err as a refusal: a step's own, else an internal failure.
 func failureOf(err error) *service.Failure {
 	var own *service.Failure
@@ -618,20 +609,16 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 			newer[fmt.Sprint(s["device"])] = true
 		}
 	}
-	var meant [][2]string
+	in := allEndIn{prefixes: prefixes, meant: map[[2]string]bool{}, timeout: o.timeout, wait: o.wait}
 	for _, r := range mine {
 		if !newer[fmt.Sprint(nilIfEmpty(r.Device))] {
-			meant = append(meant, [2]string{r.Device, r.Session})
+			in.meant[[2]string{r.Device, r.Session}] = true
 		}
 	}
-	end := ports.AllEnd{Meant: meant, Timeout: o.timeout, Wait: o.wait}
-	if deadline, bounded := ctx.Deadline(); bounded { // the wait for what is left ends before the call does
-		end.Timeout = max(1, min(end.Timeout, (time.Until(deadline)-reserve/3).Seconds()))
+	if deadline, bounded := ctx.Deadline(); bounded { // the wait for what is left ends before the call does (0: one read)
+		in.timeout = max(0, min(in.timeout, (time.Until(deadline)-reserve/3).Seconds()))
 	}
-	for p := range prefixes {
-		end.Prefixes = append(end.Prefixes, p)
-	}
-	ended, err := h.Stopper.AllEnd(ctx, tgt, end)
+	ended, err := h.hostEnd(ctx, c, tgt, in)
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
 	}
@@ -639,27 +626,24 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 	for _, s := range stopped {
 		stoppedOK = stoppedOK && s["ok"] == true
 	}
-	ok := ended.Settled && stoppedOK
-	left := rowsOf(ended.Left)
-	live := ended.Live
+	ok := ended.settled && stoppedOK
+	left := ended.left
+	live := ended.live
 	if live == nil {
 		live = []string{}
 	}
 	shown := left[:min(len(left), 40)]
-	if shown == nil {
-		shown = []map[string]any{}
-	}
 	others := []map[string]any{}
-	for _, line := range rowsOf(ended.Others) {
+	for _, line := range ended.others {
 		if p, _ := line["prefix"].(string); !prefixes[p] {
 			others = append(others, line)
 		}
 	}
 	out := map[string]any{"ok": ok, "all": true, "stopped": stopped, "count": len(stopped), "still_live": live, "left_processes": shown,
-		"cleanup_verified": ok && o.wait && ended.Settled, "waited_s": ended.Waited, "total_s": round1(h.now().Sub(started).Seconds()),
+		"cleanup_verified": ok && o.wait && ended.settled, "waited_s": ended.waited, "total_s": round1(h.now().Sub(started).Seconds()),
 		"other_leftover": others}
-	if len(ended.Freed) > 0 && string(ended.Freed) != "null" && string(ended.Freed) != "[]" {
-		out["stable_views_released"] = ended.Freed
+	if len(ended.freed) > 0 && string(ended.freed) != "null" && string(ended.freed) != "[]" {
+		out["stable_views_released"] = ended.freed
 	}
 	if len(withdrawn) > 0 && string(withdrawn) != "null" && string(withdrawn) != "[]" && string(withdrawn) != "0" && string(withdrawn) != "false" {
 		out["refills_withdrawn"] = withdrawn
@@ -708,7 +692,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		if len(late) > 0 {
 			return h.refuse(c, started, lateFailure(out, late)), nil
 		}
-		return h.refuse(c, started, allFailure(out, stopped, left, live, ended.Waited)), nil
+		return h.refuse(c, started, allFailure(out, stopped, left, live, ended.waited)), nil
 	}
 	if !o.wait && len(stopped) > 0 {
 		out["note"] = "add --wait to have the leftover check repeated until nothing is left"
@@ -736,8 +720,8 @@ func allFailure(out map[string]any, stopped []map[string]any, left []map[string]
 		what = fmt.Sprintf("%d process(es) are left after %.0f s", len(left), waited)
 		pids := []int{}
 		for _, p := range left {
-			if n, ok := p["pid"].(float64); ok {
-				pids = append(pids, int(n))
+			if n, ok := p["pid"].(int); ok {
+				pids = append(pids, n)
 			}
 		}
 		next = leftoverNext(pids[:min(len(pids), 6)])

@@ -58,7 +58,6 @@ NAMES = {
     "_pool_refill",
     # lab 3 v198 (REVIEW-1266)
     "_pool_withdraw",
-    "_pool_withdraw_all",
     "_pool_staged_app",
     "_member_view",
     "_visible_holders",

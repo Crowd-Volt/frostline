@@ -552,7 +552,6 @@ func TestTheRuntimeStepIsNoCommandAnyCallerCanName(t *testing.T) {
 		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
 	}))
 	for _, c := range []wire.Call{
-		call("_runtime", "", `{"phase":"all-begin"}`, nil),
 		call("_runtime", "d1", `{"phase":"finish","sid":"s1"}`, nil),
 		call("_runtime", "d1", `{"phase":"begin","force":true}`, nil),
 	} {

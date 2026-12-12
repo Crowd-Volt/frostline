@@ -365,14 +365,6 @@ class UpdateAndDownRelease(unittest.TestCase):
                 "unrecognized arguments", ran.stderr
             )  # the old tool did fail; the step did not
 
-    def test_down_all_releases_the_unused_roots(self) -> None:
-        text = (TOOLS / "frostline_commands/lifecycle.py").read_text()
-        self.assertIn('"_release_stale_stable_roots", None', text)
-        self.assertIn('"freed": release() if release else []', text)
-        self.assertIn(
-            "def _release_stale_stable_roots", (TOOLS / "frostline_core.py").read_text()
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -32,73 +31,8 @@ def _args(phase: str, **kw: object) -> argparse.Namespace:
         "pool_epoch": None,
         "started": 100.0,
         "finish_by": 0.0,
-        "prefixes": "[]",
-        "meant": "[]",
     }
     return argparse.Namespace(**{**base, **kw})
-
-
-class _Fail(Exception):
-    pass
-
-
-def _host(state: Path, session: dict | None) -> mock.MagicMock:
-    host = mock.MagicMock()
-    host.STATE, host.DEVICE, host.BG_DEVICE = state, "d1", "bgcache"
-    host.RUNS = state / "runs"
-    host.MULTI, host.GATED, host.CALLER = (
-        True,
-        False,
-        "alice",
-    )  # a member of a shared box
-    host.read_session.return_value = session
-    host.time.time.return_value = 110.0
-    return host
-
-
-class DownStepTests(unittest.TestCase):
-    def test_all_begin_withdraws_the_pending_refills(self) -> None:
-        host = _host(Path("/nonexistent"), None)
-        host._pool_withdraw_all.return_value = ["d1"]
-        out = lifecycle.down_step(_args("all-begin"), host)
-        self.assertEqual(out, {"withdrawn": ["d1"]})
-        host._pool_withdraw_all.assert_called_once_with()
-
-    def test_all_end_reports_what_is_left_of_the_devices_the_verb_meant(self) -> None:
-        sessions = mock.MagicMock()
-        sessions.live.return_value = [
-            {"device": "d1", "session": "s1"},
-            {"device": "d2", "session": "s9"},
-        ]
-        sessions.scan.return_value = [
-            {"pid": 7, "comm": "mldr", "prefix": "/p1", "age_s": 3.0},
-            {"pid": 8, "comm": "x", "prefix": "/other"},
-        ]
-        sessions.ps.return_value = {"leftover": [{"prefix": "/other"}]}
-        host = _host(Path("/nonexistent"), None)
-        host._release_stale_stable_roots.return_value = ["v1"]
-        args = _args(
-            "all-end",
-            prefixes='["/p1"]',
-            meant='[["d1", "s1"], ["", "so"]]',
-        )
-        host.MULTI, host.CALLER = (
-            False,
-            None,
-        )  # the service: it is told what every account left over
-        with mock.patch.dict(sys.modules, {"frostline_sessions": sessions}):
-            out = lifecycle.down_step(args, host)
-        self.assertEqual(
-            out,
-            {
-                "settled": False,
-                "waited": 0.0,
-                "left": [{"pid": 7, "comm": "mldr", "prefix": "/p1", "age_s": 3.0}],
-                "live": ["d1"],
-                "others": [{"prefix": "/other"}],
-                "freed": ["v1"],
-            },
-        )
 
 
 class GuardLimitTests(unittest.TestCase):

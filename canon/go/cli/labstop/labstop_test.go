@@ -194,6 +194,14 @@ func (n noStop) Finish(context.Context, ports.RunAs, ports.StopSpec, string, *po
 	n.t.Error("finish")
 	return ports.Teardown{}, nil
 }
+func (n noStop) AllBegin(context.Context, ports.RunAs) (json.RawMessage, error) {
+	n.t.Error("all-begin")
+	return nil, nil
+}
+func (n noStop) ReleaseStable(context.Context, ports.RunAs) json.RawMessage {
+	n.t.Error("release-stable")
+	return nil
+}
 
 func run(t *testing.T, args ...string) (int, map[string]any, string, string) {
 	t.Helper()

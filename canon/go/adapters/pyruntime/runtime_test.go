@@ -81,9 +81,9 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Boot(t.Context(), as, &ports.BootSpec{}) }},
 		{name: "relaunch", as: ports.RunAs{Device: "alice", RunOwnerOnly: true}, want: "--run-owner-only --device alice _runtime relaunch",
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Relaunch(t.Context(), as, &ports.RelaunchSpec{}) }},
-		{name: "stop, no device", as: ports.RunAs{Solo: true}, want: "--solo _runtime down", do: func(r Runtime, as ports.RunAs) { _, _ = r.AllBegin(t.Context(), as) }},
+		{name: "stop, no device", as: ports.RunAs{Solo: true}, want: "--solo _runtime down", do: func(r Runtime, as ports.RunAs) { _, _ = r.Kick(t.Context(), as, ports.StopSpec{}, "s1") }},
 		{name: "stop on a device", as: ports.RunAs{Device: "alice", Solo: true}, want: "--device alice _runtime down",
-			do: func(r Runtime, as ports.RunAs) { _, _ = r.AllBegin(t.Context(), as) }},
+			do: func(r Runtime, as ports.RunAs) { _, _ = r.Kick(t.Context(), as, ports.StopSpec{}, "s1") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := &recorder{}
@@ -138,19 +138,6 @@ func TestARefusalIsTheRuntimesOwnClassAndWords(t *testing.T) {
 	var f *ports.StopFailure
 	if !errors.As(err, &f) || f.Class != "busy" || f.Message != "in use" || string(f.Fields["next"]) != `"frostline down"` || f.Fields["cmd"] != nil || f.Fields["ms"] != nil {
 		t.Fatalf("%#v (%v)", f, err)
-	}
-}
-
-// The step reads prefixes and meant as lists: nil is [] (lab 5 r17: `null` was a TypeError that failed every `down --all`).
-func TestAllEndPassesNoLaunchesAndNoDevicesAsEmptyLists(t *testing.T) {
-	cli := &recorder{answers: []string{`{"ok":true,"settled":true,"live":["d1"],"waited":1.5}`}}
-	got, err := Runtime{CLI: cli}.AllEnd(t.Context(), ports.RunAs{}, ports.AllEnd{Timeout: 240})
-	if err != nil || !got.Settled || !slices.Equal(got.Live, []string{"d1"}) || got.Waited != 1.5 {
-		t.Fatalf("%+v %v", got, err)
-	}
-	_, sent := request(t, cli.stdin[0])
-	if string(sent["prefixes"]) != "[]" || string(sent["meant"]) != "[]" {
-		t.Fatalf("lists %s %s", sent["prefixes"], sent["meant"])
 	}
 }
 
@@ -217,8 +204,8 @@ func TestRuntimeRequestsCarryTheCoresMarkerAndACallersNeverArrives(t *testing.T)
 func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 	cli := &recorder{}
 	r := Runtime{CLI: cli}
-	_, _ = r.AllBegin(t.Context(), ports.RunAs{Device: "d1", Solo: true})
-	_, _ = r.AllBegin(t.Context(), ports.RunAs{Solo: true})
+	_, _ = r.Kick(t.Context(), ports.RunAs{Device: "d1", Solo: true}, ports.StopSpec{}, "s1")
+	_, _ = r.Kick(t.Context(), ports.RunAs{Solo: true}, ports.StopSpec{}, "s1")
 	_, _ = r.Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{})
 	got := []string{strings.Join(cli.argv[0], " "), strings.Join(cli.argv[1], " "), strings.Join(cli.argv[2], " ")}
 	want := []string{"--device d1 _runtime down", "--solo _runtime down", "_runtime up"}

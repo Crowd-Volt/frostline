@@ -16,8 +16,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests"))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-from frostline_commands import lifecycle  # noqa: E402
-from test_down_step import _args, _host  # noqa: E402
+from test_down_step import _args  # noqa: E402
 
 
 def _cli(
@@ -52,7 +51,6 @@ class NobodyRunsTheStep(unittest.TestCase):
                     ["_runtime", "down"],
                     _stop("stop.kick", sid="x", timeout=1),
                 ),
-                (["_runtime", "down"], _stop("stop.all-begin")),
                 (
                     ["--device", "d1", "_runtime", "down"],
                     _stop("stop.kick", sid="x", timeout=1),
@@ -117,18 +115,6 @@ class NobodyRunsTheStep(unittest.TestCase):
                 self.assertIn(
                     "is not asked with those fields", out.stdout + out.stderr, flag
                 )
-
-
-class TheScopeIsTheCallers(unittest.TestCase):
-    def test_all_begin_of_a_member_withdraws_only_her_own_refills(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            host = _host(Path(d), None)
-            host._pool_withdraw_all.return_value = ["alice1"]
-            out = lifecycle.down_step(
-                _args("all-begin"), host
-            )  # there is no --member to leave out
-        host._pool_withdraw_all.assert_called_once_with()
-        self.assertEqual(out["withdrawn"], ["alice1"])
 
 
 if __name__ == "__main__":
