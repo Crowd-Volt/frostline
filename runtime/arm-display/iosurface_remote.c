@@ -207,7 +207,8 @@ static int conn_holds_ref(xpc_connection_t c, uint32_t id) {
 static void surf_unref(struct surf *s) {
     if (!s || !s->refs || --s->refs) return;
     for (struct surf **pp = &surfs; *pp; pp = &(*pp)->next) if (*pp == s) { *pp = s->next; break; }
-    if (s->port) mach_port_mod_refs(mach_task_self(), s->port, MACH_PORT_RIGHT_RECEIVE, -1);
+    /* the server's own send right (method 14's MAKE_SEND) goes first, then the receive right: no dead name stays behind */
+    if (s->port) { mach_port_deallocate(mach_task_self(), s->port); mach_port_mod_refs(mach_task_self(), s->port, MACH_PORT_RIGHT_RECEIVE, -1); }
     if (s->shmem) xpc_release(s->shmem);
     for (unsigned i = 0; i < s->holders.n; i++) page_retire(s->holders.row[i].page, s->holders.row[i].shmem);
     iosl_free(&s->holders);

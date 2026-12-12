@@ -13,7 +13,8 @@ server's own pid). The scenario:
 - when A's connection goes, its rows go: a new process that reuses A's pid holds nothing;
 - a connection's pid is read once (a later peer pid does not change who it is);
 - a connection without its context gets no reference;
-- a release from a non-holder frees nothing, and every surface is freed exactly once (ASan).
+- a release from a non-holder frees nothing, and every surface is freed exactly once (ASan);
+- no mach port name outlives its surface, and no right is released twice.
 Mutations of the server source (the guards, the row drop, the pid cache, the creator's row, the global flag, a second
 lookup after the gate) must each fail an expectation."""
 import os
@@ -84,10 +85,22 @@ typedef unsigned mach_port_t;
 #define MACH_MSG_TYPE_MAKE_SEND 20
 static unsigned next_port = 0x1103;
 static mach_port_t mach_task_self(void) { return 1; }
-static int mach_port_allocate(mach_port_t t, int r, mach_port_t *p) { (void)t; (void)r; *p = next_port += 4; return 0; }
-static int mach_port_insert_right(mach_port_t t, mach_port_t a, mach_port_t b, int r) { (void)t; (void)a; (void)b; (void)r; return 0; }
-static int mach_port_mod_refs(mach_port_t t, mach_port_t p, int r, int d) { (void)t; (void)p; (void)r; (void)d; return 0; }
-static int mach_port_deallocate(mach_port_t t, mach_port_t p) { (void)t; (void)p; return 0; }
+/* DisplayHost's port names: a receive right and send urefs per name. A name whose receive right went but that still has
+ * send urefs is a dead name: it stays in the space until those urefs are deallocated. */
+static struct pname { mach_port_t name; int recv, send; } pnames[512]; static int npnames;
+static struct pname *pname(mach_port_t p) { for (int i = 0; i < npnames; i++) if (pnames[i].name == p) return &pnames[i]; return NULL; }
+static int bad_releases;   /* a release of a right the name no longer holds: it would take another holder's uref */
+static int port_names_live(void) { int n = 0; for (int i = 0; i < npnames; i++) n += pnames[i].recv || pnames[i].send; return n; }
+static int mach_port_allocate(mach_port_t t, int r, mach_port_t *p) {
+    (void)t; (void)r; if (npnames == 512) abort(); *p = next_port += 4; pnames[npnames++] = (struct pname){*p, 1, 0}; return 0;
+}
+static int mach_port_insert_right(mach_port_t t, mach_port_t a, mach_port_t b, int r) {
+    (void)t; (void)r; struct pname *n = pname(a); if (a != b || !n || !n->recv) return 17; n->send++; return 0;
+}
+static int mach_port_mod_refs(mach_port_t t, mach_port_t p, int r, int d) {
+    (void)t; struct pname *n = pname(p); if (r != MACH_PORT_RIGHT_RECEIVE || d != -1 || !n || !n->recv) return 17; n->recv = 0; return 0;
+}
+static int mach_port_deallocate(mach_port_t t, mach_port_t p) { (void)t; struct pname *n = pname(p); if (!n || !n->send) { bad_releases += n != NULL; return 17; } n->send--; return 0; }
 
 typedef void *xpc_object_t; typedef struct fconn *xpc_connection_t; typedef void *dispatch_queue_t;
 struct fconn { int pid; void *ctx; };
@@ -112,7 +125,9 @@ static xpc_object_t xpc_dictionary_create_reply(xpc_object_t m) { return ((struc
 static uint64_t xpc_dictionary_get_uint64(xpc_object_t o, const char *k) { struct xent *e = xget(o, k); return e && e->kind == V_U64 ? e->u : 0; }
 static int64_t xpc_dictionary_get_int64(xpc_object_t o, const char *k) { struct xent *e = xget(o, k); return e && e->kind == V_I64 ? (int64_t)e->u : 0; }
 static const char *xpc_dictionary_get_string(xpc_object_t o, const char *k) { struct xent *e = xget(o, k); return e && e->kind == V_STR ? e->obj : NULL; }
-static mach_port_t xpc_dictionary_copy_mach_send(xpc_object_t o, const char *k) { struct xent *e = xget(o, k); return e && e->kind == V_PORT ? (mach_port_t)e->u : 0; }
+static mach_port_t xpc_dictionary_copy_mach_send(xpc_object_t o, const char *k) {   /* a new send uref under the same name */
+    struct xent *e = xget(o, k); if (!e || e->kind != V_PORT) return 0; struct pname *n = pname((mach_port_t)e->u); if (n) n->send++; return (mach_port_t)e->u;
+}
 static void xpc_dictionary_set_uint64(xpc_object_t o, const char *k, uint64_t v) { xput(o, k, V_U64)->u = v; }
 static void xpc_dictionary_set_bool(xpc_object_t o, const char *k, bool v) { xput(o, k, V_BOOL)->u = v; }
 static void xpc_dictionary_set_mach_send(xpc_object_t o, const char *k, mach_port_t p) { xput(o, k, V_PORT)->u = p; }
@@ -274,6 +289,8 @@ int main(void) {
     conn_gone(dh); conn_gone(b); conn_gone(b2); conn_gone(a2);
     EXPECT(by_id(x), NULL);
     EXPECT(clients_live, 0);
+    EXPECT(port_names_live(), 0);                                          /* no dead names left in DisplayHost */
+    EXPECT(bad_releases, 0);
     if (last_reply) xpc_release(last_reply);
     free(dh); free(a); free(b); free(b2); free(a2); free(nc->ctx); free(nc);
     if (!failed) printf("server ok\n");
@@ -347,6 +364,8 @@ class ServerTest(unittest.TestCase):
             'any port finds the first surface with a port': (src.replace('if (s->port && s->port == p) return s;', 'if (s->port) return s;'), header),
             'no context check': (src.replace('if (!xpc_connection_get_context(conn)) { err = IOS_NOT_FOUND; break; }', ''), header),
             'release by anyone': (src.replace('if (s && !conn_holds_ref(conn, s->id)) {', 'if (0) {'), header),
+            'send right kept when the surface goes': (src.replace('mach_port_deallocate(mach_task_self(), s->port); ', ''), header),
+            'send right dropped twice': (src.replace('mach_port_deallocate(mach_task_self(), s->port); ', 'mach_port_deallocate(mach_task_self(), s->port); ' * 2), header),
         }
         for name, (s, h) in mutations.items():
             with self.subTest(mutation=name):
