@@ -319,6 +319,42 @@ class SelfCheck(unittest.TestCase):
     def test_an_image_whose_file_is_not_the_tables_refuses(self):
         self.refused(lambda p: p['table']['images']['Img'].__setitem__('sha256', '0' * 64), "on-disk SHA-256 is not the table's")
 
+    # ---- layer 3 12-12: the kit's own build is pinned by its sites, never by its file ----
+    def test_a_kit_build_row_takes_a_rebuilt_file_whose_sites_hold(self):
+        rebuilt = b'\x00stabs and LC_RPATH of another build'
+        with patch.object(pins, 'KIT_BUILT', frozenset({INSTALL})):
+            def kit(p):
+                p['disk'].extend(rebuilt)
+                p['table']['images']['Img'] = {'install': INSTALL, 'kit_build': True}
+            v = self.run_check(kit)
+            self.assertTrue(v['ok'], v)
+
+            def pinned(p):   # the same file under a whole-file pin of the build before
+                p['table']['images']['Img']['sha256'] = hashlib.sha256(bytes(p['disk'])).hexdigest()
+                p['disk'].extend(rebuilt)
+            self.refused(pinned, "on-disk SHA-256 is not the table's")
+
+    def test_a_kit_build_row_still_refuses_a_changed_site(self):
+        with patch.object(pins, 'KIT_BUILT', frozenset({INSTALL})):
+            def kit(p, also):
+                p['table']['images']['Img'] = {'install': INSTALL, 'kit_build': True}
+                also(p)
+            self.refused(lambda p: kit(p, lambda q: q.__setitem__('after', lambda c: c.__setitem__(0x4000 + 0x1101, 0x55))),
+                         'pin.text: cache bytes')
+            self.refused(lambda p: kit(p, lambda q: q['table']['sites'][0].__setitem__('bytes', '00' * 8)), 'on-disk bytes')
+
+    def test_kit_build_cannot_unpin_an_apple_image(self):
+        """only the core's own libraries may be kit_build: an Apple framework's row keeps its sha256 and uuid"""
+        self.assertEqual(pins.KIT_BUILT, {'/usr/lib/system/libsystem_platform.dylib', '/usr/lib/system/libsystem_pthread.dylib',
+                                          '/usr/lib/system/libsystem_kernel.dylib'})
+        for row in ({'install': INSTALL, 'kit_build': True},
+                    {'install': '/System/Library/Frameworks/QuartzCore.framework/QuartzCore', 'kit_build': True}):
+            self.refused(lambda p, row=row: p['table']['images'].__setitem__('Img', row), 'is marked kit_build')
+        with patch.object(pins, 'KIT_BUILT', frozenset({INSTALL})):
+            for row in ({'install': INSTALL, 'kit_build': 'yes'}, {'install': INSTALL, 'kit_build': True, 'sha256': '0' * 64},
+                        {'install': INSTALL, 'kit_build': True, 'uuid': UUID.hex()}):
+                self.refused(lambda p, row=row: p['table']['images'].__setitem__('Img', row), 'is marked kit_build')
+
     # ---- fix-1215 P1: code windows, exact rewrites proven by their targets ----
     def test_the_same_opcode_and_registers_with_another_immediate_refuse(self):
         def m(p):
@@ -524,17 +560,26 @@ class RealTable(unittest.TestCase):
     def test_the_table_names_its_build_schema_and_every_identity(self):
         self.assertEqual((self.t['schema'], self.t['runtime']), (pins.SCHEMA, self.TABLE.stem))
         for key, img in self.t['images'].items():
+            if img.get('kit_build'):   # the kit's own build (layer 3 12-12): pinned by its sites
+                self.assertIn(img['install'], pins.KIT_BUILT, key)
+                continue
             self.assertRegex(img['sha256'], r'^[0-9a-f]{64}$', key)
             self.assertRegex(img['uuid'], r'^[0-9a-f]{32}$', key)
+        self.assertEqual({k for k, v in self.t['images'].items() if v.get('kit_build')}, {'libsystem_platform'})
         used = {s['image'] for s in self.t['sites']} | {c['image'] for c in self.t['code']} | \
                {g['image'] for g in self.t['islands']} | {h for g in self.t['islands'] for h in g['hosts']}
         self.assertEqual(used, set(self.t['images']))
 
     def test_sources_pin_the_same_image_digests(self):
-        imgs = {v['install'].rsplit('/', 1)[-1]: v['sha256'] for v in self.t['images'].values()}
+        imgs = {v['install'].rsplit('/', 1)[-1]: v['sha256'] for v in self.t['images'].values() if not v.get('kit_build')}
         self.assertIn(imgs['UIKitServices'], self.source('arm-uis-initialization/listener.m'))
         self.assertIn(imgs['BoardServices'], self.source('arm-uis-initialization/listener.m'))
-        self.assertIn(imgs['libsystem_platform.dylib'], self.source('arm-genuine-ca/sw_fill18.h'))
+        # libsystem_platform is the kit's own build: sw_fill18.h pins its hooks' offsets and entry bytes, never the file
+        fill = self.source('arm-genuine-ca/sw_fill18.h')
+        self.assertNotIn('dataWithContentsOfFile', fill)
+        self.assertNotRegex(fill, r'[0-9a-f]{64}')
+        self.assertIn('cv18-sw-fill refused hook=%s offset=+0x%lx at=+0x%lx want=%s got=%s rc=%d', fill)
+        self.assertIn('#define CV18_REFUSED 1018', fill)
         self.assertIn(imgs['QuartzCore'], self.source('arm-genuine-ca/genuine_ca_output.m'))
 
     def test_every_declaration_is_a_pin_its_code_uses(self):

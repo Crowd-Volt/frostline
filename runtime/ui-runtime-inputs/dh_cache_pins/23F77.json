@@ -1,7 +1,7 @@
 {
  "schema": "frostline-displayhost-cache-pins/2",
  "runtime": "23F77",
- "note": "lab 2 t176 + fix-1215: DisplayHost pins checked on the admitted shared cache before DisplayHost may map it (dh_cache_pins.py). The runtime is chosen by the view's ProductBuildVersion; the sites, code windows and islands must be exactly the DH_CACHE_* declarations of the DisplayHost sources. Offsets are on-disk, __TEXT-relative; bytes are the pinned words the C sources check. Every image has its on-disk SHA-256 and LC_UUID (libsystem_platform is the kit's host build, pinned by sw_fill18.h).",
+ "note": "lab 2 t176 + fix-1215: DisplayHost pins checked on the admitted shared cache before DisplayHost may map it (dh_cache_pins.py). The runtime is chosen by the view's ProductBuildVersion; the sites, code windows and islands must be exactly the DH_CACHE_* declarations of the DisplayHost sources. Offsets are on-disk, __TEXT-relative; bytes are the pinned words the C sources check. Every Apple image has its on-disk SHA-256 and LC_UUID; libsystem_platform is kit_build (the kit's own build): pinned by its sites alone, as sw_fill18.h pins it by its hooks' offsets and entry bytes.",
  "images": {
   "QuartzCore": {
    "install": "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
@@ -10,8 +10,7 @@
   },
   "libsystem_platform": {
    "install": "/usr/lib/system/libsystem_platform.dylib",
-   "sha256": "0cd3361794fa14c3d222bf664585181ee293df6af4861714debd72e88d181418",
-   "uuid": "142da85d005832f39370b4321ae5c0a6"
+   "kit_build": true
   },
   "BaseBoard": {
    "install": "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard",

@@ -59,6 +59,16 @@ DH_CACHE_TEXT("sw-fill.memset-pattern4", "/usr/lib/system/libsystem_platform.dyl
 DH_CACHE_TEXT("sw-fill.memset-pattern8", "/usr/lib/system/libsystem_platform.dylib", 0xafc4, 0xafc4, 16);
 DH_CACHE_TEXT("sw-fill.memset-pattern16", "/usr/lib/system/libsystem_platform.dylib", 0xb040, 0xb040, 16);
 DH_CACHE_ISLAND("sw-fill", "/usr/lib/system/libsystem_platform.dylib", 0xa7a8, 80, 0xa7a8, 0xa7e8, 0xaf48, 0xafc4, 0xb040);   /* one 16-byte island per hook, one block */
+/* a hook whose image, offset or entry bytes are not the pinned ones: one loud line, and CV18_REFUSED (not an errno, so it
+ * cannot read like another pin's EACCES in genuine-ca-startup rc=) */
+#define CV18_REFUSED 1018
+static int cv18_refused(const char *name,uintptr_t want_at,uintptr_t at,const unsigned char want[16],const void *got){
+    char w[33],g[33]="-";for(int k=0;k<16;k++)snprintf(w+2*k,3,"%02x",want[k]);
+    if(got)for(int k=0;k<16;k++)snprintf(g+2*k,3,"%02x",((const unsigned char *)got)[k]);
+    fprintf(stderr,"cv18-sw-fill refused hook=%s offset=+0x%lx at=+0x%lx want=%s got=%s rc=%d\n",name,(unsigned long)want_at,
+        (unsigned long)at,w,g,CV18_REFUSED);
+    return CV18_REFUSED;
+}
 static int cv18_install_fill(void){
     const char *mode=getenv("FROSTLINE_SW_FILL");if(!mode)return 0;int m=atoi(mode);if(m<1 || m>2)return EINVAL;
     struct {const char *name;uintptr_t offset;void *fn;unsigned char bytes[16];int group;} hooks[]={
@@ -72,10 +82,13 @@ static int cv18_install_fill(void){
     for(unsigned i=0;i<count;i++){
         if(hooks[i].group>m)continue;
         entries[i]=dlsym(RTLD_DEFAULT,hooks[i].name);Dl_info di={0};
-        if(!entries[i] || !dladdr(entries[i],&di) || (uintptr_t)entries[i]-(uintptr_t)di.dli_fbase!=hooks[i].offset ||
-            (base && base!=(uintptr_t)di.dli_fbase) || memcmp(entries[i],hooks[i].bytes,16))return EPROTO;
+        /* layer 3 12-12: the hook's own offset and 16 entry bytes are the pin (the bytes about to be patched are the bytes
+         * expected); libsystem_platform is the kit's own build, so its whole-file hash is not one (a public core's has its
+         * own UUID and build paths, the same code) */
+        if(!entries[i] || !dladdr(entries[i],&di) || (base && base!=(uintptr_t)di.dli_fbase))return cv18_refused(hooks[i].name,hooks[i].offset,0,hooks[i].bytes,NULL);
+        uintptr_t at=(uintptr_t)entries[i]-(uintptr_t)di.dli_fbase;
+        if(at!=hooks[i].offset || memcmp(entries[i],hooks[i].bytes,16))return cv18_refused(hooks[i].name,hooks[i].offset,at,hooks[i].bytes,entries[i]);
         base=(uintptr_t)di.dli_fbase;
-        if(i==0 && ![sha([NSData dataWithContentsOfFile:readableImage(di.dli_fname)]) isEqual:@"0cd3361794fa14c3d222bf664585181ee293df6af4861714debd72e88d181418"])return EACCES;
     }
     /* lab 2 t176: one 16-byte island per hook; dh_island = the former mmap placement for an uncached libsystem_platform, the
      * nearest cache slack for a cached one (libsystem_platform has none: MEASURED 23F77, its neighbours do) */

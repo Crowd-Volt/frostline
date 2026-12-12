@@ -43,6 +43,7 @@ from pathlib import Path
 
 TABLES = Path(__file__).resolve().parent / 'dh_cache_pins'
 SCHEMA = 'frostline-displayhost-cache-pins/2'
+KIT_BUILT = frozenset('/usr/lib/system/libsystem_%s.dylib' % n for n in ('platform', 'pthread', 'kernel'))   # layer 3 12-12: the core's own builds
 CACHE_BASE = 'dyld_sim_shared_cache_arm64'
 REACH = 120 << 20       # dh_image.h DH_ISLAND_REACH
 MH_DYLIB_IN_CACHE = 0x80000000
@@ -560,8 +561,10 @@ def load_table(view_root, cache_dir, tables_dir=TABLES):
     for key in ('images', 'sites', 'islands', 'code'):
         if not t.get(key):
             raise Refuse('%s: empty %s' % (p.name, key))
-    for key, img in t['images'].items():
-        if not (isinstance(img.get('install'), str) and re.fullmatch(r'[0-9a-f]{64}', img.get('sha256', '')) and
+    for key, img in t['images'].items():   # a kit_build row (KIT_BUILT, never an Apple file) is pinned by its sites alone
+        if 'kit_build' in img and not (img['kit_build'] is True and img.get('install') in KIT_BUILT and not {'sha256', 'uuid'} & set(img)):
+            raise Refuse('%s: image %s is marked kit_build, which only the core\'s own %s may be, with no sha256 or uuid' % (p.name, key, ', '.join(sorted(KIT_BUILT))))
+        if 'kit_build' not in img and not (isinstance(img.get('install'), str) and re.fullmatch(r'[0-9a-f]{64}', img.get('sha256', '')) and
                 re.fullmatch(r'[0-9a-f]{32}', img.get('uuid', ''))):
             raise Refuse('%s: image %s needs install, sha256 and uuid' % (p.name, key))
     return p.name, t
@@ -582,10 +585,10 @@ def check(cache_dir, view_root, src_root, tables_dir=TABLES):
         info, by_install = {}, {}
         for key, img in table['images'].items():
             path = disk_path(view_root, cache_dir, img['install'])
-            if sha_file(path) != img['sha256']:
+            if not img.get('kit_build') and sha_file(path) != img['sha256']:
                 raise Refuse('%s: on-disk SHA-256 is not the table\'s' % img['install'])
             data = path.read_bytes()
-            if macho(data)[1].hex() != img['uuid']:
+            if not img.get('kit_build') and macho(data)[1].hex() != img['uuid']:
                 raise Refuse('%s: on-disk LC_UUID is not the table\'s' % img['install'])
             addr, segs, dsegs = layout(cache, img['install'], data)
             info[key] = (addr, segs, dsegs, data)
