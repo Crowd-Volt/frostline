@@ -214,3 +214,4 @@ own private-key-header 8a903f791261340e26798817a0ad4a4a3a22eb1354a6bcc4cdbba8ce6
 own private-key-header 7a047de298e1947f74e220888fe053bed3eb2caa131ab55886a2d9f789ae0856 11 bare `BEGIN PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)
 own private-key-header 85879d2a1228df903bbe2b13f1e35ef45bced91d43ebc8f2b9b6870c89b7390f 4 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)
 own private-key-header de6b29657bcdaf096494d186e7d2969aa2b225ccfe39353969dfef93aa4edc1a 1 bare `BEGIN A PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)
+own email-not-reviewed b86d664eb0bdf28b5c970d4e6ccbd4b5dcb2dabd7904e9bbb5322b85c79ce7f9 the systemd unit name `user@1.service` (uid 1's user manager) in a cgroup path fixture (#2603), not an email
