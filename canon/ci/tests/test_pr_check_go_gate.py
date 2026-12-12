@@ -540,8 +540,38 @@ class Gate(unittest.TestCase):
         for parallel in ('0', '1'):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
             for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
-                         'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', 'go test -json -list=^Fuzz ./...'):
+                         'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' -skip ' + self.G.norace_pattern(self.G.NORACE_TESTS)
+                         + ' ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
+
+    def test_a_change_runs_the_norace_set_without_the_detector_and_a_release_runs_everything_under_it(self):
+        pattern = self.G.norace_pattern(self.G.NORACE_TESTS)
+        packages = ' '.join(sorted({'./' + p for p, _ in self.G.NORACE_TESTS.values()}))
+        change = self.gate({}, 'tests')
+        self.assertIn(f'go test -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', change)
+        self.assertLess(next(i for i, r in enumerate(change) if r.startswith('go test -race')),
+                        next(i for i, r in enumerate(change) if r.startswith('go test -shuffle=on')))
+        release = self.gate({'FROSTLINE_KIT_RELEASE': '1'}, 'tests')
+        self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', release)
+        self.assertFalse([r for r in release if r.startswith('go test -shuffle=on') or ' -skip ' in r], release)
+
+    def test_a_norace_test_must_check_its_goroutines_first_and_not_be_parallel(self):
+        name, (package, _why) = next(iter(self.G.NORACE_TESTS.items()))
+        folder = self.tmp / 'go' / package
+        folder.mkdir(parents=True)
+        for body, ok in (('\tdomaintest.NoneStarted(t)\n\tx()\n', True), ('\tx()\n', False),
+                         ('\tx()\n\tdomaintest.NoneStarted(t)\n', False), ('\tdomaintest.NoneStarted(t)\n\tt.Parallel()\n', False)):
+            (folder / 'a_test.go').write_text(f'package p\n\nfunc {name}(t *testing.T) {{\n{body}}}\n\nfunc TestOther(t *testing.T) {{\n\tt.Parallel()\n}}\n')
+            with mock.patch.dict(self.G.NORACE_TESTS, {name: (package, 'why')}, clear=True):
+                if ok:
+                    self.assertEqual(list(self.G.norace_tests({}, self.tmp / 'go')), [name])
+                    self.assertEqual(self.G.norace_tests({'FROSTLINE_KIT_RELEASE': 'alpha-4.38.35'}, self.tmp / 'go'), {})
+                else:
+                    with self.assertRaisesRegex(ValueError, 'NoneStarted'):
+                        self.G.norace_tests({}, self.tmp / 'go')
+        (folder / 'a_test.go').write_text('package p\n')
+        with mock.patch.dict(self.G.NORACE_TESTS, {name: (package, 'why')}, clear=True), self.assertRaisesRegex(ValueError, 'not one test'):
+            self.G.norace_tests({}, self.tmp / 'go')
 
     def test_only_an_explicit_0_leaves_the_pins_out(self):
         for value, runs in (('0', False), ('1', True), ('', True)):

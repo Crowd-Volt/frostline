@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"frostline/domain/domaintest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -77,6 +78,7 @@ func ends(res *domain.Obj) []string {
 }
 
 func TestAnEarlierLaunchThatAbortedIsTheVerdictWhenTheLastEndsCleanly(t *testing.T) {
+	domaintest.NoneStarted(t)
 	const reason = "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError: Value is undefined, expected an Object"
 	for _, tc := range []struct {
 		name, last string

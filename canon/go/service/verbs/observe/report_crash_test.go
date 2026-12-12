@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"frostline/domain/domaintest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -163,7 +164,7 @@ func names(m map[string]string) []string {
 // answers the same) is the set of documents this section carries. Whatever the engine answers, the bundle holds as that document:
 // valid JSON, in its key order, with only what the scrubber hides changed.
 func TestReportCarriesEveryRecordedAutopsyAsItWas(t *testing.T) {
-	t.Parallel()
+	domaintest.NoneStarted(t)
 	corpus := filepath.Join("..", "..", "..", "adapters", "autopsy", "testdata", "cases")
 	dirs, err := filepath.Glob(filepath.Join(corpus, "*"))
 	if err != nil || len(dirs) < 100 {

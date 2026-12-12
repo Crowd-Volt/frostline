@@ -4,6 +4,8 @@ package domaintest
 
 import (
 	"math/rand/v2"
+	"runtime"
+	"testing"
 
 	"frostline/domain/model"
 	"frostline/domain/settle"
@@ -93,4 +95,16 @@ func Feed(state settle.State, o *model.Presented) (settle.State, settle.Decision
 // Rand returns the deterministic generator the property tests use, so a failure replays from its seed.
 func Rand(seed uint64) *rand.Rand {
 	return rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // seeded on purpose: property tests must be reproducible
+}
+
+// NoneStarted fails t if the test ends with a different number of goroutines than it began with. A test the Go gate runs
+// without the race detector (canon/go/tools/check.py NORACE_TESTS) calls it first: one that starts goroutines belongs in the race run.
+func NoneStarted(t testing.TB) {
+	t.Helper()
+	before := runtime.NumGoroutine()
+	t.Cleanup(func() {
+		if after := runtime.NumGoroutine(); after != before {
+			t.Errorf("%d goroutines at the start, %d at the end: this test starts goroutines, so it belongs in the race run", before, after)
+		}
+	})
 }

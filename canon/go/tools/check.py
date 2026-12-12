@@ -436,8 +436,14 @@ def check(mode, paths=()):
         tests = dict(env)
         if host.startswith('linux'):
             tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))
-        # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector.
-        run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), './...', env=tests)
+        # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector. A check of a change runs
+        # NORACE_TESTS without it, after; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run every test under it.
+        norace = norace_tests(env)
+        skip = ['-skip', norace_pattern(norace)] if norace else []
+        run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, './...', env=tests)
+        if norace:
+            run('go', 'test', '-shuffle=on', *test_processes(tests), '-run', norace_pattern(norace),
+                *sorted({'./' + package for package, _why in norace.values()}), env=tests)
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
         goru_lane()
@@ -461,6 +467,38 @@ def check(mode, paths=()):
         run_lanes([test_lane], False)
     if mode in ('all', 'tests', 'fuzz'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
+
+
+# Tests a check of a change runs without the race detector: each starts no goroutine, directly or through the code it tests,
+# so the detector has nothing to find in it, and each pays it ten to twenty times over in regular-expression work. Each calls
+# domaintest.NoneStarted(t) first and is not parallel (norace_tests refuses the set otherwise); one that fails that check goes
+# back to the race run. A release and the post-merge check run them under the race detector too. Name -> (package, why).
+# MEASURED 2026-12-11 on dev-box, alone without -race, then in the post-merge race run.
+NORACE_TESTS = {
+    'TestReviewTheLiveLineCutLeavesNoPartOfASecret': ('domain/logs', 'scrubs 1 MiB lines: 3.4 s, 70 s under -race'),
+    'TestAnEarlierLaunchThatAbortedIsTheVerdictWhenTheLastEndsCleanly': ('adapters/autopsy', 'reads a 3 MB log twice: 1.2 s, 65 s'),
+    'TestReportCarriesEveryRecordedAutopsyAsItWas': ('service/verbs/observe', 'scrubs 300 recorded autopsies: 2.8 s, 49 s'),
+}
+
+
+def norace_tests(env, root=None):
+    """NORACE_TESTS for a check of a change, {} for a release (FROSTLINE_KIT_RELEASE). Raises unless each test's body starts
+    with domaintest.NoneStarted(t) and never calls t.Parallel()."""
+    if env.get('FROSTLINE_KIT_RELEASE'):
+        return {}
+    root = root or ROOT
+    for name, (package, _why) in NORACE_TESTS.items():
+        bodies = [m.group(1) for f in sorted((root / package).glob('*_test.go'))
+                  for m in [re.search(r'^func ' + name + r'\(t \*testing\.T\) \{\n(.*?)^\}', f.read_text(), re.M | re.S)] if m]
+        if len(bodies) != 1:
+            raise ValueError(f'NORACE_TESTS: {name} is not one test of {package}')
+        if not bodies[0].startswith('\tdomaintest.NoneStarted(t)\n') or 't.Parallel()' in bodies[0]:
+            raise ValueError(f'NORACE_TESTS: {name} must call domaintest.NoneStarted(t) first and not be parallel')
+    return NORACE_TESTS
+
+
+def norace_pattern(norace):
+    return '^(' + '|'.join(sorted(norace)) + ')$'
 
 
 def fuzz_budget(env, mode):

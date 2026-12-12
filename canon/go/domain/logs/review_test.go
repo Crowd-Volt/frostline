@@ -2,6 +2,7 @@ package logs
 
 import (
 	"encoding/json"
+	"frostline/domain/domaintest"
 	"regexp"
 	"strings"
 	"testing"
@@ -228,7 +229,7 @@ func mustJSON(v any) json.RawMessage { raw, _ := json.Marshal(v); return raw }
 
 // B2: the live native read cuts a line at LiveLineMax after it scrubs it.
 func TestReviewTheLiveLineCutLeavesNoPartOfASecret(t *testing.T) {
-	t.Parallel()
+	domaintest.NoneStarted(t)
 	// every shape of cut, with the secrets whose half is read by no shape (a 1 MiB line costs the race detector seconds)
 	for _, name := range []string{"Bearer token", "AWS key", "URL credentials"} {
 		c := cutSecrets[name]
