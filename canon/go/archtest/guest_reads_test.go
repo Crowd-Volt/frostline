@@ -365,6 +365,15 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stophost.go:bumpEpoch",                       // host: a device's pool-epoch counter in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
 		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
+		"adapters/hostfacts/launchunit_linux.go:pids",                    // host: cgroup.procs under a launch unit's cgroup (the core's own account's user manager names it)
+		"adapters/hostfacts/launchunit_linux.go:argv",                    // host: /proc cmdline of a launch unit's process, for the teardown's listing
+		"adapters/hostfacts/launchunit_linux.go:kill",                    // host: a launch unit's cgroup.kill, written only (no create)
+		"adapters/hostfacts/launchunit_linux.go:waitEmpty",               // host: a launch unit's cgroup.events (populated), polled for POLLPRI
+		"adapters/hostfacts/stopfinish_linux.go:bootID",                  // host: /proc/sys/kernel/random/boot_id
+		"adapters/hostfacts/stopfinish_linux.go:darlingProcs",            // host: /proc comm of every process (counts mldr, DisplayHost, darlingserver)
+		"adapters/hostfacts/stopfinish_linux.go:dropSecrets",             // host: the state's secrets folder (O_PATH), one regular payload unlinked in it
+		"adapters/hostfacts/stopfinish_linux.go:sweepSecrets",            // host: the state's secrets folder, lstat of each payload (deleted when old)
+		"adapters/hostfacts/teardown_inspect_linux.go:openPlain",         // host: every teardown read (mountinfo, run receipt, run logs): O_NOFOLLOW|O_NONBLOCK, regular files only
 		"adapters/hostfacts/stopask_linux.go:writeStopFile",              // host: the device's stop marker in the core's own agent folder, O_NOFOLLOW, written only
 		"adapters/hostfacts/stopask_linux.go:procComm",                   // host: /proc comm of the process that asked for a stop, or its parent
 		"adapters/hostfacts/stopask_linux.go:parentPID",                  // host: /proc stat of a process (its parent)
@@ -446,6 +455,53 @@ func checkGuestReads(t *testing.T, files *token.FileSet, source string, f *ast.F
 			}
 			return true
 		})
+	}
+}
+
+// deviceFileNamer lists the functions that name a run file a device can write (launch.stdout, app.stdout) but read it through
+// another function that uses readDeviceFile (#2630). Any other function that names one calls readDeviceFile itself.
+func deviceFileNamer(file, function string) bool {
+	switch file + ":" + function {
+	case "adapters/hostfacts/runlogs_linux.go:allowed", // a path match only; logList.record reads the file through readDeviceFile
+		"adapters/hostfacts/runlogs_linux.go:controllerCgroup", // through logList.record
+		"adapters/hostfacts/usage_linux.go:stoppedFiles":       // through Usage.regular
+		return true
+	default:
+		return false
+	}
+}
+
+// checkDeviceFileReads holds main's rule of #2630 for every new reader: production code that names launch.stdout or app.stdout
+// reads it with readDeviceFile's guest-file rules, never through openPlain, os or another plain open.
+func checkDeviceFileReads(t *testing.T, files *token.FileSet, source string, f *ast.File) {
+	t.Helper()
+	if strings.HasSuffix(source, "_test.go") {
+		return
+	}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || deviceFileNamer(source, fn.Name.Name) {
+			continue
+		}
+		var named token.Pos
+		reads := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.BasicLit:
+				if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil && (v == "launch.stdout" || v == "app.stdout") &&
+					!named.IsValid() {
+					named = n.Pos()
+				}
+			case *ast.CallExpr:
+				if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "readDeviceFile" {
+					reads = true
+				}
+			}
+			return true
+		})
+		if named.IsValid() && !reads {
+			t.Errorf("%s: %s names a run file a device can write; read it with readDeviceFile (#2630)", files.Position(named), fn.Name.Name)
+		}
 	}
 }
 

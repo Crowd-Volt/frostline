@@ -143,20 +143,18 @@ func (r Runtime) report(obj map[string]json.RawMessage, err error) (ports.Report
 // stopReq is one stop request: the words of the `down` every stop carries, and what a phase adds (the protocol validates, per method,
 // which of them may be present).
 type stopReq struct {
-	StartedBefore *float64        `json:"started_before,omitempty"`
-	PoolEpoch     *int            `json:"pool_epoch,omitempty"`
-	Session       string          `json:"session,omitempty"`
-	Why           string          `json:"why,omitempty"`
-	Sid           string          `json:"sid,omitempty"`
-	Execs         json.RawMessage `json:"execs,omitempty"`
-	Audio         json.RawMessage `json:"audio,omitempty"`
-	Timeout       float64         `json:"timeout"`
-	Started       float64         `json:"started,omitempty"`
-	FinishBy      float64         `json:"finish_by,omitempty"`
-	Unclaimed     bool            `json:"unclaimed,omitempty"`
-	NoRefill      bool            `json:"no_refill,omitempty"`
-	Wait          bool            `json:"wait,omitempty"`
-	AliveAtDown   bool            `json:"alive_at_down,omitempty"`
+	StartedBefore *float64 `json:"started_before,omitempty"`
+	PoolEpoch     *int     `json:"pool_epoch,omitempty"`
+	Session       string   `json:"session,omitempty"`
+	Why           string   `json:"why,omitempty"`
+	Sid           string   `json:"sid,omitempty"`
+	After         string   `json:"after,omitempty"`
+	Timeout       float64  `json:"timeout"`
+	Unclaimed     bool     `json:"unclaimed,omitempty"`
+	NoRefill      bool     `json:"no_refill,omitempty"`
+	Wait          bool     `json:"wait,omitempty"`
+	OK            bool     `json:"ok,omitempty"`
+	AliveAtDown   bool     `json:"alive_at_down,omitempty"`
 }
 
 func words(w ports.StopSpec) stopReq {
@@ -168,40 +166,11 @@ func (r Runtime) stop(ctx context.Context, as ports.RunAs, method string, spec a
 	return r.call(ctx, as, "down", method, spec)
 }
 
-// teardown is what a stop answered: the typed values the verb decides by, and the whole of it.
-func teardown(obj map[string]json.RawMessage, err error) (ports.Teardown, error) {
-	if err != nil {
-		return ports.Teardown{}, err
-	}
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		return ports.Teardown{}, fmt.Errorf("the teardown: %w", err)
-	}
-	var out ports.Teardown
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return ports.Teardown{}, fmt.Errorf("the teardown: %w", err)
-	}
-	return out, nil
-}
-
-// Reap implements ports.Stopper.
-func (r Runtime) Reap(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string) (ports.Teardown, error) {
+// Tail implements ports.RuntimeStops: the advisory steps after the core's teardown, in the runtime.
+func (r Runtime) Tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string, in ports.StopTail) (map[string]json.RawMessage, error) {
 	req := words(w)
-	req.Sid = sid
-	return teardown(r.stop(ctx, as, "stop.reap", &req))
-}
-
-// Finish implements ports.Stopper.
-func (r Runtime) Finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error) {
-	req := words(w)
-	req.Sid, req.Started, req.FinishBy, req.AliveAtDown, req.PoolEpoch = sid, in.Started, in.Deadline, in.AliveAtDown, in.PoolEpoch
-	if len(in.Execs) > 0 && string(in.Execs) != "null" {
-		req.Execs = in.Execs
-	}
-	if len(in.Audio) > 0 && string(in.Audio) != "null" {
-		req.Audio = in.Audio
-	}
-	return teardown(r.stop(ctx, as, "stop.finish", &req))
+	req.Sid, req.After, req.OK, req.AliveAtDown, req.PoolEpoch = sid, in.After, in.OK, in.AliveAtDown, in.PoolEpoch
+	return r.stop(ctx, as, "stop.tail", &req)
 }
 
 // AllBegin implements ports.Stopper.

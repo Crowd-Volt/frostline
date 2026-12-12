@@ -26,21 +26,22 @@ var frontFiles = []string{
 
 // hostPrograms are the other files that start a process, each with what it starts: never a Frostline command line.
 var hostPrograms = map[string]string{
-	"adapters/hostfacts/ocr_linux.go":       "the OCR engine",
-	"adapters/hostfacts/recording_linux.go": "the kit's media probe",
-	"adapters/hostfacts/stophost.go":        "systemctl --user thaw of the paused background build's unit",
-	"adapters/pyruntime/tools.go":           "a kit tool by its path",
-	"adapters/sqlite/boot_darwin.go":        "sysctl",
-	"cli/agentdevice/run.go":                "the caller's own agent-device client, as typed after --",
-	"cli/lforward/owner_darwin.go":          "lsof",
-	"cli/local/call.go":                     "systemctl",
-	"cli/local/namespace.go":                "the namespace launcher, then the caller's own words",
-	"cli/rn/proxy_peer.go":                  "systemctl",
-	"adapters/hostfacts/fork_linux.go":      "systemctl (show FreezerState)",
-	"adapters/hostfacts/pause_linux.go":     "systemctl (freeze, thaw: device pause and device resume)",
-	"cli/rn/push_fs.go":                     "the project's exporter and compiler",
-	"cli/team/owner_units.go":               "systemctl",
-	"codemode/typecheck/compiler_linux.go":  "systemd-run, then the front's private jail, which becomes the kit's TypeScript compiler",
+	"adapters/hostfacts/ocr_linux.go":        "the OCR engine",
+	"adapters/hostfacts/recording_linux.go":  "the kit's media probe",
+	"adapters/hostfacts/stophost.go":         "systemctl --user thaw of the paused background build's unit",
+	"adapters/pyruntime/tools.go":            "a kit tool by its path",
+	"adapters/sqlite/boot_darwin.go":         "sysctl",
+	"cli/agentdevice/run.go":                 "the caller's own agent-device client, as typed after --",
+	"cli/lforward/owner_darwin.go":           "lsof",
+	"cli/local/call.go":                      "systemctl",
+	"cli/local/namespace.go":                 "the namespace launcher, then the caller's own words",
+	"cli/rn/proxy_peer.go":                   "systemctl",
+	"adapters/hostfacts/fork_linux.go":       "systemctl (show FreezerState)",
+	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume)",
+	"cli/rn/push_fs.go":                      "the project's exporter and compiler",
+	"cli/team/owner_units.go":                "systemctl",
+	"codemode/typecheck/compiler_linux.go":   "systemd-run, then the front's private jail, which becomes the kit's TypeScript compiler",
+	"adapters/hostfacts/launchunit_linux.go": "systemctl --user show, stop and reset-failed of a launch unit",
 }
 
 // frontOnly are command words the front serves that are no row of the catalog's operations, each with why.

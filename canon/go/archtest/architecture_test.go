@@ -73,6 +73,7 @@ func TestArchitecture(t *testing.T) {
 		checkDeclarations(t, files, dir, path, file)
 		checkGuestReads(t, files, path, file)
 		checkGuestMints(t, files, path, file)
+		checkDeviceFileReads(t, files, path, file)
 		checkGuestPaths(t, files, path, file, tally)
 		return nil
 	})

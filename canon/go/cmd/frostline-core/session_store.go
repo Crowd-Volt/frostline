@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
 	"frostline/adapters/sqlite"
 	"frostline/domain/model"
+	"frostline/ports"
 	"frostline/service"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
@@ -25,6 +27,27 @@ func replaceable(bootID string) func([]byte) bool {
 			return false
 		}
 		return r.SupervisorPID <= 0 || service.Judge{BootID: bootID, Now: time.Now()}.Judge(&r) != service.Alive
+	}
+}
+
+// orphaned is why a stored record that is not over is orphaned, as a stop reads it (service.Judge), "" while it lives.
+func orphaned(runs func(int, uint64) bool, bootID string) func([]byte) string {
+	return func(doc []byte) string {
+		var r service.SessionRecord
+		if json.Unmarshal(doc, &r) != nil {
+			return ""
+		}
+		if v := (service.Judge{Runs: runs, BootID: bootID, Now: time.Now()}).Judge(&r); v != service.Alive {
+			return v.Why()
+		}
+		return ""
+	}
+}
+
+// runSessions is the store's copy of a session's record under its run.
+func runSessions(store *sqlite.Store) func(context.Context, string) ([]byte, bool, error) {
+	return func(ctx context.Context, sid string) ([]byte, bool, error) {
+		return store.RunDoc(ctx, sid, ports.RunSession)
 	}
 }
 

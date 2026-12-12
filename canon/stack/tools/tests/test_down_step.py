@@ -11,6 +11,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+import lab_down  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
 
@@ -78,7 +79,7 @@ class DownStepTests(unittest.TestCase):
                 "cleanup_verified": True,
                 "runtime_stopped": True,
             }
-            out = lifecycle.down_step(_args("reap"), host)
+            out = lab_down.teardown(_args("reap"), host)
         self.assertTrue(out["ok"] and out["already"])
         self.assertEqual((out["reaped"], out["teardown"]), ([5], "already-stopped"))
 
@@ -95,7 +96,7 @@ class DownStepTests(unittest.TestCase):
             }
             host._comm.return_value = None
             with mock.patch("os.listdir", return_value=[]):
-                out = lifecycle.down_step(_args("finish"), host)
+                out = lab_down.teardown(_args("finish"), host)
         self.assertFalse(out["ok"])
         self.assertEqual((out["down_s"], out["teardown"]), (10.0, "partial"))
         self.assertNotIn("superseded_by", out)  # the device still runs this session
@@ -114,7 +115,7 @@ class DownStepTests(unittest.TestCase):
                 host.shutdown_resources.return_value = {"cleanup_verified": True}
                 host._comm.return_value = None
                 with mock.patch("os.listdir", return_value=[]):
-                    lifecycle.down_step(_args("finish"), host)
+                    lab_down.teardown(_args("finish"), host)
             self.assertEqual(host.release_dead_mounts.called, released, left)
 
     def test_finish_of_a_superseded_session_acts_on_the_record_the_core_wrote(
@@ -129,7 +130,7 @@ class DownStepTests(unittest.TestCase):
             host.shutdown_resources.return_value = {"cleanup_verified": True}
             host._comm.return_value = None
             with mock.patch("os.listdir", return_value=[]):
-                out = lifecycle.down_step(_args("finish"), host)
+                out = lab_down.teardown(_args("finish"), host)
         self.assertEqual((out["session"], out["superseded_by"]), ("s1", "s2"))
         host.reap_leftovers.assert_called_once_with(old)
 
@@ -138,7 +139,7 @@ class DownStepTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as d:
             host = _host(Path(d), {"id": "s2", "state": "launching"})
-            out = lifecycle.down_step(_args("finish"), host)
+            out = lab_down.teardown(_args("finish"), host)
         self.assertEqual(
             (out["ok"], out["session"], out["superseded_by"], out["teardown"]),
             (True, "s1", "s2", "already-stopped"),
@@ -153,7 +154,7 @@ class DownStepTests(unittest.TestCase):
             host = _host(Path(d), None)
             host.Fail = _Fail
             with self.assertRaises(_Fail) as raised:
-                lifecycle.down_step(_args("finish"), host)
+                lab_down.teardown(_args("finish"), host)
         self.assertEqual(raised.exception.args[0], "no-session")
 
     def test_all_begin_withdraws_the_pending_refills(self) -> None:
@@ -205,7 +206,7 @@ class GuardLimitTests(unittest.TestCase):
 
     def test_no_phase_flag_is_the_guards_deadline(self) -> None:
         fields = lifecycle._STOP_FIELDS.split()
-        self.assertIn("finish_by", fields)
+        self.assertIn("timeout", fields)
         self.assertNotIn("deadline", fields)
 
     def test_the_guard_leaves_the_steps_own_timeout_alone(self) -> None:

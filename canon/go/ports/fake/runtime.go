@@ -36,6 +36,7 @@ type Runtime struct {
 	FinishFn   func(as ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error)
 	EndFn      func(as ports.RunAs) error
 	AllBeginFn func(as ports.RunAs) (json.RawMessage, error)
+	TailFn     func(as ports.RunAs, w ports.StopSpec, sid string, in ports.StopTail) (map[string]json.RawMessage, error)
 	AllEndFn   func(as ports.RunAs, in ports.AllEnd) (ports.AllEnded, error)
 
 	StatusFn     func(as ports.RunAs) (ports.Report, error)
@@ -167,6 +168,15 @@ func (r *Runtime) Finish(_ context.Context, as ports.RunAs, w ports.StopSpec, si
 		return r.FinishFn(as, w, sid, in)
 	}
 	return TeardownOf(`{"ok":true,"session":"` + sid + `","state":"ended"}`), nil
+}
+
+// Tail implements ports.RuntimeStops.
+func (r *Runtime) Tail(_ context.Context, as ports.RunAs, w ports.StopSpec, sid string, in ports.StopTail) (map[string]json.RawMessage, error) {
+	r.note(&Call{Method: "stop.tail", As: as, Stop: &w})
+	if r.TailFn != nil {
+		return r.TailFn(as, w, sid, in)
+	}
+	return map[string]json.RawMessage{}, nil
 }
 
 // End implements ports.Stopper.

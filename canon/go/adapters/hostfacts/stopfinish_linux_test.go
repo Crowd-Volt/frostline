@@ -1,0 +1,710 @@
+package hostfacts
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"frostline/domain/lifecycle"
+	"frostline/ports"
+	"frostline/ports/fake"
+)
+
+const (
+	tdUnit = "ios-linux-app-h85-I-20261207T000000Z-abcdef"
+	tdGen  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tdRun  = "20261207T000001Z-ab12"
+	tdNS   = "dn-12345678"
+)
+
+// tdBox is one teardown fixture: a state folder, a cgroup tree and a mount census, rebuilt the same for each side.
+type tdBox struct {
+	groups    map[string]string // unit -> cgroup path under the root
+	record    map[string]any
+	stopped   map[string]any
+	now       time.Time
+	state     string
+	cgroup    string
+	mountinfo string
+	stableSrc string // the stable view's mount root when it is not the receipt's
+	pid       int    // a real process listed in the unit's cgroup
+	stableMnt bool
+	prefixMnt bool
+	empties   bool
+}
+
+func (b *tdBox) prefix() string { return filepath.Join(b.state, tdNS, "p") }
+func (b *tdBox) appRun() string { return filepath.Join(b.state, "demoapp-launch", "r", tdRun) }
+func (b *tdBox) stableTarget() string {
+	return filepath.Join(b.state, "sr-"+tdGen[:8], "p", "runtime-resources")
+}
+
+func mustWrite(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// build lays the fixture out (again): what each side changes (the secrets, the cgroup lists) is put back.
+func (b *tdBox) build(t *testing.T) {
+	t.Helper()
+	for _, dir := range []string{b.state, b.cgroup} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for full, rel := range b.groups {
+		dir := b.cgroup + rel
+		mustWrite(t, filepath.Join(dir, "cgroup.procs"), strconv.Itoa(b.pid)+"\n")
+		mustWrite(t, filepath.Join(dir, "cgroup.events"), "populated 0\nfrozen 0\n")
+		mustWrite(t, filepath.Join(dir, "cgroup.kill"), "")
+		if strings.HasSuffix(full, ".service") {
+			mustWrite(t, filepath.Join(dir, "child", "cgroup.procs"), "")
+		}
+	}
+	if err := os.MkdirAll(b.prefix(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(b.state, "runs", "s1")
+	controller := filepath.Join(b.state, "controller-runs", "app-h85-I-"+strings.TrimPrefix(tdUnit, "ios-linux-app-h85-I-"))
+	mustWrite(t, filepath.Join(run, "run", "launch.stdout"), `{"controller": "`+controller+`"}`+"\n")
+	mustWrite(t, filepath.Join(controller, "app.stdout"), b.appRun()+"\n")
+	if err := os.Chmod(filepath.Dir(controller), 0o700); err != nil { //nolint:gosec // a folder: launch.py makes controller-runs 0700
+		t.Fatal(err)
+	}
+	stable := fmt.Sprintf(`{"state":"mounted","generation":%q,"path":%q,"named_by":"generation","mount":{"target":%q,"root":%q,"mount_id":830}}`,
+		tdGen, b.stableTarget(), b.stableTarget(), filepath.Join(b.state, "protected", "views", tdGen, "runtime-resources"))
+	mustWrite(t, filepath.Join(b.appRun(), "result.json"), fmt.Sprintf(`{"stable_simulator_root":%s,"resource_view":{"view_root":%q,`+
+		`"view_generation":{"key":%q,"home":%q}},"view_cache":{"key":%q,"state":"reused"}}`, stable,
+		filepath.Join(b.prefix(), "runtime-resources"), tdGen, filepath.Join(b.state, "protected", "views", tdGen), tdGen))
+	secrets := filepath.Join(b.state, "secrets")
+	mustWrite(t, filepath.Join(secrets, "mine.json"), "{}")
+	mustWrite(t, filepath.Join(secrets, "old.json"), "{}")
+	mustWrite(t, filepath.Join(secrets, "young.json"), "{}")
+	old := b.now.Add(-11 * time.Minute)
+	if err := os.Chtimes(filepath.Join(secrets, "old.json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	rows := "1 0 0:1 / / rw - ext4 /dev/root rw\n"
+	if b.prefixMnt {
+		rows += "51 1 0:51 / " + b.prefix() + " rw - tmpfs tmpfs rw\n"
+	}
+	if b.stableMnt {
+		src := filepath.Join(b.state, "protected", "views", tdGen, "runtime-resources")
+		if b.stableSrc != "" {
+			src = b.stableSrc
+		}
+		rows += "60 1 0:1 " + src + " " + b.stableTarget() + " ro - ext4 /dev/root rw\n"
+	}
+	mustWrite(t, b.mountinfo, rows)
+}
+
+func tdFixture(t *testing.T) *tdBox {
+	t.Helper()
+	root := t.TempDir()
+	sleeper := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &tdBox{state: filepath.Join(root, "state"), cgroup: filepath.Join(root, "cg"), mountinfo: filepath.Join(root, "mountinfo"),
+		now: time.Unix(time.Now().Unix(), 0), pid: sleeper.Process.Pid, empties: true,
+		groups: map[string]string{
+			tdUnit + ".service":        "/user.slice/app.slice/" + tdUnit + ".service",
+			helperScope(tdUnit, "run"): "/user.slice/app.slice/" + helperScope(tdUnit, "run"),
+		}}
+	created, _ := time.Parse("20060102T150405Z", tdRun[:16])
+	b.record = map[string]any{"id": "s1", "run": filepath.Join(b.state, "runs", "s1"), "prefix": b.prefix(), "unit": tdUnit,
+		"state": "ready", "t_up": float64(created.Unix()), "boot_id": strings.TrimSpace(string(boot)), "reason": "stop requested",
+		"secrets": map[string]any{"file": filepath.Join(b.state, "secrets", "mine.json")}, "ready_at": 1.0, "app_run": b.appRun()}
+	return b
+}
+
+// stopper is a Stopper over the fixture: a fake runtime (its tail answers nothing), the systemctl the fixture answers (its stop
+// job empties the cgroups unless the box says otherwise) and an Unmount that only notes its target.
+func (b *tdBox) stopper() (s *Stopper, calls *[][]string, unmounted *[]string) {
+	calls, unmounted = &[][]string{}, &[]string{}
+	rt := &fake.Runtime{}
+	s = &Stopper{State: b.state, RuntimeStops: rt, Now: func() time.Time { return b.now },
+		Records: tdRecords{doc: b.record},
+		Stopped: func(context.Context, string) ([]byte, bool, error) {
+			if b.stopped == nil {
+				return nil, false, nil
+			}
+			raw, err := json.Marshal(b.stopped)
+			if err != nil {
+				return nil, false, fmt.Errorf("the fixture: %w", err)
+			}
+			return raw, true, nil
+		},
+		Procs:   func(context.Context) ([]lifecycle.DeviceProc, error) { return nil, nil },
+		Unmount: func(_ context.Context, target string) error { *unmounted = append(*unmounted, target); return nil },
+		Systemctl: func(_ context.Context, _ time.Duration, args ...string) (string, string, int, error) {
+			*calls = append(*calls, args)
+			switch args[0] {
+			case "show":
+				return b.groups[args[len(args)-1]] + "\n", "", 0, nil
+			case "stop":
+				for _, rel := range b.groups {
+					if procs := filepath.Join(b.cgroup+rel, "cgroup.procs"); rel != "" && b.empties {
+						_ = os.WriteFile(procs, nil, 0o600)
+					}
+				}
+			}
+			return "", "", 0, nil
+		},
+		Roots: teardownRoots{Cgroup: b.cgroup, MountInfo: b.mountinfo}}
+	return s, calls, unmounted
+}
+
+// goSide runs the Go teardown on the fixture: its answer, the systemctl calls and the unmounts.
+func (b *tdBox) goSide(t *testing.T, phase string, execs json.RawMessage, wait bool) (map[string]any, [][]string, []string) {
+	t.Helper()
+	b.build(t)
+	s, calls, unmounted := b.stopper()
+	as, w := ports.RunAs{Device: "d1"}, ports.StopSpec{Wait: wait, Timeout: 240}
+	var got ports.Teardown
+	var err error
+	if phase == "reap" {
+		got, err = s.Reap(t.Context(), as, w, "s1")
+	} else {
+		got, err = s.Finish(t.Context(), as, w, "s1", &ports.StopFinish{Started: epochS(b.now) - 1.25, Deadline: epochS(b.now) + 60, Execs: execs})
+	}
+	var failure *ports.StopFailure
+	if errors.As(err, &failure) {
+		out := map[string]any{"error": failure.Class, "message": failure.Message}
+		for k, v := range failure.Fields {
+			out[k] = decodeAny(v)
+		}
+		return out, *calls, *unmounted
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plainReport(t, got.Report), *calls, *unmounted
+}
+
+func plainReport(t *testing.T, r ports.Report) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// pySide runs the Python teardown (the oracle) on the same fixture, rebuilt.
+func (b *tdBox) pySide(t *testing.T, phase string, execs json.RawMessage, wait bool) (map[string]any, [][]string, []string) {
+	t.Helper()
+	b.build(t)
+	groups := map[string]string{}
+	for k, v := range b.groups {
+		groups[k] = v
+	}
+	req := map[string]any{"state": b.state, "cgroup": b.cgroup, "mountinfo": b.mountinfo, "groups": groups, "record": b.record,
+		"stopped": b.stopped, "now": epochS(b.now), "sid": "s1", "phase": phase, "started": epochS(b.now) - 1.25,
+		"finish_by": epochS(b.now) + 60, "wait": wait, "stop_empties": b.empties}
+	if len(execs) > 0 {
+		req["execs"] = decodeAny(execs)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", filepath.Join("testdata", "stop_teardown_oracle.py"), //nolint:gosec // the kit's own oracle
+		filepath.Join("..", "..", "..", "stack", "tools"))
+	cmd.Stdin = bytes.NewReader(body)
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("oracle: %v\n%s", err, stderr.String())
+	}
+	var res struct {
+		Out       map[string]any `json:"out"`
+		Systemctl [][]string     `json:"systemctl"`
+		Unmounted []string       `json:"unmounted"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("oracle answered %s: %v", raw, err)
+	}
+	return res.Out, res.Systemctl, res.Unmounted
+}
+
+type tdRecords struct{ doc map[string]any }
+
+func (r tdRecords) OfDevice(context.Context, string) ([]byte, bool, error) {
+	if r.doc == nil {
+		return nil, false, nil
+	}
+	raw, err := json.Marshal(r.doc)
+	if err != nil {
+		return nil, false, fmt.Errorf("the fixture: %w", err)
+	}
+	return raw, true, nil
+}
+func (tdRecords) ForegroundLive(context.Context) (bool, error) { return false, nil }
+
+// The teardown answers what Python's answered on the same host: its processes found and left, its mounts, its receipt check, its
+// verdict and what it ran (systemctl in the same order, the mount helper on the same target).
+func TestTheTeardownAnswersWhatPythonAnswered(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	cases := map[string]struct {
+		edit  func(b *tdBox)
+		want  string // a fragment of the Go answer this case is about
+		phase string
+		execs json.RawMessage
+		wait  bool
+	}{
+		"a dead runner's tmpfs is released and still counted": {phase: "finish", wait: true, execs: json.RawMessage(`[{"pid":9,"released":true}]`),
+			edit: func(b *tdBox) { b.prefixMnt = true }, want: `"private_mounts":"remaining"`},
+		"the shared stable view is retained, and clean": {phase: "finish", edit: func(b *tdBox) { b.stableMnt = true }, want: `"mount_id":"60"`},
+		"an exec still held fails the stop":             {phase: "finish", execs: json.RawMessage(`[{"pid":9,"released":false}]`), edit: func(*tdBox) {}, want: `{"kind":"exec","pid":9}`},
+		"a reap that leaves processes":                  {phase: "reap", edit: func(b *tdBox) { b.empties = false; b.record["state"] = "failed" }, want: `"kind":"runtime-processes"`},
+		"a replaced session is finished from its run's copy": {phase: "finish", edit: func(b *tdBox) {
+			b.stopped = b.record
+			b.stopped["device"] = "d1"
+			b.record = map[string]any{"id": "s2", "state": "ready"}
+		}, want: `"superseded_by":"s2"`},
+		"a replaced session with no copy names the newer one": {phase: "finish", edit: func(b *tdBox) { b.record = map[string]any{"id": "s2"} }, want: `"already":true`},
+		"no session": {phase: "finish", edit: func(b *tdBox) { b.record = nil }, want: `"error":"no-session"`},
+		"a reap of a replaced session touches nothing": {phase: "reap", edit: func(b *tdBox) {
+			b.record = map[string]any{"id": "s2", "state": "failed", "unit": tdUnit}
+		}, want: `"error":"no-session"`},
+		"a finish that leaves processes leaves the mounts": {phase: "finish", edit: func(b *tdBox) { b.empties = false; b.prefixMnt = true },
+			want: `"private_mounts":"remaining"`},
+		"a unit name that is not a launch unit's": {phase: "finish", edit: func(b *tdBox) { b.record["unit"] = "ios-linux-app-../x" },
+			want: `not a launch unit`},
+		"a private root outside the state's own": {phase: "finish", edit: func(b *tdBox) {
+			b.record["prefix"] = filepath.Join(b.state, "xx-12345678", "p")
+		}, want: `"errors":["private-mount-inspection-unavailable"]`},
+		"a stable view mounted from elsewhere": {phase: "finish", edit: func(b *tdBox) { b.stableMnt = true; b.stableSrc = "/elsewhere" },
+			want: `"errors":["run-receipt-or-cache-identity-unverified"]`},
+		"a launch stopped before its prefix": {phase: "finish", edit: func(b *tdBox) {
+			delete(b.record, "prefix")
+			delete(b.record, "ready_at")
+			delete(b.record, "app_run")
+		}, want: `before it named a prefix`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			b := tdFixture(t)
+			c.edit(b)
+			goOut, goCalls, goUnmounted := b.goSide(t, c.phase, c.execs, c.wait)
+			pyOut, pyCalls, pyUnmounted := b.pySide(t, c.phase, c.execs, c.wait)
+			for _, k := range []string{"darling_procs_on_host"} { // the host's, read at two moments
+				if _, ok := goOut[k]; ok != (pyOut[k] != nil) {
+					t.Errorf("%s: go %v, python %v", k, goOut[k], pyOut[k])
+				}
+				delete(goOut, k)
+				delete(pyOut, k)
+			}
+			if g, _ := json.Marshal(goOut); !strings.Contains(string(g), c.want) {
+				t.Errorf("the case is not what it says: %s has no %s", g, c.want)
+			}
+			if !reflect.DeepEqual(goOut, pyOut) {
+				g, _ := json.MarshalIndent(goOut, "", " ")
+				p, _ := json.MarshalIndent(pyOut, "", " ")
+				t.Errorf("answers differ\ngo: %s\npython: %s", g, p)
+			}
+			if fmt.Sprint(goCalls, goUnmounted) != fmt.Sprint(pyCalls, pyUnmounted) {
+				t.Errorf("ran: go %v %v, python %v %v", goCalls, goUnmounted, pyCalls, pyUnmounted)
+			}
+		})
+	}
+}
+
+func (b *tdBox) finish(t *testing.T, s *Stopper, in *ports.StopFinish) (map[string]any, error) {
+	t.Helper()
+	if in == nil {
+		in = &ports.StopFinish{Started: epochS(b.now), Deadline: epochS(b.now) + 60}
+	}
+	got, err := s.Finish(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{Timeout: 240}, "s1", in)
+	if err != nil {
+		return nil, err
+	}
+	return plainReport(t, got.Report), nil
+}
+
+// A host whose launch unit cannot be read or signalled ends the stop as a cleanup that could not be verified, and nothing after
+// the unit is touched.
+func TestAUnitThatCannotBeStoppedIsACleanupNotVerified(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	s, _, unmounted := b.stopper()
+	s.Systemctl = func(context.Context, time.Duration, ...string) (string, string, int, error) {
+		return "", "", -1, errors.New("no user manager")
+	}
+	_, err := b.finish(t, s, nil)
+	var failure *ports.StopFailure
+	if !errors.As(err, &failure) || failure.Class != "cleanup-failed" || !strings.Contains(string(failure.Fields["shutdown_resources"]), "process-inspection-or-signal-failed") {
+		t.Fatalf("%v", err)
+	}
+	if len(*unmounted) != 0 {
+		t.Errorf("unmounted %v", *unmounted)
+	}
+}
+
+// The tail is asked after the teardown with how it ended, its fields are the answer's, and a tail that fails is said without
+// failing the stop.
+func TestTheTailFollowsTheTeardownAndNeverFailsIt(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	s, _, _ := b.stopper()
+	var asked ports.StopTail
+	s.RuntimeStops = &fake.Runtime{TailFn: func(_ ports.RunAs, _ ports.StopSpec, sid string, in ports.StopTail) (map[string]json.RawMessage, error) {
+		asked = in
+		return map[string]json.RawMessage{"warm_pool": json.RawMessage(`{"requested":true}`)}, nil
+	}}
+	epoch := 7
+	out, err := b.finish(t, s, &ports.StopFinish{Started: epochS(b.now), Deadline: epochS(b.now) + 60, AliveAtDown: true, PoolEpoch: &epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked.After != "finish" || !asked.OK || !asked.AliveAtDown || asked.PoolEpoch == nil || *asked.PoolEpoch != 7 || out["warm_pool"] == nil || out["ok"] != true {
+		t.Fatalf("asked %+v, answered %v", asked, out)
+	}
+	b.build(t)
+	s.RuntimeStops = &fake.Runtime{TailFn: func(ports.RunAs, ports.StopSpec, string, ports.StopTail) (map[string]json.RawMessage, error) {
+		return nil, errors.New("the runtime did not start")
+	}}
+	out, err = b.finish(t, s, nil)
+	if err != nil || out["ok"] != true || !strings.Contains(fmt.Sprint(out["tail"]), "did not start") {
+		t.Fatalf("%v %v", out, err)
+	}
+}
+
+// A reap asks for no tail, even for a record that still says doctor (a session started before #2365): it starts no runtime step.
+func TestAReapAsksNoTail(t *testing.T) {
+	for _, doctor := range []bool{false, true} {
+		b := tdFixture(t)
+		b.record["state"], b.record["doctor"] = "ended", doctor
+		b.build(t)
+		s, _, _ := b.stopper()
+		rt := &fake.Runtime{}
+		s.RuntimeStops = rt
+		if _, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1"); err != nil {
+			t.Fatal(err)
+		}
+		if calls := rt.Calls(); len(calls) > 0 {
+			t.Errorf("doctor %v: the reap asked %v", doctor, calls)
+		}
+	}
+}
+
+// A record whose supervisor is gone reads failed and orphaned (read_session's view), so the verb records it failed, not ended.
+func TestAnOrphanedRecordIsFinishedAsFailed(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	s, _, _ := b.stopper()
+	var judged []byte
+	s.Orphan = func(raw []byte) string { judged = raw; return "supervisor exited before cleanup" }
+	out, err := b.finish(t, s, nil)
+	if err != nil || out["state"] != "failed" || !bytes.Contains(judged, []byte(`"id":"s1"`)) {
+		t.Fatalf("%v %v", out, err)
+	}
+	b.build(t)
+	b.record["state"] = "ended" // an ended record is never judged
+	s, _, _ = b.stopper()
+	s.Orphan = func([]byte) string { t.Error("an ended record was judged"); return "x" }
+	if out, err = b.finish(t, s, nil); err != nil || out["state"] != "ended" {
+		t.Fatalf("%v %v", out, err)
+	}
+}
+
+// The launch's own payload and every payload older than ten minutes go; a younger one stays, and a record that names a file
+// outside the secrets folder deletes nothing.
+func TestTheLaunchSecretsAreDroppedAndSwept(t *testing.T) {
+	b := tdFixture(t)
+	outside := filepath.Join(t.TempDir(), "mine.json") // the same name as the payload in the folder
+	mustWrite(t, outside, "{}")
+	for _, named := range []string{"", outside} {
+		if named != "" {
+			b.record["secrets"] = map[string]any{"file": named}
+		}
+		b.build(t)
+		s, _, _ := b.stopper()
+		if _, err := b.finish(t, s, nil); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(b.state, "secrets")
+		for name, kept := range map[string]bool{"mine.json": named != "", "old.json": false, "young.json": true} {
+			if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != kept {
+				t.Errorf("named %q: %s kept %v, want %v", named, name, err == nil, kept)
+			}
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("a file outside the secrets folder was deleted: %v", err)
+	}
+	b.record["secrets"] = map[string]any{"file": filepath.Join(b.state, "secrets", ".hidden.json")} // the store's own, not a payload
+	b.build(t)
+	mustWrite(t, filepath.Join(b.state, "secrets", ".hidden.json"), "{}")
+	s, _, _ := b.stopper()
+	if _, err := b.finish(t, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(b.state, "secrets", ".hidden.json")); err != nil {
+		t.Errorf("a dot file the record named was deleted: %v", err)
+	}
+}
+
+// A process the device query lists again after its exit was seen (a pid the listing has not caught up with) ends the wait at
+// once, and is named, rather than spinning to the deadline.
+func TestThePrefixWaitEndsWhenAnExitedProcessIsListedAgain(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	child := exec.CommandContext(t.Context(), "true")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	pid := child.Process.Pid
+	s, _, _ := b.stopper()
+	s.Now = time.Now
+	s.Procs = func(context.Context) ([]lifecycle.DeviceProc, error) {
+		return []lifecycle.DeviceProc{{PID: pid, Folder: b.prefix()}}, nil
+	}
+	now := epochS(time.Now())
+	got, err := s.Finish(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{Wait: true}, "s1", &ports.StopFinish{Started: now, Deadline: now + 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := plainReport(t, got.Report)
+	waited, _ := out["waited_s"].(float64)
+	left, _ := out["leftover"].([]any)
+	if waited > 0.5 || len(left) != 1 || left[0] != float64(pid) {
+		t.Errorf("waited %v, left %v", waited, left)
+	}
+}
+
+// With --wait the stop waits for the session's prefix to hold no process: woken by the exit, and what stays is named when the
+// deadline comes. The exit is timed from the wait's first process query, not from the call: on a loaded box the teardown before
+// the wait can take longer than any fixed timer, and a process gone before the wait starts tests nothing.
+func TestThePrefixWaitEndsAtTheExitAndNamesWhatStays(t *testing.T) {
+	for _, exits := range []bool{true, false} {
+		b := tdFixture(t)
+		b.build(t)
+		child := exec.CommandContext(t.Context(), "sleep", "60")
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := child.Process.Pid
+		go func() { _ = child.Wait() }()
+		s, _, _ := b.stopper()
+		s.Now = time.Now
+		var arm sync.Once
+		s.Procs = func(context.Context) ([]lifecycle.DeviceProc, error) { // as cgroup.procs lists it: an exited process (a zombie) is not
+			if exits {
+				arm.Do(func() { time.AfterFunc(150*time.Millisecond, func() { _ = child.Process.Kill() }) })
+			}
+			if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err != nil || bytes.Contains(stat, []byte(") Z ")) {
+				return []lifecycle.DeviceProc{{PID: 1, Folder: "/elsewhere"}}, nil //nolint:nilerr // a process that is gone is not listed
+			}
+			return []lifecycle.DeviceProc{{PID: pid, Folder: b.prefix()}, {PID: 1, Folder: "/elsewhere"}}, nil
+		}
+		within := 1.2 // the deadline the process that stays is named at
+		if exits {
+			within = 10 // far past the exit: a wait that ended at the deadline is plain to see
+		}
+		start := time.Now()
+		now := epochS(start)
+		got, err := s.Finish(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{Wait: true}, "s1", &ports.StopFinish{Started: now, Deadline: now + within})
+		took := time.Since(start)
+		_ = child.Process.Kill()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := plainReport(t, got.Report)
+		waited, _ := out["waited_s"].(float64)
+		left, _ := out["leftover"].([]any)
+		stayed := len(left) == 1 && left[0] == float64(pid)
+		if exits && (len(left) != 0 || waited < 0.1 || waited > 5) || !exits && (!stayed || took < 1200*time.Millisecond) {
+			t.Errorf("exits %v: waited %v (call %v), left %s", exits, waited, took, left)
+		}
+	}
+}
+
+// A cgroup whose events file still says populated is waited for up to the bound, and one that is gone is empty.
+func TestTheUnitWaitIsTheCgroupsEvent(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "cgroup.events"), "populated 1\nfrozen 0\n")
+	start := time.Now()
+	if empty, err := waitEmpty(t.Context(), dir, 200*time.Millisecond); err != nil || empty || time.Since(start) < 150*time.Millisecond {
+		t.Fatalf("populated: %v %v after %v", empty, err, time.Since(start))
+	}
+	if empty, err := waitEmpty(t.Context(), filepath.Join(dir, "gone"), time.Second); err != nil || !empty {
+		t.Fatalf("gone: %v %v", empty, err)
+	}
+}
+
+// A run file the teardown reads that is a FIFO (a device can write in its run) is refused at once: the core is never held in an
+// open or a read it cannot cancel.
+func TestARunFileThatIsAFIFOIsRefusedNotWaitedOn(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		held bool // a survivor holds its write end: a read would wait for data (with none, an open would wait)
+	}{{"receipt", true}, {"launch.stdout", true}, {"launch.stdout", false}} {
+		name := c.name
+		b := tdFixture(t)
+		b.stableMnt = true
+		b.build(t)
+		path := filepath.Join(b.appRun(), "result.json")
+		if name == "launch.stdout" {
+			path = filepath.Join(b.state, "runs", "s1", "run", "launch.stdout")
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c.held {
+			writer, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // the fixture's own FIFO
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = writer.Close() })
+		}
+		s, _, _ := b.stopper()
+		done := make(chan error, 1)
+		go func() { _, err := b.finish(t, s, nil); done <- err }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s (writer held %v): the teardown waits on a FIFO", name, c.held)
+		}
+	}
+}
+
+// The run receipt is read only when it is a plain file with one link, as frostline_shutdown.read_bounded reads it since
+// SEC-2516 F2: a device can rewrite its run, so a hard link to a file elsewhere is refused, not read as the receipt.
+func TestARunReceiptWithASecondLinkIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "result.json")
+	mustWrite(t, path, `{"resource_view": "v", "view_cache": "c"}`)
+	if _, err := tdReceipt(path); err != nil {
+		t.Fatalf("one link: %v", err)
+	}
+	if err := os.Link(path, filepath.Join(dir, "elsewhere.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tdReceipt(path); err == nil || !strings.Contains(err.Error(), "not a plain file") {
+		t.Fatalf("two links: %v", err)
+	}
+}
+
+// The secrets file a record names goes only when it is a regular file directly in STATE/secrets: never through a link on the
+// way (x/.. under a linked x), never a folder.
+func TestTheSecretsDropFollowsNoLinkAndRemovesNoFolder(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	elsewhere := t.TempDir()
+	mustWrite(t, filepath.Join(elsewhere, "victim.json"), "{}")
+	if err := os.MkdirAll(filepath.Join(elsewhere, "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	secrets := filepath.Join(b.state, "secrets")
+	if err := os.Symlink(filepath.Join(elsewhere, "sub"), filepath.Join(secrets, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(secrets, "folder.json"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, "victim.json"), filepath.Join(secrets, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, named := range []string{secrets + "/x/../victim.json", filepath.Join(secrets, "folder.json"),
+		secrets + "/x/../young.json", filepath.Join(secrets, "link.json")} {
+		b.record["secrets"] = map[string]any{"file": named}
+		s, _, _ := b.stopper()
+		s.dropSecrets(b.record)
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "victim.json")); err != nil {
+		t.Errorf("a file outside the secrets folder was deleted: %v", err)
+	}
+	for _, kept := range []string{"folder.json", "young.json", "link.json"} { // a folder, a path that is not clean, a link
+		if _, err := os.Lstat(filepath.Join(secrets, kept)); err != nil {
+			t.Errorf("%s was removed: %v", kept, err)
+		}
+	}
+}
+
+// A unit whose own cgroup cannot be looked up for its kill (after the first look found it) still has its helper scopes ended
+// first, as frostline_unit.stop ended each one before it looked the unit up again and raised.
+func TestTheHelperScopesEndBeforeTheUnitIsLookedUp(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	s, _, _ := b.stopper()
+	inner := s.Systemctl
+	shows := 0
+	s.Systemctl = func(ctx context.Context, d time.Duration, args ...string) (string, string, int, error) {
+		if args[0] == "show" && args[len(args)-1] == tdUnit+".service" {
+			if shows++; shows == 1 {
+				return inner(ctx, d, args...)
+			}
+			return "", "", -1, errors.New("no answer")
+		}
+		return inner(ctx, d, args...)
+	}
+	if _, err := b.finish(t, s, nil); err == nil {
+		t.Fatal("the stop did not fail")
+	}
+	got, err := os.ReadFile(filepath.Join(b.cgroup+b.groups[helperScope(tdUnit, "run")], "cgroup.kill"))
+	if err != nil || string(got) != "1" {
+		t.Errorf("the helper scope was not ended: %q %v", got, err)
+	}
+}
+
+// The app run is the one the controller of the record's unit names, as frostline_launch.launch_controller finds it since #2668:
+// a launch.stdout in the run folder (the device writes it) that names another launch's controller is not read.
+func TestTheOwnAppRunComesFromTheUnitsControllerNotLaunchStdout(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	s, _, _ := b.stopper()
+	if got := s.ownAppRun(t.Context(), b.record); got != b.appRun() {
+		t.Fatalf("the unit's own controller names %s, got %q", b.appRun(), got)
+	}
+	other := filepath.Join(b.state, "controller-runs", "app-h85-I-20261207T000000Z-ffffff")
+	elsewhere := filepath.Join(b.state, "demoapp-launch", "r", "20261207T000000Z-other")
+	if err := os.MkdirAll(elsewhere, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(other, "app.stdout"), elsewhere+"\n")
+	mustWrite(t, filepath.Join(b.state, "runs", "s1", "run", "launch.stdout"), `{"controller": "`+other+`"}`+"\n")
+	if got := s.ownAppRun(t.Context(), b.record); got != b.appRun() {
+		t.Fatalf("launch.stdout named another controller and was followed: %q", got)
+	}
+	if err := os.Remove(filepath.Join(b.state, "controller-runs", "app-h85-I-20261207T000000Z-abcdef", "app.stdout")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ownAppRun(t.Context(), b.record); got != "" {
+		t.Fatalf("with no app.stdout in the unit's controller there is no app run, got %q", got)
+	}
+}

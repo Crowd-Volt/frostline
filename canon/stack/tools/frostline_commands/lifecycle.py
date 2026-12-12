@@ -121,9 +121,9 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
 _STOP = {
-    f"stop.{p}": p for p in ("reap", "finish", "all-begin", "all-end")
+    f"stop.{p}": p for p in ("tail", "all-begin", "all-end")
 }  # method: phase of `down_step`
-_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait sid started finish_by execs audio alive_at_down pool_epoch prefixes meant"
+_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait sid after ok alive_at_down pool_epoch prefixes meant"
 _BOOT = {
     "boot.admit": "check",
     "boot.launch": "launch",
@@ -179,9 +179,11 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         if set(spec) - set(_STOP_FIELDS.split()):
             raise host.Fail("usage", f"{method} is not asked with those fields")
         stop = dict.fromkeys(
-            "sid session started_before why message execs audio pool_epoch".split()
+            "sid session started_before why message execs audio pool_epoch after".split()
         )
-        stop |= dict.fromkeys("unclaimed no_refill wait alive_at_down".split(), False)
+        stop |= dict.fromkeys(
+            "unclaimed no_refill wait alive_at_down ok".split(), False
+        )
         stop |= dict(timeout=240, started=0.0, finish_by=0.0, prefixes="[]", meant="[]")
         stop |= {**spec, "phase": _STOP[method]}
         for key in ("execs", "audio", "prefixes", "meant"):  # JSON text
@@ -350,49 +352,12 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     return w
 
 
-def _teardown_result(out: Result) -> Result:
-    resources = out.get("shutdown_resources")
-    if not isinstance(resources, dict):
-        resources = {}
-    remaining = []
-    leftover = out.get("leftover")
-    if leftover or resources.get("runtime_stopped") is False:
-        remaining.append(
-            {
-                "kind": "runtime-processes",
-                "count": len(leftover) if isinstance(leftover, list) else 0,
-            }
-        )
-    if resources.get("private_mounts") == "remaining":
-        remaining.append({"kind": "private-mounts"})
-    execs = out.get("execs_stopped")
-    for row in execs if isinstance(execs, list) else []:
-        if not (row.get("released") or row.get("left_alone")):
-            resource = {"kind": "exec"}
-            if type(row.get("pid")) is int:
-                resource["pid"] = row["pid"]
-            remaining.append(resource)
-    out["remaining_resources"] = remaining
-    if out["ok"]:
-        out["teardown"] = "already-stopped" if out.get("already") else "complete"
-    else:
-        out["teardown"] = "partial" if remaining else "unverified"
-        out["error"] = "cleanup-failed"
-        out["message"] = (
-            "resources remain after teardown: "
-            + ", ".join(str(r["kind"]) for r in remaining)
-            if remaining
-            else "resource cleanup could not be verified"
-        )
-        out["next"] = "frostline down --wait (retry cleanup), or frostline device list"
-    return out
-
-
 def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: reap (an ended session with no supervisor), finish (everything after the supervisor is gone), all-begin / all-end
-    (`down --all`). The core does the begin, the refusal, the ask and the end itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can,
-    on the record the store holds for --sid and for the caller they run as (never a record or a scope they are handed)."""
+    the caller: tail (what follows the core's own reap or finish), all-begin / all-end (`down --all`). The core does the rest
+    itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can, on the record the store holds for --sid and
+    for the caller they run as (never a record or a scope they are handed). The lab route's own reap and finish are lab_down.py's
+    until L3c, which runs it through the tree's core and deletes them."""
     phase = a.phase
     if phase == "all-begin":
         # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it
@@ -400,41 +365,16 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
     if phase == "all-end":
         return _down_all_end(a, host)
     s = host.read_session()
-    if phase == "finish":
-        if s is not None and s.get("id") == a.sid:
-            return _teardown_result(_down_finish(a, host, s, None))
-        newer = (s or {}).get(
-            "id"
-        )  # the device runs another session now: the verb's session is the one that ended
-        old = _stopped_record(host, a.sid)
-        if old is not None:
-            return _teardown_result(_down_finish(a, host, old, newer))
-        if newer is None:
-            raise host.Fail("no-session", "no frostline session")
-        # nothing is left that a record can name: the newer session's `up` ended this launch before it replaced the record
-        return _teardown_result(
-            {"ok": True, "session": a.sid, "already": True, "superseded_by": newer}
-        )
-    if s is None or s.get("id") != a.sid:
-        raise host.Fail("no-session", "no frostline session")
-    if phase == "reap":
-        stopped_execs, left, reaped = host.reap_dead_session(s)
-        out: Result = {
-            "ok": not left,
-            "session": s["id"],
-            "state": s["state"],
-            "already": True,
-            "leftover": left,
-            "reaped": reaped,
-        }
-        if stopped_execs:
-            out["execs_stopped"] = stopped_execs
-            out["ok"] = out["ok"] and all(
-                r.get("released") or r.get("left_alone") for r in stopped_execs
-            )
-        out["shutdown_resources"] = host.shutdown_resources(s, left)
-        out["ok"] = out["ok"] and out["shutdown_resources"]["cleanup_verified"]
-        return _teardown_result(out)
+    if (
+        phase == "tail"
+    ):  # after the core's own teardown (adapters/hostfacts.Stopper Reap and Finish)
+        if s is None or s.get("id") != a.sid:
+            s = _stopped_record(host, a.sid)
+        if s is None or a.after not in ("reap", "finish"):
+            return {}
+        if a.after == "finish" and s.get("state") not in ("ended", "failed"):
+            s["state"], s["ended"] = "ended", host.time.time()
+        return _tail(a, host, s, a.after, a.ok)
     raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
 
 
@@ -495,65 +435,12 @@ def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
     }
 
 
-def _down_finish(
-    a: argparse.Namespace, host: Host, s0: dict, superseded: str | None
-) -> Result:
-    """the second half of the old `_cmd_down`, from the record read after the supervisor ended (REVIEW-1263 F4: it acts on
-    the session this down meant; a newer one on the device, SUPERSEDED, is never touched)"""
-    s = s0
-    stopped_execs = json.loads(a.execs) if a.execs else []
-    out_audio = json.loads(a.audio) if a.audio else None
-    host._drop_launch_secrets(
-        s
-    )  # canon4.26 goal 2: normally the runner deleted it already
-    host._sweep_launch_secrets()  # REVIEW-1561 P1: and any killed launch's payload older than 10 minutes
-    if s.get("state") not in ("ended", "failed"):
-        s["state"], s["ended"] = "ended", host.time.time()
-    left, reaped = host.reap_leftovers(
-        s
-    )  # lab 3 v53 L3-0299: down reaps what the teardown left (exact PIDs)
-    if not left:  # a runner killed before its EXIT trap (an orphaned session) left its prefix mounts
-        host.release_dead_mounts(s)
-    waited = None
-    if a.wait and s.get("prefix"):
-        import frostline_sessions as S
-
-        _gone, waited, still, _ = _wait_gone(
-            host,
-            {s["prefix"]},
-            S.scan,
-            lambda: [],
-            timeout=max(1.0, a.finish_by - host.time.time()),
-        )
-        left = left or [p["pid"] for p in still]
-    mldr = [
-        p
-        for p in os.listdir("/proc")
-        if p.isdigit() and host._comm(p) in (b"mldr", b"DisplayHost", b"darlingserver")
-    ]
-    out: Result = {
-        "ok": not left,
-        "session": s["id"],
-        "state": s.get("state"),
-        "down_s": round(host.time.time() - a.started, 1),
-        "leftover": left,
-        "reaped": reaped,
-        "darling_procs_on_host": len(mldr),
-        "reason": s.get("reason"),
-    }
-    if superseded:
-        out["superseded_by"] = (
-            superseded  # the device runs a newer session now; this down left it alone
-        )
-    out["shutdown_resources"] = host.shutdown_resources(s, left)
-    out["ok"] = out["ok"] and out["shutdown_resources"]["cleanup_verified"]
-    if waited is not None:
-        out["waited_s"], out["processes_left"] = waited, len(left)
-    if stopped_execs:
-        out["execs_stopped"] = stopped_execs
-        out["ok"] = out["ok"] and all(r.get("released") for r in stopped_execs)
-    if out_audio:
-        out["audio"] = out_audio
+def _tail(a: argparse.Namespace, host: Host, s: dict, after: str, ok: bool) -> Result:
+    """what follows a teardown (`down_step` "tail", which the core asks for after its own reap or finish): the learned services,
+    the first-touch tracer's abort, the order-record kick and the warm pool's refill; the fields it adds"""
+    out: Result = {}
+    if after != "finish":
+        return out
     try:  # canon4.19 goal 4
         lr = host._learn_services_at_down(s, a.alive_at_down)
         if lr:
@@ -561,7 +448,7 @@ def _down_finish(
     except Exception as error:  # noqa: BLE001 - advisory, never fails down
         out["services_learned"] = {"error": repr(error)[:200]}
     host._trace_abort(s)  # lab 4 L4-0143
-    if not out["ok"] or s.get("dev_overlay"):
+    if not ok or s.get("dev_overlay"):
         return out
     try:  # lab 4 L4-0122: an order-record pass that left apps pending starts again (it waits for a quiet host)
         kick = host._cache_reorder_kick()
@@ -570,7 +457,11 @@ def _down_finish(
     if kick:
         out["order_records"] = kick
     try:  # lab 3 v197: the warm pool boots this device's next standby (advisory, never fails down)
-        pool = None if a.no_refill else host._pool_request_refill(s, out, a.pool_epoch)
+        pool = (
+            None
+            if a.no_refill
+            else host._pool_request_refill(s, {"ok": ok}, a.pool_epoch)
+        )
         if pool:
             out["warm_pool"] = pool
     except Exception as error:  # noqa: BLE001

@@ -56,10 +56,13 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     ["--device", "d1", "_runtime", "relaunch"],
                     _ask("boot.relaunch", clear_state=True),
                 ),
-                (["_runtime", "down"], _ask("stop.reap", sid="x", timeout=240)),
+                (
+                    ["_runtime", "down"],
+                    _ask("stop.tail", sid="x", after="reap", timeout=240),
+                ),
                 (
                     ["--device", "d1", "_runtime", "down"],
-                    _ask("stop.finish", sid="x", started=1, finish_by=2, timeout=1),
+                    _ask("stop.tail", sid="x", after="finish", ok=True, timeout=1),
                 ),
                 (["_runtime", "up"], None),
             ):
@@ -83,7 +86,10 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     _ask("boot.settle", spec={}, token={}, running=True, transient={}),
                 ),
                 (["_runtime", "relaunch"], _ask("boot.relaunch")),
-                (["_runtime", "down"], _ask("stop.reap", sid="x", timeout=1)),
+                (
+                    ["_runtime", "down"],
+                    _ask("stop.tail", sid="x", after="reap", timeout=1),
+                ),
             ):
                 out = _cli(*argv, state=state, request=request, FROSTLINE_GATED="alice")
                 self.assertIn("unknown command _runtime", out.stdout, request["method"])
@@ -132,8 +138,8 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                 ),
                 (
                     ["_runtime", "up"],
-                    _ask("stop.reap", sid="x", timeout=1),
-                    "the runtime has no request 'stop.reap' of up",
+                    _ask("stop.tail", sid="x", after="reap", timeout=1),
+                    "the runtime has no request 'stop.tail' of up",
                 ),
                 (
                     ["_runtime", "relaunch"],
@@ -143,26 +149,24 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                 (
                     ["_runtime", "down"],
                     _ask(
-                        "stop.finish",
+                        "stop.tail",
                         sid="x",
-                        started=1,
-                        finish_by=2,
+                        after="finish",
                         timeout=1,
                         record={},
                     ),
-                    "stop.finish is not asked with those fields",
+                    "stop.tail is not asked with those fields",
                 ),
                 (
                     ["_runtime", "down"],
                     _ask(
-                        "stop.finish",
+                        "stop.tail",
                         sid="x",
-                        started=1,
-                        finish_by=2,
+                        after="finish",
                         timeout=1,
                         member="x",
                     ),
-                    "stop.finish is not asked with those fields",
+                    "stop.tail is not asked with those fields",
                 ),
                 (
                     ["_runtime", "up"],
@@ -182,7 +186,7 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                 "_runtime",
                 "down",
                 state=state,
-                request={"v": 2, "method": "stop.reap", "spec": {}},
+                request={"v": 2, "method": "stop.tail", "spec": {}},
                 FROSTLINE_CORE_STEP="1",
             )
             self.assertIn("version 1 of its protocol", out.stdout)

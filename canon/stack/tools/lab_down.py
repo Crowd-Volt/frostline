@@ -58,9 +58,7 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
             execs=None, audio=None, alive_at_down=False, pool_epoch=None, prefixes="[]", meant="[]", started=0.0,
             finish_by=0.0,
         )  # fmt: skip
-        return lifecycle.down_step(
-            argparse.Namespace(**{**asking, "phase": phase, **words}), host
-        )
+        return teardown(argparse.Namespace(**{**asking, "phase": phase, **words}), host)
 
     if s.get("state") in ("ended", "failed") and not host.supervisor_alive(s):
         return step("reap")
@@ -84,6 +82,151 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
         if asked.get(key):
             words[name] = json.dumps(asked[key], default=str)
     return step("finish", **words)
+
+
+def teardown(a: argparse.Namespace, host: Host) -> dict[str, Any]:
+    """the stop's teardown of A.sid on the tree, as the developer: `finish` after the supervisor ended, `reap` when the session
+    was already over. The core runs the same teardown itself for an installed kit (adapters/hostfacts.Stopper Reap and Finish).
+    Parked here for the lab route only: L3c runs the lab route through the tree's own core and deletes it, and the stack merges
+    back to back with no release cut in between, so no release ships it."""
+    phase = a.phase
+    s = host.read_session()
+    if phase == "finish":
+        if s is not None and s.get("id") == a.sid:
+            return _result(_finish(a, host, s, None))
+        newer = (s or {}).get(
+            "id"
+        )  # the device runs another session now: the verb's session is the one that ended
+        old = lifecycle._stopped_record(host, a.sid)
+        if old is not None:
+            return _result(_finish(a, host, old, newer))
+        if newer is None:
+            raise host.Fail("no-session", "no frostline session")
+        # nothing is left that a record can name: the newer session's `up` ended this launch before it replaced the record
+        return _result(
+            {"ok": True, "session": a.sid, "already": True, "superseded_by": newer}
+        )
+    if s is None or s.get("id") != a.sid:
+        raise host.Fail("no-session", "no frostline session")
+    if phase == "reap":
+        stopped_execs, left, reaped = host.reap_dead_session(s)
+        out: dict[str, Any] = {
+            "ok": not left,
+            "session": s["id"],
+            "state": s["state"],
+            "already": True,
+            "leftover": left,
+            "reaped": reaped,
+        }
+        if stopped_execs:
+            out["execs_stopped"] = stopped_execs
+            out["ok"] = out["ok"] and all(
+                r.get("released") or r.get("left_alone") for r in stopped_execs
+            )
+        out["shutdown_resources"] = host.shutdown_resources(s, left)
+        out["ok"] = out["ok"] and out["shutdown_resources"]["cleanup_verified"]
+        return _result(out)
+    raise host.Fail("usage", f"lab_down has no teardown phase {phase!r}")
+
+
+def _result(out: dict[str, Any]) -> dict[str, Any]:
+    resources = out.get("shutdown_resources")
+    if not isinstance(resources, dict):
+        resources = {}
+    remaining = []
+    leftover = out.get("leftover")
+    if leftover or resources.get("runtime_stopped") is False:
+        remaining.append(
+            {
+                "kind": "runtime-processes",
+                "count": len(leftover) if isinstance(leftover, list) else 0,
+            }
+        )
+    if resources.get("private_mounts") == "remaining":
+        remaining.append({"kind": "private-mounts"})
+    execs = out.get("execs_stopped")
+    for row in execs if isinstance(execs, list) else []:
+        if not (row.get("released") or row.get("left_alone")):
+            resource = {"kind": "exec"}
+            if type(row.get("pid")) is int:
+                resource["pid"] = row["pid"]
+            remaining.append(resource)
+    out["remaining_resources"] = remaining
+    if out["ok"]:
+        out["teardown"] = "already-stopped" if out.get("already") else "complete"
+    else:
+        out["teardown"] = "partial" if remaining else "unverified"
+        out["error"] = "cleanup-failed"
+        out["message"] = (
+            "resources remain after teardown: "
+            + ", ".join(str(r["kind"]) for r in remaining)
+            if remaining
+            else "resource cleanup could not be verified"
+        )
+        out["next"] = "frostline down --wait (retry cleanup), or frostline device list"
+    return out
+
+
+def _finish(
+    a: argparse.Namespace, host: Host, s0: dict, superseded: str | None
+) -> dict[str, Any]:
+    """the second half of the old `_cmd_down`, from the record read after the supervisor ended (REVIEW-1263 F4: it acts on
+    the session this down meant; a newer one on the device, SUPERSEDED, is never touched)"""
+    s = s0
+    stopped_execs = json.loads(a.execs) if a.execs else []
+    out_audio = json.loads(a.audio) if a.audio else None
+    host._drop_launch_secrets(
+        s
+    )  # canon4.26 goal 2: normally the runner deleted it already
+    host._sweep_launch_secrets()  # REVIEW-1561 P1: and any killed launch's payload older than 10 minutes
+    if s.get("state") not in ("ended", "failed"):
+        s["state"], s["ended"] = "ended", host.time.time()
+    left, reaped = host.reap_leftovers(
+        s
+    )  # lab 3 v53 L3-0299: down reaps what the teardown left (exact PIDs)
+    if not left:  # a runner killed before its EXIT trap (an orphaned session) left its prefix mounts
+        host.release_dead_mounts(s)
+    waited = None
+    if a.wait and s.get("prefix"):
+        import frostline_sessions as S
+
+        _gone, waited, still, _ = lifecycle._wait_gone(
+            host,
+            {s["prefix"]},
+            S.scan,
+            lambda: [],
+            timeout=max(1.0, a.finish_by - host.time.time()),
+        )
+        left = left or [p["pid"] for p in still]
+    mldr = [
+        p
+        for p in os.listdir("/proc")
+        if p.isdigit() and host._comm(p) in (b"mldr", b"DisplayHost", b"darlingserver")
+    ]
+    out: dict[str, Any] = {
+        "ok": not left,
+        "session": s["id"],
+        "state": s.get("state"),
+        "down_s": round(host.time.time() - a.started, 1),
+        "leftover": left,
+        "reaped": reaped,
+        "darling_procs_on_host": len(mldr),
+        "reason": s.get("reason"),
+    }
+    if superseded:
+        out["superseded_by"] = (
+            superseded  # the device runs a newer session now; this down left it alone
+        )
+    out["shutdown_resources"] = host.shutdown_resources(s, left)
+    out["ok"] = out["ok"] and out["shutdown_resources"]["cleanup_verified"]
+    if waited is not None:
+        out["waited_s"], out["processes_left"] = waited, len(left)
+    if stopped_execs:
+        out["execs_stopped"] = stopped_execs
+        out["ok"] = out["ok"] and all(r.get("released") for r in stopped_execs)
+    if out_audio:
+        out["audio"] = out_audio
+    return out | lifecycle._tail(a, host, s, "finish", out["ok"])
 
 
 def _ask(host: Host, s: dict[str, Any]) -> dict[str, Any]:

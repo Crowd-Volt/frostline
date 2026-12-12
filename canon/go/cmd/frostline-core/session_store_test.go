@@ -282,3 +282,20 @@ func selfIno(t *testing.T) uint64 {
 	}
 	return ino
 }
+
+// A stop reads a stored record whose supervisor is gone, or from another boot, as orphaned and says why; a record still within
+// its up's window (no supervisor yet) is alive.
+func TestAStopReadsAnOrphanedRecordWithItsWhy(t *testing.T) {
+	gone := func(int, uint64) bool { return false } // no process runs: every supervisor is gone
+	now := float64(time.Now().Unix())
+	for doc, want := range map[string]string{
+		fmt.Sprintf(`{"id":"s1","state":"ready","boot_id":"b1","supervisor_pid":4242,"t_up":%v}`, now): "supervisor exited before cleanup",
+		fmt.Sprintf(`{"id":"s1","state":"ready","boot_id":"b0","supervisor_pid":4242,"t_up":%v}`, now): "previous boot",
+		fmt.Sprintf(`{"id":"s1","state":"launching","boot_id":"b1","t_up":%v}`, now):                   "",
+		`not json`: "",
+	} {
+		if got := orphaned(gone, "b1")([]byte(doc)); got != want {
+			t.Errorf("%s: %q, want %q", doc, got, want)
+		}
+	}
+}

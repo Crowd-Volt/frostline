@@ -86,46 +86,9 @@ func WaitExit(ctx context.Context, pid int, within time.Duration) (bool, error) 
 		return false, fmt.Errorf("pidfd_open: %w", err)
 	}
 	defer func() { _ = unix.Close(fd) }()
-	var wake [2]int
-	if err := unix.Pipe2(wake[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
-		return false, fmt.Errorf("pipe: %w", err)
+	gone, err := waitFD(ctx, fd, unix.POLLIN, within)
+	if err != nil {
+		return false, fmt.Errorf("waiting for process %d: %w", pid, err)
 	}
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case <-ctx.Done():
-			_, _ = unix.Write(wake[1], []byte{1})
-		case <-stop:
-		}
-	}()
-	defer func() {
-		close(stop)
-		<-done
-		_ = unix.Close(wake[0])
-		_ = unix.Close(wake[1])
-	}()
-	end := time.Now().Add(within)
-	for {
-		left := time.Until(end)
-		if left <= 0 {
-			return false, nil
-		}
-		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(wake[0]), Events: unix.POLLIN}} //nolint:gosec // descriptors fit int32
-		n, err := unix.Poll(fds, int(left.Milliseconds())+1)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("poll: %w", err)
-		}
-		switch {
-		case n == 0:
-			return false, nil
-		case fds[0].Revents != 0:
-			return true, nil
-		default:
-			return false, fmt.Errorf("waiting for process %d: %w", pid, ctx.Err())
-		}
-	}
+	return gone, nil
 }

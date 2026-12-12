@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,4 +86,24 @@ func (l *capped) Write(p []byte) (int, error) {
 		l.left -= len(keep)
 	}
 	return n, nil
+}
+
+// unmountTimeout bounds the kit mount helper's umount (frostline_shutdown.release_dead_mounts).
+const unmountTimeout = 30 * time.Second
+
+// Unmount runs the kit mount helper's umount of target (frostline_mount.py umount TARGET), which checks the path again and
+// detaches the mount with everything below it. Its exit is not read: the stop's mount census says what is left.
+func (t Tools) Unmount(ctx context.Context, target string) error {
+	ctx, cancel := context.WithTimeout(ctx, unmountTimeout)
+	defer cancel()
+	tool := filepath.Join(t.Kit, "stack", "tools", "frostline_mount.py")
+	cmd := exec.CommandContext(ctx, t.python(), "-B", tool, "umount", target) //nolint:gosec // the kit's own helper; it checks the path itself
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil
+		}
+		return fmt.Errorf("the mount helper: %w", err)
+	}
+	return nil
 }

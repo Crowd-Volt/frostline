@@ -16,6 +16,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests"))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+import lab_down  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
 from test_down_step import _args, _host, _projection  # noqa: E402
@@ -49,15 +50,18 @@ class NobodyRunsTheStep(unittest.TestCase):
     def test_the_cli_refuses_it_without_the_cores_marker_whoever_calls(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             for argv, request in (
-                (["_runtime", "down"], _stop("stop.reap", sid="x", timeout=1)),
+                (
+                    ["_runtime", "down"],
+                    _stop("stop.tail", sid="x", after="reap", timeout=1),
+                ),
                 (["_runtime", "down"], _stop("stop.all-begin")),
                 (
                     ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.finish", sid="x", started=1, finish_by=2, timeout=1),
+                    _stop("stop.tail", sid="x", after="finish", ok=True, timeout=1),
                 ),
                 (
                     ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.reap", sid="x", why="-x", timeout=1),
+                    _stop("stop.tail", sid="x", after="reap", why="-x", timeout=1),
                 ),
             ):
                 out = _cli(*argv, step=False, state=state, request=request)
@@ -79,7 +83,7 @@ class NobodyRunsTheStep(unittest.TestCase):
             mock.patch.object(
                 sys,
                 "stdin",
-                io.StringIO(json.dumps(_stop("stop.reap", sid="x", timeout=1))),
+                io.StringIO(json.dumps(_stop("stop.tail", sid="x", timeout=1))),
             ),
             self.assertRaises(core.Fail) as raised,
         ):
@@ -105,10 +109,9 @@ class NobodyRunsTheStep(unittest.TestCase):
                     step=True,
                     state=state,
                     request=_stop(
-                        "stop.finish",
+                        "stop.tail",
                         sid="s",
-                        started=1,
-                        finish_by=2,
+                        after="finish",
                         timeout=1,
                         **{flag: "x"},
                     ),
@@ -143,7 +146,7 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
                 # the step has no way to be handed a record: the forged one has nowhere to go
                 self.assertNotIn("record", vars(_args("finish")))
                 self.assertEqual(forged["id"], "b-bob")
-                out = lifecycle.down_step(_args("finish", sid="a-own"), host)
+                out = lab_down.teardown(_args("finish", sid="a-own"), host)
             self.assertEqual(out["session"], "a-own")
             self.assertEqual(
                 host.reap_leftovers.call_args.args[0]["id"], "a-own"
@@ -182,7 +185,7 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
                 host.read_session.return_value = {"id": "a-own", "state": "ready"}
                 host.Fail = RuntimeError
                 with mock.patch("os.listdir", return_value=[]):
-                    out = lifecycle.down_step(_args("finish", sid=sid), host)
+                    out = lab_down.teardown(_args("finish", sid=sid), host)
                 host.killrun.assert_not_called()
                 host._drop_launch_secrets.assert_not_called()
                 self.assertEqual(
@@ -232,7 +235,7 @@ class EveryPhaseActsOnTheDevicesOwnRecordOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             host = self._host(d)
             with self.assertRaises(_NoSession):
-                lifecycle.down_step(_args("reap", sid="b-bob"), host)
+                lab_down.teardown(_args("reap", sid="b-bob"), host)
             host.reap_dead_session.assert_not_called()
             host.killrun.assert_not_called()
 

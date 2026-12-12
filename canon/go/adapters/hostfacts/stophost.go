@@ -45,6 +45,23 @@ type Stopper struct {
 	Thaw  func(ctx context.Context, unit string) error
 	Now   func() time.Time
 	State string
+	// Stopped is the store's copy of a session's record under its run (ports.RunSession): the record of a session a newer one
+	// replaced on the device. nil: there is none.
+	Stopped func(ctx context.Context, sid string) ([]byte, bool, error)
+	// Orphan is why a record that is not over is orphaned (its boot or supervisor is gone: service.Judge), "" while it lives.
+	Orphan func(raw []byte) string
+	// Procs are the device processes the core's own process query (`_ps`) sees, for the wait on a session's prefix (the core's
+	// own account's device cgroups when nil).
+	Procs func(ctx context.Context) ([]lifecycle.DeviceProc, error)
+	// Unmount runs the kit mount helper's umount of a mount a dead runner left. nil is a state with no kit custody (the lab
+	// route): no mount is released, and no run receipt is checked.
+	Unmount func(ctx context.Context, target string) error
+	// Systemctl runs `systemctl --user` (UserSystemctl when nil).
+	Systemctl Systemctl
+	// Runs is the folder of the session runs (STATE/runs when empty); BootID is this boot's id (read from /proc when empty).
+	Runs, BootID string
+	// Roots are the cgroup tree, /proc and the mount census the teardown reads (the host's when empty).
+	Roots teardownRoots
 	// LockWait is the pool lock's wait (PoolLockWait when zero).
 	LockWait time.Duration
 	// execGrace and execKillWait are stopExecs' waits (execGrace, execKillWait when zero).

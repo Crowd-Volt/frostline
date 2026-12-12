@@ -54,15 +54,13 @@ class Stops(unittest.TestCase):
         "wait": True,
     }
     SPECS = {
-        "stop.reap": ("reap", {**BASE, "sid": "s1"}),
-        "stop.finish": (
-            "finish",
+        "stop.tail": (
+            "tail",
             {
                 **BASE,
                 "sid": "s1",
-                "started": 1.0,
-                "finish_by": 2.0,
-                "execs": [{"pid": 9}],
+                "after": "finish",
+                "ok": True,
                 "alive_at_down": True,
                 "pool_epoch": 4,
             },
@@ -100,14 +98,17 @@ class Stops(unittest.TestCase):
         self,
     ) -> None:
         for serves, method, spec in (
-            ("up", "stop.reap", {**self.BASE, "sid": "s1"}),
+            ("up", "stop.tail", {**self.BASE, "sid": "s1"}),
             ("down", "boot.launch", {}),
             ("down", "stop.begin", self.BASE),
             ("down", "stop.end", {}),
             ("down", "stop.refuse", {**self.BASE, "message": "not that one"}),
             ("down", "stop.ask", {**self.BASE, "sid": "s1"}),
-            ("down", "stop.reap", {**self.BASE, "sid": "s1", "record": {}}),
-            ("down", "stop.reap", {**self.BASE, "sid": "s1", "member": "x"}),
+            ("down", "stop.tail", {**self.BASE, "sid": "s1", "record": {}}),
+            ("down", "stop.tail", {**self.BASE, "sid": "s1", "member": "x"}),
+            # the teardown is the core's (adapters/hostfacts.Stopper): no runtime request reaches the lab route's own phases
+            ("down", "stop.reap", {**self.BASE, "sid": "s1"}),
+            ("down", "stop.finish", {**self.BASE, "sid": "s1", "execs": [{"pid": 9}]}),
         ):
             with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
                 ask(serves, method, spec)

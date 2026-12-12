@@ -154,25 +154,29 @@ func TestAllEndPassesNoLaunchesAndNoDevicesAsEmptyLists(t *testing.T) {
 	}
 }
 
-// The finish phase is told when the stop began and when it must end, never `deadline` (the guard takes that as the step's own
-// wall limit: lab 5 r17), and no record or scope (REVIEW-1787 B1: the runtime reads the record and takes who may be stopped from
-// the caller it runs as).
-func TestAFinishNamesNoDeadlineNoRecordAndNoScope(t *testing.T) {
-	cli := &recorder{answers: []string{`{"ok":true,"session":"s1","state":"ended","already":false,"remaining_resources":[{"kind":"exec","pid":9}],"down_s":2.5}`}}
+// The tail is told which teardown it follows and how it ended, never `deadline` (the guard takes that as the step's own wall
+// limit: lab 5 r17), and no record or scope (REVIEW-1787 B1: the runtime reads the record and takes who may be stopped from the
+// caller it runs as).
+func TestATailNamesNoDeadlineNoRecordAndNoScope(t *testing.T) {
+	cli := &recorder{answers: []string{`{"doctor":{"outcome":"ok"},"warm_pool":{"skipped":"pool off"}}`}}
 	epoch := 4
-	got, err := Runtime{CLI: cli}.Finish(t.Context(), ports.RunAs{}, ports.StopSpec{Timeout: 240, Why: "--force", Session: "-x"}, "s1",
-		&ports.StopFinish{Started: 1, Deadline: 2, PoolEpoch: &epoch, Execs: json.RawMessage(`[{"pid":9}]`), Audio: json.RawMessage(`null`)})
-	if err != nil || !got.OK || got.Session != "s1" || got.State != "ended" || len(got.Remaining) != 1 || got.Remaining[0].Kind != "exec" || string(got.Report["down_s"]) != "2.5" {
+	got, err := Runtime{CLI: cli}.Tail(t.Context(), ports.RunAs{}, ports.StopSpec{Timeout: 240, Why: "--force", Session: "-x", NoRefill: true}, "s1",
+		ports.StopTail{After: "finish", OK: true, AliveAtDown: true, PoolEpoch: &epoch})
+	if err != nil || string(got["doctor"]) != `{"outcome":"ok"}` || string(got["warm_pool"]) != `{"skipped":"pool off"}` {
 		t.Fatalf("%+v %v", got, err)
 	}
-	_, sent := request(t, cli.stdin[0])
-	for _, bad := range []string{"deadline", "record", "member", "team", "superseded_by", "audio"} {
+	method, sent := request(t, cli.stdin[0])
+	if method != "stop.tail" {
+		t.Errorf("method %q", method)
+	}
+	for _, bad := range []string{"deadline", "record", "member", "team", "superseded_by", "audio", "execs", "started", "finish_by"} {
 		if _, ok := sent[bad]; ok {
 			t.Errorf("%s is sent: %v", bad, sent)
 		}
 	}
-	if string(sent["finish_by"]) != "2" || string(sent["started"]) != "1" || string(sent["why"]) != `"--force"` || string(sent["session"]) != `"-x"` || string(sent["pool_epoch"]) != "4" {
-		t.Errorf("finish request %v", sent)
+	if string(sent["after"]) != `"finish"` || string(sent["ok"]) != "true" || string(sent["alive_at_down"]) != "true" || string(sent["no_refill"]) != "true" ||
+		string(sent["why"]) != `"--force"` || string(sent["session"]) != `"-x"` || string(sent["pool_epoch"]) != "4" || string(sent["sid"]) != `"s1"` {
+		t.Errorf("tail request %v", sent)
 	}
 }
 
