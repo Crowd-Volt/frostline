@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:03:00 +0000
+Subject: [PATCH] fix(iridium): round rounds halves away from zero, as Metal
+ does
+
+What: air.round.* and llvm.round.* are built as t + select(|x - t| >= 0.5,
+sign(x), +0) with t = trunc(x), the add decorated NoContraction. Halves round
+away from zero, a zero result is +0, NaN and the infinities pass through.
+
+Why: both were mapped to GLSL.std.450 Round, which leaves the halfway direction
+to the implementation; Mesa lowers it to round-half-even (vtn_glsl450.c), so on
+lavapipe round(0.5) = 0, round(2.5) = 2, round(-0.5) = -0 and round(-0.3) = -0,
+where Metal gives 1, 3, -1 and +0. UI pixel snapping, quantisation and tile maths
+that call round() were off by one on every half. rint and roundeven keep
+RoundEven, which is right.
+
+The zero sign: Metal answers +0 for every zero result (round(-0.3), round(-0.0),
+round(-0.49999997) in float and half, scalar and vector), recorded on an Apple
+M3 Max (macOS 27.0.1, fast math off) and quoted in metal2vulkan e434887ca. -0 +
++0 is +0, so the addend form gives it with no extra instruction. NoContraction
+keeps Mesa from folding t + 0 into t (it treats the decoration as exact; the
+SPIR-V spec itself only forbids contraction, so another driver could still
+give -0 there; metal2vulkan f095a95bf).
+
+Evidence: test/round-half-away (run with test/run-air-tests.sh) rounds 23 values (halves, signed zeros, 2^23 - 0.5, half
+edge cases, the infinities and a NaN)
+with air.round.f32, llvm.round.f32, air.round.f16 and air.round.v4f32 and
+compares the bits with the host rule. On lavapipe (Mesa 25.2.8) all four kernels
+fail before (0.5 -> 0, 2.5 -> 2, -0.5 -> -0, -0.3 -> -0) and pass after; every
+module validates with spirv-val.
+
+Origin: idea from metal2vulkan (Anees Iqbal),
+https://github.com/steelbrain/metal2vulkan/commit/e434887ca and
+https://github.com/steelbrain/metal2vulkan/commit/f095a95bf. Re-implemented in
+Iridium; no code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/iridium/spirv.hpp             |   1 +
+ src/iridium/air.cpp                           |  40 ++++-
+ test/round-half-away/round-half-away.cpp      | 153 ++++++++++++++++++
+ .../shadersrc/round-half-away.ll              |  85 ++++++++++
+ 4 files changed, 277 insertions(+), 2 deletions(-)
+ create mode 100644 test/round-half-away/round-half-away.cpp
+ create mode 100644 test/round-half-away/shadersrc/round-half-away.ll
+
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index cb6f80b..37b19a5 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -45,6 +45,7 @@ namespace Iridium {
+ 			Binding = 33,
+ 			DescriptorSet = 34,
+ 			Offset = 35,
++			NoContraction = 42,
+ 			InputAttachmentIndex = 43,
+ 		};
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 6289a90..5167807 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2656,6 +2656,34 @@ static Iridium::SPIRV::ResultID floatConstantOfType(Iridium::SPIRV::Builder& bui
+ 	}
+ }
+ 
++// Metal's round(x) (air.round and llvm.round): halves round away from zero, and a zero result is +0 whatever the sign of
++// x (on Apple GPUs round(-0.3), round(-0.0) and round(-0.49999997) are +0). GLSL.std.450 Round leaves the halfway
++// direction to the implementation and Mesa lowers it to round-half-even (round(0.5) = 0, round(2.5) = 2), so it is built
++// as t + select(|x - t| >= 0.5, sign(x), +0) with t = trunc(x): x - t is exact, the step is taken only for a nonzero x, a
++// zero t with no step becomes +0 (-0 + +0 is +0), and NaN and the infinities come back unchanged. The add is
++// NoContraction, which Mesa treats as exact, so it does not fold t + 0 into t (the SPIR-V spec only forbids
++// contraction; a driver that still folds it returns -0 for a negative zero result, the only bit that could differ). The rule, and its zero sign, follow metal2vulkan (Anees Iqbal),
++// whose Apple M3 recording gives exactly these bits for float and half, scalar and vector.
++static Iridium::SPIRV::ResultID encodeMetalRound(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID type, Iridium::SPIRV::ResultID x) {
++	using namespace Iridium::SPIRV;
++	auto typeInfo = *builder.reverseLookupType(type);
++	auto boolScalar = builder.declareType(Type(Type::BooleanTag {}));
++	auto boolType = typeInfo.backingType == Type::BackingType::Vector ? builder.declareType(Type(Type::VectorTag {}, typeInfo.entryCount, boolScalar)) : boolScalar;
++	auto typed = [&](ResultID id, ResultID resultType) {
++		builder.setResultType(id, resultType);
++		return id;
++	};
++	auto truncated = typed(builder.encodeGLSLOp(GLSLOpcode::Trunc, type, { x }), type);
++	auto fraction = typed(builder.encodeArithBinop(Opcode::FSub, type, x, truncated), type);
++	auto distance = typed(builder.encodeGLSLOp(GLSLOpcode::FAbs, type, { fraction }), type);
++	auto up = typed(builder.encodeOp(Opcode::FOrdGreaterThanEqual, boolType, { distance, floatConstantOfType(builder, type, 0.5) }), boolType);
++	auto step = typed(builder.encodeGLSLOp(GLSLOpcode::FSign, type, { x }), type);
++	auto addend = typed(builder.encodeOp(Opcode::Select, type, { up, step, floatConstantOfType(builder, type, 0.0) }), type);
++	auto sum = builder.encodeArithBinop(Opcode::FAdd, type, truncated, addend);
++	builder.addDecoration(sum, Decoration { DecorationType::NoContraction });
++	return sum;
++}
++
+ // llvm.fshl(a, b, n) and llvm.fshr(a, b, n): concatenate a and b (a holding the upper bits), shift left or right by
+ // n modulo the width, and return the upper or the lower half. A rotation is a funnel shift of a value with itself.
+ static bool translateFunnelShift(Iridium::SPIRV::Builder& builder, LLVMValueRef inst, std::string_view name, Iridium::SPIRV::ResultID type, Iridium::SPIRV::ResultID& resID) {
+@@ -3134,10 +3162,14 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			{ "fmuladd", GLSLOpcode::Fma, 3 }, { "fma", GLSLOpcode::Fma, 3 }, { "fabs", GLSLOpcode::FAbs, 1 },
+ 			{ "minnum", GLSLOpcode::FMin, 2 }, { "maxnum", GLSLOpcode::FMax, 2 }, { "floor", GLSLOpcode::Floor, 1 },
+ 			{ "ceil", GLSLOpcode::Ceil, 1 }, { "trunc", GLSLOpcode::Trunc, 1 }, { "rint", GLSLOpcode::RoundEven, 1 },
+-			{ "roundeven", GLSLOpcode::RoundEven, 1 }, { "round", GLSLOpcode::Round, 1 }, { "sqrt", GLSLOpcode::Sqrt, 1 },
++			{ "roundeven", GLSLOpcode::RoundEven, 1 }, { "sqrt", GLSLOpcode::Sqrt, 1 },
+ 			{ "exp2", GLSLOpcode::Exp2, 1 }, { "log2", GLSLOpcode::Log2, 1 }, { "sin", GLSLOpcode::Sin, 1 },
+ 			{ "cos", GLSLOpcode::Cos, 1 }, { "pow", GLSLOpcode::Pow, 2 },
+ 		};
++		if (parts[1] == "round") {
++			resID = encodeMetalRound(builder, type, operand(0));
++			return true;
++		}
+ 		for (auto& op: llvmMathOps) {
+ 			if (op.name == parts[1]) {
+ 				std::vector<ResultID> arguments;
+@@ -3303,7 +3335,7 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			{ "acos", GLSLOpcode::Acos, 1 }, { "atan", GLSLOpcode::Atan, 1 }, { "atan2", GLSLOpcode::Atan2, 2 },
+ 			{ "sinh", GLSLOpcode::Sinh, 1 }, { "cosh", GLSLOpcode::Cosh, 1 }, { "tanh", GLSLOpcode::Tanh, 1 },
+ 			{ "fabs", GLSLOpcode::FAbs, 1 }, { "floor", GLSLOpcode::Floor, 1 }, { "ceil", GLSLOpcode::Ceil, 1 },
+-			{ "fract", GLSLOpcode::Fract, 1 }, { "rint", GLSLOpcode::RoundEven, 1 }, { "round", GLSLOpcode::Round, 1 },
++			{ "fract", GLSLOpcode::Fract, 1 }, { "rint", GLSLOpcode::RoundEven, 1 },
+ 			{ "trunc", GLSLOpcode::Trunc, 1 }, { "sign", GLSLOpcode::FSign, 1 }, { "fmin", GLSLOpcode::FMin, 2 },
+ 			{ "fmax", GLSLOpcode::FMax, 2 }, { "fma", GLSLOpcode::Fma, 3 }, { "mix", GLSLOpcode::FMix, 3 },
+ 			{ "clamp", GLSLOpcode::FClamp, 3 }, { "step", GLSLOpcode::Step, 2 }, { "smoothstep", GLSLOpcode::SmoothStep, 3 },
+@@ -3313,6 +3345,10 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			{ "asinh", GLSLOpcode::Asinh, 1 }, { "acosh", GLSLOpcode::Acosh, 1 }, { "atanh", GLSLOpcode::Atanh, 1 },
+ 		};
+ 
++		if (fn == "round") {
++			resID = encodeMetalRound(builder, type, operand(0));
++			return true;
++		}
+ 		// MSL fract(x) = min(x - floor(x), the largest value below 1): GLSL Fract alone gives 1.0 for tiny negative x
+ 		// (fract(-1e-9f) is 1 - 1e-9, which rounds to 1.0f). Lab 3 v71 (L3-0374), from the build stream's math-table audit.
+ 		if (fn == "fract") {
+diff --git a/test/round-half-away/round-half-away.cpp b/test/round-half-away/round-half-away.cpp
+new file mode 100644
+index 0000000..235647b
+--- /dev/null
++++ b/test/round-half-away/round-half-away.cpp
+@@ -0,0 +1,153 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Runs the kernels in round-half-away.metallib, which call air.round and llvm.round on float, half and float4, and
++// compares the result bits with Metal's round: halves round away from zero, and a zero result is +0 whatever the
++// sign of the operand (round(-0.3), round(-0.0) and round(-0.49999997) are +0 on Apple GPUs). GLSL.std.450 Round
++// leaves the halfway direction to the implementation, and Mesa lowers it to round-half-even, so 0.5 gave 0 and 2.5 gave 2.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "round-half-away.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const std::string& what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++// Metal's round on the host
++float metalRound(float x) {
++	if (std::isnan(x) || std::isinf(x)) {
++		return x;
++	}
++	float t = std::trunc(x);
++	if (std::fabs(x - t) >= 0.5f) {
++		return t + std::copysign(1.0f, x);
++	}
++	return t + 0.0f; // -0 + +0 is +0
++}
++
++float toHalfAndBack(float x) {
++	return static_cast<float>(static_cast<_Float16>(x));
++}
++
++uint32_t bits(float f) {
++	uint32_t u;
++	std::memcpy(&u, &f, sizeof(u));
++	return u;
++}
++
++// Runs `kernel` with one thread per input value and returns `slots` results per thread.
++std::vector<float> run(Indium::Device* device, Indium::CommandQueue* queue, Indium::Library* library, const char* kernel, const std::vector<float>& input, size_t slots) {
++	auto pipeline = device->newComputePipelineState(library->newFunction(kernel));
++	if (!pipeline) {
++		throw std::runtime_error(std::string(kernel) + " did not load");
++	}
++	std::vector<uint32_t> poison(input.size() * slots, 0xA5A5A5A5u);
++	auto in = device->newBuffer(input.data(), input.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++	auto out = device->newBuffer(poison.data(), poison.size() * sizeof(uint32_t), Indium::ResourceOptions::StorageModeShared);
++	auto commandBuffer = queue->commandBuffer();
++	auto encoder = commandBuffer->computeCommandEncoder();
++	encoder->setComputePipelineState(pipeline);
++	encoder->setBuffer(out, 0, 0);
++	encoder->setBuffer(in, 0, 1);
++	encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { input.size(), 1, 1 });
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++	std::vector<float> result(poison.size());
++	std::memcpy(result.data(), out->contents(), result.size() * sizeof(float));
++	return result;
++}
++
++// Runs `kernel` and compares its result bits with `want`, `slots` per input value.
++void check(Indium::Device* device, Indium::CommandQueue* queue, Indium::Library* library, const char* kernel, const std::vector<float>& input, const std::vector<float>& want, const std::string& what) {
++	try {
++		size_t slots = want.size() / input.size();
++		auto got = run(device, queue, library, kernel, input, slots);
++		bool ok = true;
++		for (size_t i = 0; i < want.size(); ++i) {
++			bool same = std::isnan(want[i]) ? std::isnan(got[i]) : bits(got[i]) == bits(want[i]);   // any NaN for a NaN
++			if (!same) {
++				std::printf("  %s: round(%.9g) slot %zu: got %.9g (0x%08x), expected %.9g (0x%08x)\n", kernel, input[i / slots], i % slots, got[i], bits(got[i]), want[i], bits(want[i]));
++				ok = false;
++			}
++		}
++		report(ok, std::string(kernel) + ": " + what);
++	} catch (const std::exception& e) {
++		report(false, std::string(kernel) + ": " + e.what());
++	}
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++
++		auto device = Indium::createSystemDefaultDevice();
++		std::printf("device: %s\n", device->name().c_str());
++		// the bounded wait lets the thread see the flag even if the wakeup comes before it waits
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(round_half_away_metallib, round_half_away_metallib_len);
++		report(library != nullptr, "the library loads");
++
++		if (library) {
++			// halves of both signs, zero results of both signs, the float just below 0.5, the largest float halfway case
++			// (2^23 - 0.5), a value past the integer threshold, the half just below 0.5 (0x37FF), half halfway cases
++			// near its integer threshold (2^10), the infinities and a NaN
++			std::vector<float> values { 0.5f, 1.5f, 2.5f, -0.5f, -2.5f, -0.3f, 1.49f, -0.0f, 0.0f, 0.3f, 0.49999997f, -0.49999997f, -1.5f, 8388609.0f, INFINITY, -INFINITY,
++				8388607.5f, -8388607.5f, 0.499755859375f, -0.499755859375f, 1023.5f, -1022.5f, NAN };
++
++			// worked examples, spelled out (the others follow the same rule)
++			const float spelled[][2] { { 0.5f, 1.0f }, { 2.5f, 3.0f }, { -0.5f, -1.0f }, { -2.5f, -3.0f }, { -0.3f, 0.0f }, { 1.49f, 1.0f } };
++			for (auto& pair: spelled) {
++				report(bits(metalRound(pair[0])) == bits(pair[1]), "host rule: round(" + std::to_string(pair[0]) + ") = " + std::to_string(pair[1]));
++			}
++
++			std::vector<float> wantScalar, wantHalf, wantVector;
++			for (float x: values) {
++				wantScalar.push_back(metalRound(x));
++				wantHalf.push_back(toHalfAndBack(metalRound(toHalfAndBack(x))));
++				wantVector.insert(wantVector.end(), { metalRound(x), metalRound(-x), metalRound(x), metalRound(-x) });
++			}
++			check(device.get(), queue.get(), library.get(), "round_air_f32", values, wantScalar, "air.round.f32 rounds halves away from zero, zero results are +0");
++			check(device.get(), queue.get(), library.get(), "round_llvm_f32", values, wantScalar, "llvm.round.f32 rounds halves away from zero, zero results are +0");
++			check(device.get(), queue.get(), library.get(), "round_air_f16", values, wantHalf, "air.round.f16 rounds halves away from zero, zero results are +0");
++			check(device.get(), queue.get(), library.get(), "round_air_v4f32", values, wantVector, "air.round.v4f32 rounds every lane");
++		}
++
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/round-half-away/shadersrc/round-half-away.ll b/test/round-half-away/shadersrc/round-half-away.ll
+new file mode 100644
+index 0000000..ab35b59
+--- /dev/null
++++ b/test/round-half-away/shadersrc/round-half-away.ll
+@@ -0,0 +1,85 @@
++; Copyright (C) 2026 Darling Developers
++;
++; Hand-written AIR for the round-half-away test: air.round and llvm.round on float, half and float4. Thread id
++; rounds in[id] and writes out[id * n + k]; see round-half-away.cpp for what each slot holds.
++
++source_filename = "round-half-away"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx10.15.0"
++
++define void @round_air_f32(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) noalias nocapture readonly %in, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idx = zext i32 %id to i64
++  %pa = getelementptr inbounds float, ptr addrspace(1) %in, i64 %idx
++  %x = load float, ptr addrspace(1) %pa, align 4
++  %r = call float @air.round.f32(float %x)
++  %po = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %r, ptr addrspace(1) %po, align 4
++  ret void
++}
++
++define void @round_llvm_f32(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) noalias nocapture readonly %in, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idx = zext i32 %id to i64
++  %pa = getelementptr inbounds float, ptr addrspace(1) %in, i64 %idx
++  %x = load float, ptr addrspace(1) %pa, align 4
++  %r = call float @llvm.round.f32(float %x)
++  %po = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %r, ptr addrspace(1) %po, align 4
++  ret void
++}
++
++define void @round_air_f16(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) noalias nocapture readonly %in, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idx = zext i32 %id to i64
++  %pa = getelementptr inbounds float, ptr addrspace(1) %in, i64 %idx
++  %x = load float, ptr addrspace(1) %pa, align 4
++  %h = fptrunc float %x to half
++  %r = call half @air.round.f16(half %h)
++  %w = fpext half %r to float
++  %po = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %w, ptr addrspace(1) %po, align 4
++  ret void
++}
++
++define void @round_air_v4f32(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) noalias nocapture readonly %in, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idx = zext i32 %id to i64
++  %pa = getelementptr inbounds float, ptr addrspace(1) %in, i64 %idx
++  %x = load float, ptr addrspace(1) %pa, align 4
++  %n = fneg float %x
++  %v0 = insertelement <4 x float> undef, float %x, i32 0
++  %v1 = insertelement <4 x float> %v0, float %n, i32 1
++  %v2 = insertelement <4 x float> %v1, float %x, i32 2
++  %v3 = insertelement <4 x float> %v2, float %n, i32 3
++  %r = call <4 x float> @air.round.v4f32(<4 x float> %v3)
++  %base = shl i64 %idx, 2
++  %po = getelementptr inbounds float, ptr addrspace(1) %out, i64 %base
++  store <4 x float> %r, ptr addrspace(1) %po, align 4
++  ret void
++}
++
++declare float @air.round.f32(float)
++declare float @llvm.round.f32(float)
++declare half @air.round.f16(half)
++declare <4 x float> @air.round.v4f32(<4 x float>)
++
++attributes #0 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!10, !11, !12, !13}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 2, i32 0}
++!2 = !{!"Metal", i32 2, i32 2, i32 0}
++!3 = !{}
++!4 = !{!5, !6, !7}
++!5 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!6 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!7 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++!10 = !{ptr @round_air_f32, !3, !4}
++!11 = !{ptr @round_llvm_f32, !3, !4}
++!12 = !{ptr @round_air_f16, !3, !4}
++!13 = !{ptr @round_air_v4f32, !3, !4}
+-- 
+2.43.0
+
