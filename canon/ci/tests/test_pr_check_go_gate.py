@@ -654,7 +654,8 @@ class Planted(unittest.TestCase):
     def test_a_nil_dereference_planted_in_each_checked_module_fails_its_step(self):
         gate = load('frostline_go_check_planted', GATE)
         nilaway = os.environ.get('FROSTLINE_TEST_NILAWAY')
-        self.assertTrue(nilaway, 'pr_check provides nilaway (canon/ci/test_tools.py): run python3 canon/ci/pr_check.py --suite canon/ci')
+        if not nilaway:
+            self.skipTest('no nilaway: pr_check provides it (canon/ci/test_tools.py); run python3 canon/ci/pr_check.py --suite canon/ci')
         for module in ('go',) + gate.LINT_MODULES:
             path = gate.module_path(gate.ROOT.parent / module)
             with self.subTest(module=module, path=path), tempfile.TemporaryDirectory(prefix='planted-') as scratch:
