@@ -467,6 +467,13 @@ class Mismatch(unittest.TestCase):
             self.assertIsNone(self.ns["_warm_mismatch"](up_args(), self.s))
         finally:
             del os.environ["FROSTLINE_NO_PROGRESS"]
+        os.environ["FROSTLINE_ADMIT_RESERVE"] = (
+            "4294967296"  # a team box's admission figure for this call (#2510), not a launch setting
+        )
+        try:
+            self.assertIsNone(self.ns["_warm_mismatch"](up_args(), self.s))
+        finally:
+            del os.environ["FROSTLINE_ADMIT_RESERVE"]
 
     def test_claimed_standby(self) -> None:
         self.assertIn(

@@ -713,13 +713,14 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             device=fl.DEVICE,
         )
     boot = s.get("boot") or {}
-    off = t0 - (
-        s.get("t_up") or t0
-    )  # boot times count from the standby's up; the claim's from t0
+    off = t0 - (s.get("t_up") or t0)  # boot marks count from the standby's up
 
-    def since_claim(v: object) -> float | None:
-        return round(v - off, 2) if isinstance(v, (int, float)) else None
+    def since_claim(v: object) -> float | None:  # a mark before the claim is null
+        r = round(v - off, 2) if isinstance(v, float) else -1
+        return abs(r) if r >= 0 else None
 
+    ms = {m: since_claim(v) for m, v in (boot.get("milestones") or {}).items()}
+    cb = {k: since_claim(x) if isinstance(x, float) else x for k, x in boot.items()}
     out = {
         "ok": s.get("state") == "ready" and s.get("ui") is not False,
         "session": s.get("id"),
@@ -730,15 +731,13 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         "claim": {
             "staged_s": staged_s,
             "request_taken_s": taken,
-            "first_frame_s": since_claim(boot.get("first_frame")),
-            "home_s": since_claim(boot.get("home_ready")),
+            "first_frame_s": cb.get("first_frame"),
+            "home_s": cb.get("home_ready"),
             "ready_s": round(s["ready_at"] - t0, 2) if s.get("ready_at") else None,
             "cli_s": cli,
-            "milestones_s": {
-                k: since_claim(v) for k, v in (boot.get("milestones") or {}).items()
-            },
+            "milestones_s": ms,
         },
-        "boot": boot,
+        "boot": dict(cb, t0="frostline up (the claim)", milestones=ms),
         "app": s.get("app"),
         "ready_by": s.get("ready_by"),
         "app_data": s.get("app_data"),
@@ -861,6 +860,7 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_WARM_POOL",
     "FROSTLINE_OUTPUT",
     "FROSTLINE_LOCK_FD",
+    "FROSTLINE_ADMIT_RESERVE",  # a team box's admission figure for one call (#2510), written into the core's environment
 )
 
 

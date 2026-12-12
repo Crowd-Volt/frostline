@@ -309,6 +309,51 @@ class Claim(unittest.TestCase):
         ns["control_write"] = write_then_ready
         return ns, ns["_up_warm"](warm_args())
 
+    def test_claim_reply_counts_its_boot_marks_from_the_claim_not_the_standby(
+        self,
+    ) -> None:
+        box = Box(self)
+        ns = box.ns()
+        real_write = ns["control_write"]
+        up = box.session["t_up"]  # the standby came up 10 s ago
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            now = time.time()
+            box.session.update(
+                state="ready",
+                ready_at=now,
+                ui=True,
+                boot={  # as boot_breakdown writes it: seconds after the standby's up
+                    "t0": "frostline up",
+                    "launch_start": 1.5,
+                    "app_proc": 2.0,
+                    "first_frame": round(now - up + 0.5, 2),
+                    "milestones": {
+                        "main-runloop": 2.5,
+                        "scene-connect": round(now - up + 0.25, 2),
+                    },
+                },
+            )
+
+        ns["control_write"] = write_then_ready
+        out = ns["_up_warm"](warm_args())
+        self.assertTrue(out["ok"])
+        boot = out["boot"]
+        self.assertLess(boot["first_frame"], 5.0)  # the claim's, not the standby's age
+        self.assertGreaterEqual(boot["first_frame"], 0.4)
+        self.assertEqual(boot["first_frame"], out["claim"]["first_frame_s"])
+        self.assertIsNone(boot["launch_start"])  # happened at the standby's boot
+        self.assertIsNone(boot["app_proc"])
+        self.assertIsNone(boot["milestones"]["main-runloop"])
+        self.assertLess(boot["milestones"]["scene-connect"], 5.0)
+        self.assertIsInstance(out["up_s"], float)
+        self.assertLess(out["up_s"], 5.0)
+        self.assertIsNone(
+            out.get("phases")
+        )  # no prepare/boot/install phases happened in a claim
+        self.assertEqual(box.session["t_up"], up)  # the standby's own up time is kept
+
     def test_a_standby_is_refused_to_an_app_that_asked_for_webgl(self) -> None:
         box = Box(self)
         ns = box.ns()
