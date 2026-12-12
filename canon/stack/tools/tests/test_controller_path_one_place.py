@@ -35,5 +35,58 @@ class ControllerPathOnePlace(unittest.TestCase):
         self.assertIn("tools/frostline_launch.py", found)
 
 
+# The shell and Go copies. They serve the installed route only: none takes the lab route's controllers, which
+# sit under demoapp-launch/.local (frostline_launch.LAB_CONTROLLERS), so each finds nothing there and stays quiet. A new
+# copy must be added here with the route it serves, or derive the path from launch.stdout's controller line instead.
+CANON = STACK.parent
+ALLOWED_SH_GO = {
+    "stack/runner/run.sh",  # control_dir: the installed route's own controller, from FROSTLINE_LAUNCH_UNIT
+    "stack/tools/resident-worker/supervise.go",  # controllerFolder: the OOM stop's record, opened fd by fd (SEC-2703 L-1)
+    "go/adapters/hostfacts/cpu_burst_linux.go",  # the launch's controller under the installed state root
+    "go/adapters/autopsy/engine_linux.go",  # Source.ControllerParent for the installed state root
+}
+
+
+def code_lines(text: str, comment: str) -> str:
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith(comment)
+    )
+
+
+class ControllerPathShellAndGo(unittest.TestCase):
+    def test_only_the_allowed_shell_and_go_files_name_the_controller_folder(
+        self,
+    ) -> None:
+        if not (CANON / "go").is_dir():
+            self.skipTest("canon/go is not in this copy of the tree")
+        found = set()
+        for top in ("stack", "go"):
+            for p in (CANON / top).rglob("*"):
+                if p.suffix not in (".sh", ".go") or not p.is_file():
+                    continue
+                rel = p.relative_to(CANON).as_posix()
+                if (
+                    p.name.endswith("_test.go")
+                    or "/tests/" in rel
+                    or "/testdata/" in rel
+                ):
+                    continue
+                comment = "#" if p.suffix == ".sh" else "//"
+                if "controller-runs" in code_lines(
+                    p.read_text(errors="replace"), comment
+                ):
+                    found.add(rel)
+        self.assertEqual(
+            found - ALLOWED_SH_GO,
+            set(),
+            "a new shell or Go copy of the controller path: add it to ALLOWED_SH_GO with the route it serves",
+        )
+        self.assertEqual(
+            ALLOWED_SH_GO - found,
+            set(),
+            "an allowed copy is gone: drop it from ALLOWED_SH_GO",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
