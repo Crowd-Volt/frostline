@@ -51,6 +51,7 @@ func (v *Verbs) DeviceToolNatives() []service.Native {
 		{Name: "device shake", Handle: v.shake, Repeat: service.Converges},
 		{Name: "device push", Handle: v.push, Repeat: service.Converges},
 		{Name: "device privacy", Handle: v.privacy, Repeat: service.Converges},
+		{Name: "device location", Handle: v.location, Repeat: service.Converges},
 		{Name: "device home", Handle: v.home, Repeat: service.Converges},
 		{Name: "device foreground", Handle: v.foreground, Repeat: service.Converges},
 	}

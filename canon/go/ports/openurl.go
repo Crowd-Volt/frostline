@@ -41,6 +41,22 @@ type PushState struct {
 	Foreground bool
 }
 
+// Coordinate is one point on the earth, in degrees.
+type Coordinate struct{ Latitude, Longitude float64 }
+
+// LocationRoutePointsMax is the most points a route carries (the display host's CV_LOCATION_POINTS): 40 minutes at one a
+// second, inside one guest publish.
+const LocationRoutePointsMax = 2401
+
+// LocationState is the display host's answer to a Location request.
+type LocationState struct {
+	// Outcome is one word: "done", "no-locationd" (no location service is hosted on the device) or "malformed". It is the device's
+	// own report.
+	Outcome string
+	// Points is how many points the host took.
+	Points int
+}
+
 // PrivacyState is the display host's answer to a Privacy request.
 type PrivacyState struct {
 	// Outcome is one word: "done" (every service was set), "not-running" (no app of that bundle runs on the device), "no-tcc"
@@ -69,6 +85,9 @@ type URLDevice interface {
 	// Privacy asks the display host to grant, revoke or reset one privacy service of bundle (`device privacy`): action and
 	// service are words the core checked. A host that does not answer within wait is a *ReadError.
 	Privacy(ctx context.Context, action, bundle, service string, wait time.Duration) (PrivacyState, error)
+	// Location sets the device's simulated location (`device location`): "set" one point, "route" the points one every apart
+	// (already spaced by the core), or "clear" with none. A host that does not answer within wait is a *ReadError.
+	Location(ctx context.Context, change string, points []Coordinate, every, wait time.Duration) (LocationState, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error

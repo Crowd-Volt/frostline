@@ -119,6 +119,20 @@ class GenericVerbs(unittest.TestCase):
         self.assertEqual(cli.call_args.args[0][3:6], ["state", "push", "Demo"])
         self.assertEqual(cli.call_args.args[0][-1], "docs/x")
 
+    def test_device_location_takes_a_route_of_100_points_and_a_southern_point(
+        self,
+    ) -> None:
+        """REV-location F1: a route is text, not a short word; a negative latitude is not read as an option"""
+        points = " ".join(
+            f"{-33.8 - i / 1000:.6f},{151.2 + i / 1000:.6f}" for i in range(100)
+        )
+        argv = self.entry("device-location", "drive", ["route", points], speed=15)
+        self.assertEqual(
+            argv, ["device", "location", "--speed=15", "--", "route", points]
+        )
+        argv = self.entry("device-location", "drive", ["set", "-33.8688,151.2093"])
+        self.assertEqual(argv, ["device", "location", "--", "set", "-33.8688,151.2093"])
+
     def test_catalog_and_artifact_install(self) -> None:
         add = self.entry("app-add", "install", ["input/My.app"], name="Wallet")
         self.assertEqual(add[:2], ["app", "add"])

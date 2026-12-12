@@ -92,8 +92,9 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Detail:   "authorization prompts, banners and responses",
 		Services: []string{"com.apple.usernotificationsd"}},
 	{Name: "location", Title: "Location (CoreLocation)", Status: Supported,
-		Detail:   "a fresh device reports no location, as on a Mac",
-		Next:     "frostline up APP --location LAT,LON",
+		Detail: "a fresh device reports no location, as on a Mac; frostline device location set|route|clear changes it on a " +
+			"running device",
+		Next:     "frostline up APP --location LAT,LON, or frostline device location set LAT,LON",
 		Services: []string{"com.apple.locationd", "com.apple.nanoregistryd", "com.apple.systemstatusd"}},
 	{Name: "maps", Title: "Maps (MapKit)", Status: Supported,
 		Detail:   "a region's first look shows the loading grid for a few seconds while its map data downloads",

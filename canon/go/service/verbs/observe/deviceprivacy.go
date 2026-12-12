@@ -62,7 +62,7 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	if session.BundleID != *args.Bundle {
 		return r.failed(fail("usage", "device privacy sets a permission of the app that is up, "+strconv.Quote(session.BundleID)+
 			", not "+strconv.Quote(*args.Bundle)).With("next", encode("frostline device privacy "+*args.Change+" "+
-			session.BundleID+" "+*args.Service))), nil
+			shownBundle(&session, "BUNDLE")+" "+*args.Service))), nil
 	}
 	state, err := device.Privacy(ctx, *args.Change, *args.Bundle, *args.Service, privacyWait)
 	if err != nil {
@@ -80,7 +80,7 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	case "done":
 	case "no-tcc":
 		return r.failed(fail("unsupported", "No TCC service runs on this device, so "+privacyServiceName(state.Service)+
-			" cannot be set."+others).With("next", encode("frostline up "+session.BundleID+"   (a plain launch hosts TCC)"))), nil
+			" cannot be set."+others).With("next", encode("frostline up "+shownBundle(&session, "APP")+"   (a plain launch hosts TCC)"))), nil
 	case "not-running": // the display host's own check: no app of that bundle runs on the device (yet)
 		return r.failed(fail("device-failed", "The display host does not run "+strconv.Quote(*args.Bundle)+" yet, so it set "+
 			"nothing.").With("next", encode("frostline look   (then set it again once the app is up)"))), nil

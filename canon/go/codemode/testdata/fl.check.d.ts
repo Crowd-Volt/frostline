@@ -2,6 +2,7 @@
 type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
+type LocationAction = "set" | "route" | "clear";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
@@ -79,6 +80,7 @@ interface FrostlineClipboard extends FrostlineResult { change_count: number; tex
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number }
+interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string } }[]; truncated: boolean }
@@ -116,6 +118,8 @@ type DeviceOpenUrlArguments = { url: string; wait?: number };
 type DeviceOpenUrlOptions = { wait?: number };
 type DeviceClipboardOptions = { set?: string };
 type DevicePushOptions = { bundle: string; payload: string };
+type DeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
+type DeviceLocationOptions = { points?: string; speed?: number };
 type DevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
 type DeviceHomeOptions = { for?: number };
 type DeviceListOptions = { all?: boolean };
@@ -149,6 +153,8 @@ type GroupDeviceOpenUrlArguments = { url: string; wait?: number };
 type GroupDeviceOpenUrlOptions = { wait?: number };
 type GroupDeviceClipboardOptions = { set?: string };
 type GroupDevicePushOptions = { bundle: string; payload: string };
+type GroupDeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
+type GroupDeviceLocationOptions = { points?: string; speed?: number };
 type GroupDevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
 type GroupDeviceHomeOptions = { for?: number };
 
@@ -218,6 +224,7 @@ interface FrostlineDeviceNamespace {
   openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
   clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
   push(options: DevicePushOptions): FrostlinePush;
+  location(change: DeviceLocationArguments | LocationAction, options?: DeviceLocationOptions): FrostlineLocation;
   privacy(options: DevicePrivacyOptions): FrostlinePrivacy;
   shake(options?: Record<string, never>): FrostlineShake;
   pause(options?: Record<string, never>): FrostlinePause;
@@ -278,6 +285,7 @@ interface FrostlineDeviceGroup {
   openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
   push(options: GroupDevicePushOptions): FrostlineGroupResult<FrostlinePush>;
+  location(change: GroupDeviceLocationArguments | LocationAction, options?: GroupDeviceLocationOptions): FrostlineGroupResult<FrostlineLocation>;
   privacy(options: GroupDevicePrivacyOptions): FrostlineGroupResult<FrostlinePrivacy>;
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
   pause(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;

@@ -46,7 +46,6 @@ LAYOUT_VERSION = 1
 # UDIF chunk codecs
 UDIF_ZERO = (0x00000000, 0x00000002)
 UDIF_RAW = 0x00000001
-UDIF_ADC = 0x80000004
 UDIF_ZLIB = 0x80000005
 UDIF_BZ2 = 0x80000006
 UDIF_LZFSE = 0x80000007
@@ -170,10 +169,8 @@ class UdifFile:
 # ------------------------------------------------------------------------------------------------------ APFS
 
 J_INODE, J_XATTR, J_EXTENT_FILE, J_DREC, J_DSTREAM_ID = 3, 4, 8, 9, 6
-OBJ_TYPE_MASK = 0x0000ffff
 BTNODE_ROOT, BTNODE_LEAF, BTNODE_FIXED = 1, 2, 4
 INO_EXT_TYPE_DSTREAM = 8
-XATTR_DATA_STREAM = 1
 XATTR_DATA_EMBEDDED = 2
 
 

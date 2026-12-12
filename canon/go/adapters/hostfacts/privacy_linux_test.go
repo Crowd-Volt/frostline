@@ -120,8 +120,8 @@ func TestTheLongestPrivacyAnswerIsRead(t *testing.T) {
 	}
 }
 
-// plantOnEachRequest runs plant with the seq of each new request the core publishes in frames, until the test ends.
-func plantOnEachRequest(t *testing.T, frames string, plant func(seq string)) {
+// plantOnEachRequest runs plant with the seq of each new request the core publishes at frames/request, until the test ends.
+func plantOnEachRequest(t *testing.T, frames, request string, plant func(seq string)) {
 	t.Helper()
 	done := make(chan struct{})
 	t.Cleanup(func() { close(done) })
@@ -133,7 +133,7 @@ func plantOnEachRequest(t *testing.T, frames string, plant func(seq string)) {
 				return
 			case <-time.After(2 * time.Millisecond):
 			}
-			raw, err := os.ReadFile(filepath.Join(frames, privacyRequestFile)) //nolint:gosec // a test folder
+			raw, err := os.ReadFile(filepath.Join(frames, request)) //nolint:gosec // a test folder
 			if err != nil || string(raw) == seen {
 				continue
 			}
@@ -144,8 +144,8 @@ func plantOnEachRequest(t *testing.T, frames string, plant func(seq string)) {
 	}()
 }
 
-// renameInto puts a file made by build at frames/privacy-status in one rename, as a guest would.
-func renameInto(t *testing.T, frames string, build func(path string) error) {
+// renameInto puts a file made by build at frames/status in one rename, as a guest would.
+func renameInto(t *testing.T, frames, status string, build func(path string) error) {
 	t.Helper()
 	staged := filepath.Join(frames, ".plant")
 	_ = os.RemoveAll(staged)
@@ -153,7 +153,7 @@ func renameInto(t *testing.T, frames string, build func(path string) error) {
 		t.Error(err)
 		return
 	}
-	if err := os.Rename(staged, filepath.Join(frames, privacyStatusFile)); err != nil {
+	if err := os.Rename(staged, filepath.Join(frames, status)); err != nil {
 		t.Error(err)
 	}
 }
@@ -209,7 +209,9 @@ func TestNoPlantAtPrivacyStatusIsAnAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir, frames := sceneFrames(t)
-			plantOnEachRequest(t, frames, func(seq string) { renameInto(t, frames, func(path string) error { return plant(path, seq) }) })
+			plantOnEachRequest(t, frames, privacyRequestFile, func(seq string) {
+				renameInto(t, frames, privacyStatusFile, func(path string) error { return plant(path, seq) })
+			})
 			start := time.Now()
 			state, err := askPrivacy(t.Context(), dir, "revoke org.example.toy camera", wait)
 			if took := time.Since(start); err == nil || !errors.Is(err, errPrivacyAnswer) || took > wait+2*time.Second {
@@ -220,8 +222,8 @@ func TestNoPlantAtPrivacyStatusIsAnAnswer(t *testing.T) {
 	t.Run("the exact line", func(t *testing.T) {
 		t.Parallel()
 		dir, frames := sceneFrames(t)
-		plantOnEachRequest(t, frames, func(seq string) {
-			renameInto(t, frames, func(path string) error { return os.WriteFile(path, answer(seq), 0o600) })
+		plantOnEachRequest(t, frames, privacyRequestFile, func(seq string) {
+			renameInto(t, frames, privacyStatusFile, func(path string) error { return os.WriteFile(path, answer(seq), 0o600) })
 		})
 		if state, err := askPrivacy(t.Context(), dir, "revoke org.example.toy camera", 5*time.Second); err != nil || state.Outcome != "done" {
 			t.Fatalf("%+v %v", state, err)

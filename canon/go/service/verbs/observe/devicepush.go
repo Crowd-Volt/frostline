@@ -37,6 +37,15 @@ const (
 // pushBundle is a bundle identifier's shape: letters, digits, hyphens and periods (Apple's rule), at most 155 bytes.
 var pushBundle = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$`)
 
+// shownBundle is the session's bundle id as a next command may carry it: the id comes from the app's own Info.plist, so one
+// that is not a bundle id's shape (a space, a ;, a $) becomes the placeholder instead of words a pasted line would run.
+func shownBundle(session *ports.URLSession, placeholder string) string {
+	if pushBundle.MatchString(session.BundleID) {
+		return session.BundleID
+	}
+	return placeholder
+}
+
 // pushPayload reads the payload the call names (a file the front opened, stdin for "-", or --payload-text) and returns it re-encoded
 // from its parse, or why it is refused. Nothing is sent before it passes.
 func pushPayload(args *schema.DevicePushArgs, c *service.Request) ([]byte, *service.Failure) {
@@ -189,7 +198,7 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	if session.BundleID != *args.Bundle {
 		return r.failed(fail("usage", "device push goes to the app that is up, "+strconv.Quote(session.BundleID)+", not "+
-			strconv.Quote(*args.Bundle)).With("next", encode("frostline device push "+session.BundleID+" payload.json"))), nil
+			strconv.Quote(*args.Bundle)).With("next", encode("frostline device push "+shownBundle(&session, "BUNDLE")+" payload.json"))), nil
 	}
 	state, err := device.Push(ctx, *args.Bundle, payload, pushWait)
 	if err != nil {

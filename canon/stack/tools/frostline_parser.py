@@ -253,7 +253,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, shake, home, foreground, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, location, shake, home, foreground, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -330,6 +330,33 @@ def build_parser(
             "service",
             choices=PRIVACY_SERVICES,
             help="the permission, or all: " + ", ".join(PRIVACY_SERVICES[1:]),
+        )
+        location = group.add_parser(
+            "location",
+            help="set, route or clear the device's simulated location",
+            **ex(
+                "frostline device location set 37.3346,-122.0090",
+                "frostline device location set -- -33.8688,151.2093   (a southern latitude: -- first)",
+                'frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15',
+                "frostline device location clear",
+            ),
+        )
+        location.add_argument(
+            "change",
+            choices=("set", "route", "clear"),
+            help="set (one point), route (points in order, at --speed) or clear (no simulated location)",
+        )
+        location.add_argument(
+            "points",
+            nargs="?",
+            metavar="POINTS",
+            help='LAT,LON for set; "LAT,LON LAT,LON ..." (one argument, 2 to 100 points) for route',
+        )
+        location.add_argument(
+            "--speed",
+            type=float,
+            metavar="M/S",
+            help="metres a second along a route (default 20)",
         )
         group.add_parser(
             "shake",

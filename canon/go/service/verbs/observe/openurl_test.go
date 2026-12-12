@@ -45,11 +45,14 @@ type fakeDevice struct {
 	answers     map[string]string
 	observed    map[string]bool
 	session     ports.URLSession
-	scenes      []bool             // each SetForeground's request, in order
-	pushed      []string           // each Push's bundle and payload, in order
-	push        ports.PushState    // the display host's answer to a push
-	privacy     ports.PrivacyState // the display host's answer to a privacy request
-	privacies   []string           // each Privacy's action, bundle and service, in order
+	scenes      []bool              // each SetForeground's request, in order
+	pushed      []string            // each Push's bundle and payload, in order
+	push        ports.PushState     // the display host's answer to a push
+	privacy     ports.PrivacyState  // the display host's answer to a privacy request
+	privacies   []string            // each Privacy's action, bundle and service, in order
+	location    ports.LocationState // the display host's answer to a location request (Points -1: the request's count)
+	locations   []fakeLocation      // each Location request, in order
+	locationErr error               // Location's failure, when it fails
 	png         []byte
 	presented   []ports.Presented // one per read; the last stays
 	retargeted  []uint32          // each RetargetInput's context, in order
@@ -109,6 +112,28 @@ func (d *fakeDevice) Privacy(ctx context.Context, action, bundle, service string
 		return ports.PrivacyState{}, d.privacyErr
 	}
 	return d.privacy, nil
+}
+
+// fakeLocation is one Location request a fakeDevice took.
+type fakeLocation struct {
+	change string
+	points []ports.Coordinate
+	every  time.Duration
+}
+
+func (d *fakeDevice) Location(ctx context.Context, change string, points []ports.Coordinate, every, _ time.Duration) (ports.LocationState, error) {
+	d.locations = append(d.locations, fakeLocation{change: change, points: points, every: every})
+	if err := ctx.Err(); err != nil {
+		return ports.LocationState{}, err
+	}
+	if d.locationErr != nil {
+		return ports.LocationState{}, d.locationErr
+	}
+	state := d.location
+	if state.Outcome == "done" && state.Points < 0 { // the host's count is the request's
+		state.Points = len(points)
+	}
+	return state, nil
 }
 func (d *fakeDevice) RetargetInput(ctx context.Context, contextID uint32) error {
 	if err := ctx.Err(); err != nil { // the input lock is not waited for on a done context

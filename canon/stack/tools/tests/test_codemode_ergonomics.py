@@ -177,6 +177,31 @@ class TypedCalls(unittest.TestCase):
                 (Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")),
             )
 
+    def test_every_declared_short_form_is_one_the_prelude_takes(self) -> None:
+        """12-11: push and privacy declared (bundle, payload) forms that type-checked and then threw at run time."""
+        prelude = RUN.goru_prelude()
+        table = re.search(
+            r"const LEADING = Object\.freeze\(\{(.*?)\}\);", prelude, re.S
+        )
+        assert table is not None
+        leading = {
+            key.strip('"'): value
+            for key, value in re.findall(r'("[\w.]+"|\w+): "(\w+)"', table.group(1))
+        }
+        self.assertEqual(leading.get("device.openUrl"), "url")
+        # the prelude shapes these by hand (shaped, device handles, event handlers)
+        own = {"tap", "swipe", "wait", "on", "when", "all"}
+        for path, method in RUN.CODE.surface()["methods"].items():
+            for overload in method.get("overloads") or []:
+                first = overload.split(":", 1)[0].strip().rstrip("?")
+                if not overload.strip() or first == "options" or path in own:
+                    continue
+                with self.subTest(path=path, overload=overload):
+                    self.assertEqual(leading.get(path), first)
+                    self.assertRegex(
+                        overload, rf"^{first}: [^,]+(, options\??: \{{.*\}})?$"
+                    )
+
 
 class ScriptBody(unittest.TestCase):
     def test_the_wrapper_keeps_line_numbers(self) -> None:

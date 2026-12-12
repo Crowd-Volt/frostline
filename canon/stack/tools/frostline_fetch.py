@@ -96,9 +96,6 @@ type ManifestRow = tuple[str, int | None, str | None, str | None, bool]
 GDMF = "https://gdmf.apple.com/v2/assets"
 
 
-KEY_FIELDS = ("ArchiveDecryptionKey",)
-
-
 def download_tools(
     cache: Path, tools_dir: Path | str | None = None, fetch_missing: bool = True
 ) -> dict[str, Path]:

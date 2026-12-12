@@ -1544,7 +1544,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
  * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
@@ -2024,6 +2024,197 @@ static const char *CVPrivacyOne(const char *bundle,const char *name,const char *
             CVWriteFramesStatus("/frames/.privacy-status.tmp","/frames/privacy-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-privacy watching %s\n",CV_PRIVACY_FILE);
+    });
+}
+/* device location: the device's simulated location, as `xcrun simctl location` sets it. The core writes CV_LOCATION_FILE:
+ *   "<seq>\nset\n<lat> <lon>\n"                    one fixed coordinate;
+ *   "<seq>\nroute <ms>\n<lat> <lon>\n" x 2..2401   a route the core already spaced at one point per <ms>, played from the
+ *                                                   first point; the last point stays when it ends;
+ *   "<seq>\nclear\n"                                no simulated location.
+ * This host feeds locationd's simulated provider through CoreLocation's CLSimulationManager (the client of locationd's
+ * com.apple.locationd.simulation service; frostline-locationsim, `up --location`, does the same at launch) and answers
+ * "seq=<seq> outcome=<done|no-locationd|exception|malformed> points=<n>\n" in /frames/location-status (exception: a CoreLocation
+ * call raised; DisplayHost goes on). A request this host can carry out ends a route that is playing; a malformed one, or one
+ * with no location service or no CLSimulationManager, leaves it. Any process in the device can write the request, and an app
+ * can call CLSimulationManager itself: the status is the
+ * device's own report, and a test asserts what the app then shows. A file already there when the watch starts is not carried out. */
+#define CV_LOCATION_FILE "/frames/location-request"
+/* location-request parser (begin): plain C, compiled on the host by canon/stack/runner/tests/test_location_request.py */
+#define CV_LOCATION_MAX (64*1024)   /* the core's publish cap */
+#define CV_LOCATION_POINTS 2401   /* 40 minutes at one point a second; 23 bytes a point at most */
+typedef struct { double lat, lon; } cv_location_point;
+/* One coordinate number: an optional '-', 1 to intDigits digits, then optionally '.' and 1 to 8 digits; *end past it. */
+static int CVLocationNumber(const char *p,int intDigits,double *out,const char **end) {
+    const char *c=p; double sign=1, v=0, scale=1; int n=0;
+    if (*c=='-') { sign=-1; c++; }
+    while (*c>='0' && *c<='9') { if (++n>intDigits) return 0; v=v*10+(*c-'0'); c++; }
+    if (!n) return 0;
+    if (*c=='.') {
+        c++; n=0;
+        while (*c>='0' && *c<='9') { if (++n>8) return 0; scale/=10; v+=(*c-'0')*scale; c++; }
+        if (!n) return 0;
+    }
+    *out=sign*v; *end=c; return 1;
+}
+/* The request's fields, or 0 for one that is not the grammar above. *seq is set once the first line is digits, so a bad request
+ * is still answered (malformed) under its own seq. kind: 0 set, 1 route, 2 clear. */
+static int CVReadLocation(int fd,unsigned long long *seq,int *kind,unsigned *intervalMs,cv_location_point *points,size_t *count) {
+    char *b=malloc(CV_LOCATION_MAX+1); if (!b) return 0;
+    size_t n=0; ssize_t r; int ok=0;
+    while (n<CV_LOCATION_MAX && (r=read(fd,b+n,CV_LOCATION_MAX-n))>0) n+=(size_t)r;
+    char extra;
+    if ((n==CV_LOCATION_MAX && read(fd,&extra,1)>0) || n<2 || b[n-1]!='\n' || memchr(b,0,n)) goto out;
+    b[n]=0;
+    char *line=b, *nl=strchr(line,'\n');
+    if (nl==line) goto out;
+    for (char *c=line; c<nl; c++) if (*c<'0' || *c>'9') goto out;
+    *nl=0; errno=0; unsigned long long v=strtoull(line,NULL,10); if (errno) goto out;
+    *seq=v;
+    line=nl+1; nl=strchr(line,'\n'); if (!nl) goto out;   /* "<seq>\n" alone */
+    *nl=0;
+    if (!strcmp(line,"set")) *kind=0;
+    else if (!strcmp(line,"clear")) *kind=2;
+    else if (!strncmp(line,"route ",6)) {
+        const char *c=line+6; unsigned ms=0; int d=0;
+        while (*c>='0' && *c<='9') { if (++d>5) goto out; ms=ms*10+(unsigned)(*c-'0'); c++; }
+        if (!d || *c || line[6]=='0' || ms<100 || ms>60000) goto out;
+        *kind=1; *intervalMs=ms;
+    } else goto out;
+    size_t got=0;
+    for (line=nl+1; *line; line=nl+1) {
+        nl=strchr(line,'\n');   /* every line ends in one: b ends in '\n' */
+        const char *c; double lat, lon;
+        if (got==CV_LOCATION_POINTS || !CVLocationNumber(line,2,&lat,&c) || *c!=' ' || !CVLocationNumber(c+1,3,&lon,&c) || c!=nl) goto out;
+        if (lat<-90 || lat>90 || lon<-180 || lon>180) goto out;
+        points[got].lat=lat; points[got].lon=lon; got++;
+    }
+    if ((*kind==0 && got!=1) || (*kind==1 && got<2) || (*kind==2 && got)) goto out;
+    *count=got; ok=1;
+out:
+    free(b);
+    return ok;
+}
+/* location-request parser (end) */
+static dispatch_source_t cvLocationRoute;   /* the route playing, on the location queue */
+typedef struct { double latitude, longitude; } cv_location_coordinate;   /* CLLocationCoordinate2D: DisplayHost does not link CoreLocation */
+/* The one CLSimulationManager this host keeps (CoreLocation loaded once: DisplayHost does not link it), so its connection to
+ * locationd stays up across calls, as frostline-locationsim keeps its own; nil when CoreLocation has none. On the location queue. */
+static Class cvLocationClass;
+static id CVLocationManager(void) {
+    static id manager;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        if (!dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation",RTLD_NOW)) return;
+        Class mc=NSClassFromString(@"CLSimulationManager"); cvLocationClass=NSClassFromString(@"CLLocation");
+        if (!mc || !cvLocationClass) return;
+        @try {
+            id made=[mc new];
+            ((void (*)(id,SEL,unsigned char))objc_msgSend)(made,sel_registerName("setLocationDeliveryBehavior:"),0);
+            ((void (*)(id,SEL,unsigned char))objc_msgSend)(made,sel_registerName("setLocationRepeatBehavior:"),1);   /* the last fix repeats */
+            manager=made;
+        } @catch(NSException *exception) { fprintf(stderr,"frostline-location manager %s\n",(exception.name ?: @"NSException").UTF8String); }
+    });
+    return manager;
+}
+/* One fix to locationd's simulated provider; start once per request. 1 when fed, 0 when CoreLocation has no
+ * CLSimulationManager, -1 when it raised (as the privacy gateway, an exception never ends DisplayHost: SEC-2656 N4). */
+static int CVLocationFeed(cv_location_point p,double course,double speed,BOOL start) {
+    id manager=CVLocationManager();
+    if (!manager) return 0;
+    @try { @autoreleasepool {
+        id fix=((id (*)(id,SEL,cv_location_coordinate,double,double,double,double,double,NSDate *))objc_msgSend)([cvLocationClass alloc],
+                 sel_registerName("initWithCoordinate:altitude:horizontalAccuracy:verticalAccuracy:course:speed:timestamp:"),
+                 (cv_location_coordinate){p.lat,p.lon},0.0,5.0,5.0,course,speed,[NSDate date]);
+        ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("clearSimulatedLocations"));
+        ((void (*)(id,SEL,id))objc_msgSend)(manager,sel_registerName("appendSimulatedLocation:"),fix);
+        ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("flush"));
+        if (start) { ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("startLocationSimulation")); ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("flush")); }
+    } } @catch(NSException *exception) { fprintf(stderr,"frostline-location feed %s\n",(exception.name ?: @"NSException").UTF8String); return -1; }
+    return 1;
+}
+/* No simulated location: the route stops and locationd's simulation ends. As CVLocationFeed: 1, 0 or -1. */
+static int CVLocationStop(void) {
+    if (cvLocationRoute) { dispatch_source_cancel(cvLocationRoute); cvLocationRoute=nil; }
+    id manager=CVLocationManager();
+    if (!manager) return 0;
+    @try {
+        ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("clearSimulatedLocations"));
+        ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("stopLocationSimulation"));
+        ((void (*)(id,SEL))objc_msgSend)(manager,sel_registerName("flush"));
+    } @catch(NSException *exception) { fprintf(stderr,"frostline-location stop %s\n",(exception.name ?: @"NSException").UTF8String); return -1; }
+    return 1;
+}
+/* The bearing in degrees from a to b, for the fix's course. */
+static double CVLocationCourse(cv_location_point a,cv_location_point b) {
+    double f1=a.lat*M_PI/180, f2=b.lat*M_PI/180, dl=(b.lon-a.lon)*M_PI/180;
+    double c=atan2(sin(dl)*cos(f2),cos(f1)*sin(f2)-sin(f1)*cos(f2)*cos(dl))*180/M_PI;
+    return c<0 ? c+360 : c;
+}
+static double CVLocationMeters(cv_location_point a,cv_location_point b) {
+    double f1=a.lat*M_PI/180, f2=b.lat*M_PI/180, df=f2-f1, dl=(b.lon-a.lon)*M_PI/180;
+    double h=sin(df/2)*sin(df/2)+cos(f1)*cos(f2)*sin(dl/2)*sin(dl/2);
+    h=h<0 ? 0 : h>1 ? 1 : h;   /* rounding near opposite points: never NaN */
+    return 2*6371000.0*atan2(sqrt(h),sqrt(1-h));
+}
+- (void)followLocation {
+    const char *e=getenv("FROSTLINE_LIVE_LOCATION");
+    if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-location off\n"); return; }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.location",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_LOCATION_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickLocation,"location-request",^{
+            /* as the push follower: one open (no link followed, never blocking), the seen check on that same file */
+            int fd=open(CV_LOCATION_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
+            struct stat st; if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            cv_location_point *points=malloc(sizeof(cv_location_point)*CV_LOCATION_POINTS);
+            unsigned long long seq=0; int kind=-1; unsigned ms=0; size_t count=0;
+            int got=points && CVReadLocation(fd,&seq,&kind,&ms,points,&count); close(fd);
+            const char *outcome="malformed";
+            mach_port_t port=MACH_PORT_NULL;
+            if (!got) outcome="malformed";
+            else if (bootstrap_look_up(bootstrap_port,"com.apple.locationd.simulation",&port)!=KERN_SUCCESS) outcome="no-locationd";
+            else if (mach_port_deallocate(mach_task_self(),port), !CVLocationManager()) outcome="no-locationd";   /* the route playing stays */
+            else {
+                if (cvLocationRoute) { dispatch_source_cancel(cvLocationRoute); cvLocationRoute=nil; }
+                int fed=kind==2 ? CVLocationStop() : CVLocationFeed(points[0],count>1 ? CVLocationCourse(points[0],points[1]) : -1,
+                                                                    count>1 ? CVLocationMeters(points[0],points[1])*1000.0/ms : -1,YES);
+                if (fed<0) outcome="exception";
+                else if (!fed) outcome="no-locationd";
+                else if (kind==2) outcome="done";
+                else {
+                    outcome="done";
+                    if (kind==1) {
+                        __block size_t next=1; size_t total=count; unsigned every=ms;
+                        cv_location_point *route=points; points=NULL;   /* the timer owns them now */
+                        dispatch_source_t t=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q);
+                        dispatch_source_set_timer(t,dispatch_time(DISPATCH_TIME_NOW,(int64_t)every*NSEC_PER_MSEC),(uint64_t)every*NSEC_PER_MSEC,(uint64_t)every*NSEC_PER_MSEC/10);
+                        dispatch_source_set_event_handler(t,^{
+                            cv_location_point a=route[next], b=route[next+1<total ? next+1 : next];
+                            double course=next+1<total ? CVLocationCourse(a,b) : CVLocationCourse(route[next-1],a);
+                            double speed=next+1<total ? CVLocationMeters(a,b)*1000.0/every : 0;
+                            if (CVLocationFeed(a,course,speed,NO)<0) next=total-1;   /* it raised: the route ends here */
+                            if (++next==total) {
+                                fprintf(stderr,"frostline-location route ended at %.6f %.6f\n",a.lat,a.lon);
+                                /* only the live route's timer fires: a replaced one was cancelled on this queue */
+                                if (cvLocationRoute) { dispatch_source_cancel(cvLocationRoute); cvLocationRoute=nil; }
+                            }
+                        });
+                        dispatch_source_set_cancel_handler(t,^{ free(route); });
+                        cvLocationRoute=t;
+                        dispatch_resume(t);
+                    }
+                }
+            }
+            free(points);
+            fprintf(stderr,"frostline-location seq=%llu kind=%d points=%zu every_ms=%u outcome=%s\n",seq,kind,count,ms,outcome);
+            char line[128]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s points=%zu\n",seq,outcome,got ? count : 0);
+            CVWriteFramesStatus("/frames/.location-status.tmp","/frames/location-status",line,n,sizeof line);
+        });
+        fprintf(stderr,"frostline-location watching %s\n",CV_LOCATION_FILE);
     });
 }
 - (void)applyPendingSceneRegions {
@@ -2825,6 +3016,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"scene-foreground")) CVSceneFileKick(&cvSceneKickForeground);
     else if (!strcmp(name,"push-request")) CVSceneFileKick(&cvSceneKickPush);
     else if (!strcmp(name,"privacy-request")) CVSceneFileKick(&cvSceneKickPrivacy);
+    else if (!strcmp(name,"location-request")) CVSceneFileKick(&cvSceneKickLocation);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -2834,7 +3026,7 @@ static void *CVFramesWatchRun(void *unused) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
             CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
-            CVSceneFileKick(&cvSceneKickPrivacy);
+            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

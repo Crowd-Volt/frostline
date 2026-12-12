@@ -40,6 +40,7 @@
 - (void)followSceneForeground;
 - (void)followPush;
 - (void)followPrivacy;
+- (void)followLocation;
 @end
 
 @interface NSObject (CVProviderAPI)
@@ -485,6 +486,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if(!e && inputs.with_lease)[target followSceneForeground];   /* device home / device foreground */
     if(!e && inputs.with_lease)[target followPush];   /* device push */
     if(!e && inputs.with_lease)[target followPrivacy];   /* device privacy */
+    if(!e && inputs.with_lease)[target followLocation];   /* device location */
 #endif
     [self record:@{@"event":e?@"host-lease-refused":@"host-lease-reserved",@"errno":@(e),
         @"reason":error.localizedDescription ?: [NSNull null],@"scene_identifier":candidate->sceneIdentifier ?: [NSNull null],
