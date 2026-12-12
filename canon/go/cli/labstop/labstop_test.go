@@ -156,7 +156,6 @@ func TestTheRecordsAreTheCoresSessionVerb(t *testing.T) {
 // noStop is a Stopper for an entry whose stop finds nothing to do: any step it is asked is a failure of the test, but a reap
 // when reaps is set (it counts them).
 type noStop struct {
-	ports.RuntimeStops
 	t     *testing.T
 	reaps *int
 }

@@ -116,12 +116,11 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
     return relaunch(_launch_args(host, "relaunch", a), host)
 
 
-# The runtime protocol (ports.Runtime, adapters/pyruntime): `frostline _runtime up|relaunch|down` answers one request on stdin,
-# {"v": 1, "method": "boot.launch", "spec": {...}}: a stop's typed words, or a launch's `words` (its `up`), `app_path`, `secrets`.
+# The runtime protocol (ports.Runtime, adapters/pyruntime): `frostline _runtime up|relaunch` answers one request on stdin,
+# {"v": 1, "method": "boot.launch", "spec": {...}}: a launch's `words` (its `up`), `app_path`, `secrets`. A stop starts no runtime
+# step: the core does it, and starts `frostline _cache-kick --after-down` after a clean one's answer (ports.RuntimeJobs).
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
-_STOP = {"stop.kick": "kick"}  # method: phase of `down_step`
-_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait sid"
 _BOOT = {
     "boot.admit": "check",
     "boot.launch": "launch",
@@ -146,7 +145,7 @@ def device_setting(method: str, spec: dict[str, Any], host: Host) -> Result:
 
 
 def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
-    """`_runtime up|relaunch|down|state|device`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
+    """`_runtime up|relaunch|state|device`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
     refusal = host.Fail("usage", "unknown command _runtime", next="frostline help")
     if not (host.CORE_STEP or host.GATED):  # before anything is read
         raise refusal
@@ -168,24 +167,9 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         return host_reads.state(method, spec, host)
     if a.serves == "device":  # the device's appearance and orientation
         return device_setting(method, spec, host)
-    verb = (
-        "down" if method in _STOP else "relaunch" if method == "boot.relaunch" else "up"
-    )
-    if method not in _STOP | _BOOT or verb != a.serves:
+    verb = "relaunch" if method == "boot.relaunch" else "up"
+    if method not in _BOOT or verb != a.serves:
         raise host.Fail("usage", f"the runtime has no request {method!r} of {a.serves}")
-    if verb == "down":
-        if set(spec) - set(_STOP_FIELDS.split()):
-            raise host.Fail("usage", f"{method} is not asked with those fields")
-        stop = dict.fromkeys(
-            "sid session started_before why message execs audio pool_epoch".split()
-        )
-        stop |= dict.fromkeys("unclaimed no_refill wait alive_at_down".split(), False)
-        stop |= dict(timeout=240, started=0.0, finish_by=0.0)
-        stop |= {**spec, "phase": _STOP[method]}
-        for key in ("execs", "audio"):  # JSON text
-            if spec.get(key) is not None:
-                stop[key] = json.dumps(spec[key])
-        return down_step(argparse.Namespace(**stop), host)
     carried = {}
     if method == "boot.settle":  # the launch's own spec, beside what the settle adds
         carried, spec = spec, spec.get("spec") or {}
@@ -346,25 +330,6 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         }
         w["seconds"] = round(host.time.time() - t, 1)
     return w
-
-
-def down_step(a: argparse.Namespace, host: Host) -> Result:
-    """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: kick (the order-record kick and the retention pass after a clean stop, until L5 starts runtime jobs from Go). The core does the rest
-    itself (adapters/hostfacts.Stopper, and `down --all`'s withdrawal and check). Go decides; these do what only the host can, for
-    the caller they run as (never a record or a scope they are handed). The lab route's stop is the tree's own core's
-    (`frostline-core stop`, stack/tools/lab_down.sh)."""
-    phase = a.phase
-    if (
-        phase == "kick"
-    ):  # lab 4 L4-0122: after a foreground stop that ended clean, outside a developer overlay (the core decides)
-        try:  # an order-record pass that left apps pending starts again (it waits for a quiet host); advisory
-            kick = host._cache_reorder_kick()
-        except Exception as error:  # noqa: BLE001 - advisory, never fails down
-            kick = {"error": repr(error)[:200]}
-        out = {"order_records": kick} if kick else {}
-        return out | {"retention": host.auto_gc()}  # never on the stop's path
-    raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
 
 
 def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:

@@ -299,7 +299,7 @@ class CacheDisable(unittest.TestCase):
         ctx: dict[str, object] = dict(os=os, Path=Path, INSTALLED=True, DEVICE='foreground', BG_DEVICE='bgcache')
         with patch.dict(os.environ, {'FROSTLINE_BG_REORDER': 'off', 'FROSTLINE_DYLD_CACHE': 'off'}):
             for name, args in (('_cache_reorder_kick', ()), ('_cache_lazy', ({}, None)),
-                               ('cmd_cache_kick', (None,)), ('_order_queue', ('app', '', None, 'test'))):
+                               ('_cache_kick_app', ('app',)), ('_order_queue', ('app', '', None, 'test'))):
                 node = block(source, lambda n: isinstance(n, ast.FunctionDef) and n.name == name)
                 execute([node], ctx)
                 ctx[name](*args)  # Any dependency beyond the guard is intentionally undefined.

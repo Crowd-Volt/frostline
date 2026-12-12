@@ -1,8 +1,9 @@
-"""REVIEW-1787 B1 (the reviewer's probes, now regression tests): the stop requests of `_runtime down` are the core's own. Nobody can run them, and
-what they do is bounded by the store and by the caller it runs as, never by a word the caller chose.
+"""REVIEW-1787 B1 (the reviewer's probes, now regression tests): the runtime's requests are the core's own; nobody can run them. The
+stop's own requests (`_runtime down`) are gone since L5: a stop asks the runtime nothing.
 
-Run: cd canon/stack/tools && python3 -m unittest tests.test_review1787_down_step"""
+Run: cd canon/stack/tools && python3 -m unittest tests.test_review1787_runtime_core_only"""
 
+import argparse
 import json
 import os
 import subprocess
@@ -16,7 +17,6 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests"))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-from test_down_step import _args  # noqa: E402
 
 
 def _cli(
@@ -48,16 +48,8 @@ class NobodyRunsTheStep(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             for argv, request in (
                 (
-                    ["_runtime", "down"],
-                    _stop("stop.kick", sid="x", timeout=1),
-                ),
-                (
-                    ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.kick", sid="x", timeout=1),
-                ),
-                (
-                    ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.kick", sid="x", why="-x", timeout=1),
+                    ["--device", "d1", "_runtime", "up"],
+                    _stop("boot.admit", words=["Demo"]),
                 ),
             ):
                 out = _cli(*argv, step=False, state=state, request=request)
@@ -79,11 +71,11 @@ class NobodyRunsTheStep(unittest.TestCase):
             mock.patch.object(
                 sys,
                 "stdin",
-                io.StringIO(json.dumps(_stop("stop.kick", sid="x", timeout=1))),
+                io.StringIO(json.dumps(_stop("boot.admit", words=["Demo"]))),
             ),
             self.assertRaises(core.Fail) as raised,
         ):
-            core.cmd_runtime(_args("reap", serves="down"))
+            core.cmd_runtime(argparse.Namespace(serves="up"))
         self.assertEqual(raised.exception.kind, "usage")
 
     def test_the_marker_is_not_passed_on_to_what_the_step_starts(self) -> None:
@@ -93,28 +85,6 @@ class NobodyRunsTheStep(unittest.TestCase):
             out.returncode, 0
         )  # past the marker check: the parser says what is wrong, not "unknown command"
         self.assertNotIn("unknown command _runtime", out.stdout + out.stderr)
-
-    def test_it_takes_no_record_and_no_scope_from_the_caller(self) -> None:
-        with tempfile.TemporaryDirectory() as state:
-            for flag in ("record", "member", "team", "superseded_by"):
-                out = _cli(
-                    "--device",
-                    "d1",
-                    "_runtime",
-                    "down",
-                    step=True,
-                    state=state,
-                    request=_stop(
-                        "stop.kick",
-                        sid="s",
-                        timeout=1,
-                        **{flag: "x"},
-                    ),
-                )
-                self.assertNotEqual(out.returncode, 0, flag)
-                self.assertIn(
-                    "is not asked with those fields", out.stdout + out.stderr, flag
-                )
 
 
 if __name__ == "__main__":

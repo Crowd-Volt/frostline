@@ -10704,10 +10704,24 @@
      "choices": null,
      "nargs": null,
      "default": null,
-     "required": true,
+     "required": false,
      "help": null,
      "metavar": null,
      "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "after_down",
+     "flags": ["--after-down"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": true,
      "reach": "none"
     }
    ],
@@ -10721,7 +10735,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1]}
+     {"title": "options", "description": null, "members": [0, 1, 2]}
     ],
     "mutex": []
    }
@@ -11174,7 +11188,7 @@
      "flags": [],
      "action": "store",
      "type": "str",
-     "choices": ["up", "relaunch", "down", "state", "device"],
+     "choices": ["up", "relaunch", "state", "device"],
      "nargs": null,
      "default": null,
      "required": true,

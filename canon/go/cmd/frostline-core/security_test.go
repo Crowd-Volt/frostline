@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/adapters/workspace"
 	"frostline/api/wire"
 	"frostline/service"
 )
@@ -294,11 +295,11 @@ func TestServeIsRefusedDuringAKitSwitch(t *testing.T) {
 	defer func(old string) { SwitchLock = old }(SwitchLock)
 	SwitchLock = lock
 	err := serve([]string{"--home", dir, "--state", dir})
-	if !errors.Is(err, errSwitching) {
+	if !errors.Is(err, workspace.ErrSwitching) {
 		t.Fatalf("serve during a kit switch: %v", err)
 	}
 	must(t, os.Remove(lock))
-	if err := serve([]string{"--home", dir, "--state", dir}); errors.Is(err, errSwitching) {
+	if err := serve([]string{"--home", dir, "--state", dir}); errors.Is(err, workspace.ErrSwitching) {
 		t.Fatal("refused with no switch in progress")
 	}
 }

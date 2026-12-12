@@ -168,9 +168,9 @@ func TestGdtL3bTheOrderKickStartsBeforeTheRefillIsRequested(t *testing.T) {
 	s, _ := b.stopper(t, "")
 	began := make(chan struct{})
 	finished := make(chan struct{})
-	s.RuntimeStops = &fake.Runtime{KickFn: func(ports.RunAs, ports.StopSpec, string) (map[string]json.RawMessage, error) {
+	s.Jobs = &fake.Runtime{StartFn: func(ports.RunAs, ports.Job) (ports.Started, error) {
 		close(began)
-		return map[string]json.RawMessage{}, nil
+		return ports.Started{}, nil
 	}}
 	var sawKick bool
 	s.Kit = &tdHelpers{start: func(ports.RunAs, string) {

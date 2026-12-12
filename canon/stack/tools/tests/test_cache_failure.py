@@ -165,7 +165,7 @@ class CacheFailure(unittest.TestCase):
 
     def test_warm_wait_reuses_a_cache_admitted_for_the_active_kit(self) -> None:
         with (mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64),
-              mock.patch.object(F, 'cmd_cache_kick') as kick):
+              mock.patch.object(F, '_cache_kick_app') as kick):
             result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=10))
         kick.assert_not_called()
         self.assertEqual(result['dyld_cache'], 'admitted')
@@ -636,13 +636,13 @@ class CacheFailure(unittest.TestCase):
         (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
         t0 = F.time.time()
 
-        def kick(_: argparse.Namespace) -> dict:
+        def kick(_: str) -> dict:
             self.tearDown_record()
             return {'shared_cache': self.adoption(alive=[True, True, False])[0]['shared_cache']}
 
         with (mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_admitted_shared_cache', return_value=None),
-              mock.patch.object(F, 'cmd_cache_kick', side_effect=kick)):
+              mock.patch.object(F, '_cache_kick_app', side_effect=kick)):
             result = F.cmd_warm_wait(argparse.Namespace(since=t0 - 1, timeout=600))
         self.assertFalse(result['ok'])
         self.assertEqual(result['state'], 'failed')
@@ -691,7 +691,7 @@ class CacheFailure(unittest.TestCase):
         with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
               mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_admitted_shared_cache', return_value=None),
-              mock.patch.object(F, 'cmd_cache_kick', return_value={})):
+              mock.patch.object(F, '_cache_kick_app', return_value={})):
             result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=10))
         self.assertFalse(result['ok'])
         self.assertIn('not admitted within 10 s', result['message'])
@@ -708,7 +708,7 @@ class CacheFailure(unittest.TestCase):
                       mock.patch.object(F, '_cache_tools_problem', return_value=None),
                       mock.patch.object(F, '_admitted_shared_cache', side_effect=[None, None, 'a' * 64]),
                       mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
-                      mock.patch.object(F, 'cmd_cache_kick', return_value={'shared_cache': kick})):
+                      mock.patch.object(F, '_cache_kick_app', return_value={'shared_cache': kick})):
                     result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=10))
                 self.assertTrue(result['ok'])
                 self.assertEqual(result['dyld_cache'], 'admitted')
@@ -719,7 +719,7 @@ class CacheFailure(unittest.TestCase):
         prior = {'state': 'building', 'pid': 41, 'kit': '/old-kit', 'started': clock.now()}
         F._bg_write(prior)
 
-        def kick(_: argparse.Namespace) -> dict:
+        def kick(_: str) -> dict:
             if spawn.call_count == 1:
                 F._bg_write(dict(prior, state='done'))
                 return {'shared_cache': {'state': 'building'}}
@@ -730,7 +730,7 @@ class CacheFailure(unittest.TestCase):
         with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
               mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_admitted_shared_cache', return_value=None),
-              mock.patch.object(F, 'cmd_cache_kick', side_effect=kick) as spawn):
+              mock.patch.object(F, '_cache_kick_app', side_effect=kick) as spawn):
             result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=15))
         self.assertEqual(spawn.call_count, 2)
         self.assertFalse(result['ok'])
@@ -752,7 +752,7 @@ class CacheFailure(unittest.TestCase):
                       mock.patch.object(F, '_cache_tools_problem', return_value=None),
                       mock.patch.object(F, '_admitted_shared_cache', side_effect=[None, None, 'a' * 64]),
                       mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
-                      mock.patch.object(F, 'cmd_cache_kick', return_value={'shared_cache': kick})):
+                      mock.patch.object(F, '_cache_kick_app', return_value={'shared_cache': kick})):
                     result = F.cmd_warm_wait(argparse.Namespace(since=clock.now() - 10, timeout=10))
                 if fails:
                     self.assertFalse(result['ok'])
@@ -767,7 +767,7 @@ class CacheFailure(unittest.TestCase):
         with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
               mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_admitted_shared_cache', return_value=None),
-              mock.patch.object(F, 'cmd_cache_kick', return_value={'shared_cache': {'state': 'queued'}})):
+              mock.patch.object(F, '_cache_kick_app', return_value={'shared_cache': {'state': 'queued'}})):
             result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=5))
         self.assertFalse(result['ok'])
         self.assertEqual(result['seconds'], 5)
@@ -783,7 +783,7 @@ class CacheFailure(unittest.TestCase):
               mock.patch.dict(F.os.environ, {'FROSTLINE_WARM_PROGRESS': '1'}),
               mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_admitted_shared_cache', return_value=None),
-              mock.patch.object(F, 'cmd_cache_kick', return_value={}),
+              mock.patch.object(F, '_cache_kick_app', return_value={}),
               contextlib.redirect_stderr(stderr)):
             F.cmd_warm_wait(argparse.Namespace(since=0, timeout=17))
         self.assertIn('warming up: 0 s', stderr.getvalue())

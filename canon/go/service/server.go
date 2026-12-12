@@ -152,6 +152,9 @@ type Config struct {
 	Release func(p principal.Principal, shas []string)
 	Log     *slog.Logger
 	Notify  func(state string)
+	// Tasks are the core's own work that outlives the call that asked for it (the start of a stop's job): Stop closes them and
+	// drains them with the calls. nil is none.
+	Tasks *Tasks
 	// Clock is the device actors' time (actor.go); nil is the wall clock.
 	Clock    Clock
 	EnvKeep  EnvKeep
@@ -338,6 +341,7 @@ func (s *Server) Stop() {
 		s.cfg.Notify("STOPPING=1")
 	}
 	close(s.stopped)
+	s.cfg.Tasks.close() // no task starts from here on: one that started is drained below with the calls
 	// The accept loop ends first: every connection it took is enrolled in wg before Wait starts.
 	s.mu.Lock()
 	serving := s.serving
@@ -349,7 +353,7 @@ func (s *Server) Stop() {
 		<-s.acceptDone
 	}
 	done := make(chan struct{})
-	go func() { s.wg.Wait(); close(done) }()
+	go func() { s.wg.Wait(); s.cfg.Tasks.wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(s.cfg.DrainCap):

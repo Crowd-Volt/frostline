@@ -42,7 +42,8 @@ def ask(
 
 
 class Stops(unittest.TestCase):
-    """every stop request the core sends reaches `down_step` as the phase it names (the first live run crashed on a repeated `timeout`)"""
+    """a stop asks the runtime nothing (L5): the core does the stop, and starts `_cache-kick --after-down` after a clean one's
+    answer; every stop request, whatever the runtime verb it is sent to, is refused"""
 
     BASE = {
         "timeout": 240,
@@ -53,30 +54,13 @@ class Stops(unittest.TestCase):
         "no_refill": True,
         "wait": True,
     }
-    SPECS = {
-        "stop.kick": ("kick", {**BASE, "sid": "s1"}),
-    }
-
-    def test_each_request_reaches_its_phase(self) -> None:
-        for method, (phase, spec) in self.SPECS.items():
-            with (
-                self.subTest(method=method),
-                mock.patch.object(
-                    lifecycle, "down_step", return_value={"ok": True}
-                ) as step,
-            ):
-                ask("down", method, spec)
-                got = step.call_args.args[0]
-                self.assertEqual(got.phase, phase)
-                for key, value in spec.items():
-                    shown = json.dumps(value) if key in ("execs", "audio") else value
-                    self.assertEqual(getattr(got, key), shown, (method, key))
 
     def test_a_request_of_another_verb_or_with_a_field_of_no_stop_is_refused(
         self,
     ) -> None:
         for serves, method, spec in (
             ("up", "stop.kick", {**self.BASE, "sid": "s1"}),
+            ("down", "stop.kick", {**self.BASE, "sid": "s1"}),
             ("down", "boot.launch", {}),
             ("down", "stop.begin", self.BASE),
             ("down", "stop.end", {}),

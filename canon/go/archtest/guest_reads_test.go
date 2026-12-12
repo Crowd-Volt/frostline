@@ -229,6 +229,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/pyruntime/folder_linux.go:PNG",                         // host: the control folder, pinned below the state folder, a link never followed
 		"adapters/pyruntime/flow.go:extractFlowTree",                     // host: the call's own private run folder, unpacked below an os.Root
 		"adapters/pyruntime/flow.go:openFlowPicture",                     // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
+		"adapters/pyruntime/runner.go:Detach",                            // host: the background log in the core's own agent folder, O_APPEND|O_NOFOLLOW, written by the job, never read
 		"adapters/pyruntime/flow.go:packFlowOutput",                      // host: the run folder's output folder, below an os.Root, plain files only
 		"adapters/pyruntime/flow.go:unpackFlowTree",                      // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
 		"cli/suite/select.go:Select",                                     // host: walks the caller's own suite folder, regular files only, no link followed

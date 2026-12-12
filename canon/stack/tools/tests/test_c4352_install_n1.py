@@ -340,7 +340,7 @@ class StopBackgroundJob(unittest.TestCase):
         lock = agent / 'bgcache.lock'
         attempts = []
 
-        def kick(_: argparse.Namespace) -> dict:
+        def kick(_: str) -> dict:
             attempts.append(F._bg_busy())
             # Model native admission once the incoming worker can take the real lock.
             return {'shared_cache': {'state': 'building' if attempts[-1] else 'done'}}
@@ -355,7 +355,7 @@ class StopBackgroundJob(unittest.TestCase):
               mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=sleep),
               mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_cache_disabled', return_value=False),
-              mock.patch.object(F, 'cmd_cache_kick', side_effect=kick),
+              mock.patch.object(F, '_cache_kick_app', side_effect=kick),
               mock.patch.object(F, '_admitted_shared_cache', side_effect=lambda: 'candidate' if attempts and not attempts[-1] else None)):
             result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=12))
         self.assertEqual(attempts, [True, False])

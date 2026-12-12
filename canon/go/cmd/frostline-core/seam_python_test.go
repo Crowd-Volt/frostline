@@ -264,10 +264,9 @@ type seamStep struct {
 
 func seamSteps(t *testing.T) map[string]seamStep {
 	t.Helper()
-	runtime := func(s *seam) pyruntime.Runtime { return pyruntime.Runtime{CLI: s.runner} }
+	runtime := func(s *seam) pyruntime.Runtime { return pyruntime.Runtime{CLI: s.runner, Jobs: s.runner} }
 	app, label, one := "Demo", "x", 1.0
 	boot := ports.BootSpec{App: &app, Label: &label, Timeout: &one}
-	stop := ports.StopSpec{Session: "gone", Why: "-seam test", Timeout: 1}
 	step := func(serves string, inner ...string) [][]string {
 		want := [][]string{{"_runtime", serves}}
 		if len(inner) > 0 {
@@ -300,9 +299,17 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Relaunch(ctx, as, &ports.RelaunchSpec{App: &app, Timeout: &one})
 			return run(err)
 		}},
-		"Runtime.Kick": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			_, err := runtime(s).Kick(ctx, as, stop, "gone")
-			return run(err)
+		"Runtime.Start": {parsed: [][]string{{"_cache-kick", "--after-down"}}, call: func(ctx context.Context, s *seam, as ports.RunAs) error {
+			started, err := runtime(s).Start(ctx, as, ports.JobAfterDown) // detached: its parse is read once it has ended
+			if err != nil {
+				return err
+			}
+			select {
+			case <-started.Exited:
+				return nil
+			case <-ctx.Done():
+				return fmt.Errorf("the job did not end: %w", ctx.Err())
+			}
 		}},
 		"Runtime.Status": {parsed: step("state"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			_, err := runtime(s).Status(ctx, as)

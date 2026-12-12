@@ -3,11 +3,13 @@ package hostfacts
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -393,37 +395,86 @@ func TestLearnedRowsOfStopsThatEndTogetherAreAllKept(t *testing.T) {
 	}
 }
 
-// One order kick runs at a time in the core: a kick asked while one runs is dropped (it would find the same work).
-func TestOneOrderKickRunsAtATime(t *testing.T) {
+// One job runs at a time: a stop's job asked while the last one still runs is not started (it would find the same work); once that
+// one has ended, or did not start, the next stop's is. A core that is stopping (Background answers false) starts none.
+func TestOneJobRunsAtATime(t *testing.T) {
 	b := tdFixture(t)
 	b.build(t)
 	s, _, _ := b.stopper()
-	later := make([]func(), 0, 2)
-	s.Background = func(f func()) { later = append(later, f) }
-	release, entered := make(chan struct{}), make(chan struct{}, 4)
-	var runs atomic.Int32
-	s.RuntimeStops = &fake.Runtime{KickFn: func(ports.RunAs, ports.StopSpec, string) (map[string]json.RawMessage, error) {
-		if runs.Add(1) == 1 { // only the first waits: a second that ran would return at once and be counted
-			entered <- struct{}{}
-			<-release
+	var later []func()
+	stopping := false
+	s.Background = func(f func()) bool {
+		if stopping {
+			return false
 		}
-		return map[string]json.RawMessage{}, nil
+		later = append(later, f)
+		return true
+	}
+	exited := make(chan struct{})
+	var starts atomic.Int32
+	fail := false
+	s.Jobs = &fake.Runtime{StartFn: func(ports.RunAs, ports.Job) (ports.Started, error) {
+		starts.Add(1)
+		if fail {
+			return ports.Started{}, errors.New("fork: resource temporarily unavailable")
+		}
+		return ports.Started{PID: 7, Exited: exited}, nil
 	}}
-	for range 2 {
+	stop := func() {
+		t.Helper()
 		b.build(t)
 		if _, err := b.finish(t, s); err != nil {
 			t.Fatal(err)
 		}
+		for _, f := range later {
+			f()
+		}
+		later = nil
 	}
-	if len(later) != 2 {
-		t.Fatalf("%d kicks asked", len(later))
+	stop() // starts the job
+	stop() // while it runs: not started, and not even asked of the drain
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("%d starts while the first job runs", got)
 	}
-	first, second := later[0], later[1]
-	go first()
-	<-entered
-	second() // while the first runs: dropped
-	close(release)
-	if got := runs.Load(); got != 1 {
-		t.Errorf("%d kicks ran", got)
+	close(exited)
+	for deadline := time.Now().Add(5 * time.Second); s.kicking.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the ended job still counts as running")
+		}
+		runtime.Gosched()
+	}
+	fail = true
+	stop() // starts (and fails)
+	stop() // a start that failed holds nothing: this one is asked again
+	if got := starts.Load(); got != 3 {
+		t.Fatalf("%d starts, want 3 (a failed start must not hold the next)", got)
+	}
+	stopping = true
+	stop()
+	if got := starts.Load(); got != 3 || s.kicking.Load() {
+		t.Fatalf("a stopping core started a job (%d) or kept it marked (%v)", got, s.kicking.Load())
+	}
+	stopping, fail = false, true
+	stop()
+	if got := starts.Load(); got != 4 {
+		t.Fatalf("%d starts after the core's refusal, want 4", got)
+	}
+	// a job that never ends holds the next one back for JobHold only. The hold is long enough that a busy box's two
+	// stops never outlast it (50 ms did, in a full check under load: 6 starts).
+	s.JobHold, fail, exited = 2*time.Second, false, make(chan struct{})
+	stop()
+	stop()
+	if got := starts.Load(); got != 5 {
+		t.Fatalf("%d starts, want 5: the hung job holds the next back", got)
+	}
+	for deadline := time.Now().Add(15 * time.Second); s.kicking.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatal("a hung job holds every later one back")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if got := starts.Load(); got != 6 {
+		t.Fatalf("%d starts after the hold, want 6", got)
 	}
 }

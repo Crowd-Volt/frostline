@@ -145,7 +145,7 @@ func tdFixture(t *testing.T) *tdBox {
 func (b *tdBox) stopper() (s *Stopper, calls *[][]string, unmounted *[]string) {
 	calls, unmounted = &[][]string{}, &[]string{}
 	rt := &fake.Runtime{}
-	s = &Stopper{State: b.state, RuntimeStops: rt, Now: func() time.Time { return b.now },
+	s = &Stopper{State: b.state, Jobs: rt, Now: func() time.Time { return b.now },
 		Records: tdRecords{doc: b.record},
 		Stopped: func(context.Context, string) ([]byte, bool, error) {
 			if b.stopped == nil {
@@ -360,9 +360,10 @@ func TestAUnitThatCannotBeStoppedIsACleanupNotVerified(t *testing.T) {
 	}
 }
 
-// The order-record kick is asked only after a finish that ended clean outside a developer overlay, and after the stop's answer
-// (in the background), so its fields are never the answer's and a kick that fails changes nothing.
-func TestTheKickFollowsACleanStopAfterItsAnswer(t *testing.T) {
+// The job that follows a stop (the order-record kick and the retention pass) is started only after a finish that ended clean
+// outside a developer overlay, and after the stop's answer (as a task of the core's drain), so its fields are never the answer's and
+// a job that does not start changes nothing.
+func TestTheJobFollowsACleanStopAfterItsAnswer(t *testing.T) {
 	for _, c := range []struct {
 		edit func(b *tdBox)
 		name string
@@ -377,24 +378,24 @@ func TestTheKickFollowsACleanStopAfterItsAnswer(t *testing.T) {
 		b.build(t)
 		s, _, _ := b.stopper()
 		var later []func()
-		kicked := ""
-		s.Background = func(f func()) { later = append(later, f) }
-		s.RuntimeStops = &fake.Runtime{KickFn: func(_ ports.RunAs, _ ports.StopSpec, sid string) (map[string]json.RawMessage, error) {
-			kicked = sid
-			return nil, errors.New("the runtime did not start")
+		started := ""
+		s.Background = func(f func()) bool { later = append(later, f); return true }
+		s.Jobs = &fake.Runtime{StartFn: func(as ports.RunAs, job ports.Job) (ports.Started, error) {
+			started = as.Device + ":" + string(job)
+			return ports.Started{}, errors.New("the runtime did not start")
 		}}
 		out, err := b.finish(t, s)
 		if err != nil && c.want {
 			t.Fatal(err)
 		}
-		if kicked != "" || out["order_records"] != nil || out["tail"] != nil {
-			t.Errorf("%s: kicked during the stop (%q) or answered with it: %v", c.name, kicked, out)
+		if started != "" || out["order_records"] != nil || out["retention"] != nil || out["tail"] != nil {
+			t.Errorf("%s: started during the stop (%q) or answered with it: %v", c.name, started, out)
 		}
 		for _, f := range later {
 			f()
 		}
-		if (kicked == "s1") != c.want {
-			t.Errorf("%s: kicked %q, want %v", c.name, kicked, c.want)
+		if (started == "d1:"+string(ports.JobAfterDown)) != c.want { // as the stopped device
+			t.Errorf("%s: started %q, want %v", c.name, started, c.want)
 		}
 	}
 }
@@ -408,7 +409,7 @@ func TestAStopWritesNoDoctorReport(t *testing.T) {
 		b.build(t)
 		s, _, _ := b.stopper()
 		rt := &fake.Runtime{}
-		s.RuntimeStops = rt
+		s.Jobs = rt
 		var out map[string]any
 		if phase == "reap" {
 			got, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1")

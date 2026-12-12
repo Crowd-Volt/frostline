@@ -18,6 +18,10 @@ import (
 // The authz name lists are functions of the catalog (each verb's manifest declares core_role and guard), not lists of their own.
 // These tests hold the declarations to the rules the lists carried.
 
+// runtimeJob is a verb the core starts as a detached job (ports.RuntimeJobs, L5), not a step: no marker, and the kit's install
+// runs it as the account too (`_cache-kick --app` after a setup).
+func runtimeJob(name string) bool { return name == "_cache-kick" }
+
 // memberTyped is an underscore verb the person's own client helpers run (_shot, _scrub, _blob ...): not a step of the core.
 func memberTyped(name string) bool {
 	role, ok := schema.RoleOf(name)
@@ -82,7 +86,7 @@ func TestEveryStepTheCoreRunsIsDeclaredAndEveryDeclaredStepIsRun(t *testing.T) {
 	}
 	slices.Sort(steps)
 	for name := range used {
-		if !InternalStep(name) && !memberTyped(name) && !StoreVerb(name) {
+		if !InternalStep(name) && !memberTyped(name) && !StoreVerb(name) && !runtimeJob(name) {
 			t.Errorf("%s is run by the core's adapters or verbs and declares no core_role: add core_role \"step\" to verbs/%s.json", name, name)
 		}
 	}

@@ -56,14 +56,6 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     ["--device", "d1", "_runtime", "relaunch"],
                     _ask("boot.relaunch", clear_state=True),
                 ),
-                (
-                    ["_runtime", "down"],
-                    _ask("stop.kick", sid="x", timeout=240),
-                ),
-                (
-                    ["--device", "d1", "_runtime", "down"],
-                    _ask("stop.kick", sid="x", timeout=1),
-                ),
                 (["_runtime", "up"], None),
             ):
                 with self.subTest(argv=argv, request=request):
@@ -86,10 +78,6 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     _ask("boot.settle", spec={}, token={}, running=True, transient={}),
                 ),
                 (["_runtime", "relaunch"], _ask("boot.relaunch")),
-                (
-                    ["_runtime", "down"],
-                    _ask("stop.kick", sid="x", timeout=1),
-                ),
             ):
                 out = _cli(*argv, state=state, request=request, FROSTLINE_GATED="alice")
                 self.assertIn("unknown command _runtime", out.stdout, request["method"])
@@ -132,11 +120,6 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             for argv, request, why in (
                 (
-                    ["_runtime", "down"],
-                    _ask("boot.launch"),
-                    "the runtime has no request 'boot.launch' of down",
-                ),
-                (
                     ["_runtime", "up"],
                     _ask("stop.kick", sid="x", timeout=1),
                     "the runtime has no request 'stop.kick' of up",
@@ -145,26 +128,6 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     ["_runtime", "relaunch"],
                     _ask("boot.launch"),
                     "the runtime has no request 'boot.launch' of relaunch",
-                ),
-                (
-                    ["_runtime", "down"],
-                    _ask(
-                        "stop.kick",
-                        sid="x",
-                        timeout=1,
-                        record={},
-                    ),
-                    "stop.kick is not asked with those fields",
-                ),
-                (
-                    ["_runtime", "down"],
-                    _ask(
-                        "stop.kick",
-                        sid="x",
-                        timeout=1,
-                        member="x",
-                    ),
-                    "stop.kick is not asked with those fields",
                 ),
                 (
                     ["_runtime", "up"],
@@ -182,9 +145,9 @@ class NobodyRunsTheEntryPoint(unittest.TestCase):
                     )
             out = _cli(
                 "_runtime",
-                "down",
+                "up",
                 state=state,
-                request={"v": 2, "method": "stop.kick", "spec": {}},
+                request={"v": 2, "method": "boot.admit", "spec": {}},
                 FROSTLINE_CORE_STEP="1",
             )
             self.assertIn("version 1 of its protocol", out.stdout)

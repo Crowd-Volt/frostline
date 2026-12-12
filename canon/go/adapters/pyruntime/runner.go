@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -26,6 +27,7 @@ import (
 	"unsafe"
 
 	"frostline/adapters/ctrlchan"
+	"frostline/internal/statelayout"
 	"frostline/ports"
 )
 
@@ -418,4 +420,42 @@ func (l *limited) Write(p []byte) (int, error) {
 		l.buf = append(l.buf, p[:min(len(p), room)]...)
 	}
 	return len(p), nil
+}
+
+// BackgroundLog is where a detached job's output goes, under the account's agent folder: the log the shared-cache worker's own
+// detached builds append to (frostline_core._cache_spawn).
+const BackgroundLog = "bgcache.log"
+
+// Detach starts the wrapper for a job the core does not wait for (ports.RuntimeJobs): its own session (setsid, so no signal of
+// the core's group reaches it), stdin /dev/null, stdout and stderr appended to the background log, the environment Environ
+// builds for a caller's call (not a core step: a job runs no core-only step). It answers once the process runs; a goroutine reaps
+// it and closes Exited. It stays in the core's cgroup, as the jobs the runtime started itself always did: the core's unit stops
+// its main process only (KillMode=process), so a core restart leaves a running job alone.
+func (r *Runner) Detach(ctx context.Context, argv []string, env map[string]string) (ports.Started, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.Started{}, fmt.Errorf("not started: %w", err)
+	}
+	agent := statelayout.AgentRoot(r.State)
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		return ports.Started{}, fmt.Errorf("the background log's folder: %w", err)
+	}
+	log, err := os.OpenFile(filepath.Join(agent, BackgroundLog), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600) //nolint:gosec // the account's own state
+	if err != nil {
+		return ports.Started{}, fmt.Errorf("the background log: %w", err)
+	}
+	defer func() { _ = log.Close() }()      // the child has its own copy once it runs
+	cmd := exec.Command(r.Wrapper, argv...) //nolint:gosec,noctx // the kit's own wrapper; ctx bounds the start only, never the job
+	cmd.Env = r.Environ(&Request{Env: env, Output: "json"})
+	cmd.Dir = "/"
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return ports.Started{}, fmt.Errorf("start %s: %w", r.Wrapper, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // the job's exit status is its own to log; the core only needs it reaped
+		close(exited)
+	}()
+	return ports.Started{PID: cmd.Process.Pid, Exited: exited}, nil
 }

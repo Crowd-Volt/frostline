@@ -47,9 +47,6 @@ func (f *stopsOnly) Finish(context.Context, ports.RunAs, ports.StopSpec, string,
 	return fake.TeardownOf(`{"ok":true,"session":"s1","state":"ended"}`), f.note("finish")
 }
 func (f *stopsOnly) End(context.Context, ports.RunAs) error { return f.note("end") }
-func (f *stopsOnly) Kick(context.Context, ports.RunAs, ports.StopSpec, string) (map[string]json.RawMessage, error) {
-	return nil, f.note("kick")
-}
 func (f *stopsOnly) AllBegin(context.Context, ports.RunAs) (ports.AllBegun, error) {
 	return ports.AllBegun{}, f.note("all-begin")
 }

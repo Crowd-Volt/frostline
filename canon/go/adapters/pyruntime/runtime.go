@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"frostline/ports"
@@ -19,7 +20,16 @@ const ProtocolVersion = 1
 // a process listing. The process is started by Runner with the core's marker (CoreStepEnv), which only the core's own children
 // carry: a caller cannot speak this protocol (service/authz.InternalStep refuses the name and the CLI refuses a process without the
 // marker).
-type Runtime struct{ CLI StdinCapturer }
+type Runtime struct {
+	CLI StdinCapturer
+	// Jobs starts the runtime's detached jobs (Runner.Detach); nil starts none.
+	Jobs Detacher
+}
+
+// Detacher starts the wrapper for a job the core does not wait for (Runner.Detach).
+type Detacher interface {
+	Detach(ctx context.Context, argv []string, env map[string]string) (ports.Started, error)
+}
 
 var _ ports.Runtime = Runtime{}
 
@@ -140,32 +150,28 @@ func (r Runtime) report(obj map[string]json.RawMessage, err error) (ports.Report
 	return obj, nil
 }
 
-// stopReq is one stop request: the words of the `down` every stop carries, and what a phase adds (the protocol validates, per method,
-// which of them may be present).
-type stopReq struct {
-	StartedBefore *float64 `json:"started_before,omitempty"`
-	Session       string   `json:"session,omitempty"`
-	Why           string   `json:"why,omitempty"`
-	Sid           string   `json:"sid,omitempty"`
-	Timeout       float64  `json:"timeout"`
-	Unclaimed     bool     `json:"unclaimed,omitempty"`
-	NoRefill      bool     `json:"no_refill,omitempty"`
-	Wait          bool     `json:"wait,omitempty"`
+// jobWords are a job's command line after the target's device (frostline_parser's hidden verbs); nil for a job it does not know.
+func jobWords(job ports.Job) []string {
+	switch job {
+	case ports.JobAfterDown:
+		return []string{"_cache-kick", "--after-down"}
+	default:
+		return nil
+	}
 }
 
-func words(w ports.StopSpec) stopReq {
-	return stopReq{StartedBefore: w.StartedBefore, Session: w.Session, Why: w.Why, Timeout: w.Timeout, Unclaimed: w.Unclaimed,
-		NoRefill: w.NoRefill, Wait: w.Wait}
-}
-
-func (r Runtime) stop(ctx context.Context, as ports.RunAs, method string, spec any) (map[string]json.RawMessage, error) {
-	return r.call(ctx, as, "down", method, spec)
-}
-
-// Kick implements ports.RuntimeStops: the order-record kick after a clean foreground stop, in the runtime (until L5 starts the
-// runtime's jobs from Go).
-func (r Runtime) Kick(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string) (map[string]json.RawMessage, error) {
-	req := words(w)
-	req.Sid = sid
-	return r.stop(ctx, as, "stop.kick", &req)
+// Start implements ports.RuntimeJobs: the job's verb on the target's device, detached (Runner.Detach).
+func (r Runtime) Start(ctx context.Context, as ports.RunAs, job ports.Job) (ports.Started, error) {
+	words := jobWords(job)
+	if words == nil {
+		return ports.Started{}, fmt.Errorf("no runtime job %q", job)
+	}
+	if r.Jobs == nil {
+		return ports.Started{}, errors.New("this runtime starts no jobs")
+	}
+	started, err := r.Jobs.Detach(ctx, stepArgv(as, words[0], "", words[1:], as.Solo), as.Env)
+	if err != nil {
+		return ports.Started{}, fmt.Errorf("start %s: %w", job, err)
+	}
+	return started, nil
 }

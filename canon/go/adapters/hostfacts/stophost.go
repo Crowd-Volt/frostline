@@ -38,9 +38,11 @@ const (
 
 // Stopper is ports.Stopper with the stop's begin and end done in the core itself: the device's pool (its refill request and
 // epoch, under its pool lock) and the background build's pause (AGENT_ROOT/bgcache.frozen). These are the files the warm
-// pool and the background worker share with it, written in the formats they read. The other phases are the runtime's.
+// pool and the background worker share with it, written in the formats they read. What follows a clean stop's answer is a runtime
+// job (Jobs).
 type Stopper struct {
-	ports.RuntimeStops
+	// Jobs starts the job that follows a clean stop's answer (`_cache-kick --after-down`); nil starts none (the lab route).
+	Jobs ports.RuntimeJobs
 	// Records are the session records the stop is judged by (the core's `down`).
 	Records StopRecords
 	// Thaw resumes a paused systemd unit (systemctl --user thaw); nil runs systemctl.
@@ -65,17 +67,20 @@ type Stopper struct {
 	Runs, BootID string
 	// Roots are the cgroup tree, /proc and the mount census the teardown reads (the host's when empty).
 	Roots teardownRoots
-	// Background runs what follows a stop's answer (the order-record kick); nil runs it in a goroutine of its own.
-	Background func(func())
+	// Background runs the start of what follows a stop's answer as a task the core's stop waits for (service.Tasks.Go); false is a
+	// core that is stopping, and nothing is started. nil runs it in a goroutine of its own.
+	Background func(func()) bool
 	// random is where a refill token's random part comes from (crypto/rand when nil).
 	random io.Reader
 	// PoolPolicy is the box's pool policy (WarmPoolFile when empty).
 	PoolPolicy string
 	// LockWait is the pool lock's wait (PoolLockWait when zero).
+	// JobHold is how long a running job holds the next one back (0: jobHoldMax): a job that hangs must not skip every later one.
+	JobHold  time.Duration
 	LockWait time.Duration
 	// execGrace and execKillWait are stopExecs' waits (execGrace, execKillWait when zero).
 	execGrace, execKillWait time.Duration
-	// learnedMu orders this core's writers of services-learned.json; kicking is set while an order kick runs.
+	// learnedMu orders this core's writers of services-learned.json; kicking is set from a job's start until it has ended.
 	learnedMu sync.Mutex
 	kicking   atomic.Bool
 	// bg makes each read, decision and write of the background build's records one step: the core is one process and two

@@ -36,7 +36,7 @@ type Runtime struct {
 	FinishFn   func(as ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error)
 	EndFn      func(as ports.RunAs) error
 	AllBeginFn func(as ports.RunAs) (ports.AllBegun, error)
-	KickFn     func(as ports.RunAs, w ports.StopSpec, sid string) (map[string]json.RawMessage, error)
+	StartFn    func(as ports.RunAs, job ports.Job) (ports.Started, error)
 	// ReleaseStableFn answers ReleaseStable (nil: none released).
 	ReleaseStableFn func(as ports.RunAs) json.RawMessage
 
@@ -171,13 +171,15 @@ func (r *Runtime) Finish(_ context.Context, as ports.RunAs, w ports.StopSpec, si
 	return TeardownOf(`{"ok":true,"session":"` + sid + `","state":"ended"}`), nil
 }
 
-// Kick implements ports.RuntimeStops.
-func (r *Runtime) Kick(_ context.Context, as ports.RunAs, w ports.StopSpec, sid string) (map[string]json.RawMessage, error) {
-	r.note(&Call{Method: "stop.kick", As: as, Stop: &w})
-	if r.KickFn != nil {
-		return r.KickFn(as, w, sid)
+// Start implements ports.RuntimeJobs: a job that has already ended unless StartFn says otherwise.
+func (r *Runtime) Start(_ context.Context, as ports.RunAs, job ports.Job) (ports.Started, error) {
+	r.note(&Call{Method: "job." + string(job), As: as})
+	if r.StartFn != nil {
+		return r.StartFn(as, job)
 	}
-	return map[string]json.RawMessage{}, nil
+	exited := make(chan struct{})
+	close(exited)
+	return ports.Started{PID: 1, Exited: exited}, nil
 }
 
 // End implements ports.Stopper.

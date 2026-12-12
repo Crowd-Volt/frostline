@@ -2,6 +2,7 @@ package hostfacts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -28,10 +29,10 @@ import (
 	"frostline/ports"
 )
 
-// What follows a stop's finish, in the core (frostline_commands.lifecycle._tail before L3b): the learned
-// services, the first-touch tracer's abort and the warm pool's refill request. The order-record kick and the retention pass stay
-// the runtime's (RuntimeStops.Kick) until L5, and run after the stop has answered, never on its path. All of it is advisory: what
-// fails is said in its field.
+// What follows a stop's finish, in the core (frostline_commands.lifecycle._tail before L3b): the learned services, the
+// first-touch tracer's abort and the warm pool's refill request; then the runtime's job that follows a clean stop (the
+// order-record kick and the retention pass, `_cache-kick --after-down`), started and never waited for. All of it is advisory:
+// what fails is said in its field.
 
 const (
 	lsDevice = "bgls" // frostline_core.LS_DEVICE: the LaunchServices prep's reserved device
@@ -43,8 +44,10 @@ const (
 	// WarmPoolFile is the box's pool policy (frostline_warm_pool.WARM_POOL_FILE).
 	WarmPoolFile     = "/etc/frostline/warm-pool"
 	learnedStdoutMax = 16 << 20
-	// kickTimeout bounds an order kick (and its retention pass, up to 20 s) the core runs after a stop's answer.
-	kickTimeout = 10 * time.Minute
+	// jobStartTimeout is the start's context (checked before the fork and exec, the only part the core's stop waits for).
+	jobStartTimeout = 5 * time.Second
+	// jobHoldMax bounds how long one job holds the next back; the job itself runs on.
+	jobHoldMax = 10 * time.Minute
 )
 
 var (
@@ -71,22 +74,8 @@ func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, re
 	if !in.OK || truthy(rec["dev_overlay"]) {
 		return
 	}
-	if s.RuntimeStops != nil { // lab 4 L4-0122: an order-record pass that left apps pending starts again, after the answer
-		sid, _ := rec["id"].(string)
-		kick := func() {
-			if !s.kicking.CompareAndSwap(false, true) { // one at a time: a kick while one runs would find the same work
-				return
-			}
-			defer s.kicking.Store(false)
-			kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kickTimeout)
-			defer cancel()
-			_, _ = s.Kick(kctx, as, w, sid)
-		}
-		if s.Background != nil {
-			s.Background(kick)
-		} else {
-			go kick()
-		}
+	if s.Jobs != nil { // lab 4 L4-0122 + round 8: an order-record pass that left apps pending starts again, the retention pass runs
+		s.afterDown(ctx, as)
 	}
 	if !w.NoRefill { // lab 3 v197: the warm pool boots this device's next standby
 		if pool := s.requestRefill(ctx, as, rec, in.OK, in.PoolEpoch); pool != nil {
@@ -595,4 +584,35 @@ func (s *Stopper) warmKitID() string {
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:20]
+}
+
+// afterDown starts the job that follows a clean stop (ports.JobAfterDown), one at a time: while one runs, a second would find the
+// same work, so it is skipped (the next clean stop asks again). The start is a task of the core's drain (Background): a stop of the
+// core waits for a start in flight, bounded by jobStartTimeout, never for the job, and starts none once it is stopping.
+func (s *Stopper) afterDown(ctx context.Context, as ports.RunAs) {
+	if !s.kicking.CompareAndSwap(false, true) {
+		return
+	}
+	start := func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobStartTimeout)
+		defer cancel()
+		started, err := s.Jobs.Start(sctx, as, ports.JobAfterDown)
+		if err != nil || started.Exited == nil {
+			s.kicking.Store(false)
+			return
+		}
+		hold := cmp.Or(s.JobHold, jobHoldMax)
+		go func() { // not a drain task: the job outlives a core that stops
+			select {
+			case <-started.Exited:
+			case <-time.After(hold): // a job that hangs holds back the next stop's for this long at most, and is left running
+			}
+			s.kicking.Store(false)
+		}()
+	}
+	if s.Background == nil {
+		go start()
+	} else if !s.Background(start) {
+		s.kicking.Store(false)
+	}
 }

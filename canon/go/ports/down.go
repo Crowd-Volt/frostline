@@ -111,7 +111,7 @@ func (t *Teardown) UnmarshalJSON(data []byte) error {
 
 // Stopper is the host's part of `down`: what only the host can do (the pool, the background build, the execs, the launch's
 // processes and mounts). The verb decides and orders them; each call is one request, run as the caller. A request that fails
-// answers *StopFailure. The core does the begin, the refusal, the ask and the end itself (adapters/hostfacts.Stopper); the rest are RuntimeStops.
+// answers *StopFailure. The core does all of it itself (adapters/hostfacts.Stopper); what follows a clean stop's answer is a RuntimeJobs job.
 type Stopper interface {
 	// Begin cancels the pool's refills of the device under its lock and thaws or releases the background build.
 	Begin(ctx context.Context, as RunAs, w StopSpec) (StopBegin, error)
@@ -130,15 +130,26 @@ type Stopper interface {
 	AllBegin(ctx context.Context, as RunAs) (AllBegun, error)
 	// ReleaseStable is `down --all`'s last step: it releases the shared stable roots no launch uses and answers the targets.
 	ReleaseStable(ctx context.Context, as RunAs) json.RawMessage
-	RuntimeStops
 }
 
-// RuntimeStops are the phases of a stop the device runtime still does.
-type RuntimeStops interface {
-	// Kick is the order-record kick after a foreground stop that ended clean, outside a developer overlay: an order-record pass
-	// that left apps pending starts again, and the records' retention pass runs if one is due. Advisory; the core asks it after
-	// the stop has answered (L5 moves it into the core).
-	Kick(ctx context.Context, as RunAs, w StopSpec, sid string) (map[string]json.RawMessage, error)
+// Job is a runtime job the core starts and does not wait for: a detached process of the runtime's CLI, its output appended to the
+// background log (AGENT/bgcache.log). The job's body stays the runtime's; the core decides when it runs.
+type Job string
+
+// JobAfterDown is `frostline _cache-kick --after-down`: after a foreground stop that ended clean, outside a developer overlay, an
+// order-record pass that left apps pending starts again, and the records' retention pass runs if one is due.
+const JobAfterDown Job = "after-down"
+
+// Started is a job the launcher started: its process, and Exited, closed once it has ended and been reaped.
+type Started struct {
+	Exited <-chan struct{}
+	PID    int
+}
+
+// RuntimeJobs is the one launcher of the runtime's jobs (L5).
+type RuntimeJobs interface {
+	// Start starts job as the caller, in its own session, and answers once it runs; it never waits for the job. ctx bounds the start.
+	Start(ctx context.Context, as RunAs, job Job) (Started, error)
 }
 
 // StopFailure is a step the host refused: its class and words, with the other fields it answered with.

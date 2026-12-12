@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -222,5 +223,54 @@ func TestOnlyTheCoresOwnStepCarriesTheStepMarker(t *testing.T) {
 	}
 	if got := strings.TrimSpace(viaCall.String()); got != `{"step":"none"}` {
 		t.Fatalf("a call a caller made carries the marker: %q", got)
+	}
+}
+
+// A detached job (ports.RuntimeJobs) runs in a session of its own, reads nothing, is no core step, appends its output to the
+// background log, and is answered while it still runs; Exited closes once it has ended. A context that has ended starts nothing.
+func TestADetachedJobRunsOnItsOwnAndIsAnsweredWhileItRuns(t *testing.T) {
+	r := wrapper(t, `echo "job pid=$$ sid=$(cut -d' ' -f6 /proc/$$/stat) step=${FROSTLINE_CORE_STEP:-none} out=$FROSTLINE_OUTPUT stdin=$(readlink /proc/$$/fd/0) args=$*"
+while [ ! -e "$RELEASE" ]; do sleep 0.02; done
+echo done`)
+	r.State = t.TempDir()
+	release := filepath.Join(t.TempDir(), "release")
+	env := map[string]string{"RELEASE": release, CoreStepEnv: "forged"}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.Detach(cancelled, []string{"_cache-kick", "--after-down"}, env); err == nil {
+		t.Fatal("a job started with its context ended")
+	}
+	log := filepath.Join(r.State, "frostline-agent", BackgroundLog)
+	lines := make([]string, 0, 2)
+	for range 2 {
+		started, err := r.Detach(t.Context(), []string{"_cache-kick", "--after-down"}, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started.Exited:
+			t.Fatal("Detach waited for the job")
+		default:
+		}
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started.Exited:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Exited never closed")
+		}
+		_ = os.Remove(release)
+		lines = append(lines, fmt.Sprintf("job pid=%d sid=%d step=none out=json stdin=/dev/null args=_cache-kick --after-down", started.PID, started.PID))
+	}
+	got, err := os.ReadFile(log) //nolint:gosec // the test's own
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("%d jobs, want 2", len(lines))
+	}
+	if want := lines[0] + "\ndone\n" + lines[1] + "\ndone\n"; string(got) != want {
+		t.Fatalf("the background log:\n%s\nwant\n%s", got, want)
 	}
 }

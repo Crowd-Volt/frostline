@@ -22,6 +22,12 @@ type recorder struct {
 	argv    [][]string
 }
 
+// Detach records a job's start (Runtime.Start's launcher) as it does a step's.
+func (r *recorder) Detach(_ context.Context, argv []string, env map[string]string) (ports.Started, error) {
+	r.argv, r.env = append(r.argv, argv), append(r.env, env)
+	return ports.Started{PID: 42}, r.err
+}
+
 func (r *recorder) CaptureStdin(_ context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error) {
 	body, _ := io.ReadAll(stdin)
 	r.argv, r.stdin, r.env = append(r.argv, argv), append(r.stdin, string(body)), append(r.env, env)
@@ -81,13 +87,14 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Boot(t.Context(), as, &ports.BootSpec{}) }},
 		{name: "relaunch", as: ports.RunAs{Device: "alice", RunOwnerOnly: true}, want: "--run-owner-only --device alice _runtime relaunch",
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Relaunch(t.Context(), as, &ports.RelaunchSpec{}) }},
-		{name: "stop, no device", as: ports.RunAs{Solo: true}, want: "--solo _runtime down", do: func(r Runtime, as ports.RunAs) { _, _ = r.Kick(t.Context(), as, ports.StopSpec{}, "s1") }},
-		{name: "stop on a device", as: ports.RunAs{Device: "alice", Solo: true}, want: "--device alice _runtime down",
-			do: func(r Runtime, as ports.RunAs) { _, _ = r.Kick(t.Context(), as, ports.StopSpec{}, "s1") }},
+		{name: "a stop's job, no device", as: ports.RunAs{Solo: true}, want: "--solo _cache-kick --after-down",
+			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobAfterDown) }},
+		{name: "a stop's job on a device", as: ports.RunAs{Device: "alice", Solo: true}, want: "--device alice _cache-kick --after-down",
+			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobAfterDown) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := &recorder{}
-			tc.do(Runtime{CLI: cli}, tc.as)
+			tc.do(Runtime{CLI: cli, Jobs: cli}, tc.as)
 			if got := strings.Join(cli.argv[0], " "); got != tc.want {
 				t.Fatalf("command line %q, want %q", got, tc.want)
 			}
@@ -141,27 +148,20 @@ func TestARefusalIsTheRuntimesOwnClassAndWords(t *testing.T) {
 	}
 }
 
-// The kick is told the session and the stop's words, never `deadline` (the guard takes that as the step's own wall limit: lab 5
-// r17), no record and no scope (REVIEW-1787 B1: the runtime takes who may be stopped from the caller it runs as), and nothing of
-// the teardown (the core does what follows it itself).
-func TestAKickNamesNoDeadlineNoRecordAndNoScope(t *testing.T) {
-	cli := &recorder{answers: []string{`{"order_records":{"requested":true}}`}}
-	got, err := Runtime{CLI: cli}.Kick(t.Context(), ports.RunAs{}, ports.StopSpec{Timeout: 240, Why: "--force", Session: "-x", NoRefill: true}, "s1")
-	if err != nil || string(got["order_records"]) != `{"requested":true}` {
-		t.Fatalf("%+v %v", got, err)
+// A job is one of the runtime's own: an unknown one, or a runtime with no launcher, starts nothing; a caller's environment goes
+// along as a step's does (the launcher drops what a caller may not set).
+func TestAJobIsOneTheRuntimeNamesAndCarriesTheCallersEnvironment(t *testing.T) {
+	cli := &recorder{}
+	if _, err := (Runtime{CLI: cli, Jobs: cli}).Start(t.Context(), ports.RunAs{}, ports.Job("rm -rf")); err == nil || len(cli.argv) != 0 {
+		t.Fatalf("an unknown job: %v %q", err, cli.argv)
 	}
-	method, sent := request(t, cli.stdin[0])
-	if method != "stop.kick" {
-		t.Errorf("method %q", method)
+	if _, err := (Runtime{CLI: cli}).Start(t.Context(), ports.RunAs{}, ports.JobAfterDown); err == nil {
+		t.Fatal("a runtime with no launcher started a job")
 	}
-	for _, bad := range []string{"deadline", "record", "member", "team", "superseded_by", "audio", "execs", "started", "finish_by",
-		"after", "ok", "alive_at_down", "pool_epoch"} {
-		if _, ok := sent[bad]; ok {
-			t.Errorf("%s is sent: %v", bad, sent)
-		}
-	}
-	if string(sent["no_refill"]) != "true" || string(sent["why"]) != `"--force"` || string(sent["session"]) != `"-x"` || string(sent["sid"]) != `"s1"` {
-		t.Errorf("kick request %v", sent)
+	env := map[string]string{"LANG": "C"}
+	got, err := (Runtime{CLI: cli, Jobs: cli}).Start(t.Context(), ports.RunAs{Device: "d1", Env: env}, ports.JobAfterDown)
+	if err != nil || got.PID != 42 || cli.env[0]["LANG"] != "C" || len(cli.stdin) != 0 {
+		t.Fatalf("%+v %v %v", got, err, cli.env)
 	}
 }
 
@@ -203,12 +203,12 @@ func TestRuntimeRequestsCarryTheCoresMarkerAndACallersNeverArrives(t *testing.T)
 // A device a stop names is never also asked for as the solo session, and a launch is never the solo session's.
 func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 	cli := &recorder{}
-	r := Runtime{CLI: cli}
-	_, _ = r.Kick(t.Context(), ports.RunAs{Device: "d1", Solo: true}, ports.StopSpec{}, "s1")
-	_, _ = r.Kick(t.Context(), ports.RunAs{Solo: true}, ports.StopSpec{}, "s1")
+	r := Runtime{CLI: cli, Jobs: cli}
+	_, _ = r.Start(t.Context(), ports.RunAs{Device: "d1", Solo: true}, ports.JobAfterDown)
+	_, _ = r.Start(t.Context(), ports.RunAs{Solo: true}, ports.JobAfterDown)
 	_, _ = r.Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{})
 	got := []string{strings.Join(cli.argv[0], " "), strings.Join(cli.argv[1], " "), strings.Join(cli.argv[2], " ")}
-	want := []string{"--device d1 _runtime down", "--solo _runtime down", "_runtime up"}
+	want := []string{"--device d1 _cache-kick --after-down", "--solo _cache-kick --after-down", "_runtime up"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
 	}

@@ -65,25 +65,12 @@ func main() {
 
 var SwitchLock = "/etc/frostline/core-switch.lock"
 
-var errSwitching = errors.New("a kit switch is in progress (" + SwitchLock + "): the core starts when install.sh finishes")
-
-func switching(lock string) error {
-	_, err := os.Lstat(lock)
-	switch {
-	case err == nil:
-		return fmt.Errorf("%w: %s", errSwitching, lock)
-	case errors.Is(err, os.ErrNotExist):
-		return nil
-	default:
-		return fmt.Errorf("%w: %s: %w", errSwitching, lock, err)
-	}
-}
-
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
 	pause    service.PauseGate
 	owners   hostfacts.StateBook
 	r        *pyruntime.Runner
+	tasks    *service.Tasks
 	blobs    *blobStore
 	hidden   workspace.HiddenThreads // device threads hidepid hides from the core (nil: refused)
 	procRoot string
@@ -145,7 +132,7 @@ func serve(args []string) error {
 	*state = filepath.Clean(*state) // a configured state folder may end in a slash (REVIEW-1605 N11)
 	// The installer holds the core for a kit switch with this root-owned lock (install.sh CORE_HOLD_SH), as do the units:
 	// a start by any route ends here, before the socket or the kit is used.
-	if err := switching(SwitchLock); err != nil {
+	if err := workspace.Switching(SwitchLock); err != nil {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -179,7 +166,7 @@ func serve(args []string) error {
 	defer func() { _ = store.Close() }()
 	facts := hostfacts.NewFactsLink() // the core's one facts connection to the namespace service: admission and the device-thread check
 	defer facts.Close()
-	bridge := &legacyBridge{r: runner, owners: store, hidden: facts.View}
+	bridge := &legacyBridge{r: runner, owners: store, hidden: facts.View, tasks: &service.Tasks{}}
 	bridge.archives.sessions = store
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
@@ -195,6 +182,7 @@ func serve(args []string) error {
 		},
 		Release: func(p principal.Principal, shas []string) { blobs.releaseParked(p.UID, shas) }, SettleHold: hostfacts.SettleHolder(*state),
 		Pause: &bridge.pause,
+		Tasks: bridge.tasks,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	families, closeNatives, err := coreFamilies(ctx, bridge, store, &cat, ownAccount(account, uid),
@@ -386,7 +374,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	internal := func(name string, handle service.Handler) service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}
-	runtime := pyruntime.Runtime{CLI: bridge.r}
+	runtime := pyruntime.Runtime{CLI: bridge.r, Jobs: bridge.r}
 	boost := hostfacts.NewShareBoost(ctx, store, uid, slots.BoostLease(""))
 	deps := &lv.Deps{
 		Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
@@ -420,7 +408,8 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
 		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
 	}
-	deps.Down.Stopper = &hostfacts.Stopper{RuntimeStops: runtime, State: state, Records: deps.Down, Orphan: orphaned(nil, service.HostBootID()),
+	deps.Down.Stopper = &hostfacts.Stopper{Jobs: runtime, Background: bridge.tasks.Go, State: state, Records: deps.Down,
+		Orphan:  orphaned(nil, service.HostBootID()),
 		Stopped: runSessions(store), Kit: pyruntime.StopKit(home, bridge.r)}
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
 	deps.Fork = hostfacts.NewForkSource(state, uid, bridge.owners)
