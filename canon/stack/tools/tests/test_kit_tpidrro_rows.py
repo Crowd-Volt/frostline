@@ -117,6 +117,5 @@ class KitFindsTheHelper(unittest.TestCase):
                 self.assertIn("FROSTLINE_DARLING_TOOLS", str(cm.exception.code))
 
 
-
 if __name__ == "__main__":
     unittest.main()
