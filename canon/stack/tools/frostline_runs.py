@@ -1020,6 +1020,11 @@ def _own_file(path, cap):
         os.close(fd)
 
 
+def own_text(path, cap=1 << 20):
+    """the first CAP bytes of PATH as text by _own_file's rules (a regular file this uid owns, no link, no FIFO waited on), or None"""
+    return None if (b := _own_file(path, cap)) is None else b[:cap].decode(errors='replace')
+
+
 def unit_record(s) -> str:
     """the unit-cgroup.json of session S's own controller (ExecStopPost writes it before --collect), or '': SEC-2632 F1, the
     controller of the unit the supervisor recorded (frostline_launch.launch_controller), never what RUN/run/launch.stdout names"""

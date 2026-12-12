@@ -224,8 +224,9 @@ if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" 
 fi
 [ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" 2>&1 | tail -3
 # canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it
-# printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only.
-for o in $(fl_guest_read "$RUN/launch.stdout" | awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]+$/))} $1=="OWNED_PORTRAIT_FRAME_OBSERVER"{print "ios-linux-opobs85-" substr($2, match($2, /[^/]+$/))}' 2>/dev/null); do
+# printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only: the folder's last name must be
+# [A-Za-z0-9_.-] (systemctl takes a name with *, ? or [ as a pattern over all of the account's units), given in full with .service.
+for o in $(fl_guest_read "$RUN/launch.stdout" | awk '$1=="OBSERVER"||$1=="OWNED_PORTRAIT_FRAME_OBSERVER"{n=$2; sub(/\/+$/, "", n); sub(/.*\//, "", n); if (n ~ /^[A-Za-z0-9_.-]+$/) print ($1=="OBSERVER" ? "ios-linux-obs-" : "ios-linux-opobs85-") n ".service"}' 2>/dev/null); do
   systemctl --user stop "$o" 2>/dev/null || true
 done
 phase cleanup-done
