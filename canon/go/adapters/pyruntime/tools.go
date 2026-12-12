@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"frostline/ports"
 )
 
 // Tools runs the kit's own Python tools that analyse a box and print a document (the setup status): each one process, started here
@@ -107,3 +109,26 @@ func (t Tools) Unmount(ctx context.Context, target string) error {
 	}
 	return nil
 }
+
+// StopHelpers are the kit's own helpers a stop runs (hostfacts.StopHelpers): the mount helper and the warm pool's refill launch,
+// from the installed kit.
+type StopHelpers struct {
+	CLI *Runner
+	Kit string
+}
+
+// StopKit is the stop's helpers of the installed kit at kit, its refills started through cli.
+func StopKit(kit string, cli *Runner) StopHelpers { return StopHelpers{Kit: kit, CLI: cli} }
+
+// Unmount is the kit mount helper's umount (Tools.Unmount).
+func (h StopHelpers) Unmount(ctx context.Context, target string) error {
+	return Tools{Kit: h.Kit}.Unmount(ctx, target)
+}
+
+// StartRefill starts the warm pool's refill (Runner.StartRefill).
+func (h StopHelpers) StartRefill(ctx context.Context, as ports.RunAs, token string) {
+	h.CLI.StartRefill(ctx, as.Device, token, as.Env)
+}
+
+// KitHome is the installed kit's folder.
+func (h StopHelpers) KitHome() string { return h.Kit }

@@ -157,8 +157,8 @@ func (b *tdBox) stopper() (s *Stopper, calls *[][]string, unmounted *[]string) {
 			}
 			return raw, true, nil
 		},
-		Procs:   func(context.Context) ([]lifecycle.DeviceProc, error) { return nil, nil },
-		Unmount: func(_ context.Context, target string) error { *unmounted = append(*unmounted, target); return nil },
+		Procs: func(context.Context) ([]lifecycle.DeviceProc, error) { return nil, nil },
+		Kit:   &tdHelpers{unmount: func(target string) error { *unmounted = append(*unmounted, target); return nil }},
 		Systemctl: func(_ context.Context, _ time.Duration, args ...string) (string, string, int, error) {
 			*calls = append(*calls, args)
 			switch args[0] {
@@ -182,7 +182,7 @@ func (b *tdBox) goSide(t *testing.T, phase string, execs json.RawMessage, wait b
 	t.Helper()
 	b.build(t)
 	s, calls, unmounted := b.stopper()
-	as, w := ports.RunAs{Device: "d1"}, ports.StopSpec{Wait: wait, Timeout: 240}
+	as, w := ports.RunAs{Device: "d1"}, ports.StopSpec{Wait: wait, Timeout: 240, NoRefill: true} // as the oracle asks
 	var got ports.Teardown
 	var err error
 	if phase == "reap" {
@@ -255,6 +255,28 @@ func (b *tdBox) pySide(t *testing.T, phase string, execs json.RawMessage, wait b
 	}
 	return res.Out, res.Systemctl, res.Unmounted
 }
+
+// tdHelpers are the kit helpers a fixture's stop runs, as the test says.
+type tdHelpers struct {
+	unmount func(target string) error
+	start   func(as ports.RunAs, token string)
+	kit     string
+}
+
+func (h *tdHelpers) Unmount(_ context.Context, target string) error {
+	if h.unmount == nil {
+		return nil
+	}
+	return h.unmount(target)
+}
+
+func (h *tdHelpers) StartRefill(_ context.Context, as ports.RunAs, token string) {
+	if h.start != nil {
+		h.start(as, token)
+	}
+}
+
+func (h *tdHelpers) KitHome() string { return h.kit }
 
 type tdRecords struct{ doc map[string]any }
 
@@ -341,11 +363,9 @@ func TestTheTeardownAnswersWhatPythonAnswered(t *testing.T) {
 	}
 }
 
-func (b *tdBox) finish(t *testing.T, s *Stopper, in *ports.StopFinish) (map[string]any, error) {
+func (b *tdBox) finish(t *testing.T, s *Stopper) (map[string]any, error) {
 	t.Helper()
-	if in == nil {
-		in = &ports.StopFinish{Started: epochS(b.now), Deadline: epochS(b.now) + 60}
-	}
+	in := &ports.StopFinish{Started: epochS(b.now), Deadline: epochS(b.now) + 60}
 	got, err := s.Finish(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{Timeout: 240}, "s1", in)
 	if err != nil {
 		return nil, err
@@ -362,7 +382,7 @@ func TestAUnitThatCannotBeStoppedIsACleanupNotVerified(t *testing.T) {
 	s.Systemctl = func(context.Context, time.Duration, ...string) (string, string, int, error) {
 		return "", "", -1, errors.New("no user manager")
 	}
-	_, err := b.finish(t, s, nil)
+	_, err := b.finish(t, s)
 	var failure *ports.StopFailure
 	if !errors.As(err, &failure) || failure.Class != "cleanup-failed" || !strings.Contains(string(failure.Fields["shutdown_resources"]), "process-inspection-or-signal-failed") {
 		t.Fatalf("%v", err)
@@ -372,49 +392,76 @@ func TestAUnitThatCannotBeStoppedIsACleanupNotVerified(t *testing.T) {
 	}
 }
 
-// The tail is asked after the teardown with how it ended, its fields are the answer's, and a tail that fails is said without
-// failing the stop.
-func TestTheTailFollowsTheTeardownAndNeverFailsIt(t *testing.T) {
-	b := tdFixture(t)
-	b.build(t)
-	s, _, _ := b.stopper()
-	var asked ports.StopTail
-	s.RuntimeStops = &fake.Runtime{TailFn: func(_ ports.RunAs, _ ports.StopSpec, sid string, in ports.StopTail) (map[string]json.RawMessage, error) {
-		asked = in
-		return map[string]json.RawMessage{"warm_pool": json.RawMessage(`{"requested":true}`)}, nil
-	}}
-	epoch := 7
-	out, err := b.finish(t, s, &ports.StopFinish{Started: epochS(b.now), Deadline: epochS(b.now) + 60, AliveAtDown: true, PoolEpoch: &epoch})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if asked.After != "finish" || !asked.OK || !asked.AliveAtDown || asked.PoolEpoch == nil || *asked.PoolEpoch != 7 || out["warm_pool"] == nil || out["ok"] != true {
-		t.Fatalf("asked %+v, answered %v", asked, out)
-	}
-	b.build(t)
-	s.RuntimeStops = &fake.Runtime{TailFn: func(ports.RunAs, ports.StopSpec, string, ports.StopTail) (map[string]json.RawMessage, error) {
-		return nil, errors.New("the runtime did not start")
-	}}
-	out, err = b.finish(t, s, nil)
-	if err != nil || out["ok"] != true || !strings.Contains(fmt.Sprint(out["tail"]), "did not start") {
-		t.Fatalf("%v %v", out, err)
+// The order-record kick is asked only after a finish that ended clean outside a developer overlay, and after the stop's answer
+// (in the background), so its fields are never the answer's and a kick that fails changes nothing.
+func TestTheKickFollowsACleanStopAfterItsAnswer(t *testing.T) {
+	for _, c := range []struct {
+		edit func(b *tdBox)
+		name string
+		want bool
+	}{
+		{name: "clean", edit: func(*tdBox) {}, want: true},
+		{name: "overlay", edit: func(b *tdBox) { b.record["dev_overlay"] = true }},
+		{name: "processes left", edit: func(b *tdBox) { b.empties = false }},
+	} {
+		b := tdFixture(t)
+		c.edit(b)
+		b.build(t)
+		s, _, _ := b.stopper()
+		var later []func()
+		kicked := ""
+		s.Background = func(f func()) { later = append(later, f) }
+		s.RuntimeStops = &fake.Runtime{KickFn: func(_ ports.RunAs, _ ports.StopSpec, sid string) (map[string]json.RawMessage, error) {
+			kicked = sid
+			return nil, errors.New("the runtime did not start")
+		}}
+		out, err := b.finish(t, s)
+		if err != nil && c.want {
+			t.Fatal(err)
+		}
+		if kicked != "" || out["order_records"] != nil || out["tail"] != nil {
+			t.Errorf("%s: kicked during the stop (%q) or answered with it: %v", c.name, kicked, out)
+		}
+		for _, f := range later {
+			f()
+		}
+		if (kicked == "s1") != c.want {
+			t.Errorf("%s: kicked %q, want %v", c.name, kicked, c.want)
+		}
 	}
 }
 
-// A reap asks for no tail, even for a record that still says doctor (a session started before #2365): it starts no runtime step.
-func TestAReapAsksNoTail(t *testing.T) {
-	for _, doctor := range []bool{false, true} {
+// A stop writes no doctor report, after a reap or a finish, even for a record that still says doctor (a session started before
+// #2365 dropped up --doctor): a reap starts no runtime step and neither answer has a doctor field.
+func TestAStopWritesNoDoctorReport(t *testing.T) {
+	for _, phase := range []string{"reap", "finish"} {
 		b := tdFixture(t)
-		b.record["state"], b.record["doctor"] = "ended", doctor
+		b.record["state"], b.record["doctor"] = "ended", true
 		b.build(t)
 		s, _, _ := b.stopper()
 		rt := &fake.Runtime{}
 		s.RuntimeStops = rt
-		if _, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1"); err != nil {
-			t.Fatal(err)
+		var out map[string]any
+		if phase == "reap" {
+			got, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = plainReport(t, got.Report)
+			if calls := rt.Calls(); len(calls) > 0 {
+				t.Errorf("the reap asked %v", calls)
+			}
+		} else {
+			var err error
+			if out, err = b.finish(t, s); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if calls := rt.Calls(); len(calls) > 0 {
-			t.Errorf("doctor %v: the reap asked %v", doctor, calls)
+		if _, ok := out["doctor"]; ok {
+			t.Errorf("%s answered a doctor report: %v", phase, out["doctor"])
+		}
+		if _, err := os.Stat(filepath.Join(b.state, "runs", "s1", "doctor")); !os.IsNotExist(err) {
+			t.Errorf("%s made a doctor folder: %v", phase, err)
 		}
 	}
 }
@@ -426,7 +473,7 @@ func TestAnOrphanedRecordIsFinishedAsFailed(t *testing.T) {
 	s, _, _ := b.stopper()
 	var judged []byte
 	s.Orphan = func(raw []byte) string { judged = raw; return "supervisor exited before cleanup" }
-	out, err := b.finish(t, s, nil)
+	out, err := b.finish(t, s)
 	if err != nil || out["state"] != "failed" || !bytes.Contains(judged, []byte(`"id":"s1"`)) {
 		t.Fatalf("%v %v", out, err)
 	}
@@ -434,7 +481,7 @@ func TestAnOrphanedRecordIsFinishedAsFailed(t *testing.T) {
 	b.record["state"] = "ended" // an ended record is never judged
 	s, _, _ = b.stopper()
 	s.Orphan = func([]byte) string { t.Error("an ended record was judged"); return "x" }
-	if out, err = b.finish(t, s, nil); err != nil || out["state"] != "ended" {
+	if out, err = b.finish(t, s); err != nil || out["state"] != "ended" {
 		t.Fatalf("%v %v", out, err)
 	}
 }
@@ -451,7 +498,7 @@ func TestTheLaunchSecretsAreDroppedAndSwept(t *testing.T) {
 		}
 		b.build(t)
 		s, _, _ := b.stopper()
-		if _, err := b.finish(t, s, nil); err != nil {
+		if _, err := b.finish(t, s); err != nil {
 			t.Fatal(err)
 		}
 		dir := filepath.Join(b.state, "secrets")
@@ -468,7 +515,7 @@ func TestTheLaunchSecretsAreDroppedAndSwept(t *testing.T) {
 	b.build(t)
 	mustWrite(t, filepath.Join(b.state, "secrets", ".hidden.json"), "{}")
 	s, _, _ := b.stopper()
-	if _, err := b.finish(t, s, nil); err != nil {
+	if _, err := b.finish(t, s); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(b.state, "secrets", ".hidden.json")); err != nil {
@@ -594,7 +641,7 @@ func TestARunFileThatIsAFIFOIsRefusedNotWaitedOn(t *testing.T) {
 		}
 		s, _, _ := b.stopper()
 		done := make(chan error, 1)
-		go func() { _, err := b.finish(t, s, nil); done <- err }()
+		go func() { _, err := b.finish(t, s); done <- err }()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
@@ -673,7 +720,7 @@ func TestTheHelperScopesEndBeforeTheUnitIsLookedUp(t *testing.T) {
 		}
 		return inner(ctx, d, args...)
 	}
-	if _, err := b.finish(t, s, nil); err == nil {
+	if _, err := b.finish(t, s); err == nil {
 		t.Fatal("the stop did not fail")
 	}
 	got, err := os.ReadFile(filepath.Join(b.cgroup+b.groups[helperScope(tdUnit, "run")], "cgroup.kill"))

@@ -15,6 +15,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import sys
 import time
 from typing import Any
@@ -97,7 +98,7 @@ def teardown(a: argparse.Namespace, host: Host) -> dict[str, Any]:
         newer = (s or {}).get(
             "id"
         )  # the device runs another session now: the verb's session is the one that ended
-        old = lifecycle._stopped_record(host, a.sid)
+        old = _stopped_record(host, a.sid)
         if old is not None:
             return _result(_finish(a, host, old, newer))
         if newer is None:
@@ -226,7 +227,65 @@ def _finish(
         out["ok"] = out["ok"] and all(r.get("released") for r in stopped_execs)
     if out_audio:
         out["audio"] = out_audio
-    return out | lifecycle._tail(a, host, s, "finish", out["ok"])
+    return out | _tail(a, host, s, "finish", out["ok"])
+
+
+def _stopped_record(host: Host, sid: str | None) -> dict[str, Any] | None:
+    """the last record of session SID, which the device's record no longer is (a newer session replaced it): the copy the core
+    keeps in its store under the session's run (the run's folder holds none: a device can write there). Used only when it names
+    this session, this run folder and this device."""
+    import frostline_sessions as S
+
+    if (
+        not sid
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid)
+        or ".." in sid
+    ):
+        return None
+    doc = S.run_session(sid)
+    ours = isinstance(doc, dict) and (doc.get("id"), doc.get("run")) == (
+        sid,
+        str(host.RUNS / sid),
+    )
+    return (
+        doc if ours and (doc.get("device") or None) == (host.DEVICE or None) else None
+    )
+
+
+def _tail(
+    a: argparse.Namespace, host: Host, s: dict, after: str, ok: bool
+) -> dict[str, Any]:
+    """what follows the lab route's teardown (the core does it itself for an installed kit: adapters/hostfacts.Stopper): the
+    learned services, the first-touch tracer's abort, the order-record kick and the warm pool's refill; the fields it adds"""
+    out: dict[str, Any] = {}
+    if after != "finish":
+        return out
+    try:  # canon4.19 goal 4
+        lr = host._learn_services_at_down(s, a.alive_at_down)
+        if lr:
+            out["services_learned"] = lr
+    except Exception as error:  # noqa: BLE001 - advisory, never fails down
+        out["services_learned"] = {"error": repr(error)[:200]}
+    host._trace_abort(s)  # lab 4 L4-0143
+    if not ok or s.get("dev_overlay"):
+        return out
+    try:  # lab 4 L4-0122: an order-record pass that left apps pending starts again (it waits for a quiet host)
+        kick = host._cache_reorder_kick()
+    except Exception as error:  # noqa: BLE001 - advisory, never fails down
+        kick = {"error": repr(error)[:200]}
+    if kick:
+        out["order_records"] = kick
+    try:  # lab 3 v197: the warm pool boots this device's next standby (advisory, never fails down)
+        pool = (
+            None
+            if a.no_refill
+            else host._pool_request_refill(s, {"ok": ok}, a.pool_epoch)
+        )
+        if pool:
+            out["warm_pool"] = pool
+    except Exception as error:  # noqa: BLE001
+        out["warm_pool"] = {"error": repr(error)[:200]}
+    return out
 
 
 def _ask(host: Host, s: dict[str, Any]) -> dict[str, Any]:

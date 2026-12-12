@@ -208,25 +208,8 @@ func (s *Stopper) finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 	if len(in.Audio) > 0 && string(in.Audio) != "null" && truthy(decodeAny(in.Audio)) {
 		out["audio"] = in.Audio
 	}
-	sid, _ := id.(string)
-	s.tail(ctx, as, w, sid, ports.StopTail{After: "finish", OK: out["ok"] == true, AliveAtDown: in.AliveAtDown, PoolEpoch: in.PoolEpoch}, out)
+	s.tail(ctx, as, w, rec, tailIn{OK: out["ok"] == true, AliveAtDown: in.AliveAtDown, PoolEpoch: in.PoolEpoch}, out)
 	return out, nil
-}
-
-// tail asks the runtime for what follows the teardown and adds its fields to out. It is advisory: a tail that fails is said in
-// out["tail"], and the stop's answer stands.
-func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string, in ports.StopTail, out map[string]any) {
-	if s.RuntimeStops == nil {
-		return
-	}
-	got, err := s.Tail(ctx, as, w, sid, in)
-	if err != nil {
-		out["tail"] = map[string]any{"error": truncRunes(err.Error(), 200)}
-		return
-	}
-	for k, v := range got {
-		out[k] = v
-	}
 }
 
 // reapLeftovers ends the launch by cgroup: its unit and its helpers' scopes, waiting until they are empty. It answers what is
@@ -263,10 +246,10 @@ func jsonOf(v any) json.RawMessage {
 // releaseMounts is frostline_core.release_dead_mounts: the kit's mount helper, once, for a mount the census shows. The lab
 // route has no mount helper of the kit's (Unmount nil), and releases nothing.
 func (s *Stopper) releaseMounts(ctx context.Context, rec map[string]any) {
-	if s.Unmount == nil {
+	if s.Kit == nil {
 		return
 	}
-	releaseDeadMounts(s.State, s.roots().MountInfo, rec, func(target string) error { return s.Unmount(ctx, target) })
+	releaseDeadMounts(s.State, s.roots().MountInfo, rec, func(target string) error { return s.Kit.Unmount(ctx, target) })
 }
 
 // shutdownResources reports the selected session only (frostline_core.shutdown_resources): ended is not evidence of cleanup.
@@ -287,7 +270,7 @@ func (s *Stopper) shutdownResources(ctx context.Context, rec map[string]any, lef
 	if run != "" && s.staleRun(rec, run) {
 		run = ""
 	}
-	out := inspectTeardown(s.State, s.roots().MountInfo, rec, run, stopped, s.Unmount != nil)
+	out := inspectTeardown(s.State, s.roots().MountInfo, rec, run, stopped, s.Kit != nil)
 	all, _ := out["errors"].([]string)
 	out["errors"] = append(all, errs...)
 	out["cleanup_verified"] = out["cleanup_verified"] == true && len(errs) == 0

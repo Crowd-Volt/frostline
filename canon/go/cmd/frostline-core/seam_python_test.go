@@ -300,9 +300,8 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Relaunch(ctx, as, &ports.RelaunchSpec{App: &app, Timeout: &one})
 			return run(err)
 		}},
-		"Runtime.Tail": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			epoch := 1
-			_, err := runtime(s).Tail(ctx, as, stop, "gone", ports.StopTail{After: "finish", OK: true, AliveAtDown: true, PoolEpoch: &epoch})
+		"Runtime.Kick": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
+			_, err := runtime(s).Kick(ctx, as, stop, "gone")
 			return run(err)
 		}},
 		"Runtime.AllBegin": {parsed: step("down"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {

@@ -1,0 +1,538 @@
+package hostfacts
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"frostline/domain/observe"
+	"frostline/internal/statelayout"
+	"frostline/ports"
+)
+
+// What follows a stop's finish, in the core (frostline_commands.lifecycle._tail before L3b): the learned
+// services, the first-touch tracer's abort and the warm pool's refill request. The order-record kick stays the runtime's
+// (RuntimeStops.Kick) until L5, and runs after the stop has answered. All of it is advisory: what fails is said in its field.
+
+const (
+	lsDevice = "bgls" // frostline_core.LS_DEVICE: the LaunchServices prep's reserved device
+	// deviceMax is frostline_core.DEVICE_MAX: the pool never holds more standbys than a host has devices.
+	deviceMax = 16
+	// warmPoolIdleDefault and warmPoolIdleMax are frostline_warm_pool.WARM_POOL_DEFAULT[1] and WARM_POOL_IDLE_MAX_MIN.
+	warmPoolIdleDefault = 10.0
+	warmPoolIdleMax     = 1440 - 60
+	// WarmPoolFile is the box's pool policy (frostline_warm_pool.WARM_POOL_FILE).
+	WarmPoolFile     = "/etc/frostline/warm-pool"
+	learnedStdoutMax = 16 << 20
+	// kickTimeout bounds an order kick the core runs after a stop's answer.
+	kickTimeout = 10 * time.Minute
+)
+
+var (
+	// policyIdleRE is the idle minutes of the pool policy as Python's int() and float() read the plain ASCII ones (no hex, no inf).
+	policyIdleRE = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+)
+
+var servicesLaunchRE = regexp.MustCompile(`canon4\.19 launch: services=(True|False) auto=(True|False)`)
+
+// tailIn is what the tail is told of its finish: whether it ended clean, whether the app was alive
+// when the stop was asked, and the pool epoch the begin read.
+type tailIn struct {
+	PoolEpoch   *int
+	OK          bool
+	AliveAtDown bool
+}
+
+// tail adds what follows the finish of rec to out.
+func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, rec map[string]any, in tailIn, out map[string]any) {
+	if row := s.learnServices(ctx, as.Device, rec, in.AliveAtDown); row != nil { // canon4.19 goal 4
+		out["services_learned"] = row
+	}
+	traceAbort(rec) // lab 4 L4-0143
+	if !in.OK || truthy(rec["dev_overlay"]) {
+		return
+	}
+	if s.RuntimeStops != nil { // lab 4 L4-0122: an order-record pass that left apps pending starts again, after the answer
+		sid, _ := rec["id"].(string)
+		kick := func() {
+			if !s.kicking.CompareAndSwap(false, true) { // one at a time: a kick while one runs would find the same work
+				return
+			}
+			defer s.kicking.Store(false)
+			kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kickTimeout)
+			defer cancel()
+			_, _ = s.Kick(kctx, as, w, sid)
+		}
+		if s.Background != nil {
+			s.Background(kick)
+		} else {
+			go kick()
+		}
+	}
+	if !w.NoRefill { // lab 3 v197: the warm pool boots this device's next standby
+		if pool := s.requestRefill(ctx, as, rec, in.OK, in.PoolEpoch); pool != nil {
+			out["warm_pool"] = pool
+		}
+	}
+}
+
+// readRunStdout is RUN/run/launch.stdout of a session's run, which must be a direct child of the runs folder (STATE/runs, or a lab
+// tree's), read by readDeviceFile's rules from the runs folder's parent: at most limit bytes, a larger file refused.
+func (s *Stopper) readRunStdout(ctx context.Context, run string, limit int64) ([]byte, error) {
+	runs := filepath.Clean(s.runs())
+	if run == "" || !filepath.IsAbs(run) || filepath.Clean(run) != run || filepath.Dir(run) != runs {
+		return nil, fmt.Errorf("%w: %s is not a run folder", errDeviceFile, run)
+	}
+	return readDeviceFile(ctx, filepath.Dir(runs), s.uid(), filepath.Join(run, "run", "launch.stdout"), limit)
+}
+
+// learnServices is frostline_core._learn_services_at_down: an app launched without its services whose app was gone by its
+// down is marked pending (its next launch gets them); a pending app keeps them when its app lived to its down, else goes back
+// to off for good. It answers the row it wrote, nil when it wrote none, or {"error": why} when the rows could not be read.
+func (s *Stopper) learnServices(ctx context.Context, device string, rec map[string]any, alive bool) map[string]any {
+	if truthy(rec["dev_overlay"]) || device == bgDevice || device == lsDevice || !truthy(rec["app"]) || truthy(rec["xct"]) {
+		return nil
+	}
+	app, _ := rec["app"].(map[string]any)
+	bid, _ := app["bundle_id"].(string)
+	variant, _ := rec["variant"].(string)
+	for _, tok := range regexp.MustCompile(`[,+ ]+`).Split(variant, -1) {
+		if tok == "services" || tok == "noservices" || tok == "noautoservices" {
+			return nil
+		}
+	}
+	run, _ := rec["run"].(string)
+	if bid == "" || run == "" {
+		return nil
+	}
+	raw, err := s.readRunStdout(ctx, run, learnedStdoutMax)
+	if err != nil || !utf8.Valid(raw) {
+		return nil // a launch with no readable output taught nothing
+	}
+	stdout := string(raw)
+	m := servicesLaunchRE.FindStringSubmatch(stdout)
+	if m == nil || !truthy(rec["ready_at"]) {
+		return nil
+	}
+	// lab 3 v197: a launch that never ran its app teaches nothing, nor does an unclaimed standby's
+	standby, _ := rec["standby"].(map[string]any)
+	if truthy(rec["runner_error"]) || truthy(rec["standby"]) && !truthy(standby["claimed_at"]) {
+		return nil
+	}
+	s.learnedMu.Lock()
+	defer s.learnedMu.Unlock()
+	all, err := s.learnedAll()
+	if err != nil {
+		return map[string]any{"error": truncRunes(err.Error(), 200)}
+	}
+	cur, _ := all[bid].(map[string]any)
+	var row map[string]any
+	switch on := m[1] == "True"; {
+	case rec["services_learned"] == "pending":
+		row = map[string]any{}
+		for k, v := range cur {
+			row[k] = v
+		}
+		row["state"], row["checked"] = "off", rec["id"]
+		if alive {
+			row["state"] = "on"
+		}
+	case !on && !alive && len(cur) == 0:
+		row = map[string]any{"state": "pending", "why": "the app exited without the services (session " + pyStr(rec["id"]) + ")"}
+	default:
+		return nil
+	}
+	put := map[string]any{"t": observe.PyFloat(epochS(s.now()))}
+	for k, v := range row {
+		if k != "t" {
+			put[k] = v
+		}
+	}
+	all[bid] = put
+	s.learnedWrite(all)
+	return row
+}
+
+func (s *Stopper) learnedPath() string { return filepath.Join(s.agent(), "services-learned.json") }
+
+// learnedAll is frostline_core._learned_all: the learned rows, none when the file is missing or not JSON. A file that is JSON but
+// not an object is an error (Python's row lookup raised on it), and nothing is written over it.
+func (s *Stopper) learnedAll() (map[string]any, error) {
+	raw, err := os.ReadFile(s.learnedPath())
+	if err != nil {
+		return map[string]any{}, nil //nolint:nilerr // no file is no rows
+	}
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&v) != nil {
+		return map[string]any{}, nil //nolint:nilerr // a file that is not JSON is no rows
+	}
+	all, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("services-learned.json is not an object")
+	}
+	return all, nil
+}
+
+// learnedWrite is frostline_core._learned_put's write: the whole file as json.dumps(indent=1, sort_keys=True), replaced whole.
+// A write that fails is dropped, as Python drops it.
+func (s *Stopper) learnedWrite(all map[string]any) {
+	var b bytes.Buffer
+	if pyDumpsIndent(&b, all, "") != nil {
+		return
+	}
+	b.WriteByte('\n')
+	if os.MkdirAll(s.agent(), 0o755) != nil { //nolint:gosec // AGENT_ROOT, the launch reads it
+		return
+	}
+	_ = replace(s.learnedPath(), ".services-learned.*", b.Bytes()) // every stop of the core writes here; launch.py reads it
+}
+
+// pyDumpsIndent writes v as Python's json.dumps(v, indent=1, sort_keys=True) writes what json.loads read (ensure_ascii; a
+// number keeps the text it had unless Python would write its float otherwise).
+func pyDumpsIndent(b *bytes.Buffer, v any, indent string) error {
+	inner := indent + " "
+	switch x := v.(type) {
+	case nil:
+		b.WriteString("null")
+	case bool:
+		b.WriteString(map[bool]string{true: "true", false: "false"}[x])
+	case string:
+		observe.WritePyString(b, x)
+	case observe.PyFloat:
+		text, err := x.MarshalJSON()
+		if err != nil {
+			return fmt.Errorf("a float: %w", err)
+		}
+		b.Write(text)
+	case json.Number:
+		if !strings.ContainsAny(x.String(), ".eE") {
+			b.WriteString(x.String())
+			return nil
+		}
+		f, err := x.Float64()
+		if err != nil {
+			return fmt.Errorf("a number: %w", err)
+		}
+		return pyDumpsIndent(b, observe.PyFloat(f), indent)
+	case []any:
+		if len(x) == 0 {
+			b.WriteString("[]")
+			return nil
+		}
+		b.WriteString("[\n")
+		for i, e := range x {
+			if i > 0 {
+				b.WriteString(",\n")
+			}
+			b.WriteString(inner)
+			if err := pyDumpsIndent(b, e, inner); err != nil {
+				return err
+			}
+		}
+		b.WriteString("\n" + indent + "]")
+	case map[string]any:
+		if len(x) == 0 {
+			b.WriteString("{}")
+			return nil
+		}
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return slices.Compare([]rune(keys[i]), []rune(keys[j])) < 0 })
+		b.WriteString("{\n")
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteString(",\n")
+			}
+			b.WriteString(inner)
+			observe.WritePyString(b, k)
+			b.WriteString(": ")
+			if err := pyDumpsIndent(b, x[k], inner); err != nil {
+				return err
+			}
+		}
+		b.WriteString("\n" + indent + "}")
+	default:
+		return fmt.Errorf("no JSON form for %T", v)
+	}
+	return nil
+}
+
+// traceAbort is frostline_core._trace_abort: a session that started a first-touch tracer and ends with no first UI and no stop
+// file tells the tracer to quit without a record (readahead.trace polls STOP.abort). The marker is never made through a link.
+func traceAbort(rec map[string]any) {
+	stop, _ := rec["readahead_trace_stop"].(string)
+	if stop == "" || truthy(rec["first_ui"]) {
+		return
+	}
+	if _, err := os.Lstat(stop); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	fd, err := syscall.Open(stop+".abort", syscall.O_WRONLY|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o666)
+	if err == nil {
+		_ = syscall.Close(fd)
+	}
+}
+
+// poolConfig is frostline_warm_pool.warm_pool_config: the pool's size per host and an unclaimed standby's idle minutes, from
+// FROSTLINE_WARM_POOL in the stop's environment, else the box's policy file. A policy that is there but unusable turns the
+// pool off and says why; only a missing one is the default (off).
+func (s *Stopper) poolConfig(env map[string]string) map[string]any {
+	raw, ok := env["FROSTLINE_WARM_POOL"]
+	src := "FROSTLINE_WARM_POOL"
+	off := func(from, why string) map[string]any {
+		return map[string]any{"size": 0, "idle_min": observe.PyFloat(warmPoolIdleDefault), "from": from, "error": why}
+	}
+	if !ok {
+		src = s.poolFile()
+		text, err := readPoolPolicy(src)
+		if err != "" {
+			return off(src, err+": the pool is off")
+		}
+		if text == nil {
+			return map[string]any{"size": 0, "idle_min": observe.PyFloat(warmPoolIdleDefault), "from": "default"}
+		}
+		raw = *text
+	}
+	bits := strings.FieldsFunc(strings.ReplaceAll(raw, ",", " "), pySpace)
+	size, idle, good := 0, warmPoolIdleDefault, len(bits) >= 1 && len(bits) <= 2
+	if good {
+		n, err := strconv.Atoi(bits[0])
+		size, good = n, err == nil && n >= 0
+	}
+	if good && len(bits) > 1 {
+		f, err := strconv.ParseFloat(bits[1], 64)
+		good = policyIdleRE.MatchString(bits[1])
+		idle, good = f, good && err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) && f > 0 && f <= warmPoolIdleMax
+	}
+	if !good {
+		shown := []rune(strings.TrimFunc(raw, pySpace))
+		shown = shown[:min(len(shown), 40)]
+		return off(src, fmt.Sprintf(`unusable %s (want "N [IDLE_MIN]", N >= 0, 0 < IDLE_MIN <= %d): the pool is off`,
+			observe.PyRepr(string(shown)), warmPoolIdleMax))
+	}
+	return map[string]any{"size": min(size, deviceMax), "idle_min": observe.PyFloat(idle), "from": src}
+}
+
+func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
+
+func (s *Stopper) poolFile() string {
+	if s.PoolPolicy != "" {
+		return s.PoolPolicy
+	}
+	return WarmPoolFile
+}
+
+// readPoolPolicy is frostline_warm_pool.warm_pool_file_read: the policy's text, nil when there is none, or why it cannot be
+// trusted or read (a regular file owned by root or this account, writable by no one else).
+func readPoolPolicy(path string) (*string, string) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(path, &st); err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil, ""
+		}
+		return nil, fmt.Sprintf("cannot read %s (%s)", path, strerror(err))
+	}
+	switch {
+	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
+		return nil, path + " is not a regular file"
+	case st.Mode&0o022 != 0:
+		return nil, fmt.Sprintf("%s is writable by group or others (mode %03o)", path, st.Mode&0o777)
+	case st.Uid != 0 && st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid
+		return nil, fmt.Sprintf("%s belongs to uid %d, not root or this service", path, st.Uid)
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // the box's pool policy, checked above
+	if err != nil {
+		return nil, fmt.Sprintf("cannot read %s (%s)", path, strerror(err))
+	}
+	text := strings.ToValidUTF8(string(b), "�")
+	return &text, ""
+}
+
+// strerror is what Python's OSError.strerror says of an error: the C library's words for its errno.
+func strerror(err error) string {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return err.Error()
+	}
+	text := errno.Error()
+	r, size := utf8.DecodeRuneInString(text)
+	return string(unicode.ToUpper(r)) + text[size:]
+}
+
+// refillApp is frostline_warm_pool._pool_refill_eligible: the staged app a down after which the device gets a standby boots (a
+// named device's app session that reached its UI and was stopped cleanly), "" for any other.
+func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
+	if device == "" || device == bgDevice || device == lsDevice || !ok {
+		return ""
+	}
+	standby, _ := rec["standby"].(map[string]any)
+	if truthy(rec["standby"]) && !truthy(standby["claimed_at"]) {
+		return "" // a standby (stopped by its user, expiry, pressure or the pool) never refills itself
+	}
+	if !truthy(rec["app"]) || rec["ui"] == false || truthy(rec["runner_error"]) || !truthy(rec["ready_at"]) {
+		return ""
+	}
+	if truthy(rec["xct"]) || truthy(rec["exec_host"]) || truthy(rec["time_scale"]) {
+		return ""
+	}
+	app, _ := rec["app"].(map[string]any)
+	dir, _ := app["dir"].(string)
+	name, _ := app["app_name"].(string)
+	if !truthy(app["dir"]) || !truthy(app["app_name"]) || dir == "" || name == "" {
+		return ""
+	}
+	staged := filepath.Join(dir, "expanded", name)
+	if !s.stagedApp(staged) {
+		return ""
+	}
+	return staged
+}
+
+// stagedApp is frostline_warm_pool._pool_staged_app: PATH is an app this host staged (under STATE/frostline-apps, no link and no
+// .. on the way) with its Info.plist.
+func (s *Stopper) stagedApp(path string) bool {
+	if !filepath.IsAbs(path) || slices.Contains(strings.Split(path, "/"), "..") {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != filepath.Clean(path) {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(filepath.Join(s.State, "frostline-apps"))
+	if err != nil || !strings.HasPrefix(resolved, root+"/") {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(resolved, "Info.plist"))
+	if err != nil || info == nil {
+		return false
+	}
+	return info.Mode().IsRegular()
+}
+
+// requestRefill is frostline_warm_pool._pool_request_refill: after a down that ended an eligible session, a standby is asked
+// for on this device (the request written under the device's pool lock, unless an up began on it during the down), and the
+// refill the core runs as its own step reads it back. Advisory: nil when there is nothing to say.
+func (s *Stopper) requestRefill(ctx context.Context, as ports.RunAs, rec map[string]any, ok bool, epoch *int) map[string]any {
+	cfg := s.poolConfig(as.Env)
+	if why, bad := cfg["error"]; bad {
+		return map[string]any{"skipped": "pool off", "error": why}
+	}
+	if cfg["size"].(int) <= 0 { //nolint:forcetypeassert // poolConfig's own
+		return map[string]any{"skipped": "pool off (" + cfg["from"].(string) + ")"} //nolint:forcetypeassert // poolConfig's own
+	}
+	app := s.refillApp(as.Device, rec, ok)
+	if app == "" || s.Kit == nil { // a state with no kit custody (the lab route) starts no refill
+		return nil
+	}
+	dir := statelayout.DeviceRoot(s.State, as.Device)
+	unlock, err := s.lock(ctx, filepath.Join(dir, "pool.lock"), as.Device)
+	if err != nil {
+		return map[string]any{"skipped": "the device pool lock stayed held"}
+	}
+	var rnd [4]byte
+	src := s.random
+	if src == nil {
+		src = rand.Reader
+	}
+	_, _ = io.ReadFull(src, rnd[:])
+	token := strconv.FormatInt(int64(epochS(s.now())*1000), 16) + "-" + hex.EncodeToString(rnd[:]) // int(time.time() * 1000): the float, truncated
+	written, werr := func() (bool, error) {
+		defer unlock()
+		if epoch == nil || readEpoch(dir) != *epoch {
+			return false, nil
+		}
+		var req bytes.Buffer
+		req.WriteString(`{"token": `)
+		observe.WritePyString(&req, token)
+		req.WriteString(`, "app": `)
+		observe.WritePyString(&req, app)
+		req.WriteString(`, "kit": `)
+		observe.WritePyString(&req, s.warmKitID())
+		t, _ := observe.PyFloat(epochS(s.now())).MarshalJSON()
+		req.WriteString(`, "t": ` + string(t) + `, "after_session": `)
+		if id, isStr := rec["id"].(string); isStr {
+			observe.WritePyString(&req, id)
+		} else {
+			req.WriteString("null")
+		}
+		req.WriteString(`, "boot_id": `)
+		observe.WritePyOptional(&req, s.bootID())
+		req.WriteString("}")
+		// written through a temporary file of its own, never through a link at a pid-named one
+		return true, replace(filepath.Join(dir, "pool-refill.json"), ".pool-refill.*", req.Bytes())
+	}()
+	if werr != nil {
+		return map[string]any{"error": truncRunes(werr.Error(), 200)}
+	}
+	if !written {
+		return map[string]any{"skipped": "an up began on this device during the down"}
+	}
+	// one way to start a supervisor: the core runs the refill as its own step, so the standby's supervisor gets a control channel
+	// like any other (#2603)
+	s.Kit.StartRefill(ctx, as, token)
+	return map[string]any{"requested": token, "pool": cfg}
+}
+
+// readEpoch is frostline_warm_pool._pool_epoch: how many ups began on the device (0 when unreadable).
+func readEpoch(dir string) int {
+	b, err := os.ReadFile(filepath.Join(dir, "pool-epoch")) //nolint:gosec // the device's own epoch file
+	if err != nil {
+		return 0
+	}
+	text := strings.TrimFunc(string(b), pySpace)
+	if text == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// warmKitID is frostline_warm_pool._warm_kit_id: the kit a standby boots from (its manifest, recipe, the launch's sources, and the
+// box's machine.json), hashed.
+func (s *Stopper) warmKitID() string {
+	h := sha256.New()
+	kit := ""
+	if s.Kit != nil {
+		kit = s.Kit.KitHome()
+	}
+	stack := filepath.Join(kit, "stack")
+	for _, f := range []string{
+		filepath.Join(kit, "KIT-MANIFEST.sha256"), filepath.Join(stack, "core.json"),
+		filepath.Join(stack, "runner", "launch.py"), filepath.Join(stack, "runner", "run.py"), filepath.Join(stack, "runner", "run.sh"),
+		filepath.Join(stack, "tools", "frostline.py"), filepath.Join(s.State, "machine.json"),
+	} {
+		if b, err := os.ReadFile(f); err == nil { //nolint:gosec // the kit's own files
+			h.Write(b)
+		} else {
+			h.Write([]byte("-"))
+		}
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:20]
+}

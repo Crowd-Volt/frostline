@@ -58,15 +58,6 @@ type StopFinish struct {
 	AliveAtDown bool
 }
 
-// StopTail is what a stop's tail is told of its teardown: which phase it follows ("reap" or "finish"), whether the teardown
-// ended clean, whether the app was alive when the stop was asked, and the pool epoch the begin read.
-type StopTail struct {
-	PoolEpoch   *int
-	After       string
-	OK          bool
-	AliveAtDown bool
-}
-
 // StopAnswer is a step's answer as the JSON object it printed (the steps that are not yet runtime phases answer with it).
 type StopAnswer map[string]json.RawMessage
 
@@ -146,10 +137,9 @@ type Stopper interface {
 
 // RuntimeStops are the phases of a stop the device runtime still does.
 type RuntimeStops interface {
-	// Tail is what follows a reap's or a finish's teardown (its doctor report, the learned services, the first-touch tracer's
-	// abort, the order-record kick and the warm pool's refill request): the fields it adds to the answer. Advisory: what fails
-	// in it is said in its field and never fails the stop.
-	Tail(ctx context.Context, as RunAs, w StopSpec, sid string, in StopTail) (map[string]json.RawMessage, error)
+	// Kick is the order-record kick after a foreground stop that ended clean, outside a developer overlay: an order-record pass
+	// that left apps pending starts again. Advisory; the core asks it after the stop has answered (L5 moves it into the core).
+	Kick(ctx context.Context, as RunAs, w StopSpec, sid string) (map[string]json.RawMessage, error)
 	// AllBegin withdraws the pool's refills of the devices the caller may stop (a member's own, every account's for an admin or the
 	// service: the runtime decides from the caller it runs as) and answers what it withdrew.
 	AllBegin(ctx context.Context, as RunAs) (json.RawMessage, error)

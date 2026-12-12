@@ -52,16 +52,16 @@ class NobodyRunsTheStep(unittest.TestCase):
             for argv, request in (
                 (
                     ["_runtime", "down"],
-                    _stop("stop.tail", sid="x", after="reap", timeout=1),
+                    _stop("stop.kick", sid="x", timeout=1),
                 ),
                 (["_runtime", "down"], _stop("stop.all-begin")),
                 (
                     ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.tail", sid="x", after="finish", ok=True, timeout=1),
+                    _stop("stop.kick", sid="x", timeout=1),
                 ),
                 (
                     ["--device", "d1", "_runtime", "down"],
-                    _stop("stop.tail", sid="x", after="reap", why="-x", timeout=1),
+                    _stop("stop.kick", sid="x", why="-x", timeout=1),
                 ),
             ):
                 out = _cli(*argv, step=False, state=state, request=request)
@@ -83,7 +83,7 @@ class NobodyRunsTheStep(unittest.TestCase):
             mock.patch.object(
                 sys,
                 "stdin",
-                io.StringIO(json.dumps(_stop("stop.tail", sid="x", timeout=1))),
+                io.StringIO(json.dumps(_stop("stop.kick", sid="x", timeout=1))),
             ),
             self.assertRaises(core.Fail) as raised,
         ):
@@ -109,9 +109,8 @@ class NobodyRunsTheStep(unittest.TestCase):
                     step=True,
                     state=state,
                     request=_stop(
-                        "stop.tail",
+                        "stop.kick",
                         sid="s",
-                        after="finish",
                         timeout=1,
                         **{flag: "x"},
                     ),
@@ -200,9 +199,9 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
             state = Path(d)
             host = _host(state, None)
             doc = _projection(state, "s1", {"state": "ended"})
-            self.assertEqual(lifecycle._stopped_record(host, "s1"), doc)
+            self.assertEqual(lab_down._stopped_record(host, "s1"), doc)
             self.assertIsNone(
-                lifecycle._stopped_record(host, "s2")
+                lab_down._stopped_record(host, "s2")
             )  # no copy under that run
             for wrong in (
                 {"id": "s2"},
@@ -210,13 +209,13 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
                 {"device": "bob1"},
             ):  # names another session, run or device
                 SSF.put_run(state / "runs" / "s1", {**doc, **wrong})
-                self.assertIsNone(lifecycle._stopped_record(host, "s1"), wrong)
+                self.assertIsNone(lab_down._stopped_record(host, "s1"), wrong)
             SSF.put_run(state / "runs" / "s1", doc)
-            self.assertEqual(lifecycle._stopped_record(host, "s1"), doc)
+            self.assertEqual(lab_down._stopped_record(host, "s1"), doc)
             SSF.STORE.fail = (
                 True  # the core does not answer: there is no record to go by
             )
-            self.assertIsNone(lifecycle._stopped_record(host, "s1"))
+            self.assertIsNone(lab_down._stopped_record(host, "s1"))
 
 
 class EveryPhaseActsOnTheDevicesOwnRecordOnly(unittest.TestCase):

@@ -154,29 +154,27 @@ func TestAllEndPassesNoLaunchesAndNoDevicesAsEmptyLists(t *testing.T) {
 	}
 }
 
-// The tail is told which teardown it follows and how it ended, never `deadline` (the guard takes that as the step's own wall
-// limit: lab 5 r17), and no record or scope (REVIEW-1787 B1: the runtime reads the record and takes who may be stopped from the
-// caller it runs as).
-func TestATailNamesNoDeadlineNoRecordAndNoScope(t *testing.T) {
-	cli := &recorder{answers: []string{`{"doctor":{"outcome":"ok"},"warm_pool":{"skipped":"pool off"}}`}}
-	epoch := 4
-	got, err := Runtime{CLI: cli}.Tail(t.Context(), ports.RunAs{}, ports.StopSpec{Timeout: 240, Why: "--force", Session: "-x", NoRefill: true}, "s1",
-		ports.StopTail{After: "finish", OK: true, AliveAtDown: true, PoolEpoch: &epoch})
-	if err != nil || string(got["doctor"]) != `{"outcome":"ok"}` || string(got["warm_pool"]) != `{"skipped":"pool off"}` {
+// The kick is told the session and the stop's words, never `deadline` (the guard takes that as the step's own wall limit: lab 5
+// r17), no record and no scope (REVIEW-1787 B1: the runtime takes who may be stopped from the caller it runs as), and nothing of
+// the teardown (the core does what follows it itself).
+func TestAKickNamesNoDeadlineNoRecordAndNoScope(t *testing.T) {
+	cli := &recorder{answers: []string{`{"order_records":{"requested":true}}`}}
+	got, err := Runtime{CLI: cli}.Kick(t.Context(), ports.RunAs{}, ports.StopSpec{Timeout: 240, Why: "--force", Session: "-x", NoRefill: true}, "s1")
+	if err != nil || string(got["order_records"]) != `{"requested":true}` {
 		t.Fatalf("%+v %v", got, err)
 	}
 	method, sent := request(t, cli.stdin[0])
-	if method != "stop.tail" {
+	if method != "stop.kick" {
 		t.Errorf("method %q", method)
 	}
-	for _, bad := range []string{"deadline", "record", "member", "team", "superseded_by", "audio", "execs", "started", "finish_by"} {
+	for _, bad := range []string{"deadline", "record", "member", "team", "superseded_by", "audio", "execs", "started", "finish_by",
+		"after", "ok", "alive_at_down", "pool_epoch"} {
 		if _, ok := sent[bad]; ok {
 			t.Errorf("%s is sent: %v", bad, sent)
 		}
 	}
-	if string(sent["after"]) != `"finish"` || string(sent["ok"]) != "true" || string(sent["alive_at_down"]) != "true" || string(sent["no_refill"]) != "true" ||
-		string(sent["why"]) != `"--force"` || string(sent["session"]) != `"-x"` || string(sent["pool_epoch"]) != "4" || string(sent["sid"]) != `"s1"` {
-		t.Errorf("tail request %v", sent)
+	if string(sent["no_refill"]) != "true" || string(sent["why"]) != `"--force"` || string(sent["session"]) != `"-x"` || string(sent["sid"]) != `"s1"` {
+		t.Errorf("kick request %v", sent)
 	}
 }
 

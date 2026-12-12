@@ -196,8 +196,8 @@ func (f *fakeStopper) Finish(ctx context.Context, t ports.RunAs, w ports.StopSpe
 	return copyAnswer(f.finish), f.step("finish", t, &w)
 }
 func (f *fakeStopper) End(_ context.Context, t ports.RunAs) error { return f.step("end", t, nil) }
-func (f *fakeStopper) Tail(_ context.Context, t ports.RunAs, w ports.StopSpec, _ string, _ ports.StopTail) (map[string]json.RawMessage, error) {
-	return nil, f.step("tail", t, &w)
+func (f *fakeStopper) Kick(_ context.Context, t ports.RunAs, w ports.StopSpec, _ string) (map[string]json.RawMessage, error) {
+	return nil, f.step("kick", t, &w)
 }
 func (f *fakeStopper) AllBegin(_ context.Context, t ports.RunAs) (json.RawMessage, error) {
 	return f.withdraw, f.step("all-begin", t, nil)

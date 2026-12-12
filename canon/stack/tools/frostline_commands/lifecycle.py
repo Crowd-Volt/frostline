@@ -121,9 +121,11 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
 _STOP = {
-    f"stop.{p}": p for p in ("tail", "all-begin", "all-end")
+    f"stop.{p}": p for p in ("kick", "all-begin", "all-end")
 }  # method: phase of `down_step`
-_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait sid after ok alive_at_down pool_epoch prefixes meant"
+_STOP_FIELDS = (
+    "session started_before why timeout unclaimed no_refill wait sid prefixes meant"
+)
 _BOOT = {
     "boot.admit": "check",
     "boot.launch": "launch",
@@ -179,11 +181,9 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         if set(spec) - set(_STOP_FIELDS.split()):
             raise host.Fail("usage", f"{method} is not asked with those fields")
         stop = dict.fromkeys(
-            "sid session started_before why message execs audio pool_epoch after".split()
+            "sid session started_before why message execs audio pool_epoch".split()
         )
-        stop |= dict.fromkeys(
-            "unclaimed no_refill wait alive_at_down ok".split(), False
-        )
+        stop |= dict.fromkeys("unclaimed no_refill wait alive_at_down".split(), False)
         stop |= dict(timeout=240, started=0.0, finish_by=0.0, prefixes="[]", meant="[]")
         stop |= {**spec, "phase": _STOP[method]}
         for key in ("execs", "audio", "prefixes", "meant"):  # JSON text
@@ -354,50 +354,25 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
 
 def down_step(a: argparse.Namespace, host: Host) -> Result:
     """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
-    the caller: tail (what follows the core's own reap or finish), all-begin / all-end (`down --all`). The core does the rest
-    itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can, on the record the store holds for --sid and
-    for the caller they run as (never a record or a scope they are handed). The lab route's own reap and finish are lab_down.py's
-    until L3c, which runs it through the tree's core and deletes them."""
+    the caller: kick (the order-record kick after a clean stop, until L5 starts runtime jobs from Go), all-begin / all-end
+    (`down --all`). The core does the rest itself (adapters/hostfacts.Stopper). Go decides; these do what only the host can, for
+    the caller they run as (never a record or a scope they are handed). The lab route's own stop is lab_down.py's until L3c,
+    which runs it through the tree's core and deletes it."""
     phase = a.phase
     if phase == "all-begin":
         # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it
         return {"withdrawn": host._pool_withdraw_all()}
     if phase == "all-end":
         return _down_all_end(a, host)
-    s = host.read_session()
     if (
-        phase == "tail"
-    ):  # after the core's own teardown (adapters/hostfacts.Stopper Reap and Finish)
-        if s is None or s.get("id") != a.sid:
-            s = _stopped_record(host, a.sid)
-        if s is None or a.after not in ("reap", "finish"):
-            return {}
-        if a.after == "finish" and s.get("state") not in ("ended", "failed"):
-            s["state"], s["ended"] = "ended", host.time.time()
-        return _tail(a, host, s, a.after, a.ok)
+        phase == "kick"
+    ):  # lab 4 L4-0122: after a foreground stop that ended clean, outside a developer overlay (the core decides)
+        try:  # an order-record pass that left apps pending starts again (it waits for a quiet host); advisory
+            kick = host._cache_reorder_kick()
+        except Exception as error:  # noqa: BLE001 - advisory, never fails down
+            kick = {"error": repr(error)[:200]}
+        return {"order_records": kick} if kick else {}
     raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
-
-
-def _stopped_record(host: Host, sid: str | None) -> dict[str, Any] | None:
-    """the last record of session SID, which the device's record no longer is (a newer session replaced it): the copy the core
-    keeps in its store under the session's run (the run's folder holds none: a device can write there). Used only when it names
-    this session, this run folder and this device."""
-    import frostline_sessions as S
-
-    if (
-        not sid
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid)
-        or ".." in sid
-    ):
-        return None
-    doc = S.run_session(sid)
-    ours = isinstance(doc, dict) and (doc.get("id"), doc.get("run")) == (
-        sid,
-        str(host.RUNS / sid),
-    )
-    return (
-        doc if ours and (doc.get("device") or None) == (host.DEVICE or None) else None
-    )
 
 
 def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
@@ -433,40 +408,6 @@ def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
         "others": S.ps()["leftover"],
         "freed": release() if release else [],
     }
-
-
-def _tail(a: argparse.Namespace, host: Host, s: dict, after: str, ok: bool) -> Result:
-    """what follows a teardown (`down_step` "tail", which the core asks for after its own reap or finish): the learned services,
-    the first-touch tracer's abort, the order-record kick and the warm pool's refill; the fields it adds"""
-    out: Result = {}
-    if after != "finish":
-        return out
-    try:  # canon4.19 goal 4
-        lr = host._learn_services_at_down(s, a.alive_at_down)
-        if lr:
-            out["services_learned"] = lr
-    except Exception as error:  # noqa: BLE001 - advisory, never fails down
-        out["services_learned"] = {"error": repr(error)[:200]}
-    host._trace_abort(s)  # lab 4 L4-0143
-    if not ok or s.get("dev_overlay"):
-        return out
-    try:  # lab 4 L4-0122: an order-record pass that left apps pending starts again (it waits for a quiet host)
-        kick = host._cache_reorder_kick()
-    except Exception as error:  # noqa: BLE001 - advisory, never fails down
-        kick = {"error": repr(error)[:200]}
-    if kick:
-        out["order_records"] = kick
-    try:  # lab 3 v197: the warm pool boots this device's next standby (advisory, never fails down)
-        pool = (
-            None
-            if a.no_refill
-            else host._pool_request_refill(s, {"ok": ok}, a.pool_epoch)
-        )
-        if pool:
-            out["warm_pool"] = pool
-    except Exception as error:  # noqa: BLE001
-        out["warm_pool"] = {"error": repr(error)[:200]}
-    return out
 
 
 def _wait_gone(

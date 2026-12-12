@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -53,25 +55,46 @@ type Stopper struct {
 	// Procs are the device processes the core's own process query (`_ps`) sees, for the wait on a session's prefix (the core's
 	// own account's device cgroups when nil).
 	Procs func(ctx context.Context) ([]lifecycle.DeviceProc, error)
-	// Unmount runs the kit mount helper's umount of a mount a dead runner left. nil is a state with no kit custody (the lab
-	// route): no mount is released, and no run receipt is checked.
-	Unmount func(ctx context.Context, target string) error
+	// Kit is the kit's own helpers a stop runs (its mount helper, the warm pool's refill launch). nil is a state with no kit
+	// custody (the lab route): no mount is released, no run receipt is checked and no
+	// refill is started.
+	Kit StopHelpers
 	// Systemctl runs `systemctl --user` (UserSystemctl when nil).
 	Systemctl Systemctl
 	// Runs is the folder of the session runs (STATE/runs when empty); BootID is this boot's id (read from /proc when empty).
 	Runs, BootID string
 	// Roots are the cgroup tree, /proc and the mount census the teardown reads (the host's when empty).
 	Roots teardownRoots
+	// Background runs what follows a stop's answer (the order-record kick); nil runs it in a goroutine of its own.
+	Background func(func())
+	// random is where a refill token's random part comes from (crypto/rand when nil).
+	random io.Reader
+	// PoolPolicy is the box's pool policy (WarmPoolFile when empty).
+	PoolPolicy string
 	// LockWait is the pool lock's wait (PoolLockWait when zero).
 	LockWait time.Duration
 	// execGrace and execKillWait are stopExecs' waits (execGrace, execKillWait when zero).
 	execGrace, execKillWait time.Duration
+	// learnedMu orders this core's writers of services-learned.json; kicking is set while an order kick runs.
+	learnedMu sync.Mutex
+	kicking   atomic.Bool
 	// bg makes each read, decision and write of the background build's records one step: the core is one process and two
 	// devices' downs run in it at once, where Python ran each stop step as its own process.
 	bg sync.Mutex
 }
 
 var _ ports.Stopper = (*Stopper)(nil)
+
+// StopHelpers are the kit's own helpers a stop runs (adapters/pyruntime.StopHelpers).
+type StopHelpers interface {
+	// Unmount runs the kit mount helper's umount of a mount a dead runner left.
+	Unmount(ctx context.Context, target string) error
+	// StartRefill starts the warm pool's refill of the caller's device for a request token as the core's own step; it
+	// outlives the stop.
+	StartRefill(ctx context.Context, as ports.RunAs, token string)
+	// KitHome is the installed kit's folder (the warm pool's kit id).
+	KitHome() string
+}
 
 // StopRecords are the session records a stop's begin reads: a device's own ("" is the solo device), and whether a foreground
 // session (any device but the background one) is booting or running.

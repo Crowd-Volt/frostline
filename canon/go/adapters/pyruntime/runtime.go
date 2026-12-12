@@ -144,17 +144,13 @@ func (r Runtime) report(obj map[string]json.RawMessage, err error) (ports.Report
 // which of them may be present).
 type stopReq struct {
 	StartedBefore *float64 `json:"started_before,omitempty"`
-	PoolEpoch     *int     `json:"pool_epoch,omitempty"`
 	Session       string   `json:"session,omitempty"`
 	Why           string   `json:"why,omitempty"`
 	Sid           string   `json:"sid,omitempty"`
-	After         string   `json:"after,omitempty"`
 	Timeout       float64  `json:"timeout"`
 	Unclaimed     bool     `json:"unclaimed,omitempty"`
 	NoRefill      bool     `json:"no_refill,omitempty"`
 	Wait          bool     `json:"wait,omitempty"`
-	OK            bool     `json:"ok,omitempty"`
-	AliveAtDown   bool     `json:"alive_at_down,omitempty"`
 }
 
 func words(w ports.StopSpec) stopReq {
@@ -166,11 +162,12 @@ func (r Runtime) stop(ctx context.Context, as ports.RunAs, method string, spec a
 	return r.call(ctx, as, "down", method, spec)
 }
 
-// Tail implements ports.RuntimeStops: the advisory steps after the core's teardown, in the runtime.
-func (r Runtime) Tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string, in ports.StopTail) (map[string]json.RawMessage, error) {
+// Kick implements ports.RuntimeStops: the order-record kick after a clean foreground stop, in the runtime (until L5 starts the
+// runtime's jobs from Go).
+func (r Runtime) Kick(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid string) (map[string]json.RawMessage, error) {
 	req := words(w)
-	req.Sid, req.After, req.OK, req.AliveAtDown, req.PoolEpoch = sid, in.After, in.OK, in.AliveAtDown, in.PoolEpoch
-	return r.stop(ctx, as, "stop.tail", &req)
+	req.Sid = sid
+	return r.stop(ctx, as, "stop.kick", &req)
 }
 
 // AllBegin implements ports.Stopper.

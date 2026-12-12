@@ -299,8 +299,13 @@ func (r *Runner) collect(ctx context.Context, rs *returnSocket, req *Request) {
 	})
 	_ = syscall.Close(rs.core)
 	if refill != nil {
-		go r.refill(context.WithoutCancel(ctx), refill, req.Env)
+		r.StartRefill(ctx, refill[1], refill[3], req.Env)
 	}
+}
+
+// StartRefill starts device's warm-pool refill for token as the core's own step, with env; ctx's end does not end it.
+func (r *Runner) StartRefill(ctx context.Context, device, token string, env map[string]string) {
+	go r.refill(context.WithoutCancel(ctx), []string{"--device", device, "_pool-refill", token}, env)
 }
 
 // stepDevice is the device a step's words name (`--device NAME` before the verb), or "".
@@ -335,7 +340,8 @@ func refillArgv(body []byte) ([]string, bool) {
 	return []string{"--device", req.Device, "_pool-refill", req.Refill}, true
 }
 
-// refill runs a down's warm-pool refill as the core's own step, after the down has ended: like every process the core
+// refill runs a down's warm-pool refill as the core's own step, after the down has ended (the Python down's request, or the
+// core's own stop tail): like every process the core
 // runs it gets a return socket, so the standby supervisor it starts returns its control channel to the core. The
 // refill decides under the pool locks itself and writes its own log (frostline_warm_pool._pool_refill).
 func (r *Runner) refill(ctx context.Context, argv []string, env map[string]string) {

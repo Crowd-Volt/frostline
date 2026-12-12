@@ -417,7 +417,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
 	}
 	deps.Down.Stopper = &hostfacts.Stopper{RuntimeStops: runtime, State: state, Records: deps.Down, Orphan: orphaned(nil, service.HostBootID()),
-		Stopped: runSessions(store), Unmount: pyruntime.Tools{Kit: home}.Unmount}
+		Stopped: runSessions(store), Kit: pyruntime.StopKit(home, bridge.r)}
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
 	deps.Fork = hostfacts.NewForkSource(state, uid, bridge.owners)
 	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
