@@ -1889,9 +1889,11 @@ static int CVReadPush(int fd,unsigned long long *seq,char *bundle,size_t bundleS
  * its answer and answers "seq=<seq> outcome=<word> service=<the first service not set, or ->\n" in /frames/privacy-status:
  *   - notifications: the notification settings' section (notification_settings.m cv_notification_privacy);
  *   - a TCC service: the display host's own TCC service when it runs (tccd_stub.c cv_tccd_stub_privacy), else the device's tccd
- *     through TCC.framework's settings calls (TCCAccessSetForBundleId / TCCAccessResetForBundleId, as Settings uses them; the
- *     pasteboard helper ls_register.m already does). tccd allows them only for the services this binary's own __TEXT,__entitlements
- *     names (cvDisplayHostEntitlements below). A failed call with no TCC service registered at all is "no-tcc".
+ *     through TCC.framework's settings calls (TCCAccessSetForBundleIdWithOptions with the "auth_value" option, as Settings sets
+ *     one through tcc_server_message_set_authorization_value; TCCAccessResetForBundleId). tccd allows them only for the services
+ *     this binary's own __TEXT,__entitlements names (cvDisplayHostEntitlements below). A failed call with no TCC service
+ *     registered at all is "no-tcc". Without the option tccd keeps a version-1 answer, and Photos asks with version 2, which
+ *     tccd does not upgrade for photos: a grant read as "not determined" even after a relaunch (MEASURED 4.38.36 lab 7).
  * Any process in the device can write the request, so it is carried out only for an app this device runs (runningboard's
  * application peers); the core sends only the app that is up. A file already there when the watch starts is not carried out.
  * The request is not authenticated (DisplayHost and the apps share one uid and one set of write rights, so nothing could be): an
@@ -1957,18 +1959,20 @@ typedef int (*cv_tccd_stub_privacy_fn)(const char *,const char *,int);
 /* One TCC service through TCC.framework: "done", "unsupported" (no settings call), "failed", or "no-tcc" when it failed and no
  * TCC service name is registered (asked only then: a lookup from this host is not the app's, so it never vetoes a call that worked). */
 static const char *CVPrivacyTCC(const char *bundle,const char *tcc,int value) {
-    static void *framework; static Boolean (*setFor)(CFStringRef,CFStringRef,Boolean); static Boolean (*resetFor)(CFStringRef,CFStringRef);
+    static void *framework; static Boolean (*setFor)(CFStringRef,CFStringRef,Boolean,CFDictionaryRef); static Boolean (*resetFor)(CFStringRef,CFStringRef);
     static dispatch_once_t once;
     dispatch_once(&once,^{
         framework=dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC",RTLD_NOW);
-        setFor=framework ? (Boolean (*)(CFStringRef,CFStringRef,Boolean))dlsym(framework,"TCCAccessSetForBundleId") : NULL;
+        setFor=framework ? (Boolean (*)(CFStringRef,CFStringRef,Boolean,CFDictionaryRef))dlsym(framework,"TCCAccessSetForBundleIdWithOptions") : NULL;
         resetFor=framework ? (Boolean (*)(CFStringRef,CFStringRef))dlsym(framework,"TCCAccessResetForBundleId") : NULL;
     });
     if (value<0 ? !resetFor : !setFor) return "unsupported";
     Boolean ok=false;
     @autoreleasepool {
         NSString *s=[NSString stringWithUTF8String:tcc], *b=[NSString stringWithUTF8String:bundle];
-        ok=s && b && (value<0 ? resetFor((__bridge CFStringRef)s,(__bridge CFStringRef)b) : setFor((__bridge CFStringRef)s,(__bridge CFStringRef)b,value==2));
+        NSDictionary *options=@{@"auth_value":@(value)};   /* 2 allowed, 0 denied: tccd's version-2 answer */
+        ok=s && b && (value<0 ? resetFor((__bridge CFStringRef)s,(__bridge CFStringRef)b)
+                              : setFor((__bridge CFStringRef)s,(__bridge CFStringRef)b,value==2,(__bridge CFDictionaryRef)options));
     }
     if (ok) return "done";
     mach_port_t port=MACH_PORT_NULL;
