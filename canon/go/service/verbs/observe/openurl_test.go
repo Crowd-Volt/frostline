@@ -43,6 +43,7 @@ type fakeDevice struct {
 	awaitErr    error      // AwaitPresent's failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
+	windows     []string // window-context's answers in order, the last repeated; answers' one when empty
 	observed    map[string]bool
 	session     ports.URLSession
 	scenes      []bool              // each SetForeground's request, in order
@@ -79,6 +80,13 @@ func (d *fakeDevice) Ask(ctx context.Context, verb, argument string, _ time.Dura
 	}
 	if d.askErr != nil {
 		return nil, d.askErr
+	}
+	if verb == "window-context" && len(d.windows) > 0 {
+		answer := d.windows[0]
+		if len(d.windows) > 1 {
+			d.windows = d.windows[1:]
+		}
+		return json.RawMessage(answer), nil
 	}
 	return json.RawMessage(d.answers[verb]), nil
 }

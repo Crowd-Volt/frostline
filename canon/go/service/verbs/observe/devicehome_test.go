@@ -76,6 +76,18 @@ func TestForegroundBringsTheAppBack(t *testing.T) {
 	}
 }
 
+// A frame can land before UIKit makes the returning scene's window key: the app is asked again until it names one.
+func TestForegroundWaitsForTheKeyWindow(t *testing.T) {
+	t.Parallel()
+	device := windowDevice()
+	none := `{"status":"none","context":0}`
+	device.windows = []string{none, none, `{"status":"ok","context":3939755087}`}
+	got := newRig(device).serve(t, "device foreground", `{}`)
+	if !got.flag("ok") || len(device.asked) != 3 || !slices.Equal(device.retargeted, []uint32{3939755087}) {
+		t.Fatalf("answer %s, asked %v, retargeted %v", got.stdout, device.asked, device.retargeted)
+	}
+}
+
 func TestForegroundSaysWhenInputCannotFollowTheApp(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]string{"no key window": `{"status":"none","context":0}`, "not json": `{`, "zero": `{"status":"ok","context":0}`} {
@@ -83,6 +95,9 @@ func TestForegroundSaysWhenInputCannotFollowTheApp(t *testing.T) {
 		got := newRig(device).serve(t, "device foreground", `{}`)
 		if got.flag("ok") || got.str("error") != "device-failed" || got.str("next") != "frostline device foreground" || len(device.retargeted) != 0 {
 			t.Errorf("%s: %s (retargeted %v)", name, got.stdout, device.retargeted)
+		}
+		if asks := len(device.asked); name == "no key window" && asks != int(keyWindowWait/keyWindowPoll)+1 || name != "no key window" && asks != 1 {
+			t.Errorf("%s: asked %d times", name, asks) // none is asked again for keyWindowWait; any other answer once
 		}
 	}
 	device := windowDevice()

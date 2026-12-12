@@ -242,7 +242,7 @@ interface FrostlineDeviceNamespace {
   /** Resume a paused device: its processes start again where they stopped. Timers that came due while it was paused fire at once, and a network peer may have closed its connection meanwhile. */
   resume(): FrostlinePause;
   resume(): FrostlinePause;
-  /** Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); flows and XCUITest runs do not check it. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running. */
+  /** Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); XCUITest runs do not check it. In a Maestro flow, pressKey Home, Lock or Power does this (a simulator has no volume buttons), and the next launchApp or openLink brings the app back. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running. */
   home(options: { for?: number }): FrostlineScene;
   home(options?: { for?: number }): FrostlineScene;
   /** Bring the app back from d.device.home(): its scene goes to foreground YES (sceneWillEnterForeground, didBecomeActive: a JS app's AppState turns 'active'). Answers frame_returned once the app presents again. An app already in the foreground stays there. */

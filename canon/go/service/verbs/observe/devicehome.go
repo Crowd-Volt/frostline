@@ -25,8 +25,12 @@ const (
 	sceneWait = 5 * time.Second
 	// frameReturnWait is how long `device foreground` waits for the app's next frame.
 	frameReturnWait = 3 * time.Second
+	// keyWindowWait is how long the app may take to make a window of its returning scene key: a frame can be presented before
+	// UIKit moves the scene out of the background (MEASURED 4.38.36: 2 of 12 returns inside a flow answered no key window).
+	keyWindowWait = 2 * time.Second
+	keyWindowPoll = 50 * time.Millisecond
 	// cutOffReturn bounds bringing the app back after a cut-off `home --for`: the call's own context is over by then.
-	cutOffReturn = sceneWait + frameReturnWait + toolWait
+	cutOffReturn = sceneWait + frameReturnWait + keyWindowWait + toolWait
 
 	foregroundNext = "frostline device foreground"
 )
@@ -63,10 +67,10 @@ func (v *Verbs) home(ctx context.Context, c *service.Request) (service.Reply, er
 	defer timer.Stop()
 	select {
 	case <-ctx.Done(): // Ctrl-C, an MCP or Code Mode cancel, --deadline
-		return r.failed(homeCutOff(ctx, device)), nil
+		return r.failed(homeCutOff(ctx, r.clock, device)), nil
 	case <-timer.C:
 	}
-	returned, f := foregroundAndWait(ctx, device)
+	returned, f := foregroundAndWait(ctx, r.clock, device)
 	if f != nil {
 		return r.failed(f), nil
 	}
@@ -84,7 +88,7 @@ func (v *Verbs) foreground(ctx context.Context, c *service.Request) (service.Rep
 		return refused, nil
 	}
 	defer device.Close()
-	returned, f := foregroundAndWait(ctx, device)
+	returned, f := foregroundAndWait(ctx, r.clock, device)
 	if f != nil {
 		return r.failed(f), nil
 	}
@@ -107,8 +111,8 @@ func (v *Verbs) sceneDevice(ctx context.Context, c *service.Request, r *run, nam
 
 // homeCutOff brings the app back after a cut-off `home --for`, its input retargeted as on any return. foregroundAndWait runs on
 // a bound of its own, so the call's own context being over does not stop it. Whatever stops it, the answer names the way back.
-func homeCutOff(ctx context.Context, device ports.URLDevice) *service.Failure {
-	if _, f := foregroundAndWait(ctx, device); f != nil {
+func homeCutOff(ctx context.Context, clock Clock, device ports.URLDevice) *service.Failure {
+	if _, f := foregroundAndWait(ctx, clock, device); f != nil {
 		return fail("timeout", "device home --for was cut off, and bringing the app back failed: "+f.Message).
 			With("next", encode(foregroundNext))
 	}
@@ -119,7 +123,7 @@ func homeCutOff(ctx context.Context, device ports.URLDevice) *service.Failure {
 // the caller's context, within cutOffReturn: a cancel once the scene request is out would leave the app in the foreground with
 // its input on the window it had before, taking taps silently. Once the scene is back the input is retargeted whatever the
 // frame wait says. Every failure once the request may be out names the way back.
-func foregroundAndWait(ctx context.Context, device ports.URLDevice) (bool, *service.Failure) {
+func foregroundAndWait(ctx context.Context, clock Clock, device ports.URLDevice) (bool, *service.Failure) {
 	back, cancel := context.WithTimeout(context.WithoutCancel(ctx), cutOffReturn)
 	defer cancel()
 	before, known := device.Presented(back)
@@ -127,7 +131,7 @@ func foregroundAndWait(ctx context.Context, device ports.URLDevice) (bool, *serv
 		return false, f
 	}
 	waitErr := device.AwaitPresent(back, before.Count, frameReturnWait)
-	if f := retargetInput(back, device); f != nil {
+	if f := retargetInput(back, clock, device); f != nil {
 		return false, f.With("next", encode(foregroundNext))
 	}
 	if waitErr != nil {
@@ -138,20 +142,28 @@ func foregroundAndWait(ctx context.Context, device ports.URLDevice) (bool, *serv
 }
 
 // retargetInput asks the app for the context its key window draws in now and points the device's input at it. Without it the
-// app is back but taps go to the context it had before `device home`.
-func retargetInput(ctx context.Context, device ports.URLDevice) *service.Failure {
-	reply, err := device.Ask(ctx, "window-context", "", toolWait, true)
-	if err != nil {
-		return readFailure(err)
-	}
+// app is back but taps go to the context it had before `device home`. An app with no key window yet is asked again, for up
+// to keyWindowWait.
+func retargetInput(ctx context.Context, clock Clock, device ports.URLDevice) *service.Failure {
 	var answer struct {
 		Status  string `json:"status"`
 		Context uint32 `json:"context"`
 	}
-	if json.Unmarshal(reply, &answer) != nil || answer.Status != "ok" || answer.Context == 0 {
-		return fail("device-failed", "The app is back, but it named no window for input to go to.")
+	until := clock.Now().Add(keyWindowWait)
+	for {
+		reply, err := device.Ask(ctx, "window-context", "", toolWait, true)
+		if err != nil {
+			return readFailure(err)
+		}
+		answer.Status, answer.Context = "", 0
+		if json.Unmarshal(reply, &answer) == nil && answer.Status == "ok" && answer.Context != 0 {
+			break
+		}
+		if answer.Status != "none" || !clock.Now().Before(until) || clock.Wait(ctx, keyWindowPoll) != nil {
+			return fail("device-failed", "The app is back, but it named no window for input to go to.")
+		}
 	}
-	if err = device.RetargetInput(ctx, answer.Context); err != nil {
+	if err := device.RetargetInput(ctx, answer.Context); err != nil {
 		return fail("device-failed", "The app is back, but its input could not be pointed at its window: "+err.Error())
 	}
 	return nil

@@ -7796,7 +7796,7 @@
    "agent": {
     "path": "device.home",
     "fanout": true,
-    "doc": "Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); flows and XCUITest runs do not check it. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running.",
+    "doc": "Send the app to the background, as the Home button does: its scene goes to foreground NO, UIKit calls sceneWillResignActive and didEnterBackground (a JS app's AppState turns 'background'). There is no home screen: look, expect, wait and every input refuse until d.device.foreground(); XCUITest runs do not check it. In a Maestro flow, pressKey Home, Lock or Power does this (a simulator has no volume buttons), and the next launchApp or openLink brings the app back. d.device.home({for: 3}) brings it back after 3 s and answers frame_returned. The app is not suspended: its timers and sockets keep running.",
     "keywords": "home button background foreground appstate resume pressKey Home lifecycle",
     "args": {"for?": "number"},
     "reply": "FrostlineScene",
