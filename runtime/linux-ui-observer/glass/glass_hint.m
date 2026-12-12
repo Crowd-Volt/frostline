@@ -43,6 +43,7 @@
 #include "anim_live.h"   /* lab 3 v175: the rest guard's animation-ended test, in layer-local time */
 #include "scene_rotate.h"   /* the hints of a rotated scene are written in panel points */
 #include "tab_glyph.h"   /* gh_drop_vibrant: which tab glyphs, and their replacement colour */
+#include "../../arm-display/glass/sdf_grid.h"   /* np1 2a: the grid file DisplayHost reads */
 
 /* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
  * (/Users/runner/tmp), which the app can write. In the app's own process that is the app acting on itself. Built into a view
@@ -403,6 +404,106 @@ static void gh_corner_fmt(NSMutableString *out, gh_corner c) {
     [out appendFormat:@" %.2f %.2f %.2f %.2f %d %c\n", c.r[0], c.r[1], c.r[2], c.r[3], c.cont, c.src];
 }
 
+/* np1 2a (sdf_grid.h): a contents-mode CASDFElementLayer's own shape. Its contents is the SDF image SwiftUI drew (the popover
+ * background with its arrow); the rect and corner radii of the S line cannot carry it, and DisplayHost drew a capsule over the
+ * padded box. The distances are sampled onto a grid about 2 pt apart and written once per image (content-addressed file);
+ * the S line names it with " sdf=<id>". ew, eh: the element's size in the hint's points. nil = no grid (the capsule, as before):
+ * another mode, no CGImage, a pixel format not read here, or a write that failed. */
+static BOOL gh_write_file(const char *dir, const char *dst, NSData *bytes);
+typedef struct { CGImageRef img; double z, o; float ew, eh; uint64_t id; } gh_grid_entry;
+#define GH_GRIDS 8   /* a group's shape slots (FG_MAX_SHAPES): the grids one hint names fit, so none is evicted while named */
+static gh_grid_entry gh_grids[GH_GRIDS]; static int gh_grid_next;
+static NSString *gh_sdf_grid(CALayer *l, float ew, float eh) {
+    @try {
+        id mode = [l valueForKey:@"mode"];
+        if (![[mode description] isEqualToString:@"contents"]) return nil;
+    } @catch (NSException *x) { (void)x; return nil; }
+    id c = l.contents;
+    if (!c || CFGetTypeID((__bridge CFTypeRef)c) != CGImageGetTypeID() || !(ew > 0.5f) || !(eh > 0.5f)) return nil;
+    CGImageRef img = (__bridge CGImageRef)c;
+    double z = 0, o = 0;
+    @try { z = [[l valueForKey:@"contentsZeroValueDistance"] doubleValue]; o = [[l valueForKey:@"contentsOneValueDistance"] doubleValue]; }
+    @catch (NSException *x) { (void)x; return nil; }
+    if (!(fabs(o - z) > 1e-3)) return nil;
+    float qw = roundf(ew * 4) / 4, qh = roundf(eh * 4) / 4;
+    for (int i = 0; i < GH_GRIDS; i++)
+        if (gh_grids[i].img == img && gh_grids[i].z == z && gh_grids[i].o == o && gh_grids[i].ew == qw && gh_grids[i].eh == qh)
+            return [NSString stringWithFormat:@"%016llx", (unsigned long long)gh_grids[i].id];
+    size_t W = CGImageGetWidth(img), H = CGImageGetHeight(img), bpc = CGImageGetBitsPerComponent(img), bpp = CGImageGetBitsPerPixel(img);
+    size_t bpr = CGImageGetBytesPerRow(img);
+    CGBitmapInfo info = CGImageGetBitmapInfo(img); CGImageAlphaInfo ai = CGImageGetAlphaInfo(img);
+    int isfloat = (info & kCGBitmapFloatComponents) != 0, first = ai == kCGImageAlphaFirst || ai == kCGImageAlphaPremultipliedFirst || ai == kCGImageAlphaNoneSkipFirst;
+    uint32_t order = info & kCGBitmapByteOrderMask;
+    int ch;   /* the first colour channel's component index in memory */
+    if (isfloat && bpc == 16 && bpp == 64 && (order == kCGBitmapByteOrder16Little || order == kCGBitmapByteOrderDefault)) ch = first;
+    else if (isfloat && bpc == 32 && bpp == 128 && (order == kCGBitmapByteOrder32Little || order == kCGBitmapByteOrderDefault)) ch = first;
+    else if (!isfloat && bpc == 8 && bpp == 32) ch = order == kCGBitmapByteOrder32Little ? 3 - first : first;
+    else return nil;
+    if (W < 2 || H < 2 || W > 8192 || H > 8192) return nil;
+    CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(img));
+    if (!data) return nil;
+    const uint8_t *px = CFDataGetBytePtr(data); size_t plen = (size_t)CFDataGetLength(data);
+    if (plen < bpr * (H - 1) + W * (bpp / 8)) { CFRelease(data); return nil; }
+    int gw = (int)ceilf(ew / 2.f) + 1, gh = (int)ceilf(eh / 2.f) + 1;
+    while ((long)gw * gh > FG_GRID_MAX_POINTS || gw > FG_GRID_MAX_DIM || gh > FG_GRID_MAX_DIM) { gw = gw / 2 + 1; gh = gh / 2 + 1; }
+    NSMutableData *file = [NSMutableData dataWithLength:FG_GRID_HEADER + 2 * (size_t)gw * gh];
+    uint8_t *b = file.mutableBytes;
+    memcpy(b, "FGSD", 4); b[4] = 1;
+    uint32_t u32[2] = {(uint32_t)gw, (uint32_t)gh}; float f32[2] = {ew, eh};
+    memcpy(b + 8, u32, 8); memcpy(b + 16, f32, 8);   /* arm64: little-endian, as the format */
+    size_t step = bpp / 8, comp = bpc / 8;
+    for (int j = 0; j < gh; j++) {
+        /* grid point (i, j) at (i ew / (gw - 1), j eh / (gh - 1)) points; pixel centres at (k + 0.5) W / ew per point */
+        float fy = fminf(fmaxf((float)j / (gh - 1) * H - 0.5f, 0.f), (float)(H - 1));
+        size_t y0 = (size_t)fy, y1 = y0 + 1 < H ? y0 + 1 : y0; float ty = fy - (float)y0;
+        for (int i = 0; i < gw; i++) {
+            float fx = fminf(fmaxf((float)i / (gw - 1) * W - 0.5f, 0.f), (float)(W - 1));
+            size_t x0 = (size_t)fx, x1 = x0 + 1 < W ? x0 + 1 : x0; float tx = fx - (float)x0;
+            float v[4];
+            size_t xs[2] = {x0, x1}, ys[2] = {y0, y1};
+            for (int k = 0; k < 4; k++) {
+                const uint8_t *p = px + ys[k >> 1] * bpr + xs[k & 1] * step + (size_t)ch * comp;
+                if (bpc == 16) { _Float16 h; memcpy(&h, p, 2); v[k] = (float)h; }
+                else if (bpc == 32) memcpy(&v[k], p, 4);
+                else v[k] = p[0] / 255.f;
+            }
+            float a = v[0] + (v[1] - v[0]) * tx, cc = v[2] + (v[3] - v[2]) * tx, val = a + (cc - a) * ty;
+            double d = z + (o - z) * val;
+            long q = lround(d * FG_GRID_UNIT); if (q > 32767) q = 32767; if (q < -32768) q = -32768;
+            int16_t s16 = (int16_t)q; memcpy(b + FG_GRID_HEADER + 2 * ((size_t)j * gw + i), &s16, 2);
+        }
+    }
+    CFRelease(data);
+    uint64_t id = fg_grid_hash(b, file.length);
+    char name[64]; snprintf(name, sizeof(name), "frostline-glass-sdf-%016llx.bin", (unsigned long long)id);
+    static const char *dirs[] = {"/Users/runner/tmp", "/private/tmp"};
+    BOOL ok = NO;
+    for (int k = 0; k < 2 && !ok; k++) {
+        char dst[256]; snprintf(dst, sizeof(dst), "%s/%s", dirs[k], name);
+        /* SEC-2740 F5: an existing file is kept only if its bytes are these (another process of this device wrote the same grid);
+         * a different file under the name is replaced, never trusted by its size */
+        struct stat st; NSData *have = nil;
+        if (!lstat(dst, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)file.length)
+            have = [NSData dataWithContentsOfFile:@(dst) options:NSDataReadingUncached error:NULL];
+        ok = [have isEqualToData:file] || gh_write_file(dirs[k], dst, file);
+    }
+    if (!ok) return nil;
+    gh_grid_entry *e = &gh_grids[gh_grid_next++ % GH_GRIDS];
+    if (e->img) {
+        CGImageRelease(e->img);   /* held so its address is never another image's while cached */
+        /* an evicted grid's file goes too, unless a cached entry (or this one) still names it: a shape whose SDF image changes
+         * (a resizing glass) leaves at most GH_GRIDS files, and DisplayHost keeps the grids it already read */
+        BOOL named = e->id == id;
+        for (int i = 0; i < GH_GRIDS; i++) if (&gh_grids[i] != e && gh_grids[i].id == e->id) named = YES;
+        for (int k = 0; !named && k < 2; k++) {
+            char old[256]; snprintf(old, sizeof(old), "%s/frostline-glass-sdf-%016llx.bin", dirs[k], (unsigned long long)e->id);
+            unlink(old);
+        }
+    }
+    e->img = CGImageRetain(img); e->z = z; e->o = o; e->ew = qw; e->eh = qh; e->id = id;
+    return [NSString stringWithFormat:@"%016llx", (unsigned long long)id];
+}
+
 static void gh_elements(CALayer *l, CALayer *root, CALayer *backdrop, NSMutableString *out, int *n, int depth) {
     if (!l || depth > 8 || *n >= 8) return;   /* lab 2 glass phase N: up to 8 shapes per group (FG_MAX_SHAPES) */
     if ([NSStringFromClass([l class]) isEqualToString:@"CASDFElementLayer"] && !l.hidden) {
@@ -420,6 +521,9 @@ static void gh_elements(CALayer *l, CALayer *root, CALayer *backdrop, NSMutableS
             CGRect q = gh_panel(r);
             [out appendFormat:@"S %.2f %.2f %.2f %.2f %.2f", q.origin.x, q.origin.y, q.size.width, q.size.height, p.cornerRadius];
             gh_corner_fmt(out, gh_corner_find(l, source, backdrop, root, r));
+            /* np1 2a: a contents-mode element's own shape (turn 1 = none: the grid is in the element's unturned points) */
+            NSString *grid = gh_turn == 1 ? gh_sdf_grid(l, (float)r.size.width, (float)r.size.height) : nil;
+            if (grid && [out hasSuffix:@"\n"]) { [out deleteCharactersInRange:NSMakeRange(out.length - 1, 1)]; [out appendFormat:@" sdf=%@\n", grid]; }
             ++*n;
         }
         return;

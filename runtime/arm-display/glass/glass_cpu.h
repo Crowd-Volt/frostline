@@ -36,6 +36,9 @@ typedef struct {
      * corner over 1.5287 r). */
     float cr[FG_MAX_SHAPES][4];
     unsigned char ccont[FG_MAX_SHAPES];
+    /* np1 2a: a contents-mode SDF element's own distance grid (sdf_grid.h), drawn over the shape's rect instead of the capsule;
+     * NULL for rect and capsule shapes. Owned by glass_ca.c's grid cache, valid for the render call. */
+    const struct fg_grid *grid[FG_MAX_SHAPES];
     /* lab 2 glass phase K: the plain vibrantColorMatrix of the group's "SDF" layer (rows r, g, b, a; columns r, g, b, a, bias),
      * read from the app's layer (glass_hint.m flag 2). sdfm = 0: none known. style: the scene's userInterfaceStyle (1 light,
      * 2 dark, 0 unknown): only picks the default material when the app's filter inputs are unknown (pm = 0). */

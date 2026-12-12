@@ -54,6 +54,7 @@
  */
 #include "glass_cpu.h"
 #include "hint_cache.h"   /* lab 3 v174: when the hint files are re-read */
+#include "sdf_grid_cache.h"    /* np1 2a: contents-mode SDF shapes */
 #include "native_space.h"   /* glass-artifact: a native render's output space */
 #include "../screen_geometry.h"
 #include "../../arm-genuine-ca/dh_image.h"   /* lab 2 t176: QuartzCore __DATA_CONST pins with a cached QuartzCore */
@@ -75,6 +76,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <ctype.h>
 #include <signal.h>
 
 #define QC_START 0x1431e0
@@ -180,7 +182,7 @@ static uint64_t fg_now(void) {
 /* lab 2 glass phase M: P line (glass_hint.m gh_material): the group's glassBackground inputs, read from the app's filter.
  * have = 1 when a P line followed the group's G line. */
 typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
-typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; int ntr; float tr[FG_MAX_SHAPES][4]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
+typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; uint64_t sgrid[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; int ntr; float tr[FG_MAX_SHAPES][4]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
 static int fg_style;   /* lab 2 glass phase K: hint "A" line, the app's userInterfaceStyle (1 light, 2 dark, 0 unknown) */
 typedef struct { float x, y, w, h, radius; } fg_vhint;
 static fg_hint fg_hints[24]; static int fg_nhints;
@@ -214,6 +216,14 @@ static FILE *fg_open_nofollow(const char *path) {   /* t65: the app's hint file 
     FILE *f = fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > 262144 ? NULL : fdopen(fd, "r");
     if (!f) close(fd);
     return f;
+}
+/* np1 2a: the distance grids the hints name (sdf_grid_cache.h), loaded when a hint is parsed and looked up when a shape is drawn */
+static fg_grid_cache fg_gcache;
+static const fg_grid *fg_grid_find(uint64_t id) { return fg_grid_cache_find(&fg_gcache, id); }
+static void fg_grid_load(uint64_t id) {
+    static const char *const dirs[] = {"/Users/runner/tmp", "/private/tmp"};
+    int why = fg_grid_cache_load(&fg_gcache, id, dirs, 2);
+    static int nlog; if (why < 0 && nlog++ < 16) fprintf(stderr, "frostline-glass sdf grid %016llx refused (%d): the shape stays a capsule\n", (unsigned long long)id, why);
 }
 static void fg_vs_reject(const char *name, const char *why) {   /* t65: evidence, the first 16 only */
     static int n;
@@ -611,6 +621,7 @@ static void fg_luma_bucket_set(void) {
 }
 static void fg_load_hints(uint64_t now) {
     int force = fg_hint_force; fg_hint_force = 0;
+    int retry = fg_gcache.deferred;   /* SEC-2740 F1: grids the last parse left for later are read even though no file changed */
     if (force) fg_hint_checked = now;   /* idle stack: a hint file event reads now (no throttle, no take-grid wait) */
     else if (!fg_hint_due(now)) return;   /* live: the 100 ms throttle; in a take: the grid bucket (#1224) */
     struct stat st;
@@ -628,7 +639,7 @@ static void fg_load_hints(uint64_t now) {
      * /Users/runner/tmp is unchanged. FROSTLINE_GLASS_HINT_DIR_CACHE=0 (the runner forwards it) checks every time. */
     static fg_hint_cache hc; static int hc_ready;
     if (!hc_ready) { const char *e = getenv("FROSTLINE_GLASS_HINT_DIR_CACHE"); fg_hint_cache_init(&hc, !(e && !strcmp(e, "0"))); hc_ready = 1; }
-    if (hc.dir_cache && !force) {
+    if (hc.dir_cache && !force && !retry) {
         struct stat ds;
         long dm = stat(VS_HINTS_DIR, &ds) ? -2 : (long)ds.st_mtimespec.tv_sec * 1000000000L + ds.st_mtimespec.tv_nsec;
         if (fg_hint_dir_unchanged(&hc, dm, now)) return;
@@ -646,7 +657,9 @@ static void fg_load_hints(uint64_t now) {
         static unsigned cleared; if (cleared++ < 16) fprintf(stderr, "frostline-glass-ca hints cleared: no hint file left\n");
         return;
     }
+    if (plan == FG_HINT_KEEP && retry && (hp || nvs)) plan = FG_HINT_PARSE;
     if (plan == FG_HINT_KEEP) { for (int i = 0; i < nvs; i++) fclose(vsf[i]); return; }
+    fg_grid_cache_pass(&fg_gcache);
     char line[1024]; int n = 0, nv = 0, nl = 0, files = 0; fg_hint *cur = NULL;
     for (int fi = 0; fi <= nvs; fi++) {   /* lab 2 t65: each verified view service's file first (own slots), then the app's */
     int app = fi == nvs;
@@ -678,6 +691,14 @@ static void fg_load_hints(uint64_t now) {
             for (int c = 0; c < 4; c++) { if (got < 10 || !(cr[c] < 10000)) cr[c] = -1; if (cr[c] > 0) any = 1; }
             if (!any) { cr[0] = cr[1] = cr[2] = cr[3] = -1; ct = 0; }
             cur->scont[cur->n] = ct != 0;
+            /* np1 2a: " sdf=<16 hex>": a contents-mode SDF element's own shape (sdf_grid.h) */
+            cur->sgrid[cur->n] = 0;
+            const char *gs = strstr(line, " sdf=");
+            if (gs) {
+                char hex[17] = {0}; unsigned long long id = 0; int k = 0;
+                for (; k < 16 && isxdigit((unsigned char)gs[5 + k]); k++) hex[k] = gs[5 + k];
+                if (k == 16 && !isxdigit((unsigned char)gs[21]) && sscanf(hex, "%16llx", &id) == 1 && id) { fg_grid_load(id); cur->sgrid[cur->n] = id; }
+            }
             cur->n++;
         } else if (line[0] == 'P' && cur) {
             /* lab 2 glass phase M: "P key=value ..." material inputs of the group above */
@@ -918,7 +939,7 @@ static void fg_tint_keep(fg_shape *ts, const fg_hint *g) {
             keep = fabsf(g->tr[i][0] - g->sx[q]) < 2 && fabsf(g->tr[i][1] - g->sy[q]) < 2 && fabsf(g->tr[i][2] - g->sw[q]) < 2 && fabsf(g->tr[i][3] - g->sh[q]) < 2;
         if (!keep) continue;
         ts->x[o] = ts->x[q]; ts->y[o] = ts->y[q]; ts->w[o] = ts->w[q]; ts->h[o] = ts->h[q];
-        memcpy(ts->cr[o], ts->cr[q], sizeof(ts->cr[o])); ts->ccont[o] = ts->ccont[q]; o++;
+        memcpy(ts->cr[o], ts->cr[q], sizeof(ts->cr[o])); ts->ccont[o] = ts->ccont[q]; ts->grid[o] = ts->grid[q]; o++;
     }
     ts->n = o;
 }
@@ -1181,6 +1202,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         for (int q = 0; q < g->n; q++) {
             sh.x[q] = g->sx[q] + mvx; sh.y[q] = g->sy[q] + mvy; sh.w[q] = g->sw[q]; sh.h[q] = g->sh[q];
             memcpy(sh.cr[q], g->sr[q], sizeof(sh.cr[q])); sh.ccont[q] = (unsigned char)g->scont[q];
+            sh.grid[q] = fg_grid_find(g->sgrid[q]);   /* np1 2a: NULL (not loaded) = the capsule, as before */
         }
         /* r15: the group's backdrop rect (fg_shape.cap) for small glass: bars, capsules, discs, platters. Not for panel-sized glass (sheets,
          * menus, the keyboard: fg_panel_recall fills its shape on frames whose hint lags, which carry no rect, and the fast path reads

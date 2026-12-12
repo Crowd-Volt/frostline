@@ -14,6 +14,7 @@
  *  8 reuse     64-bit hash of the captured backdrop + face state; unchanged -> copy the cached tile
  */
 #include "glass_cpu.h"
+#include "sdf_grid.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,6 +145,7 @@ static inline float fg_rrect(float px, float py, float x, float y, float w, floa
 }
 
 float fg_shape_sdf(const fg_shape *s, int i, float px, float py, float *nx, float *ny) {
+    if (s->grid[i]) return fg_grid_sdf(s->grid[i], px, py, s->x[i], s->y[i], s->w[i], s->h[i], s->y_up, nx, ny);   /* np1 2a */
     if (s->cr[i][0] > 0 || s->cr[i][1] > 0 || s->cr[i][2] > 0 || s->cr[i][3] > 0)
         return fg_rrect(px, py, s->x[i], s->y[i], s->w[i], s->h[i], s->cr[i], s->ccont[i], nx, ny);
     return fg_capsule(px, py, s->x[i], s->y[i], s->w[i], s->h[i], nx, ny);
@@ -268,6 +270,8 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
     key = fg_hash32(&s->highlight_curvature, sizeof(s->highlight_curvature), key);
     key = fg_hash32(&s->highlight, sizeof(s->highlight), fg_hash32(s->lights, sizeof(s->lights), key));
     key = fg_hash32(&s->pm_shadow, sizeof(s->pm_shadow), fg_hash32(&s->pm_shadow_r, sizeof(s->pm_shadow_r), key));   /* lab 2 t128 */
+    for (int i = 0; i < s->n && i < FG_MAX_SHAPES; i++)   /* np1 2a: a grid shape's own distances */
+        if (s->grid[i]) key = fg_hash32(&s->grid[i]->id, sizeof(s->grid[i]->id), key ^ (uint32_t)(i + 1));
     for (int i = 0; i < FG_GEO_SLOTS; i++) if (fg_geos[i].S && fg_geos[i].key == key && fg_geos[i].w == rw && fg_geos[i].h == rh) return &fg_geos[i];
     fg_geo *g = &fg_geos[fg_geo_next++ % FG_GEO_SLOTS];
     free(g->S); free(g->cls);
