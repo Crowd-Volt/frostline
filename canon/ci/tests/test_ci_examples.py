@@ -4,11 +4,14 @@ The example workflow runs on a self-hosted runner, so it must never run a fork's
 PR-controlled privileged helper, never trust "the newest artifact with this name", and never carry one app's private
 names, paths, hosts or results. Tests read the files as text, so they hold for any edit that reintroduces one of them."""
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
 EXAMPLES = Path(__file__).resolve().parents[1] / 'examples'
 WORKFLOW = EXAMPLES / 'maestro-suite.yml'
+BENCH = EXAMPLES / 'bench'
 FORK_GUARD = 'github.event.pull_request.head.repo.full_name == github.repository'
 # One private app's names, hosts, identifiers and measurements must not come back. Case-insensitive.
 PRIVATE = re.compile(
@@ -19,6 +22,10 @@ PRIVATE = re.compile(
 
 def example_files():
     return sorted(p for p in EXAMPLES.iterdir() if p.is_file())
+
+
+def bench_files():
+    return sorted(p for p in BENCH.rglob('*') if p.is_file())
 
 
 def workflow_text():
@@ -80,6 +87,24 @@ class CiExamples(unittest.TestCase):
         for needed in ('--workflow', '--branch', '--event push', '--status success'):
             self.assertIn(needed, listing)
         self.assertIn('gh run download "$run_id"', text)
+
+
+class BenchExample(unittest.TestCase):
+    """canon/ci/examples/bench: the public bench prints a labelled table and JSON record, takes the price as an input,
+    and names no private app, host or result."""
+
+    def test_no_private_app_identifiers_hosts_or_results(self):
+        self.assertTrue(bench_files())
+        for path in bench_files():
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                self.assertIsNone(PRIVATE.search(line), '%s:%d: %s' % (path.relative_to(EXAMPLES), n, line.strip()))
+
+    def test_output_shape_against_the_fake_cli(self):
+        self.assertIsNotNone(shutil.which('jq'), 'the bench and its test need jq')
+        r = subprocess.run(['bash', str(BENCH / 'test' / 'run.sh')], capture_output=True, text=True, timeout=240)
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-3000:])
+        self.assertNotIn('FAIL', r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith('PASS'), r.stdout[-2000:])
 
 
 if __name__ == '__main__':

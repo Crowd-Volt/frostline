@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# A stand-in for the frostline CLI, so bench.sh's output can be tested without a box. It answers the verbs the bench
+# uses with replies shaped like a real kit's. FAKE_FAIL_ABOVE=N makes flows fail once more than N devices are up;
+# FAKE_UP_FAIL=NAME makes the up of device NAME fail; FAKE_UP_DELAY=S makes each up take S seconds before the device is up;
+# FAKE_UP_FULL=NAME makes the up of device NAME refused as a full box (the kit admits FAKE_FULL_AT devices, default 2);
+# FAKE_UP_FULL_MEM=NAME refuses it as a full box short of memory; FAKE_BG_BUSY=1 makes `wait --for background-idle` time
+# out on a load-order pass that never ends, FAKE_BG_BUSY_FROM=K from the K-th wait on.
+# With FAKE_PROC set, it keeps FAKE_PROC/meminfo as a box whose MemAvailable drops 1 GiB per live device, for bench.sh's
+# BENCH_PROC. State lives in FAKE_STATE (a directory).
+set -euo pipefail
+state=${FAKE_STATE:?FAKE_STATE must name a directory}
+mkdir -p "$state/up"
+dev=${FROSTLINE_DEVICE:-default}
+echo "$dev $*" >>"$state/calls.log"
+live() { find "$state/up" -type f | wc -l; }
+proc() {   # rewrite the fake box's /proc files for the devices up now
+  [ -n "${FAKE_PROC:-}" ] || return 0
+  mkdir -p "$FAKE_PROC"
+  printf 'MemTotal:       16777216 kB\nMemFree:         1000000 kB\nMemAvailable:   %d kB\n' $(( 12582912 - $(live) * 1048576 )) >"$FAKE_PROC/meminfo.$$"
+  mv "$FAKE_PROC/meminfo.$$" "$FAKE_PROC/meminfo"
+  [ -e "$FAKE_PROC/stat" ] || echo "cpu  100 0 100 1000 0 0 0 0 0 0" >"$FAKE_PROC/stat"
+  [ -e "$FAKE_PROC/cpuinfo" ] || echo "CPU part	: 0xd4f" >"$FAKE_PROC/cpuinfo"
+}
+proc
+case "$1 ${2:-}" in
+  "version --json") echo '{"cmd":"version","ok":true,"release":"alpha-0.0.0-fake","version":"0.0.0","source_offer":null}' ;;
+  "device list")
+    rows=$(for f in "$state"/up/*; do [ -e "$f" ] && printf '{"device":"%s","state":"ready","internal":false},' "$(basename "$f")"; done; true)
+    echo "{\"ok\":true,\"devices\":[${rows%,}],\"live\":$(live)}" ;;
+  "app list") echo '{"ok":true,"apps":[]}' ;;
+  "app add") echo "{\"ok\":true,\"name\":\"ParityLab\",\"path\":\"$3\",\"bundle_id\":\"dev.frostline.parity.lab\",\"bytes\":1024}" ;;
+  up\ *)
+    if [ "${FAKE_UP_FAIL:-}" = "$dev" ]; then
+      echo '{"ok":false,"error":"busy","reason":"slots","message":"you have 6 devices up, the most your account may run"}'; exit 1
+    fi
+    if [ "${FAKE_UP_FULL:-}" = "$dev" ]; then
+      k=${FAKE_FULL_AT:-2}
+      echo "{\"ok\":false,\"error\":\"full\",\"message\":\"the box is full: this box takes $k devices ($k CPUs) and $k are up\",\"limit\":{\"name\":\"devices\",\"scope\":\"box\",\"value\":$k,\"used\":$k}}"; exit 1
+    fi
+    if [ "${FAKE_UP_FULL_MEM:-}" = "$dev" ]; then
+      echo '{"ok":false,"error":"full","message":"the box is full: only 1.2 GB of memory is free after what 2 starting devices will take","limit":{"name":"memory","scope":"box","value":3.0,"used":1.2}}'; exit 1
+    fi
+    sleep "${FAKE_UP_DELAY:-0}"
+    : >"$state/up/$dev"
+    proc
+    n=$(live)
+    ff=$(awk -v n="$n" 'BEGIN {srand(); printf "%.2f", 6 + n * 0.4 + rand()}')
+    echo "{\"cmd\":\"up\",\"ok\":true,\"state\":\"ready\",\"device\":\"$dev\",\"up_s\":${ff%.*},\"ms\":${ff}0,\"boot\":{\"first_frame\":$ff,\"t0\":\"frostline up\"},\"phases\":{\"cache_admitted\":true}}" ;;
+  down\ *) rm -f "$state/up/$dev"; proc; echo "{\"cmd\":\"down\",\"ok\":true,\"device\":\"$dev\"}" ;;
+  "wait --for")
+    echo x >>"$state/waits"
+    if [ -n "${FAKE_BG_BUSY:-}" ] || { [ -n "${FAKE_BG_BUSY_FROM:-}" ] && [ "$(wc -l <"$state/waits")" -ge "$FAKE_BG_BUSY_FROM" ]; }; then
+      echo '{"cmd":"wait","ok":false,"error":"timeout","for":"background-idle","seen":{"background":"load-order pass","holder_alive":true},"waited_s":1.0}'
+    else
+      echo '{"cmd":"wait","ok":true,"for":"background-idle","waited_s":0.1}'
+    fi ;;
+  "frame stats") echo "{\"ok\":true,\"seconds\":5,\"total_rss_mb\":612.5,\"total_cpu_pct\":2.1,\"processes\":[],\"app\":{\"name\":\"ParityLab\",\"rss_mb\":180.2,\"cpu_pct\":0.4}}" ;;
+  "test flow")
+    sleep 0.2
+    n=$(live)
+    if [ -n "${FAKE_FAIL_ABOVE:-}" ] && [ "$n" -gt "$FAKE_FAIL_ABOVE" ]; then failed=1 ok=false; else failed=0 ok=true; fi
+    echo '{"step":"1","cmd":"assertVisible","status":"passed","ms":40}'
+    echo "{\"cmd\":\"flow\",\"ok\":$ok,\"passed\":$((8 - failed)),\"failed\":$failed,\"flow_s\":1.2,\"steps\":[{\"n\":\"1\",\"ms\":40},{\"n\":\"2\",\"ms\":$((100 * n))},{\"n\":\"3\",\"ms\":250}]}" ;;
+  *) echo "{\"ok\":false,\"error\":\"usage\",\"message\":\"fake frostline does not know: $*\"}"; exit 2 ;;
+esac

@@ -1,0 +1,21 @@
+appId: dev.frostline.parity.lab
+name: bench - open the Tabs screen, switch tabs, go home
+---
+- assertVisible:
+    id: parity.home.catalog
+- tapOn:
+    id: parity.route.tabs
+- assertVisible:
+    id: parity.tabs.content.feed
+- tapOn:
+    id: parity.tabs.item.inbox
+- assertVisible:
+    id: parity.tabs.content.inbox
+- tapOn:
+    id: parity.tabs.item.prefs
+- assertVisible:
+    id: parity.tabs.content.prefs
+- tapOn:
+    id: parity.nav.home
+- assertVisible:
+    id: parity.home.catalog
