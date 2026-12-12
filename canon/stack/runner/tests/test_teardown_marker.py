@@ -98,12 +98,20 @@ class TeardownMarker(unittest.TestCase):
         """SEC-2632 F2: teardown's observer stop read launch.stdout with a bare awk (a FIFO blocked it)"""
         f = self.run / 'launch.stdout'
         f.write_text('OBSERVER /x/frames/obs-1\nOWNED_PORTRAIT_FRAME_OBSERVER /y/p-2\n')
-        self.assertEqual(self.stop_observers(), ['ios-linux-obs-obs-1', 'ios-linux-opobs85-p-2'])
+        self.assertEqual(self.stop_observers(), ['ios-linux-obs-obs-1.service', 'ios-linux-opobs85-p-2.service'])
         f.unlink()
         os.mkfifo(f)
         t0 = time.monotonic()
         self.assertEqual(self.stop_observers(), [])
         self.assertLess(time.monotonic() - t0, 5.0)
+
+    def test_the_observer_stop_names_literal_observer_units_only(self):
+        """SEC-2668: systemctl takes a glob as a pattern over every unit of the account, so OBSERVER /x/* stopped every device's
+        observers. Only a plain last name is an observer's, given with .service (a literal name)"""
+        f = self.run / 'launch.stdout'
+        f.write_text('OBSERVER /x/*\nOBSERVER /x/obs-?\nOWNED_PORTRAIT_FRAME_OBSERVER /y/[a-z]*\nOBSERVER /x/a\\x2a\n'
+                     'OBSERVER /x/a@b\nOBSERVER /x/a:b\nOBSERVER\nOBSERVER /x/obs-3/\nOWNED_PORTRAIT_FRAME_OBSERVER p-4\n')
+        self.assertEqual(self.stop_observers(), ['ios-linux-obs-obs-3.service', 'ios-linux-opobs85-p-4.service'])
 
     def test_a_link_to_either_file_or_the_controller_is_refused(self):
         self.made()

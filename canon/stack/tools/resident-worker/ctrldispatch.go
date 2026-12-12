@@ -285,6 +285,11 @@ func openRegular(path string, flags int) (int, error) {
 		return -1, err
 	}
 	defer func() { _ = syscall.Close(dfd) }()
+	return openRegularAt(dfd, name, flags)
+}
+
+// openRegularAt is openRegular's rules for NAME in the folder DFD is open on.
+func openRegularAt(dfd int, name string, flags int) (int, error) {
 	var dst syscall.Stat_t
 	if err := syscall.Fstat(dfd, &dst); err != nil {
 		return -1, err

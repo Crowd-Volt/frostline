@@ -90,7 +90,7 @@ func (u *Usage) liveFiles(unit string) map[string]string {
 }
 
 // stoppedFiles is the `cgroup.files` of the stop record of the launch unit unit: its own controller's unit-cgroup.json
-// (ownController), as frostline_runs.controller_cgroup_path reads it. Never a controller run/launch.stdout names, nor a record
+// (ownController), as frostline_runs.controller_cgroup reads it. Never a controller run/launch.stdout names, nor a record
 // in the run folder: the device can write those. Only a regular file under the state folder.
 func (u *Usage) stoppedFiles(unit string) map[string]string {
 	ctl, ok := ownController(u.State, unit)

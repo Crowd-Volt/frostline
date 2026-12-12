@@ -39,6 +39,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -574,13 +575,11 @@ def launch_refused(state: object, unit: object) -> dict[str, object] | None:
     child only): no worker runs and none will (lab 7, 12-07: four refused `up`s each waited 300 s for one). A worker that ran and
     ended is the core's own wait's to judge. A slot refusal gets the class and next step `up`'s own slot check gives
     (go/service/verbs/lifecycle/slots.go)."""
-    found = _unstarted_controller(state, unit)
-    if found is None:
+    if _unstarted_controller(state, unit) is None:
         return None
-    ctl, unit = found
 
     def read(name: str) -> object:
-        return _controller_doc(ctl, name)
+        return controller_json(state, unit, name)
 
     doc = read(REFUSAL_FILE)
     if isinstance(doc, dict) and isinstance(doc.get("message"), str) and doc["message"]:
@@ -612,31 +611,241 @@ def launch_refused(state: object, unit: object) -> dict[str, object] | None:
     return {"reason": message, "refusal_code": None, **refusal_answer(message, None)}
 
 
+def state_root() -> str:
+    """the state root a launch's controller is derived from, for every reader: FROSTLINE_STATE,
+    which frostline_config.resolve() exports in an installed kit; '' without it, on the lab route (_lab_route)"""
+    return os.environ.get("FROSTLINE_STATE") or ""
+
+
+# The lab route (labs 2 and 3: launch.py's `not INSTALLED` branch) hands the launch to the lab's frozen root launcher, outside
+# the kit, which makes LAB_STATE/demoapp-launch/.local/controller-runs/app-h85-I-<unit suffix> and names it in launch.stdout
+# (canary 12-12, MEASURED on lab 3: demoapp-launch 700, .local 775, controller-runs 775, the controller 700, app.stdout 664,
+# all the lab account's with its private group). This branch goes away when the canary build stage moves to the installed route.
+LAB_CONTROLLERS = ("demoapp-launch", ".local", "controller-runs")
+
+
+def _lab_route(state: object) -> bool:
+    """STATE is the lab route's: no installed kit (launch.py's INSTALLED: FROSTLINE_HOME, which frostline_config.resolve()
+    exports for one) and STATE '' or LAB_STATE, the lab's own state (launch.py's FL_STATE there)"""
+    if os.environ.get("FROSTLINE_HOME") or not isinstance(state, (str, os.PathLike)):
+        return False
+    import frostline_config as FC
+
+    return os.fspath(state) in ("", os.fspath(FC.LAB_STATE))
+
+
+def _private_group(gid: int) -> bool:
+    """GID is this uid's own group: its primary group, with no listed member and no other account's primary group. The lab
+    route's frozen launcher writes under umask 002, so its folders and files are group-writable; that group must be ours alone"""
+    import grp
+    import pwd
+
+    uid = os.getuid()
+    try:
+        if pwd.getpwuid(uid).pw_gid != gid or grp.getgrgid(gid).gr_mem:
+            return False
+        return all(p.pw_uid == uid or p.pw_gid != gid for p in pwd.getpwall())
+    except KeyError:
+        return False
+
+
+def _lab_mode_ok(st: os.stat_result) -> bool:
+    """the lab route's rule for a folder or file of its controller chain: this uid's, writable by no other account (group-write
+    only through this uid's private group, _private_group)"""
+    mode = stat.S_IMODE(st.st_mode)
+    return (
+        st.st_uid == os.getuid()
+        and not mode & 0o002
+        and (not mode & 0o020 or _private_group(st.st_gid))
+    )
+
+
 def launch_controller(state: object, unit: object) -> tuple[str, str] | None:
-    """(controller, unit) of the launch unit UNIT under the state root STATE, else None. SEC-2632 F1, as run.sh's control_dir:
-    launch.py names the controller STATE/controller-runs/app-h85-I-<unit suffix> (launch_names), so it is derived from the unit
-    the supervisor named before anything was spawned, never read from RUN/run/launch.stdout, which a writer of the run folder
-    could point at another launch's controller or anywhere. A unit that is not a launch unit name, or a link on the way, is None."""
+    """(controller, unit) of the launch unit UNIT, else None. SEC-2632 F1, as run.sh's control_dir: launch.py names the
+    controller STATE/controller-runs/app-h85-I-<unit suffix> (launch_names), the lab route's launcher
+    LAB_STATE/demoapp-launch/.local/controller-runs/app-h85-I-<unit suffix> (_lab_route), so it is derived from the unit the
+    supervisor named before anything was spawned, never read from RUN/run/launch.stdout, which a writer of the run folder could
+    point at another launch's controller or anywhere (launch.stdout is only checked against it: stdout_names_controller). A
+    unit that is not a launch unit name, or a link on the way, is None."""
     if not isinstance(state, (str, os.PathLike)) or not isinstance(unit, str):
         return None
+    if not FUN.NAME.fullmatch(unit):
+        return None
+    fd = _controller_fd(state, unit)
+    if fd is None:
+        return None
+    os.close(fd)
+    return _controller_path(state, unit), unit
+
+
+def _controller_path(state: str | os.PathLike[str], unit: str) -> str:
+    name = "app-h85-I-" + unit[len(FUN.PREFIX) :]
+    if _lab_route(state):
+        import frostline_config as FC
+
+        return os.path.join(FC.LAB_STATE, *LAB_CONTROLLERS, name)
+    return os.path.join(os.fspath(state), "controller-runs", name)
+
+
+def stdout_names_controller(text: str, state: object, unit: object) -> bool:
+    """launch.stdout (TEXT, the device's to write) names no controller, or names UNIT's own (launch_controller's path): a
+    reader that has launch.stdout takes nothing when it names another (the path is derived, never read from it)"""
+    named = set(re.findall(r'"controller": "([^"]+)"', text))
+    if not named:
+        return True
+    found = launch_controller(state, unit)
+    return found is not None and named == {found[0]}
+
+
+def _own_folder(
+    name: str, dir_fd: int | None = None, private: bool = False, lab: bool = False
+) -> int | None:
+    """a descriptor of the folder NAME (beneath DIR_FD) if it is a folder this uid owns, not a link, 0700 when PRIVATE and else
+    writable by nobody else (launch.py's rule, SEC-2703 N-1); LAB: the lab route's rule instead (_lab_mode_ok); else None"""
+    try:
+        fd = os.open(
+            name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=dir_fd,
+        )
+    except (OSError, TypeError, ValueError):
+        return None
+    st = os.fstat(fd)
+    mode = stat.S_IMODE(st.st_mode)
+    if lab:
+        ok = _lab_mode_ok(st)
+    else:
+        ok = st.st_uid == os.getuid() and not (
+            mode != 0o700 if private else mode & 0o022
+        )
+    if not ok:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _controller_fd(state: object, unit: object) -> int | None:
+    """a descriptor of UNIT's controller (launch_controller), opened folder by folder with no link followed:
+    the readers below read through it, so a controller swapped for a link after the check is never read"""
+    if not isinstance(state, (str, os.PathLike)) or not isinstance(unit, str):
+        return None
+    if not FUN.NAME.fullmatch(unit):
+        return None
+    name = "app-h85-I-" + unit[len(FUN.PREFIX) :]
+    if _lab_route(state):
+        return _open_lab_controller(name)
     if not os.path.isabs(
         os.fspath(state)
     ):  # never a folder relative to where the reader runs
         return None
-    if not FUN.NAME.fullmatch(unit):
-        return None
-    runs = os.path.join(os.fspath(state), "controller-runs")
-    ctl = os.path.join(runs, "app-h85-I-" + unit[len(FUN.PREFIX) :])
-    if not all(os.path.isdir(p) and not os.path.islink(p) for p in (runs, ctl)):
-        return None
-    return ctl, unit
+    return _open_controller(os.fspath(state), name)
 
 
-def _worker_started(ctl: str) -> bool:
+def _open_controller(state: str, name: str) -> int | None:
+    runs = _own_folder(os.path.join(state, "controller-runs"), private=True)
+    if runs is None:
+        return None
+    try:
+        return _own_folder(name, runs)
+    finally:
+        os.close(runs)
+
+
+def _open_lab_controller(name: str) -> int | None:
+    """the lab route's controller NAME: LAB_STATE/demoapp-launch this uid's and exactly 0700 (SEC-2729 L-1/L-2: owner-only
+    at the top, so neither an ACL that shows as group-write nor a group the passwd/group enumeration cannot see, e.g. under
+    sssd, reaches below it; MEASURED 700 on lab 3), every folder below it by the lab rule (_lab_mode_ok)"""
+    import frostline_config as FC
+
+    fd = _own_folder(os.path.join(FC.LAB_STATE, LAB_CONTROLLERS[0]), private=True)
+    for part in (*LAB_CONTROLLERS[1:], name):
+        if fd is None:
+            return None
+        below = _own_folder(part, fd, lab=True)
+        os.close(fd)
+        fd = below
+    return fd
+
+
+def read_controller(
+    state: object, unit: object, name: str, limit: int = 1 << 16, tail: bool = False
+) -> bytes | None:
+    """at most LIMIT bytes (the last LIMIT with TAIL) of the file NAME in UNIT's own controller (launch_controller), read through
+    the controller's descriptor (_controller_fd): a regular file this uid owns (on the lab route by _lab_mode_ok), no link
+    followed, no FIFO waited on; else None"""
+    ctl = _controller_fd(state, unit)
+    if ctl is None:
+        return None
+    try:
+        fd = os.open(
+            name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            dir_fd=ctl,
+        )
+    except OSError:
+        return None
+    finally:
+        os.close(ctl)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return None
+        if _lab_route(state) and not _lab_mode_ok(st):
+            return None
+        if tail:
+            os.lseek(fd, max(0, st.st_size - limit), os.SEEK_SET)
+        return os.read(fd, limit)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def controller_has(state: object, unit: object, names: tuple[str, ...]) -> bool:
+    """any of NAMES is in UNIT's own controller (as an entry, a link too), looked up through its descriptor (_controller_fd)"""
+    ctl = _controller_fd(state, unit)
+    if ctl is None:
+        return False
+    try:
+        for n in names:
+            with contextlib.suppress(OSError):
+                os.stat(n, dir_fd=ctl, follow_symlinks=False)
+                return True
+        return False
+    finally:
+        os.close(ctl)
+
+
+def create_controller_file(state: object, unit: object, name: str, data: bytes) -> bool:
+    """write DATA to a new file NAME in UNIT's own controller, through its descriptor (_controller_fd): never over a file that
+    is there, never through a link. -> whether it was written"""
+    ctl = _controller_fd(state, unit)
+    if ctl is None:
+        return False
+    try:
+        fd = os.open(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=ctl,
+        )
+    except OSError:
+        return False
+    finally:
+        os.close(ctl)
+    try:
+        os.write(fd, data)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _worker_started(state: object, unit: object) -> bool:
     """the service opened worker.stdout or worker.stderr in the supervise child: a worker ran"""
-    return any(
-        os.path.lexists(os.path.join(ctl, n))
-        for n in ("worker.stdout", "worker.stderr", "completion.json")
+    return controller_has(
+        state, unit, ("worker.stdout", "worker.stderr", "completion.json")
     )
 
 
@@ -644,14 +853,15 @@ def _unstarted_controller(state: object, unit: object) -> tuple[str, str] | None
     """(controller, unit) of a launch whose unit's supervise child has not started (launch_controller), else None:
     once the service opened worker.stdout or worker.stderr in that child, a worker ran and nothing there is the service's word"""
     found = launch_controller(state, unit)
-    return None if found is None or _worker_started(found[0]) else found
+    return None if found is None or _worker_started(state, unit) else found
 
 
-def _controller_doc(ctl: str, name: str) -> object:
+def controller_json(state: object, unit: object, name: str) -> object:
+    """the JSON in the file NAME of UNIT's own controller (read_controller, at most 64 KiB), None when there is none or not JSON"""
+    raw = read_controller(state, unit, name)
     try:
-        with open(os.path.join(ctl, name), "rb") as f:
-            return json.loads(f.read(1 << 16))
-    except (OSError, ValueError):
+        return json.loads(raw) if raw is not None else None
+    except ValueError:
         return None
 
 
@@ -661,9 +871,9 @@ def launch_queued(state: object, unit: object) -> dict[str, object] | None:
     found = _unstarted_controller(state, unit)
     if found is None:
         return None
-    doc = _controller_doc(found[0], QUEUED_FILE)
+    doc = controller_json(state, unit, QUEUED_FILE)
     if not isinstance(doc, dict) or isinstance(
-        _controller_doc(found[0], REFUSAL_FILE), dict
+        controller_json(state, unit, REFUSAL_FILE), dict
     ):
         return None
     out: dict[str, object] = {k: doc[k] for k in QUEUED_KEYS if type(doc.get(k)) is int}
@@ -687,8 +897,7 @@ def queue_turn(
         state, s.get("unit")
     )  # the unit the supervisor named (SEC-2632 F1)
     if doc is None:
-        found = launch_controller(state, s.get("unit"))
-        if found is not None and _worker_started(found[0]):
+        if _worker_started(state, s.get("unit")):
             since = seen.get("since") if seen is not None else None
             waited = (
                 max(0, round(now - since)) if isinstance(since, (int, float)) else 0
@@ -786,10 +995,18 @@ def op_queued(args: list[str]) -> int:
 
 
 def write_controller(controller: str, name: str, doc: dict[str, object]) -> None:
-    """CONTROLLER/NAME, written whole (a temporary file renamed in the folder), never through a link"""
-    folder = os.open(
-        controller, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    )
+    """CONTROLLER/NAME, written whole (a temporary file renamed in the folder), never through a link: CONTROLLER is
+    STATE/controller-runs/app-h85-I-*, opened folder by folder as the readers open it (_open_controller, SEC-2703 N-3)"""
+    runs, ctl = os.path.split(os.path.normpath(controller))
+    folder = None
+    if (
+        os.path.isabs(controller)
+        and os.path.basename(runs) == "controller-runs"
+        and ctl.startswith("app-h85-I-")
+    ):
+        folder = _open_controller(os.path.dirname(runs), ctl)
+    if folder is None:
+        raise Refused(f"{controller}: not a launch controller of this account's")
     try:
         tmp = f".{name}.{os.getpid()}"
         fd = os.open(

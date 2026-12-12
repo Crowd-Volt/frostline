@@ -12,7 +12,6 @@ and prints it: the caller needs no sudo and no path.
 Everything printed from a log goes through the report's scrubber (frostline_scrub.scrub_bytes): known secret values,
 token shapes, key=value secrets and the text of secure fields (frostline-text-cmd after=...) are replaced before a line
 leaves this process. Nothing here writes into a run record."""
-import contextlib
 import errno
 import json
 import os
@@ -1020,19 +1019,25 @@ def _own_file(path, cap):
         os.close(fd)
 
 
+def own_text(path, cap=1 << 20):
+    """the first CAP bytes of PATH as text by _own_file's rules (a regular file this uid owns, no link, no FIFO waited on), or None"""
+    return None if (b := _own_file(path, cap)) is None else b[:cap].decode(errors='replace')
+
+
 def unit_record(s) -> str:
     """the unit-cgroup.json of session S's own controller (ExecStopPost writes it before --collect), or '': SEC-2632 F1, the
     controller of the unit the supervisor recorded (frostline_launch.launch_controller), never what RUN/run/launch.stdout names"""
     import frostline_launch as FLA
-    found = FLA.launch_controller(os.environ.get('FROSTLINE_STATE') or '', launch_unit(s) if isinstance(s, dict) else None)
+    found = FLA.launch_controller(FLA.state_root(), launch_unit(s) if isinstance(s, dict) else None)
     return os.path.join(found[0], 'unit-cgroup.json') if found else ''
 
 
-def controller_cgroup_path(s=None):
-    """the installed controller's unit-cgroup.json of session S (unit_record), or None. Only the stop hook writes one, and only
-    there: one in the run folder was planted."""
-    cand = unit_record(s)
-    return Path(cand) if cand and Path(cand).is_file() and not Path(cand).is_symlink() else None
+def controller_cgroup(s=None):
+    """the `cgroup` record of session S's own unit-cgroup.json (unit_record), read through its controller's descriptor (SEC-2668
+    NIT-4), or None. Only the stop hook writes one, and only there: one in the run folder was planted."""
+    import frostline_launch as FLA
+    rec = FLA.controller_json(FLA.state_root(), launch_unit(s) if isinstance(s, dict) else None, 'unit-cgroup.json')
+    return rec.get('cgroup') if isinstance(rec, dict) else None
 
 
 CGROUP_FS = '/sys/fs/cgroup'
@@ -1043,18 +1048,19 @@ def unit_oom(s, update) -> bool:
     """DESIGN-team-mem: a memory kill ends a whole device unit (OOMPolicy=kill) while run.sh waits on its bound. True once the
     unit's cgroup or its stop record counts a kernel OOM kill, or the record says oom-kill (systemd may record the group
     kill as `signal`); the session then takes OOM_REASON and its supervisor stops it."""
-    b, module, unit, uid = _own_file(path := unit_record(s), 64 << 10), _cgroup_module(), launch_unit(s), os.getuid()
+    import frostline_launch as FLA
+    found, module, unit, uid = FLA.controller_json(FLA.state_root(), launch_unit(s), 'unit-cgroup.json'), _cgroup_module(), launch_unit(s), os.getuid()
     # the unit's own count while its cgroup is there: systemd can SIGKILL the hook that writes the record (lab 12-10)
     live = _own_file((cg := f'{CGROUP_FS}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}.service') + '/memory.events', 4096) if unit else None
     try:
-        rec = json.loads(b) if b and len(b) <= 64 << 10 else {}
+        rec = found if isinstance(found, dict) else {}
         cg_rec = {'files': {'memory.events': live.decode()}} if live else rec.get('cgroup')
         oom = rec.get('service_result') == 'oom-kill' or (module and module.counters(cg_rec)['memory']['oom_kill'] > 0)
     except (ValueError, AttributeError, TypeError):   # not JSON, or not the record's shape
         oom = False
-    if oom and live and not b:   # root 12-10: no record, so the unit's counters go in its place ('x': never over one, via a link or into a FIFO)
-        with contextlib.suppress(OSError), open(path, 'x') as f:
-            json.dump({'cgroup': {'unit': unit + '.service', 'files': module.read_dir(cg)}, 'note': SAVED_NOTE}, f)
+    if oom and live and found is None:   # root 12-10: no record, so the unit's counters go in its place (never over one, via a link or into a FIFO)
+        FLA.create_controller_file(FLA.state_root(), unit, 'unit-cgroup.json', json.dumps(
+            {'cgroup': {'unit': unit + '.service', 'files': module.read_dir(cg)}, 'note': SAVED_NOTE}).encode())
     if oom:
         update(reason=OOM_REASON)
     return bool(oom)
@@ -1086,9 +1092,7 @@ def run_limits(run_dir, app_run=None, frames=None, cache=None, s=None):
     rows = limit_rows(limit_log_files(run_dir, app_run, frames), cache, tag=str(run_dir))
     if app_run:
         rows = rows + cgroup_rows(recorded_cgroup(Path(app_run) / 'result.json'), source='result.json')
-    ctl_cg = controller_cgroup_path(s)
-    if ctl_cg:
-        rows = rows + cgroup_rows(recorded_cgroup(ctl_cg), source=ctl_cg.name)
+    rows = rows + cgroup_rows(controller_cgroup(s), source='unit-cgroup.json')
     return limits_hit(rows)
 
 

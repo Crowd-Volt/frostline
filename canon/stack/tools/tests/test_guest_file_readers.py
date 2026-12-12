@@ -1007,16 +1007,6 @@ GUEST_NAME = re.compile(
 # (module, function, the call as ast.unparse writes it): why that raw read is not of a guest file. A new entry needs a reason.
 RAW_READ_ALLOWED = {
     (
-        "frostline_commands/up_effects.py",
-        "finish_launch",
-        "(run / 'run/launch.stderr').read_text(errors='replace')",
-    ): "RUN/run/launch.stderr: the core's host-owned run record (launch.py writes it)",
-    (
-        "frostline_core.py",
-        "up_phase_times",
-        "(ctl / 'app.stderr').open(errors='replace')",
-    ): "ctl/app.stderr: the controller's control folder, host-owned",
-    (
         "frostline_core.py",
         "stop",
         "(self.out / 'flow-recorder-result.json').read_text()",
