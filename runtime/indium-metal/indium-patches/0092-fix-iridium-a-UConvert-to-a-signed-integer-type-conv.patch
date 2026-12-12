@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 12 Dec 2026 01:48:47 +0000
+Subject: [PATCH] fix(iridium): a UConvert to a signed integer type converts to
+ the unsigned type, then bitcasts
+
+What: Builder::encodeOp(UConvert, T) with T a signed integer type (scalar or vector) emits OpUConvert to the unsigned
+type of the same width, then OpBitcast to T. Builder::encodeUConvert takes the unsigned type of a signed vector too; it
+kept the signed element type before. A UConvert whose result is already unsigned is emitted as before, byte for byte.
+
+Why: SPIR-V requires an unsigned result for OpUConvert. Iridium types LLVM's signless iN as signed, so the sites that
+passed the value's own type made invalid modules ("Expected unsigned int scalar or vector type as Result Type:
+UConvert"). One is a fragment's ushort [[thread_index_in_quadgroup]], whose 32-bit lane was converted straight to short
+(RealityKit), and any later site that does the same is covered by the builder.
+
+Test: test/uconvert-signed-result (authored LLVM-C fragment, spirv-val vulkan1.3): the 16-bit lane failed at
+`OpUConvert %short` and now validates; the 32-bit lane (a bitcast) validates before and after.
+---
+ src/iridium/spirv.cpp                         | 26 +++++++-
+ test/uconvert-signed-result/README.md         | 18 ++++++
+ .../uconvert-signed-result.cpp                | 60 +++++++++++++++++++
+ 3 files changed, 101 insertions(+), 3 deletions(-)
+ create mode 100644 test/uconvert-signed-result/README.md
+ create mode 100644 test/uconvert-signed-result/uconvert-signed-result.cpp
+
+diff --git a/src/iridium/spirv.cpp b/src/iridium/spirv.cpp
+index 6c9923f..3107dc0 100644
+--- a/src/iridium/spirv.cpp
++++ b/src/iridium/spirv.cpp
+@@ -494,11 +494,23 @@ void Iridium::SPIRV::Builder::referenceGlobalVariable(ResultID id) {
+ 	}
+ };
+ 
++// The unsigned integer type (scalar, or vector of) of the same width as typeID; typeID itself when it is unsigned or not an
++// integer type. SPIR-V requires an unsigned result for UConvert ("Expected unsigned int scalar or vector type as Result Type").
++static Iridium::SPIRV::ResultID unsignedIntegerTwin(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID typeID) {
++	using namespace Iridium::SPIRV;
++	auto type = builder.reverseLookupType(typeID);
++	if (!type) return typeID;
++	if (type->backingType == Type::BackingType::Vector) {
++		auto element = unsignedIntegerTwin(builder, type->targetType);
++		return element == type->targetType ? typeID : builder.declareType(Type(Type::VectorTag {}, type->entryCount, element));
++	}
++	if (type->backingType != Type::BackingType::Integer || !type->integerIsSigned) return typeID;
++	return builder.declareType(Type(Type::IntegerTag {}, type->scalarWidth, false));
++}
++
+ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeUConvert(ResultID typeID, ResultID operand) {
+ 	auto result = reserveResultID();
+-	auto type = *reverseLookupType(typeID);
+-	type.integerIsSigned = false;
+-	typeID = declareType(type);
++	typeID = unsignedIntegerTwin(*this, typeID);   // a signed vector kept its signed elements before
+ 	auto tmp = beginInstruction(Opcode::UConvert, *_currentFunctionWriter);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(typeID);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(result);
+@@ -1291,6 +1303,14 @@ void* Iridium::SPIRV::Builder::finalize(size_t& outputSize) {
+ };
+ 
+ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeOp(Opcode opcode, ResultID resultTypeID, const std::vector<uint32_t>& operands) {
++	if (opcode == Opcode::UConvert) {
++		// a zero-extension or truncation to a signed type: UConvert to the unsigned type of the same width, then reinterpret.
++		// Callers that pass a signed result (an LLVM zext/trunc to iN maps to a signed SPIR-V integer) made invalid modules.
++		auto unsignedType = unsignedIntegerTwin(*this, resultTypeID);
++		if (unsignedType != resultTypeID) {
++			return encodeBitcast(resultTypeID, encodeOp(opcode, unsignedType, operands));
++		}
++	}
+ 	auto result = reserveResultID();
+ 	auto tmp = beginInstruction(opcode, *_currentFunctionWriter);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(resultTypeID);
+diff --git a/test/uconvert-signed-result/README.md b/test/uconvert-signed-result/README.md
+new file mode 100644
+index 0000000..eed6e9c
+--- /dev/null
++++ b/test/uconvert-signed-result/README.md
+@@ -0,0 +1,18 @@
++# UConvert to a signed result
++
++SPIR-V requires an unsigned result type for `OpUConvert`. Iridium types an LLVM `iN` as a signed SPIR-V integer, so a
++zero-extension or truncation that was emitted straight to the value's type was invalid ("Expected unsigned int scalar or
++vector type as Result Type: UConvert"). One form is a fragment's `ushort [[thread_index_in_quadgroup]]`, which was converted
++from the 32-bit lane straight to `short`. The builder now emits every such UConvert to the unsigned type of the same width,
++then `OpBitcast`s it to the signed type. A UConvert whose result is already unsigned is emitted as before, byte for byte.
++The module is authored by the fixture with LLVM-C.
++
++```sh
++c++ -std=c++17 '-DHOST_LLVM_LIBNAME="libLLVM.so.19.1"' -Iinclude -Iprivate-include \
++  test/uconvert-signed-result/uconvert-signed-result.cpp src/iridium/spirv.cpp \
++  src/iridium/dynamic-llvm.cpp -ldl -lLLVM-19 -o /tmp/ucs
++for w in 16 32; do /tmp/ucs $w /tmp/ucs-$w.spv && spirv-val --target-env vulkan1.3 /tmp/ucs-$w.spv || exit; done
++```
++
++Before: the 16-bit module fails spirv-val at `OpUConvert %short`, and the 32-bit one validates (an `OpBitcast`).
++After: both validate.
+diff --git a/test/uconvert-signed-result/uconvert-signed-result.cpp b/test/uconvert-signed-result/uconvert-signed-result.cpp
+new file mode 100644
+index 0000000..d762112
+--- /dev/null
++++ b/test/uconvert-signed-result/uconvert-signed-result.cpp
+@@ -0,0 +1,60 @@
++// A zero-extension or truncation whose result Iridium types as a signed integer (LLVM integers are signless; Iridium maps iN
++// to a signed SPIR-V integer) is an OpUConvert to the unsigned type of the same width, then an OpBitcast: SPIR-V requires an
++// unsigned result for UConvert. The fixture's form is a fragment's `ushort [[thread_index_in_quadgroup]]` (RealityKit), whose
++// 32-bit lane was converted straight to `short`. The module is authored here (LLVM-C) and checked with spirv-val.
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++#include <cstdlib>
++#include <llvm-c/BitWriter.h>
++
++int main(int argc, char** argv) try {
++	if (argc != 3 || !Iridium::DynamicLLVM::init()) return 2;
++	std::string width = argv[1];
++	if (width != "16" && width != "32") return 2;
++	auto c = LLVMContextCreate();
++	auto m = LLVMModuleCreateWithNameInContext("authored-uconvert", c);
++	auto f32 = LLVMFloatTypeInContext(c);
++	auto i32 = LLVMInt32TypeInContext(c);
++	auto lane = width == "16" ? LLVMInt16TypeInContext(c) : i32;
++	auto v4 = LLVMVectorType(f32, 4);
++	auto str = [&](const char* s) { return LLVMMDStringInContext(c, s, std::strlen(s)); };
++	auto n = [&](unsigned x) { return LLVMConstInt(i32, x, 0); };
++	auto writer = LLVMCreateBuilderInContext(c);
++	// float4 f(ushort q [[thread_index_in_quadgroup]]) [[color(0)]]: red = q
++	auto function = LLVMAddFunction(m, "authoredFragment", LLVMFunctionType(v4, &lane, 1, 0));
++	LLVMPositionBuilderAtEnd(writer, LLVMAppendBasicBlockInContext(c, function, "entry"));
++	auto x = LLVMBuildUIToFP(writer, LLVMGetParam(function, 0), f32, "x");
++	LLVMBuildRet(writer, LLVMBuildInsertElement(writer, LLVMConstNull(v4), x, n(0), "color"));
++	LLVMValueRef o0[] = {str("air.render_target"), n(0), n(0), str("air.arg_type_name"), str("float4"), str("air.arg_name"), str("c")};
++	auto output = LLVMMDNodeInContext(c, o0, 7);
++	LLVMValueRef p0[] = {n(0), str("air.thread_index_in_quadgroup"), str("air.arg_type_name"), str(width == "16" ? "ushort" : "uint"),
++	                     str("air.arg_name"), str("q")};
++	auto parameter = LLVMMDNodeInContext(c, p0, 6);
++	LLVMValueRef root[] = {function, LLVMMDNodeInContext(c, &output, 1), LLVMMDNodeInContext(c, &parameter, 1)};
++	LLVMAddNamedMetadataOperand(m, "air.fragment", LLVMMDNodeInContext(c, root, 3));
++	auto bitcode = LLVMWriteBitcodeToMemoryBuffer(m);
++	Iridium::AIR::Function translated(Iridium::AIR::Function::Type::Fragment, "authoredFragment", LLVMGetBufferStart(bitcode),
++	                                  LLVMGetBufferSize(bitcode));
++	Iridium::SPIRV::Builder b;
++	b.setVersion(1, 5);
++	b.requireCapability(Iridium::SPIRV::Capability::Shader);
++	b.setAddressingModel(Iridium::SPIRV::AddressingModel::Logical);
++	b.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++	Iridium::OutputInfo info;
++	translated.analyze(b, info);
++	size_t size;
++	void* bytes = b.finalize(size);
++	FILE* f = std::fopen(argv[2], "wb");
++	if (!f) return 3;
++	std::fwrite(bytes, 1, size, f);
++	std::fclose(f);
++	std::free(bytes);
++	LLVMDisposeMemoryBuffer(bitcode);
++	LLVMDisposeBuilder(writer);
++	LLVMDisposeModule(m);
++	LLVMContextDispose(c);
++	return 0;
++} catch (const std::exception& e) {
++	std::fprintf(stderr, "%s\n", e.what());
++	return 1;
++}
