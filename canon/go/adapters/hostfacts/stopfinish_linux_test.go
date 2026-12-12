@@ -123,6 +123,17 @@ func tdFixture(t *testing.T) *tdBox {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	// Start returns once exec has closed the status pipe, before the kernel has set the new command line: until then
+	// /proc/PID/cmdline reads empty, and the teardown lists "owned PID " where Python, slower to look, lists "owned PID sleep 60".
+	cmdline := fmt.Sprintf("/proc/%d/cmdline", sleeper.Process.Pid)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if b, _ := os.ReadFile(cmdline); string(b) == "sleep\x0060\x00" { //nolint:gosec // the test's own child's /proc entry
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never read sleep 60", cmdline)
+		}
+	}
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		t.Fatal(err)
