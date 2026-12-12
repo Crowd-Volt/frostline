@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-#define CHECK(x) do { if (!(x)) { int e = errno; printf("FAIL %s:%d %s (errno %d)\n", __FILE__, __LINE__, #x, e); fflush(stdout); return 1; } } while (0)
+#define CHECK(x) do { if (!(x)) { int e = errno; printf("ROW FAIL %s:%d %s (errno %d)\n", __FILE__, __LINE__, #x, e); fflush(stdout); return 1; } } while (0)
 
 /* longer than the pump's one-second wait and the dispatcher's start, so the next step finds the pump asleep */
 #define REST_US 2200000
@@ -25,6 +25,13 @@ static uint64_t now_ms(void)
     if (!tb.denom)
         mach_timebase_info(&tb);
     return mach_absolute_time() * tb.numer / tb.denom / 1000000;
+}
+
+/* a ROW line (the build log keeps them, also on a timeout): how far the probe got and when, in ms since main began */
+static uint64_t began_ms;
+static void mark(const char *phase)
+{
+    printf("ROW pump-wait t=%llu %s\n", (unsigned long long)(now_ms() - began_ms), phase);
 }
 
 static int open_fds(void)
@@ -142,6 +149,7 @@ static int after_rest(void)
     struct source r = { 0 }, second = { 0 }, port = { 0 }, timer = { 0 };
     CHECK(reader(&r, queue) == 0);
     CHECK(poke(&r) == 0);
+    mark("rest: first event");
     usleep(REST_US);
     uint64_t t = now_ms();
     CHECK(poke(&r) == 0);                    /* its own event ends the untimed wait */
@@ -151,6 +159,7 @@ static int after_rest(void)
     CHECK(reader(&second, queue) == 0);      /* a registration parks on the sleeping pump's gate and kicks it */
     CHECK(poke(&second) == 0);
     CHECK(now_ms() - t < 1000);
+    mark("rest: own event, registration");
 
     CHECK(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port.port) == KERN_SUCCESS);
     CHECK(mach_port_insert_right(mach_task_self(), port.port, port.port, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS);
@@ -167,6 +176,7 @@ static int after_rest(void)
     CHECK(waited(port.fired, 3000));
     CHECK(waited(timer.fired, 3000));        /* a timer ends the untimed wait */
     CHECK(now_ms() - t >= 2900 && now_ms() - t < 4000);
+    mark("rest: port, timer");
     usleep(REST_US);
     end(&r); end(&second); end(&port); end(&timer); /* the last notes are deleted while the pump sleeps */
     CHECK(ended(&r) == 0);
@@ -218,7 +228,7 @@ static int closed_without_cancel(void)
         CHECK(close(r[i].fds[0]) == 0);
     sleep(4);
     int after = threads();
-    printf("pump-wait closed-without-cancel threads %d -> %d\n", before, after);
+    printf("ROW pump-wait closed-without-cancel threads %d -> %d\n", before, after);
     CHECK(after <= before - CLOSED_QUEUES);
     for (int i = 0; i < CLOSED_QUEUES; i++) {
         end(&r[i]);
@@ -276,20 +286,26 @@ static int churned(int workers, int ms, long *rounds)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    began_ms = now_ms();
+    mark("main");
     long rounds = 0;
     CHECK(churned(4, 500, &rounds) == 0);
+    mark("first-churn");
     sleep(SETTLE_S);
     int base_threads = threads(), base_fds = open_fds();
-    printf("pump-wait baseline threads=%d fds=%d\n", base_threads, base_fds);
+    printf("ROW pump-wait baseline threads=%d fds=%d\n", base_threads, base_fds);
     CHECK(after_rest() == 0);
-    puts("pump-wait after-rest ok");
+    mark("after-rest");
     CHECK(closed_under_note() == 0);
-    puts("pump-wait closed-descriptor ok");
+    mark("closed-descriptor");
     CHECK(closed_without_cancel() == 0);
+    mark("closed-without-cancel");
     CHECK(churned(4, 4000, &rounds) == 0);
+    mark("churn");
     sleep(SETTLE_S);
+    mark("settled");
     int end_threads = threads(), end_fds = open_fds();
-    printf("pump-wait churn rounds=%ld threads=%d fds=%d\n", rounds, end_threads, end_fds);
+    printf("ROW pump-wait churn rounds=%ld threads=%d fds=%d\n", rounds, end_threads, end_fds);
     CHECK(rounds >= 40);
     /* one pump that stays is a thread and about four descriptors; the dispatcher's own late thread is one and one */
     CHECK(end_threads <= base_threads + 2);

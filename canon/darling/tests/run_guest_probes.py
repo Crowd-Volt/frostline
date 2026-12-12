@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 HELLO = HERE.parents[2] / "runtime/arm-hello/hello.py"
@@ -57,6 +58,18 @@ def print_rows(work, name):
         print(f"Darling guest probe {name}: {len(rows) - ROW_LIMIT} more rows in guest.log", flush=True)
 
 
+def print_threads(name, who, pid):
+    """Each thread's wait channel and syscall line: a guest thread in recvmsg on darlingserver's socket waits for an answer."""
+    for task in sorted(Path(f"/proc/{pid}/task").glob("*"), key=lambda path: int(path.name)):
+        parts = []
+        for field in ("wchan", "syscall"):
+            try:
+                parts.append((task / field).read_text(errors="replace").strip()[:120])
+            except OSError as error:
+                parts.append(f"<{error.strerror}>")
+        print(f"Darling guest probe {name}: {who} thread {task.name} {' | '.join(parts)}", flush=True)
+
+
 def run_probe(hello, build, runtime, work, name, extra_environment):
     print(f"Darling guest probe {name}: running", flush=True)
     work.mkdir()
@@ -89,6 +102,7 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
         })
         # Reuse the arm-hello guest layout. Give each probe its own cwd and server.
         with (work / "guest.log").open("wb") as log, (work / "guest.err").open("wb") as err:
+            started = time.monotonic()
             proc = subprocess.Popen(
                 [*hello.limits(), build["artifacts"][hello.MLDR]["path"], str(Path(prefix) / "bin/hello")],
                 env=environment, cwd=prefix, stdin=subprocess.DEVNULL, stdout=log, stderr=err,
@@ -97,18 +111,24 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
             try:
                 status = proc.wait(timeout=SLOW.get(name, 45))
             except subprocess.TimeoutExpired:
+                print_threads(name, "guest", proc.pid)
+                print_threads(name, "darlingserver", server.proc.pid)
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
                 print_rows(work, name)
+                for line in (work / "guest.err").read_text(errors="replace").splitlines()[-ROW_LIMIT // 4:]:
+                    print(f"Darling guest probe {name}: stderr {line}", flush=True)
                 server_state = "still running" if server.proc.poll() is None else f"exited {server.proc.returncode}"
-                raise RuntimeError(f"{name} timed out (darlingserver {server_state}), see {work / 'guest.log'}") from None
+                raise RuntimeError(f"{name} timed out after {time.monotonic() - started:.1f} s (darlingserver {server_state}), "
+                                   f"see {work / 'guest.log'}") from None
+            ran = time.monotonic() - started
         print_rows(work, name)
         if status or server.proc.poll() is not None:
             raise RuntimeError(f"{name} exited {status}, see {work / 'guest.log'} and {work / 'server.log'}")
         expected = EXPECT_STDERR.get(name)
         if expected and expected not in (work / "guest.err").read_text(errors="replace"):
             raise RuntimeError(f"{name} never printed {expected!r}: the case did not happen, see {work / 'guest.err'}")
-    print(f"Darling guest probe {name}: PASS", flush=True)
+    print(f"Darling guest probe {name}: PASS {ran:.1f} s", flush=True)
 
 
 def main():
