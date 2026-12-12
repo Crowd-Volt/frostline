@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 12 Dec 2026 06:24:58 +0000
+Subject: [PATCH] fix(xnu-emulation): the emulation's CMake build compiles
+ psynch_inproc.c (D345)
+
+What: src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c joins the emulation library's source list, after
+work_interval_ctl.c (the other source the series added).
+
+Why: D194 added psynch_inproc.c, and mach_traps.c and the psynch wrappers call its __psynch_inproc_* functions, but no
+CMakeLists names it. The lab core never noticed: build_canon3.py compiles a new source with its sibling csrctl.c's
+arguments (its NEWS list) and does not read CMakeLists. A build from the public tree (BOOTSTRAP-public.md section 2,
+COMPONENTS=core) then fails to link libsystem_kernel.dylib with 12 undefined ___psynch_inproc_* symbols. The lab-built
+core does not change: build_canon3.py never reads this file.
+
+Evidence: a CMake COMPONENTS=core build of the working series head (sealed tree 1e0c6814 plus every later series file,
+from GitHub and the tree only) on a lab: before, system_kernel fails to link (12 undefined ___psynch_inproc_*); after,
+system_kernel links. mldr, darlingserver, platform and pthread build in both. dyld's ___darling_vm_map_note is expected:
+canon never rebuilds dyld (build_canon3.py compile-checks emulation_dyld only).
+---
+ .../xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt    | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+index 12a2ead..e931262 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+@@ -147,6 +147,7 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/impl/misc/csops.c
+ 	src/xnu_syscall/bsd/impl/misc/csrctl.c
+ 	src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c
++	src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+ 	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
+ 	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
+ 	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+-- 
+2.43.0
+
