@@ -1,0 +1,446 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 9 Dec 2026 00:14:12 +0000
+Subject: [PATCH] perf(indium): one Vulkan pipeline per render pipeline state
+ where the topology is unrestricted
+
+What: where the device reports dynamicPrimitiveTopologyUnrestricted
+(VK_EXT_extended_dynamic_state3, a property: the extension is enabled with no
+feature), a render pipeline state makes one Vulkan pipeline and sets the
+topology with each draw, as it already did within a class. Elsewhere it keeps
+one pipeline per topology class (three). FROSTLINE_INDIUM_ONE_PIPELINE=0 asks
+for the three on any device.
+
+Why: the three pipelines compiled the same shaders three times (SPIR-V to NIR
+and NIR optimisation in lavapipe) and held three pipelines' memory per state.
+lavapipe reports the property.
+
+Evidence (lavapipe, Mesa 25.2.8, x86_64; MESA_SHADER_CACHE_DISABLE=true; the
+CPU time of the thread that makes the pipelines, median of 60 new states, two
+runs each):
+- SPIR-V strips shaders: 0.282 / 0.285 ms before, 0.095 / 0.140 ms after;
+- the triangle sample's Metal library (through Iridium): 0.551 / 0.492 ms
+  before, 0.235 / 0.116 ms after.
+llvmpipe compiles the shader variants at the first draw (about 25-30 ms of
+process CPU per new state here, both ways), which this does not change.
+test/render-topology-classes draws a point, a line and a triangle with one
+state and checks the pipeline count against the property read from Vulkan:
+3 (expected 1) before, 1 after; the drawn pixels are the same (1, 24, 218).
+
+Origin: idea from metal2vulkan (Anees Iqbal); its pipeline-cache work
+(https://github.com/x86sim/metal2vulkan/commit/a0be6d457) led to this; the
+single pipeline is our own. No code copied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/indium/device.private.hpp     |   3 +
+ src/indium/device.cpp                         |  21 +++
+ src/indium/render-pipeline.cpp                |  41 ++++--
+ test/CMakeLists.txt                           |   1 +
+ test/render-topology-classes/CMakeLists.txt   |  21 +++
+ test/render-topology-classes/blue.frag.spvasm |  22 +++
+ .../render-topology-classes.cpp               | 135 ++++++++++++++++++
+ .../shapes.vert.spvasm                        |  55 +++++++
+ 8 files changed, 285 insertions(+), 14 deletions(-)
+ create mode 100644 test/render-topology-classes/CMakeLists.txt
+ create mode 100644 test/render-topology-classes/blue.frag.spvasm
+ create mode 100644 test/render-topology-classes/render-topology-classes.cpp
+ create mode 100644 test/render-topology-classes/shapes.vert.spvasm
+
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index daf62cd..248a6ae 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -81,6 +81,7 @@ namespace Indium {
+ 		bool _rasterizationOrderAccess = false;
+ 		bool _dynamicPolygonMode = false;
+ 		uint32_t _maxVertexAttribDivisor = 1;
++		bool _dynamicTopologyUnrestricted = false;
+ 		bool _occlusionQueryPrecise = false;
+ 		std::mutex _visibilityResolveMutex;
+ 		std::shared_ptr<ComputePipelineState> _visibilityResolve;
+@@ -180,6 +181,8 @@ namespace Indium {
+ 		bool dynamicPolygonModeEnabled() const { return _dynamicPolygonMode; }
+ 		// the largest instance-rate vertex divisor (Metal's per-instance step rate); 1 without VK_EXT_vertex_attribute_divisor
+ 		uint32_t maxVertexAttribDivisor() const { return _maxVertexAttribDivisor; }
++		// vkCmdSetPrimitiveTopology may change the topology class of the bound pipeline (one pipeline per render PSO)
++		bool dynamicTopologyUnrestricted() const { return _dynamicTopologyUnrestricted; }
+ 		bool occlusionQueryPrecise() const { ensureLogicalDevice(); return _occlusionQueryPrecise; }
+ 		// the kernel of visibility-resolve.ll, made on first use
+ 		std::shared_ptr<ComputePipelineState> visibilityResolvePipeline();
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 6a31a3d..94f8cb1 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -421,6 +421,27 @@ Indium::PrivateDevice::PrivateDevice(VkPhysicalDevice physicalDevice):
+ 		}
+ 	}
+ 
++	// A render pipeline is made for one topology class, and vkCmdSetPrimitiveTopology may only pick a topology of that class,
++	// unless VK_EXT_extended_dynamic_state3 reports dynamicPrimitiveTopologyUnrestricted (a property: no feature to enable).
++	// Then one pipeline serves points, lines and triangles, instead of three that compile the same shaders.
++	if (std::any_of(extProps.begin(), extProps.end(), [](const VkExtensionProperties& prop) {
++		return strcmp(prop.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) == 0;
++	})) {
++		VkPhysicalDeviceExtendedDynamicState3PropertiesEXT state3 {};
++		state3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT;
++		VkPhysicalDeviceProperties2 properties {};
++		properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++		properties.pNext = &state3;
++		DynamicVK::vkGetPhysicalDeviceProperties2(_physicalDevice, &properties);
++		const char* one = getenv("FROSTLINE_INDIUM_ONE_PIPELINE");   // "0" = a pipeline per topology class, as before
++		if (state3.dynamicPrimitiveTopologyUnrestricted && !(one && strcmp(one, "0") == 0)) {
++			if (std::find_if(_enabledExtensions.begin(), _enabledExtensions.end(), [](const char* name) { return strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) == 0; }) == _enabledExtensions.end()) {
++				_enabledExtensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);   // once, whichever feature asks first
++			}
++			_dynamicTopologyUnrestricted = true;
++		}
++	}
++
+ 	_features = indiumFeatures;
+ };
+ 
+diff --git a/src/indium/render-pipeline.cpp b/src/indium/render-pipeline.cpp
+index 78bce79..e0bff2b 100644
+--- a/src/indium/render-pipeline.cpp
++++ b/src/indium/render-pipeline.cpp
+@@ -4,6 +4,8 @@
+ #include <indium/types.private.hpp>
+ #include <indium/dynamic-vk.hpp>
+ 
++#include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cstdio>
+ #include <stdexcept>
+@@ -67,13 +69,18 @@ Indium::PrivateRenderPipelineState::PrivateRenderPipelineState(std::shared_ptr<P
+ 	_descriptorSetLayouts.processFunction(_fragmentFunction, 1);
+ };
+ 
+-Indium::PrivateRenderPipelineState::~PrivateRenderPipelineState() {
+-	if (_pipelines[0]) {
+-		for (auto& pipeline: _pipelines) {
+-			DynamicVK::vkDestroyPipeline(_privateDevice->device(), pipeline, nullptr);
+-			pipeline = VK_NULL_HANDLE;
++// the topology classes' pipelines, each destroyed once (with an unrestricted dynamic topology all three are one pipeline)
++static void destroyPipelines(VkDevice device, std::array<VkPipeline, 3>& pipelines) {
++	for (size_t i = 0; i < pipelines.size(); ++i) {
++		if (pipelines[i] && std::find(pipelines.begin(), pipelines.begin() + i, pipelines[i]) == pipelines.begin() + i) {
++			Indium::DynamicVK::vkDestroyPipeline(device, pipelines[i], nullptr);
+ 		}
+ 	}
++	pipelines.fill(VK_NULL_HANDLE);
++}
++
++Indium::PrivateRenderPipelineState::~PrivateRenderPipelineState() {
++	destroyPipelines(_privateDevice->device(), _pipelines);
+ 
+ 	if (_pipelineLayout) {
+ 		DynamicVK::vkDestroyPipelineLayout(_privateDevice->device(), _pipelineLayout, nullptr);
+@@ -87,12 +94,7 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 		return;
+ 	}
+ 
+-	if (_pipelines[0]) {
+-		for (auto& pipeline: _pipelines) {
+-			DynamicVK::vkDestroyPipeline(_privateDevice->device(), pipeline, nullptr);
+-			pipeline = VK_NULL_HANDLE;
+-		}
+-	}
++	destroyPipelines(_privateDevice->device(), _pipelines);
+ 
+ 	if (_pipelineLayout) {
+ 		DynamicVK::vkDestroyPipelineLayout(_privateDevice->device(), _pipelineLayout, nullptr);
+@@ -322,9 +324,20 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 	pipelineCreateInfo.layout = _pipelineLayout;
+ 	pipelineCreateInfo.renderPass = compatibleRenderPass;
+ 
+-	// we can set the primitive topology dynamically, but unfortunately, we can only set it for a different topology
+-	// in the same topology class that the pipeline was created for. this means we need to create 3 pipelines
+-	// (one for each topology class) rather than 5 (one for each primitive topology).
++	// where the device allows any topology to be set dynamically, one pipeline serves all three topology classes
++	if (_privateDevice->dynamicTopologyUnrestricted()) {
++		inputAssemblyState.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++		if (DynamicVK::vkCreateGraphicsPipelines(_privateDevice->device(), VK_NULL_HANDLE, 1, &pipelineCreateInfo, nullptr, &_pipelines[0]) != VK_SUCCESS) {
++			// TODO
++			abort();
++		}
++		_pipelines[1] = _pipelines[2] = _pipelines[0];
++		return;
++	}
++
++	// otherwise we can set the primitive topology dynamically, but only to a different topology in the same topology class
++	// that the pipeline was created for. this means we need to create 3 pipelines (one for each topology class) rather
++	// than 5 (one for each primitive topology).
+ 
+ 	// first, one for points
+ 	inputAssemblyState.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 8d091c2..078c636 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -99,3 +99,4 @@ add_subdirectory(local-device-pointers)
+ add_subdirectory(call-signature-mismatch)
+ add_subdirectory(fill-mode-lines)
+ add_subdirectory(vertex-step-rates)
++add_subdirectory(render-topology-classes)
+diff --git a/test/render-topology-classes/CMakeLists.txt b/test/render-topology-classes/CMakeLists.txt
+new file mode 100644
+index 0000000..e19d323
+--- /dev/null
++++ b/test/render-topology-classes/CMakeLists.txt
+@@ -0,0 +1,21 @@
++project(indium-test-render-topology-classes)
++
++# the shaders are SPIR-V assembly: without spirv-as (SPIRV-Tools) the test is not built
++find_program(SPIRV_AS spirv-as)
++if(NOT SPIRV_AS)
++	message(STATUS "spirv-as not found: test/render-topology-classes is not built")
++	return()
++endif()
++
++add_executable(indium-test-render-topology-classes render-topology-classes.cpp)
++target_link_libraries(indium-test-render-topology-classes PRIVATE indium indium_private)
++set_target_properties(indium-test-render-topology-classes PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
++foreach(shader shapes.vert blue.frag)
++	string(REPLACE "." "_" name "${shader}")
++	add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.h"
++		COMMAND "${SPIRV_AS}" --target-env vulkan1.1 "${CMAKE_CURRENT_SOURCE_DIR}/${shader}.spvasm" -o "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv"
++		COMMAND xxd -i -n "${name}" "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv" "${CMAKE_CURRENT_BINARY_DIR}/${name}.h"
++		DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${shader}.spvasm")
++	target_sources(indium-test-render-topology-classes PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${name}.h")
++endforeach()
++target_include_directories(indium-test-render-topology-classes PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+diff --git a/test/render-topology-classes/blue.frag.spvasm b/test/render-topology-classes/blue.frag.spvasm
+new file mode 100644
+index 0000000..64bee86
+--- /dev/null
++++ b/test/render-topology-classes/blue.frag.spvasm
+@@ -0,0 +1,22 @@
++; SPIR-V
++; Copyright (C) 2026 Darling Developers
++; Fragment shader: opaque blue
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint Fragment %main "main" %color
++               OpExecutionMode %main OriginUpperLeft
++               OpDecorate %color Location 0
++       %void = OpTypeVoid
++         %fn = OpTypeFunction %void
++        %f32 = OpTypeFloat 32
++         %v4 = OpTypeVector %f32 4
++     %poutv4 = OpTypePointer Output %v4
++      %color = OpVariable %poutv4 Output
++       %zero = OpConstant %f32 0
++        %one = OpConstant %f32 1
++       %blue = OpConstantComposite %v4 %zero %zero %one %one
++       %main = OpFunction %void None %fn
++      %entry = OpLabel
++               OpStore %color %blue
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/render-topology-classes/render-topology-classes.cpp b/test/render-topology-classes/render-topology-classes.cpp
+new file mode 100644
+index 0000000..0a96e4d
+--- /dev/null
++++ b/test/render-topology-classes/render-topology-classes.cpp
+@@ -0,0 +1,135 @@
++// Copyright (C) 2026 Darling Developers
++//
++// One render pipeline state draws points, lines and triangles in one pass. Where the device reports
++// dynamicPrimitiveTopologyUnrestricted (VK_EXT_extended_dynamic_state3), Indium makes one Vulkan pipeline for the state
++// and sets the topology with each draw; elsewhere it makes one per topology class (three). The test checks the number
++// of pipelines against the property read from Vulkan, and that each draw lands: a point, a line and a triangle in
++// separate column bands of a 64x64 target. FROSTLINE_INDIUM_ONE_PIPELINE=0 asks for the three pipelines.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include <indium/indium.hpp>
++#include <indium/device.private.hpp>
++#include <indium/dynamic-vk.hpp>
++#include <indium/render-pipeline.private.hpp>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <exception>
++#include <set>
++#include <thread>
++#include <vector>
++
++#include "shapes_vert.h"
++#include "blue_frag.h"
++
++namespace {
++
++constexpr size_t size = 64;
++constexpr uint32_t blue = 0xffff0000;   // RGBA8 (0, 0, 1, 1) read as a little-endian word
++
++bool unrestrictedTopology(Indium::Device* device) {
++	auto physicalDevice = static_cast<Indium::PrivateDevice*>(device)->physicalDevice();
++	uint32_t count = 0;
++	Indium::DynamicVK::vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr);
++	std::vector<VkExtensionProperties> extensions(count);
++	Indium::DynamicVK::vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, extensions.data());
++	if (std::none_of(extensions.begin(), extensions.end(), [](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) == 0; })) {
++		return false;
++	}
++	VkPhysicalDeviceExtendedDynamicState3PropertiesEXT state3 {};
++	state3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT;
++	VkPhysicalDeviceProperties2 properties {};
++	properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++	properties.pNext = &state3;
++	Indium::DynamicVK::vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
++	return state3.dynamicPrimitiveTopologyUnrestricted;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	int failures = 0;
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		if (!device) {
++			std::printf("SKIP no device\n");
++			return 0;
++		}
++		std::printf("device: %s\n", device->name().c_str());
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([device, &keepPollingDevice]() {
++			while (keepPollingDevice) {
++				device->pollEvents(UINT64_MAX);
++			}
++		});
++		try {
++			auto queue = device->newCommandQueue();
++			Indium::LibraryReflection vertexReflection, fragmentReflection;
++			vertexReflection.functions["main"].functionType = Indium::FunctionType::Vertex;
++			fragmentReflection.functions["main"].functionType = Indium::FunctionType::Fragment;
++			Indium::RenderPipelineDescriptor pipelineDescriptor {};
++			pipelineDescriptor.vertexFunction = device->newLibrary(shapes_vert, shapes_vert_len, vertexReflection)->newFunction("main");
++			pipelineDescriptor.fragmentFunction = device->newLibrary(blue_frag, blue_frag_len, fragmentReflection)->newFunction("main");
++			Indium::RenderPipelineColorAttachmentDescriptor pipelineColor {};
++			pipelineColor.pixelFormat = Indium::PixelFormat::RGBA8Unorm;
++			pipelineDescriptor.colorAttachments.push_back(pipelineColor);
++			auto pipeline = device->newRenderPipelineState(pipelineDescriptor);
++
++			auto descriptor = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, size, size, false);
++			descriptor.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++			auto target = device->newTexture(descriptor);
++			Indium::RenderPassDescriptor pass {};
++			Indium::RenderPassColorAttachmentDescriptor attachment {};
++			attachment.texture = target;
++			attachment.loadAction = Indium::LoadAction::Clear;
++			attachment.storeAction = Indium::StoreAction::Store;
++			attachment.clearColor = Indium::ClearColor(0, 0, 0, 1);
++			pass.colorAttachments.push_back(attachment);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->renderCommandEncoder(pass);
++			encoder->setRenderPipelineState(pipeline);
++			encoder->drawPrimitives(Indium::PrimitiveType::Point, 0, 1);
++			encoder->drawPrimitives(Indium::PrimitiveType::Line, 1, 2);
++			encoder->drawPrimitives(Indium::PrimitiveType::Triangle, 3, 3);
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++
++			const char* one = std::getenv("FROSTLINE_INDIUM_ONE_PIPELINE");
++			size_t want = unrestrictedTopology(device.get()) && !(one && std::strcmp(one, "0") == 0) ? 1 : 3;
++			const auto& pipelines = std::static_pointer_cast<Indium::PrivateRenderPipelineState>(pipeline)->pipelines();
++			std::set<VkPipeline> distinct(pipelines.begin(), pipelines.end());
++			bool countOk = distinct.size() == want && !distinct.count(VK_NULL_HANDLE);
++			std::printf("%s the render pipeline state made %zu Vulkan pipeline(s), expected %zu\n", countOk ? "PASS" : "FAIL", distinct.size(), want);
++			failures += !countOk;
++
++			std::vector<uint32_t> pixels(size * size, 0);
++			target->getBytes(Indium::Region::make2D(0, 0, size, size), 0, 0, pixels.data(), size * 4, size * size * 4);
++			// column bands: the point at x 8, the line over x 20-43, the triangle over x 48-62
++			size_t bands[3] = { 0, 0, 0 };
++			for (size_t y = 0; y < size; ++y) {
++				for (size_t x = 0; x < size; ++x) {
++					if (pixels[y * size + x] == blue) {
++						bands[x < 16 ? 0 : (x < 46 ? 1 : 2)]++;
++					}
++				}
++			}
++			bool point = bands[0] >= 1 && bands[0] <= 4, line = bands[1] >= 20 && bands[1] <= 30, triangle = bands[2] > 60;
++			std::printf("%s a point, a line and a triangle from one state: %zu, %zu and %zu pixels\n", point && line && triangle ? "PASS" : "FAIL", bands[0], bands[1], bands[2]);
++			failures += !(point && line && triangle);
++		} catch (const std::exception& e) {
++			std::printf("FAIL render topology classes: %s\n", e.what());
++			failures++;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/render-topology-classes/shapes.vert.spvasm b/test/render-topology-classes/shapes.vert.spvasm
+new file mode 100644
+index 0000000..fa697ba
+--- /dev/null
++++ b/test/render-topology-classes/shapes.vert.spvasm
+@@ -0,0 +1,55 @@
++; SPIR-V
++; Copyright (C) 2026 Darling Developers
++; Vertex shader: six positions by gl_VertexIndex (a point, a line, a triangle), point size 1
++               OpCapability Shader
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint Vertex %main "main" %vid %pos %psize
++               OpDecorate %vid BuiltIn VertexIndex
++               OpDecorate %pos BuiltIn Position
++               OpDecorate %psize BuiltIn PointSize
++       %void = OpTypeVoid
++         %fn = OpTypeFunction %void
++        %f32 = OpTypeFloat 32
++        %i32 = OpTypeInt 32 1
++        %u32 = OpTypeInt 32 0
++         %v2 = OpTypeVector %f32 2
++         %v4 = OpTypeVector %f32 4
++         %u6 = OpConstant %u32 6
++        %arr = OpTypeArray %v2 %u6
++       %parr = OpTypePointer Function %arr
++        %pv2 = OpTypePointer Function %v2
++       %pini = OpTypePointer Input %i32
++     %poutv4 = OpTypePointer Output %v4
++      %poutf = OpTypePointer Output %f32
++        %vid = OpVariable %pini Input
++        %pos = OpVariable %poutv4 Output
++      %psize = OpVariable %poutf Output
++       %zero = OpConstant %f32 0
++        %one = OpConstant %f32 1
++         %px = OpConstant %f32 -0.734375
++         %ly = OpConstant %f32 0.015625
++        %lx0 = OpConstant %f32 -0.375
++        %lx1 = OpConstant %f32 0.375
++        %t03 = OpConstant %f32 0.5
++        %t09 = OpConstant %f32 0.95
++         %tm = OpConstant %f32 -0.5
++         %p0 = OpConstantComposite %v2 %px %ly
++         %l0 = OpConstantComposite %v2 %lx0 %ly
++         %l1 = OpConstantComposite %v2 %lx1 %ly
++         %t0 = OpConstantComposite %v2 %t03 %tm
++         %t1 = OpConstantComposite %v2 %t09 %tm
++         %t2 = OpConstantComposite %v2 %t09 %t03
++     %shapes = OpConstantComposite %arr %p0 %l0 %l1 %t0 %t1 %t2
++       %main = OpFunction %void None %fn
++      %entry = OpLabel
++        %var = OpVariable %parr Function %shapes
++          %i = OpLoad %i32 %vid
++          %p = OpAccessChain %pv2 %var %i
++         %xy = OpLoad %v2 %p
++          %x = OpCompositeExtract %f32 %xy 0
++          %y = OpCompositeExtract %f32 %xy 1
++        %out = OpCompositeConstruct %v4 %x %y %zero %one
++               OpStore %pos %out
++               OpStore %psize %one
++               OpReturn
++               OpFunctionEnd
+-- 
+2.43.0
+

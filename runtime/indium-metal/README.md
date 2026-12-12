@@ -85,6 +85,7 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_MSL_CACHE=DIR` | lab 3 v45: serve `newLibraryWithSource:` from flmslc's cache in DIR (a host path under `$FROSTLINE_STATE/tmp/`; `msl/README.md`) |
 | `FROSTLINE_INDIUM_MSL_WAIT_MS=N` | how long a cache miss waits for the compiler (default 20000) |
 | `FROSTLINE_INDIUM_APPLE_FAMILY=N` | also claim `MTLGPUFamilyApple1..AppleN` (default 0: Common1 only); each family asked for is logged once |
+| `FROSTLINE_INDIUM_ONE_PIPELINE=0` | a render pipeline state makes one Vulkan pipeline per topology class (three) even where the device allows any topology dynamically (Indium 0089) |
 | `FROSTLINE_INDIUM_HEAPS=0` | `newHeapWithDescriptor:` answers nil again (lab 3 v76 L3-0388 heaps off) |
 | `FROSTLINE_INDIUM_VISIBLE=0` | a visible function is answered nil again, not as a Visible function without a translation (lab 3 v76 L3-0389) |
 | `FROSTLINE_INDIUM_LIB_DUMP=DIR` | diagnostic: write every library the device is given to DIR (host path under `$FROSTLINE_STATE/tmp/`), for the host Iridium checker (lab 3 v76) |
