@@ -1,0 +1,522 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline metal-batch lane <noreply@frostline.invalid>
+Date: Mon, 7 Dec 2026 18:41:39 +0000
+Subject: [PATCH] feat(iridium): device pointers kept in a local array
+
+A local object that holds device or constant pointers is laid out as in a buffer: each pointer is its 64-bit address.
+A store of a buffer pointer into it stores the address (OpConvertPtrToU, null = 0); a load converts the address back to
+a buffer pointer to bytes that later accesses re-type. VRMKit's skinning kernel gltfDeformVertices keeps its eight
+output buffers in `device DeformedVertex *outputs[]` and writes them in a loop (alloca [8 x ptr addrspace(1)]); it was
+left out ("cannot resolve pointee of opaque pointer (addrspace 1)"), so VRMKit reported that the mesh deformation
+kernel is missing. Only modules that were refused before change. FROSTLINE_IRIDIUM_DEVICE_POINTERS=0 refuses them as
+before. Test: test/local-device-pointers.
+---
+ src/iridium/air.cpp                           |  66 +++++++++-
+ test/CMakeLists.txt                           |   1 +
+ test/local-device-pointers/CMakeLists.txt     |  26 ++++
+ test/local-device-pointers/README.md          |  19 +++
+ .../local-device-pointers.cpp                 | 123 ++++++++++++++++++
+ .../local-device-pointers.metallib            | Bin 0 -> 3581 bytes
+ .../shadersrc/local-device-pointers.ll        | 101 ++++++++++++++
+ .../shadersrc/local-device-pointers.metal     |  23 ++++
+ 8 files changed, 354 insertions(+), 5 deletions(-)
+ create mode 100644 test/local-device-pointers/CMakeLists.txt
+ create mode 100644 test/local-device-pointers/README.md
+ create mode 100644 test/local-device-pointers/local-device-pointers.cpp
+ create mode 100644 test/local-device-pointers/local-device-pointers.metallib
+ create mode 100644 test/local-device-pointers/shadersrc/local-device-pointers.ll
+ create mode 100644 test/local-device-pointers/shadersrc/local-device-pointers.metal
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index bd89a65..13440fa 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -6272,6 +6272,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						throw ImpossibleResultID("alloca of a dynamic or multiple-element size");
+ 					}
+ 					LayoutFreeScope layoutFree(true);
++					// metal-batch-7 (Iridium 0083): a device or constant pointer kept in a local object is its 64-bit address,
++					// as in a buffer's layout (VRMKit's gltfDeformVertices: `device T* outputs[] = { out0, ..., out7 }` is
++					// `alloca [8 x ptr addrspace(1)]`, indexed by a loop counter); the LLVMStore and LLVMLoad cases convert
++					AggregateScope pointerSlots;
+ 					auto valueType = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMGetAllocatedType(inst));
+ 					auto pointerType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Function, valueType, 8));
+ 					auto resID = builder.addFunctionVariable(pointerType);
+@@ -6317,18 +6321,33 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						}
+ 						auto op = llvmValueToResultID(builder, ptr);
+ 						auto maybeOpType = builder.reverseLookupType(builder.lookupResultType(op));
+-						if (!maybeOpType || maybeOpType->backingType != SPIRV::Type::BackingType::Pointer ||
+-							maybeOpType->pointerStorageClass != SPIRV::StorageClass::PhysicalStorageBuffer) {
+-							throw ImpossibleResultID("load of a pointer from memory that is not a buffer");
++						if (!maybeOpType || maybeOpType->backingType != SPIRV::Type::BackingType::Pointer) {
++							throw ImpossibleResultID("load of a pointer through a value that is not a pointer");
+ 						}
+ 						auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, true));
++						auto storage = maybeOpType->pointerStorageClass;
++						if (storage == SPIRV::StorageClass::Function || storage == SPIRV::StorageClass::Private) {
++							// metal-batch-7 (Iridium 0083): a slot of a local object holds the address (see LLVMAlloca); a logical
++							// pointer cannot be re-typed, so reach the 64-bit slot through the object's first member if needed
++							auto slotPtr = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, storage, u64, 8));
++							if (maybeOpType->targetType != u64) {
++								std::vector<SPIRV::ResultID> path;
++								if (!firstMemberPath(builder, maybeOpType->targetType, u64, path)) {
++									throw ImpossibleResultID("load of a pointer from a local object whose slot is not a 64-bit address");
++								}
++								op = builder.encodeAccessChain(slotPtr, op, path);
++								builder.setResultType(op, slotPtr);
++							}
++						} else if (storage != SPIRV::StorageClass::PhysicalStorageBuffer) {
++							throw ImpossibleResultID("load of a pointer from memory that is not a buffer or a local object");
++						}
+ 						auto u64Ptr = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, u64, 8));
+-						if (builder.lookupResultType(op) != u64Ptr) {
++						if (storage == SPIRV::StorageClass::PhysicalStorageBuffer && builder.lookupResultType(op) != u64Ptr) {
+ 							auto casted = builder.encodeBitcast(u64Ptr, op);
+ 							builder.setResultType(casted, u64Ptr);
+ 							op = casted;
+ 						}
+-						auto bits = builder.encodeLoad(u64, op, alignment ? alignment : 8);
++						auto bits = builder.encodeLoad(u64, op, storage == SPIRV::StorageClass::PhysicalStorageBuffer ? (alignment ? alignment : 8) : 0);
+ 						builder.setResultType(bits, u64);
+ 						auto i8 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 8, true));
+ 						auto bytePtr = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, i8, 8));
+@@ -6525,6 +6544,43 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto alignment = DynamicLLVM::LLVMGetAlignment(inst);
+ 					auto llval = DynamicLLVM::LLVMGetOperand(inst, 0);
+ 					auto llptr = DynamicLLVM::LLVMGetOperand(inst, 1);
++					// metal-batch-7 (Iridium 0083): a device or constant pointer stored into a local object (see LLVMAlloca) is
++					// its 64-bit address (null = 0); a pointer stored anywhere else is still refused below
++					if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(llval)) == LLVMPointerTypeKind && devicePointersEnabled()) {
++						auto space = DynamicLLVM::LLVMGetPointerAddressSpace(DynamicLLVM::LLVMTypeOf(llval));
++						auto slot = llvmValueToResultID(builder, llptr);
++						auto slotType = builder.reverseLookupType(builder.lookupResultType(slot));
++						if ((space == 1 || space == 2) && slotType && slotType->backingType == SPIRV::Type::BackingType::Pointer &&
++							(slotType->pointerStorageClass == SPIRV::StorageClass::Function || slotType->pointerStorageClass == SPIRV::StorageClass::Private)) {
++							auto i64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, true));
++							SPIRV::ResultID bits;
++							if (DynamicLLVM::LLVMIsConstant(llval) && DynamicLLVM::LLVMIsNull(llval)) {
++								bits = builder.declareConstantScalar<int64_t>(0);
++							} else {
++								auto value = llvmValueToResultID(builder, llval);
++								auto valueType = builder.reverseLookupType(builder.lookupResultType(value));
++								if (!valueType || valueType->backingType != SPIRV::Type::BackingType::Pointer || valueType->pointerStorageClass != SPIRV::StorageClass::PhysicalStorageBuffer) {
++									throw ImpossibleResultID("store of a pointer that is not a buffer address into a local object");
++								}
++								auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
++								auto raw = builder.encodeOp(static_cast<SPIRV::Opcode>(117) /* OpConvertPtrToU */, u64, { value });
++								builder.setResultType(raw, u64);
++								bits = builder.encodeBitcast(i64, raw);
++								builder.setResultType(bits, i64);
++							}
++							if (slotType->targetType != i64) {
++								std::vector<SPIRV::ResultID> path;
++								if (!firstMemberPath(builder, slotType->targetType, i64, path)) {
++									throw ImpossibleResultID("store of a pointer into a local object whose slot is not a 64-bit address");
++								}
++								auto slotPtr = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, slotType->pointerStorageClass, i64, 8));
++								slot = builder.encodeAccessChain(slotPtr, slot, path);
++								builder.setResultType(slot, slotPtr);
++							}
++							builder.encodeStore(slot, bits, 0);
++							break;
++						}
++					}
+ 					auto val = llvmValueToResultID(builder, llval);
+ 					auto ptr = llvmValueToResultID(builder, llptr);
+ 
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 11205aa..ccb2df0 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -94,3 +94,4 @@ target_include_directories(indium-test-device-order PRIVATE "${INDIUM_ROOT}/incl
+ set_target_properties(indium-test-device-order PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+ add_test(NAME device-order COMMAND indium-test-device-order)
+ add_subdirectory(texture-usage)
++add_subdirectory(local-device-pointers)
+diff --git a/test/local-device-pointers/CMakeLists.txt b/test/local-device-pointers/CMakeLists.txt
+new file mode 100644
+index 0000000..ecefb53
+--- /dev/null
++++ b/test/local-device-pointers/CMakeLists.txt
+@@ -0,0 +1,26 @@
++project(indium-test-local-device-pointers)
++
++add_executable(indium-test-local-device-pointers local-device-pointers.cpp)
++
++add_custom_command(
++	OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/local-device-pointers.h"
++	COMMAND xxd -i -n "local_device_pointers" "${CMAKE_CURRENT_SOURCE_DIR}/local-device-pointers.metallib" "${CMAKE_CURRENT_BINARY_DIR}/local-device-pointers.h"
++	DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/local-device-pointers.metallib"
++)
++target_sources(indium-test-local-device-pointers PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/local-device-pointers.h")
++
++target_include_directories(indium-test-local-device-pointers PRIVATE
++	"${CMAKE_CURRENT_BINARY_DIR}"
++)
++
++target_link_libraries(indium-test-local-device-pointers PRIVATE
++	indium_kit
++	indium_private
++)
++
++set_target_properties(indium-test-local-device-pointers
++	PROPERTIES
++		CXX_STANDARD 17
++		CXX_STANDARD_REQUIRED ON
++		CXX_EXTENSIONS OFF
++)
+diff --git a/test/local-device-pointers/README.md b/test/local-device-pointers/README.md
+new file mode 100644
+index 0000000..af71789
+--- /dev/null
++++ b/test/local-device-pointers/README.md
+@@ -0,0 +1,19 @@
++# local-device-pointers
++
++A compute kernel that keeps its buffer arguments in a local array of device pointers and writes through the array with a
++loop counter, the shape of VRMKit's `gltfDeformVertices` (`device DeformedVertex *outputs[] = { out0, ..., out7 }`). The
++array cannot be split into SSA values (the index is dynamic), so the AIR keeps `alloca [4 x ptr addrspace(1)]`, four
++`store ptr addrspace(1)` into it and a `load ptr addrspace(1)` from `outputs[i]`.
++
++Iridium lays such a local object out as in a buffer: each device pointer is its 64-bit address. A store converts the
++buffer pointer to its address (`OpConvertPtrToU`), a load converts the address back to a buffer pointer to bytes
++(`OpConvertUToPtr`) that later accesses re-type. Before, the kernel was left out ("cannot resolve pointee of opaque
++pointer (addrspace 1)").
++
++The test dispatches 64 threads with `outputCount` 3 and checks that buffers 0-2 hold `id * 16 + i + 1` and buffer 3
++keeps its fill; the negative control runs `outputCount` 4 and requires buffer 3 to follow.
++
++## Provenance of the .metallib
++
++Compiled from `shadersrc/local-device-pointers.metal` by Frostline's `flmslc.py compile` (runtime/indium-metal/msl, the
++layer's run-time MSL compiler: upstream clang 19 + its own prelude); `shadersrc/local-device-pointers.ll` is its AIR.
+diff --git a/test/local-device-pointers/local-device-pointers.cpp b/test/local-device-pointers/local-device-pointers.cpp
+new file mode 100644
+index 0000000..a492f8a
+--- /dev/null
++++ b/test/local-device-pointers/local-device-pointers.cpp
+@@ -0,0 +1,123 @@
++#include "local-device-pointers.h"
++
++#include <indium/indium.hpp>
++
++#include <cstdint>
++#include <cstring>
++#include <iostream>
++#include <thread>
++#include <vector>
++
++#ifndef ENABLE_VALIDATION
++	#define ENABLE_VALIDATION (!!getenv("INDIUM_TEST_VALIDATION"))
++#endif
++
++// shadersrc/local-device-pointers.metal keeps its four output buffers in a local array of device pointers and writes
++// outputs[i][id] = id * 16 + i + 1 for i < outputCount. Iridium stores each pointer's address in the local array and loads
++// it back as a buffer pointer; before, the kernel was left out ("cannot resolve pointee of opaque pointer").
++static constexpr uint32_t vertexCount = 64;
++static constexpr uint32_t outputs = 4;
++static constexpr uint32_t poison = 0xA5A5A5A5u;
++
++struct Uniforms {
++	uint32_t outputCount;
++	uint32_t vertexCount;
++};
++
++static std::vector<std::vector<uint32_t>> scatter(Indium::Device* device, uint32_t outputCount) {
++	std::vector<uint32_t> fill(vertexCount, poison);
++	std::vector<std::shared_ptr<Indium::Buffer>> buffers;
++	for (uint32_t i = 0; i < outputs; ++i) {
++		buffers.push_back(device->newBuffer(fill.data(), fill.size() * sizeof(uint32_t), Indium::ResourceOptions::StorageModeShared));
++	}
++	Uniforms uniforms { outputCount, vertexCount };
++	auto uniformBuffer = device->newBuffer(&uniforms, sizeof(uniforms), Indium::ResourceOptions::StorageModeShared);
++
++	auto lib = device->newLibrary(local_device_pointers, local_device_pointers_len);
++	auto function = lib->newFunction("scatter_outputs");
++	if (!function) {
++		std::cerr << "Translate ERROR: scatter_outputs was left out of the library" << std::endl;
++		return {};
++	}
++	auto pso = device->newComputePipelineState(function);
++	auto commandQueue = device->newCommandQueue();
++	auto cmdbuf = commandQueue->commandBuffer();
++	auto encoder = cmdbuf->computeCommandEncoder();
++	encoder->setComputePipelineState(pso);
++	for (uint32_t i = 0; i < outputs; ++i) {
++		encoder->setBuffer(buffers[i], 0, i);
++	}
++	encoder->setBuffer(uniformBuffer, 0, outputs);
++	encoder->dispatchThreads(Indium::Size { vertexCount, 1, 1 }, Indium::Size { 16, 1, 1 });
++	encoder->endEncoding();
++	cmdbuf->commit();
++	cmdbuf->waitUntilCompleted();
++
++	std::vector<std::vector<uint32_t>> result;
++	for (auto& buffer : buffers) {
++		std::vector<uint32_t> values(vertexCount);
++		std::memcpy(values.data(), buffer->contents(), values.size() * sizeof(uint32_t));
++		result.push_back(values);
++	}
++	return result;
++}
++
++// the number of elements that differ from what the kernel should leave with outputCount
++static size_t wrongElements(const std::vector<std::vector<uint32_t>>& result, uint32_t outputCount) {
++	size_t bad = 0;
++	for (uint32_t i = 0; i < outputs; ++i) {
++		for (uint32_t id = 0; id < vertexCount; ++id) {
++			uint32_t want = i < outputCount ? id * 16 + i + 1 : poison;
++			if (result[i][id] != want) {
++				++bad;
++			}
++		}
++	}
++	return bad;
++}
++
++int main(int argc, char** argv) {
++	Indium::init(nullptr, 0, ENABLE_VALIDATION);
++
++	bool ok = true;
++
++	{
++		auto device = Indium::createSystemDefaultDevice();
++
++		bool keepPollingDevice = true;
++		std::thread devicePollingThread([device, &keepPollingDevice]() {
++			while (keepPollingDevice) {
++				device->pollEvents(UINT64_MAX);
++			}
++		});
++
++		auto three = scatter(device.get(), 3);
++		if (three.empty()) {
++			ok = false;
++		} else {
++			auto bad = wrongElements(three, 3);
++			std::cout << "outputCount 3: " << bad << " of " << outputs * vertexCount << " elements wrong (buffer 3 must stay untouched)" << std::endl;
++			if (bad != 0) {
++				std::cerr << "Store ERROR: the writes through the local pointer array did not land in their buffers" << std::endl;
++				ok = false;
++			}
++
++			// negative control: one more output reaches the fourth buffer, so the readback follows the loop count
++			auto four = scatter(device.get(), 4);
++			auto badFour = four.empty() ? outputs * vertexCount : wrongElements(four, 4);
++			std::cout << "Negative control, outputCount 4: " << badFour << " elements wrong" << std::endl;
++			if (badFour != 0 || four[3] == three[3]) {
++				std::cerr << "Control ERROR: the fourth buffer does not follow outputCount" << std::endl;
++				ok = false;
++			}
++		}
++
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++
++	Indium::finit();
++
++	return ok ? 0 : 1;
++}
+diff --git a/test/local-device-pointers/local-device-pointers.metallib b/test/local-device-pointers/local-device-pointers.metallib
+new file mode 100644
+index 0000000000000000000000000000000000000000..87dd010b69453e3c2ff0b5ef67dda1ef9bcadfb4
+GIT binary patch
+literal 3581
+zcmZ`64NzM}dP729fbd>u(T0-5mr`qNfeQg?(!iM?ig=|pv^Y|&LmrTnC?t<0P(aU1
+zNJ{XGnp#HbsW-v)?sUd;(q66Y*tsDDE7G*m>N(uWF`=cky`e4D+Ud-xci#r$wK})+
+zzWw(5cK7?){r1~^o9k;091jPjA>_?O6#70JB}>C1LXR%tKQG}F`hT=(X+8%A)&XqM
+zZ{8?Eu4cyVwm2Idoo=?%?Lzh2O&dYy=BjOv3s7pxBh}UQ;*|WK;f-6W>Ssn)WZ{ln
+z03|5;4-|uOWaa^2qyw)>s9gQ4?SHlY^WX0`X4QFWu@Q11Lbt%XtTZ`x66FC9-hw^)
+zao)pxkxKIl$1l7$U63c^z0l+lZA>$~l4bCVRJm$_cvGgzFi^ve$qTBM1%e{|D`_p`
+zf`hrVv3h|1grhR}8^}=3s;ba%-&<*UG2-N1d4^!{UXgTzdmN$XX@o?eYn7EJI%Md}
+z$k__jo{mvdO=iZLsuSr3!y3WLm7Jjhv|HsLY0)dU)A1aSUeh=5b{kD+w7!J)6$t(a
+ziwH|Xft>u`C$PIjA{RY~en275F9mJPlup1IA@T?G=+*4(>$snrAdm$82Gw|rf>Hi{
+zg(v-OgdPSN*!SiAI`JAo6=!*bts#0M+zqWh)<blg1I|`ommtv59q1VesKea#9{7CO
+zAJmcUi0U;H?l94%BXDDqe_2HIdhpjCBD=!`{*uhDFwtQqdPPJRkV?WCCR{Yp3k@Le
+zlyLFR-ivqk-UJD^iMmN+?LUgTdFR}lI&8p?w%z=Rs8CWAjmLCAJ;?{*PB8wqy4_55
+zgs`<v6CR9f7)BGF;LB|_4C{nhVd8&vQW~2yuLBWI9TtnpN&eNO3Xle7uawu4%geu<
+zu^;^G>bIfH2%k>w1Z)PBEb-RupCg_wN#M%NF|K`}n?#5Q1dd)96Plt;gN+E$S-ec3
+zRk9&bUQTT&n6c)e6FlP~m6)Tr@bWT+->K;9Q|xY{^Ee7T`ylN3CxA-@9?96O#G1>g
+z95AZ=v7o_2^mG%hp$_3iL|qY)H#}si&>$O)N>2|<tjhG{FkgP0TRCp5400>u-9a}?
+zJR=}_Y62`v^s?Np?f^>%^5Qw<e2AP?Qg$VEet}#tk)@(B>5N=5C6|seGOO}=?Qx%W
+z(x^GitvK$h@N>2Ch1@PP@k}eRz7;}_Snmn2p#W<px)em$t#lB(%M)mXI1~q*LxG+l
+zZ{gJi@@j(oc7&W)a+}77C3C})c(R^mBolJUm{&T%@V^KdHRDFjP_jN6Qx6)|16=K3
+z>=&T)yFTsbTx}#K{MZ&?8v;(&=WfLT?-mE#;XvN$ZPZmneQhG=LgaZJHA|E8;03La
+zPDf><df8dIWZEm6PDtivrT^l{tl~O##JJ%NpEhn<z2t~Fu&bNs9;&Oo5u)%4$exl-
+zFp^7h=}c7m97l!?mP;2He*JErIv&$TjFqq;-;Gwx8MOmI#)2PZf~SF9V2^<4RS?c0
+z?~d~#a(;xoU?RU!7DUhLWplGDre>uxU_ectHsY&1?92DZ)Ip;r9;-MS)r`l$$BKB(
+z;SK=-R&~GvHU#p%JVDNzsVfQo0!>{|QWt3IrirwR$n#1P$Zrz-%L#JMMBY*soSSDP
+zqh9IM?2380^rBokCYQnvUXtHqrQg&ZH&!0yY6g9pc*AkneQ>rH?5qjwVgq?6zap<G
+zso4a1Sw~$CgO(VF>w232UmAxXRPYMBCt)kSe!V6UgQcs4or>$m!qSOhX+kfXiAt=i
+zo0a4&-d_rYTu>V2zD_aWstGiP1J8P3?!iG$MKD$|7*kIgH$XVWVa0?s^1BR-3`{*8
+zm2UOsT5ESI$!j!qEy2HLqHbVO<b?$PB2CRsg0uT|zOGiHM-a%{vNCMc__;U~BQY(A
+zJ;1FT<Ra8VBXk_jic?lY8wZ4W8BSFVUEmGw*>k2UEK;;ol&B0Zh2;AO>fTAShs%CD
+zS9RvD9HCysd%sX{C?g#`+SF-xchb#mjD08FWpTP}4m(|<DK054p%o>a$=;IZRAt4=
+zvSQW!yP8`WXQRv3Yq2_+c1scKu-V~qWNgmjrcSGMvDM~)D-*;t+UzZsZrtazFfEO{
+zoHn-wQ%p;X)8cY9x>%-pk>T9g=<Z=HNx{hxDF)MK+iCwf+YY)rL33&>rr~~80+ax#
+z07`M6%kAuJb}!1d*{u%X!yRsPfXm>j+tQtEK5DmF9nN-F=Mu&<-K|NRS%=HE<VxdC
+zr>(`-vf1Kh+F-r;4NyT*_L+qR0)9!KIk!O24@d%(s?WT-K;VHsMS<W1P|8xlzH(p0
+zR?3SCx%atCg)<AMP#oE+hC5C~<xifyKkKtN>ZppQsPl33>#FN1>YF&SRP9Mo+*9G!
+zH;>dj`KO}Kgj*lVmF|?>vyA`niep|w$=`(i;)aRQ9i`%@BK)>Vz5@}ZLUV}Up^PoO
+z=q=}ZEx+rMjC4poUi`K<(R@+G2p7I}VZSVqCJlRoyfunHtUs#yprrgYfE6FAjvYI^
+z{)4){lA6oe@5S4Lrz}G1(~sV(wHIGG)jsGEI(vQVT=~teeZEb5T?g0geSOn2uKat&
+zzWS-D`G4#<J3cXesXAkVE+{Ymu>7?n>kn->qFPaUB=VPIb-YrwuYUCG+>S3M=B6j6
+zsx!{fuSLo<KdMaA)T}Mse0q0L{K~t<^Y6}|Oer<PE%OfC5k;{6S(#1+<X)n;fgOVL
+zj*qHlGS+uda$-39k{(|TaMl)c+TCU6&E!`mNR`waPMFkJCh|ta<0X0&$xPlIfGmXb
+zSOfb;OnsQ6J>aVxjHNvdmx5$^Rx(XX<``UG^2$aT$>gwPd@=bjQ4Vzj4lJBs51BQv
+zm;};4Rl|{=g2Wz!6r_cW2lvr9SBqoj3_Py*fQfj;0iX5_Nch~!u&)A=e<+4;PKHLv
+z4R|@Px)8s^@cU<VdL5k(=l!}8p+cZnJv1JwTRD!G0G(Q>cmcm58y~OVrcOmO91lmk
+z-NriH7Q36q=XRT|oo%zw#&zrHdV^li*n8-u^V`<e)n44@aInSgoh~=)bnL_j6!Z`8
+zqXnlkhp8=$(L?0-YZrW#Q_896J@e82w@4jB>AY0Aa2RDi8)3$M4^H{AV~XIYtW9j-
+z<lZ#LP-Zwn<fm0)8%uMZXF`3Cq&E+boM4UYK(x?k;>Gy9Ga}C;>F31dbYDMuc5Uv*
+z5l&7SFR?AE?#~_w%TZICa6L~Vj;n+Q_QftSn;&|4tdLW($t0{7hv~AhY|a6C_T=oD
+zw9J89wSpkSU8UfoY?TL%!bAZlFRl_9BeS~2_v~XM-~Z;I^6b}}(v+L4ZfHNhVcI*l
+ze1+=oew3(|qhlKdo^~ot_qrcV^X2H<?7|<;si_Y6-j^jhec3iY2XRUe!v6?Q@a2Nt
+zMaG=q=&Q4WYUX5!w?ATO=&PGjDLMDI<weZ7M}&`?GN0fV)4Pj&_g!Cn4I$J)BLrKB
+zRHSH?Kdm2cS+ZE*oxcuR%eaGPJQk190N@y@1;D(ebd$umKMa7&g8*<8&|?4@0Cxl6
+z5>D2O6&{}|seX*{qgw#MgxmPPB!yG_wZOyg_Y}r_v>F&to&=lo0fWs6OfQCz&1!Mm
+z+AWZH8K=9LRo=<9*js@2lOL+Zy9RP@d07#|LVy;vGtCZHcL`iM#Yq80Z8rPUSjX+<
+Ezd^N?YybcN
+
+literal 0
+HcmV?d00001
+
+diff --git a/test/local-device-pointers/shadersrc/local-device-pointers.ll b/test/local-device-pointers/shadersrc/local-device-pointers.ll
+new file mode 100644
+index 0000000..68b174b
+--- /dev/null
++++ b/test/local-device-pointers/shadersrc/local-device-pointers.ll
+@@ -0,0 +1,101 @@
++; ModuleID = '/home/user/s/mb7/ldp/linked.ll'
++source_filename = "llvm-link"
++target datalayout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1"
++target triple = "spir64"
++
++; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
++declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture) #0
++
++; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
++declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture) #0
++
++; Function Attrs: nofree norecurse nosync nounwind memory(write, argmem: readwrite, inaccessiblemem: none)
++define void @scatter_outputs(ptr addrspace(1) %a0, ptr addrspace(1) %a1, ptr addrspace(1) %a2, ptr addrspace(1) %a3, ptr addrspace(2) nocapture readonly %a4, i32 %a5) local_unnamed_addr #1 {
++entry:
++  %0 = alloca [4 x ptr addrspace(1)], align 8
++  %1 = getelementptr inbounds i8, ptr addrspace(2) %a4, i64 4
++  %2 = load i32, ptr addrspace(2) %1, align 4, !tbaa !17
++  %3 = icmp ugt i32 %2, %a5
++  br i1 %3, label %4, label %__flmsl_scatter_outputs.exit
++
++4:                                                ; preds = %entry
++  call void @llvm.lifetime.start.p0(i64 32, ptr nonnull %0) #2
++  store ptr addrspace(1) %a0, ptr %0, align 8, !tbaa !22
++  %5 = getelementptr inbounds i8, ptr %0, i64 8
++  store ptr addrspace(1) %a1, ptr %5, align 8, !tbaa !22
++  %6 = getelementptr inbounds i8, ptr %0, i64 16
++  store ptr addrspace(1) %a2, ptr %6, align 8, !tbaa !22
++  %7 = getelementptr inbounds i8, ptr %0, i64 24
++  store ptr addrspace(1) %a3, ptr %7, align 8, !tbaa !22
++  %8 = load i32, ptr addrspace(2) %a4, align 4, !tbaa !24
++  %9 = icmp eq i32 %8, 0
++  br i1 %9, label %.loopexit.i, label %10
++
++10:                                               ; preds = %4
++  %11 = shl i32 %a5, 4
++  %12 = or disjoint i32 %11, 1
++  %13 = zext i32 %a5 to i64
++  br label %14
++
++.loopexit.i:                                      ; preds = %14, %4
++  call void @llvm.lifetime.end.p0(i64 32, ptr nonnull %0) #2
++  br label %__flmsl_scatter_outputs.exit
++
++14:                                               ; preds = %14, %10
++  %15 = phi i32 [ 0, %10 ], [ %21, %14 ]
++  %16 = add i32 %12, %15
++  %17 = zext i32 %15 to i64
++  %18 = getelementptr inbounds [4 x ptr addrspace(1)], ptr %0, i64 0, i64 %17
++  %19 = load ptr addrspace(1), ptr %18, align 8, !tbaa !22
++  %20 = getelementptr inbounds i32, ptr addrspace(1) %19, i64 %13
++  store i32 %16, ptr addrspace(1) %20, align 4, !tbaa !25
++  %21 = add nuw i32 %15, 1
++  %22 = load i32, ptr addrspace(2) %a4, align 4, !tbaa !24
++  %23 = icmp ult i32 %21, %22
++  br i1 %23, label %14, label %.loopexit.i, !llvm.loop !26
++
++__flmsl_scatter_outputs.exit:                     ; preds = %entry, %.loopexit.i
++  ret void
++}
++
++attributes #0 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
++attributes #1 = { nofree norecurse nosync nounwind memory(write, argmem: readwrite, inaccessiblemem: none) }
++attributes #2 = { nounwind }
++
++!opencl.ocl.version = !{!0}
++!opencl.cxx.version = !{!1}
++!opencl.spir.version = !{!0}
++!llvm.ident = !{!2}
++!llvm.module.flags = !{!3, !4}
++!air.kernel = !{!5}
++!air.version = !{!15}
++!air.language_version = !{!16}
++
++!0 = !{i32 3, i32 0}
++!1 = !{i32 2021, i32 0}
++!2 = !{!"Ubuntu clang version 19.1.1 (1ubuntu1~24.04.2)"}
++!3 = !{i32 1, !"wchar_size", i32 4}
++!4 = !{i32 7, !"frame-pointer", i32 2}
++!5 = !{ptr @scatter_outputs, !6, !7}
++!6 = !{}
++!7 = !{!8, !9, !10, !11, !12, !14}
++!8 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out0"}
++!9 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out1"}
++!10 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out2"}
++!11 = !{i32 3, !"air.buffer", !"air.location_index", i32 3, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out3"}
++!12 = !{i32 4, !"air.buffer", !"air.location_index", i32 4, i32 1, !"air.read_write", !"air.address_space", i32 2, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 4, !"air.struct_type_info", !13, !"air.arg_type_name", !"Uniforms", !"air.arg_name", !"uniforms"}
++!13 = !{i32 0, i32 4, i32 0, !"uint", !"outputCount", i32 4, i32 4, i32 0, !"uint", !"vertexCount"}
++!14 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++!15 = !{i32 2, i32 6, i32 0}
++!16 = !{!"Metal", i32 3, i32 0, i32 0}
++!17 = !{!18, !19, i64 4}
++!18 = !{!"_ZTS8Uniforms", !19, i64 0, !19, i64 4}
++!19 = !{!"int", !20, i64 0}
++!20 = !{!"omnipotent char", !21, i64 0}
++!21 = !{!"Simple C++ TBAA"}
++!22 = !{!23, !23, i64 0}
++!23 = !{!"any pointer", !20, i64 0}
++!24 = !{!18, !19, i64 0}
++!25 = !{!19, !19, i64 0}
++!26 = distinct !{!26, !27}
++!27 = !{!"llvm.loop.mustprogress"}
+diff --git a/test/local-device-pointers/shadersrc/local-device-pointers.metal b/test/local-device-pointers/shadersrc/local-device-pointers.metal
+new file mode 100644
+index 0000000..d951405
+--- /dev/null
++++ b/test/local-device-pointers/shadersrc/local-device-pointers.metal
+@@ -0,0 +1,23 @@
++#include <metal_stdlib>
++using namespace metal;
++
++struct Uniforms {
++    uint outputCount;
++    uint vertexCount;
++};
++
++// The shape of VRMKit's gltfDeformVertices: buffer arguments kept in a local array of device pointers and written through
++// a loop counter, so the array stays a local object (alloca [4 x ptr addrspace(1)]) that holds pointers.
++kernel void scatter_outputs(device uint *out0 [[buffer(0)]],
++                            device uint *out1 [[buffer(1)]],
++                            device uint *out2 [[buffer(2)]],
++                            device uint *out3 [[buffer(3)]],
++                            constant Uniforms &uniforms [[buffer(4)]],
++                            uint id [[thread_position_in_grid]])
++{
++    if (id >= uniforms.vertexCount) return;
++    device uint *outputs[] = { out0, out1, out2, out3 };
++    for (uint i = 0; i < uniforms.outputCount; i++) {
++        outputs[i][id] = id * 16 + i + 1;
++    }
++}
