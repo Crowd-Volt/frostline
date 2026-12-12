@@ -150,7 +150,10 @@ def stage_app(
     ).hexdigest() == digest:
         remember(d, digest)
         return d, digest, receipt
-    tmp = staging / f".stage-{os.getpid()}"
+    import frostline_sessions as SS
+
+    # named by pid and pidfs inode: frostline_core.rmtree_staged judges a stager live by a pidfd, never by /proc (#2134 B')
+    tmp = staging / f".stage-{os.getpid()}-{SS.pidfs_inode(os.getpid()) or 0}"
     if tmp.exists():
         remove(tmp)
     (tmp / "expanded").mkdir(parents=True)

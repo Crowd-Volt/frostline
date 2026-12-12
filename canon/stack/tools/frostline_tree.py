@@ -5,6 +5,7 @@ The runner receives its view-mount channel on stdin, before starting guests.
 import array
 import contextlib
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -26,13 +27,31 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from frostline_ctrl_sock import directory_fd
-
 LIMIT = 128 * 1024
 MAX_JSON_DEPTH = 8
 PR_SET_DUMPABLE = 4
 PR_SET_NO_NEW_PRIVS = 38
 HANDOFF_LIMIT = 1 << 20
+
+
+@contextlib.contextmanager
+def directory_fd(path: str | os.PathLike[str]) -> Generator[int, None, None]:
+    """Anchor an absolute directory without resolving any symlink component."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("expected an absolute directory")
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
 HANDOFF_SEALS = fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
 TOOLS = Path(__file__).resolve().parent
 TEST_ENV = (
@@ -266,25 +285,112 @@ def only_the_tree_operation(argv: list[str]) -> None:
         raise ValueError("the supervisor starts only the launcher's tree operation")
 
 
-def from_a_device(conn: socket.socket) -> bool:
-    """whether the peer is a process of a device tree, by the mask every tree has over /run/user/UID (REVIEW-2137 F1: the
-    tree's mount namespace hides the listener; this refuses a device's request should it reach it all the same)"""
-    peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-    pid, uid, _ = struct.unpack("3i", peer)
-    try:
-        mounts = Path(f"/proc/{pid}/mountinfo").read_text()
-    except OSError:
-        return True
-    return uid != os.getuid() or any(
-        line.split()[4] == f"/run/user/{uid}" and " - tmpfs frostline-nsguard " in line
-        for line in mounts.splitlines()
+# The listener admits only the account's core (DESIGN v2, sec-hardening-14 section 6). Its callers are the core's own Python
+# steps (`_test-step headless|spawn` -> frostline_exec.in_launch_tree -> headless), which run in frostline-core.service's
+# cgroup, as the account, and non-dumpable: under hidepid=invisible even the account cannot read their /proc entries, so
+# the peer is pinned by the pidfd the kernel hands the listener and judged by what the kernel says of that pidfd.
+# The numbers are those of the generic socket and ioctl encodings, which arm64 (and x86-64) use; Frostline runs on arm64.
+SO_PEERPIDFD = 77  # Linux 6.5, asm-generic/socket.h
+PIDFD_GET_INFO = 0xC040FF0B  # Linux 6.13, _IOWR(0xFF, 11, struct pidfd_info), 64 bytes (PIDFD_INFO_SIZE_VER0)
+PIDFD_INFO_CREDS = 1 << 1
+PIDFD_INFO_CGROUPID = 1 << 2
+PIDFD_INFO = struct.Struct(
+    "=QQ12I"
+)  # mask, cgroupid, pid tgid ppid ruid rgid euid egid suid sgid fsuid fsgid, spare
+LAUNCH_UNIT = re.compile(r"ios-linux-app-[A-Za-z0-9_.@-]+\.service")
+# The rule is "a process of the account in the core's cgroup". It holds because nothing in that cgroup is a device: the
+# namespace service puts what it starts in its caller's cgroup, and the core starts device trees only from a launch unit
+# (`ios-linux-app-*`), never from its own. A change that has the core ask for a `tree` from its own cgroup breaks this rule.
+CORE_UNIT = "frostline-core.service"
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+NO_PIDFD_INFO = (
+    "this kernel lacks PIDFD_GET_INFO (Linux 6.13+), which the headless listener needs to know its caller: "
+    "`frostline doctor` names the kernel package"
+)
+
+
+def core_cgroup(own: str) -> int:
+    """the cgroup id (its directory's inode) of the account's frostline-core.service: the sibling of the launch unit this
+    listener runs in. OWN is /proc/self/cgroup, which a process can always read."""
+    line = next((line for line in own.splitlines() if line.startswith("0::/")), None)
+    if line is None:
+        raise ValueError("the listener is not in a cgroup v2 hierarchy")
+    path = Path(line[3:])
+    # the outermost launch-unit component is the unit systemd made; a lookalike below it is a child cgroup of the unit
+    unit = next(
+        (p for p in [*reversed(path.parents), path] if LAUNCH_UNIT.fullmatch(p.name)),
+        None,
     )
+    if unit is None:
+        raise ValueError("the listener is not in a launch unit")
+    info = os.stat(CGROUP_ROOT / unit.parent.relative_to("/") / CORE_UNIT)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("the account's core cgroup is not a directory")
+    return info.st_ino
+
+
+def pidfd_info(pidfd: int) -> tuple[int, int, tuple[int, ...]]:
+    """(mask, cgroupid, (ruid, euid, suid, fsuid)) of the process PIDFD names, as the kernel answers PIDFD_GET_INFO"""
+    buf = bytearray(
+        PIDFD_INFO.pack(PIDFD_INFO_CREDS | PIDFD_INFO_CGROUPID, 0, *([0] * 12))
+    )
+    fcntl.ioctl(pidfd, PIDFD_GET_INFO, buf, True)
+    mask, cgroupid, *ids = PIDFD_INFO.unpack(buf)
+    return mask, cgroupid, (ids[3], ids[5], ids[7], ids[9])
+
+
+def refusal(conn: socket.socket) -> str | None:
+    """why the peer may not use the listener, or None for the account's own core. Every doubt refuses."""
+    try:
+        pidfd = conn.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
+    except OSError as error:
+        return f"the caller cannot be pinned ({error.strerror})"
+    try:
+        try:
+            mask, cgroupid, ids = pidfd_info(pidfd)
+        except OSError as error:
+            if error.errno in (errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP):
+                return NO_PIDFD_INFO
+            return f"the caller cannot be read ({error.strerror})"
+        uid = os.getuid()
+        if not mask & PIDFD_INFO_CREDS or any(i != uid for i in ids):
+            return "the caller is not this account"
+        try:
+            core = core_cgroup(Path("/proc/self/cgroup").read_text())
+        except (OSError, ValueError) as error:
+            return f"the account's core cannot be found ({error})"
+        if not mask & PIDFD_INFO_CGROUPID or cgroupid != core:
+            return "the caller is not this account's core"
+        # the answer is of a live caller: a pidfd polls readable once its process has exited
+        poll = select.poll()
+        poll.register(pidfd, select.POLLIN)
+        if poll.poll(0):
+            return "the caller has exited"
+        return None
+    finally:
+        os.close(pidfd)
 
 
 def forward_request(listener: socket.socket, tree: socket.socket) -> None:
     with listener.accept()[0] as conn:
-        if not from_a_device(conn):
+        why = refusal(conn)
+        if why is None:
             packet(tree, "test", [conn.fileno()])
+            return
+        # a full or closed stderr must not end the supervisor (and its device)
+        with contextlib.suppress(OSError):
+            print(f"frostline launch: refused: {why}", file=sys.stderr)
+        answer(conn, [125, f"headless refused: {why}"])
+
+
+def answer(conn: socket.socket, response: list[Any]) -> None:
+    """tell a refused caller why. Its request is read and dropped first (closing a socket with an unread request resets the
+    caller's end, so it would read ECONNRESET instead of the reason). It is read with no room for descriptors: the kernel
+    drops any the caller sent without installing them, so none is ever closed here (a FUSE file's flush could block)."""
+    with contextlib.suppress(OSError):
+        conn.recv(LIMIT, socket.MSG_DONTWAIT)
+    with contextlib.suppress(OSError):
+        conn.send(json.dumps(response).encode(), socket.MSG_DONTWAIT)
 
 
 def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> int:

@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/status"
+	"frostline/internal/events"
 )
 
 // SessionRecords is the part of the state store Reconcile uses: the session documents and the compare-and-set merge.
@@ -27,9 +27,9 @@ type SessionRecord struct {
 	ID            string          `json:"id"`
 	State         string          `json:"state"`
 	BootID        string          `json:"boot_id"`
-	SupervisorT   json.RawMessage `json:"supervisor_t"`
 	TUp           json.RawMessage `json:"t_up"`
 	SupervisorPID int             `json:"supervisor_pid"`
+	SupervisorIno uint64          `json:"supervisor_ino"` // the supervisor's pidfs inode (events.Inode), written with its pid
 }
 
 // Verdict is Reconcile's judgement of one non-terminal session record: the one orphan rule status also uses.
@@ -43,17 +43,15 @@ const (
 )
 
 // Judge is the liveness rule of a session record that is not ended or failed (status.Supervisor's Alive and Orphan, the
-// rule of frostline_core.read_session and supervisor_alive, L4-0160/L4-0250/#1778): another boot, a supervisor that is gone
-// (pid, command line or an execve in flight, a 3 s grace for one just started), or a record with no supervisor older than
-// 600 s. Procfs is the /proc root.
+// rule of frostline_core.supervisor_alive): another boot, a supervisor that is gone, or a record with no supervisor older
+// than 600 s. The supervisor is known by its pidfs inode, written with its pid (events.Runs): no /proc read, so a supervisor
+// that is not dumpable is judged on a box whose /proc hides it (#2134), a reused pid is never taken for it, and an execve in
+// flight changes nothing (#1778).
 type Judge struct {
 	Now    time.Time
-	Procfs string
+	Runs   func(pid int, ino uint64) bool // nil is events.Runs; a test names the processes that run
 	BootID string
 }
-
-// SupervisorGraceS is how long a just-started supervisor counts as alive whatever its command line says.
-const SupervisorGraceS = status.SupervisorGraceS
 
 func number(raw json.RawMessage) (float64, bool) {
 	var f float64
@@ -72,26 +70,17 @@ func numberPtr(raw json.RawMessage) *float64 {
 
 // Judge reports Alive or why the record is not.
 func (j Judge) Judge(r *SessionRecord) Verdict {
-	sup := status.Supervisor{StartedAt: numberPtr(r.SupervisorT), TUp: numberPtr(r.TUp), BootID: r.BootID, PID: r.SupervisorPID}
+	sup := status.Supervisor{TUp: numberPtr(r.TUp), BootID: r.BootID, PID: r.SupervisorPID}
 	l := status.Liveness{BootID: j.BootID}
 	if r.SupervisorPID > 0 {
-		cmdline, stat := j.procFiles(r.SupervisorPID)
-		l = status.ProcLiveness(j.BootID, cmdline, stat, r.ID)
+		runs := j.Runs
+		if runs == nil {
+			runs = events.Runs
+		}
+		l.Runs = runs(r.SupervisorPID, r.SupervisorIno)
 	}
 	now := float64(j.Now.UnixNano()) / 1e9
-	return sup.Orphan(l, sup.Alive(l, now), now)
-}
-
-// procFiles reads a host process's /proc/<pid>/cmdline and stat, each nil when unreadable (a command line reads empty
-// during an execve).
-func (j Judge) procFiles(pid int) (cmdline, stat []byte) {
-	proc := j.Procfs + "/" + strconv.Itoa(pid)
-	cmdline, err := os.ReadFile(proc + "/cmdline") //nolint:gosec // a /proc path
-	if err != nil {
-		cmdline = nil
-	}
-	stat, _ = os.ReadFile(proc + "/stat") //nolint:gosec // a /proc path
-	return cmdline, stat
+	return sup.Orphan(l, sup.Alive(l), now)
 }
 
 // Reconcile rebuilds the device picture from the store once at start (design 2.3): every session record that is not ended or
@@ -157,7 +146,7 @@ func Reconcile(ctx context.Context, book SessionRecords, owners OwnerLookup, jud
 			"why": v.Why(), "fence": lifecycle.Fence{Generation: next.Session.Generation, AppEpoch: next.AppEpoch}}
 		body, _ := json.Marshal(doc)
 		expect := map[string]json.RawMessage{"state": mustJSON(r.State)}
-		for _, k := range []string{"supervisor_pid", "boot_id"} { // what was judged; a record without it must still lack it
+		for _, k := range []string{"supervisor_pid", "supervisor_ino", "boot_id"} { // what was judged; a record without it must still lack it
 			if expect[k] = fields[k]; expect[k] == nil {
 				expect[k] = json.RawMessage("null")
 			}

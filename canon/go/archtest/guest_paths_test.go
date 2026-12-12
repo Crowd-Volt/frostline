@@ -51,7 +51,6 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/logs_linux.go:runsFolder":                    1, // the configured state folder
 	"adapters/hostfacts/logs_linux.go:folder":                        1, // the same, to pin a log folder beneath it
 	"adapters/hostfacts/logs_linux.go:LaunchAlias":                   1, // the same, to read the public name of the runner's app runs
-	"adapters/hostfacts/control_linux.go:Dial":                       1,
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
 }

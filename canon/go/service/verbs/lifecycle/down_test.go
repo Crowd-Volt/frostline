@@ -8,10 +8,7 @@ import (
 	"fmt"
 	"frostline/domain/model"
 	"frostline/service/webgl"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,17 +30,18 @@ type downHarness struct {
 	claimErr error
 	docs     map[string]string
 	stopper  *fakeStopper
-	proc     string
+	live     map[int]bool // the supervisors that run (service.Judge.Runs)
+	watch    *webgl.Watch
 	log      []string
 	words    []ports.StopSpec
 	asked    []string
-	watch    *webgl.Watch
 	claimed  []string // the device each claim was for
 	sent     []string // the documents merged into a record, as sent
+	liveMu   sync.Mutex
+	mu       sync.Mutex // the records: an up and a down read them at once
 	claims   int
 	exitGone bool
 	gone     bool
-	mu       sync.Mutex // the records: an up and a down read them at once
 }
 
 const (
@@ -54,18 +52,22 @@ const (
 
 func newDown(t *testing.T, docs map[string]string) *downHarness {
 	t.Helper()
-	h := &downHarness{t: t, docs: docs, exitGone: true, proc: t.TempDir()}
-	for pid, sid := range map[string]string{"4242": "s1", "4343": "s2"} { // a supervisor is alive while its command line is there
-		if err := os.MkdirAll(filepath.Join(h.proc, pid), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		line := "python\x00frostline.py\x00_supervise\x00" + sid + "\x00"
-		if err := os.WriteFile(filepath.Join(h.proc, pid, "cmdline"), []byte(line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	h := &downHarness{t: t, docs: docs, exitGone: true, live: map[int]bool{4242: true, 4343: true}}
 	h.stopper = &fakeStopper{h: h, begin: ports.StopBegin{}, finish: ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "down_s": 2.5, "leftover": []any{}})}
 	return h
+}
+
+// runs is service.Judge.Runs over the harness's supervisors; end makes one exit.
+func (h *downHarness) runs(pid int, _ uint64) bool {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	return h.live[pid]
+}
+
+func (h *downHarness) end(pid int) {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	delete(h.live, pid)
 }
 
 func (h *downHarness) Changed(string) <-chan struct{} { return nil }
@@ -120,7 +122,7 @@ func (h *downHarness) down() *Down {
 			}
 			return out, nil
 		},
-		Judge: func() service.Judge { return service.Judge{Procfs: h.proc, Now: time.Unix(1100, 0)} },
+		Judge: func() service.Judge { return service.Judge{Runs: h.runs, Now: time.Unix(1100, 0)} },
 		Now:   func() time.Time { return time.Unix(1100, 0) },
 	}
 	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, WebGL: h.watch, Appear: 50 * time.Millisecond,
@@ -134,7 +136,7 @@ func (h *downHarness) down() *Down {
 			h.log = append(h.log, fmt.Sprintf("exit:%d", pid))
 			h.gone = h.exitGone
 			if h.exitGone {
-				_ = os.RemoveAll(filepath.Join(h.proc, strconv.Itoa(pid)))
+				h.end(pid)
 			}
 			return h.exitGone, nil
 		}}
@@ -342,7 +344,7 @@ func TestATeamRemoveDownIsRerunnable(t *testing.T) {
 // Design 2.4 (c): a down of an ended device answers as stock does: already, its leftover, what was reaped, the shutdown block.
 func TestADownOfAnEndedDeviceAnswersAsStock(t *testing.T) {
 	h := newDown(t, map[string]string{"d1": endedDoc})
-	_ = os.RemoveAll(filepath.Join(h.proc, "4242")) // its supervisor is gone
+	h.end(4242) // its supervisor is gone
 	h.stopper.reap = ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "already": true, "leftover": []any{}, "reaped": []any{float64(9)},
 		"shutdown_resources": map[string]any{"cleanup_verified": true}, "teardown": "already-stopped"})
 	reply, obj := h.call(member, "d1", `{}`)
@@ -448,7 +450,7 @@ func TestADeviceThatRunsANewerSessionAfterTheWaitIsLeftAlone(t *testing.T) {
 	d := h.down()
 	d.Exit = func(context.Context, int, time.Duration) (bool, error) { // an `up` waiting on the device lock publishes its own session
 		h.gone = true
-		_ = os.RemoveAll(filepath.Join(h.proc, "4242"))
+		h.end(4242)
 		h.docs["d1"] = `{"id":"s2","device":"d1","state":"launching","t_up":1101,"supervisor_pid":4343,"supervisor_t":1099.9}`
 		return true, nil
 	}

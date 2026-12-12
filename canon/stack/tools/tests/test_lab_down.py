@@ -107,6 +107,7 @@ def lab_tree(
                         "run": str(runs / SID),
                         "t_up": time.time(),
                         "supervisor_pid": proc.pid,
+                        "supervisor_ino": core.SS.pidfs_inode(proc.pid),
                     },
                 )
                 end = time.monotonic() + 20

@@ -31,7 +31,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 		Usage:       host.DeviceUsage,
 		Box:         host.BoxFacts,
 		Judge: func() service.Judge {
-			return service.Judge{Procfs: "/proc", BootID: service.HostBootID(), Now: time.Now()}
+			return service.Judge{BootID: service.HostBootID(), Now: time.Now()}
 		},
 		Marks: func(c *service.Request) status.Marks {
 			locale := ""

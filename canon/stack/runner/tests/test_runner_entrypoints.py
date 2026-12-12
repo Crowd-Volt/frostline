@@ -12,7 +12,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from _names import RUNNER_PY
 
@@ -239,10 +239,13 @@ class RunnerEntryPoints(unittest.TestCase):
             ])])
             self.assertEqual(record['lab_census']['source_sha256'], digest(source))
             self.assertEqual(record['lab_census']['interval_seconds'], 60)
-            with patch.object(Path, 'read_text', autospec=True, return_value='401 402') as children, \
+            # D314: the hold serve.py parks in is non-dumpable, so the tree's hidepid /proc hides it: the runner reads none of
+            # it and signals its own child, whose SIGTERM path stops mdnsd and writes result.json
+            serve = Mock(pid=400)
+            with patch.object(Path, 'read_text', autospec=True, side_effect=FileNotFoundError) as reads, \
                     patch.object(runner.os, 'kill') as kill:
-                runner.stop_xct_dns_children(400, record)
-            children.assert_called_once_with(Path('/proc/400/task/400/children'))
-            self.assertEqual([call.args for call in kill.call_args_list],
-                             [(401, runner.signal.SIGTERM), (402, runner.signal.SIGTERM)])
-            self.assertEqual(record['xct_dns_early_stop'], {'serve_pid': 400, 'sigterm_children': ['401', '402']})
+                runner.stop_xct_dns(serve, record)
+            reads.assert_not_called()
+            kill.assert_not_called()
+            serve.send_signal.assert_called_once_with(runner.signal.SIGTERM)
+            self.assertEqual(record['xct_dns_early_stop'], {'serve_pid': 400, 'sigterm': 'serve'})

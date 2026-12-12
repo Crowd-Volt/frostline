@@ -15,8 +15,11 @@ import (
 )
 
 // hostWords is the workspace adapter's refusal of a /proc mounted with hidepid: the cause and the administrator's fix.
-const hostWords = "/proc is mounted with hidepid; Frostline needs it off (hidepid=invisible). Fix: sudo mount -o remount,hidepid=off " +
-	"/proc, and remove hidepid from the /proc line of /etc/fstab"
+const hostWords = "/proc is mounted hidepid=noaccess, and the dispatcher is not in its gid= group, which hides this account's device " +
+	"processes from Frostline. Frostline works with /proc hidepid=invisible (what a team box mounts) or with no hidepid. Fix: on a " +
+	"team box, run the kit's installer again (its team sync mounts /proc hidepid=invisible,gid=frostline-proc and writes the fstab " +
+	"line); on another box, sudo mount --options-source=mtab -o remount,hidepid=invisible /proc and use hidepid=invisible on the " +
+	"/proc line of /etc/fstab."
 
 // A workspace the box's own setup refuses (ports.HostRefusal) is answered by test and device spawn in the refusal's words; any other
 // staging failure keeps the verb's own words, which name no private folder.

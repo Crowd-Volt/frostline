@@ -30,6 +30,7 @@ and this program stays as its stand-in: it relays signals, relays the unit's not
 process's status. frostline_nsd.py's header and canon/docs/LAUNCHER.md say what each kind gets.
 """
 
+import array
 import contextlib
 import ctypes
 import json
@@ -179,6 +180,9 @@ def abs_opt(opts: dict[str, str], name: str) -> str | None:
     return v
 
 
+MAX_STORED = 16  # descriptors one notification may carry on (the core stores one channel per message)
+
+
 class Notify:
     """A unit that is Type=notify listens for its MAIN process; the core is not that process, this stand-in is. The core is given a
     socket of this process as NOTIFY_SOCKET and what it says (READY, WATCHDOG, STATUS...) is passed on to the unit's real one."""
@@ -194,16 +198,44 @@ class Notify:
             pass
         self.sock.bind(self.path)
         os.chmod(self.path, 0o600)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+        self.core_pid: int | None = (
+            None  # the core nsd started (its spawn reply): the only sender whose descriptors go on
+        )
 
     def forward(self) -> None:
-        data = self.sock.recv(8192)
+        """one message on, with the descriptors it carries (FDSTORE=1: the core's control channels, go/adapters/ctrlchan) when
+        the core sent it; another sender's descriptors are dropped (any process of the account can reach this socket)"""
+        fds: list[int] = []
+        sender = None
+        data, anc, _flags, _addr = self.sock.recvmsg(
+            8192, socket.CMSG_SPACE(MAX_STORED * 4) + socket.CMSG_SPACE(12)
+        )
+        for level, kind, cdata in anc:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds.extend(array.array("i", cdata[: len(cdata) - len(cdata) % 4]))
+            elif level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS:
+                sender = array.array("i", cdata[:12])[0]
+        if fds and (self.core_pid is None or sender != self.core_pid):
+            for fd in fds:
+                os.close(fd)
+            fds = []
         out = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         try:
-            out.sendto(data, self.real)
+            out.sendmsg(
+                [data],
+                [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))]
+                if fds
+                else [],
+                0,
+                self.real,
+            )
         except OSError:
             pass
         finally:
             out.close()
+            for fd in fds:
+                os.close(fd)
 
     def close(self) -> None:
         self.sock.close()
@@ -275,6 +307,8 @@ def run_through_service(
             msg, _ = proto.recv_frame(sock)
             code = msg.get("exit")
             return code if isinstance(code, int) else 2
+        if notify and isinstance(reply.get("pid"), int):
+            notify.core_pid = reply["pid"]
         sock.settimeout(None)
         wake_r, wake_w = os.pipe()
         os.set_blocking(wake_w, False)
@@ -938,13 +972,25 @@ def op_tree(args: list[str]) -> int:
 
 
 def op_sync() -> int:
-    """The installer's (root): a team box's members pick up the kit that is now active."""
+    """The installer's (root): a team box's members pick up the kit that is now active, and /proc is hidden between them; a
+    /proc that could not be hidden is said on stderr and fails the call (the box would show each member the others' processes)."""
     reply = ask("team.sync")
+    processes = str(reply.get("processes") or "")
     print(
         json.dumps(
-            {"restarted": reply.get("restarted"), "skipped": reply.get("skipped")}
+            {
+                "restarted": reply.get("restarted"),
+                "skipped": reply.get("skipped"),
+                "processes": processes,
+            }
         )
     )
+    if processes.startswith("failed"):
+        print(
+            f"frostline: team box: /proc is not hidden between members ({processes})",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

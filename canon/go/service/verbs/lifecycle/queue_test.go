@@ -61,7 +61,7 @@ func TestUpQueueWaitsOutOnlyARefusalTheLineCanWaitOut(t *testing.T) {
 	} {
 		boot := &specLauncher{recLauncher: recLauncher{Runtime: &fake.Runtime{}}}
 		h := &Up{Runtime: boot, Sessions: emptySessions{}, Slots: &gateStub{refusal: tc.refusal}}
-		h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+		h.Judge = func() service.Judge { return service.Judge{} }
 		args := upArgs(t)
 		if tc.queue {
 			args = queueUpArgs(t, 600)
@@ -170,7 +170,7 @@ func TestACallerGoneInLineStopsTheDeviceAutoTook(t *testing.T) {
 	boot := &goneLauncher{recLauncher: recLauncher{Runtime: &fake.Runtime{}, device: "d3"}, gone: gone}
 	stop := &askStopper{}
 	h := &Up{Runtime: boot, Sessions: recordSessions{doc: map[string]any{"id": "s1", "queue": waiting}}, Slots: &gateStub{}, Stopper: stop}
-	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+	h.Judge = func() service.Judge { return service.Judge{} }
 	var out strings.Builder
 	c := &service.Request{Device: "auto", Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: queueUpArgs(t, 600)}
 	_, _ = h.Handle(ctx, c) //nolint:errcheck // the caller is gone: only the stop it left behind is checked

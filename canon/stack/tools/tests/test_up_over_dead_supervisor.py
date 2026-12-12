@@ -11,13 +11,13 @@ import os
 import signal
 import subprocess
 import sys
-import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import frostline_sessions as SESS
 import frostline_shutdown as shutdown
 import frostline_unit as FUN
 import session_store_fake as SSF
@@ -274,7 +274,7 @@ class UpOverADeadSupervisor(unittest.TestCase):
         second.mkdir()
         SSF.put(
             second,
-            dict(self.record, state="ready", supervisor_pid=self.process_supervisor()),
+            dict(self.record, state="ready", **self.live_supervisor()),
         )
         before = self.open_fds()
         with self.auto("d1", "d2"), self.assertRaises(F.Fail) as raised:
@@ -305,8 +305,8 @@ class UpOverADeadSupervisor(unittest.TestCase):
         )
 
     def test_a_live_supervisors_session_is_busy_and_nothing_is_touched(self) -> None:
-        supervisor = self.process_supervisor()
-        SSF.put(self.device, dict(self.record, supervisor_pid=supervisor))
+        supervisor = self.live_supervisor()
+        SSF.put(self.device, dict(self.record, **supervisor))
         try:
             self.up()
         except F.Fail as e:
@@ -321,10 +321,15 @@ class UpOverADeadSupervisor(unittest.TestCase):
             (self.signalled, len(self.alive()), len(self.mounted)), ([], 3, 2)
         )
 
+    def live_supervisor(self) -> dict[str, int | None]:
+        """a running supervisor's record fields: its pid and pidfs inode (#2134 A: liveness is the pair)"""
+        pid = self.process_supervisor()
+        return {"supervisor_pid": pid, "supervisor_ino": SESS.pidfs_inode(pid)}
+
     def liveness(self, device: Path) -> str:
         """What frostline_core.supervisor_alive reads for the session stored for DEVICE, read again now: the record (path and
-        contents), its supervisor's /proc entries, the boot id stored and read, and the grace window. It is a failure message,
-        built on passing asserts too, so it never raises: a step that does adds `<step>: <type>: <message>` instead."""
+        contents), its supervisor's pid and pidfs inode (stored and read now), and the boot id stored and read. It is a failure
+        message, built on passing asserts too, so it never raises: a step that does adds `<step>: <type>: <message>` instead."""
         lines: list[str] = []
 
         def step(name: str, read: Callable[[], str]) -> None:
@@ -340,41 +345,19 @@ class UpOverADeadSupervisor(unittest.TestCase):
             return f"record: {device} (store key {SSF.key_of(device)}): {json.dumps(record, sort_keys=True)}"
 
         step("record", read_record)
-        pid = record.get("supervisor_pid")
-        lines.append(f"supervisor pid {pid!r}")
-
-        def proc_stat() -> str:
-            raw = Path(f"/proc/{pid}/stat").read_bytes()
-            state = raw[raw.rfind(b")") + 2 :][:1].decode()
-            return f"  /proc/{pid}/stat state {state!r}: {raw.decode(errors='replace').strip()}"
-
+        pid, ino = record.get("supervisor_pid"), record.get("supervisor_ino")
+        lines.append(f"supervisor pid {pid!r}, pidfs inode stored {ino!r}")
         step(
-            "cmdline",
+            "pidfs inode",
             lambda: (
-                f"  /proc/{pid}/cmdline: {Path(f'/proc/{pid}/cmdline').read_bytes()!r}"
+                f"  pidfs inode now {SESS.pidfs_inode(pid) if isinstance(pid, int) else None!r}"
             ),
         )
-        step("stat", proc_stat)
-        step("pid_argv", lambda: f"  pid_argv {F.pid_argv(pid)!r}")
-        step(
-            "_pid_in_exec",
-            lambda: (
-                f"  _pid_in_exec {F._pid_in_exec(pid)} (counts only with an empty cmdline)"
-            ),
-        )
-        step("_pid_running", lambda: f"  _pid_running {F._pid_running(pid)}")
+        step("runs", lambda: f"  runs(pid, inode) {SESS.runs(pid, ino)}")
         step(
             "boot id",
             lambda: f"boot id stored {record.get('boot_id')!r}, read {F._boot_id()!r}",
         )
-
-        def grace() -> str:
-            t = record.get("supervisor_t")
-            age = time.time() - t if isinstance(t, (int, float)) else None
-            within = age is not None and 0 <= age < F.SUPERVISOR_GRACE_S
-            return f"supervisor_t {t!r}: age {age!r} s, within the {F.SUPERVISOR_GRACE_S} s grace window {within}"
-
-        step("grace", grace)
         step(
             "supervisor_alive",
             lambda: f"supervisor_alive now: {F.supervisor_alive(record)}",

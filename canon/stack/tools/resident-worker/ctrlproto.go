@@ -1,6 +1,6 @@
 package main
 
-// The device control protocol (frostline_ctrl_sock.py, whose server this replaces): a u32 big-endian length, then one strict
+// The device control protocol (first served by the retired Python frostline_ctrl_sock.py): a u32 big-endian length, then one strict
 // JSON-RPC 2.0 object. Requests are capped at 4 KiB, replies at 8 MiB.
 //
 // Versions (CTRL-SPEC.md). A request may carry "v": the protocol version it speaks. The server speaks ctrlVersion and
@@ -141,7 +141,7 @@ func keys(m map[string]json.RawMessage, want ...string) bool {
 	return true
 }
 
-// parseRequest is frostline_ctrl_sock._request: the exact envelope and per-method parameters.
+// parseRequest (the retired frostline_ctrl_sock._request): the exact envelope and per-method parameters.
 func parseRequest(body []byte) (*ctrlRequest, error) {
 	var env map[string]json.RawMessage
 	if json.Unmarshal(body, &env) != nil {
@@ -233,7 +233,7 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 	return r, nil
 }
 
-// checkResult is frostline_ctrl_sock._result: a dispatcher's answer must fit the method's shape.
+// checkResult (the retired frostline_ctrl_sock._result): a dispatcher's answer must fit the method's shape.
 func checkResult(method string, result map[string]any) error {
 	switch method {
 	case "ping":

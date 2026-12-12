@@ -14,7 +14,7 @@ import (
 	"frostline/service"
 )
 
-// Status serves `frostline status` from host-owned facts: the selected session and its run owner, the supervisor's /proc entry,
+// Status serves `frostline status` from host-owned facts: the selected session and its run owner, the supervisor's liveness (pidfs inode),
 // the kit's device profiles and release. What only the device runtime knows (the guest's frames, the forwards, the shared cache
 // and the background job, the processes and mounts of the launch) is asked of it (`_runtime state`) and merged over the
 // answer.
@@ -58,7 +58,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		}
 		timeScale = status.TimeScaleN(parsed, parsed.State) // emit's session_time_scale reads the record as written
 		result = status.Build(&status.Inputs{Session: parsed, Kit: h.StatusHost.Kit(), Device: device, Profiles: profiles, Now: now,
-			Liveness: h.StatusHost.Liveness(parsed.PID, parsed.ID), Limits: h.runLimits(ctx, parsed)})
+			Liveness: h.StatusHost.Liveness(parsed.PID, parsed.Ino), Limits: h.runLimits(ctx, parsed)})
 	}
 	reply := statusReply{Result: result, Command: "status"}
 	body, err := json.Marshal(reply)

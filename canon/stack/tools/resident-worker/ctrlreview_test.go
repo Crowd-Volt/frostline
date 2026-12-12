@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -269,122 +268,6 @@ func unread(t *testing.T, c net.Conn) int {
 	return int(n)
 }
 
-// M1: a thread whose status cannot be read refuses the peer (fail closed); a device app's cgroup refuses it.
-func TestPeerChecksFailClosed(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a mode-000 file")
-	}
-	root := t.TempDir()
-	task := filepath.Join(root, "42", "task")
-	for _, tid := range []string{"42", "43"} {
-		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
-		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
-	}
-	_ = os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice\n"), 0o644)
-	oldProcRoot := procRoot
-	t.Cleanup(func() { procRoot = oldProcRoot })
-	procRoot = root
-	if !nativeProcess(42) || inAppCgroup(42) {
-		t.Fatal("a native host process was refused")
-	}
-	_ = os.Chmod(filepath.Join(task, "43", "status"), 0)
-	if nativeProcess(42) {
-		t.Fatal("an unreadable thread status was skipped")
-	}
-	_ = os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/ios-linux-app-7.scope\n"), 0o644)
-	if !inAppCgroup(42) {
-		t.Fatal("a device app's cgroup was admitted")
-	}
-	_ = os.Remove(filepath.Join(root, "42", "cgroup"))
-	if !inAppCgroup(42) {
-		t.Fatal("an unreadable cgroup was admitted")
-	}
-}
-
-// M1: a connection handed to another process carries no authority: its frames are not answered.
-func TestAHandedConnectionIsNotServed(t *testing.T) {
-	f := newFixture(t)
-	f.start(t)
-	c := f.dial(t)
-	file, err := c.(*net.UnixConn).File()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlHandedHelper$")
-	cmd.Env = append(os.Environ(), "FROSTLINE_CTRL_HANDED=1")
-	cmd.ExtraFiles = []*os.File{file}
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "refused") {
-		t.Fatalf("%v %s", err, out)
-	}
-}
-
-// TestCtrlHandedHelper: in helper mode, ping on the inherited connection (fd 3) and print whether it was answered.
-func TestCtrlHandedHelper(t *testing.T) {
-	if os.Getenv("FROSTLINE_CTRL_HANDED") == "" {
-		t.Skip("helper mode only")
-	}
-	c, err := net.FileConn(os.NewFile(3, "handed"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := call(t, c, 1, "ping", map[string]any{}); r != nil {
-		_, _ = os.Stdout.WriteString("answered\n")
-		return
-	}
-	_, _ = os.Stdout.WriteString("refused\n")
-}
-
-// M3: a name swapped between bind and opening it is never chmodded or published: the inode proof refuses a foreign
-// socket, O_NOFOLLOW a link.
-func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
-	f := newFixture(t)
-	dir := filepath.Join(f.state, "control-socket")
-	_ = os.Mkdir(dir, 0o700)
-	foreign := filepath.Join(dir, "foreign")
-	l, err := net.Listen("unix", foreign)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	_ = os.Chmod(foreign, 0o644)
-	defer func() { bindHook = nil }()
-	bindHook = func(tmp string) {
-		_ = os.Rename(foreign, filepath.Join(dir, tmp)) // the foreign, listening socket takes the private name
-	}
-	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
-		srv.close()
-		t.Fatal("a swapped-in socket was published")
-	}
-	if _, err := os.Lstat(f.address()); err == nil {
-		t.Fatal("the public name exists")
-	}
-	ents, _ := os.ReadDir(dir)
-	for _, e := range ents {
-		if fi, _ := e.Info(); fi != nil && fi.Mode()&os.ModeSocket != 0 && fi.Mode().Perm() != 0o644 {
-			t.Fatalf("the foreign socket's mode changed to %v", fi.Mode().Perm())
-		}
-	}
-	// a link swapped in is refused the same way, its target untouched
-	target := filepath.Join(f.state, "victim")
-	_ = os.WriteFile(target, []byte("x"), 0o644)
-	bindHook = func(tmp string) {
-		_ = os.Remove(filepath.Join(dir, tmp))
-		_ = os.Symlink(target, filepath.Join(dir, tmp))
-	}
-	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
-		srv.close()
-		t.Fatal("a swapped-in link was published")
-	}
-	if st, err := os.Stat(target); err != nil {
-		t.Fatal(err)
-	} else if st.Mode().Perm() != 0o644 {
-		t.Fatalf("the link target's mode changed to %v", st.Mode().Perm())
-	}
-}
-
 // L1: a refused version-2 tap expires no screen refs.
 func TestARefusedTapExpiresNoRefs(t *testing.T) {
 	f := newFixture(t)
@@ -432,42 +315,6 @@ func TestACancelledCallIsNotGrantedAFreeLock(t *testing.T) {
 	if err == nil {
 		unlock()
 		t.Fatal("a cancelled call was granted the lock")
-	}
-}
-
-// VERIFY-1422 M1 (blocker): the thread inspection fails closed on anything less than a whole, stable task list.
-func TestThreadInspectionFailsClosed(t *testing.T) {
-	root := t.TempDir()
-	task := filepath.Join(root, "42", "task")
-	mk := func(tid, status string) {
-		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
-		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte(status), 0o644)
-	}
-	mk("42", "Name:\tx\nNoNewPrivs:\t0\n")
-	mk("43", "Name:\tx\nNoNewPrivs:\t0\n")
-	oldProcRoot, oldMaxThreads := procRoot, ctrlMaxThreads
-	t.Cleanup(func() { procRoot, ctrlMaxThreads, taskHook = oldProcRoot, oldMaxThreads, nil })
-	procRoot = root
-	if !nativeProcess(42) {
-		t.Fatal("a whole, stable, native task list was refused")
-	}
-	_ = os.Remove(filepath.Join(task, "43", "status")) // a thread whose status vanished (or never could be read)
-	if nativeProcess(42) {
-		t.Fatal("a thread without a readable status was skipped")
-	}
-	mk("43", "Name:\tx\nNoNewPrivs:\t0") // a short read: the line has no end
-	if nativeProcess(42) {
-		t.Fatal("a cut-off status line was accepted")
-	}
-	mk("43", "Name:\tx\nNoNewPrivs:\t0\n")
-	ctrlMaxThreads = 2 // the list reaches the cap: it may be truncated
-	if nativeProcess(42) {
-		t.Fatal("a task list at the cap was accepted")
-	}
-	ctrlMaxThreads = 4096
-	taskHook = func() { mk("44", "Name:\tx\nNoNewPrivs:\t1\n") } // a thread appears during the inspection
-	if nativeProcess(42) {
-		t.Fatal("a task list that changed during the inspection was accepted")
 	}
 }
 
@@ -535,33 +382,5 @@ func TestATapRefusedAtTheFinalCheckExpiresNoRefs(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(run, "rows.json")); !strings.Contains(string(b), `"active":true`) {
 		t.Fatalf("refs expired without a publication: %s", b)
-	}
-}
-
-// A peer that starts a thread during one inspection (a Go client's runtime does) is admitted once a later inspection
-// sees a complete, stable, native list; the server's own check reads its NoNewPrivs bit directly.
-func TestAThreadStartingDuringTheInspectionIsInspectedAgain(t *testing.T) {
-	root := t.TempDir()
-	task := filepath.Join(root, "42", "task")
-	mk := func(tid string) {
-		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
-		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
-	}
-	mk("42")
-	oldProcRoot := procRoot
-	t.Cleanup(func() { procRoot, taskHook = oldProcRoot, nil })
-	procRoot = root
-	once := true
-	taskHook = func() {
-		if once {
-			once = false
-			mk("43") // a native thread starts during the first inspection only
-		}
-	}
-	if !nativeProcess(42) {
-		t.Fatal("a peer whose list settled on a native set was refused")
-	}
-	if selfNoNewPrivs() {
-		t.Fatal("the test process reads as NoNewPrivs")
 	}
 }

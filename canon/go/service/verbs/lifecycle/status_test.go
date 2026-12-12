@@ -24,18 +24,18 @@ import (
 // fakeHost is ports.StatusHost over functions the case sets.
 type fakeHost struct {
 	session  func(ctx context.Context, device string) (ports.StatusSession, error)
-	liveness func(pid int, id string) status.Liveness
+	liveness func(pid int, ino uint64) status.Liveness
 	limits   func(ctx context.Context, run string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error)
 }
 
 func (f fakeHost) Session(ctx context.Context, device string) (ports.StatusSession, error) {
 	return f.session(ctx, device)
 }
-func (f fakeHost) Liveness(pid int, id string) status.Liveness {
+func (f fakeHost) Liveness(pid int, ino uint64) status.Liveness {
 	if f.liveness == nil {
 		return status.Liveness{}
 	}
-	return f.liveness(pid, id)
+	return f.liveness(pid, ino)
 }
 func (f fakeHost) Limits(ctx context.Context, run, _ string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error) {
 	if f.limits == nil {
@@ -158,7 +158,7 @@ func TestTheStatusHandlerAnswersFromHostFacts(t *testing.T) {
 					}
 					return statusSession(t, ready), nil
 				},
-				liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: tc.live} },
+				liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: tc.live} },
 			}
 			h := statusHandlerOf(host, fakeSteps{},
 				func() time.Time { return time.Unix(200, 0) }, nil)
@@ -197,7 +197,7 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
 	}
 	steps := fakeSteps{"status": {"config": json.RawMessage(`{"cpus":4}`), "state": json.RawMessage(`"app-exited"`),
 		"app_pid": json.RawMessage(`null`), "ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_runtime"`), "ms": json.RawMessage(`999`)}}
@@ -242,7 +242,7 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
 		limits: func(_ context.Context, run string, app, frames model.GuestPath) (ports.RunLimitsResult, error) {
 			asked = [3]string{run, app.UnsafeGuestPath(), frames.UnsafeGuestPath()}
 			row, _ := limits.ParseLine([]byte("frostline-limit-hit name=live-scenes value=7 limit=6 action=refused n=2 proc=App"))
@@ -279,7 +279,7 @@ func TestStatusSaysADeviceEndedOutOfMemory(t *testing.T) {
 		"supervisor_pid": 7, "t_up": 100.0, "boot_id": "b", "app_run": "/state/r/1", "frames": "/state/p/frames"}
 	host := fakeHost{
 		session:  func(context.Context, string) (ports.StatusSession, error) { return statusSession(t, ended), nil },
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b"} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b"} },
 		limits: func(context.Context, string, model.GuestPath, model.GuestPath) (ports.RunLimitsResult, error) {
 			rec := `{"files":{"memory.events":"oom_kill 1\noom_group_kill 1\n","memory.peak":"9000","memory.max":"10000"}}`
 			rows := limits.CgroupRows(json.RawMessage(rec), "unit-cgroup.json")
@@ -347,7 +347,7 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
 	}
 	h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) },
 		func(name string) bool { return name == "en_US.ISO-8859-1" })
@@ -414,7 +414,7 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonGolden(t *testing.T) {
 				}
 				return statusSession(t, b.session), nil
 			},
-			liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: b.alive} },
+			liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: b.alive} },
 		}
 		h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
 		c := statusCall(t, "", "")
@@ -471,7 +471,7 @@ func TestTheStatusHandlerCarriesTheCaptureState(t *testing.T) {
 		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
 	}
 	for _, state := range []json.RawMessage{json.RawMessage(`{"on":true,"frames":12}`), nil} {
 		h := statusHandlerOf(host, nil, func() time.Time { return time.Unix(200, 0) }, nil)
@@ -504,7 +504,7 @@ func TestStatusMarksAPausedDevice(t *testing.T) {
 		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
 	}
 	for _, paused := range []bool{true, false} {
 		h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)

@@ -31,7 +31,8 @@ func TestCallerCannotReachTheCoresAuthority(t *testing.T) {
 	var out bytes.Buffer
 	req := &Request{Stdout: &out, Stderr: &out, Output: "json",
 		Env: map[string]string{"FROSTLINE_GATED": "1",
-			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_CORE_NONDUMPABLE": "0", CoreStepEnv: "1", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
+			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_CORE_NONDUMPABLE": "0", CoreStepEnv: "1",
+			"FROSTLINE_STEP_WORKER": "record", "FROSTLINE_STEP_IO": "1:2", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
 			"FROSTLINE_DEVICE": "bob"}}
 	res, err := r.Run(context.Background(), req)
 	if err != nil || res.Code != 0 {
@@ -44,7 +45,8 @@ func TestCallerCannotReachTheCoresAuthority(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, env)
 		}
 	}
-	for _, bad := range []string{CoreStepEnv + "=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "FROSTLINE_DEVICE="} {
+	for _, bad := range []string{CoreStepEnv + "=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "FROSTLINE_DEVICE=",
+		"FROSTLINE_STEP_WORKER=", "FROSTLINE_STEP_IO="} {
 		if strings.Contains(env, bad) {
 			t.Errorf("caller value %q reached the CLI", bad)
 		}

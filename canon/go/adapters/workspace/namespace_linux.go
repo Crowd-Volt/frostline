@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"frostline/internal/devicecg"
+	"frostline/internal/procfacts"
 	"frostline/internal/sampler"
 	"frostline/ports"
 
@@ -35,7 +36,7 @@ func ProtectProcess() error {
 
 // CheckNamespaces refuses private staging while a device process (a process of the core's account in a device launch unit) sees
 // target through a mount namespace the core's mask does not cover: it could read what the core stages.
-func CheckNamespaces(proc, target string, uid int) error {
+func CheckNamespaces(proc, target string, uid int, hidden HiddenThreads) error {
 	launcher, err := readLauncherRecord()
 	if err != nil {
 		return err
@@ -70,8 +71,12 @@ func CheckNamespaces(proc, target string, uid int) error {
 		return fmt.Errorf("%w: identify the mount of %s: %w", errUnmaskedCoreIO, proc, statErr)
 	}
 	gidMap, _ := os.ReadFile(filepath.Join(host, "gid_map")) //nolint:gosec // fixed procfs entry; unread, no gid= group is held
-	if why := procHides(hostMounts, strconv.FormatUint(procMount.Mnt_id, 10), gidMap, inGroup); why != "" {
-		return procHidesRefusal{proc: proc, why: why}
+	var probe func(tid int) (uint64, bool, error)
+	if why, invisible := procHides(hostMounts, strconv.FormatUint(procMount.Mnt_id, 10), gidMap, inGroup); why != "" {
+		if !invisible || hidden == nil {
+			return procHidesRefusal{proc: proc, why: why, invisible: invisible}
+		}
+		probe = taskAlive // hidepid=invisible shows a hidden thread as gone: its pidfd tells which it is
 	}
 	state := filepath.Dir(target)
 	stateMount, ok := stateMountAt(hostMounts, state)
@@ -79,7 +84,7 @@ func CheckNamespaces(proc, target string, uid int) error {
 		return errUnmaskedCoreIO
 	}
 	core := coreIOMountView{launcher: launcher, mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host), coverage: mountCoverage(hostMounts, target)}
-	processes, err := deviceProcesses(proc, uid)
+	processes, concealed, err := deviceProcesses(proc, uid, probe)
 	if err != nil {
 		return fmt.Errorf("%w: list the device processes: %w", errUnmaskedCoreIO, err)
 	}
@@ -98,21 +103,40 @@ func CheckNamespaces(proc, target string, uid int) error {
 			return refusal
 		}
 	}
+	for _, task := range concealed {
+		if err := core.holdHidden(task, target, hidden); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // procHidesRefusal is the refusal of a /proc whose options can hide a device process (procHides says why), in the words of the
-// box's admin: the cause and its fix, and nothing about mount namespaces, which this box may never have had. It is still the
-// private-I/O refusal underneath (errors.Is errUnmaskedCoreIO), answered at once like before, and a ports.HostRefusal, so the verbs
-// that stage a call's folders (test, device spawn, record) answer these words, not their own.
-type procHidesRefusal struct{ proc, why string }
+// box's admin: the cause and its fix, and nothing about mount namespaces, which this box may never have had. The fix is
+// hidepid=invisible, never "turn hidepid off": a team box's installer mounts /proc hidepid=invisible,gid=frostline-proc, and the
+// core reads the processes that mount hides through the namespace service. invisible: the mount is that one, and this check had
+// no namespace-service reader (only a check built without one). It is still the private-I/O refusal underneath (errors.Is
+// errUnmaskedCoreIO), answered at once like before, and a ports.HostRefusal, so the verbs that stage a call's folders (test, device
+// spawn, record) answer these words, not their own.
+type procHidesRefusal struct {
+	proc, why string
+	invisible bool
+}
 
 func (e procHidesRefusal) Error() string {
-	if strings.HasPrefix(e.why, "hidepid=") {
-		return fmt.Sprintf("%s is mounted with hidepid; Frostline needs it off (%s). Fix: sudo mount -o remount,hidepid=off %s, and "+
-			"remove hidepid from the %s line of /etc/fstab", e.proc, e.why, e.proc, e.proc)
+	switch {
+	case e.invisible:
+		return fmt.Sprintf("%s is mounted with hidepid=invisible, and this check has no namespace service to read the processes it "+
+			"hides (%s)", e.proc, e.why)
+	case strings.HasPrefix(e.why, "hidepid="):
+		return fmt.Sprintf("%s is mounted %s, which hides this account's device processes from Frostline. Frostline works with "+
+			"/proc hidepid=invisible (what a team box mounts) or with no hidepid. Fix: on a team box, run the kit's installer again "+
+			"(its team sync mounts /proc hidepid=invisible,gid=frostline-proc and writes the fstab line); on another box, sudo mount "+
+			"--options-source=mtab -o remount,hidepid=invisible %s and use hidepid=invisible on the %s line of /etc/fstab.",
+			e.proc, e.why, e.proc, e.proc)
 	}
-	return fmt.Sprintf("%s has mount options Frostline cannot check (%s); it needs a plain proc mount", e.proc, e.why)
+	return fmt.Sprintf("%s has mount options Frostline cannot check (%s); it needs a proc mount with hidepid=invisible or none",
+		e.proc, e.why)
 }
 
 func (e procHidesRefusal) Unwrap() []error {
@@ -127,8 +151,9 @@ func (e procHidesRefusal) Unwrap() []error {
 // group exempts its members from noaccess and invisible, not from ptraceable; the kernel prints that group as the initial user
 // namespace numbers it (MEASURED, Linux 6.17 in a container: gid=60000 reads gid=1060000), so it is read back through the
 // dispatcher's gid_map. A mount the table does not list (only a test's fixture table can omit it) or that is no procfs (a
-// fixture tree) shows what its files show.
-func procHides(mounts []byte, mountID string, gidMap []byte, member func(gid int) bool) string {
+// fixture tree) shows what its files show. invisible: the hiding is hidepid=invisible's, which shows a hidden thread as gone, so a
+// thread pidfd tells a hidden live thread from a gone one and the namespace service can read it (HiddenThreads).
+func procHides(mounts []byte, mountID string, gidMap []byte, member func(gid int) bool) (why string, invisible bool) {
 	var row []string
 	for line := range strings.SplitSeq(string(mounts), "\n") {
 		if fields := strings.Fields(line); len(fields) >= 5 && fields[0] == mountID {
@@ -136,14 +161,14 @@ func procHides(mounts []byte, mountID string, gidMap []byte, member func(gid int
 		}
 	}
 	if row == nil {
-		return ""
+		return "", false
 	}
 	separator := slices.Index(row, "-")
 	if separator < 0 || len(row) < separator+4 {
-		return "an unreadable mount line"
+		return "an unreadable mount line", false
 	}
 	if row[separator+1] != "proc" {
-		return ""
+		return "", false
 	}
 	hide, gid := "", -1
 	for option := range strings.SplitSeq(row[separator+3], ",") {
@@ -154,21 +179,21 @@ func procHides(mounts []byte, mountID string, gidMap []byte, member func(gid int
 		case "gid":
 			parsed, err := strconv.Atoi(value)
 			if err != nil {
-				return "gid=" + value
+				return "gid=" + value, false
 			}
 			gid = parsed
 		}
 	}
 	switch hide {
 	case "", "off", "0":
-		return ""
+		return "", false
 	case "noaccess", "1", "invisible", "2":
 		if local, mapped := groupInside(gidMap, gid); mapped && member(local) {
-			return ""
+			return "", false
 		}
-		return "hidepid=" + hide + ", and the dispatcher is not in its gid= group"
+		return "hidepid=" + hide + ", and the dispatcher is not in its gid= group", hide == "invisible" || hide == "2"
 	default:
-		return "hidepid=" + hide
+		return "hidepid=" + hide, false
 	}
 }
 
@@ -744,11 +769,7 @@ func standInVouched(status string) bool {
 	if _, err := strconv.ParseUint(tgid, 10, 32); err != nil {
 		return false
 	}
-	vouchRoot, procRoot := standInLocations()
-	vouch, err := os.ReadFile(filepath.Join(vouchRoot, strconv.Itoa(os.Getuid()), tgid)) //nolint:gosec // the account's own folder under the service's
-	if err != nil {
-		return false
-	}
+	_, procRoot := standInLocations()
 	stat, err := os.ReadFile(filepath.Join(procRoot, tgid, "stat")) //nolint:gosec // fixed procfs entry
 	if err != nil {
 		return false
@@ -758,7 +779,17 @@ func standInVouched(status string) bool {
 		return false
 	}
 	fields := strings.Fields(after)
-	return len(fields) > 19 && strings.TrimSpace(string(vouch)) == fields[19]
+	return len(fields) > 19 && vouchedStandIn(tgid, fields[19])
+}
+
+// vouchedStandIn reports whether the service vouched for process tgid started at start (field 22 of its stat).
+func vouchedStandIn(tgid, start string) bool {
+	if _, err := strconv.ParseUint(tgid, 10, 32); err != nil || start == "" {
+		return false
+	}
+	vouchRoot, _ := standInLocations()
+	vouch, err := os.ReadFile(filepath.Join(vouchRoot, strconv.Itoa(os.Getuid()), tgid)) //nolint:gosec // the account's own folder under the service's
+	return err == nil && strings.TrimSpace(string(vouch)) == start
 }
 
 // hold holds a device thread to the launcher's masks. The namespace service builds a mount namespace for the account (no
@@ -779,14 +810,78 @@ func (l *launcherRecord) hold(tables *mountTables, dir, target string) error {
 		return fmt.Errorf("%w: read process mount table: %w", errUnmaskedCoreIO, err)
 	}
 	if table.masked == nil {
-		masked := true
-		for _, at := range []string{target, filepath.Join(l.RealState, "core-io")} {
-			masked = masked && hasCoreIOMask(table.mounts, at) && maskReachesRoot(table.mounts, at)
-		}
+		masked := l.masks(table.mounts, target)
 		table.masked = &masked
 	}
 	if !*table.masked {
 		return errViewUnmasked
+	}
+	return nil
+}
+
+// masks says whether a mount table carries the launcher's masks: exactly one tmpfs mask at core-io under both paths of the state,
+// reaching the table's root.
+func (l *launcherRecord) masks(mounts []byte, target string) bool {
+	for _, at := range []string{target, filepath.Join(l.RealState, "core-io")} {
+		if !hasCoreIOMask(mounts, at) || !maskReachesRoot(mounts, at) {
+			return false
+		}
+	}
+	return true
+}
+
+// HiddenThreads reads a device thread that a procfs with hidepid=invisible hides from the core (a non-dumpable thread of the core's
+// own account: hidepid hides what the reader may not ptrace-read), named by its thread id and pidfs inode: the namespace service's
+// facts with their view (hostfacts.FactsLink.View). found is false when the service has no live task of the core's account by that
+// inode: it ended, or it is another account's.
+type HiddenThreads func(tid int32, ino uint64) (facts procfacts.Facts, found bool, err error)
+
+// hiddenTask is a device thread /proc showed as gone while a pidfd of it said it lives: hidepid hides it.
+type hiddenTask struct {
+	ino uint64
+	tid int
+}
+
+// pidfdThread is PIDFD_THREAD (linux/pidfd.h): pidfd_open of any task, a thread too (Linux 6.9).
+const pidfdThread = unix.O_EXCL
+
+// taskAlive pins the task tid by a thread pidfd: its pidfs inode, or alive false when no task has that id.
+func taskAlive(tid int) (ino uint64, alive bool, err error) {
+	fd, err := unix.PidfdOpen(tid, pidfdThread)
+	if errors.Is(err, unix.ESRCH) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("pin thread %d: %w", tid, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return 0, false, fmt.Errorf("pin thread %d: %w", tid, err)
+	}
+	return st.Ino, true, nil
+}
+
+// holdHidden holds a device thread hidepid hides to the mask as checkDeviceProcess holds a visible one, on what the namespace
+// service read of it: an answer means all of its ids are the core account's (so it is held), unless it is a zombie, no longer in
+// a device unit, or a stand-in the service vouches for; its mount table must carry the launcher's masks. A thread the service
+// cannot read refuses, and so does one outside a launcher namespace (only the launcher's masks can be read from a mount table).
+func (core *coreIOMountView) holdHidden(task hiddenTask, target string, hidden HiddenThreads) error {
+	facts, found, err := hidden(int32(task.tid), task.ino) //nolint:gosec // a thread id
+	if err != nil {
+		return fmt.Errorf("%w: read hidden thread %d: %w", errUnmaskedCoreIO, task.tid, err)
+	}
+	if !found || facts.State == "Z" || !devicecg.InText("0::"+facts.Cgroup+"\n") {
+		return nil
+	}
+	if core.launcher == nil {
+		return fmt.Errorf("%w: thread %d is hidden from the dispatcher outside a launcher namespace", errUnmaskedCoreIO, task.tid)
+	}
+	if vouchedStandIn(strconv.Itoa(int(facts.Tgid)), facts.Start) {
+		return nil
+	}
+	if !core.launcher.masks([]byte(facts.Mountinfo), target) {
+		return processRefused{fmt.Errorf("thread %d: %w", task.tid, errViewUnmasked)}
 	}
 	return nil
 }

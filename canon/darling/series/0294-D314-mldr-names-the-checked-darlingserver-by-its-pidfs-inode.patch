@@ -1,0 +1,425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 04:10:57 +0000
+Subject: [PATCH] fix(mldr): name the checked darlingserver by its pidfs inode,
+ not by /proc (D314)
+
+What: __mldr_ptracer is "PID:INODE", INODE the pidfs inode of the darlingserver the runner started and checked (fstat of a
+pidfd). mldr grants PR_SET_PTRACER to PID only when a pidfd for it is a pidfs file (Linux 6.9+) whose inode is INODE and
+whose process is alive, before and after the grant. It reads no /proc entry: the comm, start time, owner and PID-namespace
+checks of D253 go, since the inode names the exact task (pidfs inodes are never reused while the system runs). An older
+kernel's anonymous-inode pidfd (every task the same inode) is refused, never compared. The check moves to its own file,
+src/startup/mldr/ptracer.c, included by mldr.c as loader.c is.
+Why: #2134 hides processes between team members with /proc hidepid=invisible. Inside a device that /proc also hides
+darlingserver from mldr (darlingserver runs outside the source guard's Landlock domain, and hidepid uses the ptrace
+check, which Landlock scopes), so D253's /proc/PID/stat read refused every app: frostline-ptracer-refused
+reason=target-stat errno=2 (MEASURED lab 8, 12-07). Devices had to keep a /proc without hidepid; with this they need not.
+Origin: sec-hardening-03 (root ruling 12-07: identify darlingserver without /proc so devices can get hidepid too).
+---
+ .../linux_premigration/elfcalls_wrapper.h     |   2 +-
+ src/startup/mldr/elfcalls/elfcalls.h          |   2 +-
+ src/startup/mldr/mldr.c                       | 201 +-----------------
+ src/startup/mldr/ptracer.c                    | 156 ++++++++++++++
+ 4 files changed, 159 insertions(+), 202 deletions(-)
+ create mode 100644 src/startup/mldr/ptracer.c
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/elfcalls_wrapper.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/elfcalls_wrapper.h
+index c590300..379504a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/elfcalls_wrapper.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/elfcalls_wrapper.h
+@@ -34,7 +34,7 @@ void __dserver_per_thread_socket_refresh(void);
+ void __dserver_close_socket(int socket);
+ 
+ int __dserver_get_process_lifetime_pipe(void);
+-const char* __dserver_ptracer(void);   /* lab 3 v166 D253: "PID:START" */
++const char* __dserver_ptracer(void);   /* lab 3 v166 D253: "PID:INODE" (D314) */
+ int __dserver_ptracer_regrant(void);   /* core-438: 0 granted or nothing to grant, -1 refused */
+ int __dserver_process_lifetime_pipe_refresh(void);
+ void __dserver_close_process_lifetime_pipe(int fd);
+diff --git a/src/startup/mldr/elfcalls/elfcalls.h b/src/startup/mldr/elfcalls/elfcalls.h
+index 66ae5ac..dd0da24 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.h
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -142,7 +142,7 @@ struct elf_calls
+ 	long (*vm_guard_mremap)(void* address, size_t old_size, size_t new_size,
+ 			int flags, void* new_address);
+ 
+-	// lab 3 v166 D253: the darlingserver mldr checked and granted ptrace to, as "PID:START" ("" when none)
++	// lab 3 v166 D253: the darlingserver mldr checked and granted ptrace to, as "PID:INODE" ("" when none; D314: its pidfs inode)
+ 	const char* (*ptracer)(void);
+ 	// core-438 (review of D253): a fork child re-checks that server and grants it again; 0 granted or nothing to grant, -1 refused
+ 	int (*ptracer_regrant)(void);
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index f13deba..bec789d 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -131,206 +131,7 @@ static int kernel_minor = -1;
+ int mldr_diag_fd = 2;   /* lab 3 v48 L3-0271 */
+ unsigned long long mldr_diag_dev, mldr_diag_ino;   /* lab 3 v50 L3-0281 */
+ 
+-#ifndef __NR_pidfd_open
+-#define __NR_pidfd_open 434
+-#endif
+-#ifndef __NR_pidfd_send_signal
+-#define __NR_pidfd_send_signal 424
+-#endif
+-
+-// lab 3 v166 D253 (#1023 follow-up D): the one process allowed to ptrace this one under Yama ptrace_scope 1, checked here
+-// and handed to libsystem_kernel (the fork child re-checks and re-grants it through elfcalls, execve passes it on as the same
+-// "PID:START" text). Empty until main() has checked it; also empty when Yama is absent or at scope 0 (nothing to grant).
+-int __mldr_ptracer_pid = 0;
+-unsigned long long __mldr_ptracer_start = 0;
+-char __mldr_ptracer_text[48] = "";
+-int __mldr_ptracer_scope = -2;   // -2 not read yet, -1 no Yama, else /proc/sys/kernel/yama/ptrace_scope
+-
+-// core-438 (review of D253): written with write(2) and a stack buffer only, so that a fork child (raw Linux fork, other
+-// threads' stdio locks possibly held) can report too
+-static void ptracer_say(const char* what, const char* why, long pid)
+-{
+-	char line[160];
+-	int e = errno;
+-	int n = snprintf(line, sizeof(line), "frostline-ptracer-refused pid=%ld reason=%s errno=%d%s\n", pid, why, e, what);
+-	if (n > 0)
+-		(void) !write(2, line, n < (int) sizeof(line) ? (size_t) n : sizeof(line) - 1);
+-}
+-
+-static void __attribute__((noreturn)) ptracer_refuse(const char* why, long pid)
+-{
+-	ptracer_say("", why, pid);
+-	exit(1);
+-}
+-
+-// core-438 (review of D253, P2 policy): the grant matters only under Yama ptrace_scope 1. Without Yama, or at scope 0, a
+-// same-user tracer needs no exception and there is nothing to narrow; at scope 2 or 3 an exception is ignored and
+-// darlingserver could not read this process at all, so the process refuses to start (the runner refuses first).
+-static int ptracer_yama_scope(void)
+-{
+-	char b[8];
+-	int fd = open("/proc/sys/kernel/yama/ptrace_scope", O_RDONLY | O_CLOEXEC);
+-	if (fd < 0)
+-		return -1;
+-	ssize_t n = read(fd, b, sizeof(b) - 1);
+-	close(fd);
+-	if (n <= 0 || b[0] < '0' || b[0] > '9')
+-		return 9;
+-	return b[0] - '0';
+-}
+-
+-// /proc/PID/stat's comm and start time (field 22); 0 when unreadable
+-static int ptracer_stat(long pid, char* comm, size_t comm_size, unsigned long long* start)
+-{
+-	char path[64], statbuf[1024];
+-	snprintf(path, sizeof(path), "/proc/%ld/stat", pid);
+-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+-	if (fd < 0)
+-		return 0;
+-	ssize_t n = read(fd, statbuf, sizeof(statbuf) - 1);
+-	close(fd);
+-	if (n <= 0)
+-		return 0;
+-	statbuf[n] = '\0';
+-	char* open_paren = strchr(statbuf, '(');
+-	char* close_paren = strrchr(statbuf, ')');
+-	if (open_paren == NULL || close_paren == NULL || close_paren < open_paren)
+-		return 0;
+-	*close_paren = '\0';
+-	snprintf(comm, comm_size, "%s", open_paren + 1);
+-	// after ") " come fields 3..: state is field 3, start time field 22
+-	char* field = close_paren + 2;
+-	for (int k = 3; k < 22 && field != NULL; k++) {
+-		field = strchr(field, ' ');
+-		if (field != NULL)
+-			field++;
+-	}
+-	*start = field != NULL ? strtoull(field, NULL, 10) : 0;
+-	return *start != 0;
+-}
+-
+-// The one check, at start and in every fork child (core-438, review of D253 P1/P2). Returns NULL after granting ptrace to
+-// PID, or the refusal reason. Order:
+-//   0. this process's /proc is its own PID namespace (its own stat names getpid()), so procfs and prctl mean the same task;
+-//   1. a pidfd for PID, opened first, so the checks below are about the process the pidfd holds;
+-//   2. /proc/PID/stat names "darlingserver" with START (a recycled PID has another start time);
+-//   3. /proc/PID belongs to this user;
+-//   4. the pidfd's process is still alive (poll: not readable);
+-//   5. PR_SET_PTRACER(PID), its result checked;
+-//   6. again 2 and 4 after the grant: if the task changed or died while it was granted, the grant is revoked
+-//      (PR_SET_PTRACER 0) and the process refuses. While the pidfd is open and not readable the task has not exited, so its
+-//      number cannot have been reused between 4 and 6.
+-// The runner checked /proc/PID/exe (the kit server's inode) outside the guard domain; mldr cannot (EACCES inside it).
+-static const char* ptracer_check_grant(long pid, unsigned long long start)
+-{
+-	char comm[32];
+-	unsigned long long real_start = 0;
+-	struct stat procdir;
+-	{
+-		// /proc/self resolves in the procfs mount's PID namespace: it must be this process, by the number getpid() gives
+-		char b[32];
+-		int fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+-		ssize_t n = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
+-		if (fd >= 0)
+-			close(fd);
+-		if (n <= 0)
+-			return "pid-namespace";
+-		b[n] = '\0';
+-		if (strtol(b, NULL, 10) != (long) getpid())
+-			return "pid-namespace";
+-	}
+-
+-	int pidfd = (int) syscall(__NR_pidfd_open, (pid_t) pid, 0);
+-	if (pidfd < 0)
+-		return "pidfd";
+-	const char* why = NULL;
+-	struct pollfd alive = { .fd = pidfd, .events = POLLIN };
+-	char path[64];
+-	if (!ptracer_stat(pid, comm, sizeof(comm), &real_start))
+-		why = "target-stat";
+-	else if (strcmp(comm, "darlingserver") != 0)
+-		why = "not-darlingserver";
+-	else if (real_start != start)
+-		why = "start-time";
+-	if (why == NULL) {
+-		snprintf(path, sizeof(path), "/proc/%ld", pid);
+-		if (stat(path, &procdir) != 0)
+-			why = "target-proc";
+-		else if (procdir.st_uid != getuid())
+-			why = "other-user";
+-	}
+-	// a pidfd polls readable once its process has exited; no signal permission is needed (pidfd_send_signal is refused
+-	// across the guard domain: EPERM, MEASURED lab 3 v166)
+-	if (why == NULL && poll(&alive, 1, 0) != 0)
+-		why = "gone";
+-	if (why == NULL && prctl(PR_SET_PTRACER, (unsigned long) pid, 0, 0, 0) != 0)
+-		why = "prctl";
+-	if (why == NULL) {
+-		if (!ptracer_stat(pid, comm, sizeof(comm), &real_start) || strcmp(comm, "darlingserver") != 0 || real_start != start
+-				|| poll(&alive, 1, 0) != 0) {
+-			prctl(PR_SET_PTRACER, 0UL, 0, 0, 0);
+-			why = "changed-during-grant";
+-		}
+-	}
+-	int e = errno;
+-	close(pidfd);
+-	errno = e;
+-	return why;
+-}
+-
+-static void grant_ptracer(void)
+-{
+-	const char* str = getenv("__mldr_ptracer");
+-	char* end = NULL;
+-	unsigned long long start;
+-	long pid;
+-
+-	__mldr_ptracer_scope = ptracer_yama_scope();
+-	if (__mldr_ptracer_scope == -1 || __mldr_ptracer_scope == 0)
+-		return;   // nothing to narrow (see ptracer_yama_scope)
+-	if (__mldr_ptracer_scope != 1) {
+-		errno = 0;
+-		ptracer_refuse(__mldr_ptracer_scope == 2 ? "yama-scope-2" : __mldr_ptracer_scope == 3 ? "yama-scope-3" : "yama-scope", 0);
+-	}
+-	if (str == NULL || *str == '\0')
+-		ptracer_refuse("unset", 0);
+-	errno = 0;
+-	pid = strtol(str, &end, 10);
+-	if (errno != 0 || end == str || *end != ':' || pid <= 1 || pid > INT_MAX)
+-		ptracer_refuse("not-a-pid", 0);
+-	str = end + 1;
+-	start = strtoull(str, &end, 10);
+-	if (errno != 0 || end == str || *end != '\0' || start == 0)
+-		ptracer_refuse("no-start-time", pid);
+-	const char* why = ptracer_check_grant(pid, start);
+-	if (why != NULL)
+-		ptracer_refuse(why, pid);
+-	__mldr_ptracer_pid = (int) pid;
+-	__mldr_ptracer_start = start;
+-	snprintf(__mldr_ptracer_text, sizeof(__mldr_ptracer_text), "%ld:%llu", pid, start);
+-}
+-
+-// core-438 (review of D253 P1): a fork child's grant. Yama ties an exception to the task that made it, so a fork child
+-// grants again; it re-runs the whole check for the server mldr checked at start (never the bare number), and any failure
+-// is the child's failure before it checks in. 0 = granted or nothing to grant; -1 = refused (reason on stderr).
+-int __mldr_ptracer_regrant(void)
+-{
+-	if (__mldr_ptracer_scope == -2)
+-		__mldr_ptracer_scope = ptracer_yama_scope();
+-	if (__mldr_ptracer_scope == -1 || __mldr_ptracer_scope == 0)
+-		return 0;
+-	if (__mldr_ptracer_pid <= 1 || __mldr_ptracer_start == 0) {
+-		errno = 0;
+-		ptracer_say(" after-fork=1", "unset", 0);
+-		return -1;
+-	}
+-	const char* why = ptracer_check_grant(__mldr_ptracer_pid, __mldr_ptracer_start);
+-	if (why != NULL) {
+-		ptracer_say(" after-fork=1", why, __mldr_ptracer_pid);
+-		return -1;
+-	}
+-	return 0;
+-}
++#include "ptracer.c"   /* lab 3 v166 D253, D314: the one process that may ptrace this one */
+ 
+ int main(int argc, char** argv, char** envp)
+ {
+diff --git a/src/startup/mldr/ptracer.c b/src/startup/mldr/ptracer.c
+new file mode 100644
+index 0000000..de4247a
+--- /dev/null
++++ b/src/startup/mldr/ptracer.c
+@@ -0,0 +1,156 @@
++/*
++ * mldr: the one process allowed to ptrace this one under Yama ptrace_scope 1 (lab 3 v166 D253), named without /proc (D314).
++ * Included by mldr.c (as loader.c is), which supplies the headers it shares; built nowhere else.
++ */
++#include <sys/vfs.h>
++
++#ifndef __NR_pidfd_open
++#define __NR_pidfd_open 434
++#endif
++#ifndef __NR_pidfd_send_signal
++#define __NR_pidfd_send_signal 424
++#endif
++
++// lab 3 v166 D253 (#1023 follow-up D): the one process allowed to ptrace this one under Yama ptrace_scope 1, checked here
++// and handed to libsystem_kernel (the fork child re-checks and re-grants it through elfcalls, execve passes it on as the same
++// "PID:INODE" text). Empty until main() has checked it; also empty when Yama is absent or at scope 0 (nothing to grant).
++// D314: INODE is the server's pidfs inode (fstat of a pidfd), so the process is named without /proc: a device whose /proc is
++// hidepid=invisible does not show darlingserver, which runs outside the guard's Landlock domain (#2134).
++int __mldr_ptracer_pid = 0;
++unsigned long long __mldr_ptracer_ino = 0;
++char __mldr_ptracer_text[48] = "";
++int __mldr_ptracer_scope = -2;   // -2 not read yet, -1 no Yama, else /proc/sys/kernel/yama/ptrace_scope
++
++// core-438 (review of D253): written with write(2) and a stack buffer only, so that a fork child (raw Linux fork, other
++// threads' stdio locks possibly held) can report too
++static void ptracer_say(const char* what, const char* why, long pid)
++{
++	char line[160];
++	int e = errno;
++	int n = snprintf(line, sizeof(line), "frostline-ptracer-refused pid=%ld reason=%s errno=%d%s\n", pid, why, e, what);
++	if (n > 0)
++		(void) !write(2, line, n < (int) sizeof(line) ? (size_t) n : sizeof(line) - 1);
++}
++
++static void __attribute__((noreturn)) ptracer_refuse(const char* why, long pid)
++{
++	ptracer_say("", why, pid);
++	exit(1);
++}
++
++// core-438 (review of D253, P2 policy): the grant matters only under Yama ptrace_scope 1. Without Yama, or at scope 0, a
++// same-user tracer needs no exception and there is nothing to narrow; at scope 2 or 3 an exception is ignored and
++// darlingserver could not read this process at all, so the process refuses to start (the runner refuses first).
++static int ptracer_yama_scope(void)
++{
++	char b[8];
++	int fd = open("/proc/sys/kernel/yama/ptrace_scope", O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++	ssize_t n = read(fd, b, sizeof(b) - 1);
++	close(fd);
++	if (n <= 0 || b[0] < '0' || b[0] > '9')
++		return 9;
++	return b[0] - '0';
++}
++
++#ifndef PID_FS_MAGIC
++#define PID_FS_MAGIC 0x50494446
++#endif
++
++// The one check, at start and in every fork child (core-438, review of D253 P1/P2; D314 without /proc). Returns NULL after
++// granting ptrace to PID, or the refusal reason. Order:
++//   1. a pidfd for PID (pidfd_open resolves PID in this process's PID namespace, as PR_SET_PTRACER does);
++//   2. the pidfd is a pidfs file (Linux 6.9+; devices need 6.12 for Landlock ABI 6): there every task has its own inode,
++//      never reused while the system runs. An older kernel's anonymous-inode pidfd gives every task the same inode, so
++//      the comparison below would prove nothing: refused;
++//   3. its inode is INODE, the one the runner read from the server it started and checked (/proc/PID/exe is the kit
++//      server, read outside the guard domain): the same task, whatever the number was reused for;
++//   4. the pidfd's process is still alive (poll: not readable; no signal permission needed, pidfd_send_signal is refused
++//      across the guard domain: EPERM, MEASURED lab 3 v166);
++//   5. PR_SET_PTRACER(PID), its result checked;
++//   6. 4 again after the grant: if the task died while it was granted, the grant is revoked (PR_SET_PTRACER 0) and the
++//      process refuses. While the pidfd is open and not readable the task has not exited, so its number names it.
++// Nothing here reads /proc: darlingserver may be hidden from this process (hidepid, #2134).
++static const char* ptracer_check_grant(long pid, unsigned long long ino)
++{
++	int pidfd = (int) syscall(__NR_pidfd_open, (pid_t) pid, 0);
++	if (pidfd < 0)
++		return "pidfd";
++	const char* why = NULL;
++	struct pollfd alive = { .fd = pidfd, .events = POLLIN };
++	struct statfs fs;
++	struct stat st;
++	if (fstatfs(pidfd, &fs) != 0 || (unsigned long) fs.f_type != PID_FS_MAGIC)
++		why = "not-pidfs";
++	else if (fstat(pidfd, &st) != 0)
++		why = "pidfd-stat";
++	else if ((unsigned long long) st.st_ino != ino)
++		why = "not-the-checked-server";
++	else if (poll(&alive, 1, 0) != 0)
++		why = "gone";
++	else if (prctl(PR_SET_PTRACER, (unsigned long) pid, 0, 0, 0) != 0)
++		why = "prctl";
++	else if (poll(&alive, 1, 0) != 0) {
++		prctl(PR_SET_PTRACER, 0UL, 0, 0, 0);
++		why = "changed-during-grant";
++	}
++	int e = errno;
++	close(pidfd);
++	errno = e;
++	return why;
++}
++
++static void grant_ptracer(void)
++{
++	const char* str = getenv("__mldr_ptracer");
++	char* end = NULL;
++	unsigned long long ino;
++	long pid;
++
++	__mldr_ptracer_scope = ptracer_yama_scope();
++	if (__mldr_ptracer_scope == -1 || __mldr_ptracer_scope == 0)
++		return;   // nothing to narrow (see ptracer_yama_scope)
++	if (__mldr_ptracer_scope != 1) {
++		errno = 0;
++		ptracer_refuse(__mldr_ptracer_scope == 2 ? "yama-scope-2" : __mldr_ptracer_scope == 3 ? "yama-scope-3" : "yama-scope", 0);
++	}
++	if (str == NULL || *str == '\0')
++		ptracer_refuse("unset", 0);
++	errno = 0;
++	pid = strtol(str, &end, 10);
++	if (errno != 0 || end == str || *end != ':' || pid <= 1 || pid > INT_MAX)
++		ptracer_refuse("not-a-pid", 0);
++	str = end + 1;
++	ino = strtoull(str, &end, 10);
++	if (errno != 0 || end == str || *end != '\0' || ino == 0)
++		ptracer_refuse("no-inode", pid);
++	const char* why = ptracer_check_grant(pid, ino);
++	if (why != NULL)
++		ptracer_refuse(why, pid);
++	__mldr_ptracer_pid = (int) pid;
++	__mldr_ptracer_ino = ino;
++	snprintf(__mldr_ptracer_text, sizeof(__mldr_ptracer_text), "%ld:%llu", pid, ino);
++}
++
++// core-438 (review of D253 P1): a fork child's grant. Yama ties an exception to the task that made it, so a fork child
++// grants again; it re-runs the whole check for the server mldr checked at start (never the bare number), and any failure
++// is the child's failure before it checks in. 0 = granted or nothing to grant; -1 = refused (reason on stderr).
++int __mldr_ptracer_regrant(void)
++{
++	if (__mldr_ptracer_scope == -2)
++		__mldr_ptracer_scope = ptracer_yama_scope();
++	if (__mldr_ptracer_scope == -1 || __mldr_ptracer_scope == 0)
++		return 0;
++	if (__mldr_ptracer_pid <= 1 || __mldr_ptracer_ino == 0) {
++		errno = 0;
++		ptracer_say(" after-fork=1", "unset", 0);
++		return -1;
++	}
++	const char* why = ptracer_check_grant(__mldr_ptracer_pid, __mldr_ptracer_ino);
++	if (why != NULL) {
++		ptracer_say(" after-fork=1", why, __mldr_ptracer_pid);
++		return -1;
++	}
++	return 0;
++}

@@ -28,13 +28,14 @@ const (
 
 // fakeArbiter answers the team verbs from canned data and records each call as one line.
 type fakeArbiter struct {
-	err     error // returned by every call when set
-	minted  string
-	calls   []string
-	left    []string // what a removal could not end
-	devices []arbiter.Device
-	listing arbiter.Listing
-	member  arbiter.Member
+	err       error // returned by every call when set
+	minted    string
+	processes string // what a box change says of /proc hiding
+	calls     []string
+	left      []string // what a removal could not end
+	devices   []arbiter.Device
+	listing   arbiter.Listing
+	member    arbiter.Member
 	// teamBusy: a remove asked without waiting is refused, as while a team sync holds the team lock
 	teamBusy bool
 }
@@ -88,8 +89,8 @@ func (f *fakeArbiter) TeamSetMember(_ context.Context, name string, slots *int, 
 	return m, f.note("%s", line)
 }
 
-func (f *fakeArbiter) TeamSetBox(_ context.Context, boxSlots int, first string) (int, error) {
-	return boxSlots, f.note("box %d init=%s", boxSlots, first)
+func (f *fakeArbiter) TeamSetBox(_ context.Context, boxSlots int, first string) (arbiter.Box, error) {
+	return arbiter.Box{Slots: boxSlots, Processes: f.processes}, f.note("box %d init=%s", boxSlots, first)
 }
 
 func (f *fakeArbiter) TeamEnroll(_ context.Context, name, action, value string) (json.RawMessage, error) {
@@ -352,6 +353,23 @@ func TestTeamRevokeRemoveSetAndBox(t *testing.T) {
 	out.Reset()
 	if code := runTeam(env, true, "box", "--slots", "8", "--admin", "alice"); code != 0 || !strings.Contains(out.String(), `"box_slots":8`) || !strings.Contains(out.String(), `"admin":"alice"`) {
 		t.Fatalf("json box: code %d out %q", code, out)
+	}
+}
+
+// #2134: a new team box whose /proc could not be hidden is still made, and the admin is told, with the way to try again.
+func TestTeamBoxSaysWhenProcIsNotHidden(t *testing.T) {
+	env, fake, out, errs := newEnv(t, 0)
+	fake.processes = "failed: could not remount /proc: busy"
+	if code := runTeam(env, false, "box", "--slots", "8", "--admin", "alice"); code != 0 || !strings.Contains(out.String(), "first administrator") ||
+		!strings.Contains(errs.String(), "/proc is not hidden between members (failed: could not remount /proc: busy)") ||
+		!strings.Contains(errs.String(), "run the kit's installer again") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	fake.processes = "hidden"
+	out.Reset()
+	errs.Reset()
+	if code := runTeam(env, true, "box", "--slots", "8", "--admin", "alice"); code != 0 || errs.Len() != 0 || !strings.Contains(out.String(), `"processes":"hidden"`) {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
 	}
 }
 

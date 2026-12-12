@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"sync/atomic"
-	"time"
 
 	"frostline/domain/model"
 	"frostline/domain/status"
@@ -56,7 +55,7 @@ func (d *DeviceScope) supervised(s *status.Session) bool {
 	if d.alive != nil {
 		return d.alive(s)
 	}
-	return status.SupervisorAlive(s, SupervisorLiveness(s.PID, s.ID), float64(time.Now().UnixNano())/1e9)
+	return status.SupervisorAlive(s, SupervisorLiveness(s.PID, s.Ino))
 }
 
 // pyTrue is Python's truth of a JSON value; an absent member is false.

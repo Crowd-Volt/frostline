@@ -90,6 +90,7 @@
      "_warm-wait",
      "_views-gc",
      "_cache-kick",
+     "_pool-refill",
      "_warm-app",
      "_runtime",
      "_record-capture",
@@ -489,6 +490,7 @@
     "frostline_labels.py",
     "frostline_overlay.py",
     "frostline_parser.py",
+    "frostline_sessions.py",
     "frostline_stats.py"
    ],
    "policy": ["up", "busy"],
@@ -10957,6 +10959,72 @@
     "mutex": []
    }
   },
+  "_pool-refill": {
+   "exposure": "cli-only",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "runtime/admin",
+    "stdin": false,
+    "default_deadline_s": null,
+    "serve_scope": []
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": null,
+   "skill": false,
+   "cli_only": "Runtime or local installation entry point.",
+   "not_in_skill": "Internal entry point.",
+   "core_role": "step",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "token",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": null,
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline _pool-refill",
+    "description": null,
+    "epilog": null,
+    "usage": null,
+    "formatter": "HelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0]}
+    ],
+    "mutex": []
+   }
+  },
   "_warm-app": {
    "exposure": "cli-only",
    "site": "box",
@@ -12207,20 +12275,6 @@
      "metavar": null,
      "const": null,
      "reach": "none"
-    },
-    {
-     "name": "pool_refill",
-     "flags": ["--pool-refill"],
-     "action": "storetrue",
-     "type": "str",
-     "choices": null,
-     "nargs": 0,
-     "default": false,
-     "required": false,
-     "help": "==SUPPRESS==",
-     "metavar": null,
-     "const": true,
-     "reach": "none"
     }
    ],
    "cli": {
@@ -12233,7 +12287,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 5]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 6]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4]}
     ],
     "mutex": []
    }

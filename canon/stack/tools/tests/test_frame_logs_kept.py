@@ -166,8 +166,9 @@ class LauncherHook(unittest.TestCase):
         nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
                  or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_FRAME_LOGS' for t in n.targets))]
         self.assertEqual(len(nodes), 4)
-        self.ns: dict[str, Any] = dict(Path=Path, os=os, signal=signal, subprocess=subprocess, CANON=Path('/kit'), pid_argv=lambda pid: [],
-                       killrun=lambda s, sig: None)
+        # stop_run signals the monitor through SS by pidfd (row 6)
+        self.ns: dict[str, Any] = dict(Path=Path, os=os, signal=signal, subprocess=subprocess, CANON=Path('/kit'),
+                                       killrun=lambda s, sig: None, SS=types.SimpleNamespace(signal_identity=lambda folder, sig: False))
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), self.ns)
 
     def test_stop_run_keeps_the_logs_before_the_teardown(self):

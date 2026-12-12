@@ -1,8 +1,8 @@
 # Device control protocol (ctrl socket)
 
 This protocol runs between a native caller of the service user and the parked Go supervisor of one device session. Callers are the
-CLI and the core's tap path. The server is `ctrlserver.go`, `ctrlproto.go` and `ctrldispatch.go`; the Python client is
-`frostline_ctrl_sock.py`. This file is the contract. Version 2 (the request-ID log, root ruling 17) is specified here
+CLI and the core's tap path. The server is `ctrlserver.go`, `ctrlproto.go` and `ctrldispatch.go`; the core reaches it over its control
+channel (`canon/go/adapters/ctrlchan`; the Python `frostline_ctrl_sock.py` is retired). This file is the contract. Version 2 (the request-ID log, root ruling 17) is specified here
 before it is built, so the core side (W2-tap) can code to it.
 
 ## Transport

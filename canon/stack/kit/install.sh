@@ -1136,6 +1136,18 @@ case "$pq" in
   missing) bad "kernel PROCMAP_QUERY" "$kv lacks it (Linux 6.11+; Ubuntu 24.04's 6.8 GA and -lts-24.04 kernels lack it): sudo apt-get install -y $kpkg && sudo reboot, then run this installer again" ;;
   *) warn "kernel PROCMAP_QUERY" "could not probe (${pq#unknown:})" ;;
 esac
+# The headless listener knows its caller by PIDFD_GET_INFO (Linux 6.13; frostline_hostcheck.py pidfd_info_check is the same
+# probe for `frostline doctor`). Without it headless XCTest and `device spawn` refuse; nothing else needs it, so it only warns.
+pi=$(python3 -c 'import errno,fcntl,os,struct
+try:
+    fd=os.pidfd_open(os.getpid())
+    fcntl.ioctl(fd,0xC040FF0B,bytearray(struct.pack("=QQ12I",6,0,*[0]*12)),True); print("ok")
+except OSError as e: print("missing" if e.errno in (errno.ENOTTY,errno.EINVAL,errno.EOPNOTSUPP) else "unknown:"+(e.strerror or "?"))' 2>/dev/null || echo "unknown:no python3")
+case "$pi" in
+  ok) ok "kernel PIDFD_GET_INFO" "answered" ;;
+  missing) warn "kernel PIDFD_GET_INFO" "$kv lacks it (Linux 6.13+): headless XCTest and device spawn will refuse, launches work; for them: sudo apt-get install -y $kpkg && sudo reboot" ;;
+  *) warn "kernel PIDFD_GET_INFO" "could not probe (${pi#unknown:})" ;;
+esac
 # gpu trial (MEASURED on AWS g5g, Graviton2): Frostline's core and Apple's JavaScriptCore use instructions an ARMv8.2 CPU
 # lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
 if [ "$arch" = aarch64 ]; then
@@ -1146,6 +1158,24 @@ if [ "$arch" = aarch64 ]; then
   elif [ -n "$cpumiss" ]; then bad "cpu features" "CPU part ${cpupart:-?} lacks:$cpumiss (needs ARMv8.4 at Apple M1 level: Neoverse N2/V2 or newer, e.g. Azure Dpsv6, AWS Graviton4; Graviton2, Ampere Altra and Cortex-A7x boards cannot run Frostline)"
   else ok "cpu features" "ilrcpc jscvt (part ${cpupart:-?})"; fi
 fi
+# /proc hidepid (noaccess, invisible, ptraceable) hides this kit's non-dumpable steps from the account's own core. Under invisible the
+# core asks the namespace service about them (#2134 B'); under noaccess or ptraceable it refuses them: setup, up, look, record and
+# down fail. The mount's gid= group is exempt. `frostline doctor` has the same row (canon/go/adapters/pyruntime/prochiding.go).
+# proc_hiding MOUNTINFO GID...: the hidepid value that hides, or nothing.
+proc_hiding() {
+  local info=$1; shift
+  awk -v groups=" $* " '$5 == "/proc" { split($0, p, " - "); split(p[2], f, " "); if (f[1] == "proc") o = f[3] }
+    END { n = split(o, a, ","); h = ""; g = ""
+          for (i = 1; i <= n; i++) { if (a[i] ~ /^hidepid=/) h = substr(a[i], 9); if (a[i] ~ /^gid=/) g = substr(a[i], 5) }
+          if (g == "") g = "0"   # the kernel shows no gid= for group 0; under ptraceable it weighs no group
+          if (h != "" && h != "0" && h != "off" && (h == "ptraceable" || h == "4" || index(groups, " " g " ") == 0)) print h }' "$info"
+}
+hide=$(proc_hiding /proc/self/mountinfo $(id -G "$ACCOUNT" 2>/dev/null) 2>/dev/null || true)   # unreadable: doctor says it later
+case "$hide" in
+  "") ok "proc hiding" "none for $ACCOUNT" ;;
+  invisible|2) ok "proc hiding" "hidepid=$hide" ;;
+  *) bad "proc hiding" "/proc is mounted hidepid=$hide: it hides this kit's own steps from $ACCOUNT's core, which refuses them (setup, up, look, record and down fail): sudo mount --options-source=mtab -o remount,hidepid=invisible /proc and use hidepid=invisible on the /proc line in /etc/fstab, or (not for ptraceable) add $ACCOUNT to the mount's gid= group and restart its user manager (it then sees every process)" ;;
+esac
 ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
 ncpu=$(nproc --all)
 if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
@@ -1620,6 +1650,38 @@ CORE_HOLD_SH='set -e
 install -d -o root -g root -m 0755 /etc/frostline
 install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
 hold_core() { sh -c "$CORE_HOLD_SH" && { user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true; }; }
+# An update from a kit that knew a session's supervisor by pid alone (before #2134): the new core judges such a record's supervisor
+# gone, so it would mark a running device failed and give its slot away. Prints the account's devices that run on such a record.
+# With own-jobs (the account whose old warm-up stop_old_cache_session stops, below): the kit's own jobs on bgcache are not devices.
+PRE_INODE_LIVE_PY='
+import json, os, re, sqlite3, sys
+path = os.path.join(sys.argv[1], "control-socket/tap-state.sqlite")
+own_jobs = sys.argv[2:] == ["own-jobs"]
+if not os.path.exists(path):
+    sys.exit(0)
+db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)   # any failure exits non-zero: the switch is refused
+if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("session_docs",)).fetchone():
+    sys.exit(0)
+with open("/proc/sys/kernel/random/boot_id") as f:
+    boot = f.read().strip()
+for device, doc in db.execute("SELECT device, doc FROM session_docs ORDER BY device"):
+    try:
+        s = json.loads(doc)
+    except ValueError:
+        continue
+    if not isinstance(s, dict) or s.get("state") in ("ended", "failed") or s.get("supervisor_ino"):
+        continue
+    if own_jobs and device == "bgcache" and re.fullmatch(r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}", str(s.get("id"))):
+        continue   # the same pattern as STOP_BG_SESSION_PY: the installer stops it before the switch
+    pid = s.get("supervisor_pid")
+    if (s.get("boot_id") and s["boot_id"] != boot) or not isinstance(pid, int) or pid <= 1:
+        continue
+    try:
+        os.close(os.pidfd_open(pid))
+    except OSError:
+        continue
+    print(device)
+'
 # The old service-user layout moves only with every device down: the records of its state store, judged by the rule the core uses
 # (service.Judge; frostline_core.read_session and supervisor_alive). Read as the account that owns them, read-only. Prints the
 # devices that are live.
@@ -1745,6 +1807,19 @@ if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then   # the old service user'
 fi
 # The kit being replaced runs, and keeps its records, in the state of whoever owns the box now: the old service user on the old layout.
 RUN_STATE=${OLD_STATE:-$STATE}; RUN_ACCOUNT=${OLD_SVC:-$ACCOUNT}; RUN_UID=$(id -u "$RUN_ACCOUNT" 2>/dev/null || echo "$ACCOUNT_UID")
+if [ -n "$old_kit" ] && ! grep -q supervisor_ino "$old_kit/stack/tools/frostline_core.py" 2>/dev/null; then   # once: to pidfs inodes
+  inode_accounts=$RUN_ACCOUNT
+  if [ -f /etc/frostline/team.json ]; then
+    inode_accounts=$(python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["members"]))' /etc/frostline/team.json) || { bad "devices up" "/etc/frostline/team.json could not be read: the switch to pidfs-inode records is refused"; exit 1; }
+  fi
+  while IFS= read -r acct; do
+    [ -n "$acct" ] || continue
+    st="$(getent passwd "$acct" | cut -d: -f6)/.local/state/frostline"; own=""; [ "$acct" != "$RUN_ACCOUNT" ] || { st=$RUN_STATE; own=own-jobs; }
+    if live=$(as_user "$acct" python3 -I -c "$PRE_INODE_LIVE_PY" "$st" ${own:+"$own"} 2>/dev/null); then
+      [ -z "$live" ] || { bad "devices up" "$acct's devices were launched by a kit that knew their supervisor by pid alone; this kit would judge them gone: run frostline down --all as $acct, then this installer again; up now: ${live//$'\n'/ }"; exit 1; }
+    else bad "devices up" "$acct's session records could not be read ($st): the switch to pidfs-inode records is refused"; exit 1; fi
+  done <<< "$inode_accounts"
+fi
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
@@ -1899,6 +1974,36 @@ drop_units_the_kit_lacks() { # KIT_DIR [SYSTEM_UNIT_DIR USER_UNIT_DIR]
 }
 if [ "$PHASE" = apply ]; then
   doit "Units the active kit does not ship" drop_units_the_kit_lacks "$(readlink -f -- "$PREFIX")"
+fi
+# A team box's /proc is hidepid=invisible,gid=frostline-proc (#2134; the team sync sets the mount and the /etc/fstab line). A kit
+# from before that (no hide_processes in its arbiter) has a core that refuses its own non-dumpable steps under it, so doctor, setup
+# and every launch fail (lab 4, 12-08: `update --rollback` to alpha-4.38.33.1). A switch to such a kit puts /proc back as it
+# knows it: the mount first, then the fstab line, then the group. Only what the team sync made (gid= of frostline-proc) is undone.
+show_processes_for_kit() { # KIT_DIR [FSTAB MOUNTINFO]
+  local kit=$1 tab=${2:-/etc/fstab} info=${3:-/proc/self/mountinfo} gid tmp
+  grep -q '^def hide_processes' "$kit/stack/tools/frostline_arbiter.py" 2>/dev/null && return 0
+  gid=$(getent group frostline-proc | cut -d: -f3) || true
+  [ -n "$gid" ] || return 0
+  if awk -v g="gid=$gid" '$5 == "/proc" { split($0, p, " - "); split(p[2], f, " "); if (f[1] == "proc") o = "," f[3] "," }
+      END { exit !(index(o, "," g ",") && o ~ /,hidepid=/) }' "$info"; then
+    # the live mount's own options (nosuid, nodev, noexec), not the hidden fstab line a plain remount would merge in
+    mount --options-source=mtab -o remount,hidepid=off,gid=0 /proc || return 1
+  fi
+  if [ -f "$tab" ]; then
+    tmp="$tab.frostline.tmp"
+    awk -v g="gid=$gid" '!/^[ \t]*#/ && $2 == "/proc" && $3 == "proc" && index("," $4 ",", "," g ",") {
+        n = split($4, a, ","); o = ""
+        for (i = 1; i <= n; i++) if (a[i] !~ /^(hidepid|gid)=/) o = o (o == "" ? "" : ",") a[i]
+        if (o == "" || o == "defaults") next
+        $4 = o }
+      { print }' "$tab" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    if cmp -s -- "$tmp" "$tab"; then rm -f -- "$tmp"
+    else chmod 0644 "$tmp" && mv -f -- "$tmp" "$tab" || { rm -f -- "$tmp"; return 1; }; fi
+  fi
+  groupdel frostline-proc || echo "note: the frostline-proc group stays (groupdel failed); /proc no longer uses it"
+}
+if [ "$PHASE" = apply ]; then
+  doit "The /proc the active kit expects" show_processes_for_kit "$(readlink -f -- "$PREFIX")"
 fi
 
 # ---- 6b. the account's device namespace (the kit's launcher) ------------------------------------------------------------

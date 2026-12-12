@@ -88,8 +88,6 @@ func main() {
 			Files: map[string]*flFile{}, clock: wall}
 		f.sync(true)
 		os.Exit(0)
-	case "ctrl-serve": // tests: the parked supervisor's control server alone, for the record named on stdin, until stdin closes
-		os.Exit(ctrlServeMain(os.Args[2:]))
 	case "version":
 		fmt.Println("frostline-resident 1")
 		os.Exit(0)

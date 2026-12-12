@@ -28,8 +28,6 @@ const (
 	DefaultScale  = 3
 	MaxTakeHostS  = 1200
 	abandonAfterS = 600
-	// SupervisorGraceS is frostline_core.SUPERVISOR_GRACE_S (L4-0250).
-	SupervisorGraceS = 3.0
 )
 
 var defaultPoints = Points{402, 874}
@@ -95,6 +93,7 @@ type Session struct {
 	Boot        json.RawMessage            `json:"boot"`
 	Context     json.RawMessage            `json:"context"`
 	PID         int                        `json:"supervisor_pid"`
+	Ino         uint64                     `json:"supervisor_ino"` // the supervisor's pidfs inode, written with its pid
 }
 
 // ParseSession decodes a session record. A field with a type the kit never writes refuses the whole record.
@@ -316,95 +315,32 @@ func Round(x float64, digits int) float64 {
 
 func ended(state string) bool { return state == "ended" || state == "failed" }
 
-// Liveness is what the host knows about the session's supervisor (ProcLiveness builds it from /proc).
+// Liveness is what the host knows about the session's supervisor (hostfacts.SupervisorLiveness builds it, with no /proc read).
 type Liveness struct {
 	BootID string // the running kernel's boot id ("" when unreadable)
-	// Matches: /proc/<pid>/cmdline is `... frostline.py _supervise ... <id> ...` (frostline_core.supervisor_alive).
-	Matches bool
-	// Running: /proc/<pid> exists and is not a zombie (the L4-0250 grace window only).
-	Running bool
-	// InExec: the process is running, is not a kernel thread, and its command line reads empty: an execve in flight. The
-	// supervisor goes through one each time it parks as the Go worker (just after ready) or comes back
-	// (frostline_core._pid_in_exec, #1778).
-	InExec bool
-}
-
-// pfKthread is the kernel-thread bit of a process's stat flags.
-const pfKthread = 0x00200000
-
-// ProcLiveness is the one reading of a supervisor's /proc answers, for status and for the core's reconcile: cmdline and stat
-// are /proc/<pid>/cmdline and /proc/<pid>/stat as read, nil when unreadable. Unreadable answers are false: never a live
-// supervisor by default.
-func ProcLiveness(bootID string, cmdline, stat []byte, sessionID string) Liveness {
-	l := Liveness{BootID: bootID}
-	fields := statFields(stat)
-	l.Running = len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
-	if cmdline == nil || sessionID == "" {
-		return l
-	}
-	l.Matches = SupervisorCmdline(cmdline, sessionID)
-	if len(cmdline) == 0 && l.Running && len(fields) >= 7 {
-		flags, err := strconv.ParseUint(fields[6], 10, 64)
-		l.InExec = err == nil && flags&pfKthread == 0
-	}
-	return l
-}
-
-// statFields are the fields of /proc/PID/stat after the command: the state letter first, the flags seventh.
-func statFields(stat []byte) []string {
-	if len(stat) == 0 {
-		return nil
-	}
-	i := bytes.LastIndexByte(stat, ')')
-	if i < 0 {
-		return nil
-	}
-	return strings.Fields(string(stat[i+1:]))
-}
-
-// SupervisorCmdline is supervisor_alive's command-line rule: an argument ending in frostline.py, the _supervise verb and
-// the session id as whole arguments.
-func SupervisorCmdline(cmdline []byte, sessionID string) bool {
-	args := bytes.Split(cmdline, []byte{0})
-	if len(args) > 0 && len(args[len(args)-1]) == 0 {
-		args = args[:len(args)-1]
-	}
-	var script, verb, id bool
-	for _, a := range args {
-		script = script || bytes.HasSuffix(a, []byte("frostline.py"))
-		verb = verb || string(a) == "_supervise"
-		id = id || string(a) == sessionID
-	}
-	return script && verb && id
+	// Runs: the recorded pid is the task the recorded pidfs inode names, and it has not exited (events.Runs). A pidfs inode
+	// stays the same through an execve, so a supervisor parking as the Go worker is alive (#1778), and a reused pid is not it.
+	Runs bool
 }
 
 // Supervisor is what a session record says of its supervisor: the fields the liveness rule reads.
 type Supervisor struct {
-	StartedAt *float64 // supervisor_t
-	TUp       *float64 // t_up
-	BootID    string
-	PID       int
+	TUp    *float64 // t_up
+	BootID string
+	PID    int
 }
 
 // Supervisor is the record's supervisor fields.
 func (s *Session) Supervisor() Supervisor {
-	return Supervisor{StartedAt: s.SupervisorT, TUp: s.TUp, BootID: s.BootID, PID: s.PID}
+	return Supervisor{TUp: s.TUp, BootID: s.BootID, PID: s.PID}
 }
 
-// Alive is frostline_core.supervisor_alive: the same boot, and the supervise command line at the pid, or an execve in flight
-// there, or a running process at the pid of a supervisor started less than SupervisorGraceS ago.
-func (s Supervisor) Alive(l Liveness, now float64) bool {
+// Alive is frostline_core.supervisor_alive: the same boot, and the recorded supervisor runs (Liveness.Runs).
+func (s Supervisor) Alive(l Liveness) bool {
 	if s.BootID != "" && l.BootID != "" && s.BootID != l.BootID {
 		return false
 	}
-	if s.PID > 0 && (l.Matches || l.InExec) {
-		return true
-	}
-	if s.StartedAt == nil {
-		return false
-	}
-	age := now - *s.StartedAt
-	return age >= 0 && age < SupervisorGraceS && s.PID > 0 && l.Running
+	return s.PID > 0 && l.Runs
 }
 
 // Orphan is why a record that is not ended or failed has no live session behind it (read_session's orphan rule, the core's
@@ -443,7 +379,7 @@ func (s Supervisor) Orphan(l Liveness, alive bool, now float64) Orphan {
 }
 
 // SupervisorAlive is frostline_core.supervisor_alive for a status session.
-func SupervisorAlive(s *Session, l Liveness, now float64) bool { return s.Supervisor().Alive(l, now) }
+func SupervisorAlive(s *Session, l Liveness) bool { return s.Supervisor().Alive(l) }
 
 // Failure is why a session is failed. Only this package makes one, and never an empty one, so a failed state always carries
 // its reason (BUG-up-failed-no-reason: status said failed, reason null, while the app ran).
@@ -715,7 +651,7 @@ func f64(v float64) *float64 { return &v }
 // Build is status.py's answer for a session, restricted to host-owned facts.
 func Build(in *Inputs) Result {
 	s := in.Session
-	alive := SupervisorAlive(s, in.Liveness, in.Now)
+	alive := SupervisorAlive(s, in.Liveness)
 	eff := EffectiveState(s, in.Liveness, alive, in.Now)
 	recorded, shown := eff.Recorded, eff.Shown
 	run := s.Run

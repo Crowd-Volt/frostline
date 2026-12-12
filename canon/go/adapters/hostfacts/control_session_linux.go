@@ -172,6 +172,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		RelaunchStart json.RawMessage `json:"relaunch_t0"`
 		Up            json.RawMessage `json:"t_up"`
 		PID           SupervisorPID   `json:"supervisor_pid"`
+		Ino           uint64          `json:"supervisor_ino"`
 		Device        struct {
 			ID     string   `json:"id"`
 			Points [2]int64 `json:"points"`
@@ -237,7 +238,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	}
 	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, Variant: session.Variant,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale, DeviceType: session.Device.ID,
-		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
+		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID, Ino: session.Ino}}, nil
 }
 
 // lineageOf is a record's continues_sessions comma-joined: a value that is not a list of ids names nothing and never refuses

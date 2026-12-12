@@ -13,6 +13,10 @@ Operations of version 1 (frostline_nsd.OPS is the table; a new operation is one 
                                          account's own (~/.local/state/frostline by its passwd entry): naming another is refused
   ns.down    {uid?}                      forget the namespace (root may name a uid); processes inside keep it until they exit
   ns.selftest                            make a throwaway namespace and mount in it; the installer's check
+  facts      {pid, ino, view?}           the cgroup, NoNewPrivs and ids of the asker's own task (named by its pidfs inode) that
+                                         hidepid hides from it, with view its process, state, start and mount table too; the
+                                         connection stays open for further facts requests, each read afresh (the core's facts
+                                         connection)
   mount      {argv}                      one of the three mount verbs, made inside the account's namespace (a launch's own folders)
   spawn      {kind, argv, env, cwd, stdout, stderr, nfds}
                                          start a process in the account's namespace, as the account. fds: stdin, stdout, stderr,
@@ -38,7 +42,8 @@ ROOT_SOCKET: str = (
     RUN_DIR + "/root.sock"
 )  # 0600, root only: the operations that change who is on the team and what the box gives each member
 MAX_FRAME = 1 << 20
-MAX_FDS = 16
+MAX_FDS = 16  # descriptors a request may carry, but a core spawn (frostline_nsd.Spawn)
+SCM_MAX_FD = 253  # the kernel's bound on one message: a core spawn carries its socket and every stored control channel
 HEADER = struct.Struct(">I")
 
 
@@ -69,12 +74,12 @@ def _read_exact(sock: socket.socket, n: int, got: bytes = b"") -> bytes:
 
 
 def recv_frame(
-    sock: socket.socket, want_fds: bool = False
+    sock: socket.socket, want_fds: bool = False, max_fds: int = MAX_FDS
 ) -> tuple[dict[str, Any], list[int]]:
     """One message (and the descriptors that came with its first bytes). EOFError on a closed connection."""
     fds: list[int] = []
     if want_fds:
-        data, fds, _, _ = socket.recv_fds(sock, HEADER.size, MAX_FDS)
+        data, fds, _, _ = socket.recv_fds(sock, HEADER.size, max_fds)
         if not data:
             raise EOFError("connection closed")
         head = _read_exact(sock, HEADER.size, data)

@@ -482,8 +482,8 @@ func TestARecordOnAHidepidBoxAnswersTheBoxsRefusal(t *testing.T) {
 	} {
 		got, err := take()
 		var host *ports.HostRefusal
-		if got != nil || !errors.As(err, &host) || !strings.Contains(host.Message, "is mounted with hidepid; Frostline needs it off") ||
-			!strings.Contains(host.Message, "remount,hidepid=off") {
+		if got != nil || !errors.As(err, &host) || !strings.Contains(host.Message, "is mounted hidepid=noaccess") ||
+			!strings.Contains(host.Message, "--options-source=mtab -o remount,hidepid=invisible") || strings.Contains(host.Message, "hidepid=off") {
 			t.Fatalf("%s: take %v, %v", name, got, err)
 		}
 	}

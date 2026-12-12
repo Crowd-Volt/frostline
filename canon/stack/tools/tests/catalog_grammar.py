@@ -96,6 +96,7 @@ REACHES = {
         "step": "none",
     },
     "_test-step": {"argv": "none"},
+    "_pool-refill": {"token": "none"},
     "_warm-app": {"app": "none", "bundle_id": "none", "name": "none"},
     "app add": {
         "from_name": "none",

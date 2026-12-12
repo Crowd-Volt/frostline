@@ -29,7 +29,7 @@ func TestAStartedLaunchTellsTheBoostItsDevice(t *testing.T) {
 	boot := &recLauncher{Runtime: &fake.Runtime{}, device: "d7"}
 	boost := &boostStub{}
 	h := &Up{Runtime: boot, Sessions: emptySessions{}, Boost: boost}
-	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+	h.Judge = func() service.Judge { return service.Judge{} }
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t)}
 	if _, err := h.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)

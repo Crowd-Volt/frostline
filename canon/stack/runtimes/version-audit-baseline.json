@@ -31,8 +31,8 @@
   },
   "canon/stack/kit/install.sh": {
    "offset": {
-    "count": 1,
-    "digest": "3e62296daf6c9ccaa83cd26c90e24ae3278a9f14f5a584e23c65131329130f26"
+    "count": 2,
+    "digest": "701dfbc5e31ec698b2c89d6f6bdbf40f533632557c33be7bcb1a90628d7961f2"
    },
    "version": {
     "count": 3,
@@ -131,8 +131,8 @@
   },
   "canon/stack/tools/frostline_hostcheck.py": {
    "offset": {
-    "count": 1,
-    "digest": "be60750fbef52e47991da306858543ba0855e5471dfb38a5172554549f4cad34"
+    "count": 2,
+    "digest": "88ddcf5cfa313e30ffe37650516c910d822a06565f1732890d4f8577dcdd74cf"
    }
   },
   "canon/stack/tools/frostline_mcpimg.py": {
@@ -171,6 +171,12 @@
     "digest": "62236ca3bc233021355c3a170e9072d57152760ed7cf0e9be4d1def431f3052c"
    }
   },
+  "canon/stack/tools/frostline_sessions.py": {
+   "offset": {
+    "count": 1,
+    "digest": "434f89d7e7cabf6636b63b0635cf21cefd739b3da276d1a68967ec80a43b4257"
+   }
+  },
   "canon/stack/tools/frostline_setup.py": {
    "offset": {
     "count": 6,
@@ -201,6 +207,12 @@
    "offset": {
     "count": 11,
     "digest": "43dd7eaed5779db9c5ae874f658175107e941d84f410b974dd15581d0e9412ca"
+   }
+  },
+  "canon/stack/tools/frostline_tree.py": {
+   "offset": {
+    "count": 1,
+    "digest": "778a52ee733bd035b3ddcbe1638fe41a9fc399cd2add2e35e0516d7b4571072f"
    }
   },
   "canon/stack/tools/frostline_watch.py": {
@@ -425,6 +437,12 @@
    "version": {
     "count": 1,
     "digest": "490092fee908fc2a411785de6ecd13dabc1c35d197b394279f6864c878590028"
+   }
+  },
+  "runtime/arm-dnssd/serve.py": {
+   "offset": {
+    "count": 1,
+    "digest": "d9399a5028209601a27a1b0b84af311261accc1fdb8445e1be301b86faa8e5b4"
    }
   },
   "runtime/arm-frontboard-provider/cv_client_settings_consumer.h": {

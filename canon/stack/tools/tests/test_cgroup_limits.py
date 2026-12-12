@@ -534,7 +534,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
             'read_session': lambda: session, 'supervisor_merge': merge, '_framelogs_restore': lambda _: None,
             '_PeriodicSave': lambda s, run: mock.Mock(), '_psave_adopt': lambda *a: None, '_claim_bound_check': mock.Mock(),
             'stop_run': lambda s, p, **kw: calls.append('stop_run'), '_record_dead_app': lambda *a, **k: calls.append('dead-app'),
-            '_supervise_end': end}
+            '_supervise_end': end, 'G': types.SimpleNamespace(adopt_channel=lambda value: None)}
         with mock.patch.dict(sys.modules, {'frostline_resident': fake_fr, 'frostline_runs': FRU}):
             exec(compile(ast.Module(body=[self._core_fn('_supervise_resume')], type_ignores=[]), 'frostline_core.py', 'exec'), env)
             self.assertEqual(env['_supervise_resume']('sid1', 3, 'digest'), 0)

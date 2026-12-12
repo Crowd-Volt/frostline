@@ -144,6 +144,7 @@ func superviseMain(args []string) int {
 		logf("fallback: %v", err)
 		return stayPython(resume, sid, nil, nil, err.Error())
 	}
+	adoptChannel(rec) // the core's control channel: close-on-exec before anything can start a child
 	s, why := safeNewSupervisor(rec, resume)
 	if s == nil {
 		return stayPython(resume, sid, rec["session"], rInts(rec, "keep_fds"), why)
@@ -231,10 +232,11 @@ func newSupervisor(rec map[string]any, resume []string) *supervisor {
 	return s
 }
 
-// startCtrl publishes the device control server the record asks for. A failure leaves the device without it: the CLI then
-// uses the file route, as for a supervisor that does not park.
+// startCtrl serves the core's control channel (adopted at start) for the device the ctrl record names. A failure, or a
+// supervisor no core step started (no channel), leaves the device without it: the core then uses the file route, as for a
+// supervisor that does not park. The channel itself stays this process's either way and goes back to Python (execBack).
 func (s *supervisor) startCtrl(rec map[string]any) {
-	if rec == nil {
+	if rec == nil || ctrlChannel < 0 {
 		return
 	}
 	dev, err := newCtrlDevice(rec)
@@ -242,7 +244,7 @@ func (s *supervisor) startCtrl(rec map[string]any) {
 		logf("control socket unavailable: %v", err)
 		return
 	}
-	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample, dev.tickWatch)
+	srv, err := startCtrlServer(ctrlChannel, rStr(rec, "key"), dev.dispatch, dev.sample, dev.tickWatch)
 	if err != nil {
 		dev.close()
 		logf("control socket unavailable: %v", err)
@@ -251,7 +253,7 @@ func (s *supervisor) startCtrl(rec map[string]any) {
 	s.ctrl, s.ctrlDev = srv, dev
 }
 
-// stopCtrl drains the control server and retires its pinned directory (before any exec back to Python).
+// stopCtrl drains the control server (before any exec back to Python); the channel itself stays open for Python.
 func (s *supervisor) stopCtrl() {
 	if s.ctrl != nil {
 		s.ctrl.close()
@@ -1047,35 +1049,33 @@ func (s *supervisor) psaveTick() {
 	}
 }
 
-// signalMonitor sends SIGTERM to every process whose argv has all of WANT as elements (frostline.py stop_run's match).
-func signalMonitor(want []string) bool {
-	if len(want) != 3 {
+// signalMonitor sends SIGTERM to the frame monitor RUNDIR/monitor.id names (pid + pidfs inode, written by monitor.py), through
+// a pidfd whose inode is that one: no /proc listing, which hidepid=invisible empties of the non-dumpable monitor.
+func signalMonitor(runDir string) bool {
+	if runDir == "" {
 		return false
 	}
-	d, err := os.Open("/proc")
+	raw, err := os.ReadFile(filepath.Join(runDir, "monitor.id"))
 	if err != nil {
 		return false
 	}
-	names, _ := d.Readdirnames(-1)
-	_ = d.Close()
-	for _, n := range names {
-		pid, e := strconv.Atoi(n)
-		if e != nil || pid <= 1 {
-			continue
-		}
-		raw, e := os.ReadFile("/proc/" + n + "/cmdline")
-		if e != nil {
-			continue
-		}
-		have := map[string]bool{}
-		for _, a := range strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00") {
-			have[strings.ToValidUTF8(a, "\uFFFD")] = true
-		}
-		if have[want[0]] && have[want[1]] && have[want[2]] {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
-		}
+	var id struct {
+		PID int    `json:"pid"`
+		Ino uint64 `json:"ino"`
 	}
-	return true
+	if json.Unmarshal(raw, &id) != nil || id.PID <= 1 || id.Ino == 0 {
+		return false
+	}
+	pfd, err := pidfdOpen(id.PID)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = syscall.Close(pfd) }()
+	if ino, ok := pidfsInode(pfd); !ok || ino != id.Ino {
+		return false // the pid is another task's now
+	}
+	_, _, e := syscall.Syscall6(sysPidfdSendSignal, uintptr(pfd), uintptr(syscall.SIGTERM), 0, 0, 0, 0)
+	return e == 0
 }
 
 func (s *supervisor) resumeEnd(event string) int {
@@ -1090,7 +1090,7 @@ func (s *supervisor) resumeEnd(event string) int {
 	// r4 (9.6): on a stop, stop_run's first step is a SIGTERM to the run's frame monitor (exact argv elements). Sent here,
 	// after the last log copy above, it no longer waits for frostline.py to load (MEASURED +0.37 s on every parked down).
 	// Not while a periodic save runs: Python waits for it first, as before.
-	if event == "stop" && !saving && signalMonitor(rStrs(s.rec, "stop_monitor")) {
+	if event == "stop" && !saving && signalMonitor(rStr(s.rec, "stop_monitor")) {
 		rec["monitor_signalled"] = true
 	}
 	if s.appPfd >= 0 {
@@ -1255,4 +1255,19 @@ func (s *supervisor) reapOthers() {
 		keep[p] = true
 	}
 	reapExcept(keep)
+}
+
+const (
+	sysPidfdSendSignal = 424        // pidfd_send_signal, the same number on every Linux architecture
+	pidfsMagic         = 0x50494446 // PID_FS_MAGIC: a pidfd of this kernel has an inode of its own
+)
+
+// pidfsInode is the inode of pidfd pfd, false on a kernel whose pidfds are anonymous inodes (one for every task).
+func pidfsInode(pfd int) (uint64, bool) {
+	var fs syscall.Statfs_t
+	var st syscall.Stat_t
+	if syscall.Fstatfs(pfd, &fs) != nil || fs.Type != pidfsMagic || syscall.Fstat(pfd, &st) != nil {
+		return 0, false
+	}
+	return st.Ino, true
 }

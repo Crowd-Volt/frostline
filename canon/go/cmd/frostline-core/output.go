@@ -21,7 +21,7 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 
 // work is the core's private workspace: the one maker of the folders it stages call files in.
 func (b *legacyBridge) work() *workspace.Space {
-	return &workspace.Space{State: b.r.State, Proc: b.procRoot}
+	return &workspace.Space{State: b.r.State, Proc: b.procRoot, Hidden: b.hidden}
 }
 
 // sweepPrivateIO removes what a stopped core left staged, and the recordings no session holds.

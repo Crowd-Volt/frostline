@@ -76,7 +76,7 @@ type LogHost interface {
 	// the CLI prints the public one.
 	LaunchAlias(ctx context.Context) bool
 	// Liveness is what the host knows of a session's supervisor.
-	Liveness(pid int, id string) status.Liveness
+	Liveness(pid int, ino uint64) status.Liveness
 	// Secrets are the known secret values the scrubber removes (the lab fixtures' secrets.json).
 	Secrets() [][]byte
 	// StateDir is the box's state folder, whose runs folder holds the run records.

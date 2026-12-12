@@ -490,8 +490,8 @@ func TestTheRecordAndFlowCommandLinesReachTheRealPython(t *testing.T) {
 			s := newSeam(t)
 			boot, err := recordBootID()
 			must(t, err)
-			seedSession(t, s.store, "seam-d1", fmt.Appendf(nil, `{"id":"seam","state":"ready","boot_id":%q,"supervisor_pid":%d,"supervisor_t":%d}`,
-				boot, os.Getpid(), time.Now().Unix()))
+			seedSession(t, s.store, "seam-d1", fmt.Appendf(nil, `{"id":"seam","state":"ready","boot_id":%q,"supervisor_pid":%d,"supervisor_ino":%d}`,
+				boot, os.Getpid(), selfIno(t)))
 			code, out, errOut := s.call(t, line, nil)
 			phase := map[bool]string{true: "start", false: "run"}[name == "background"]
 			s.accepted(t, []string{"_record-capture", phase}, []string{"record", "--seconds=1"})
@@ -514,7 +514,7 @@ func TestTheXCTestCommandLinesReachTheRealPythonStep(t *testing.T) {
 		t.Cleanup(func() { _ = input.Close() })
 		verb := &lifecycleverbs.Test{Runner: pyruntime.Tester{CLI: s.runner}, Extract: emptyBundleProducts,
 			Work: &fake.Workspace{Dir: t.TempDir(), Device: filepath.Join(t.TempDir(), "device-io")}}
-		verb.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+		verb.Judge = func() service.Judge { return service.Judge{} }
 		s.verbs["test"] = verb.Handle
 		code, out, errOut := s.call(t, line, func(r *service.Request) { r.InputFile, r.InputKind = input, wire.FDInDir })
 		return code, out, errOut, s.parses(t)

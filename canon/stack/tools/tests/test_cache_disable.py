@@ -296,7 +296,7 @@ class CacheDisable(unittest.TestCase):
 
     def test_background_off_gates_and_spawn_environment(self):
         source = ROOT / 'canon/stack/tools/frostline_core.py'
-        ctx = dict(os=os, Path=Path, INSTALLED=True, DEVICE='foreground', BG_DEVICE='bgcache')
+        ctx: dict[str, object] = dict(os=os, Path=Path, INSTALLED=True, DEVICE='foreground', BG_DEVICE='bgcache')
         with patch.dict(os.environ, {'FROSTLINE_BG_REORDER': 'off', 'FROSTLINE_DYLD_CACHE': 'off'}):
             for name, args in (('_cache_reorder_kick', ()), ('_cache_lazy', ({}, None)),
                                ('cmd_cache_kick', (None,)), ('_order_queue', ('app', '', None, 'test'))):
@@ -305,7 +305,8 @@ class CacheDisable(unittest.TestCase):
                 ctx[name](*args)  # Any dependency beyond the guard is intentionally undefined.
             with tempfile.TemporaryDirectory() as tmp:
                 popen = Mock(return_value=NS(pid=123))
-                ctx.update(AGENT_ROOT=Path(tmp), _bg_busy=lambda: False, _bg_cpus=lambda: '0',
+                import frostline_guard
+                ctx.update(AGENT_ROOT=Path(tmp), _bg_busy=lambda: False, _bg_cpus=lambda: '0', G=frostline_guard,
                            sys=sys, CLI_FILE=str(source.with_name("frostline.py")), subprocess=NS(Popen=popen, DEVNULL=-3))
                 names = ('_cache_worker_env', '_cache_spawn')
                 execute([block(source, lambda n, name=name: isinstance(n, ast.FunctionDef) and n.name == name)

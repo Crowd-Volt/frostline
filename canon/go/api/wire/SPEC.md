@@ -6,8 +6,8 @@ encoder and decoder. Design: `a private note` §3 and §4.
 
 ## Framing
 
-Each frame is a big-endian `u32` length followed by that many bytes of JSON: the `frostline_ctrl_sock.py` framing,
-unchanged.
+Each frame is a big-endian `u32` length followed by that many bytes of JSON: the framing of the retired Python
+`frostline_ctrl_sock.py`, unchanged.
 
 - The length is checked before the body is read or allocated: `0 < length ≤ cap`. The cap is **64 KiB** for the
   client's first frame (the call) and **1 MiB** for every other frame in both directions.

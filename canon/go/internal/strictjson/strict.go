@@ -18,7 +18,7 @@ func refuse(reason string) error    { return syntaxError(reason) }
 
 // Validate checks that payload is exactly one strict JSON value: valid UTF-8, RFC 8259 grammar, no duplicate keys in any
 // object, no lone surrogate escapes, nesting at most MaxDepth, and no trailing bytes other than JSON whitespace. NaN and
-// Infinity are not JSON and fail the grammar. These are the ctrl_sock decoder rules (frostline_ctrl_sock._decode), made
+// Infinity are not JSON and fail the grammar. These are the retired Python decoder's rules (frostline_ctrl_sock._decode), made
 // stricter on lone surrogates, which Python accepts and Go's decoder would silently replace with U+FFFD.
 func Validate(payload []byte) error {
 	if !utf8.Valid(payload) {

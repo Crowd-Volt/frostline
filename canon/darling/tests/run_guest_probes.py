@@ -75,9 +75,11 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
     prefix, _ = hello.make_prefix(str(work), build, str(executable))
     with hello.Server(str(work), build, prefix) as server:
         pid = server.proc.pid
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        pidfd = os.pidfd_open(pid)  # D314: mldr names the server by its pidfs inode
+        inode = os.fstat(pidfd).st_ino
+        os.close(pidfd)
         environment = hello.base_env(prefix, runtime, extra_environment | {
-            "__mldr_ptracer": f"{pid}:{fields[19]}",
+            "__mldr_ptracer": f"{pid}:{inode}",
             **hello.emulation_env(hello.EMULATION),
             # As the kit does: 26.x dyld_sim refuses the default 20.6.0 host. D277 answers 27.x itself.
             **hello.profile_env("experimental-darwin23"),

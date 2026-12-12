@@ -172,6 +172,37 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
         os.close(fd)
 
 
+# The headless listener (frostline_tree.refusal) knows its caller only by the kernel's PIDFD_GET_INFO answer about the
+# caller's pidfd: Linux 6.13 (v6.13 fs/pidfs.c pidfd_info). A kernel without it refuses every headless XCTest run and
+# `device spawn`; launches and every other verb work, so this check warns and never fails the machine.
+PIDFD_GET_INFO = 0xC040FF0B   # _IOWR(0xFF, 11, struct pidfd_info), 64 bytes (PIDFD_INFO_SIZE_VER0)
+PIDFD_INFO_CREDS_CGROUPID = 0x6
+
+
+def pidfd_info_check(release=None, ioctl=fcntl.ioctl):
+    """{'status', 'saw', 'fix'}: whether this kernel answers PIDFD_GET_INFO on a pidfd of this process"""
+    release = release or platform.release()
+    try:
+        fd = os.pidfd_open(os.getpid())
+    except OSError as e:
+        return {'status': 'warn', 'saw': 'cannot open a pidfd (%s)' % e.strerror,
+                'fix': 'ask the box admin why pidfd_open fails, then rerun frostline doctor'}
+    try:
+        ioctl(fd, PIDFD_GET_INFO, bytearray(struct.pack('=QQ12I', PIDFD_INFO_CREDS_CGROUPID, 0, *[0] * 12)), True)
+        return {'status': 'ok', 'saw': 'PIDFD_GET_INFO answered (%s)' % release, 'fix': None}
+    except OSError as e:
+        if e.errno in (errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP):
+            return {'status': 'warn',
+                    'saw': '%s has no PIDFD_GET_INFO ioctl (%s): headless XCTest (`frostline test ... --headless`) and '
+                           '`device spawn` refuse; launches and the other verbs work' % (release, errno.errorcode.get(e.errno, e.errno)),
+                    'fix': 'sudo apt-get install -y %s && sudo reboot   (Linux 6.13+ has PIDFD_GET_INFO; the current Ubuntu 24.04 '
+                           'HWE and cloud kernels have it)' % kernel_package(release)}
+        return {'status': 'warn', 'saw': 'PIDFD_GET_INFO probe failed: %s' % e.strerror,
+                'fix': 'ask the box admin to check PIDFD_GET_INFO access, then rerun frostline doctor'}
+    finally:
+        os.close(fd)
+
+
 def launch_namespace_check(cfg):
     """The Landlock guard of a device tree: the namespace service applies it (frostline_nsd.py), the kernel's ABI bounds it."""
     import importlib.util
@@ -389,6 +420,8 @@ def run(cfg, read_session=None):
     out.append(_check('kernel', 'ok' if (kmaj, kmin) >= (6, 8) else 'fail', k, None if (kmaj, kmin) >= (6, 8) else kernel_fix(k)))
     pq = procmap_query_check(k)
     out.append(_check('kernel PROCMAP_QUERY', pq['status'], pq['saw'], pq['fix']))
+    pi = pidfd_info_check(k)
+    out.append(_check('kernel PIDFD_GET_INFO', pi['status'], pi['saw'], pi['fix']))
     ps = os.sysconf('SC_PAGE_SIZE')
     out.append(_check('page size', 'ok' if ps == 4096 else 'fail', '%d bytes' % ps,
                       None if ps == 4096 else 'boot a 4 KiB-page kernel (16K/64K kernels cannot run Darling arm64)'))

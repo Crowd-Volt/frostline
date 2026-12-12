@@ -84,7 +84,7 @@ func (f *Forwards) supervised(s *status.Session) bool {
 	if f.alive != nil {
 		return f.alive(s)
 	}
-	return status.SupervisorAlive(s, SupervisorLiveness(s.PID, s.ID), float64(f.Now().UnixNano())/1e9)
+	return status.SupervisorAlive(s, SupervisorLiveness(s.PID, s.Ino))
 }
 
 // List implements ports.ForwardHost: frostline_forward.listing with its sweep.

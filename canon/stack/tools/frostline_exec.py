@@ -69,26 +69,22 @@ _SLOT_RECORD = {}
 
 
 def slot_record(statedir, i, **fields):
-    """lab 4 t86: who holds exec slot I (pid + its /proc start time), so `down` can end a stuck exec by exact PID.
-    No fields: the record is removed (the slot is being released)."""
+    """lab 4 t86: who holds exec slot I (pid + its pidfs inode), so `down` can end a stuck exec by a pidfd of that very process:
+    the holder is a core step, not dumpable, and a team box's hidepid=invisible hides it from every /proc read of its account
+    (#2134 B'). No fields: the record is removed (the slot is being released)."""
+    import frostline_sessions as SS  # here: the CLI's start does not pay for it
+
     p = Path(statedir) / 'exec-slots' / ('%d.json' % i)
     if not fields:
         _SLOT_RECORD.pop(i, None)
         with contextlib.suppress(OSError):
             p.unlink()
         return
-    rec = _SLOT_RECORD.setdefault(i, {'pid': os.getpid(), 'start': proc_start(os.getpid())})
+    rec = _SLOT_RECORD.setdefault(i, {'pid': os.getpid(), 'ino': SS.pidfs_inode(os.getpid())})
     rec.update(fields)
     tmp = p.with_name('.%d.json.%d' % (i, os.getpid()))
     tmp.write_text(json.dumps(rec))
     os.replace(tmp, p)
-
-
-def proc_start(pid):
-    try:
-        return int(open('/proc/%d/stat' % pid).read().rsplit(')', 1)[1].split()[19])
-    except (OSError, ValueError, IndexError):
-        return None
 
 
 SPAWN_SUMMARY = 'run one simulator command-line tool on an up device'
@@ -237,14 +233,17 @@ def tracer_still_current(env: Mapping[str, str], env_now: Mapping[str, str]) -> 
         return
     if env_now.get('__mldr_ptracer') != want:
         raise ExecError(EXIT_EXEC, 'the device started a new generation while this exec waited for a slot: run it again')
-    pid, _, start = want.partition(':')
-    try:
-        with open('/proc/%d/stat' % int(pid), 'rb') as f:
-            now = f.read().rsplit(b')', 1)[1].split()[19].decode()
-    except (OSError, ValueError, IndexError):
-        now = None
-    if now != start:
+    if checked_server(want) is None:
         raise ExecError(EXIT_EXEC, "the device's darlingserver is gone: start the device again (`frostline up`)")
+
+
+def checked_server(value):
+    """D314: the pid of the darlingserver an __mldr_ptracer value names ("PID:INODE", the runner's checked server and its
+    pidfs inode) while that very task runs, else None (gone, or the number now names another task)"""
+    pid, _, inode = str(value or '').partition(':')
+    if not (pid.isdigit() and inode.isdigit()):
+        return None
+    return int(pid) if SS.runs(int(pid), int(inode)) else None   # pidfs (not an anonymous inode), that inode, not exited
 
 
 def _proc_facts(pid):
@@ -261,9 +260,9 @@ def donor_pid(s, mldr, env, device_host):
     the device's PID receipts: the root is the oldest mldr image the runner started beside the session's darlingserver (same
     Linux parent, inside the session, started no earlier: a reparented orphan never is); each step down is the oldest child."""
     import frostline_runs as FRU
-    pid, _, start = str((env or {}).get('__mldr_ptracer') or '').partition(':')
-    server = _proc_facts(int(pid)) if pid.isdigit() and start.isdigit() and s.get('runsh_pid') else None
-    if not server or server[1] != int(start) or not (server[0] == s['runsh_pid'] or FRU.below_session(s, server[0])):
+    pid = checked_server((env or {}).get('__mldr_ptracer')) if s.get('runsh_pid') else None
+    server = _proc_facts(pid) if pid else None
+    if not server or not (server[0] == s['runsh_pid'] or FRU.below_session(s, server[0])):
         return None   # no runner, or the session's darlingserver is gone or not the runner's
     image = os.path.realpath(mldr)
     procs = {p: f for p, f in ((int(n), _proc_facts(int(n))) for n in os.listdir('/proc') if n.isdigit())

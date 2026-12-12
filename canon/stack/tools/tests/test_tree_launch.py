@@ -4,6 +4,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import resource
@@ -306,19 +307,6 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             for other in (Path(state).resolve(), Path("/var/tmp"), staged / "../../.."):
                 with self.assertRaises(frostline_exec.ExecError, msg=str(other)):
                     frostline_exec.only_staged([other.resolve()], fl)
-
-    def test_the_listener_takes_no_request_of_a_device_tree(self) -> None:
-        mask = f"9 8 0:7 / /run/user/{os.getuid()} ro,nosuid - tmpfs frostline-nsguard ro\n"
-        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        with a, b:
-            with mock.patch.object(
-                Path, "read_text", return_value="1 0 8:1 / / rw - ext4 /dev/root rw\n"
-            ):
-                self.assertFalse(tree.from_a_device(a))
-            with mock.patch.object(Path, "read_text", return_value=mask):
-                self.assertTrue(tree.from_a_device(a))
-            with mock.patch.object(Path, "read_text", side_effect=FileNotFoundError):
-                self.assertTrue(tree.from_a_device(a))
 
     def test_the_tools_flags_stay_the_tools(self) -> None:
         a = frostline_exec.spawn_args(
@@ -897,7 +885,9 @@ class WhenTheCallerIsGone(unittest.TestCase):
             self.assertEqual((child.returncode, left.read_text()), (0, "left"))
             self.assertFalse(Path(f"/proc/{pid}").exists())
 
-    def test_the_listener_forwards_a_hosts_request_and_drops_a_devices(self) -> None:
+    def test_the_listener_forwards_the_cores_request_and_answers_a_refused_one(
+        self,
+    ) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
             socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener,
@@ -907,19 +897,311 @@ class WhenTheCallerIsGone(unittest.TestCase):
             ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             with ours, theirs:
                 theirs.setblocking(False)
-                for device in (True, False):
+                for why in ("the caller is not this account's core", None):
                     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as caller:
                         caller.connect(os.path.join(tmp, "s"))
-                        with mock.patch.object(
-                            tree, "from_a_device", return_value=device
+                        tree.packet(caller, {"session": "s-1"}, [0, 1, 2])
+                        before = len(os.listdir("/proc/self/fd"))
+                        with (
+                            mock.patch.object(tree, "refusal", return_value=why),
+                            mock.patch.object(sys, "stderr", open(os.devnull, "w")),
                         ):
                             tree.forward_request(listener, ours)
-                    if device:
-                        with self.assertRaises(BlockingIOError):
-                            theirs.recv(64)
-                    else:
+                        if why:
+                            # the dropped request's descriptors are closed, not kept by the listener
+                            self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+                            # the refused caller hears why, and nothing reaches the tree
+                            with tree.receive(caller) as (said, _):
+                                self.assertEqual(
+                                    said, [125, "headless refused: " + why]
+                                )
+                            with self.assertRaises(BlockingIOError):
+                                theirs.recv(64)
+                    if not why:
                         with tree.receive(theirs, 1) as (operation, _):
                             self.assertEqual(operation, "test")
+
+
+def own_cgroup_id() -> int:
+    line = next(
+        line
+        for line in Path("/proc/self/cgroup").read_text().splitlines()
+        if line.startswith("0::/")
+    )
+    return os.stat(tree.CGROUP_ROOT / line[4:]).st_ino
+
+
+class ListenerPeer(unittest.TestCase):
+    """DESIGN v2: the headless listener admits the account's core alone, judged by the kernel's PIDFD_GET_INFO answer
+    about the pidfd SO_PEERPIDFD pins, never by the peer's /proc entry (hidepid=invisible hides the core's)."""
+
+    def setUp(self) -> None:
+        try:
+            self.cgroup = own_cgroup_id()
+            pidfd = os.pidfd_open(os.getpid())
+            try:
+                tree.pidfd_info(pidfd)
+            finally:
+                os.close(pidfd)
+        except (OSError, StopIteration) as error:
+            self.skipTest(f"needs cgroup v2 and PIDFD_GET_INFO (Linux 6.13+): {error}")
+        self.tmp = Path(tempfile.mkdtemp(prefix="lp", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(self.listener.close)
+        self.listener.bind(str(self.tmp / "s"))
+        self.listener.listen(4)
+
+    def peer(
+        self, *, stay: bool = True
+    ) -> tuple[socket.socket, subprocess.Popen[bytes]]:
+        """a child process of the test connects; it lives until its stdin closes (or exits at once)"""
+        code = (
+            "import socket, sys\n"
+            "s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET); s.connect(sys.argv[1])\n"
+            "sys.stdin.read() if sys.argv[2] == 'stay' else None\n"
+        )
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                code,
+                str(self.tmp / "s"),
+                "stay" if stay else "go",
+            ],
+            stdin=subprocess.PIPE,
+        )
+        stdin = child.stdin
+        assert stdin is not None
+        self.addCleanup(lambda: (stdin.close(), child.wait(5)))
+        conn = self.listener.accept()[0]
+        self.addCleanup(conn.close)
+        if not stay:
+            child.wait(5)
+        return conn, child
+
+    def judged(self, conn: socket.socket, core: int | None = None) -> str | None:
+        # no /proc entry but the listener's own is ever read: every other one fails, as hidepid=invisible makes it
+        real = Path.read_text
+
+        def hidden(path: Path, *args: str | None, **kwargs: str | None) -> str:
+            if str(path) != "/proc/self/cgroup":
+                raise FileNotFoundError(errno.ENOENT, "hidden", str(path))
+            return real(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                tree, "core_cgroup", return_value=self.cgroup if core is None else core
+            ),
+            mock.patch.object(
+                tree.Path, "read_text", autospec=True, side_effect=hidden
+            ),
+        ):
+            return tree.refusal(conn)
+
+    def test_the_accounts_core_is_admitted_with_its_proc_entry_hidden(self) -> None:
+        conn, _ = self.peer()
+        self.assertIsNone(self.judged(conn))
+
+    def test_a_caller_in_another_cgroup_is_refused(self) -> None:
+        conn, _ = self.peer()
+        self.assertEqual(
+            self.judged(conn, self.cgroup + 1), "the caller is not this account's core"
+        )
+
+    def test_a_caller_of_another_uid_is_refused(self) -> None:
+        for field in range(4):  # ruid, euid, suid, fsuid: each alone
+            with self.subTest(field=field):
+                conn, _ = self.peer()
+                pidfd = os.pidfd_open(os.getpid())
+                try:
+                    mask, _, ids = tree.pidfd_info(pidfd)
+                finally:
+                    os.close(pidfd)
+                odd = tuple(i + 1 if n == field else i for n, i in enumerate(ids))
+                with mock.patch.object(
+                    tree, "pidfd_info", return_value=(mask, self.cgroup, odd)
+                ):
+                    self.assertEqual(
+                        self.judged(conn), "the caller is not this account"
+                    )
+
+    def test_an_answer_without_creds_or_cgroup_is_refused(self) -> None:
+        uid = os.getuid()
+        for mask, why in (
+            (tree.PIDFD_INFO_CGROUPID, "the caller is not this account"),
+            (tree.PIDFD_INFO_CREDS, "the caller is not this account's core"),
+        ):
+            with self.subTest(mask=mask):
+                conn, _ = self.peer()
+                with mock.patch.object(
+                    tree, "pidfd_info", return_value=(mask, self.cgroup, (uid,) * 4)
+                ):
+                    self.assertEqual(self.judged(conn), why)
+
+    def test_a_kernel_without_pidfd_get_info_refuses_and_says_so(self) -> None:
+        for code in (errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP):
+            with self.subTest(code=code):
+                conn, _ = self.peer()
+                with mock.patch.object(
+                    tree.fcntl, "ioctl", side_effect=OSError(code, os.strerror(code))
+                ):
+                    self.assertEqual(self.judged(conn), tree.NO_PIDFD_INFO)
+
+    def test_a_failed_read_refuses(self) -> None:
+        conn, _ = self.peer()
+        with mock.patch.object(
+            tree.fcntl, "ioctl", side_effect=OSError(errno.ESRCH, "gone")
+        ):
+            self.assertEqual(self.judged(conn), "the caller cannot be read (gone)")
+
+    def test_an_unpinnable_caller_is_refused(self) -> None:
+        conn = mock.Mock()
+        conn.getsockopt.side_effect = OSError(
+            errno.ENOPROTOOPT, "Protocol not available"
+        )
+        self.assertEqual(
+            self.judged(conn), "the caller cannot be pinned (Protocol not available)"
+        )
+
+    def test_a_caller_that_has_exited_is_refused(self) -> None:
+        conn, _ = self.peer(stay=False)
+        self.assertIsNotNone(self.judged(conn))
+        # even when the kernel still answers for it (a zombie, or PIDFD_INFO_EXIT): the pidfd polls readable
+        uid = os.getuid()
+        conn, _ = self.peer(stay=False)
+        answer = (
+            tree.PIDFD_INFO_CREDS | tree.PIDFD_INFO_CGROUPID,
+            self.cgroup,
+            (uid,) * 4,
+        )
+        with mock.patch.object(tree, "pidfd_info", return_value=answer):
+            self.assertEqual(self.judged(conn), "the caller has exited")
+
+    def test_a_core_that_cannot_be_found_refuses(self) -> None:
+        conn, _ = self.peer()
+        with (
+            mock.patch.object(
+                tree,
+                "core_cgroup",
+                side_effect=ValueError("the listener is not in a launch unit"),
+            ),
+            mock.patch.object(tree.Path, "read_text", return_value="0::/x\n"),
+        ):
+            self.assertEqual(
+                tree.refusal(conn),
+                "the account's core cannot be found (the listener is not in a launch unit)",
+            )
+
+    def test_the_uids_are_read_from_their_own_fields(self) -> None:
+        # every field of the answer distinct, so a read of the gids (or any other field) for a uid shows
+        def ioctl(fd: int, request: int, buf: bytearray, mutate: bool) -> int:
+            self.assertEqual(
+                (request, len(buf), mutate), (tree.PIDFD_GET_INFO, 64, True)
+            )
+            buf[:] = tree.PIDFD_INFO.pack(6, 77, *range(100, 112))
+            return 0
+
+        with mock.patch.object(tree.fcntl, "ioctl", side_effect=ioctl):
+            self.assertEqual(tree.pidfd_info(0), (6, 77, (103, 105, 107, 109)))
+
+    def test_a_refused_caller_that_sends_nothing_never_blocks_the_listener(
+        self,
+    ) -> None:
+        conn_caller = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(conn_caller.close)
+        conn_caller.connect(str(self.tmp / "s"))
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+
+        def stuck(_sig: int, _frame: FrameType | None) -> NoReturn:
+            raise AssertionError("the listener blocked on a refused caller")
+
+        previous = signal.signal(signal.SIGALRM, stuck)
+        signal.setitimer(signal.ITIMER_REAL, 3)
+        try:
+            with (
+                mock.patch.object(tree, "refusal", return_value="no"),
+                mock.patch.object(sys, "stderr", io.StringIO()),
+            ):
+                tree.forward_request(self.listener, ours)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        with tree.receive(conn_caller) as (said, _):
+            self.assertEqual(said, [125, "headless refused: no"])
+
+    def test_a_closed_stderr_does_not_end_the_listener(self) -> None:
+        conn_caller = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(conn_caller.close)
+        conn_caller.connect(str(self.tmp / "s"))
+        tree.packet(conn_caller, {"session": "s-1"})
+        broken = mock.Mock()
+        broken.write.side_effect = BrokenPipeError(errno.EPIPE, "Broken pipe")
+        with (
+            mock.patch.object(tree, "refusal", return_value="no"),
+            mock.patch.object(sys, "stderr", broken),
+        ):
+            tree.forward_request(self.listener, mock.Mock())
+        with tree.receive(conn_caller) as (said, _):
+            self.assertEqual(said, [125, "headless refused: no"])
+
+    def test_the_pidfd_is_closed_whatever_the_verdict(self) -> None:
+        conn, _ = self.peer()
+        before = set(os.listdir("/proc/self/fd"))
+        self.judged(conn)
+        self.judged(conn, self.cgroup + 1)
+        self.assertEqual(set(os.listdir("/proc/self/fd")), before)
+
+
+class CoreCgroup(unittest.TestCase):
+    """the core's cgroup is the launch unit's sibling frostline-core.service, found from /proc/self/cgroup alone"""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="cg", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.slice = (
+            self.root / "user.slice/user-1000.slice/user@1000.service/app.slice"
+        )
+        (self.slice / "ios-linux-app-h85-I-x.service/ios-linux-app-y.service").mkdir(
+            parents=True
+        )
+        (self.slice / "frostline-core.service").mkdir()
+        self.core = (self.slice / "frostline-core.service").stat().st_ino
+        patch = mock.patch.object(tree, "CGROUP_ROOT", self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def own(self, rest: str) -> str:
+        return (
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/" + rest + "\n"
+        )
+
+    def test_the_units_sibling_is_the_core(self) -> None:
+        self.assertEqual(
+            tree.core_cgroup(self.own("ios-linux-app-h85-I-x.service")), self.core
+        )
+
+    def test_a_lookalike_child_cgroup_counts_as_its_unit(self) -> None:
+        (self.slice / "ios-linux-app-h85-I-x.service/frostline-core.service").mkdir()
+        got = tree.core_cgroup(
+            self.own("ios-linux-app-h85-I-x.service/ios-linux-app-y.service")
+        )
+        self.assertEqual(got, self.core)
+
+    def test_no_launch_unit_no_v2_line_or_no_core_dir_refuses(self) -> None:
+        with self.assertRaises(ValueError):
+            tree.core_cgroup(self.own("frostline-core.service"))
+        with self.assertRaises(ValueError):
+            tree.core_cgroup("1:name=systemd:/x\n")
+        (self.slice / "frostline-core.service").rmdir()
+        with self.assertRaises(FileNotFoundError):
+            tree.core_cgroup(self.own("ios-linux-app-h85-I-x.service"))
+        (self.slice / "frostline-core.service").write_text("")
+        with self.assertRaises(ValueError):
+            tree.core_cgroup(self.own("ios-linux-app-h85-I-x.service"))
 
 
 class KernelMounts(tree.ViewMounts):
@@ -1013,7 +1295,6 @@ def run_fixture(state: Path, mode: str) -> None:
     for module in (
         "frostline_tree.py",
         "frostline_nsguard.py",
-        "frostline_ctrl_sock.py",
     ):
         shutil.copyfile(tree.TOOLS / module, tools / module)
     (tools / "frostline_core.py").write_text("""
@@ -1115,9 +1396,11 @@ def fixture_host(state: Path) -> int:
         tree.PR_SET_DUMPABLE, 0, "cannot disable supervisor dumpability"
     )
     # the fixture stands unshare in for the launcher's `tree` operation
+    # and for the core: the fixture's own process sends the headless requests (ListenerPeer judges real callers)
     with (
         mock.patch.dict(os.environ, env),
         mock.patch.object(tree, "only_the_tree_operation"),
+        mock.patch.object(tree, "refusal", return_value=None),
     ):
         return tree.host(state, state, views, argv)
 

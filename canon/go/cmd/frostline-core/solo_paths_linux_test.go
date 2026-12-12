@@ -32,7 +32,7 @@ func soloReady(t *testing.T) (string, *sqlite.Store, uint32) {
 		t.Fatal(err)
 	}
 	store := testOwners(t)
-	seedSession(t, store, sqlite.SoloSession, []byte(fmt.Sprintf(`{"id":"s1","boot_id":"b","state":"ready","t_up":5.0,"supervisor_pid":%d}`, os.Getpid())))
+	seedSession(t, store, sqlite.SoloSession, []byte(fmt.Sprintf(`{"id":"s1","boot_id":"b","state":"ready","t_up":5.0,"supervisor_pid":%d,"supervisor_ino":%d}`, os.Getpid(), selfIno(t))))
 	return state, store, uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
 }
 
