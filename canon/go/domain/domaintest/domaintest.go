@@ -97,13 +97,18 @@ func Rand(seed uint64) *rand.Rand {
 	return rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // seeded on purpose: property tests must be reproducible
 }
 
-// NoneStarted fails t if the test ends with a different number of goroutines than it began with. A test the Go gate runs
-// without the race detector (canon/go/tools/check.py NORACE_TESTS) calls it first: one that starts goroutines belongs in the race run.
+// NoneStarted fails t if the test ends with more goroutines than it began with. A test the Go gate runs without the race
+// detector (canon/go/tools/check.py NORACE_TESTS) calls it first: one that starts goroutines belongs in the race run.
+// Under -race (a release check runs every test there) it checks nothing: the test is in the race run. Fewer at the end is
+// no finding either: a goroutine an earlier test left behind may exit meanwhile (4 at the start, 3 at the end, 12-12).
 func NoneStarted(t testing.TB) {
 	t.Helper()
+	if raceDetector {
+		return
+	}
 	before := runtime.NumGoroutine()
 	t.Cleanup(func() {
-		if after := runtime.NumGoroutine(); after != before {
+		if after := runtime.NumGoroutine(); after > before {
 			t.Errorf("%d goroutines at the start, %d at the end: this test starts goroutines, so it belongs in the race run", before, after)
 		}
 	})
