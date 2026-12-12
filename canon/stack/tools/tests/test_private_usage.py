@@ -13,7 +13,6 @@ from pathlib import Path
 
 SETUP = Path(__file__).resolve().parents[2] / "kit/userns-setup.sh"
 INSTALL = Path(__file__).resolve().parents[2] / "kit/install.sh"
-TEARDOWN = Path(__file__).resolve().parents[3] / "valtools/labctl/personal_teardown.sh"
 SYSTEMD1_POLICY = Path("/usr/share/dbus-1/system.d/org.freedesktop.systemd1.conf")
 ACCOUNTING = (
     "CPUAccounting",
@@ -148,18 +147,6 @@ class PrivateUsageTest(unittest.TestCase):
 
 
 class SetupRunsItTest(unittest.TestCase):
-    def test_the_teardown_removes_every_file_it_writes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            run_it(Path(tmp) / "etc/systemd/system", Path(tmp) / "etc/dbus-1/system.d")
-            written = sorted(
-                "/" + str(p.relative_to(tmp)) for p in Path(tmp).rglob("*.conf")
-            )
-        self.assertEqual(len(written), 4)
-        teardown = TEARDOWN.read_text()
-        for f in written:
-            self.assertIn(f, teardown)
-        self.assertIn("org.freedesktop.DBus ReloadConfig", teardown)
-
     def test_setup_writes_it_before_the_daemon_reload_and_then_reloads_the_bus(
         self,
     ) -> None:

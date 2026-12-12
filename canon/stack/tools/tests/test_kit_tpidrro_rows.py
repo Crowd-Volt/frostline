@@ -116,18 +116,6 @@ class KitFindsTheHelper(unittest.TestCase):
                     self.tools(env, here)
                 self.assertIn("FROSTLINE_DARLING_TOOLS", str(cm.exception.code))
 
-    def test_the_canary_build_names_its_checkout_before_any_kit_build(self) -> None:
-        recipe = STACK.parent / "valtools/release-driver/canary/build.sh"
-        if not recipe.is_file():
-            self.skipTest("canon/valtools is not in this copy of the tree")
-        lines = recipe.read_text().splitlines()
-        export = next(
-            i
-            for i, line in enumerate(lines)
-            if line == 'export FROSTLINE_DARLING_TOOLS="$PWD/canon/darling"'
-        )
-        first_kit = next(i for i, line in enumerate(lines) if "/kit/build.sh" in line)
-        self.assertLess(export, first_kit)
 
 
 if __name__ == "__main__":

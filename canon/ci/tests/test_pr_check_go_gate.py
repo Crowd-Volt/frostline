@@ -626,12 +626,12 @@ class Gate(unittest.TestCase):
     def test_the_fast_lint_takes_each_package_of_this_module_alone_and_a_module_beside_it_whole(self):
         ran, modules = [], []
         paths = ['canon/go/a/b/x_test.go', 'canon/go/a/b/y.go', 'canon/go/c/z.go', 'canon/go/c/testdata/case.go', 'canon/go/vendor/v/v.go',
-                 'canon/valtools/labctl/main.go', 'canon/stack/tools/goru-worker/w_test.go', 'canon/go/README.md']
+                 'canon/stack/tools/resident-worker/main.go', 'canon/stack/tools/goru-worker/w_test.go', 'canon/go/README.md']
         with mock.patch.object(self.G, 'run', side_effect=lambda *a, **k: ran.append(a)), \
                 mock.patch.object(self.G, 'lint_modules', side_effect=lambda lint, cache, host, env: modules.append(env['FROSTLINE_GO_LINT_MODULES'])):
             self.G.lint_packages(paths, Path('/lint'), Path('/cache'), 'linux-arm64', {})
         self.assertEqual(ran, [(Path('/lint'), 'run', './a/b', './c')])
-        self.assertEqual(modules, ['stack/tools/goru-worker valtools/labctl'])
+        self.assertEqual(modules, ['stack/tools/goru-worker stack/tools/resident-worker'])
         ran.clear(), modules.clear()
         with mock.patch.object(self.G, 'run', side_effect=lambda *a, **k: ran.append(a)), mock.patch.object(self.G, 'lint_modules'):
             self.G.lint_packages(['canon/docs/x.md'], Path('/lint'), Path('/cache'), 'linux-arm64', {})
