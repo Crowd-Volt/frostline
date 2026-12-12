@@ -1,0 +1,40 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+// L4-a (INTENDED, the wait is events, never a timer): a liveness change that is neither an exit the check waits on nor a record
+// write it watches is not seen until the wait ends (Python polled every 0.25 s and saw it at once). Here the meant record ends with no
+// notice while its supervisor's exit wait stays open: the check still answers settled, by its timeout at the latest. When the
+// change is seen is not pinned: a fallback poll would be fine.
+func TestTheCheckSettlesOnAChangeWithNoExitAndNoRecordWrite(t *testing.T) {
+	h := newDown(t, map[string]string{"d1": liveDoc})
+	h.changed = func(string) <-chan struct{} { return make(chan struct{}) } // the store says nothing
+	h.exitHook = func(ctx context.Context, _ int, _ time.Duration) (bool, error) {
+		h.mu.Lock()
+		h.docs["d1"] = endedDoc // ended right away, unannounced
+		h.mu.Unlock()
+		<-ctx.Done()
+		return false, nil
+	}
+	h.clock = time.Now
+	got := h.check(nil, checkIn(true, 0.4, [2]string{"d1", "s1"}))
+	if !got.settled || len(got.live) != 0 {
+		t.Fatalf("check %+v", got)
+	}
+}
+
+// L4-f (NO-DIFF): Python's ps row gave a record with no session id the session None, which no meant (device, id) pair equals. Since
+// #2603 a supervisor runs while its pid has the pidfs inode the record names, the id plays no part, so such a record can look
+// alive: Go's match ignores an empty id, as Python's did, and the check settles on it.
+func TestTheCheckDoesNotCountALiveLookingRecordWithNoSessionId(t *testing.T) {
+	h := newDown(t, map[string]string{"d1": strings.Replace(liveDoc, `"id":"s1",`, "", 1)})
+	got := h.check(nil, checkIn(false, 0, [2]string{"d1", ""}))
+	if len(got.live) != 0 || !got.settled {
+		t.Fatalf("check %+v", got)
+	}
+}

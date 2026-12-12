@@ -121,7 +121,9 @@ func (h *Down) allEndRead(ctx context.Context, c *service.Request, in allEndIn) 
 		}
 	}
 	for _, s := range live {
-		if d := s.device(); d != bgDevice && d != lsDevice && in.meant[[2]string{d, str(s.doc, "id")}] { // Python's live(include_internal=False)
+		// Python's live(include_internal=False); a record with no id is no meant session, as Python's ps row with session None
+		// equalled no pair
+		if d, id := s.device(), str(s.doc, "id"); d != bgDevice && d != lsDevice && id != "" && in.meant[[2]string{d, id}] {
 			now.live = append(now.live, s)
 			name := s.device()
 			if name == "" {
