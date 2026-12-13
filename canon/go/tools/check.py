@@ -145,16 +145,19 @@ class Steps:
         self.failed = threading.Event()
         self.lock = threading.Lock()
 
-    def __call__(self, *args, env, capture=False, cwd=None):
+    def __call__(self, *args, env, capture=False, cwd=None, tee=False):
+        """Run one step. `capture`: return its output and print it only on a failure. `tee`: print it as a buffered step does
+        (in one block when it ends) and return it too."""
         line = " ".join(map(str, args)) + (f' (in {cwd})' if cwd else '')
         if self.failed.is_set():
             raise Skipped(line)
         self.say(f'Go gate: {line}\n')
         t0 = time.monotonic()
+        keep = self.buffered or tee
         with tempfile.TemporaryFile(mode='w+', errors='replace') as log:
-            out = subprocess.PIPE if capture else log if self.buffered else None
+            out = subprocess.PIPE if capture else log if keep else None
             result = subprocess.run(args, cwd=cwd or ROOT, env=env, stdout=out,
-                                    stderr=subprocess.STDOUT if self.buffered and not capture else None, text=True,
+                                    stderr=subprocess.STDOUT if keep and not capture else None, text=True,
                                     errors='replace')
             log.seek(0)
             text = log.read()
@@ -166,7 +169,7 @@ class Steps:
         self.say(text + (f'Go gate: {verdict} {time.monotonic() - t0:.1f}s: {line}\n'))
         if result.returncode:
             raise subprocess.CalledProcessError(result.returncode, args)
-        return result.stdout
+        return result.stdout if capture else text
 
     def say(self, text):
         with self.lock:
@@ -201,6 +204,43 @@ def memory_headroom():
             pass
         group = group.parent
     return room
+
+
+class RaceSeconds:
+    """How long each package took in the last race runs on this box, kept beside the pinned tools (race-seconds.json), so the
+    next run can start the longest packages first. go test starts packages in the order it is given them, and ./... is that
+    of their names: the longest (cmd/frostline-core, 100-160 s under -race) started a third of the way in and ran past every
+    other. MEASURED 2026-12-13 on the check pool, same tree, 870 CPU s each: -p=10 205 s in name order, 99 s longest first.
+    A package never seen (new, or without tests) goes first; a run that fails records nothing."""
+
+    LINE = re.compile(r'^(?:ok|FAIL)\s+(\S+)\s+([0-9.]+)s(?:\s|$)', re.M)
+
+    def __init__(self, cache):
+        self.path = Path(cache) / 'race-seconds.json'
+        try:
+            self.seconds = {k: float(v) for k, v in json.loads(self.path.read_text()).items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.seconds = {}
+        self.known = bool(self.seconds)
+
+    def order(self, packages):
+        """-> the packages, those never seen first (by name), then the longest first."""
+        return sorted(packages, key=lambda p: (p in self.seconds, -self.seconds.get(p, 0), p))
+
+    def record(self, output):
+        """Fold one run's `ok`/`FAIL` lines in: the mean of the last value and this one (a loaded box moves them all)."""
+        seen = {m[1]: float(m[2]) for m in self.LINE.finditer(output or '')}
+        if not seen:
+            return
+        merged = dict(self.seconds)
+        for package, took in seen.items():
+            merged[package] = round((merged[package] + took) / 2 if package in merged else took, 1)
+        tmp = self.path.with_name(f'{self.path.name}.{os.getpid()}.tmp')
+        try:
+            tmp.write_text(json.dumps(merged, indent=0, sort_keys=True))
+            os.replace(tmp, self.path)   # two checks on one box: the last to finish wins, and neither reads half a file
+        except OSError:
+            tmp.unlink(missing_ok=True)
 
 
 def cpus():
@@ -471,7 +511,10 @@ def check(mode, paths=()):
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector. A check of a change runs
         # NORACE_TESTS without it, in the side lane; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run every test under it.
         skip = ['-skip', norace_pattern(norace)] if norace else []
-        run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, './...', env=tests)
+        seconds = RaceSeconds(cache)
+        packages = seconds.order(run('go', 'list', './...', env=tests, capture=True).split()) if seconds.known else []
+        seconds.record(run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']),
+                           env=tests, tee=True))
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
         goru_lane()

@@ -7,6 +7,7 @@ started outlives the check; and only a documentation change that nothing in a su
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -405,7 +406,7 @@ class Gate(unittest.TestCase):
         """The commands `check.py MODE` runs, with every tool a stand-in."""
         ran = []
 
-        def run(*args, env, capture=False, cwd=None):
+        def run(*args, env, capture=False, cwd=None, tee=False):
             ran.append(' '.join(map(str, args)) + (f' @{cwd}' if cwd else ''))
             if ('golangci-lint' in ran[-1] or 'nilaway' in ran[-1]) and '-modfile=' in env.get('GOFLAGS', ''):
                 ran[-1] += ' GOFLAGS=' + env['GOFLAGS']
@@ -526,7 +527,7 @@ class Gate(unittest.TestCase):
     def test_the_jails_suite_runs_natively_with_a_short_tmpdir_and_never_skips(self):
         ran = []
 
-        def run(*args, env, capture=False):
+        def run(*args, env, capture=False, tee=False):
             if 'build.sh' in str(args[1]) and 'goru' in str(args[1]):
                 ran.append((args, env, capture))
                 return self.goru_output
@@ -591,6 +592,61 @@ class Gate(unittest.TestCase):
         self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', release)
         self.assertFalse([r for r in release if r.startswith('go test -shuffle=on') or ' -skip ' in r], release)
 
+    def race_run(self, listed, output):
+        """The race run's command and what the cache holds after it, with `go list` answering `listed` and the race run `output`."""
+        ran = []
+
+        def run(*args, env, capture=False, cwd=None, tee=False):
+            ran.append((list(map(str, args)), tee))
+            if args[:2] == ('go', 'list'):
+                return listed
+            return output if args[:3] == ('go', 'test', '-race') else self.goru_output if 'build.sh' in str(args) else ''
+        with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
+                mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
+                mock.patch.object(self.G, 'goru_source', return_value=Path('/cache/goru-source-x')), \
+                mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), mock.patch.object(self.G, 'fuzz'), \
+                mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp), 'FROSTLINE_GO_GATE_PARALLEL': '0'}, clear=False):
+            for knob in GATE_KNOBS:
+                if knob != 'FROSTLINE_GO_GATE_PARALLEL':
+                    os.environ.pop(knob, None)
+            self.quiet(lambda: self.G.check('tests'))
+        race = next((args, tee) for args, tee in ran if args[:3] == ['go', 'test', '-race'])
+        cache = self.tmp / 'frostline-go-gate/race-seconds.json'
+        return race, ran, (cache.read_text() if cache.exists() else None)
+
+    def test_the_race_run_starts_the_packages_that_took_longest_last_time_first(self):
+        out = ('ok  \tfrostline/a\t2.0s\n?   \tfrostline/empty\t[no test files]\n'
+               'ok  \tfrostline/cmd/core\t90.5s\nFAIL\tfrostline/b\t10.0s\n')
+        # first run on a box: no times yet, so ./... in go's own order, and no `go list`; the run's own lines are kept
+        (args, tee), ran, kept = self.race_run('', out)
+        self.assertEqual(args[-1], './...')
+        self.assertTrue(tee)
+        self.assertFalse([a for a, _ in ran if a[:2] == ['go', 'list']])
+        self.assertEqual(json.loads(kept), {'frostline/a': 2.0, 'frostline/cmd/core': 90.5, 'frostline/b': 10.0})
+        # next run: longest first, a package never timed (new, or without tests) before all of them; times move to the mean
+        listed = 'frostline/a\nfrostline/b\nfrostline/cmd/core\nfrostline/empty\nfrostline/new\n'
+        (args, _), _, kept = self.race_run(listed, 'ok  \tfrostline/a\t4.0s\n')
+        self.assertEqual(args[-5:], ['frostline/empty', 'frostline/new', 'frostline/cmd/core', 'frostline/b', 'frostline/a'])
+        self.assertEqual(json.loads(kept)['frostline/a'], 3.0)
+        self.assertEqual(json.loads(kept)['frostline/cmd/core'], 90.5)
+
+    def test_a_race_run_that_prints_no_times_or_an_unreadable_cache_changes_nothing(self):
+        cache = self.tmp / 'frostline-go-gate'
+        cache.mkdir()
+        (cache / 'race-seconds.json').write_text('{not json')
+        (args, _), ran, _kept = self.race_run('frostline/a\n', '')
+        self.assertEqual(args[-1], './...')
+        self.assertEqual((cache / 'race-seconds.json').read_text(), '{not json')
+        self.assertEqual(sorted(p.name for p in cache.iterdir() if 'race-seconds' in p.name), ['race-seconds.json'])
+
+    def test_a_teed_step_prints_its_output_in_one_block_and_returns_it(self):
+        self.G.ROOT = self.tmp
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = self.G.run(sys.executable, '-c', 'print("ok  \\tfrostline/a\\t1.0s")', env=dict(os.environ), tee=True)
+        self.assertEqual(got, 'ok  \tfrostline/a\t1.0s\n')
+        self.assertIn('ok  \tfrostline/a\t1.0s\nGo gate: done', out.getvalue())
+
     def test_a_norace_test_must_check_its_goroutines_first_and_not_be_parallel(self):
         name, (package, _why) = next(iter(self.G.NORACE_TESTS.items()))
         folder = self.tmp / 'go' / package
@@ -647,7 +703,7 @@ class Gate(unittest.TestCase):
         for at_once in (1, 2, 8):
             ran = []
 
-            def run(*args, env, capture=False):
+            def run(*args, env, capture=False, tee=False):
                 if capture:
                     return listing
                 ran.append(args)
@@ -687,7 +743,7 @@ class Gate(unittest.TestCase):
         (root / 'tools/go.mod').write_text('module t\n'), (root / 'tools/go.sum').write_text('a h1:1\n')
         builds = []
 
-        def run(*args, env, capture=False):
+        def run(*args, env, capture=False, tee=False):
             builds.append(env['GOFLAGS'])
             Path(env['GOBIN']).mkdir()
             (Path(env['GOBIN']) / 'nilaway').write_text('binary %d' % len(builds))
