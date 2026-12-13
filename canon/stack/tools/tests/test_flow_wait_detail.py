@@ -1,6 +1,6 @@
 """p-flow-tap-2: a failed visible / notVisible wait says what the selector named and why each node counted or not.
 
-CI shadow, relist step 15.1: `extendedWaitUntil notVisible id visual-image-pending` failed after 20 s in 2 of 25 runs, while the
+A CI flow, step 15.1: `extendedWaitUntil notVisible id visual-image-pending` failed after 20 s in 2 of 25 runs, while the
 failure screenshot showed a sheet with its image drawn. The report said only "still visible", so whether the marker was on the page
 under the sheet, hidden, or really pending could not be told after the fact."""
 

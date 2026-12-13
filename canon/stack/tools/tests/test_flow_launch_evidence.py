@@ -1,6 +1,6 @@
 """p-launch-log: a flow step that fails during or right after a launch keeps what explains it.
 
-CI shadow 12-08..12-10 (ci-proof-04 section 2): three flows failed at `_common/launch.yaml` step 1.2 after a 15-30 s relaunch.
+CI 12-08..12-10 (ci-proof-04 section 2): three flows failed at `_common/launch.yaml` step 1.2 after a 15-30 s relaunch.
 Every tree read answered that the in-app observer was not running, or the app sat on its splash. The report held no app or
 device log, and the run folder is not readable without sudo, so the cause could not be told. Now the report and the flow's
 output keep, under `launch`: whether the app lives (or its exit status or signal), the observer's state, and the bounded
