@@ -2449,7 +2449,7 @@ ARB.bind(sys.modules[__name__])
 def read_request(conn: socket.socket) -> tuple[dict[str, Any], list[int]]:
     """one request and its descriptors: as many as one message may carry, since a core restart hands on its socket and every
     stored control channel (frostline-core.service FileDescriptorStoreMax); Spawn bounds every other kind to proto.MAX_FDS"""
-    return proto.recv_frame(conn, want_fds=True, max_fds=proto.SCM_MAX_FD)
+    return proto.recv_frame(conn, want_fds=True, max_fds=proto.SCM_MAX_FD, spawn=True)
 
 
 def handle(conn: socket.socket, root_socket: bool = False) -> None:

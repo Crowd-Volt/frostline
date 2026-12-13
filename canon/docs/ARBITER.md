@@ -98,7 +98,7 @@ first: going back across (`frostline update --rollback`), the installer ends `fr
 broker units that kit does not ship, before the older kit's setup runs. Installing an older release's tarball by hand runs that
 release's installer, which does not know the socket: `systemctl disable --now frostline-nsd-root.socket` first.
 
-The namespace service's wire (`frostline_nsproto.py`): a 4-byte big-endian length, a JSON object (at most 1 MiB), requests
+The namespace service's wire (`frostline_nsproto.py`): a 4-byte big-endian length, a JSON object (at most 64 KiB; a `spawn` request, which carries the caller's argv and environment, up to 256 KiB), requests
 `{"v":1,"op":NAME,...}`, replies `{"ok":true,...}` or `{"ok":false,"err":TEXT,"code":CLASS}`. A descriptor rides (SCM_RIGHTS) on the
 first byte of a message: a request's on the first message, a reply's on the reply it belongs to. The service takes the peer's identity
 from the kernel (`SO_PEERCRED`, `SO_PEERPIDFD`); a message never names who is asking.

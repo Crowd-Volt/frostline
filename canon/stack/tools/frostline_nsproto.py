@@ -2,7 +2,8 @@
 
 One unix stream socket, `/run/frostline-nsd/nsd.sock` (made by the systemd socket unit, mode 0666: every account may connect, the
 service learns who it is from the kernel, never from the message). A message is a 4-byte big-endian length and a JSON object of at
-most 1 MiB (`MAX_FRAME`); file descriptors ride (SCM_RIGHTS) on the first message of a connection only.
+most 64 KiB (`MAX_FRAME`; a spawn request, which carries the caller's argv and environment, up to 256 KiB, `SPAWN_FRAME`); file descriptors
+ride (SCM_RIGHTS) on the first message of a connection only.
 
 Request   {"v": 1, "op": "<name>", ...fields}
 Reply     {"ok": true, ...} or {"ok": false, "err": "<one line>", "code": "<class>"}
@@ -41,7 +42,10 @@ SOCKET: str = RUN_DIR + "/nsd.sock"
 ROOT_SOCKET: str = (
     RUN_DIR + "/root.sock"
 )  # 0600, root only: the operations that change who is on the team and what the box gives each member
-MAX_FRAME = 1 << 20
+MAX_FRAME = 64 * 1024  # a message: what the docstring promises, on send and on receive
+SPAWN_FRAME = (
+    256 * 1024
+)  # a spawn request carries the caller's argv and environment: the one request allowed past MAX_FRAME
 MAX_FDS = 16  # descriptors a request may carry, but a core spawn (frostline_nsd.Spawn)
 SCM_MAX_FD = 253  # the kernel's bound on one message: a core spawn carries its socket and every stored control channel
 HEADER = struct.Struct(">I")
@@ -55,7 +59,7 @@ def send_frame(
     sock: socket.socket, obj: dict[str, Any], fds: list[int] | None = None
 ) -> None:
     data = json.dumps(obj, separators=(",", ":")).encode()
-    if len(data) > MAX_FRAME:
+    if len(data) > (SPAWN_FRAME if obj.get("op") == "spawn" else MAX_FRAME):
         raise ProtocolError("message too large")
     payload = HEADER.pack(len(data)) + data
     if fds:
@@ -74,31 +78,39 @@ def _read_exact(sock: socket.socket, n: int, got: bytes = b"") -> bytes:
 
 
 def recv_frame(
-    sock: socket.socket, want_fds: bool = False, max_fds: int = MAX_FDS
+    sock: socket.socket,
+    want_fds: bool = False,
+    max_fds: int = MAX_FDS,
+    spawn: bool = False,
 ) -> tuple[dict[str, Any], list[int]]:
-    """One message (and the descriptors that came with its first bytes). EOFError on a closed connection."""
+    """One message (and the descriptors that came with its first bytes). EOFError on a closed connection. SPAWN: the message may be a
+    spawn request, which may be up to SPAWN_FRAME; any other message past MAX_FRAME is refused once read."""
     fds: list[int] = []
-    if want_fds:
-        data, fds, _, _ = socket.recv_fds(sock, HEADER.size, max_fds)
-        if not data:
-            raise EOFError("connection closed")
-        head = _read_exact(sock, HEADER.size, data)
-    else:
-        head = _read_exact(sock, HEADER.size)
     try:
+        if want_fds:
+            data, fds, _, _ = socket.recv_fds(sock, HEADER.size, max_fds)
+            if not data:
+                raise EOFError("connection closed")
+            head = _read_exact(sock, HEADER.size, data)
+        else:
+            head = _read_exact(sock, HEADER.size)
         (size,) = HEADER.unpack(head)
-        if size > MAX_FRAME:
+        if size > (SPAWN_FRAME if spawn else MAX_FRAME):
             raise ProtocolError("message too large")
         body = _read_exact(sock, size)
         obj = json.loads(body.decode())
+        if not isinstance(obj, dict):
+            raise ProtocolError("a message is a JSON object")
+        if size > MAX_FRAME and obj.get("op") != "spawn":
+            raise ProtocolError("message too large")
     except (ValueError, UnicodeDecodeError, struct.error) as e:
         for fd in fds:
             os.close(fd)
         raise ProtocolError("malformed message") from e
-    if not isinstance(obj, dict):
+    except BaseException:
         for fd in fds:
             os.close(fd)
-        raise ProtocolError("a message is a JSON object")
+        raise
     return obj, fds
 
 

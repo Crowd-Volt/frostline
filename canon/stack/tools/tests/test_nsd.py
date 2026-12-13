@@ -15,7 +15,7 @@ import threading
 import time
 import types
 import unittest
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
 from unittest import mock
@@ -230,6 +230,79 @@ class Wire(unittest.TestCase):
         a.close()
         with self.assertRaises(EOFError):
             proto.recv_frame(b)
+
+    def feed(self, obj: Mapping[str, object]) -> bytes:
+        data = json.dumps(obj, separators=(",", ":")).encode()
+        return proto.HEADER.pack(len(data)) + data
+
+    def send_in_thread(self, sock: socket.socket, payload: bytes) -> threading.Thread:
+        t = threading.Thread(target=sock.sendall, args=(payload,), daemon=True)
+        t.start()
+        return t
+
+    def test_a_request_past_64_kib_is_refused_for_an_ordinary_verb(self) -> None:
+        a, b = socket.socketpair()
+        big = {"v": 1, "op": "mount", "argv": ["x" * (65 * 1024)]}
+        with self.assertRaises(proto.ProtocolError):
+            proto.send_frame(a, big)  # the sender refuses it
+        t = self.send_in_thread(a, self.feed(big))
+        with self.assertRaises(proto.ProtocolError):
+            proto.recv_frame(b, want_fds=True, spawn=True)  # and so does the service
+        a.close()
+        t.join(5)
+
+    def test_a_request_past_64_kib_is_refused_unless_it_is_a_spawn(self) -> None:
+        a, b = socket.socketpair()
+        t = self.send_in_thread(
+            a, self.feed({"v": 1, "op": "mount", "pad": "x" * 65 * 1024})
+        )
+        with self.assertRaises(proto.ProtocolError):
+            proto.recv_frame(b, spawn=True)
+        a.close()
+        t.join(5)
+        a, b = (
+            socket.socketpair()
+        )  # "spawn" first, then another verb by a repeated key (the last one counts)
+        text = '{"v":1,"op":"spawn","op":"mount","pad":"' + "x" * 65 * 1024 + '"}'
+        t = self.send_in_thread(a, proto.HEADER.pack(len(text)) + text.encode())
+        with self.assertRaises(proto.ProtocolError):
+            proto.recv_frame(b, spawn=True)
+        a.close()
+        t.join(5)
+
+    def test_a_large_spawn_request_arrives_and_other_readers_refuse_it(self) -> None:
+        env = {f"VAR{i}": "v" * 200 for i in range(400)}  # about 85 KiB of environment
+        req = {"v": 1, "op": "spawn", "kind": "core", "argv": ["a"] * 10, "env": env}
+        self.assertGreater(len(json.dumps(req, separators=(",", ":"))), 64 * 1024)
+        a, b = socket.socketpair()
+        t = self.send_in_thread(a, self.feed(req))
+        obj, _ = proto.recv_frame(b, want_fds=True, spawn=True)
+        t.join(5)
+        self.assertEqual(obj["env"], env)
+        a, b = socket.socketpair()
+        t = self.send_in_thread(a, self.feed(req))
+        with self.assertRaises(proto.ProtocolError):  # a later frame of the connection
+            proto.recv_frame(b)
+        a.close()
+        t.join(5)
+        a, b = socket.socketpair()
+        proto.send_frame(a, req)  # the sender allows a spawn its larger bound
+        self.assertEqual(proto.recv_frame(b, spawn=True)[0]["op"], "spawn")
+
+    def test_a_spawn_request_has_its_own_bound(self) -> None:
+        a, b = socket.socketpair()
+        req = {"v": 1, "op": "spawn", "pad": "x" * proto.SPAWN_FRAME}
+        with self.assertRaises(proto.ProtocolError):
+            proto.send_frame(a, req)
+        a.sendall(proto.HEADER.pack(proto.SPAWN_FRAME + 1))
+        with self.assertRaises(proto.ProtocolError):
+            proto.recv_frame(b, spawn=True)
+
+    def test_the_docstring_and_the_constant_agree(self) -> None:
+        self.assertEqual(proto.MAX_FRAME, 64 * 1024)
+        self.assertIn("a JSON object of at\nmost 64 KiB", proto.__doc__ or "")
+        self.assertIn("up to 256 KiB", proto.__doc__ or "")
+        self.assertEqual(proto.SPAWN_FRAME, 256 * 1024)
 
 
 class Who(unittest.TestCase):

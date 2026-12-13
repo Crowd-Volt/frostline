@@ -28,7 +28,7 @@ const (
 	// Protocol is the wire version every request carries.
 	Protocol = 1
 	// maxFrame is the largest message either side sends (frostline_nsproto.MAX_FRAME).
-	maxFrame = 1 << 20
+	maxFrame = 64 << 10
 	// maxFDs is the most descriptors one message may carry (frostline_nsproto.MAX_FDS).
 	maxFDs = 16
 	// callTimeout bounds one request when the caller's context has no deadline of its own.
