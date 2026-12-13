@@ -353,6 +353,36 @@ class GoWindows(unittest.TestCase):
             ok, t = self.pixels(flips=(0.1, 0.15, 0.4, 0.45), ms=500)
         self.assertGreaterEqual(t, 0.45 + 0.5)
 
+    def polled(self, cost: float) -> "tuple[bool | None, float, list[float]]":
+        clock, size, polls = Clock(), self.W * self.H * 4, []
+        meta = {'quality': 'valid', 'source': {'present': [1, 2], 'rgba': [3, 4]}, 'count': 1, 'present_ns': 1, 'seq_before': 2,
+                'torn_attempts': 0}
+
+        def sample(s: object) -> "tuple[bytes, dict[str, object]]":
+            polls.append(clock.t)
+            clock.sleep(cost)   # the frame read's own time
+            return (bytes([255]) * size if clock.t >= 0.1 else bytes(size)), dict(meta)
+        with patch.object(F, 'screen_size', lambda s=None, raw=None: (self.W, self.H)), \
+                patch.object(F, 'animation_pending', lambda s: False):
+            ok = F._flow_settle_pixels({}, F.FLOW_TAP_QUIET_MS, 3, clock=clock, frame=sample, poll_s=1.0 / F.SETTLE_PIXEL_HZ,
+                                       min_s=F.FLOW_FIRST_CHANGE_S)
+        return ok, clock.t, polls
+
+    def test_the_quiet_window_ends_on_a_30_hz_poll(self) -> None:
+        # perf r1: the production 15 Hz poll ends a 134 ms window up to 67 ms late (2 polls + 2 frame reads); its next frame is
+        # asked for to land at the window's end, at most 30 a second, so the settle ends within 1/30 s of the first frame
+        # showing the change + 134 ms (frames read at once), or at it when a frame read takes 15 ms
+        for cost, late in ((0.0, 1 / 30), (0.015, 0.0)):
+            ok, t, polls = self.polled(cost)
+            self.assertIs(ok, True)
+            seen = next(p + cost for p in polls if p + cost >= 0.1)
+            self.assertGreaterEqual(t, seen + 0.134 - 1e-6)
+            self.assertLessEqual(t, seen + 0.134 + late + 1e-6, (cost, polls))   # without: + 0.067 / + 0.029
+            gaps = [b - a for a, b in zip(polls, polls[1:], strict=False)]
+            self.assertGreaterEqual(min(gaps), 1 / 30 - 1e-6)   # the frame budget: never more than 30 requests a second
+            before = [b - a for a, b in zip(polls, polls[1:], strict=False) if b < seen]
+            self.assertGreaterEqual(min(before), 1 / F.SETTLE_PIXEL_HZ - 1e-6)   # 15 Hz until the change is seen
+
     def test_the_activity_record_honours_the_first_change_window(self) -> None:
         clock = Clock()
         screen = Timeline(clock, lambda t: ('still', None, CONTENT))

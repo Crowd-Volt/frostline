@@ -752,7 +752,7 @@ def settle_frame(s: "LegacySession") -> bytes | None:
 
 
 def settle_pixels_on() -> bool:
-    """whether a tap's settle reads pixels (one frame requested per poll, at most SETTLE_PIXEL_HZ a second); FROSTLINE_SETTLE_PIXELS=0
+    """whether a tap's settle reads pixels (one frame requested per poll, at most 2 * SETTLE_PIXEL_HZ a second); FROSTLINE_SETTLE_PIXELS=0
     keeps every settle on the signal-only activity record"""
     return os.environ.get('FROSTLINE_SETTLE_PIXELS', '1') != '0'
 
@@ -1380,7 +1380,7 @@ def step(kind, x=0.0, y=0.0, delay=0, arg=0, reserved=0):
     return struct.pack('<IIddII', kind, int(delay), float(x), float(y), arg, reserved)
 
 
-def plan_tap(x, y, hold_ms=80):
+def plan_tap(x, y, hold_ms=80):   # perf r1: a flow tapOn passes FLOW_TAP_HOLD_MS (40 ms, 2+ frames); back, long press keep theirs
     return [step(STEP_DOWN, x, y, hold_ms), step(STEP_UP, x, y, 0)]
 
 
@@ -8884,8 +8884,8 @@ SETTLE_NO_CHANGE_S = 0.7   # nothing changed this long after the action = it had
 SETTLE_MAX_S = 5.0         # give up waiting for still (settled: false); --settle-timeout
 # density-5 R3: flow steps settle on the Go core's windows (tap_handler.go settleQuiet/settleFirstChange, tap_ready_linux.go tapQuiet), not 500/1000 ms:
 # a tap 134 ms quiet after its first change (none in 0.7 s = no visible effect), waitForAnimationToEnd 250 ms; flow_settle_legacy() keeps the old waits
-FLOW_TAP_QUIET_MS, FLOW_FIRST_CHANGE_S, FLOW_ANIMATION_QUIET_MS = 134, 0.7, 250
-SETTLE_PIXEL_HZ = 15       # r7: a pixel settle asks DisplayHost for at most this many frames a second (the 0.25 s quiet window sees >= 3)
+FLOW_TAP_QUIET_MS, FLOW_FIRST_CHANGE_S, FLOW_ANIMATION_QUIET_MS, FLOW_TAP_HOLD_MS = 134, 0.7, 250, 40
+SETTLE_PIXEL_HZ = 15       # r7: a pixel settle asks DisplayHost for this many frames a second, up to twice that as a quiet window ends (0.25 s sees >= 3)
 SETTLE_FRAME_TIMEOUT_S = 0.5   # r7: one requested frame may take this long; 4 misses in a row and the settle falls back to the activity signal
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
 LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
@@ -11525,7 +11525,7 @@ def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evid
     same: (content sha, instant) of a screen proven quiet since then; a first frame with that content counts that quiet (pixels only).
 
     active-density r7: the same mechanism as a tap's settle. The wait samples frames (one requested frame per poll, at most
-    SETTLE_PIXEL_HZ a second, so nothing is drawn before it, between polls or after it) and applies the caret/loop mask to them
+    2 * SETTLE_PIXEL_HZ a second, so nothing is drawn before it, between polls or after it) and applies the caret/loop mask to them
     (_flow_settle_pixels); a frame sampler the caller injects (`frame`) is used as it is. When DisplayHost does not answer
     (_FLOW_FRAME_GIVE_UP in a row), or FROSTLINE_SETTLE_PIXELS=0, or a `read` of the activity record or a `clock` is injected, it is the
     signal-only wait on the activity record (_flow_settle_activity), which also holds while QuartzCore reports an animation."""
@@ -11731,7 +11731,11 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
                 dropped += 1
         if settled:
             break
-        clock.sleep(max(0, min(poll_s, deadline - clock.monotonic())))
+        # perf r1: an open quiet window's next frame is asked for to land at its end (less this read's time), never sooner than
+        # poll_s / 2 after this one (<= 2 / poll_s frames a second) nor later than poll_s
+        left = max(ms / 1000.0 - quiet, min_s - (now - start) if min_s and not counts['changes'] else 0.0, ms / 1000.0 -
+                   (now - pending_at) if pending_at is not None and mask is None else 0.0) - (now - begin) if since is not None else poll_s
+        clock.sleep(max(0, min(poll_s, max(left, poll_s / 2), deadline - clock.monotonic())))
     reason = ('quiet' if settled else 'capture-unavailable' if counts['missing'] or counts['torn'] or counts['restart']
               else 'content-changed' if counts['changes'] else 'deadline')
     if evidence is not None:
@@ -12157,7 +12161,7 @@ def _flow_step(s, st, out_dir, state):
                 # tooling r31: a tap by point on the field that already has focus is not a no-effect failure (checked before tap)
                 nd = flow_field_at_point(s, x, y)
                 focused = nd is not None and flow_field_already_focused(s, nd)
-            send_plan(s, plan_tap(x, y))
+            send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
             _settle_after_flow_tap(s, state)
             out = {'tap': [round(x, 1), round(y, 1)]}
             if focused:
@@ -12187,7 +12191,7 @@ def _flow_step(s, st, out_dir, state):
                 before = DEMAND.ActivityWatch(lambda: screen_activity(s), size=screen_size(s)).feed(time.monotonic())
             except Exception:   # noqa: BLE001 - no record to compare: no retry, as before
                 before = None
-        send_plan(s, plan_tap(x, y))
+        send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
         settled = _settle_after_flow_tap(s, state)
         out = {'tap': [x, y], 'element': describe(nd)}
         if focused:
@@ -12222,7 +12226,7 @@ def _flow_step(s, st, out_dir, state):
                 again, _ = flow_find(s, arg, 0)
                 if again:
                     x, y = again['c']
-                    send_plan(s, plan_tap(x, y))
+                    send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
                     state.pop('_settle_floor', None)
                     _settle_after_flow_tap(s, state)
                     out.update(retried=True, tap=[x, y])
