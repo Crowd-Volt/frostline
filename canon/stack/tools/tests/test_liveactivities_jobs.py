@@ -24,7 +24,7 @@ class LiveActivitiesJobs(unittest.TestCase):
 
     def test_off_token_is_accepted_and_used(self):
         self.assertIn('noliveact', _const('ACCEPTED_TOKENS'))
-        self.assertIn("('com.apple.liveactivitiesd', 'com.apple.chronod') and ('noliveact' in tokens", SRC.read_text())
+        self.assertIn("('com.apple.liveactivitiesd', 'com.apple.chronod') and 'noliveact' in tokens", SRC.read_text())
 
 
 if __name__ == '__main__':

@@ -3,7 +3,7 @@
 # monitor+perf, launcher, bounded stop. Args: RUNDIR BOUND [CACHE]
 # frostline-canon3 (main lab) variant of run.sh: the launcher reads the core record, runner and runtime
 # additions from the canon3 recipe ($RECIPE, verified against $RECIPE_SHA). APP_SECONDS (600|1380),
-# CANON3_VARIANT and CANON3_CENSUS come from drive.py.
+# CANON3_VARIANT and CANON3_CENSUS come from the caller (frostline_core).
 set -u
 RUN="$1"; BOUND="${2:-600}"; CACHE="${3:-off}"
 OVERLAY=()
@@ -157,7 +157,7 @@ echo "prefix=$PREFIX build_sha=$BUILD_SHA"
 # the route the controller readers take (frostline_launch._lab_route): an installed kit names both, the lab route neither
 echo "frostline_state=${FROSTLINE_STATE:-unset} frostline_home=${FROSTLINE_HOME:-unset}"
 
-# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness, launch.sh) names it here, so
+# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness) names it here, so
 # that the launcher uses the same name the stop below ends, and before the monitor starts, which follows that unit alone.
 if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
   FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3

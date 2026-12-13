@@ -19,7 +19,7 @@ has. The kit builder reads the same variable for the helper folders it vendors (
 core.json is the recipe: the frostline-canon3 core (libsystem_kernel + darlingserver built from the canon3 Darling
 series), the canon3 provider/observer tree (every UI source the runner compiles), the lab runner entry points, the
 additions tree, the RN Skia headers, the DNS-SD wrapper and the shared lab launch infrastructure, each with its
-sha256. receipt.json binds core.json's own sha256; drive.py refuses to launch when they differ.
+sha256. receipt.json binds core.json's own sha256.
 """
 import hashlib
 import json
@@ -33,7 +33,6 @@ STACK = Path(__file__).resolve().parent
 C = STACK.parent
 RECIPE = STACK / 'core.json'
 RECEIPT = STACK / 'receipt.json'
-LAUNCH = STACK / 'launch.sh'
 SNAPSHOTS = STACK / 'receipts'
 CORE = C / 'core/core.json'
 DARLING = C / 'darling'
@@ -409,17 +408,6 @@ def tree_record(repo):
             'base': base, 'series': git(repo, 'log', '--reverse', '--format=%s', base + '..HEAD').splitlines()}
 
 
-def launch_record():
-    """the lab launch script's entry. The lab must have it; a tree build (FROSTLINE_INFRA_ROOT) has none and seals
-    seal.py alone, and verify then refuses a launch.sh that appears."""
-    if not LAUNCH.is_file():
-        if not os.environ.get('FROSTLINE_INFRA_ROOT'):
-            raise SystemExit('seal: %s is missing; only a tree build (FROSTLINE_INFRA_ROOT) seals without it' % LAUNCH)
-        return {'command': None, 'sha256': None, 'seal_sha256': sha(STACK / 'seal.py')}
-    return {'command': str(STACK / 'launch.sh') + ' <N> [flow|session] [VARIANT] [CENSUS]', 'sha256': sha(LAUNCH),
-            'seal_sha256': sha(STACK / 'seal.py')}
-
-
 def runtime_base_config(runtime, setup=None):
     """stack/runtime-base.json for a runtime folder `frostline setup` wrote: its receipt must be complete, and a setup
     record, when there is one, must name that receipt."""
@@ -506,11 +494,10 @@ def build():
         'runner_files': tree(STACK / 'runner'),
         'tools_files': tree(STACK / 'tools'),
         'harness_files': tree(STACK / 'harness'),   # canon4.11 H13: lab app fixtures (stack/harness)
-        # the lab launch script is the lab's own; a tree without it seals seal.py alone (verify then refuses one that appears)
-        'launch': launch_record(),
+        'launch': {'seal_sha256': sha(STACK / 'seal.py')},
         'additions': {'path': str(additions), 'receipt_sha256': sha(additions / 'receipt.json'), 'kind': added.get('kind'),
                       'resources': len(added.get('resources') or []), 'files': len(tree(additions)),
-                      'use': 'gate closed (launch.sh VARIANT glassoff)'},
+                      'use': 'gate closed (the base of additions-glass and additions-car)'},
         'additions_glass': {'path': str(STACK / 'additions-glass'), 'receipt_sha256': sha(STACK / 'additions-glass/receipt.json'),
                             'resources': len(json.loads((STACK / 'additions-glass/receipt.json').read_text()).get('resources') or []),
                             'files': len(tree(STACK / 'additions-glass')),
@@ -518,7 +505,7 @@ def build():
         **({'additions_car': {'path': str(STACK / 'additions-car'), 'receipt_sha256': sha(STACK / 'additions-car/receipt.json'),
                               'resources': len(json.loads((STACK / 'additions-car/receipt.json').read_text()).get('resources') or []),
                               'files': len(tree(STACK / 'additions-car')),
-                              'use': 'lab 2 wave 1, VARIANT car: additions-glass + the genuine 23F77 CoreUI DesignLibrary-iOS.bundle '
+                              'use': 'lab 2 wave 1, generic apps: additions-glass + the genuine 23F77 CoreUI DesignLibrary-iOS.bundle '
                                      '(*Repositories/*.car, Info.plist, binary) and DesignLibrary.framework/Assets.car (Mac job, coreui-car)'}}
            if (STACK / 'additions-car/receipt.json').exists() else {}),
         **({'runtime_base': _runtime_base()} if (STACK / 'runtime-base.json').exists() else {}),
@@ -537,8 +524,6 @@ def build():
                          '--sw-fill 2', '--map-no-metal-guard', '--securityd-init-guard', '--glass', '--status-bar', '--cpu-list 4,5,6,7',
                          '--tls-fast-guard', '--uis-display-edge', '--status-bar-host'],
         'pending': PENDING,
-        'variants': {'path': str(STACK / 'variants.json'), 'sha256': sha(STACK / 'variants.json'),
-                     'note': 'diagnostic bisect cores (launch.sh VARIANT core-<name>); not part of frostline-canon3'},
     }
 
 
@@ -580,10 +565,6 @@ def verify():
         check(STACK / 'tools' / rel, digest)
     for rel, digest in recipe.get('harness_files', {}).items():   # canon4.11 H13
         check(STACK / 'harness' / rel, digest)
-    if recipe['launch'].get('sha256') is not None:
-        check(LAUNCH, recipe['launch']['sha256'])
-    elif LAUNCH.exists():
-        problems.append('not sealed: ' + str(LAUNCH))
     check(STACK / 'seal.py', recipe['launch']['seal_sha256'])
     check(Path(recipe['additions']['path']) / 'receipt.json', recipe['additions']['receipt_sha256'])
     if 'additions_glass' in recipe:
@@ -604,10 +585,6 @@ def verify():
         check(STACK / 'setup' / rel, digest)
     if 'runtimes_files' in recipe or (STACK / 'runtimes').is_dir():
         problems += runtimes_problems(recipe.get('runtimes_files') or {}, STACK / 'runtimes')
-    if 'variants' in recipe:
-        check(recipe['variants']['path'], recipe['variants']['sha256'])
-        for name, v in json.loads(Path(recipe['variants']['path']).read_text())['cores'].items():
-            check(v['path'], v['sha256'])
     if tree_digest(STACK / 'rnskia') != recipe['rnskia_include']['tree_sha256']:
         problems.append('differs: rnskia headers')
     for rel, digest in recipe['sources'].items():
@@ -661,15 +638,14 @@ def carry(recipe):
                 refused.append(key + ' git tree differs')
             elif old[key]['head'] != recipe[key]['head']:
                 changed.append(key + ' commit metadata (git tree unchanged)')
-        if key == 'launch' and a and b:
-            a = {k: v for k, v in a.items() if k != 'seal_sha256'}
-            b = {k: v for k, v in b.items() if k != 'seal_sha256'}
-            if old[key].get('seal_sha256') != recipe[key].get('seal_sha256'):
+        if key == 'launch' and a and b:   # seal.py's own hash
+            if a.get('seal_sha256') != b.get('seal_sha256'):
                 changed.append('seal.py')
+            continue
         if a == b:
             continue
-        # pending notes and the diagnostic bisect cores (variants.json) are not part of what a canon3 run executes
-        (changed if key in ('pending', 'variants') else refused).append(key)
+        # the pending notes are not part of what a canon3 run executes
+        (changed if key == 'pending' else refused).append(key)
     runs = snap['receipt'].get('validation_runs', []) if not refused else []
     for run in runs:
         run.setdefault('validated_under_recipe_sha256', old_sha)

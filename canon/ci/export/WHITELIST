@@ -376,7 +376,6 @@ canon/stack/kit/
 canon/stack/derive-spec/
 canon/stack/devices/
 canon/stack/runtimes/
-canon/stack/variants.json
 canon/stack/harness/metro-ws-front.py
 canon/stack/harness/dev-launch-support.sh
 canon/docs/ARBITER.md

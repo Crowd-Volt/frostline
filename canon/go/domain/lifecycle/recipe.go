@@ -12,17 +12,20 @@ import (
 // frostline_human.DIAGNOSTIC_TOKENS, DIAGNOSTIC_PREFIXES and RETIRED_TOKENS are the same (test_dj_launch_recipe checks them).
 var (
 	DiagnosticWords = []string{
-		"audiowav", "cpu45", "cpu47", "cpuall", "diagverbs", "dmgoff", "frameprobe", "fullrecord", "iosurfemu", "monframes", "monpng",
-		"ntdiag", "pacediag", "pbrec",
+		"cpu45", "cpuall", "diagverbs", "frameprobe", "fullrecord", "pacediag", "pbrec",
 	}
-	DiagnosticPrefixes = []string{"logs.", "debuglogs.", "core-"}
+	DiagnosticPrefixes = []string{"logs.", "debuglogs.", "core-", "job."}
 	RetiredWords       = []string{
-		"admitfull", "commitprobe", "daemondiag", "dmgprobe", "dmgverify", "ffretry", "jobroot", "noassistant", "noaudio",
-		"nocfprefsd", "nodaemoncache", "nodaemontls", "nodemand", "nodeviceids", "nodszc", "noextkit", "nofilecoord",
-		"nofileprovider", "nogeod", "noicons", "noiosurfremote", "nolocation", "nolsretry", "nonotifications", "nonotifyd",
-		"noophold0", "noprewarm", "nopwcm", "nopwpasted", "nosdfmemo", "nosearchd", "nosecurecontrol", "nospeechxpc",
-		"noswpool", "nouikitmark", "noverdict", "noviewsvc", "pasteallow", "pastedlogs", "pwlsd", "scenelaunchactive",
-		"skiaraster", "swserial", "ukmarkonly",
+		"admitfull", "alertdeny", "audio", "audiowav", "axswitch", "car", "cfprefsd", "commitprobe", "cpu47", "daemoncache",
+		"daemondiag", "dmgoff", "dmgon", "dmgprobe", "dmgverify", "ffretry", "glassoff", "idonly", "iosurfemu",
+		"iosurfremote", "jobroot", "kbhost", "l3v25", "l3v27", "maphost", "monframes", "monpng", "noassistant", "noaudio",
+		"noaxneg", "nocar", "nocc", "nocfprefsd", "nodaemoncache", "nodaemontls", "nodemand", "nodevenv", "nodeviceids",
+		"nodszc", "noearly", "noedge", "noextkit", "nofbact", "nofilecoord", "nofileprovider", "nofill", "nogeod", "nogotls",
+		"noguards", "nogz", "noicons", "noiosurfremote", "nojobs", "nolocation", "nolsappstore", "nolsretry", "nomcdef",
+		"nonotifications", "nonotifyd", "noophold0", "noprefixdev", "noprewarm", "nopwcm", "nopwpasted", "nosdfmemo",
+		"nosearchd", "nosecurecontrol", "noskiaraster", "nospeechxpc", "nostatusbar", "noswpool", "notls", "notrustd",
+		"nouikitmark", "noverdict", "noviewsvc", "ntdiag", "pasteallow", "pastedlogs", "period100", "period2000", "photos",
+		"pwlsd", "pwsearchd", "scenelaunchactive", "skiaraster", "softmetal", "swserial", "ukmarkonly",
 	}
 )
 

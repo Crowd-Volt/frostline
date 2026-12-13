@@ -346,25 +346,30 @@ RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 # DiagnosticPrefixes are the same; test_dj_launch_recipe classifies every runner token as one of these or a setting.
 DIAGNOSTIC_TOKENS = frozenset({
     'frameprobe',   # lab 4 L4-0077/0078 probe
-    'pacediag', 'ntdiag', 'diagverbs',   # diagnostic modes (pacing, notifications, verbs)
-    'fullrecord', 'monframes', 'monpng', 'audiowav',   # logs and captures (L4-0129, C79)
-    'dmgoff', 'iosurfemu',   # A/B and experiment arms (L4-0071, C66)
-    'cpu45', 'cpu47', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
+    'pacediag', 'diagverbs',   # diagnostic modes (pacing, verbs)
+    'fullrecord',   # the full run record (L4-0129)
+    'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
     'pbrec',   # P99: records every toolchain step into the prebuilt store (kit build only)
 })
-# logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core-: a lab bisect core (variants.json
-# names none since #2352, so a stored one would stop the launcher)
-DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-')
-# Tokens the runner no longer has (#2352: diagnostics, kill switches and A/B arms whose code paths are gone): a launch that
-# names one is refused as any unknown token is, but a recipe stored before they went may still keep one (lab 10's
-# commitprobe, a lab's noviewsvc), so a stored recipe is read without them too and the next `up` never replays one; the
-# runner can only run the default anyway. Go's lifecycle.RetiredWords is the same; a token taken out of the runner joins it.
-RETIRED_TOKENS = frozenset({'admitfull', 'commitprobe', 'daemondiag', 'dmgprobe', 'dmgverify', 'ffretry', 'jobroot',
-    'noassistant', 'noaudio', 'nocfprefsd', 'nodaemoncache', 'nodaemontls', 'nodemand', 'nodeviceids', 'nodszc',
-    'noextkit', 'nofilecoord', 'nofileprovider', 'nogeod', 'noicons', 'noiosurfremote', 'nolocation', 'nolsretry',
-    'nonotifications', 'nonotifyd', 'noophold0', 'noprewarm', 'nopwcm', 'nopwpasted', 'nosdfmemo', 'nosearchd',
-    'nosecurecontrol', 'nospeechxpc', 'noswpool', 'nouikitmark', 'noverdict', 'noviewsvc', 'pasteallow',
-    'pastedlogs', 'pwlsd', 'scenelaunchactive', 'skiaraster', 'swserial', 'ukmarkonly'})
+# logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core- (a lab bisect core, gone since #2352)
+# and job. (a launchd job by label, gone since item 6's launch path) are retired prefixes: a stored one would stop the launcher
+DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-', 'job.')
+# Tokens the runner no longer has (#2352 and item 6's launch path: diagnostics, kill switches and A/B arms whose code paths
+# are gone): a launch that names one is refused as any unknown token is, but a recipe stored before they went may still keep
+# one (lab 10's commitprobe, a lab's noviewsvc), so a stored recipe is read without them too and the next `up` never replays
+# one; the runner can only run the default anyway. Go's lifecycle.RetiredWords is the same; a token taken out of the runner
+# joins it.
+RETIRED_TOKENS = frozenset({'admitfull', 'alertdeny', 'audio', 'audiowav', 'axswitch', 'car', 'cfprefsd', 'commitprobe',
+    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'glassoff', 'idonly',
+    'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes', 'monpng', 'noassistant',
+    'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls', 'nodemand', 'nodevenv',
+    'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord', 'nofileprovider', 'nofill',
+    'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs', 'nolocation', 'nolsappstore',
+    'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd', 'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm',
+    'nopwpasted', 'nosdfmemo', 'nosearchd', 'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool',
+    'notls', 'notrustd', 'nouikitmark', 'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100',
+    'period2000', 'photos', 'pwlsd', 'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial',
+    'ukmarkonly'})
 
 
 def _diagnostic(token: str) -> bool:
@@ -403,7 +408,6 @@ def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = Non
 # token of its variant: an option the caller gives replaces it for this launch.
 OPTION_TOKENS = (
     ('appearance', r'uis(light|dark)'),
-    ('auto_allow_alerts', r'alertdeny'),
     ('autocorrect', r'set\.autocorrect\..*'),
     ('device_type', r'devicetype\..*'),
     ('language', r'lang\..*'),

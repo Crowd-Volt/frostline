@@ -326,15 +326,12 @@ class Diagnostics(unittest.TestCase):
 
 # Runner tokens a recipe keeps: real settings and feature switches (reviewed 12-07, #2265). Not diagnostics.
 RECIPE_SETTINGS = frozenset(
-    """alertallow alertdeny appgroup assistant audio axlazy axrt axswitch car cfprefsd daemoncache demand device
-    dhcache dmgon dszc extkit framestep glassoff hostedtree idonly indiummetal iosurfremote kbhost keepserver ksm
-    l3v25 l3v27 lean location lsd maphost noappgroup noaxlazy noaxneg noaxserver nocar nocc nodevenv nodevice
-    nodhcache nodyldcache noearly noedge nofbact nofill noframestep nogotls noguards nogz nohostedtree noindiummetal
-    nojobs nokbhost noksm nol3v25 nol3v27 nolc noliveact nolsappstore nomcdef nonetstate nopace noprefixdev
-    noprewarmui nopwkbd nopwloc nopwnet norbstub norelaunch nortbase nosecd noshadercache noskiaraster nostatusbar
-    nosysd notccd notccprompt notestmanagerd notestparity notifyd notls notrustd nouisysd nowebgl nowebkit pace120
-    pace30 pace60 pasted period100 period2000 photos pwkbd pwloc pwpicker pwsearchd pwsharingd rtbase sbdemo sdfmemo
-    sharesheet sharingd softmetal speechxpc standby swkbd swpool tccdjob testparity timescalelive viewsvc webgl
+    """alertallow appgroup assistant axlazy axrt demand device dhcache dszc extkit framestep hostedtree indiummetal
+    keepserver ksm lean location lsd noappgroup noaxlazy noaxserver nodevice nodhcache nodyldcache noframestep
+    nohostedtree noindiummetal nokbhost noksm nol3v25 nol3v27 nolc noliveact nonetstate nopace noprewarmui nopwkbd
+    nopwloc nopwnet norbstub norelaunch nortbase nosecd noshadercache nosysd notccd notccprompt notestmanagerd
+    notestparity notifyd nouisysd nowebgl nowebkit pace120 pace30 pace60 pasted pwkbd pwloc pwpicker pwsharingd rtbase
+    sbdemo sdfmemo sharesheet sharingd speechxpc standby swkbd swpool tccdjob testparity timescalelive viewsvc webgl
     webkit""".split()
 )
 # launch.py SERVICE_TOKENS: hosted service on/off choices, all settings (reviewed 12-07, #2265)
@@ -344,7 +341,6 @@ SERVICE_SETTINGS = frozenset(
 SETTING_PREFIXES = {
     "arg.",
     "devicetype.",
-    "job.",
     "lang.",
     "locale.",
     "location.",

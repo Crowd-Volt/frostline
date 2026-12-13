@@ -58,7 +58,7 @@
    },
    "version": {
     "count": 3,
-    "digest": "fe69cc1e4c94bc6265b94f918600214d14c4793a0600e189d5b97c6bff3a5b8d"
+    "digest": "179b22150fb1920361f7307c044ed02af31c4d2aea821a6b432fe990c3a2f368"
    }
   },
   "canon/stack/scoreboard/run.py": {
@@ -92,7 +92,7 @@
    },
    "version": {
     "count": 4,
-    "digest": "3fb054ea471fa221e28299ee5c1484d56107bdbcfcb668f2d81051035297ae14"
+    "digest": "40599189fc506a5310b9d66bc973b5915a71c35d159459277f214bf6ce50682f"
    }
   },
   "canon/stack/tools/frostline_apfs.py": {

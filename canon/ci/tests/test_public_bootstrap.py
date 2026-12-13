@@ -1,5 +1,5 @@
 """What a kit build from the repository alone needs from seal.py and the kit builder: a tree's base and series without a
-`base` tag, runtime-base.json made by a step, the launch script optional in a tree build only, the infrastructure root from
+`base` tag, runtime-base.json made by a step, no lab launch script, the infrastructure root from
 FROSTLINE_INFRA_ROOT (the same root at seal and at build), the arm-inputs verifier only, and stack/rnskia made from the
 pinned public archive. The Apple-file exclusion is test_kit_no_apple_files.py."""
 
@@ -209,28 +209,6 @@ class InfrastructureRoot(unittest.TestCase):
         self.assertIsNone(problem(recipe, lab.LAB_SHARED))
         with tempfile.TemporaryDirectory() as root:
             self.assertIn('FROSTLINE_INFRA_ROOT', problem(recipe, Path(root)))
-
-
-class LaunchScript(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-
-    def test_the_lab_must_have_it(self):
-        mod = seal()
-        mod.LAUNCH = Path(self.tmp.name) / 'launch.sh'
-        with mock.patch.dict(os.environ, {'FROSTLINE_INFRA_ROOT': ''}):
-            with self.assertRaises(SystemExit):
-                mod.launch_record()
-            mod.LAUNCH.write_text('#!/bin/sh\n')
-            self.assertEqual(mod.launch_record()['sha256'], hashlib.sha256(b'#!/bin/sh\n').hexdigest())
-
-    def test_a_tree_build_seals_without_it(self):
-        mod = seal()
-        mod.LAUNCH = Path(self.tmp.name) / 'launch.sh'
-        with mock.patch.dict(os.environ, {'FROSTLINE_INFRA_ROOT': self.tmp.name}):
-            rec = mod.launch_record()
-        self.assertEqual((rec['command'], rec['sha256'], list(rec)), (None, None, ['command', 'sha256', 'seal_sha256']))
 
 
 class VendoredInfra(unittest.TestCase):

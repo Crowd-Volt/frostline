@@ -4798,7 +4798,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     recipe_sha = s['recipe_sha256']
     env = dict(os.environ, RECIPE=str(RECIPE), RECIPE_SHA=recipe_sha, OS_ACTIVITY_MODE='disable',
                CANON3_VARIANT=s['variant'], APP_SECONDS=str(s['app_seconds']), CANON3_CENSUS='0',
-               RUN_VARIANT=str(CANON / 'runner/run.sh'), FRONT_GZIP='0' if 'nogz' in s['variant'].split('+') else '1')
+               RUN_VARIANT=str(CANON / 'runner/run.sh'), FRONT_GZIP='1')
     env.pop('FROSTLINE_LOCK_FD', None)
     app = s.get('app')
     if app:   # lab 2 wave 1 (H11): a generic app input

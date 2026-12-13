@@ -40,7 +40,7 @@ class NetstatePrewarm(unittest.TestCase):
     def test_netstate_hosted_follows_the_job_it_starts(self):
         text = LAUNCH.read_text()
         self.assertIn("netstate_hosted = '--runtime-base-layer' in flags and 'nonetstate' not in tokens", text)
-        self.assertIn("if netstate_hosted and 'com.apple.configd_sim' not in jobs:", text)
+        self.assertIn("if netstate_hosted:\n        flags += ['--launchd-demand-job', 'com.apple.configd_sim', '--network-state']", text)
 
     def test_the_off_token_is_accepted(self):
         self.assertIn('nopwnet', launch.ACCEPTED_TOKENS)

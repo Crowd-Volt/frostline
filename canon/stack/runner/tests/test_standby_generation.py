@@ -372,8 +372,7 @@ with open(sys.argv[1], 'rb'):
     def test_kept_store_only_where_plain_up_would_skip_registration(self):
         import types
         root = self.users.parent / 'stores'
-        args = types.SimpleNamespace(lsd_system_store=str(root), lsd_register_app=True, no_lsd_app_store=False,
-                                     daemon_logs=None)
+        args = types.SimpleNamespace(lsd_system_store=str(root), lsd_register_app=True, daemon_logs=None)
         record = {'lsd_system_store': {'source': 'cache', 'key': 'k1'}, 'lsd_register_app': {'bundles': ['/Volumes/SystemRoot/a.app']}}
         app = self.users.parent / 'A.app'
         app.mkdir()
@@ -387,7 +386,7 @@ with open(sys.argv[1], 'rb'):
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [], 'an incomplete store is not used')
         (adir / 'complete.json').write_text('{}')
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [adir / 'System-x-v2.csstore'])
-        for change in ({'daemon_logs': 'lsregister'}, {'no_lsd_app_store': True}):
+        for change in ({'daemon_logs': 'lsregister'}, {'lsd_register_app': False}):
             self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), **change)), record, app, source), [], change)
         seeded = dict(record, lsd_system_store={'source': 'seed', 'key': 'k1'})
         self.assertEqual(runner.standby_lsd_kept(args, seeded, app, source), [], 'a launch that seeds the system store registers')

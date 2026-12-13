@@ -109,13 +109,13 @@ class DeviceSettings(unittest.TestCase):
 class AccessibilitySeed(unittest.TestCase):
     """ax-launch-cost: the default mode writes the device's accessibility switch OFF at launch (a saved switch would load the
     AccessibilityBundles inside the launch, +1.5 s first_ui; the observer starts the AX runtime after the first frame); a UI
-    test run and axrt write it on; axswitch/noaxlazy write nothing; FROSTLINE_UITEST_AX_SEED=0 writes nothing in every mode."""
+    test run and axrt write it on; noaxlazy writes nothing; FROSTLINE_UITEST_AX_SEED=0 writes nothing in every mode."""
     ON = {'ApplicationAccessibilityEnabled': True, 'AutomationEnabled': True}
     OFF = {'ApplicationAccessibilityEnabled': False, 'AutomationEnabled': False}
 
     @staticmethod
     def args(**on: bool) -> object:
-        flags = ('ax_systemwide_server', 'no_lazy_accessibility_runtime', 'lazy_accessibility_switch_only', 'accessibility_runtime')
+        flags = ('ax_systemwide_server', 'no_lazy_accessibility_runtime', 'accessibility_runtime')
         return type('Args', (), {f: on.get(f, False) for f in flags})()
 
     def test_the_default_writes_it_off_and_axrt_on(self) -> None:
@@ -123,15 +123,13 @@ class AccessibilitySeed(unittest.TestCase):
         self.assertEqual(seed(self.args(), {}), self.OFF)
         self.assertEqual(seed(self.args(accessibility_runtime=True), {}), self.ON)
 
-    def test_axswitch_and_noaxlazy_leave_it(self) -> None:
+    def test_noaxlazy_leaves_it(self) -> None:
         seed = _run_py_defs()['accessibility_seed']
-        self.assertEqual(seed(self.args(lazy_accessibility_switch_only=True), {}), {})
         self.assertEqual(seed(self.args(no_lazy_accessibility_runtime=True), {}), {})
 
-    def test_axrt_wins_over_axswitch_and_noaxlazy_as_in_the_env_chain(self) -> None:
+    def test_axrt_wins_over_noaxlazy_as_in_the_env_chain(self) -> None:
         seed = _run_py_defs()['accessibility_seed']
         self.assertEqual(seed(self.args(accessibility_runtime=True, no_lazy_accessibility_runtime=True), {}), self.ON)
-        self.assertEqual(seed(self.args(accessibility_runtime=True, lazy_accessibility_switch_only=True), {}), self.ON)
 
     def test_the_veto_holds_in_every_mode(self) -> None:
         seed = _run_py_defs()['accessibility_seed']

@@ -1,9 +1,9 @@
 """DESIGN-simplify 5a phase 1 item 6: launch variant tokens that nothing named (no doc, test, board flow, canary driver, kit
-recipe or known issue) and the lab bisect cores of variants.json were removed. A removed token is now an unknown token and is
-treated exactly as one always was: `--check-variant` drops it, and the launcher's accepted-token assert refuses it.
+recipe or known issue), the lab bisect cores (core-<name>) with variants.json, and the job.<label> form were removed. A removed
+token is now an unknown token and is treated exactly as one always was: `--check-variant` drops it, and the launcher's
+accepted-token assert refuses it.
 Host-only; nothing is launched."""
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -31,20 +31,27 @@ REMOVED = (
     'nolocation', 'nospeechxpc', 'nocfprefsd', 'nodeviceids', 'nodszc', 'noextkit', 'nopwcm', 'nopwpasted', 'noprewarm',
     'nodemand', 'noverdict', 'noviewsvc', 'noaudio', 'nonotifyd', 'nosearchd', 'noswpool', 'nosdfmemo', 'swserial', 'pwlsd',
     'skiaraster',
+    # item 6, the launch path: named by no caller (doc, test, board flow, canary driver, kit recipe, known issue or the CLI)
+    # on main 5accc3b80; each ran only its non-default branch (an opt-in, a kill switch of a default, or a no-op)
+    'alertdeny', 'audio', 'audiowav', 'axswitch', 'car', 'cfprefsd', 'cpu47', 'daemoncache', 'dmgoff', 'dmgon', 'glassoff',
+    'idonly', 'iosurfemu', 'iosurfremote', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes', 'monpng', 'noaxneg', 'nocar',
+    'nocc', 'nodevenv', 'noearly', 'noedge', 'nofbact', 'nofill', 'nogotls', 'noguards', 'nogz', 'nojobs', 'nolsappstore',
+    'nomcdef', 'noprefixdev', 'noskiaraster', 'nostatusbar', 'notls', 'notrustd', 'ntdiag', 'period100', 'period2000',
+    'photos', 'pwsearchd', 'softmetal',
 )
 UNKNOWN = 'zzneverknown'
 
 
 class RemovedTokens(unittest.TestCase):
     def test_a_removed_token_is_dropped_like_an_unknown_one(self):
-        never = launch.check_variant(UNKNOWN, recipe_path='/nonexistent')
+        never = launch.check_variant(UNKNOWN)
         self.assertEqual(never, {'accepted': '', 'dropped': [UNKNOWN]})
         for tok in REMOVED:
             with self.subTest(tok=tok):
-                self.assertEqual(launch.check_variant(tok, recipe_path='/nonexistent'), {'accepted': '', 'dropped': [tok]})
+                self.assertEqual(launch.check_variant(tok), {'accepted': '', 'dropped': [tok]})
 
     def test_a_removed_token_beside_kept_ones_drops_only_itself(self):
-        got = launch.check_variant('swpool+noaudio+sdfmemo+dszc', recipe_path='/nonexistent')
+        got = launch.check_variant('swpool+noaudio+sdfmemo+dszc')
         self.assertEqual(got, {'accepted': 'swpool+sdfmemo+dszc', 'dropped': ['noaudio']})
 
     def run_main_to_the_token_check(self, variant):
@@ -85,11 +92,13 @@ class RemovedTokens(unittest.TestCase):
             with self.subTest(tok=tok):
                 self.assertEqual(str(self.run_main_to_the_token_check('dszc+' + tok)), 'dszc+' + tok)
 
-    def test_variants_json_names_no_core_and_the_recipe_pins_it(self):
-        path = STACK / 'variants.json'
-        self.assertEqual(json.loads(path.read_text())['cores'], {})
-        pin = json.loads((STACK / 'core.json').read_text())['variants']['sha256']
-        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), pin)
+    def test_the_prefixed_lab_forms_are_unknown(self):
+        for tok in ('core-d56', 'job.com.apple.geod'):
+            with self.subTest(tok=tok):
+                self.assertEqual(launch.check_variant(tok), {'accepted': '', 'dropped': [tok]})
+                self.assertEqual(str(self.run_main_to_the_token_check('dszc+' + tok)), 'dszc+' + tok)
+        self.assertFalse((STACK / 'variants.json').exists())
+        self.assertNotIn('variants', json.loads((STACK / 'core.json').read_text()))
 
 
 if __name__ == '__main__':

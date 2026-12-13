@@ -131,11 +131,9 @@ MS_RX = __import__('re').compile(rb'frostline-milestone name=([a-z-]+)[ \n]')
 # default keeps only the launch's first presentation for readiness. Before, every unique frame was saved raw
 # (1.4 MB each, up to 200 per launch): MEASURED lab 4
 # turn 33, 6-34 frames (8-48 MB) in a launch plus 20 s on its first screen, ~134 MB per scoreboard session in turn 32; read
-# back by nothing but lab tools (c4stats: run it with monframes).
-# Variant tokens (CANON3_VARIANT, from drive.py): monframes = the raw frame-NN.rgba files as before; monpng = frame-NN.png
-# (zlib level 1, about 3-10% of raw). FROSTLINE_MONITOR_FRAMES=raw|png|off overrides the tokens.
-_TOKENS = set((os.environ.get('CANON3_VARIANT') or '').split('+'))
-FRAME_FILES = os.environ.get('FROSTLINE_MONITOR_FRAMES') or ('raw' if 'monframes' in _TOKENS else 'png' if 'monpng' in _TOKENS else 'off')
+# back by nothing but lab tools (c4stats: run it with FROSTLINE_MONITOR_FRAMES=raw).
+# FROSTLINE_MONITOR_FRAMES=raw keeps the raw frame-NN.rgba files as before; png = frame-NN.png (zlib level 1, about 3-10% of raw).
+FRAME_FILES = os.environ.get('FROSTLINE_MONITOR_FRAMES') or 'off'
 
 
 def png_bytes(raw, width=None, height=None):
