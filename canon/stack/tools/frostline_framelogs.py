@@ -215,13 +215,22 @@ class FrameLogs:
                 self._take(name, f, RESTART)
             if st.st_size == f['pos']:
                 return
-            os.lseek(fd, f['pos'], os.SEEK_SET)
-            while True:
-                data = os.read(fd, CHUNK)
+            # As resident-worker/framelogs.go follow: only to the size the file had when opened (a file the app keeps growing
+            # is followed on the next pass), and once the head is used only the last bytes the tail can keep are read, so a
+            # far larger (or sparse) file is not read through.
+            pos, seen = int(f['pos']), int(f['seen'])
+            while pos < st.st_size:
+                if int(f['head_used']) >= self.head or self.kept >= self.total_cap:
+                    budget = max(0, min(self.head, self.total_cap - (self.kept - len(f['tail']))))
+                    if (skip := st.st_size - budget - pos) > 0:
+                        pos, seen = pos + skip, seen + skip
+                        f['pos'], f['seen'], f['truncated'] = pos, seen, True
+                        self.dirty = True
+                data = os.pread(fd, min(CHUNK, st.st_size - pos), pos)
                 if not data:
                     break
-                f['pos'] += len(data)
-                f['seen'] += len(data)
+                pos, seen = pos + len(data), seen + len(data)
+                f['pos'], f['seen'] = pos, seen
                 self._take(name, f, data)
         finally:
             os.close(fd)

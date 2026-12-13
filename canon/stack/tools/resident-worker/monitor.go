@@ -683,10 +683,14 @@ func (m *monitorPark) knownName(digest, bodyDigest string) *string {
 
 // --- stderr --------------------------------------------------------------------------------------------------------------
 
+// monStderrPassMax and monLineMax are monitor.py's STDERR_PASS_MAX and LINE_MAX: one pass reads at most that much of the
+// guest's stderr.log, and an unended line is counted by its first bytes, so a sparse or flooded file never grows the worker.
+const monStderrPassMax, monLineMax = 8 << 20, 64 << 10
+
 func (m *monitorPark) readStderr() []byte {
 	var out []byte
-	for {
-		n, err := syscall.Pread(m.stderrFd, m.buf, m.st.StderrOffset+int64(len(out)))
+	for len(out) < monStderrPassMax {
+		n, err := syscall.Pread(m.stderrFd, m.buf[:min(len(m.buf), monStderrPassMax-len(out))], m.st.StderrOffset+int64(len(out)))
 		if err == syscall.EINTR {
 			continue
 		}
@@ -707,7 +711,8 @@ func (m *monitorPark) takeStderr(chunk []byte) {
 	m.st.StderrOffset += int64(len(chunk))        // not activity: see monitor.py's last_change
 	countData := append(m.countPending, chunk...) //nolint:gocritic // appendAssign: countPending is replaced by a copy below
 	lines := bytes.Split(countData, []byte{'\n'})
-	m.countPending = append([]byte(nil), lines[len(lines)-1]...)
+	last := lines[len(lines)-1]
+	m.countPending = append([]byte(nil), last[:min(len(last), monLineMax)]...)
 	for _, line := range lines[:len(lines)-1] {
 		if bytes.Contains(line, bsReply) {
 			m.st.ReplyTotal++

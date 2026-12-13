@@ -342,6 +342,9 @@ pending = b''
 diag_total = 0
 reply_total = 0
 count_pending = b''
+# A guest writes stderr.log as it likes (a sparse or flooded file): one pass reads at most STDERR_PASS_MAX of it, and an
+# unended line is counted by its first LINE_MAX bytes, so the monitor's memory never follows the file's size.
+STDERR_PASS_MAX, LINE_MAX, FINAL_PASSES = 8 << 20, 64 << 10, 32
 last_cpu = 0.0
 last_scan = 0.0
 last_full_frame = 0.0
@@ -438,24 +441,25 @@ def present_key():
     return b[8:24]
 
 
-def drain_stderr():
-    """Read what the run's stderr.log gained since the last read, count its complete lines and emit each marker first seen in it, in
-    file order (the plain markers and the ms: milestones share one offset order). Called every pass and once more after the loop
-    ends, so the last bytes written before the monitor's end are never left unread (active density r2 review)."""
+def drain_stderr() -> bool:
+    """Read what the run's stderr.log gained since the last read (at most STDERR_PASS_MAX), count its complete lines and emit
+    each marker first seen in it, in file order (the plain markers and the ms: milestones share one offset order). Called every
+    pass and, after the loop ends, until nothing is left (at most FINAL_PASSES), so the last bytes written before the monitor's
+    end are never left unread (active density r2 review). True when it read something."""
     global stderr_offset, pending, count_pending, diag_total, reply_total, eval_at
     if stderr is None:
-        return
+        return False
     try:
         stderr.seek(stderr_offset)
-        chunk = stderr.read()
+        chunk = stderr.read(STDERR_PASS_MAX)
         stderr_offset = stderr.tell()
     except OSError:
         chunk = b''
     if not chunk:
-        return
+        return False
     count_data = count_pending + chunk
     lines = count_data.split(b'\n')
-    count_pending = lines.pop()
+    count_pending = lines.pop()[:LINE_MAX]
     diag_total += sum(b'bootstrap-reply ' in line and b'service=com.apple.diagnosticd ' in line for line in lines)
     reply_total += sum(b'bootstrap-reply ' in line for line in lines)
     emit(event='bootstrap-count', diagnosticd=diag_total, replies=reply_total, stderr_bytes=stderr_offset)
@@ -474,6 +478,7 @@ def drain_stderr():
                 eval_at = time.time()
             emit(event='marker', marker=name)
     pending = data[-4096:]
+    return True
 
 
 # go-device-worker r4 (DESIGN 9.2): once the first UI frame is seen and this launch's own stderr is open, the loop below
@@ -736,7 +741,9 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
 
 # Every byte written to stderr.log before this point is read, whichever way the loop ended (release, the bound, SIGTERM): the
 # floor must not leave a late reply or milestone unread. What the run writes after this last read is not part of the timeline.
-drain_stderr()
+for _ in range(FINAL_PASSES):
+    if not drain_stderr():
+        break
 if _stop:
     reason = 'terminated'
 _close_present()
