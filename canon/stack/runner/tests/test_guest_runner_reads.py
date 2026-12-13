@@ -160,11 +160,15 @@ class StoreKeep(GuestTree):
 
     def keep_system(self) -> tuple[bool, Path]:
         cdir = self.cache / "k"
+        (self.prefix / "frames/lsregister.ready").unlink(missing_ok=True)
+        (self.prefix / "frames/lsd-booted").write_bytes(b"")
+        record = {
+            "lsd_system_store": {"source": "seed", "key": "k", "cache": str(cdir)}
+        }
+        t0 = time.monotonic() - 120 + runner.LSD_KEEP_MARGIN_S + 2  # a 2 s window
+        args = (self.prefix, self.lsdb, record, t0, 120, threading.Event())
         with no_sleep():
-            done, _ = finishes(
-                lambda: runner.lsd_system_store_keep(self.prefix, self.lsdb, cdir, "k"),
-                20,
-            )
+            done, _ = finishes(lambda: runner.lsd_system_store_keep(*args), 20)
         return done, cdir
 
     def keep_app(

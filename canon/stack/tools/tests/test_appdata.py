@@ -4,6 +4,7 @@ from _scratch import scratch_dir
 import ast
 import contextlib
 import errno
+import hashlib
 import json
 import os
 import secrets
@@ -29,9 +30,12 @@ def _runner_restore():
              HERE.parents[2] / 'frostline' / RUNNER_PY]
     src = next(p for p in cands if p.is_file() and 'def app_data_restore' in p.read_text())
     tree = ast.parse(src.read_text())
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'app_data_restore')
-    ns = {'os': os, 'json': json, 'shutil': shutil, 'time': time, 'Path': Path}
-    exec(compile(ast.Module(body=[fn], type_ignores=[]), str(src), 'exec'), ns)
+    names = {'app_data_restore', 'home_rel', '_GDIR', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write', 'guest_mkdir',
+             'guest_symlink', 'guest_lstat', '_guest_copy_meta'}   # SEC-H2: the restore writes by descriptor below the guest write root
+    body = [n for n in tree.body if getattr(n, 'name', None) in names or any(getattr(t, 'id', None) in names for t in getattr(n, 'targets', ()))]
+    ns = {'os': os, 'json': json, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib,
+          'contextmanager': contextlib.contextmanager, 'errno': errno, 'secrets': secrets, 'stat': stat, 'hashlib': hashlib}
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(src), 'exec'), ns)
     return ns['app_data_restore']
 
 

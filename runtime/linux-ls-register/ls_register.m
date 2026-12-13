@@ -488,6 +488,9 @@ int main(int argc, char **argv) {
 		for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--paste-allow")) paste_allow = 1;
 		int register_error = 0;   // lab 2 C53 DIAGNOSTIC: the client-side error of a failed URL registration (repeats the call)
 		for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--register-error")) register_error = 1;
+		int keep_wait = 0;   // a seed launch (run.py, generation 1 only): the host keeps lsd's system store before any bundle is registered
+		int no_register = 0;   // the errno of a registering stamp that could not be made
+		for (int i = 1; i < argc; i++) if (!strncmp(argv[i], "--keep-wait=", 12)) { keep_wait = atoi(argv[i] + 12); if (keep_wait < 1 || keep_wait > 60) keep_wait = 60; }
 		NSDate *h0 = [NSDate date];   // lab 2 C54: per-step timings (ms since the helper's first LaunchServices call)
 		for (int i = 1; i < argc; i++) {
 			if (argv[i][0] == '-') continue;
@@ -513,6 +516,15 @@ int main(int argc, char **argv) {
 			{ NSDate *hm = [NSDate date]; NSError *me = nil;   // lab 2 C54: the first record lookup maps lsd's database (it waits for lsd's boot)
 			  id pre = [[NSClassFromString(@"LSApplicationRecord") alloc] initWithBundleIdentifier:bid allowPlaceholder:YES error:&me];
 			  fprintf(stderr, "frostline-lsregister database-mapped ms=%.0f at=%.0f registered-before=%d\n", -[hm timeIntervalSinceNow] * 1000, -[h0 timeIntervalSinceNow] * 1000, pre != nil); }
+			// lsd has booted (its seeded system content is saved): stamp it, wait (bounded) for the host's marker, stamp the registration
+			if (keep_wait) { FILE *b = fopen("/frames/lsd-booted", "w"); if (b) fclose(b);
+			  int t = 0; for (; t < keep_wait * 10 && access("/frames/lsd-system.kept", F_OK); t++) usleep(100000);
+			  FILE *r = fopen("/frames/lsd-registering", "w"); if (r) fclose(r); else no_register = errno ?: -1;
+			  fprintf(stderr, "frostline-lsregister keep-wait marker=%d waited_ms=%d at=%.0f\n", !access("/frames/lsd-system.kept", F_OK), t * 100, -[h0 timeIntervalSinceNow] * 1000);
+			  keep_wait = 0; }
+			// the host sees a registration begin only by that stamp (or the ready file): without it no bundle is registered, and the ready
+			// file (failed=N) still ends the app's wait at once, so no registration reaches the kept store and the launch does not hang
+			if (no_register) { fprintf(stderr, "frostline-lsregister registering-stamp-failed errno=%d skip bundle=%s\n", no_register, bid.UTF8String); failed++; continue; }
 			NSDate *t0 = [NSDate date];
 			BOOL ok = NO;
 			if (register_error) { ok = [ws registerApplication:[NSURL fileURLWithPath:path isDirectory:YES]];
