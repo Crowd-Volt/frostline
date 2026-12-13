@@ -220,7 +220,7 @@ def test_processes(env):
 
 
 def lanes_at_once(env):
-    """True: lint and tests run at the same time. FROSTLINE_GO_GATE_PARALLEL=0 or 1 decides; else the memory and the CPUs."""
+    """True: lint and tests run at the same time. FROSTLINE_GO_GATE_PARALLEL=0 or 1 decides; else the memory and the CPUs (when not at once, go-pins still runs beside the other lanes)."""
     asked = env.get('FROSTLINE_GO_GATE_PARALLEL', '')
     if asked in ('0', '1'):
         return asked == '1'
@@ -228,16 +228,21 @@ def lanes_at_once(env):
     return cpus() >= 4 and room is not None and room >= PARALLEL_NEEDS
 
 
-def run_lanes(lanes, parallel):
-    """Run each lane's steps in order; the lanes at once when `parallel`. The first failure is raised after every lane has
-    stopped."""
-    run.buffered = parallel and len(lanes) > 1
+def run_lanes(lanes, parallel, beside=None):
+    """Run each lane's steps in order; the lanes at once when `parallel`, else one after the other with `beside` (a lane) running
+    the whole time. The first failure is raised after every lane has stopped."""
+    run.buffered = (parallel and len(lanes) > 1) or (beside is not None and bool(lanes))
     if not run.buffered:
-        for lane in lanes:
+        for lane in lanes + ([beside] if beside else []):
             lane()
         return
-    with ThreadPoolExecutor(len(lanes)) as pool:
-        futures = [pool.submit(lane) for lane in lanes]
+
+    def in_turn():
+        for lane in lanes:
+            lane()
+    with ThreadPoolExecutor(len(lanes) if parallel else 2) as pool:
+        futures = [pool.submit(lane) for lane in lanes] if parallel else [pool.submit(in_turn)]
+        futures += [pool.submit(beside)] if beside else []
     errors = [e for e in (f.exception() for f in futures) if e is not None]
     run.buffered = False
     for error in errors:
@@ -479,13 +484,11 @@ def check(mode, paths=()):
         run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
         run_lanes(lanes, parallel)
     else:
-        # go-pins (0.1 GiB) beside the lint lane, then the race run alone: the two big steps stay apart (memory above), and the
-        # pins no longer wait for lint nor take CPU from the race run's timing tests. MEASURED 2026-12-11, post-merge on the check
-        # pool: lint about 50 s, then go-pins 80 s, then the race run, all on the Go gate's critical path.
-        first = [lane for lane in lanes if lane is not test_lane]
-        run.say('Go gate: ' + ('lint and go-pins at the same time, ' if len(first) > 1 else '') + 'then the tests\n')
-        run_lanes(first, len(first) > 1)
-        run_lanes([test_lane], False)
+        # The two big steps (lint, the race run) one after the other (memory above); go-pins (0.1 GiB) beside both, so the race run
+        # starts when lint ends, not when the pins do. MEASURED 2026-12-13 on the check pool: lint and nilaway 41-86 s, go-pins
+        # 91-140 s; waiting for the pins put 50-55 s more on the Go gate's critical path.
+        run.say('Go gate: ' + ('go-pins beside lint, then beside the tests\n' if pins_lane in lanes else 'lint, then the tests\n'))
+        run_lanes([lane for lane in lanes if lane is not pins_lane], False, beside=pins_lane if pins_lane in lanes else None)
     if mode in ('all', 'tests', 'fuzz'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
 

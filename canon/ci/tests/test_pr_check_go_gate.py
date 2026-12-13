@@ -1,8 +1,8 @@
 """The Go gate inside canon/ci/pr_check.py and canon/go/tools/check.py (2026-11-26, pr-check-speed r4).
 
 What must hold: the gate runs for every Go change and every release; go-pins runs whenever an input of a pinned binary
-changed, on a release and when git cannot say what changed; the gate overlaps the Python suites, and its lanes each other,
-only with memory and CPUs to spare; a failing step in one lane fails the gate and no further step starts; nothing the gate
+changed, on a release and when git cannot say what changed; the gate overlaps the Python suites with memory to spare, and its
+lanes each other only with memory and CPUs to spare (else go-pins alone runs beside the others); a failing step in one lane fails the gate and no further step starts; nothing the gate
 started outlives the check; and only a documentation change that nothing in a suite reads leaves that suite out."""
 import contextlib
 import importlib.util
@@ -217,14 +217,10 @@ class Room(Tree):
         self.assertEqual(self.budget(paths=('canon/valtools/labctl/app.go',)), PC.MEM_MAX)
         self.assertEqual(self.budget(paths=('canon/valtools/labctl/app.go', 'canon/go/x.go')), PC.OVERLAP_MEM_MAX)
 
-    def test_the_gate_overlaps_only_with_cpus_for_every_running_check_and_room_in_the_budget(self):
-        enough = PC.OVERLAP_NEEDS
-        self.assertTrue(PC.overlap_room(1, 8, enough))
-        self.assertTrue(PC.overlap_room(2, 16, enough))
-        self.assertFalse(PC.overlap_room(2, 8, enough))
-        self.assertFalse(PC.overlap_room(1, 4, enough))
-        self.assertFalse(PC.overlap_room(1, 16, enough - 1))
-        self.assertFalse(PC.overlap_room(1, 16, None))
+    def test_the_gate_overlaps_whenever_the_budget_has_room_however_many_checks_share_the_cpus(self):
+        self.assertTrue(PC.overlap_room(PC.OVERLAP_NEEDS))
+        self.assertFalse(PC.overlap_room(PC.OVERLAP_NEEDS - 1))
+        self.assertFalse(PC.overlap_room(None))
 
     def test_the_scratch_cap_grows_only_with_a_gate_budget(self):
         self.assertEqual(PC.scratch_default(PC.OVERLAP_MEM_MAX), PC.OVERLAP_SCRATCH_MAX)
@@ -328,6 +324,44 @@ class Gate(unittest.TestCase):
         self.assertIn('a 1\na 2\n', out)
         self.assertIn('b 1\nb 2\n', out)
 
+    def test_a_lane_beside_runs_while_the_others_run_in_turn(self):
+        self.G.ROOT = self.tmp
+        # the beside lane waits until the SECOND lane has started: it passes only if it is still running then
+        wait = ('import pathlib, time, sys\nend = time.monotonic() + 30\n'
+                'while not pathlib.Path(sys.argv[1]).exists():\n    assert time.monotonic() < end\n    time.sleep(0.01)\nprint("pins saw", sys.argv[1])')
+        mark = 'import pathlib, sys\npathlib.Path(sys.argv[1]).touch()\nprint("lane", sys.argv[1])'
+        order = []
+
+        def lane(name):
+            def body():
+                order.append(name)
+                self.G.run(sys.executable, '-c', mark, str(self.tmp / name), env=dict(os.environ))
+            return body
+
+        def pins():
+            self.G.run(sys.executable, '-c', wait, str(self.tmp / 'second'), env=dict(os.environ))
+        out = self.quiet(lambda: self.G.run_lanes([lane('first'), lane('second')], False, beside=pins))
+        self.assertEqual(order, ['first', 'second'])
+        self.assertIn('pins saw', out)
+        self.assertFalse(self.G.run.buffered)
+
+    def test_a_failing_lane_beside_fails_the_gate_and_the_lanes_in_turn_stop(self):
+        self.G.ROOT = self.tmp
+        ran = threading.Event()
+
+        def first():
+            self.assertTrue(self.G.run.failed.wait(30))   # the lane beside has failed before the next step
+            self.step('pass')()
+
+        def second():
+            ran.set()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.G.run_lanes([first, second], False, beside=self.step('import sys; print("pins boom"); sys.exit(4)'))
+        self.assertEqual(caught.exception.returncode, 4)
+        self.assertFalse(ran.is_set())
+        self.assertIn('pins boom', out.getvalue())
+
     def test_a_failing_step_fails_the_gate_and_no_further_step_starts(self):
         for parallel in (False, True):
             self.G = load('frostline_go_check_under_test', GATE)
@@ -387,21 +421,22 @@ class Gate(unittest.TestCase):
             self.quiet(lambda: self.G.check(mode))
         return ran
 
-    def test_lanes_one_after_the_other_run_go_pins_beside_lint_and_the_race_run_alone_after_both(self):
+    def test_lanes_one_after_the_other_run_lint_then_the_race_run_with_go_pins_beside_both(self):
         calls, real = [], self.G.run_lanes
 
-        def spy(lanes, parallel):
-            calls.append(([lane.__name__ for lane in lanes], parallel))
-            return real(lanes, parallel)
+        def spy(lanes, parallel, beside=None):
+            calls.append(([lane.__name__ for lane in lanes], parallel, beside and beside.__name__))
+            return real(lanes, parallel, beside=beside)
         with mock.patch.object(self.G, 'run_lanes', side_effect=spy):
             ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'})
-        self.assertEqual(calls[:2], [(['lint_lane', 'pins_lane'], True), (['test_lane'], False)])
+        self.assertEqual(calls[0], (['lint_lane', 'test_lane'], False, 'pins_lane'))
         race = next(i for i, r in enumerate(ran) if r.startswith('go test -race'))
-        self.assertLess(max(i for i, r in enumerate(ran) if 'go-pins.sh' in r or 'golangci-lint run ./...' in r), race)
+        self.assertLess(max(i for i, r in enumerate(ran) if 'golangci-lint run ./...' in r or 'nilaway' in r), race)
+        self.assertTrue(any('go-pins.sh' in r for r in ran))
         with mock.patch.object(self.G, 'run_lanes', side_effect=spy):
             calls.clear()
             self.gate({'FROSTLINE_GO_GATE_PARALLEL': '1'})
-        self.assertEqual(calls[0], (['lint_lane', 'pins_lane', 'test_lane'], True))
+        self.assertEqual(calls[0], (['lint_lane', 'pins_lane', 'test_lane'], True, None))
 
     def test_the_lint_lane_lints_only_the_modules_pr_check_names_and_builds_goru_only_for_goru_worker(self):
         for named, linted in (('', ()), ('valtools/labctl', ('valtools/labctl',)), ('stack/tools/goru-worker', ('stack/tools/goru-worker',)),
@@ -510,7 +545,7 @@ class Gate(unittest.TestCase):
         lane = []
         with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
                 mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
-                mock.patch.object(self.G, 'run_lanes', side_effect=lambda lanes, parallel: lane.extend(lanes)), \
+                mock.patch.object(self.G, 'run_lanes', side_effect=lambda lanes, parallel, beside=None: lane.extend(lanes + [beside] * bool(beside))), \
                 mock.patch.object(self.G, 'fuzz'), \
                 mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
             self.quiet(lambda: self.G.check('tests'))

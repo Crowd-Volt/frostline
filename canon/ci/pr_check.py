@@ -1644,7 +1644,6 @@ OVERLAP_MEM_MAX = '7G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
 OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
 OVERLAP_HOST_FREE = int(14 * 2**30)      # MemAvailable on the box before a check asks for the larger budget
-OVERLAP_CPUS = 8                         # CPUs per running check: below this the gate and the suites only slow each other
 
 
 def go_tools():
@@ -1678,9 +1677,11 @@ def scratch_default(mem_default):
     return OVERLAP_SCRATCH_MAX if mem_default in (OVERLAP_MEM_MAX, GATE_MEM_MAX) else SCRATCH_MAX
 
 
-def overlap_room(checks, cpus, headroom):
-    """May the gate run beside the suites: enough CPUs for each running check, and enough memory left in this one's budget."""
-    return cpus // max(1, checks) >= OVERLAP_CPUS and headroom is not None and headroom >= OVERLAP_NEEDS
+def overlap_room(headroom):
+    """May the gate run beside the suites: enough memory left in this one's budget. Not the CPUs: MEASURED 2026-12-13 on check-runner2
+    (16 CPUs, 3 checks), a gate that waited for the CPUs ran before the suites and the check took their sum (369 + 400 s, 518 + 460 s);
+    the pool's share (worker_allowance, GO_BESIDE) already divides the CPUs among the checks and between the gate and the suites."""
+    return headroom is not None and headroom >= OVERLAP_NEEDS
 
 
 GO_BESIDE = threading.Event()   # set while a Go gate runs beside the suites: the pool then takes a smaller share of the CPUs
@@ -3391,7 +3392,7 @@ def main(argv=None):
         beside = None
         if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None
-            if plan and overlap_room(active_checks(), cpu_count(), go_tools().memory_headroom()):
+            if plan and overlap_room(go_tools().memory_headroom()):
                 say('PR-CHECK Go gate runs beside the suites')
                 beside = go = GoBeside(*plan)
             else:
