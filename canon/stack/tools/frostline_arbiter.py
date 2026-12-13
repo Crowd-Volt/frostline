@@ -2899,22 +2899,61 @@ def _drop_store_unit(uid: int) -> None:
 
 
 def _drop_account_dir(uid: int) -> None:
-    """the namespace service's folder for the account (its lock and core files; forget made it): a member no longer has one"""
+    """the namespace service's folders for the account (its folder with the lock and core files, forget made it, and its supervisors/
+    folder; its slot and stand-in folders): a member no longer has them. Folders are only rmdir'd: one that holds anything else stays,
+    and member_leftovers names it"""
     d = N.account_dir(uid)
     for name in ("core", "lock"):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(d, name))
-    with contextlib.suppress(
-        OSError
-    ):  # one that holds anything else stays, and member_leftovers names it
-        os.rmdir(d)
+    # the records of processes the removal ended: a supervise's or stand-in's file is named by its pid. One whose pid is no
+    # longer a process of this uid is stale (removed); a plain file only, never a link or a folder
+    live = {str(p) for p in _uid_processes(uid)}
+    for folder in (
+        os.path.join(d, "supervisors"),
+        os.path.join(N.STANDIN_DIR, str(uid)),
+    ):
+        with contextlib.suppress(OSError):
+            for entry in os.scandir(folder):
+                if (
+                    entry.name.isdigit()
+                    and entry.name not in live
+                    and entry.is_file(follow_symlinks=False)
+                ):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(entry.path)
+    for folder in (
+        os.path.join(d, "supervisors"),
+        d,
+        os.path.join(SLOTS_DIR, str(uid)),
+        os.path.join(N.STANDIN_DIR, str(uid)),
+    ):
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+    for path in _member_run_files(
+        uid
+    ):  # its build turn, boost and pressure files: plain files only, never a link
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                os.unlink(path)
+
+
+def _member_run_files(uid: int) -> list[str]:
+    """the namespace service's per-account files besides its folders: its shared-cache build turn, its boost lock and stamp, and
+    its pressure record"""
+    return [
+        os.path.join(os.path.dirname(BUILD_LOCK), "build.q", str(uid)),
+        os.path.join(BOOST_DIR, f"uid-{uid}"),
+        os.path.join(BOOST_DIR, f"held-{uid}"),
+        os.path.join(PRESSURE_DIR, f"{uid}.json"),
+    ]
 
 
 def member_leftovers(uid: int, name: str) -> list[str]:
     """What end_member leaves of a removed member, read back from root's side: none on a clean removal. Lingering (its user manager
     would start again at every boot), a process in its slice, a slot or lease worker, the frostline drop-ins of its slice and manager
     (`systemctl set-property` files; an administrator's own manager drop-ins are not ours and are not named), its store view's boot
-    unit and its file, the namespace service's folder for it, any process of its uid (in the slice or not), and forward rules tagged
+    unit and its file, the namespace service's folders for it (its own, its slot and stand-in folders), any process of its uid (in the slice or not), and forward rules tagged
     with its uid (a table that cannot be read is named too)."""
     left: list[str] = []
     if os.path.lexists(os.path.join(LINGER_DIR, name)):
@@ -2953,6 +2992,17 @@ def member_leftovers(uid: int, name: str) -> list[str]:
         left.append(f"the store view's boot unit file ({unit})")
     if os.path.lexists(N.account_dir(uid)):
         left.append(f"the namespace service's folder ({N.account_dir(uid)})")
+    for what, folder in (
+        ("slot", os.path.join(SLOTS_DIR, str(uid))),
+        ("stand-in", os.path.join(N.STANDIN_DIR, str(uid))),
+    ):
+        if os.path.lexists(folder):
+            left.append(f"the namespace service's {what} folder ({folder})")
+    left += [
+        f"the namespace service's file ({path})"
+        for path in _member_run_files(uid)
+        if os.path.lexists(path)
+    ]
     with contextlib.suppress(FileNotFoundError, NotADirectoryError):
         for wants in sorted(os.listdir(SYSTEM_UNITS)):
             link = os.path.join(SYSTEM_UNITS, wants, f"frostline-store@{uid}.service")

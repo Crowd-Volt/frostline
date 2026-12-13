@@ -104,8 +104,13 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                     ("RUNTIME_CONTROL", os.path.join(d, "run.control")),
                     ("SYSTEM_UNITS", os.path.join(d, "system")),
                     ("PROC", os.path.join(d, "proc")),
+                    ("BOOST_DIR", os.path.join(d, "boost")),
+                    ("PRESSURE_DIR", os.path.join(d, "pressure")),
                 ):
                     more.enter_context(mock.patch.object(ARB, name, value))
+                more.enter_context(
+                    mock.patch.object(N, "STANDIN_DIR", os.path.join(d, "standin"))
+                )
                 more.enter_context(
                     mock.patch.object(N, "forwards_guarded", return_value=False)
                 )
@@ -1817,6 +1822,107 @@ class Teardown(unittest.TestCase):
             self.assertTrue(os.path.exists(unit))  # only attach's own file goes
         self.assertEqual(problems, [f"left: the store view's boot unit file ({unit})"])
 
+    def test_the_removal_takes_the_accounts_emptied_run_folders(self) -> None:
+        # MEASURED on a lab: a member that had run devices left an empty supervisors/ in its folder, and empty slot and stand-in folders
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            folders = [
+                os.path.join(f"{d}/acct", "supervisors"),
+                os.path.join(ARB.SLOTS_DIR, str(uid)),
+                os.path.join(N.STANDIN_DIR, str(uid)),
+            ]
+            for folder in folders:
+                os.makedirs(folder)
+            other = os.path.join(N.STANDIN_DIR, str(uid + 1))
+            os.makedirs(other)  # another member's
+            self.assertEqual(ARB.end_member(uid, "gone"), [])
+            self.assertEqual([f for f in folders if os.path.lexists(f)], [])
+            self.assertFalse(os.path.lexists(f"{d}/acct"))
+            self.assertTrue(os.path.isdir(other))
+
+    def test_a_run_folder_that_still_holds_a_file_stays_and_is_named(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            supervisors = os.path.join(f"{d}/acct", "supervisors")
+            slots = os.path.join(ARB.SLOTS_DIR, str(uid))
+            standin = os.path.join(N.STANDIN_DIR, str(uid))
+            for folder in (supervisors, standin):
+                os.makedirs(folder)
+                Path(folder, "note").write_text("1\n")  # not a process record
+            os.makedirs(
+                os.path.join(slots, "kept")
+            )  # the slot table tidies a file that names no live process; a folder it cannot
+            problems = ARB.end_member(uid, "gone")
+            for folder, held in (
+                (supervisors, "note"),
+                (slots, "kept"),
+                (standin, "note"),
+            ):
+                self.assertTrue(os.path.lexists(os.path.join(folder, held)), folder)
+        self.assertEqual(
+            problems,
+            [
+                f"left: the namespace service's folder ({d}/acct)",
+                f"left: the namespace service's slot folder ({slots})",
+                f"left: the namespace service's stand-in folder ({standin})",
+            ],
+        )
+
+    def test_the_records_of_processes_the_removal_ended_go_with_their_folders(
+        self,
+    ) -> None:
+        # MEASURED on a lab: a member removed while its background build started kept a supervise and a stand-in record of
+        # processes the removal had just killed, so the folders stayed
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            supervisors = os.path.join(f"{d}/acct", "supervisors")
+            standin = os.path.join(N.STANDIN_DIR, str(uid))
+            for folder in (supervisors, standin):
+                os.makedirs(folder)
+                Path(folder, "4242").write_text("1\n")  # its process is gone
+            self.assertEqual(ARB.end_member(uid, "gone"), [])
+            self.assertFalse(os.path.lexists(f"{d}/acct"))
+            self.assertFalse(os.path.lexists(standin))
+
+    def test_the_members_build_turn_boost_and_pressure_files_go(self) -> None:
+        # MEASURED on a lab: build.q/<uid>, boost/uid-<uid> and boost/held-<uid> outlived a removed member
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            files = ARB._member_run_files(uid)
+            for path in files:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                Path(path).write_text("")
+            Path(d, "boost", f"uid-{uid + 1}").write_text("")  # another member's
+            self.assertEqual(ARB.end_member(uid, "gone"), [])
+            self.assertEqual([p for p in files if os.path.lexists(p)], [])
+            self.assertTrue(Path(d, "boost", f"uid-{uid + 1}").exists())
+
+    def test_a_link_in_place_of_a_run_file_stays_and_is_named(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            turn = ARB._member_run_files(uid)[0]
+            os.makedirs(os.path.dirname(turn))
+            Path(d, "elsewhere").write_text("kept")
+            os.symlink(os.path.join(d, "elsewhere"), turn)
+            self.assertEqual(
+                ARB.end_member(uid, "gone"),
+                [f"left: the namespace service's file ({turn})"],
+            )
+            self.assertEqual(Path(d, "elsewhere").read_text(), "kept")
+
+    def test_a_record_of_a_live_process_or_a_link_stays(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            standin = os.path.join(N.STANDIN_DIR, str(uid))
+            os.makedirs(standin)
+            Path(standin, "4242").write_text("1\n")
+            os.symlink(os.path.join(d, "elsewhere"), os.path.join(standin, "4243"))
+            Path(d, "elsewhere").write_text("kept")
+            with mock.patch.object(ARB, "_uid_processes", return_value=[4242]):
+                ARB._drop_account_dir(uid)
+            self.assertEqual(sorted(os.listdir(standin)), ["4242", "4243"])
+            self.assertEqual(Path(d, "elsewhere").read_text(), "kept")
+
     def test_the_runtime_protection_stays_while_the_manager_runs(self) -> None:
         uid = ME + 50
         with box(doc({MYNAME: member()})):
@@ -1854,7 +1960,11 @@ class Teardown(unittest.TestCase):
                 '{"uid": '
             )  # another member's slot, still being written
             self.assertEqual(
-                ARB.member_leftovers(uid, "gone"), ["a device slot or lease worker"]
+                ARB.member_leftovers(uid, "gone"),
+                [
+                    "a device slot or lease worker",
+                    f"the namespace service's slot folder ({mine})",
+                ],
             )
             self.assertTrue(os.path.exists(os.path.join(other, "777.new")))
 
