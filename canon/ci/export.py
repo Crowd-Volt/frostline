@@ -61,6 +61,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tokenize
 import urllib.request
 from pathlib import Path
 
@@ -350,9 +351,15 @@ class Spec:
     """The transform's rules, from the same reviewed private file as the scrub words (canon/valtools/common/scrub-words.json):
       allow    [{literal, why}]                 exact text that stays as it is: masked before the rewrites and before the gate
       drop     [{glob, category, why}]          exported paths removed (a folder ends in /, a pattern has *, else one file)
-      rewrite  [{find, replace, category, why, paths?}]  byte regular expressions applied in order to every text file and to every
-                                                path; `paths` (globs, optional) limits a rule to those files. A replacement that
-                                                itself matches a scrub word is refused, so a rule cannot write what the gate refuses.
+      rewrite  [{find, replace, category, why, paths?, scope?}]  byte regular expressions applied in order to every text file and
+                                                to every path; `paths` (globs, optional) limits a rule to those files. A replacement
+                                                that itself matches a scrub word is refused, so a rule cannot write what the gate
+                                                refuses. `"scope": "comments"` limits a rule to the comment text of a file (see
+                                                comment_spans: Python comments and docstrings, // and /* */ in C-like files, # in
+                                                shell, YAML and unit files, all of a .md, a patch's commit message), never a path;
+                                                a match cannot cross a comment's edge, a file of another type or one that does not
+                                                lex is left as it is, and a rewrite that would change the code outside the comments
+                                                is refused. String literals, data and code stay byte for byte.
       unpin    [{file, roots: {key: folder}, why}]  a JSON recipe (2-space indent, as canon/stack/core.json is) whose object under
                                                 each key maps paths relative to the folder to digests: an entry for a file that is
                                                 tracked at REF but not exported (the whitelist leaves it out or a drop removes it) is
@@ -389,7 +396,10 @@ class Spec:
             rep = r['replace'].encode()
             if gate_rx is not None and gate_rx.search(self.mask(rep)):
                 raise Refuse('rewrite rule %d (%s): its replacement matches a scrub word' % (i, r.get('category')))
-            self.rewrite.append((rx, rep, r['category'], r.get('paths')))
+            scope = r.get('scope')
+            if scope not in (None, 'comments'):
+                raise Refuse(f'rewrite rule {i}: scope {scope!r} is not "comments"')
+            self.rewrite.append((rx, rep, r['category'], r.get('paths'), scope))
         # one pass decides whether a file needs the rules at all (most files do not); leading flags ((?i), (?ms)) become a scoped group
         parts = []
         for r in doc.get('rewrite', []):
@@ -429,14 +439,241 @@ def load_spec(words):
     return Spec(doc, rx)
 
 
-def _rewrite(spec, path, data, hits):
+# ------------------------------------------------------------------------- comment spans (a rewrite rule's "scope": "comments")
+
+_C_LIKE = {'.go', '.c', '.h', '.m', '.mm', '.swift', '.js', '.ts'}
+_C_NEXT = re.compile(rb'//|/\*|"|\'|`')
+_HASH = {'.sh', '.yml', '.yaml', '.service'}
+_PATCH_BODY = re.compile(rb'^(?:diff --git|--- |---$)', re.M)
+_HEREDOC = re.compile(rb'<<(-?)[ \t]*([\'"]?)([A-Za-z0-9_]+)\2')
+_YAML_BLOCK = re.compile(rb'(?:^|[:\-][ \t])[ \t]*[|>][0-9+-]*[ \t]*$')
+
+
+def comment_spans(path: str, data: bytes) -> list[tuple[int, int]] | None:
+    """[(start, end)]: the byte ranges of DATA that are comment text in PATH's language, in order and apart, without the comment
+    markers or a string's quotes. None: a language this does not know, or a file that does not lex (no rewrite then).
+      .py       COMMENT tokens and the body of a string that is a whole statement (a docstring), by the stdlib tokenizer
+      .go .c .h .m .mm .swift .js .ts   // and /* */, outside "..." and '...' (with escapes) and Go/JS `...`
+      .sh .yml .yaml   # at a line's start or after a blank, outside quotes, here-documents and YAML block scalars
+      .service  a line that starts with #
+      .md       the whole file
+      .patch    the commit message: the text before the first `diff --git` or `---` line (never a hunk)"""
+    ext = os.path.splitext(path)[1]
+    if ext == '.md':
+        return [(0, len(data))]
+    if ext == '.patch':
+        m = _PATCH_BODY.search(data)
+        return [(0, m.start())] if m else None
+    if ext == '.py':
+        return _py_spans(data)
+    if ext in _C_LIKE:
+        return _c_spans(data, ext)
+    if ext in _HASH:
+        return _hash_spans(data, ext)
+    return None
+
+
+def _py_spans(data: bytes) -> list[tuple[int, int]] | None:
+    try:
+        text = data.decode('utf-8')
+        toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (UnicodeDecodeError, tokenize.TokenError, SyntaxError):
+        return None
+    starts = [0]
+    lines = io.StringIO(text).readlines()
+    for line in lines:
+        starts.append(starts[-1] + len(line.encode()))
+
+    def at(row: int, col: int) -> int:
+        return starts[row - 1] + len(lines[row - 1][:col].encode())
+
+    spans = []
+
+    def add(tok: tokenize.TokenInfo, head: int, tail: int) -> bool:
+        s, e = at(*tok.start), at(*tok.end)
+        if data[s:e] != tok.string.encode():   # the tokenizer's text is not the file's (CR LF, a form feed): do not guess
+            return False
+        spans.append((s + head, e - tail))
+        return True
+
+    run, start = [], True
+    for t in toks:
+        if t.type == tokenize.COMMENT:
+            # a comment after code on its line is left alone: ruff format lays that code out by the comment's length
+            if not lines[t.start[0] - 1][:t.start[1]].strip() and not add(t, 1, 0):
+                return None
+            continue
+        if t.type == tokenize.NL:
+            continue
+        if t.type == tokenize.STRING and (run or start):
+            run.append(t)
+            start = False
+            continue
+        if run and t.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            for s in run:   # the string's body: after its prefix and opening quotes, before its closing quotes
+                q = s.string.lstrip('bBrRuUfF')
+                if 'f' in s.string[:len(s.string) - len(q)].lower():
+                    continue   # an f-string (a STRING token before 3.12) runs its fields: never a docstring
+                n = 3 if q[:3] in ('"""', "'''") else 1
+                if not add(s, len(s.string) - len(q) + n, n):
+                    return None
+        run, start = [], t.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+    return sorted(spans)
+
+
+def _quoted_end(data: bytes, i: int, quote: bytes, escapes: bool, multiline: bool) -> int | None:
+    """The index after the quote that closes a literal whose body starts at I; a "..." or '...' that meets a newline ends there."""
+    stop = re.compile(re.escape(quote) + (rb'|\\' if escapes else b'') + (b'' if multiline else rb'|\n'))
+    while True:
+        m = stop.search(data, i)
+        if m is None:
+            return None if multiline else len(data)
+        if m.group() == b'\\':
+            i = m.end() + 1
+        elif m.group() == b'\n':
+            return m.start()
+        else:
+            return m.end()
+
+
+def _c_spans(data: bytes, ext: str) -> list[tuple[int, int]] | None:
+    spans, i = [], 0
+    while (m := _C_NEXT.search(data, i)) is not None:
+        tok = m.group()
+        if tok == b'//':
+            e = data.find(b'\n', m.end())
+            e = len(data) if e < 0 else e
+            spans.append((m.end(), e))
+            i = e
+        elif tok == b'/*':
+            e = data.find(b'*/', m.end())
+            if e < 0:
+                return None
+            spans.append((m.end(), e))
+            i = e + 2
+        elif tok == b'"' and ext == '.swift' and data.startswith(b'"""', m.start()):
+            i = _quoted_end(data, m.start() + 3, b'"""', True, True)
+        elif tok == b'`':
+            if ext not in ('.go', '.js', '.ts'):
+                i = m.end()
+                continue
+            i = _quoted_end(data, m.end(), b'`', ext != '.go', True)
+        else:
+            i = _quoted_end(data, m.end(), tok, True, False)
+        if i is None:
+            return None
+    return spans
+
+
+def _hash_spans(data: bytes, ext: str) -> list[tuple[int, int]] | None:
+    """# comments, line by line. Unsure is no comment: a quote left open carries to the next lines, a here-document's or a YAML
+    block scalar's lines are data, and a unit file's # counts only at a line's start (ExecStart=a #b passes `#b` on)."""
+    spans, pos, quote, heredocs, block, cont = [], 0, None, [], None, False
+    sh, yaml = ext == '.sh', ext in ('.yml', '.yaml')
+    for n, line in enumerate(data.splitlines(keepends=True)):
+        body = line.rstrip(b'\r\n')
+        here, pos = pos, pos + len(line)
+        if heredocs:
+            strip, word = heredocs[0]
+            if (body.lstrip(b'\t') if strip else body) == word:
+                heredocs.pop(0)
+            continue
+        indent = len(body) - len(body.lstrip(b' '))
+        if block is not None:
+            if not body.strip() or indent > block:
+                continue
+            block = None
+        if ext == '.service':
+            if not cont and body.lstrip().startswith(b'#'):
+                spans.append((here + body.index(b'#') + 1, here + len(body)))
+            cont = body.endswith(b'\\')
+            continue
+        if n == 0 and body.startswith(b'#!'):
+            continue
+        j, code_end = 0, len(body)
+        while j < len(body):
+            c = body[j:j + 1]
+            if quote:
+                if c == b'\\' and quote != b"'":   # backslash escapes in "..." and `...`, not in '...'
+                    j += 2
+                    continue
+                if c == quote:
+                    quote = None
+                j += 1
+                continue
+            if c == b'\\' and sh:
+                j += 2
+                continue
+            if c in (b'"', b"'", b'`') and not (yaml and c == b'`'):
+                quote = c
+            elif c == b'#' and (j == 0 or body[j - 1:j] in (b' ', b'\t')):
+                spans.append((here + j + 1, here + len(body)))
+                code_end = j
+                break
+            elif sh and body.startswith(b'<<', j) and not body.startswith(b'<<<', j):
+                h = _HEREDOC.match(body, j)
+                if h and not (h.group(3).isdigit() and b'((' in body[:j]):   # $((1 << 30)) is a shift
+                    heredocs.append((h.group(1) == b'-', h.group(3)))
+                    j = h.end()
+                    continue
+            j += 1
+        if yaml and quote is None and _YAML_BLOCK.search(body[:code_end]):
+            block = indent
+    return spans
+
+
+def _code(path: str, data: bytes) -> bytes | None:
+    """DATA without the text of its comment spans: what a `scope: comments` rule must leave byte for byte."""
+    spans = comment_spans(path, data)
+    if spans is None:
+        return None
+    out, at = [], 0
+    for s, e in spans:
+        out.append(data[at:s])
+        at = e
+    out.append(data[at:])
+    return b'\0'.join(out)
+
+
+def _rewrite_comments(spec: Spec, path: str, data: bytes, rx: re.Pattern, rep: bytes) -> tuple[bytes, int]:
+    """(DATA with RX replaced by REP only inside PATH's comment spans, the number of replacements). DATA comes and goes masked;
+    the spans are found in the unmasked text, and an allow literal that crosses a span's edge is left out of the span."""
+    text = spec.unmask(data)
+    spans = comment_spans(path, text)
+    if not spans:
+        return data, 0
+    kept = [(m.start(), m.end()) for lit, _ in spec.allow for m in re.finditer(re.escape(lit), text)]
+    out, at, n = [], 0, 0
+    for s, e in spans:
+        for a, b in kept:
+            s = b if a < s < b else s
+            e = a if a < e < b else e
+        if s >= e:
+            continue
+        new, k = rx.subn(rep, spec.mask(text[s:e]))
+        if k:
+            out += [text[at:s], spec.unmask(new)]
+            at, n = e, n + k
+    if not n:
+        return data, 0
+    new = b''.join(out) + text[at:]
+    if _code(path, new) != _code(path, text):
+        raise Refuse(f'a comments-only rewrite rule would change the code of {path} (its replacement ends or opens a comment or string)')
+    return spec.mask(new), n
+
+
+def _rewrite(spec: Spec, path: str, data: bytes, hits: collections.Counter, name: bool = False) -> bytes:
+    """DATA (a file's bytes, or with NAME its path) after the rules in order. Allow literals are masked first, and one a rule
+    writes is final; a `scope: comments` rule never applies to a path."""
     data = spec.mask(data)
     if spec.any is None or not spec.any.search(data):
         return spec.unmask(data)
-    for i, (rx, rep, _, only) in enumerate(spec.rewrite):
+    for i, (rx, rep, _, only, scope) in enumerate(spec.rewrite):
         if only and not any(covers(g, path) for g in only):
             continue
-        data, n = rx.subn(rep, data)
+        if scope and name:
+            continue
+        data, n = _rewrite_comments(spec, path, data, rx, rep) if scope else rx.subn(rep, data)
         hits[i] += n
         if n:
             data = spec.mask(data)   # an allow literal a rule wrote is final: no later rule rewrites it
@@ -493,7 +730,7 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
         else:
             data_in = data
         ph = collections.Counter()
-        new_path = _rewrite(spec, path, path.encode(), ph).decode()
+        new_path = _rewrite(spec, path, path.encode(), ph, name=True).decode()
         path_hits.update(ph)
         if new_path in cur:
             raise Refuse('two exported files become one path after the rewrites: %s' % new_path)
@@ -539,7 +776,7 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
     new_rows = [(modes[p], 'blob', blob_sha1(cur[p]), p) for p in sorted(cur)]
     findings = []
     by_cat = collections.Counter()
-    for i, (rx, rep, cat, _) in enumerate(spec.rewrite):
+    for i, (_, _, cat, _, _) in enumerate(spec.rewrite):
         by_cat[cat] += hits[i] + path_hits[i]
         if not hits[i] and not path_hits[i]:
             findings.append({'path': '(rule %d)' % i, 'what': 'stale rewrite rule: matches nothing (%s)' % cat})

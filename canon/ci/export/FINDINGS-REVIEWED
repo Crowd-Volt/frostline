@@ -35,7 +35,6 @@ own slack-token 7828319d7ebcfa2a8e72abdeb92f2dee2748124737a3ac37cb9feccbeba6f8d2
 gitleaks aws-access-token 457643f44d19aed85fd756aa50cc0cd6b57376d4e8f5a72f9f85972a522002a3 a fake marker in the value; test fixture
 gitleaks generic-api-key 1fc04aae4c0759fbe7e340318ff300e9e02cb92dfb6198f6468d9b9891f8b149 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
 gitleaks generic-api-key 85f1e6c826826c08df1605ed3312104250c96d50887f4ee8c1f78d53c91b54e6 a hex digest (a pin or an id), not a credential
-gitleaks generic-api-key 80ec32326f27cb1a21a7b78d94783bd25ef2c9c0794f7774af65a430e3b351be a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
 gitleaks private-key 33519e5217bf9f14c197e492a989b9150f18a1cd0b94769a31f2b3d2b4130709 a fake marker in the value; test fixture
 gitleaks private-key ce721cf770d08f0751749b60b2bb1c9dfa7d85fa7bf7f341cc63b7e580d6079b a fake marker in the value; test fixture
 gitleaks github-pat 9ea75c2d7d83162623d38f9e551ff27d420e6b1d6b7541471c6994ffa90c1dcf a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)

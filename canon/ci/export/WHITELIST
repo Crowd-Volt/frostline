@@ -16,7 +16,6 @@ canon/ci/cli_quality.py
 canon/ci/cli_quality_baseline.json
 canon/ci/expected_skips.json
 canon/ci/export.py
-canon/ci/export/EMAILS-REVIEWED
 canon/ci/export/FINDINGS-REVIEWED
 canon/ci/export/FORMATS-ALLOWED
 canon/ci/export/SCANNERS.json
@@ -388,7 +387,6 @@ runtime/indium-metal/README.md
 runtime/indium-metal/UPSTREAM.md
 runtime/indium-metal/indium-patches/
 runtime/indium-metal/third_party/
-runtime/indium-metal/upstream/
 runtime/indium-metal/census/
 # public-tree 12-11 r2: product files the runner, the dev overlay and the parity board read; NOTICE (README and INSTALL link it)
 NOTICE

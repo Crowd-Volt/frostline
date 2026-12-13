@@ -3,6 +3,7 @@
 No private tree, no kit and no network is read. Key-shaped and e-mail-shaped strings are built at run time by joining
 pieces, so this file holds nothing a secret scanner could mistake for a real one."""
 import base64
+import collections
 import contextlib
 import importlib.util
 import io
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tokenize
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -475,6 +477,22 @@ class TestTransform(Fixture):
         _, r = self.run_export('pub/\n', rules)
         self.assertEqual(r['scrub']['status'], 'FAIL')
 
+    def test_a_comments_rule_counts_its_hits_and_is_stale_when_only_strings_match(self) -> None:
+        scoped = {'find': r' ?\(SEC-[0-9]+\)', 'replace': '', 'category': 'process', 'scope': 'comments'}
+        rules = self.rules(rewrite=[{'find': 'box-([0-9]+)', 'replace': r'lab-\1', 'category': 'host'},
+                                    {'find': '(?i)acmeapp', 'replace': 'demoapp', 'category': 'customer-name'}, scoped])
+        self.write('pub/k_test.go', 'package k\n\nvar cases = map[string]int{"a key (SEC-1)": 1}\n')
+        self.commit('string only')
+        _, r = self.run_export('pub/\n', rules)
+        self.assertEqual(r['transform']['status'], 'FAIL')
+        self.assertIn('stale rewrite rule', r['transform']['findings'][0]['what'])
+        self.write('pub/k_test.go', 'package k\n\n// cases (SEC-1)\nvar cases = map[string]int{"a key (SEC-1)": 1}\n')
+        self.commit('a comment too')
+        _, r = self.run_export('pub/\n', rules, out='two')
+        self.assertEqual(r['transform']['status'], 'PASS', r['transform']['findings'])
+        self.assertEqual(r['transform']['extra']['rewrites_by_rule']['2'], 1)
+        self.assertEqual((self.root / 'two/pub/k_test.go').read_text(), 'package k\n\n// cases\nvar cases = map[string]int{"a key (SEC-1)": 1}\n')
+
     def test_a_pin_of_a_rewritten_file_is_re_pinned(self):
         import hashlib
         before = (self.repo / 'pub/AcmeApp-notes.txt').read_bytes()
@@ -532,6 +550,129 @@ class TestTransform(Fixture):
         self.assertEqual(git(self.root / 'one', 'log', '-1', '--format=%an <%ae>').decode().strip(), '%s <%s>' % ex.AUTHOR)
         self.run_export('pub/\n', self.rules(), out='two', extra=['--author', 'Root Name <root@frostline.invalid>'])
         self.assertEqual(git(self.root / 'two', 'log', '-1', '--format=%an <%ae>').decode().strip(), 'Root Name <root@frostline.invalid>')
+
+
+class TestCommentScope(unittest.TestCase):
+    """A rewrite rule with "scope": "comments" changes comment text only: a string literal, data and code stay byte for byte."""
+
+    RULES = [{'find': r' ?\((?:SEC|REV)-[^()\n]*\)', 'replace': '', 'category': 'process', 'scope': 'comments'},
+             {'find': r'inbox/root/[A-Za-z0-9_.-]+\.md', 'replace': 'a private note', 'category': 'process', 'scope': 'comments'}]
+
+    def spec(self, rules: list | None = None, allow: tuple = ()) -> ex.Spec:
+        return ex.Spec({'allow': [{'literal': a} for a in allow], 'rewrite': self.RULES if rules is None else rules}, None)
+
+    def rewrite(self, path: str, text: str, spec: ex.Spec | None = None) -> tuple[str, int]:
+        hits = collections.Counter()
+        out = ex._rewrite(spec or self.spec(), path, text.encode(), hits)
+        return out.decode(), sum(hits.values())
+
+    def test_go_comments_change_and_a_map_key_does_not(self) -> None:
+        src = ('package redact\n\n// keys inside keys (SEC-2527 F3), see inbox/root/X.md\nvar cases = map[string]string{\n'
+               '\t"a key inside a key (SEC-2527 F3)": "v", /* a block (REV-1 M2) */\n'
+               '\t`raw (SEC-9) // not a comment`: \'(\',\n}\n')
+        out, n = self.rewrite('canon/go/domain/redact/mixed_test.go', src)
+        self.assertEqual(n, 3)
+        self.assertIn('// keys inside keys, see a private note\n', out)
+        self.assertIn('"a key inside a key (SEC-2527 F3)": "v", /* a block */', out)
+        self.assertIn('`raw (SEC-9) // not a comment`', out)
+
+    def test_a_python_comment_after_code_is_kept_for_the_formatter(self) -> None:
+        # ruff format lays out a line by the length of the comment it carries: only whole-line comments change
+        src = 'GRACE_S = 60.0  # past its bound (SEC-1 F1)\n# whole line (REV-2 N2)\nx = 1\n'
+        out, n = self.rewrite('canon/stack/tools/x.py', src)
+        self.assertEqual(n, 1)
+        self.assertEqual(out, 'GRACE_S = 60.0  # past its bound (SEC-1 F1)\n# whole line\nx = 1\n')
+
+    def test_c_and_objc_strings_and_char_literals_are_kept(self) -> None:
+        src = ('/* header (SEC-1 L1) */\nconst char *s = "a \\" (SEC-2) // still a string";\n'
+               "char q = '\"'; // after a quote char (REV-3)\nNSString *n = @\"(SEC-4)\";\n")
+        for path in ('x.c', 'x.h', 'x.m', 'x.mm'):
+            out, n = self.rewrite(path, src)
+            self.assertEqual(n, 2, path)
+            self.assertIn('/* header */', out)
+            self.assertIn('"a \\" (SEC-2) // still a string"', out)
+            self.assertIn("// after a quote char\n", out)
+            self.assertIn('@"(SEC-4)"', out)
+
+    def test_python_comments_and_docstrings_change_and_strings_do_not(self) -> None:
+        src = ('"""Module doc (SEC-1 F1)."""\nimport re\n\n\ndef f(x):\n    """f\'s doc, inbox/root/A.md."""\n'
+               '    y = "a string (SEC-2)"  # a comment (REV-3)\n    z = f"an f-string (SEC-{x})"\n'
+               '    f"a bare f-string (SEC-{x})"\n    "bare" " joined (SEC-5)"\n    return {"case (SEC-6)": y + z}\n')
+        out, n = self.rewrite('t.py', src)
+        self.assertEqual(n, 3)
+        self.assertTrue(out.startswith('"""Module doc."""\n'))
+        self.assertIn('"""f\'s doc, a private note."""', out)
+        self.assertIn('y = "a string (SEC-2)"  # a comment (REV-3)\n', out)   # after code: kept
+        self.assertIn('z = f"an f-string (SEC-{x})"', out)
+        self.assertIn('f"a bare f-string (SEC-{x})"', out)
+        self.assertIn('"bare" " joined"', out)
+        self.assertIn('{"case (SEC-6)": y + z}', out)
+
+    def test_python_that_does_not_tokenize_is_left_as_it_is(self) -> None:
+        self.assertEqual(self.rewrite('t.py', '# a comment (SEC-1)\nx = """open\n'), ('# a comment (SEC-1)\nx = """open\n', 0))
+
+    def test_shell_and_yaml_comments_change_and_strings_and_here_documents_do_not(self) -> None:
+        src = ('#!/bin/sh (SEC-0)\n# a comment (SEC-1)\necho "in quotes # (SEC-2)" \'# (SEC-3)\' a#b(SEC-4)  # tail (REV-5)\n'
+               'cat > f <<\'EOF\'\n# generated file (SEC-6)\nEOF\nx=$((1 << 30))  # a shift, then a comment (SEC-7)\n'
+               'echo ${#x} "two\nlines # (SEC-8)"\n')
+        out, n = self.rewrite('t.sh', src)
+        self.assertEqual(n, 3)
+        self.assertEqual(out, src.replace(' (SEC-1)', '').replace(' (REV-5)', '').replace(' (SEC-7)', ''))
+        yml = 'on: push  # trigger (SEC-1)\nrun: |\n  # a script line (SEC-2)\n  echo "#(SEC-3)"\nname: \'it\'\'s # (SEC-4)\'\n'
+        out, n = self.rewrite('w.yml', yml)
+        self.assertEqual((out, n), (yml.replace(' (SEC-1)', ''), 1))
+
+    def test_a_unit_file_comment_is_a_whole_line(self) -> None:
+        src = '# a unit (SEC-1)\n[Service]\nExecStart=/bin/x --flag #y (SEC-2)\n'
+        self.assertEqual(self.rewrite('a.service', src), (src.replace(' (SEC-1)', ''), 1))
+
+    def test_a_patch_changes_its_commit_message_and_never_a_hunk(self) -> None:
+        src = ('From 1 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] D1 (SEC-1 F1): a fix\n\nWhy (REV-2).\n---\n a.c | 1 +\n'
+               'diff --git a/a.c b/a.c\n--- a/a.c\n+++ b/a.c\n@@ -1 +1,2 @@\n+// added (SEC-3)\n x\n')
+        out, n = self.rewrite('canon/darling/series/0001-x.patch', src)
+        self.assertEqual((out, n), (src.replace(' (SEC-1 F1)', '').replace(' (REV-2)', ''), 2))
+
+    def test_markdown_is_all_text_and_other_types_and_paths_are_not_touched(self) -> None:
+        self.assertEqual(self.rewrite('a.md', 'see inbox/root/A.md (SEC-1)\n'), ('see a private note\n', 2))
+        for path in ('a.json', 'a.txt', 'Makefile'):
+            self.assertEqual(self.rewrite(path, '{"x": "(SEC-1)"}\n'), ('{"x": "(SEC-1)"}\n', 0))
+        hits = collections.Counter()
+        self.assertEqual(ex._rewrite(self.spec(), 'inbox/root/A.md', b'inbox/root/A.md', hits, name=True), b'inbox/root/A.md')
+
+    def test_an_allow_literal_and_an_unscoped_rule_keep_their_order(self) -> None:
+        rules = [{'find': 'box-7', 'replace': 'lab-7', 'category': 'host'}] + self.RULES
+        spec = self.spec(rules, allow=['(SEC-keep)'])
+        out, n = self.rewrite('a.go', '// on box-7 (SEC-keep) (SEC-1)\nvar s = "box-7 (SEC-2)"\n', spec)
+        self.assertEqual((out, n), ('// on lab-7 (SEC-keep)\nvar s = "lab-7 (SEC-2)"\n', 3))
+
+    def test_a_rule_that_would_change_code_is_refused_and_a_bad_scope_too(self) -> None:
+        bad = [{'find': r'\(SEC-1\)', 'replace': '*/ x = 1; /*', 'category': 'process', 'scope': 'comments'}]
+        with self.assertRaises(ex.Refuse):
+            self.rewrite('a.c', '/* (SEC-1) */\n', self.spec(bad))
+        with self.assertRaises(ex.Refuse):
+            self.spec([{'find': 'x', 'replace': '', 'category': 'process', 'scope': 'strings'}])
+
+    def test_property_code_outside_comments_is_unchanged(self) -> None:
+        def py_code(text: str) -> list:
+            toks = [t for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type not in (tokenize.COMMENT, tokenize.NL)]
+            # a docstring is a STRING token right after a statement's start and right before its NEWLINE
+            return [(t.type, t.string) for i, t in enumerate(toks)
+                    if not (t.type == tokenize.STRING and i < len(toks) - 1 and toks[i + 1].type == tokenize.NEWLINE
+                            and (i == 0 or toks[i - 1].type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)))]
+
+        py = ('"""doc (SEC-1)"""\n# c (SEC-2)\nclass A:\n    """d (REV-3)"""\n    x = "s (SEC-4)"  # t (SEC-5)\n'
+              '    y = (\n        "in parens (SEC-6)"  # in parens (SEC-7)\n    )\n')
+        out, n = self.rewrite('p.py', py)
+        self.assertEqual(n, 3)   # the two comments after code stay
+        self.assertNotEqual(out, py)
+        self.assertEqual(py_code(out), py_code(py))
+        src = ('/* (SEC-1) */ int a = 1; // (SEC-2)\nchar *b = "/* (SEC-3) */";\nchar c = \'"\'; /* "(REV-4)" */\n'
+               'x := `// (SEC-5)`\n')
+        for path in ('a.go', 'a.c'):
+            out, n = self.rewrite(path, src)
+            self.assertGreater(n, 0)
+            self.assertEqual(ex._code(path, out.encode()), ex._code(path, src.encode()))
+            self.assertIn('"/* (SEC-3) */"', out)
 
 
 class TestLabel(Fixture):
