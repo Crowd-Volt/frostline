@@ -9,11 +9,12 @@ import json
 import os
 import pickle
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 from pathlib import Path
 
@@ -62,6 +63,20 @@ rec = {'kind': 'runner-resume', 'v': 1, 'event': 'generation', 'state_file': sta
 fd, sha = FR.seal(rec)
 os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume-fd', str(fd), '--resume-sha256', sha])
 """
+
+
+def _park_L(channel: int) -> dict:
+    return {'device': SimpleNamespace(pid=1, channel=SimpleNamespace(fileno=lambda: channel)), 'start': 0.0,
+            'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=['x'], exec_dir='/x', prefix='/p'),
+            'proc': SimpleNamespace(pid=3, ticks=0, gen=1)}
+
+
+def _load_guest_policy() -> ModuleType:
+    spec = importlib.util.spec_from_file_location('guest_policy_park_locks', REPO / 'runtime/arm-cpu-query/guest_policy.py')
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class ParkState(unittest.TestCase):
@@ -357,6 +372,8 @@ class ParkState(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         lock = os.open(os.path.join(tmp, 'runner.lock'), os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)   # as take_runner_lock holds it: how the park finds it
         r, w = os.pipe()
         for fd in (lock, r, w):
             self.addCleanup(os.close, fd)
@@ -379,11 +396,119 @@ class ParkState(unittest.TestCase):
         self.assertTrue(seen['lock'], 'inheritable across the exec')
         self.assertFalse(os.get_inheritable(lock), 'private again once the park did not happen')
         os.set_inheritable(lock, True)   # as the runner execed back finds it
-        S = {'record': {}, 'args': mock.Mock(), 'run': Path(tmp), 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [], 'runner_lock': lock}
+        S = {'record': {}, 'args': mock.Mock(), 'run': Path(tmp), 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [], 'runner_lock': lock,
+             'park_fds': [lock]}
         with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), \
                 mock.patch.object(m, '_generations', lambda S: None), mock.patch.object(m, '_runner_end', lambda S: None):
             m.runner_resume_main({'S': S, 'verdicts': None}, {'event': 'generation'})
         self.assertFalse(os.get_inheritable(lock))
+
+    def test_a_park_hands_over_every_lock_the_runner_holds_and_a_concurrent_sweep_keeps_its_folder(self) -> None:
+        # PARK-LOCKS 12-13 (lab 5): the DisplayHost copy's .lock was not in the park's hand list, the exec dropped it, and the next
+        # launch's sweep_bootstrap_dirs removed the parked run's DisplayHost. The park reads the held locks from the kernel: an
+        # exclusive and a shared flock and an OFD lock all cross, an fd without a lock does not; while the process holding them
+        # lives a sweep leaves the folder, and once it is gone the folder goes.
+        import fcntl
+        m = self.m
+        gp = _load_guest_policy()
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        folder = root / (gp.BOOTSTRAP_PREFIX + 'parked')
+        folder.mkdir()
+        boot = gp.hold_bootstrap_dir(str(folder))
+        shared = os.open(root / 'lease', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fcntl.flock(shared, fcntl.LOCK_SH)
+        ofd = os.open(root / 'ofd', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fcntl.fcntl(ofd, fcntl.F_OFD_SETLK, struct.pack('hhqqi', fcntl.F_WRLCK, 0, 0, 0, 0))   # the whole file
+        plain = os.open(root / 'plain', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        live = open(root / '.sr-live-0123abcd', 'a')   # noqa: SIM115 - held for the run, as run.py's attach_stable holds it
+        fcntl.flock(live, fcntl.LOCK_SH)
+        self.addCleanup(live.close)
+        from unittest import mock
+        self.enterContext(mock.patch.dict(m.__dict__, _STABLE_LIVE_LOCKS=[live]))
+        r, w = os.pipe()
+        fds = {'boot': boot, 'shared': shared, 'ofd': ofd, 'plain': plain}
+        for fd in (r, w):
+            self.addCleanup(os.close, fd)
+        seen, worker = {}, []
+
+        class Worker:
+            def inherited_fds(self) -> list[int]:
+                return []
+
+            def park(self, *args: object, **kwargs: object) -> str:
+                seen.update({k: os.get_inheritable(fd) for k, fd in fds.items()}, live=os.get_inheritable(live.fileno()))
+                # the exec's stand-in: a process holding what the exec keeps, while this one lets its own copies go
+                worker.append(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], close_fds=False))
+                return 'stayed'
+
+        S = {'record': {}, 'run': root, 'control': str(root), 'prefix': str(root), 'args': argparse.Namespace(seconds=60),
+             'save': lambda: None, 'bootstrap_lock': boot, 'dyld_cache_leases': [shared, ofd]}
+        try:
+            self.assertEqual(m._runner_park(S, _park_L(r), Worker(), [], grace=5.0), 'stayed')
+        finally:
+            for fd in fds.values():
+                os.close(fd)   # this process's copies go; the stand-in for the parked worker holds the kept ones
+        self.addCleanup(worker[0].wait)
+        self.addCleanup(worker[0].kill)
+        self.assertEqual(seen, {'boot': True, 'shared': True, 'ofd': True, 'plain': False, 'live': True})
+        self.assertIn('park_fds', m._PARK_S_KEYS, 'the runner execed back makes them private again')
+        self.assertEqual(gp.sweep_bootstrap_dirs(str(root), grace_s=0), [], 'a concurrent launch keeps the parked folder')
+        self.assertTrue((folder / '.lock').exists())
+        worker[0].kill()
+        worker[0].wait()
+        self.assertEqual(gp.sweep_bootstrap_dirs(str(root), grace_s=0), [folder.name], 'the run ended: its folder goes')
+
+    def test_a_lock_outside_the_park_set_refuses_the_park_by_its_path(self) -> None:
+        # PARK-LOCKS: carrying every held lock would also carry one taken by accident (a store or cache lock held a moment
+        # before the park would then stall every other run for the whole park): the set is named, anything else refuses
+        import fcntl
+        m = self.m
+        self.assertEqual(m._PARK_LOCKS, ('runner_lock', 'dyld_cache_leases', 'bootstrap_lock', 'park_fds'), 'a new carried lock is a decision')
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        runner = os.open(root / 'runner.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        stray = os.open(root / 'store.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        r, w = os.pipe()
+        for fd in (runner, stray, r, w):
+            self.addCleanup(os.close, fd)
+        fcntl.flock(runner, fcntl.LOCK_EX)
+        fcntl.flock(stray, fcntl.LOCK_EX)
+
+        class Worker:
+            def inherited_fds(self) -> list[int]:
+                return []
+
+            def park(self, *args: object, **kwargs: object) -> str:
+                raise AssertionError('parked with a lock outside the set')
+
+        S = {'record': {}, 'run': root, 'control': str(root), 'prefix': str(root), 'args': argparse.Namespace(seconds=60),
+             'save': lambda: None, 'runner_lock': runner}
+        self.assertEqual(m._runner_park(S, _park_L(r), Worker(), [], grace=5.0), f'a lock outside the park set: {root / "store.lock"}')
+        self.assertFalse(os.get_inheritable(runner) or os.get_inheritable(stray), 'nothing was handed over')
+
+    def test_a_resumed_runner_adopts_its_locks_without_taking_them_again(self) -> None:
+        # PARK-LOCKS: the runner execed back makes the inherited locks private and never takes them again (a second open of the
+        # folder's .lock would block on its own lock); the lock goes with the process, and the next launch's sweep takes the folder
+        from unittest import mock
+        m = self.m
+        gp = _load_guest_policy()
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        folder = root / (gp.BOOTSTRAP_PREFIX + 'resumed')
+        folder.mkdir()
+        boot = gp.hold_bootstrap_dir(str(folder))
+        self.addCleanup(os.close, boot)
+        os.set_inheritable(boot, True)   # as the runner execed back finds it
+        before = m.held_lock_fds()
+        S = {'record': {}, 'args': mock.Mock(), 'run': root, 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [],
+             'park_fds': [boot], 'bootstrap': folder / 'DisplayHost'}
+        with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), \
+                mock.patch.object(m, '_generations', lambda S: None), mock.patch.object(m, '_runner_end', lambda S: None):
+            m.runner_resume_main({'S': S, 'verdicts': None}, {'event': 'generation'})
+        self.assertFalse(os.get_inheritable(boot))
+        self.assertEqual(m.held_lock_fds(), before, 'the same locks, none taken again')
+        self.assertEqual(gp.sweep_bootstrap_dirs(str(root), grace_s=0), [], 'still held by the resumed runner')
 
     def test_the_runner_lock_is_held_before_it_has_its_name(self) -> None:
         # REV-2277: retention reads a free runner.lock as a runner gone, so the name must never point at an unlocked file

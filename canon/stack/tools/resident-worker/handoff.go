@@ -315,7 +315,8 @@ func rInts(m map[string]any, k string) []int {
 	return out
 }
 
-// execBack re-enters Python in place with a resume record. keepFds lose CLOEXEC first (they were the caller's to keep).
+// execBack re-enters Python in place with a resume record. keepFds lose CLOEXEC only under the fork lock, for the exec
+// (they were the caller's to keep); an exec that fails gives it back.
 // holdSignals (#1212 review 2 and 5): Python is execed with SIGS blocked, so one that arrives in the exec window or while
 // Python starts is pending (never the default action that would end the process before its cleanup is in place);
 // Python unblocks them once its handlers and ownership are back. One the Go handler already took (on INTR) is raised
@@ -349,9 +350,6 @@ func execBack(argv []string, rec map[string]any, keepFds []int) error {
 	if err != nil {
 		return err
 	}
-	for _, k := range keepFds {
-		_ = setCloexec(k, false)
-	}
 	full := append(append([]string{}, argv...), "--resume-fd", strconv.Itoa(fd), "--resume-sha256", sum)
 	_ = os.Stdout.Sync()
 	_ = os.Stderr.Sync()
@@ -359,6 +357,14 @@ func execBack(argv []string, rec map[string]any, keepFds []int) error {
 	// exec that fails gives it back.
 	syscall.ForkLock.Lock()
 	defer syscall.ForkLock.Unlock()
+	for _, k := range keepFds { // PARK-LOCKS: the runner's locks too, so no child started meanwhile holds one
+		_ = setCloexec(k, false)
+	}
+	defer func() { // reached only when the exec failed
+		for _, k := range keepFds {
+			_ = setCloexec(k, true)
+		}
+	}()
 	if ctrlChannel >= 0 {
 		_ = setCloexec(ctrlChannel, false)
 		defer func() { _ = setCloexec(ctrlChannel, true) }()
