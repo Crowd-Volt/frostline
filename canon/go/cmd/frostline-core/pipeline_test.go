@@ -437,20 +437,13 @@ func TestRowWritersAStuckDiskHoldsStayBounded(t *testing.T) {
 	t.Cleanup(func() { close(runs.hold) }) // the disk comes back only at the end
 	const callers, each = 8, 6             // service.MaxPerUID calls at once, past service.MaxPendingRows in all
 	errs := make(chan error, callers*each)
-	conns := make([]*wire.Conn, 0, callers*each)
-	for range callers * each {
-		conns = append(conns, dial(t, sock))
-	}
 	var wg sync.WaitGroup
 	for c := range callers {
 		wg.Go(func() {
-			for i := range each {
-				w := conns[c*each+i]
-				if err := w.Send(call("look", "d"+strconv.Itoa(c), `{}`, nil)); err != nil {
-					errs <- err
-					continue
-				}
-				errs <- awaitExit(w)
+			for range each {
+				// Each call dials just before it is sent: a caller's later calls wait out held rows (recordHold each), and the
+				// core closes a connection whose call frame is not in by service.CallReadLimit.
+				errs <- lookOnce(sock, "d"+strconv.Itoa(c))
 			}
 		})
 	}
@@ -471,6 +464,23 @@ func TestRowWritersAStuckDiskHoldsStayBounded(t *testing.T) {
 	if skipped != callers*each-service.MaxPendingRows {
 		t.Fatalf("%d rows skipped, want %d", skipped, callers*each-service.MaxPendingRows)
 	}
+}
+
+// lookOnce sends one look on its own connection and waits for its exit; unlike dial it may run outside the test's goroutine.
+func lookOnce(sock, device string) error {
+	raw, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		return err
+	}
+	w := wire.NewClientConn(raw)
+	defer func() { _ = w.Close() }()
+	if err := w.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		return err
+	}
+	if err := w.Send(call("look", device, `{}`, nil)); err != nil {
+		return err
+	}
+	return awaitExit(w)
 }
 
 // SEC-2613: a row whose run is not pinned (a stuck store read) by the time its call lets the device go is dropped, so it can never
