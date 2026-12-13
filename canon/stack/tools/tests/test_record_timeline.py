@@ -78,7 +78,7 @@ class Timeline(unittest.TestCase):
             self.assertAlmostEqual(s['fps'], 60.0, delta=0.1)
             self.assertAlmostEqual(sum(concat_durations(d)) + 0.1, 2.0, places=3)   # the first entry starts at 0.1 s
 
-    def test_mkv_duration_matches_take(self):
+    def test_video_duration_matches_take(self):
         ff = REC.ffmpeg()
         probe = ff and (shutil.which('ffprobe') or (str(Path(ff).with_name('ffprobe')) if Path(ff).with_name('ffprobe').is_file() else None))
         if not probe:

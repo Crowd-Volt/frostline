@@ -6994,15 +6994,15 @@ def record_frame_mb(s, a, frames_dir):
 
 def record_stream(a):
     """(config for the native recorder's encode-as-they-arrive stream, a note for the result): None for a take that is not --native
-    or has no ffmpeg to encode with. fast needs no PNGs; --strip, --slowmo and --video-format work from the frames, so they make
-    the take full (the note says so)."""
+    or has no ffmpeg to encode with. fast needs no PNGs; --strip and --slowmo work from the frames, so they make the take full
+    (the note says so)."""
     import frostline_record as REC
     if not getattr(a, 'native', False):
         return None, None
     quality = getattr(a, 'quality', None) or 'fast'
     note = None
-    if quality == 'fast' and (a.strip or a.slowmo or getattr(a, 'video_format', None)):
-        quality, note = 'full', '--strip, --slowmo and --video-format read every frame: this take is full (lossless PNG per frame)'
+    if quality == 'fast' and (a.strip or a.slowmo):
+        quality, note = 'full', '--strip and --slowmo read every frame: this take is full (lossless PNG per frame)'
     if not REC.ffmpeg():
         return None, 'ffmpeg is not installed: the frames stay raw until the take ends and are converted then (install ffmpeg for encode-as-they-arrive)'
     return {'mode': quality, 'release': False}, note

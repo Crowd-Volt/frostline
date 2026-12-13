@@ -152,26 +152,26 @@ class TakeColours(unittest.TestCase):
         concat = "ffconcat version 1.0\nfile frames/000001.png\nduration 0.5\nfile frames/000001.png\noption framerate 1000\n"
         (self.dir / "frames.ffconcat").write_text(concat)
 
-    def test_quality_path_mp4_is_tagged_and_round_trips(self) -> None:
+    def test_quality_path_is_tagged_and_round_trips(self) -> None:
         self.quality_take()
-        r = REC.encode(self.dir, None, 1, video_format="mp4")
+        r = REC.encode(self.dir, None, 1)
         self.assertEqual(r["encode_status"], "complete", r)
         self.check(r["video"])
         self.assertIn(b"colr", Path(r["video"]).read_bytes())  # the mp4 colr atom
 
-    def test_quality_path_mkv_is_tagged_and_round_trips(self) -> None:
-        self.quality_take()
-        r = REC.encode(self.dir, None, 1, video_format="mkv")
-        self.assertEqual(r["encode_status"], "complete", r)
-        self.check(r["video"])
-
-    def test_fast_path_is_tagged_and_round_trips(self) -> None:
-        (self.dir / "frames").mkdir()
+    def test_fast_path_is_tagged_and_round_trips_before_and_after_finishing(
+        self,
+    ) -> None:
         argv = REC.encoder_command("fast", W, H, self.dir)
         assert argv is not None
         subprocess.run(argv, input=rgba_frame() * 3, check=True, timeout=120)
         # the fast path reads BGRA, so the frame above reached it with red and blue swapped
-        self.check(self.dir / "video.mkv", [(b, g, r) for r, g, b in PATCHES])
+        swapped = [(b, g, r) for r, g, b in PATCHES]
+        self.check(self.dir / REC.VIDEO_UNFINISHED, swapped)
+        r = REC.finish_video(self.dir)
+        self.assertEqual(r["encode_status"], "ok", r)
+        self.check(r["video"], swapped)
+        self.assertIn(b"colr", Path(r["video"]).read_bytes())
 
 
 class EncoderArgv(unittest.TestCase):
@@ -202,24 +202,18 @@ class EncoderArgv(unittest.TestCase):
         self.assertEqual({k: tagged.get(k) for k in want}, want)
 
     def test_quality_encode_converts_and_tags(self) -> None:
-        for video_format in ("mp4", "mkv"):
-            with (
-                tempfile.TemporaryDirectory() as d,
-                mock.patch.object(REC.subprocess, "run") as run,
-            ):
-                run.return_value = subprocess.CompletedProcess([], 0, "", "")
-                self.assertEqual(
-                    REC.encode(d, None, 1, video_format=video_format)["encode_status"],
-                    "complete",
-                )
-                argv = run.call_args.args[0]
-                self.assert_converts_and_tags(argv)
-                movflags = (
-                    argv[argv.index("-movflags") + 1] if "-movflags" in argv else None
-                )
-                self.assertEqual(
-                    movflags, "+faststart+write_colr" if video_format == "mp4" else None
-                )
+        def ran(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+            (Path(str(kw["cwd"])) / argv[-1]).write_bytes(b"mp4")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(REC.subprocess, "run", side_effect=ran) as run,
+        ):
+            self.assertEqual(REC.encode(d, None, 1)["encode_status"], "complete")
+            argv = run.call_args.args[0]
+            self.assert_converts_and_tags(argv)
+            self.assertEqual(argv[argv.index("-movflags") + 1], "+faststart+write_colr")
 
     def test_fast_encoder_converts_and_tags(self) -> None:
         argv = REC.encoder_command("fast", W, H, "/o", ts_n=2)

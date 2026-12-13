@@ -825,6 +825,32 @@
     ]
    }
   },
+  "record --video-format": {
+   "pr": 2801,
+   "ruling": "root brief record-default (12-13): one take video, MP4, so that QuickTime opens the default recording",
+   "use": "record",
+   "rewrite": {
+    "flags": {
+     "--video-format": ["--video"]
+    },
+    "valued": [
+     "--deadline",
+     "--element",
+     "--fps",
+     "--max-mb",
+     "--min-frames",
+     "--owner",
+     "--rect",
+     "--region",
+     "--scale",
+     "--seconds",
+     "--slowmo",
+     "--strip-count",
+     "--strip-every",
+     "--video-format"
+    ]
+   }
+  },
   "record --watch-window": {
    "pr": 2385,
    "ruling": "one capture verb; the layer export rides a take (record --layers), d.record replaces d.watch and d.motion",

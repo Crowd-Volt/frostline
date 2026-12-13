@@ -643,6 +643,9 @@ func recordLines(m status.Marks, o map[string]any) []string {
 	switch video, _ := o["video"].(string); {
 	case video != "":
 		lines = append(lines, "  Video  "+video)
+		if o["encode_status"] == "unfinished" { // the MP4 could not be finished: the line above names the kept intermediate
+			lines = append(lines, fmt.Sprintf("%s %v", m.Warn, o["why"]))
+		}
 	case o["video_wanted"] == true || (o["video_wanted"] != nil && o["video_wanted"] != false):
 		why := "the encoder failed"
 		if w, ok := o["why"].(string); ok && w != "" {

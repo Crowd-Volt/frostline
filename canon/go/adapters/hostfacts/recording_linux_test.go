@@ -392,13 +392,31 @@ func TestAStopMarkerThroughALinkOrAPipeIsRefused(t *testing.T) {
 	}
 }
 
+// A take's video is the finished video.mp4; a recorder that died first left the live encoder's own file, which recovery names.
+func TestTheTakesVideoIsTheMP4ElseTheUnfinishedOne(t *testing.T) {
+	k := newTake(t)
+	root, err := os.OpenRoot(k.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, name := range []string{"video.unfinished.mp4", "video.mp4"} {
+		if err := os.WriteFile(filepath.Join(k.dir, name), make([]byte, 4096), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if v := findVideo(t.Context(), root, k.dir); v == nil || v.path != filepath.Join(k.dir, name) {
+			t.Fatalf("with %s written the take's video is %+v", name, v)
+		}
+	}
+}
+
 func TestAVideoThatIsALinkIsNotProbed(t *testing.T) {
 	k := newTake(t)
-	target := filepath.Join(t.TempDir(), "elsewhere.mkv")
+	target := filepath.Join(t.TempDir(), "elsewhere.mp4")
 	if err := os.WriteFile(target, make([]byte, 4096), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(k.dir, "video.mkv")); err != nil {
+	if err := os.Symlink(target, filepath.Join(k.dir, "video.mp4")); err != nil {
 		t.Fatal(err)
 	}
 	root, err := os.OpenRoot(k.dir)

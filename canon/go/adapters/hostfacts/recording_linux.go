@@ -566,10 +566,9 @@ type video struct {
 	frames int // -1 when ffprobe is not there or could not count
 }
 
-// findVideo is frostline_record.find_video: the video a take already encoded.
+// findVideo is the video a take already holds.
 func findVideo(ctx context.Context, root *os.Root, dir string) *video {
-	for _, ext := range []string{"mkv", "mp4"} {
-		name := "video." + ext
+	for _, name := range []string{"video.mp4", "video.unfinished.mp4"} { // finished, or the live encoder's own
 		file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			continue

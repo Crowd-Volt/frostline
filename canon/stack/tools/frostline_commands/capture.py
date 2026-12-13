@@ -133,9 +133,6 @@ def _record(
     region = [int(float(v)) for v in a.region.split(",")] if a.region else None
     default_duration = a.seconds is None
     duration = 10.0 if default_duration else a.seconds
-    video_format = getattr(a, "video_format", None)
-    a.video = a.video or bool(video_format)
-    video_format = video_format or "mkv"
     min_frames = getattr(
         a, "min_frames", 1
     )  # the CLI default is 2; a caller that builds its own arguments keeps every take
@@ -570,13 +567,12 @@ def _record(
                 summ["scale"],
                 audio_dir=ad,
                 redact=redact,
-                video_format=video_format,
             )
         )
         summ["video_wanted"] = True
         if summ.get("encode_status") == "unavailable":  # lab 4 L4-0189: name the fix
             summ["why"] = (
-                f"ffmpeg is not installed. The frames and frames.ffconcat are kept. To encode video.{video_format}, install ffmpeg."
+                "ffmpeg is not installed. The frames and frames.ffconcat are kept. To encode video.mp4, install ffmpeg."
             )
             summ["next"] = host.FFMPEG_INSTALL
         (out / "summary.json").write_text(json.dumps(redact(summ), indent=1))

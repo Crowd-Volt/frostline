@@ -152,8 +152,7 @@ frostline wait "Loading" --gone --timeout 20
 frostline expect --visible "Welcome" --step signed-in     # exit 16 with a screenshot and the tree if not
 frostline look --raw                        # every label with its position
 frostline logs --native --tail 40        # the app's stderr
-frostline record /tmp/take --seconds 5 --video --min-frames 1     # frames, times and a video (also of a still screen)
-# video.mkv; for QuickTime on a Mac add --video-format mp4
+frostline record /tmp/take --seconds 5 --video --min-frames 1     # frames, times and video.mp4 (also of a still screen)
 frostline device list                             # your devices
 frostline down --all --wait              # stop them all and check that nothing is left
 ```

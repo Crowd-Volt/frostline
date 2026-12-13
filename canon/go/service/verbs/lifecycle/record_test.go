@@ -344,10 +344,10 @@ func TestABackgroundStartThatFailedLeavesNoTake(t *testing.T) {
 func TestForegroundTakeIsHandedToTheCallerAndLetGo(t *testing.T) {
 	h := newRecord(t, liveDocs())
 	private := h.output()
-	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 8, "fps": 9.45, "out": private, "video": private + "/video.mkv", "seconds": 2.0,
+	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 8, "fps": 9.45, "out": private, "video": private + "/video.mp4", "seconds": 2.0,
 		"time": map[string]any{"base": "app", "scale": 1, "durations": map[string]any{"seconds": map[string]any{"app_ms": 2000.0, "wall_ms": 2000.0, "given": "2.0"}}}})
 	reply, _, errOut, obj := h.call(`{"out":"`+callerPath+`","seconds":2,"video":true}`, wire.OutputJSON)
-	if reply.Code != 0 || obj["ok"] != true || obj["out"] != callerPath || obj["video"] != callerPath+"/video.mkv" || obj["kept"] != float64(8) {
+	if reply.Code != 0 || obj["ok"] != true || obj["out"] != callerPath || obj["video"] != callerPath+"/video.mp4" || obj["kept"] != float64(8) {
 		t.Fatalf("exit %d: %v %s", reply.Code, obj, errOut)
 	}
 	if h.steps.phase != "run" || h.steps.got.Stderr == nil || h.takes.take.sent != 1 || h.takes.discarded != 1 {
@@ -517,9 +517,9 @@ func TestStatusOfATakeThatHasNotStartedIsNotFound(t *testing.T) {
 
 func TestStopHandsTheTakeOverAndAnswersItsSummary(t *testing.T) {
 	h := newRecord(t, liveDocs())
-	h.folders.summary = doc(t, map[string]any{"kept": 41, "fps": 10.48, "encode_status": "complete", "video": h.output() + "/video.mkv"})
+	h.folders.summary = doc(t, map[string]any{"kept": 41, "fps": 10.48, "encode_status": "complete", "video": h.output() + "/video.mp4"})
 	reply, _, _, obj := h.call(`{"out":"`+callerPath+`","stop":true}`, wire.OutputJSON)
-	if reply.Code != 0 || obj["ok"] != true || obj["out"] != callerPath || obj["video"] != callerPath+"/video.mkv" || obj["already_ended"] != nil {
+	if reply.Code != 0 || obj["ok"] != true || obj["out"] != callerPath || obj["video"] != callerPath+"/video.mp4" || obj["already_ended"] != nil {
 		t.Fatalf("exit %d: %v", reply.Code, obj)
 	}
 	if h.takes.take.sent != 1 || h.takes.discarded != 0 {
@@ -595,14 +595,19 @@ func TestTheHumanLinesAreWhatRCRecordSaid(t *testing.T) {
 	if got := join(recordLines(m, map[string]any{"state": "recording", "frames_written": json.Number("12")})); got != "✓ Recording recording · 12 frames" {
 		t.Fatalf("%q", got)
 	}
-	done := map[string]any{"kept": json.Number("8"), "fps": json.Number("9.45"), "out": "/tmp/t", "video": "/tmp/t/video.mkv",
+	done := map[string]any{"kept": json.Number("8"), "fps": json.Number("9.45"), "out": "/tmp/t", "video": "/tmp/t/video.mp4",
 		"frame_budget":   map[string]any{"throttled_ms": json.Number("2500"), "recorded_fps_wall": json.Number("11.5")},
 		"frame_delivery": map[string]any{"longest_gap_ms": json.Number("1500"), "time_base": "wall"},
 		"pace_line":      "a 16x take shows few frames", "pace": map[string]any{"full": false}}
 	want := "✓ Recorded 8 frames at 9.45 fps  (/tmp/t)\n  Pace   a 16x take shows few frames\n! Frame sampling throttled for 2.50 s (11.50 recorded fps)\n" +
-		"  Longest interval without a recorded frame 1.50 wall s\n  Video  /tmp/t/video.mkv"
+		"  Longest interval without a recorded frame 1.50 wall s\n  Video  /tmp/t/video.mp4"
 	if got := join(recordLines(m, done)); got != want {
 		t.Fatalf("%q\nwant %q", got, want)
+	}
+	unfinished := join(recordLines(m, map[string]any{"kept": json.Number("2"), "out": "/t", "video": "/t/video.unfinished.mp4",
+		"encode_status": "unfinished", "why": "the MP4 could not be finished"}))
+	if unfinished != "✓ Recorded 2 frames  (/t)\n  Video  /t/video.unfinished.mp4\n! the MP4 could not be finished" {
+		t.Fatalf("%q", unfinished)
 	}
 	pace := map[string]any{"kept": json.Number("31"), "out": "/tmp/t", "pace_line": "full", "pace": map[string]any{"full": true}}
 	if got := join(recordLines(m, pace)); strings.Contains(got, "Pace") {
@@ -618,7 +623,7 @@ func TestTheHumanLinesAreWhatRCRecordSaid(t *testing.T) {
 func TestAnswersNameTheCallersFolderNeverThePrivateOne(t *testing.T) {
 	h := newRecord(t, liveDocs())
 	private := h.output()
-	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1, "out": private, "video": private + "/video.mkv",
+	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1, "out": private, "video": private + "/video.mp4",
 		"nested": map[string]any{"list": []any{private + "/frames"}}})
 	_, stdout, _, _ := h.call(`{"out":"`+callerPath+`","seconds":1}`, wire.OutputJSON)
 	if strings.Contains(stdout, filepath.Dir(private)) {

@@ -44,7 +44,7 @@ FAKE = textwrap.dedent('''
         firsts.append(b[0])
         if die_after and n >= die_after:
             os._exit(3)
-    open(os.path.join(out, 'video.mkv'), 'w').write('frames=%d first_bytes=%s' % (n, ','.join(map(str, firsts[:200]))))
+    open(os.path.join(out, 'video.unfinished.mp4'), 'w').write('frames=%d first_bytes=%s' % (n, ','.join(map(str, firsts[:200]))))
     open(os.path.join(out, 'arrivals.txt'), 'w').write(chr(10).join('%.6f' % t for t in arrive))
 ''')
 
@@ -86,6 +86,13 @@ class Stream(unittest.TestCase):
     def setUp(self):
         self.saved, REC.ffmpeg = REC.ffmpeg, lambda: None
         self.addCleanup(lambda: setattr(REC, 'ffmpeg', self.saved))
+
+        def remux(argv, out, redact) -> None:   # no ffmpeg here: the fake encoder's file stands for the finished MP4 (test_record_video.py)
+            (Path(out) / REC.VIDEO).write_bytes((Path(out) / REC.VIDEO_UNFINISHED).read_bytes())
+
+        patch = mock.patch.object(REC, '_write_video', remux)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.d = Path(tempfile.mkdtemp(prefix='fl-rs-'))
         self.addCleanup(lambda: __import__('shutil').rmtree(self.d, ignore_errors=True))
         self.fr, self.host, self.out = self.d / 'frames', self.d / 'host', self.d / 'out'
@@ -111,7 +118,7 @@ class Stream(unittest.TestCase):
         return rec.run()
 
     def fed(self):
-        t = (self.out / 'video.mkv').read_text()
+        t = (self.out / REC.VIDEO).read_text()
         return int(t.split()[0].split('=')[1])
 
     def test_every_frame_goes_to_the_encoder_and_the_raw_file_is_released(self):
@@ -122,8 +129,9 @@ class Stream(unittest.TestCase):
         self.assertTrue(e['raw_released'])
         self.assertLess(e['raw_disk_bytes_at_end'], 4 * FRAME)   # the file was 40 frames long (40 x 12.6 MB at 3x): almost none of it is on disk
         self.assertEqual(summ['frames'], 41)
-        self.assertEqual(summ['video'], str(self.out / 'video.mkv'))
+        self.assertEqual(summ['video'], str(self.out / 'video.mp4'))
         self.assertEqual(summ['encode_status'], 'ok')
+        self.assertFalse((self.out / REC.VIDEO_UNFINISHED).exists())   # the live encoder's file goes once the MP4 is finished
         self.assertFalse((self.out / 'frames.ffconcat').exists())   # no PNG list for a take with no PNGs
         meta = json.loads((self.out / 'frames.json').read_text())
         self.assertEqual(len(meta['frames']), 41)
@@ -190,11 +198,12 @@ class Stream(unittest.TestCase):
         (self.host).mkdir(exist_ok=True)
         (self.host / REC.NATIVE_RAW).write_bytes(b'x' * 1000)
         self.assertEqual(fs.bytes_out(), 1000)   # unreleased raw is what the safety stop counts
-        self.assertEqual(REC.FrameStream(self.host, self.out, 'fast', release=True).bytes_out(), (self.out / 'video.mkv').stat().st_size)   # released: the video counts
+        (self.out / REC.VIDEO_UNFINISHED).write_bytes(b'v' * 77)
+        self.assertEqual(REC.FrameStream(self.host, self.out, 'fast', release=True).bytes_out(), 77)   # released: the live video counts
 
     def test_frames_reach_the_encoder_in_present_order(self):
         self.take(frames=30)
-        firsts = [int(x) for x in (self.out / 'video.mkv').read_text().split('first_bytes=')[1].split(',')]
+        firsts = [int(x) for x in (self.out / REC.VIDEO).read_text().split('first_bytes=')[1].split(',')]
         self.assertEqual(firsts[1:], [i % 256 for i in range(30)])   # the fake host fills frame i with byte i
 
     def test_fps_cap_keeps_one_frame_per_interval_and_releases_the_rest_unread(self):
@@ -218,7 +227,7 @@ class Stream(unittest.TestCase):
     def test_stopping_mid_take_leaves_a_finished_file_holding_every_frame_encoded_so_far(self):
         summ = self.take(frames=400, stop_at=10)
         self.assertEqual(summ['ended_by'], 'stop')
-        self.assertTrue((self.out / 'video.mkv').exists())   # the encoder was closed, not abandoned: the file is whole
+        self.assertTrue((self.out / REC.VIDEO).exists())   # the encoder was closed, not abandoned: the file is whole
         self.assertEqual(self.fed(), summ['encode']['frames_encoded'] + 1)
         self.assertGreaterEqual(summ['encode']['frames_encoded'], 10)
         self.assertLess(summ['encode']['frames_encoded'], 400)
@@ -269,7 +278,7 @@ class Pieces(unittest.TestCase):
             self.assertEqual(fast[fast.index('-crf') + 1], '23')
             self.assertEqual(fast[fast.index('-preset') + 1], 'ultrafast')
             self.assertEqual(fast[fast.index('-pix_fmt', fast.index('-crf')) + 1], 'yuv420p')
-            self.assertEqual(fast[-1], '/o/video.mkv')
+            self.assertEqual(fast[-1], '/o/video.unfinished.mp4')
             full = REC.encoder_command('full', 1206, 2622, '/o', start_number=1)
             self.assertEqual(full[-1], '/o/frames/%06d.png')
             self.assertNotIn('libx264', full)

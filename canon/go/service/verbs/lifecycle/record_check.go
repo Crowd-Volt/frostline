@@ -164,7 +164,6 @@ func checkRemote(args *schema.RecordArgs) *service.Failure {
 		{"--native", isSet(args.Native)}, {"--owner", args.Owner != nil},
 		{"--slowmo", args.Slowmo != nil}, {"--start-on-motion", isSet(args.StartOnMotion)},
 		{"--strip", isSet(args.Strip)},
-		{"--video-format", args.VideoFormat != nil},
 	} {
 		if option.set {
 			refused = append(refused, option.name)

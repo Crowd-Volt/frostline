@@ -131,6 +131,8 @@ func TestTheCaptureVerbsAnswerWithRecord(t *testing.T) {
 			[]string{"watch", "Card", "--during", "tap Settings", "--frames", "6", "--out", "/tmp/w", "--video"}},
 		{"frostline record /tmp/t --seconds 3 --layers", []string{"record", "/tmp/t", "--seconds", "3", "--motion"}},
 		{"frostline record /tmp/t --seconds 3", []string{"record", "/tmp/t", "--watch-window", "--seconds", "3"}},
+		{"frostline record /tmp/t --seconds 3 --video", []string{"record", "/tmp/t", "--seconds", "3", "--video-format", "mp4"}},
+		{"frostline record /tmp/t --video", []string{"record", "/tmp/t", "--video-format=mkv"}},
 	} {
 		got := Rename(c.argv, nil)
 		if got == nil || got.Use != "record" || got.Next != c.next || len(got.Dropped) != 0 {

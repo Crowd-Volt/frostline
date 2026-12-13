@@ -174,7 +174,7 @@
     "record --element": "follow one element and crop to it",
     "record --region": "count changed frames in this rectangle",
     "record --scale": "native (default), 1, 2 or 3",
-    "record --video": "also encode video.mkv (needs ffmpeg)",
+    "record --video": "also write video.mp4 (needs ffmpeg)",
     "record --native": "render every frame at the app's scale (slower)",
     "record --max-mb": "stop the take after writing this much",
     "record --fps": "keep at most N frames per app second",

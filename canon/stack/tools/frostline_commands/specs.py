@@ -118,13 +118,7 @@ class RecordArgs:
         False,
         "--video",
         action="store_true",
-        help="also encode video.mkv (VFR H.264, each frame at its own ms) with ffmpeg if present",
-    )
-    video_format: str | None = flag(
-        None,
-        "--video-format",
-        choices=("mkv", "mp4"),
-        help="encode the take as this format (default with --video is mkv)",
+        help="also write video.mp4 (VFR H.264, each frame at its own ms; opens in QuickTime) with ffmpeg if present",
     )
     native: bool = flag(
         False,

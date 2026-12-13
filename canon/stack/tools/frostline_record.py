@@ -14,11 +14,11 @@ Output directory:
   frames.json            per frame: index, count (the compositor's present count), t_ms (from the first kept frame), present_ns,
                          render_media, present_media, lag_ms (present -> copied); plus width, height, scale and the summary
   timestamps.txt         "# timestamp format v2": one t_ms per frame (mkvmerge --timestamps 0:timestamps.txt)
-  frames.ffconcat        each frame with its own duration (ffmpeg -f concat -safe 0 -i frames.ffconcat -fps_mode passthrough x.mkv)
+  frames.ffconcat        each frame with its own duration (ffmpeg -f concat -safe 0 -i frames.ffconcat -fps_mode passthrough x.mp4)
   summary.json           composed.frames/fps (all successful renders), capture_fps (kept, whole window), fps (legacy kept span)
                          presented, missed, content stats
                          composed is null on older kits; display.present byte 64 holds its independently sequenced counter
-  video.mkv              with --video when ffmpeg is on PATH or FROSTLINE_FFMPEG: VFR H.264, every frame at its own millisecond
+  video.mp4              with --video (ffmpeg on PATH or FROSTLINE_FFMPEG): VFR H.264 and AAC, every frame at its own millisecond
 
 Time scale (lab 4 L4-0155): under `frostline up --time-scale N` the times are app time (the device clock DisplayHost stamps),
 labelled "time_base": "app"; each frame also has wall_ms = t_ms * N, and summary.time_scale gives fps_wall, span_wall_s and the
@@ -64,6 +64,11 @@ QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
 SRGB_CHUNK, PNG_SRGB_VF = b'\x00\x00\x00\x01sRGB\x00\xae\xce\x1c\xe9', 'setparams=color_primaries=bt709:color_trc=iec61966-2-1'
 VIDEO_TRC, VIDEO_COLOUR_VF = 'iec61966-2-1', 'scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd,format=yuv420p'   # sRGB curve: bt709's shifts greys in QuickTime
 VIDEO_COLOUR_TAGS = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', VIDEO_TRC]
+# A take's video is MP4 (QuickTime, browsers, Slack). A --native take is encoded while it runs into VIDEO_UNFINISHED, fragmented and
+# flushed every second so a killed encoder leaves a video that plays, and ends by remuxing that into VIDEO without re-encoding.
+VIDEO, VIDEO_UNFINISHED = 'video.mp4', 'video.unfinished.mp4'
+MP4_FINAL = ['-video_track_timescale', '1000', '-movflags', '+faststart+write_colr']
+MP4_LIVE = MP4_FINAL[:3] + ['+frag_keyframe+empty_moov+default_base_moof+write_colr', '-frag_duration', '1000000', '-flush_packets', '1']
 
 
 def png(raw, w, h, level=1, *, alpha: bool = False):
@@ -945,7 +950,29 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, video_format='mkv'):
+def _write_video(argv, out, redact):
+    """ffmpeg ARGV (all but its output) into OUT/video.mp4, whole or not at all: None, or why not"""
+    part = Path(out) / 'video.writing.mp4'
+    try:
+        p = subprocess.run(argv + [part.name], cwd=str(out), capture_output=True, text=True, timeout=1800)
+        return str(redact(p.stderr))[-300:] if p.returncode else os.replace(part, part.with_name(VIDEO))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(redact(str(e)))[-300:]
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def finish_video(out, redact=lambda value: value):
+    """remux VIDEO_UNFINISHED into video.mp4; if that fails it stays and is the take's video. Returns the summary's video fields."""
+    why = _write_video([ffmpeg() or 'ffmpeg', '-v', 'error', '-y', '-i', VIDEO_UNFINISHED, '-c', 'copy'] + MP4_FINAL, out, redact)
+    if why is None:
+        (Path(out) / VIDEO_UNFINISHED).unlink(missing_ok=True)
+        return {'video': str(Path(out) / VIDEO), 'encode_status': 'ok'}
+    why = 'the MP4 could not be finished; the recording is in %s (%s)' % (VIDEO_UNFINISHED, why)
+    return {'video': str(Path(out) / VIDEO_UNFINISHED), 'encode_status': 'unfinished', 'why': why}
+
+
+def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
     """VFR H.264 from frames.ffconcat: one video frame per kept frame at its own time (no grid). Returns a dict for the summary.
     lab 4 L4-0155: with audio_dir (the session's device audio capture, lab 2 C109) the device's mixed output is muxed in as
     a second track, placed by the capture's epoch against the first kept frame's present time: both are the device's
@@ -954,10 +981,6 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, vi
     if not ff:
         return {'video': None, 'encode_status': 'unavailable', 'why': 'no ffmpeg on PATH (or FROSTLINE_FFMPEG); frames.ffconcat is ready to encode'}
     concat = 'frames.ffconcat'
-    if video_format not in ('mkv', 'mp4'):
-        raise ValueError('video format is mkv or mp4')
-    output_name = 'video.' + video_format
-    audio_codec = 'aac' if video_format == 'mp4' else 'flac'
     k = max(1, int(scale_to or native) // max(1, native))
     vf = ['-vf', ('scale=iw*%d:ih*%d:flags=neighbor,' % (k, k) if k > 1 else '') + 'pad=ceil(iw/2)*2:ceil(ih/2)*2,' + VIDEO_COLOUR_VF]   # even sides: yuv420p
     audio, ain, amap = None, [], []
@@ -976,26 +999,19 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, vi
             af = ('adelay=%d:all=1,' % round(off * 1000)) if off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS,' % -off)
             af += 'atrim=end=%.6f' % dur
             ain = ['-i', 'audio.wav']
-            amap = ['-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:a', audio_codec]
-            audio = {'track': audio_codec, 'offset_s': round(off, 6), 'wav_s': cp.get('seconds'), 'clock': 'device CLOCK_MONOTONIC'}
+            amap = ['-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:a', 'aac']
+            audio = {'track': 'aac', 'offset_s': round(off, 6), 'wav_s': cp.get('seconds'), 'clock': 'device CLOCK_MONOTONIC'}
         except (LookupError, KeyError, IndexError, ValueError, TypeError, OSError) as e:
             audio = {'track': None, 'why': 'audio not muxed: %s' % e}
             ain, amap = [], []
-    container = ['-video_track_timescale', '1000', '-movflags', '+faststart+write_colr'] if video_format == 'mp4' else []
+    # -bf 0: B-frames cut a variable-rate MP4's last hold (3.0 s played as 2.5). -level: x264 reads framerate 1000 as fps, 6.x
     argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', concat] + ain + vf + amap + [
-        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p'] + VIDEO_COLOUR_TAGS + container + [output_name]
-    try:
-        p = subprocess.run(argv, cwd=str(out), capture_output=True, text=True, timeout=1800)
-    finally:
-        files = ['audio.wav'] if audio_dir else []
-        for name in files:
-            try:
-                (Path(out) / name).unlink()
-            except OSError:
-                pass
-    res = {'video': str(Path(out) / output_name) if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
-           'encode_status': 'complete' if p.returncode == 0 else 'failed',
-           'why': None if p.returncode == 0 else str(redact(p.stderr))[-300:]}
+        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-bf', '0', '-level:v', '5.2', '-pix_fmt', 'yuv420p'] + VIDEO_COLOUR_TAGS + MP4_FINAL
+    why = _write_video(argv, out, redact)
+    if audio_dir:
+        (Path(out) / 'audio.wav').unlink(missing_ok=True)
+    res = {'video': str(Path(out) / VIDEO) if why is None else None, 'upscaled': k > 1, 'video_scale': native * k,
+           'encode_status': 'complete' if why is None else 'failed', 'why': why}
     if audio_dir:
         res['audio'] = redact(audio)
     return res
@@ -1384,7 +1400,7 @@ def punch_hole(fd, offset, length):
 
 
 def encoder_command(mode, w, h, out, ts_n=1, start_number=1):
-    """the ffmpeg command line that turns BGRA frames on stdin into video.mkv (fast: x264 ultrafast crf 23, one frame at the moment it
+    """the ffmpeg command line that turns BGRA frames on stdin into VIDEO_UNFINISHED (fast: x264 ultrafast crf 23, one frame at the moment it
     arrives, in app time) or into lossless PNG files (full)"""
     ff = ffmpeg()
     if not ff:
@@ -1396,8 +1412,8 @@ def encoder_command(mode, w, h, out, ts_n=1, start_number=1):
     v = FAST_VIDEO
     # -framerate 1000: wallclock pts are rounded to the input's time base (default 25 fps = 40 ms), which collapsed 758 frames to 192 packets
     return head + ['-framerate', '1000', '-use_wallclock_as_timestamps', '1', '-i', '-'] + ['-vf', ('setpts=PTS/%d,' % ts_n if ts_n > 1 else '') + 'pad=ceil(iw/2)*2:ceil(ih/2)*2,' + VIDEO_COLOUR_VF] + [
-        '-fps_mode', 'vfr', '-c:v', v['codec'], '-preset', v['preset'], '-crf', str(v['crf']), '-pix_fmt', v['pix_fmt']] + VIDEO_COLOUR_TAGS + [
-        '-x264-params', 'threads=%d:keyint=60' % v['threads'], '-f', 'matroska', str(Path(out) / 'video.mkv')]
+        '-fps_mode', 'vfr', '-c:v', v['codec'], '-preset', v['preset'], '-level:v', '5.2', '-crf', str(v['crf']), '-pix_fmt', v['pix_fmt']] + VIDEO_COLOUR_TAGS + [
+        '-x264-params', 'threads=%d:keyint=60' % v['threads']] + MP4_LIVE + ['-f', 'mp4', str(Path(out) / VIDEO_UNFINISHED)]
 
 
 class FrameStream:
@@ -1612,7 +1628,7 @@ class FrameStream:
                 return 0
         try:
             if self.mode == 'fast':
-                return (self.out / 'video.mkv').stat().st_size
+                return (self.out / VIDEO_UNFINISHED).stat().st_size
         except OSError:
             return 0
         return int(len(self.kept_rows) * 0.3e6)
@@ -1941,7 +1957,7 @@ class NativeRecorder(_LiveClock):
             for r in frames:
                 r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
         if streamed is not None and streamed.w:
-            pass   # the pixels were encoded as the frames arrived (video.mkv, or the PNGs)
+            pass   # the pixels were encoded as the frames arrived (VIDEO_UNFINISHED, or the PNGs)
         elif self.raw:
             f0 = out / 'frame0.bgra'
             if first:   # frame 0, then DisplayHost's frames, in one file
@@ -2073,10 +2089,8 @@ class NativeRecorder(_LiveClock):
             summary['encode'] = streamed.report(raw)
             summary['pixel_format'] = ('x264 %s crf %d, %s' % (FAST_VIDEO['preset'], FAST_VIDEO['crf'], FAST_VIDEO['pix_fmt'])
                                        if streamed.mode == 'fast' else 'png rgb (lossless, one file per frame)')
-            if streamed.mode == 'fast' and (out / 'video.mkv').exists():
-                summary['video'] = str(out / 'video.mkv')
-                summary['video_live'] = True
-                summary['encode_status'] = 'ok'
+            if streamed.mode == 'fast' and (out / VIDEO_UNFINISHED).exists():
+                summary.update(finish_video(out, self.redact), video_live=True)
             (out / 'frames.json').write_text(json.dumps(dict(self.redact(summary), frames=frames, origin_ns=origin)))
         if frames and not self.raw and not (streamed is not None and streamed.w and streamed.mode == 'fast'):
             lines = ['ffconcat version 1.0']

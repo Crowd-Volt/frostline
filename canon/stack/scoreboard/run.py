@@ -54,7 +54,7 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   a look drag; t93 "semantics": "xctest" (PR #643) plays the samples as XCTest pointer-path events, as on Apple's simulator)
   {"record_start": NAME, "seconds": S, "region": [X, Y, W, H], "video": true} ... {"record_stop": NAME, "min_fps": F, "min_new_frames": N,
   "min_new_per_s": X, "min_kept_pct": P}  (L4-0152: `frostline record` in the background; every presented frame with its
-  present time; the floors fail the step. "video": true (L4-0181) also encodes a VFR MKV with the device audio track muxed in,
+  present time; the floors fail the step. "video": true (L4-0181) also encodes a VFR MP4 with the device audio track muxed in,
   and the summary exposes the DisplayHost composed fps and the audio track)
   {"audio": {"min_rms": 0.001, "seconds": 5}}  (L4-0152: a non-silent device audio track; skipped, with the reason, until the kit
   has an audio sink file)
@@ -1336,7 +1336,7 @@ def _run_step(dev, st, adir, remaining):
         d = adir / ('rec-%s' % v)
         r = fl(dev, ['record', d, '--background', '--seconds', min(float(st.get('seconds', 60)), 300)] +
                (['--region', ','.join(str(int(x)) for x in st['region'])] if st.get('region') else []) +
-               (['--video'] if st.get('video') else []), min(30, remaining))   # L4-0181: video.mkv with the device audio muxed
+               (['--video'] if st.get('video') else []), min(30, remaining))   # L4-0181: video.mp4 with the device audio muxed
         if r.get('ok'):
             RECORDING.setdefault(str(adir), {})[v] = (dev, d)
             if st.get('region'):
