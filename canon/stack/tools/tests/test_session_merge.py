@@ -100,8 +100,7 @@ class Merge(unittest.TestCase):
 
     def test_write_session_is_the_compare_and_set(self) -> None:
         with session_store() as store:
-            F.set_device("d1")
-            self.addCleanup(F.set_device, "d1")
+            on_device(self, "d1")
             F.write_session(dict(id="s", state="relaunching", relaunch_t0=1))
             self.assertFalse(
                 F.write_session(
@@ -121,6 +120,14 @@ class Merge(unittest.TestCase):
             self.assertTrue((store.get("d1") or {})["boot_id"] or F._boot_id() is None)
 
 
+def on_device(test: unittest.TestCase, name: str) -> None:
+    """F.set_device(NAME) for this test only: the next module of the same process gets the core's device as it was"""
+    patch = mock.patch.multiple(F, DEVICE=F.DEVICE, STATE=F.STATE, LAUNCH_LOCK=F.LAUNCH_LOCK)
+    patch.start()
+    test.addCleanup(patch.stop)
+    F.set_device(name)
+
+
 class FailClosed(unittest.TestCase):
     def test_a_core_that_does_not_answer_is_an_error_not_no_session(self) -> None:
         with session_store() as store:
@@ -133,13 +140,13 @@ class FailClosed(unittest.TestCase):
             ):
                 with self.assertRaises(SS.SessionStoreError):
                     call()
-            F.set_device("d1")
+            on_device(self, "d1")
             with self.assertRaises(SS.SessionStoreError):
                 F.read_session()
 
     def test_read_session_synthesises_an_orphan_without_writing_it(self) -> None:
         with session_store() as store:
-            F.set_device("d1")
+            on_device(self, "d1")
             doc = dict(
                 id="s",
                 state="ready",
