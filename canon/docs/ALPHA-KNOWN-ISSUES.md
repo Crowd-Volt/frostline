@@ -67,6 +67,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
   RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
+- **Settings > General > About aborts under an explicit `--variant services`:** there is no media library daemon, and
+  with the services on Settings is granted the media library and fails to open it. Without the variant About opens and
+  shows 0 songs, videos and photos. Settings never gets the services from the learned rule.
 - **No camera.**
 - **No photo library or contacts seeding.** `frostline state push` puts photos, videos, `.vcf` files and other files where
   the app can import them (`frostline help media`, on the box).
