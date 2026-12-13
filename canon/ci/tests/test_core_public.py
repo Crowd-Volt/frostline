@@ -258,8 +258,9 @@ class SeriesAt(Fixture):
             self.at('nosuch', 'at3')
 
     def test_the_default_is_sealed_json_s_main(self) -> None:
-        sealed = cp.sealed_release()
-        self.assertRegex(sealed['main'], '^[0-9a-f]{40}$')
+        good = self.tmp / 'SEALED-good.json'   # the canary's own record is private: the public tree has none
+        good.write_text(json.dumps({'release': '4.38.36', 'main': 'a' * 40}))
+        self.assertEqual(cp.sealed_release(good)['main'], 'a' * 40)
         bad = self.tmp / 'SEALED.json'
         bad.write_text(json.dumps({'release': '4.38.36', 'main': '688d1fa77'}))
         with self.assertRaisesRegex(cp.Refused, 'names no release and full main commit'):
