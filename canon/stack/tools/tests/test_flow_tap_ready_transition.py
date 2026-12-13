@@ -48,7 +48,11 @@ class ReadyHoldsForRunningAnimation(unittest.TestCase):
 
         def settle(kind: str, result: Settle | None) -> Callable[..., bool]:
             def run(
-                s: object, ms: int, limit: float, evidence: dict[str, Any] | None = None
+                s: object,
+                ms: int,
+                limit: float,
+                evidence: dict[str, Any] | None = None,
+                same: tuple[str, float] | None = None,
             ) -> bool:
                 self.assertIsNotNone(result, f"the {kind} settle ran")
                 assert result is not None

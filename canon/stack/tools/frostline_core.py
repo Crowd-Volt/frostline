@@ -11070,7 +11070,7 @@ def _last_present_age(s):
         return None
 
 
-def _ready_to_tap(s, timeout):
+def _ready_to_tap(s, timeout, same=None):
     age = _last_present_age(s)
     if age is not None and age >= TAP_QUIET_S:
         return {'waited': False}
@@ -11079,7 +11079,7 @@ def _ready_to_tap(s, timeout):
     except Exception:   # noqa: BLE001 - no record: no motion
         motion = False
     t0, evidence = time.monotonic(), {}
-    quiet = flow_settle(s, int(TAP_QUIET_S * 1000), timeout, evidence=evidence)
+    quiet = flow_settle(s, int(TAP_QUIET_S * 1000), timeout, evidence=evidence, same=same)
     # p-flow-tap-ready (CI 47911902061, step 195): pixels quiet for 250 ms while QuartzCore still runs an animation is a
     # transition starved of frames (a pop under CPU load), not a settled screen; a tap then is dropped. As `tap --text` (Go
     # quietWait): the activity wait holds on the animation, a caret's blink (its flag stays on) passing once it is seen.
@@ -11488,6 +11488,7 @@ def _settle_after_flow_tap(s, state):
         counts = evidence.get('counts')
         if counts and not any(counts.get(kind) for kind in ('missing', 'torn', 'restart')):
             state['_settle_floor'] = (_ui_generation(s), sent)
+            state['_pixel_floor'] = (_ui_generation(s), evidence.get('last_sha'), evidence.get('quiet_since'))
         return True
     return False
 
@@ -11519,8 +11520,9 @@ def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evid
                 trace: bool = False, clock: "FlowClock | None" = None,
                 frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
                 read: "collections.abc.Callable[[], dict[str, Any] | None] | None" = None,
-                quiet_floor: "float | None" = None, min_s: float = 0.0) -> bool:
+                quiet_floor: "float | None" = None, min_s: float = 0.0, same: "tuple[str, float] | None" = None) -> bool:
     """True once the screen was quiet for `ms` (with min_s: after its first change, or min_s with none); a timeout is nonfatal (False).
+    same: (content sha, instant) of a screen proven quiet since then; a first frame with that content counts that quiet (pixels only).
 
     active-density r7: the same mechanism as a tap's settle. The wait samples frames (one requested frame per poll, at most
     SETTLE_PIXEL_HZ a second, so nothing is drawn before it, between polls or after it) and applies the caret/loop mask to them
@@ -11530,11 +11532,11 @@ def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evid
     real_clock = clock is None   # a clock the caller injects is a test's: its settle never samples frames of a real device
     clock = time if clock is None else clock
     if frame is not None:
-        return bool(_flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=frame, quiet_floor=quiet_floor, min_s=min_s))
+        return bool(_flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=frame, quiet_floor=quiet_floor, min_s=min_s, same=same))
     if read is None and real_clock and settle_pixels_on():
         start = clock.monotonic()
         got = _flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=_settle_flow_frame,
-                                  quiet_floor=quiet_floor, poll_s=1.0 / SETTLE_PIXEL_HZ, give_up_after=_FLOW_FRAME_GIVE_UP, min_s=min_s)
+                                  quiet_floor=quiet_floor, poll_s=1.0 / SETTLE_PIXEL_HZ, give_up_after=_FLOW_FRAME_GIVE_UP, min_s=min_s, same=same)
         if got is not None:
             return got
         timeout = max(0.0, timeout - (clock.monotonic() - start))
@@ -11614,7 +11616,8 @@ def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.
 def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
                         trace: bool = False, clock: "FlowClock | None" = None,
                         frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
-                        quiet_floor: "float | None" = None, poll_s: float = .05, give_up_after: "int | None" = None, min_s: float = 0.0) -> "bool | None":
+                        quiet_floor: "float | None" = None, poll_s: float = .05, give_up_after: "int | None" = None, min_s: float = 0.0,
+                        same: "tuple[str, float] | None" = None) -> "bool | None":
     """Return a bool for sampled raw-RGBA quiet; timeout remains nonfatal.
 
     Clock and sampler overrides are local to this call. The cache-build
@@ -11687,6 +11690,8 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
                             shown = None
                         if shown is not None and shown <= now:
                             since = seeded = min(now, max(quiet_floor, shown))
+                    if last is None and same and cur == same[0] and not counts['changes']:   # tapsplit 12-13: the content a settle left
+                        since = seeded = min(now, same[1])   # is still on screen (presents with no change do not end its quiet)
             prev_raw = raw
             quiet = now - since
             best = max(best, quiet)
@@ -11731,7 +11736,7 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
               else 'content-changed' if counts['changes'] else 'deadline')
     if evidence is not None:
         evidence.update(reason=reason, achieved_quiet_ms=round(best*1000, 3),
-                        final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change,
+                        final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change, last_sha=last, quiet_since=since,
                         elapsed=clock.monotonic()-start, counts=counts,
                         region=[0, STATUS_ROWS, sw, sh], source=meta,
                         quiet_ms=ms, timeout_ms=timeout*1000)
@@ -12165,7 +12170,9 @@ def _flow_step(s, st, out_dir, state):
                                 flow_diagnostic(state, [x['label'] for x in compact(nodes)][:40])))
         ready = None
         if not _transient_target(nd, nodes):
-            ready = _ready_to_tap(s, float(arg.get('waitToSettleTimeoutMs', 2000)) / 1000.0)
+            pf = state.get('_pixel_floor') or (None, None, None)   # the last tap's settled content, in this app generation only
+            same = pf[1:] if pf[0] is not None and pf[1] and pf[2] is not None and pf[0] == _ui_generation(s) else None
+            ready = _ready_to_tap(s, float(arg.get('waitToSettleTimeoutMs', 2000)) / 1000.0, same=same)
             if ready['waited']:
                 nodes = get_tree(s).get('nodes', [])
                 nd = _refind(nodes, arg, nd)
