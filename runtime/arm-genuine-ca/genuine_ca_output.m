@@ -92,6 +92,7 @@ static void CVGCAPublishOrientation(long long o) {
 }
 #include "sw_secure_display.h"   /* lab 2 C94 */
 #include "sw_ignore_alpha.h"   /* lab 2 t146 */
+#include "sw_minify.h"         /* sharp-1x: area filter for minified samples */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -1482,6 +1483,7 @@ static int cvNativeRecording(void) {
     (void)cvhid_install(_base);   /* lab 2 C93: a refused pin leaves QuartzCore unchanged (logged, not fatal) */
     (void)cvsec_install(_base);   /* lab 2 C94: same policy */
     (void)cvia_install(_base);   /* lab 2 t146: same policy */
+    (void)cvmin_install(_base);   /* sharp-1x: same policy (point sampled again) */
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(cvclk.on)cvDemandInstall(_base);

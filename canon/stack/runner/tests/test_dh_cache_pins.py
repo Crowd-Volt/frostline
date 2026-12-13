@@ -553,7 +553,7 @@ class RealTable(unittest.TestCase):
 
     def test_the_table_is_exactly_the_declared_set(self):
         pins.coverage(self.req, pins.table_set(self.t))
-        self.assertEqual((len(self.req['text']), len(self.req['pointer']), len(self.req['scan']), len(self.req['code'])), (22, 1, 3, 13))
+        self.assertEqual((len(self.req['text']), len(self.req['pointer']), len(self.req['scan']), len(self.req['code'])), (22, 11, 3, 13))
         self.assertEqual(sorted(self.req['island']), ['/System/Library/Frameworks/QuartzCore.framework/QuartzCore',
                                                       '/usr/lib/system/libsystem_platform.dylib'])
 

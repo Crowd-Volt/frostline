@@ -386,6 +386,736 @@
     "d63f0120"
    ],
    "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "sw-minify.argb8-host",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x3361f0",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x10ff74"
+    },
+    {
+     "index": 1,
+     "target": "0x10ffb0"
+    },
+    {
+     "index": 2,
+     "target": "0x10fff4"
+    },
+    {
+     "index": 3,
+     "target": "0x110050"
+    },
+    {
+     "index": 4,
+     "target": "0x1100b0"
+    },
+    {
+     "index": 5,
+     "target": "0x1100b0"
+    },
+    {
+     "index": 6,
+     "target": "0x1100b0"
+    },
+    {
+     "index": 7,
+     "target": "0x1100b0"
+    },
+    {
+     "index": 8,
+     "target": "0x110300"
+    },
+    {
+     "index": 9,
+     "target": "0x1103ac"
+    },
+    {
+     "index": 10,
+     "target": "0x11045c"
+    },
+    {
+     "index": 11,
+     "target": "0x11055c"
+    },
+    {
+     "index": 12,
+     "target": "0x110670"
+    },
+    {
+     "index": 13,
+     "target": "0x110670"
+    },
+    {
+     "index": 14,
+     "target": "0x110670"
+    },
+    {
+     "index": 15,
+     "target": "0x110670"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.xrgb8-host",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x3362f0",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x111084"
+    },
+    {
+     "index": 1,
+     "target": "0x1110c4"
+    },
+    {
+     "index": 2,
+     "target": "0x11110c"
+    },
+    {
+     "index": 3,
+     "target": "0x11116c"
+    },
+    {
+     "index": 4,
+     "target": "0x1111d0"
+    },
+    {
+     "index": 5,
+     "target": "0x1111d0"
+    },
+    {
+     "index": 6,
+     "target": "0x1111d0"
+    },
+    {
+     "index": 7,
+     "target": "0x1111d0"
+    },
+    {
+     "index": 8,
+     "target": "0x111424"
+    },
+    {
+     "index": 9,
+     "target": "0x1114d8"
+    },
+    {
+     "index": 10,
+     "target": "0x111590"
+    },
+    {
+     "index": 11,
+     "target": "0x111698"
+    },
+    {
+     "index": 12,
+     "target": "0x1117b4"
+    },
+    {
+     "index": 13,
+     "target": "0x1117b4"
+    },
+    {
+     "index": 14,
+     "target": "0x1117b4"
+    },
+    {
+     "index": 15,
+     "target": "0x1117b4"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.a8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x3365f0",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x114d58"
+    },
+    {
+     "index": 1,
+     "target": "0x114d98"
+    },
+    {
+     "index": 2,
+     "target": "0x114de0"
+    },
+    {
+     "index": 3,
+     "target": "0x114e40"
+    },
+    {
+     "index": 4,
+     "target": "0x114ea4"
+    },
+    {
+     "index": 5,
+     "target": "0x114ea4"
+    },
+    {
+     "index": 6,
+     "target": "0x114ea4"
+    },
+    {
+     "index": 7,
+     "target": "0x114ea4"
+    },
+    {
+     "index": 8,
+     "target": "0x1150f8"
+    },
+    {
+     "index": 9,
+     "target": "0x1151c8"
+    },
+    {
+     "index": 10,
+     "target": "0x11529c"
+    },
+    {
+     "index": 11,
+     "target": "0x1153bc"
+    },
+    {
+     "index": 12,
+     "target": "0x1154f0"
+    },
+    {
+     "index": 13,
+     "target": "0x1154f0"
+    },
+    {
+     "index": 14,
+     "target": "0x1154f0"
+    },
+    {
+     "index": 15,
+     "target": "0x1154f0"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.l8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x336670",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x115828"
+    },
+    {
+     "index": 1,
+     "target": "0x115870"
+    },
+    {
+     "index": 2,
+     "target": "0x1158c0"
+    },
+    {
+     "index": 3,
+     "target": "0x115928"
+    },
+    {
+     "index": 4,
+     "target": "0x115994"
+    },
+    {
+     "index": 5,
+     "target": "0x115994"
+    },
+    {
+     "index": 6,
+     "target": "0x115994"
+    },
+    {
+     "index": 7,
+     "target": "0x115994"
+    },
+    {
+     "index": 8,
+     "target": "0x115bf8"
+    },
+    {
+     "index": 9,
+     "target": "0x115ccc"
+    },
+    {
+     "index": 10,
+     "target": "0x115da4"
+    },
+    {
+     "index": 11,
+     "target": "0x115ec8"
+    },
+    {
+     "index": 12,
+     "target": "0x116000"
+    },
+    {
+     "index": 13,
+     "target": "0x116000"
+    },
+    {
+     "index": 14,
+     "target": "0x116000"
+    },
+    {
+     "index": 15,
+     "target": "0x116000"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.rgba8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x3366f0",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x116344"
+    },
+    {
+     "index": 1,
+     "target": "0x116388"
+    },
+    {
+     "index": 2,
+     "target": "0x1163d4"
+    },
+    {
+     "index": 3,
+     "target": "0x116438"
+    },
+    {
+     "index": 4,
+     "target": "0x1164a0"
+    },
+    {
+     "index": 5,
+     "target": "0x1164a0"
+    },
+    {
+     "index": 6,
+     "target": "0x1164a0"
+    },
+    {
+     "index": 7,
+     "target": "0x1164a0"
+    },
+    {
+     "index": 8,
+     "target": "0x1166f8"
+    },
+    {
+     "index": 9,
+     "target": "0x1167cc"
+    },
+    {
+     "index": 10,
+     "target": "0x1168a4"
+    },
+    {
+     "index": 11,
+     "target": "0x1169cc"
+    },
+    {
+     "index": 12,
+     "target": "0x116b08"
+    },
+    {
+     "index": 13,
+     "target": "0x116b08"
+    },
+    {
+     "index": 14,
+     "target": "0x116b08"
+    },
+    {
+     "index": 15,
+     "target": "0x116b08"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.rgbx8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x336770",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x116e40"
+    },
+    {
+     "index": 1,
+     "target": "0x116e88"
+    },
+    {
+     "index": 2,
+     "target": "0x116ed8"
+    },
+    {
+     "index": 3,
+     "target": "0x116f40"
+    },
+    {
+     "index": 4,
+     "target": "0x116fac"
+    },
+    {
+     "index": 5,
+     "target": "0x116fac"
+    },
+    {
+     "index": 6,
+     "target": "0x116fac"
+    },
+    {
+     "index": 7,
+     "target": "0x116fac"
+    },
+    {
+     "index": 8,
+     "target": "0x117208"
+    },
+    {
+     "index": 9,
+     "target": "0x1172cc"
+    },
+    {
+     "index": 10,
+     "target": "0x117394"
+    },
+    {
+     "index": 11,
+     "target": "0x1174ac"
+    },
+    {
+     "index": 12,
+     "target": "0x1175d8"
+    },
+    {
+     "index": 13,
+     "target": "0x1175d8"
+    },
+    {
+     "index": 14,
+     "target": "0x1175d8"
+    },
+    {
+     "index": 15,
+     "target": "0x1175d8"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.abgr8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x3368f0",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x118a78"
+    },
+    {
+     "index": 1,
+     "target": "0x118ab8"
+    },
+    {
+     "index": 2,
+     "target": "0x118b00"
+    },
+    {
+     "index": 3,
+     "target": "0x118b60"
+    },
+    {
+     "index": 4,
+     "target": "0x118bc4"
+    },
+    {
+     "index": 5,
+     "target": "0x118bc4"
+    },
+    {
+     "index": 6,
+     "target": "0x118bc4"
+    },
+    {
+     "index": 7,
+     "target": "0x118bc4"
+    },
+    {
+     "index": 8,
+     "target": "0x118e18"
+    },
+    {
+     "index": 9,
+     "target": "0x118edc"
+    },
+    {
+     "index": 10,
+     "target": "0x118fa4"
+    },
+    {
+     "index": 11,
+     "target": "0x1190bc"
+    },
+    {
+     "index": 12,
+     "target": "0x1191e8"
+    },
+    {
+     "index": 13,
+     "target": "0x1191e8"
+    },
+    {
+     "index": 14,
+     "target": "0x1191e8"
+    },
+    {
+     "index": 15,
+     "target": "0x1191e8"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.xbgr8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x336970",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x119510"
+    },
+    {
+     "index": 1,
+     "target": "0x119554"
+    },
+    {
+     "index": 2,
+     "target": "0x1195a0"
+    },
+    {
+     "index": 3,
+     "target": "0x119604"
+    },
+    {
+     "index": 4,
+     "target": "0x11966c"
+    },
+    {
+     "index": 5,
+     "target": "0x11966c"
+    },
+    {
+     "index": 6,
+     "target": "0x11966c"
+    },
+    {
+     "index": 7,
+     "target": "0x11966c"
+    },
+    {
+     "index": 8,
+     "target": "0x1198c4"
+    },
+    {
+     "index": 9,
+     "target": "0x119980"
+    },
+    {
+     "index": 10,
+     "target": "0x119a40"
+    },
+    {
+     "index": 11,
+     "target": "0x119b50"
+    },
+    {
+     "index": 12,
+     "target": "0x119c74"
+    },
+    {
+     "index": 13,
+     "target": "0x119c74"
+    },
+    {
+     "index": 14,
+     "target": "0x119c74"
+    },
+    {
+     "index": 15,
+     "target": "0x119c74"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.la8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x336a70",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x11a850"
+    },
+    {
+     "index": 1,
+     "target": "0x11a850"
+    },
+    {
+     "index": 2,
+     "target": "0x11a850"
+    },
+    {
+     "index": 3,
+     "target": "0x11a850"
+    },
+    {
+     "index": 4,
+     "target": "0x11a8c8"
+    },
+    {
+     "index": 5,
+     "target": "0x11a8c8"
+    },
+    {
+     "index": 6,
+     "target": "0x11a8c8"
+    },
+    {
+     "index": 7,
+     "target": "0x11a8c8"
+    },
+    {
+     "index": 8,
+     "target": "0x11ab30"
+    },
+    {
+     "index": 9,
+     "target": "0x11ab30"
+    },
+    {
+     "index": 10,
+     "target": "0x11ab30"
+    },
+    {
+     "index": 11,
+     "target": "0x11ab30"
+    },
+    {
+     "index": 12,
+     "target": "0x11acc8"
+    },
+    {
+     "index": 13,
+     "target": "0x11acc8"
+    },
+    {
+     "index": 14,
+     "target": "0x11acc8"
+    },
+    {
+     "index": 15,
+     "target": "0x11acc8"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.lx8",
+   "kind": "pointer",
+   "image": "QuartzCore",
+   "offset": "0x336af0",
+   "slots": [
+    {
+     "index": 0,
+     "target": "0x11b074"
+    },
+    {
+     "index": 1,
+     "target": "0x11b074"
+    },
+    {
+     "index": 2,
+     "target": "0x11b074"
+    },
+    {
+     "index": 3,
+     "target": "0x11b074"
+    },
+    {
+     "index": 4,
+     "target": "0x11b0e4"
+    },
+    {
+     "index": 5,
+     "target": "0x11b0e4"
+    },
+    {
+     "index": 6,
+     "target": "0x11b0e4"
+    },
+    {
+     "index": 7,
+     "target": "0x11b0e4"
+    },
+    {
+     "index": 8,
+     "target": "0x11b34c"
+    },
+    {
+     "index": 9,
+     "target": "0x11b34c"
+    },
+    {
+     "index": 10,
+     "target": "0x11b34c"
+    },
+    {
+     "index": 11,
+     "target": "0x11b34c"
+    },
+    {
+     "index": 12,
+     "target": "0x11b490"
+    },
+    {
+     "index": 13,
+     "target": "0x11b490"
+    },
+    {
+     "index": 14,
+     "target": "0x11b490"
+    },
+    {
+     "index": 15,
+     "target": "0x11b490"
+    }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
   }
  ],
  "code": [

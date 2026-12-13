@@ -1,0 +1,239 @@
+/* sharp-1x: minified image samples are an area average, not one texel.
+ *
+ * MEASURED (Settings at app scale 3): the software renderer composites the apps' 3x layer contents into the
+ * 1x framebuffer with one texel per pixel (nearest, or bilinear at an exact texel centre), so the presented frame equals the
+ * centre pixel of each 3x3 block of a native 3x render (mean difference 0.3 levels): text, glyphs and icons alias.
+ * CA::OGL::SWContext::draw_elements takes its span sampler from a table of 29 texture formats x 16 variants (affine 1,
+ * clamp 2, tile 4, linear 8). For the 8-bit formats this replaces each entry: a span that steps 1.5 texels or more per pixel
+ * is sampled k x k times (k = the step, 2..4) through QuartzCore's own nearest sampler of the same format, clamped, and
+ * averaged in linear light on premultiplied pixels; any other span runs the genuine function unchanged. At app scale 3 the
+ * 9 samples are exactly the pixel's 3x3 block. Shapes, borders and shadows are already coverage anti-aliased by CA.
+ * A sampler sees only its own row's step, so the taps down a pixel assume the same scale on both axes: contents stretched
+ * unevenly are filtered by their horizontal step.
+ * The table is pinned entry by entry; any mismatch leaves QuartzCore unchanged (one log line). */
+#ifndef FROSTLINE_SW_MINIFY_H
+#define FROSTLINE_SW_MINIFY_H
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
+#define CVMIN_CHUNK 128   /* pixels filtered per pass: CVMIN_TAPS * CVMIN_CHUNK words on the raster thread's stack */
+#define CVMIN_TAPS 16
+
+/* (sampler data, pixel count, output words, extra): the signature of CA::OGL::SW::image_sampler */
+typedef void (*cvmin_fn)(void *, uint32_t, uint32_t *, uint32_t);
+
+static uint16_t cvmin_linear[256];          /* sRGB byte -> linear, 0..65535 */
+static uint8_t cvmin_srgb[65536];           /* linear 0..65535 -> sRGB byte */
+static uint16_t cvmin_premul[256][256];     /* [alpha][premultiplied sRGB byte] -> premultiplied linear, 0..65535 */
+
+static double cvmin_decode(double s) { return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4); }
+
+/* once, before the first span */
+static inline void cvmin_tables(void) {
+    if (cvmin_linear[255]) return;
+    for (int i = 0; i < 65536; i++) {
+        double l = i / 65535.0, s = l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - 0.055;
+        cvmin_srgb[i] = (uint8_t)(s * 255 + 0.5);
+    }
+    for (int a = 1; a < 256; a++)
+        for (int c = 0; c <= a; c++) cvmin_premul[a][c] = (uint16_t)(cvmin_decode(c / (double)a) * (a / 255.0) * 65535 + 0.5);
+    for (int i = 255; i >= 0; i--) cvmin_linear[i] = (uint16_t)(cvmin_decode(i / 255.0) * 65535 + 0.5);
+}
+
+/* the four bytes averaged as they are: for words whose colour exceeds their alpha (additive contents), which have no
+ * straight colour to linearise */
+static inline uint32_t cvmin_bytes(const uint32_t *taps, unsigned n, unsigned x) {
+    uint32_t out = 0;
+    for (int c = 0; c < 32; c += 8) {
+        uint32_t sum = n / 2;
+        for (unsigned k = 0; k < n; k++) sum += (taps[k * CVMIN_CHUNK + x] >> c) & 255;
+        out |= (sum / n) << c;
+    }
+    return out;
+}
+
+/* one pixel from its n taps (tap k at taps[k * CVMIN_CHUNK + x]): alpha is the mean, colour the alpha-weighted linear mean */
+static inline uint32_t cvmin_pixel(const uint32_t *taps, unsigned n, unsigned x) {
+    uint32_t first = taps[x], differ = 0;
+    for (unsigned k = 1; k < n; k++) differ |= taps[k * CVMIN_CHUNK + x] ^ first;
+    if (!differ) return first;   /* flat: keep the exact bytes */
+    uint32_t sum[3] = {0, 0, 0}, alpha = 0;
+    for (unsigned k = 0; k < n; k++) {
+        uint32_t v = taps[k * CVMIN_CHUNK + x], a = v >> 24;
+        if ((v & 255) > a || ((v >> 8) & 255) > a || ((v >> 16) & 255) > a) return cvmin_bytes(taps, n, x);
+        if (a == 255) for (int c = 0; c < 3; c++) sum[c] += cvmin_linear[(v >> (8 * c)) & 255];
+        else if (a) for (int c = 0; c < 3; c++) sum[c] += cvmin_premul[a][(v >> (8 * c)) & 255];
+        alpha += a;
+    }
+    if (!alpha) return 0;
+    uint32_t a = (alpha + n / 2) / n, out = a << 24;
+    for (int c = 0; c < 3; c++) {
+        uint32_t u = alpha == 255 * n ? (sum[c] + n / 2) / n : (uint32_t)(((uint64_t)sum[c] * 255 + alpha / 2) / alpha);
+        uint32_t s = cvmin_srgb[u > 65535 ? 65535 : u];
+        out |= (alpha == 255 * n ? s : (s * a + 127) / 255) << (8 * c);
+    }
+    return out;
+}
+
+static inline void cvmin_average(const uint32_t *taps, unsigned n, uint32_t count, uint32_t *out) {
+    uint32_t x = 0;
+#ifdef __ARM_NEON
+    for (; x + 4 <= count; x += 4) {   /* four flat pixels at once: most of a text layer's box */
+        uint32x4_t first = vld1q_u32(taps + x), differ = vdupq_n_u32(0);
+        for (unsigned k = 1; k < n; k++) differ = vorrq_u32(differ, veorq_u32(vld1q_u32(taps + k * CVMIN_CHUNK + x), first));
+        if (!vmaxvq_u32(differ)) vst1q_u32(out + x, first);
+        else for (unsigned i = x; i < x + 4; i++) out[i] = cvmin_pixel(taps, n, i);
+    }
+#endif
+    for (; x < count; x++) out[x] = cvmin_pixel(taps, n, x);
+}
+
+/* CA::OGL::SW::SamplerData: s, ds, t, dt in 16.16 texels */
+enum { CVMIN_S = 0x34, CVMIN_DS = 0x38, CVMIN_T = 0x3c, CVMIN_DT = 0x40 };
+
+/* taps per axis for a span that steps (ds, dt) texels per pixel: the step's length rounded, at most 4; under 2 (below
+ * 1.5 texels) the genuine sampler runs */
+static inline unsigned cvmin_taps(int32_t ds, int32_t dt) {
+    double k = sqrt((double)ds * ds + (double)dt * dt) / 65536 + 0.5;
+    return k > 4 ? 4 : (unsigned)k;
+}
+
+/* one span through row[idx], the genuine functions of one format indexed by variant */
+static inline void cvmin_span(const cvmin_fn *row, unsigned idx, void *data, uint32_t n, uint32_t *out, uint32_t extra) {
+    unsigned char *d = data;
+    int32_t ds, dt = 0;
+    memcpy(&ds, d + CVMIN_DS, 4);
+    if (idx & 5) memcpy(&dt, d + CVMIN_DT, 4);   /* affine or tiled: t steps along the span */
+    unsigned k = cvmin_taps(ds, dt);
+    if (k < 2) { row[idx](data, n, out, extra); return; }
+    cvmin_fn nearest = row[(idx & 7u) | 2u];   /* not linear, clamped: a tap past the edge repeats the edge texel */
+    uint32_t s0, t0, taps[CVMIN_TAPS * CVMIN_CHUNK];
+    memcpy(&s0, d + CVMIN_S, 4);
+    memcpy(&t0, d + CVMIN_T, 4);
+    for (uint32_t done = 0; done < n; done += CVMIN_CHUNK) {
+        uint32_t c = n - done < CVMIN_CHUNK ? n - done : CVMIN_CHUNK;
+        for (unsigned j = 0; j < k; j++)
+            for (unsigned i = 0; i < k; i++) {
+                /* the tap's offset inside the pixel's footprint: (ds, dt) along the span, (-dt, ds) down it */
+                int64_t u = 2 * (int64_t)i + 1 - k, v = 2 * (int64_t)j + 1 - k;
+                uint32_t s = s0 + done * (uint32_t)ds + (uint32_t)((u * ds - v * dt) / (int64_t)(2 * k));
+                uint32_t t = t0 + done * (uint32_t)dt + (uint32_t)((u * dt + v * ds) / (int64_t)(2 * k));
+                memcpy(d + CVMIN_S, &s, 4);
+                memcpy(d + CVMIN_T, &t, 4);
+                nearest(data, c, taps + (j * k + i) * CVMIN_CHUNK, extra);
+            }
+        cvmin_average(taps, k * k, c, out + done);
+    }
+    memcpy(d + CVMIN_S, &s0, 4);
+    memcpy(d + CVMIN_T, &t0, 4);
+}
+/* The sampler table (CA::OGL::SWContext::draw_elements, 29 formats x 16 variants) per QuartzCore LC_UUID:
+ * canon/stack/runtimes/<runtime>.json patch anchor quartzcore.swcontext.sampler-table. */
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* quartzcore.swcontext.sampler-table: SWContext span sampler table (29 formats x 16 variants) in QuartzCore.framework/QuartzCore */
+enum { fl_anchor_cvmin_table_23F77 = 0x336170 };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_cvmin_table[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x336170, 0, {0}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
+/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*), one row of 16 samplers per 8-bit format */
+DH_CACHE_POINTERS("sw-minify.argb8-host", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 1*128, 0x3361f0, "0=0x10ff74,1=0x10ffb0,2=0x10fff4,3=0x110050,4=0x1100b0,5=0x1100b0,6=0x1100b0,7=0x1100b0,8=0x110300,9=0x1103ac,10=0x11045c,11=0x11055c,12=0x110670,13=0x110670,14=0x110670,15=0x110670");
+DH_CACHE_POINTERS("sw-minify.xrgb8-host", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 3*128, 0x3362f0, "0=0x111084,1=0x1110c4,2=0x11110c,3=0x11116c,4=0x1111d0,5=0x1111d0,6=0x1111d0,7=0x1111d0,8=0x111424,9=0x1114d8,10=0x111590,11=0x111698,12=0x1117b4,13=0x1117b4,14=0x1117b4,15=0x1117b4");
+DH_CACHE_POINTERS("sw-minify.a8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 9*128, 0x3365f0, "0=0x114d58,1=0x114d98,2=0x114de0,3=0x114e40,4=0x114ea4,5=0x114ea4,6=0x114ea4,7=0x114ea4,8=0x1150f8,9=0x1151c8,10=0x11529c,11=0x1153bc,12=0x1154f0,13=0x1154f0,14=0x1154f0,15=0x1154f0");
+DH_CACHE_POINTERS("sw-minify.l8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 10*128, 0x336670, "0=0x115828,1=0x115870,2=0x1158c0,3=0x115928,4=0x115994,5=0x115994,6=0x115994,7=0x115994,8=0x115bf8,9=0x115ccc,10=0x115da4,11=0x115ec8,12=0x116000,13=0x116000,14=0x116000,15=0x116000");
+DH_CACHE_POINTERS("sw-minify.rgba8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 11*128, 0x3366f0, "0=0x116344,1=0x116388,2=0x1163d4,3=0x116438,4=0x1164a0,5=0x1164a0,6=0x1164a0,7=0x1164a0,8=0x1166f8,9=0x1167cc,10=0x1168a4,11=0x1169cc,12=0x116b08,13=0x116b08,14=0x116b08,15=0x116b08");
+DH_CACHE_POINTERS("sw-minify.rgbx8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 12*128, 0x336770, "0=0x116e40,1=0x116e88,2=0x116ed8,3=0x116f40,4=0x116fac,5=0x116fac,6=0x116fac,7=0x116fac,8=0x117208,9=0x1172cc,10=0x117394,11=0x1174ac,12=0x1175d8,13=0x1175d8,14=0x1175d8,15=0x1175d8");
+DH_CACHE_POINTERS("sw-minify.abgr8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 15*128, 0x3368f0, "0=0x118a78,1=0x118ab8,2=0x118b00,3=0x118b60,4=0x118bc4,5=0x118bc4,6=0x118bc4,7=0x118bc4,8=0x118e18,9=0x118edc,10=0x118fa4,11=0x1190bc,12=0x1191e8,13=0x1191e8,14=0x1191e8,15=0x1191e8");
+DH_CACHE_POINTERS("sw-minify.xbgr8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 16*128, 0x336970, "0=0x119510,1=0x119554,2=0x1195a0,3=0x119604,4=0x11966c,5=0x11966c,6=0x11966c,7=0x11966c,8=0x1198c4,9=0x119980,10=0x119a40,11=0x119b50,12=0x119c74,13=0x119c74,14=0x119c74,15=0x119c74");
+DH_CACHE_POINTERS("sw-minify.la8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 18*128, 0x336a70, "0=0x11a850,1=0x11a850,2=0x11a850,3=0x11a850,4=0x11a8c8,5=0x11a8c8,6=0x11a8c8,7=0x11a8c8,8=0x11ab30,9=0x11ab30,10=0x11ab30,11=0x11ab30,12=0x11acc8,13=0x11acc8,14=0x11acc8,15=0x11acc8");
+DH_CACHE_POINTERS("sw-minify.lx8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 19*128, 0x336af0, "0=0x11b074,1=0x11b074,2=0x11b074,3=0x11b074,4=0x11b0e4,5=0x11b0e4,6=0x11b0e4,7=0x11b0e4,8=0x11b34c,9=0x11b34c,10=0x11b34c,11=0x11b34c,12=0x11b490,13=0x11b490,14=0x11b490,15=0x11b490");
+enum { CVMIN_ROWS = 10, CVMIN_FORMATS = 29 };
+static const uint8_t cvmin_format[CVMIN_ROWS] = {1,3,9,10,11,12,15,16,18,19};   /* ARGB8_Host XRGB8_Host A8 L8 RGBA8 RGBX8 ABGR8 XBGR8 LA8 LX8 */
+static const uint32_t cvmin_target[CVMIN_ROWS][16] = {   /* 23F77 image offsets, checked before the swap */
+    {0x10ff74,0x10ffb0,0x10fff4,0x110050,0x1100b0,0x1100b0,0x1100b0,0x1100b0,0x110300,0x1103ac,0x11045c,0x11055c,0x110670,0x110670,0x110670,0x110670},
+    {0x111084,0x1110c4,0x11110c,0x11116c,0x1111d0,0x1111d0,0x1111d0,0x1111d0,0x111424,0x1114d8,0x111590,0x111698,0x1117b4,0x1117b4,0x1117b4,0x1117b4},
+    {0x114d58,0x114d98,0x114de0,0x114e40,0x114ea4,0x114ea4,0x114ea4,0x114ea4,0x1150f8,0x1151c8,0x11529c,0x1153bc,0x1154f0,0x1154f0,0x1154f0,0x1154f0},
+    {0x115828,0x115870,0x1158c0,0x115928,0x115994,0x115994,0x115994,0x115994,0x115bf8,0x115ccc,0x115da4,0x115ec8,0x116000,0x116000,0x116000,0x116000},
+    {0x116344,0x116388,0x1163d4,0x116438,0x1164a0,0x1164a0,0x1164a0,0x1164a0,0x1166f8,0x1167cc,0x1168a4,0x1169cc,0x116b08,0x116b08,0x116b08,0x116b08},
+    {0x116e40,0x116e88,0x116ed8,0x116f40,0x116fac,0x116fac,0x116fac,0x116fac,0x117208,0x1172cc,0x117394,0x1174ac,0x1175d8,0x1175d8,0x1175d8,0x1175d8},
+    {0x118a78,0x118ab8,0x118b00,0x118b60,0x118bc4,0x118bc4,0x118bc4,0x118bc4,0x118e18,0x118edc,0x118fa4,0x1190bc,0x1191e8,0x1191e8,0x1191e8,0x1191e8},
+    {0x119510,0x119554,0x1195a0,0x119604,0x11966c,0x11966c,0x11966c,0x11966c,0x1198c4,0x119980,0x119a40,0x119b50,0x119c74,0x119c74,0x119c74,0x119c74},
+    {0x11a850,0x11a850,0x11a850,0x11a850,0x11a8c8,0x11a8c8,0x11a8c8,0x11a8c8,0x11ab30,0x11ab30,0x11ab30,0x11ab30,0x11acc8,0x11acc8,0x11acc8,0x11acc8},
+    {0x11b074,0x11b074,0x11b074,0x11b074,0x11b0e4,0x11b0e4,0x11b0e4,0x11b0e4,0x11b34c,0x11b34c,0x11b34c,0x11b34c,0x11b490,0x11b490,0x11b490,0x11b490},
+};
+static cvmin_fn cvmin_orig[CVMIN_ROWS][16];
+#define CVMIN_F(r, i) static void cvmin_##r##_##i(void *d, uint32_t n, uint32_t *o, uint32_t x) { cvmin_span(cvmin_orig[r], i, d, n, o, x); }
+#define CVMIN_ROW(r) CVMIN_F(r, 0) CVMIN_F(r, 1) CVMIN_F(r, 2) CVMIN_F(r, 3) CVMIN_F(r, 4) CVMIN_F(r, 5) CVMIN_F(r, 6) CVMIN_F(r, 7) CVMIN_F(r, 8) CVMIN_F(r, 9) CVMIN_F(r, 10) CVMIN_F(r, 11) CVMIN_F(r, 12) CVMIN_F(r, 13) CVMIN_F(r, 14) CVMIN_F(r, 15)
+#define CVMIN_PTRS(r) {cvmin_##r##_0, cvmin_##r##_1, cvmin_##r##_2, cvmin_##r##_3, cvmin_##r##_4, cvmin_##r##_5, cvmin_##r##_6, cvmin_##r##_7, cvmin_##r##_8, cvmin_##r##_9, cvmin_##r##_10, cvmin_##r##_11, cvmin_##r##_12, cvmin_##r##_13, cvmin_##r##_14, cvmin_##r##_15}
+CVMIN_ROW(0) CVMIN_ROW(1) CVMIN_ROW(2) CVMIN_ROW(3) CVMIN_ROW(4) CVMIN_ROW(5) CVMIN_ROW(6) CVMIN_ROW(7) CVMIN_ROW(8) CVMIN_ROW(9)
+static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1), CVMIN_PTRS(2), CVMIN_PTRS(3), CVMIN_PTRS(4), CVMIN_PTRS(5), CVMIN_PTRS(6), CVMIN_PTRS(7), CVMIN_PTRS(8), CVMIN_PTRS(9)};
+static int cvmin_install(const void *qcBase) {
+    struct dh_img qc;
+    if (dh_img_for(&qc, qcBase)) { fprintf(stderr, "frostline-sw-minify refused: %s\n", qc.why); return EPROTO; }
+    const fl_anchor_row *at = FL_ANCHOR(cvmin_table, qcBase);
+    if (!at) { fprintf(stderr, "frostline-sw-minify refused: no sampler table anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
+    uintptr_t b = (uintptr_t)qcBase, *t = (uintptr_t *)dh_img_addr(&qc, at->offset, CVMIN_FORMATS * 16 * sizeof(uintptr_t));
+    if (!t) { fprintf(stderr, "frostline-sw-minify refused: table +0x%x not in a loaded segment\n", at->offset); return EPROTO; }
+    for (int r = 0; r < CVMIN_ROWS; r++)
+        for (int i = 0; i < 16; i++) {
+            uintptr_t got = t[cvmin_format[r] * 16 + i];
+            if (got != b + cvmin_target[r][i]) {
+                fprintf(stderr, "frostline-sw-minify refused: format %u variant %d holds %lx\n", cvmin_format[r], i, (unsigned long)(got - b));
+                return EPROTO;
+            }
+        }
+    cvmin_tables();
+    size_t page = getpagesize();
+    uintptr_t lo = (uintptr_t)t & ~(uintptr_t)(page - 1), hi = ((uintptr_t)(t + CVMIN_FORMATS * 16) + page - 1) & ~(uintptr_t)(page - 1);
+    if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE)) return errno;
+    for (int r = 0; r < CVMIN_ROWS; r++)
+        for (int i = 0; i < 16; i++) {
+            cvmin_orig[r][i] = (cvmin_fn)t[cvmin_format[r] * 16 + i];
+            t[cvmin_format[r] * 16 + i] = (uintptr_t)cvmin_wrap[r][i];
+        }
+    if (mprotect((void *)lo, hi - lo, PROT_READ)) return errno;
+    fprintf(stderr, "MEASURED frostline-sw-minify installed (minified 8-bit samples are area averages in linear light) provider=%d\n", getpid());
+    return 0;
+}
+#endif

@@ -65,6 +65,7 @@ B8 = {
     'ls_register_application': dict(offset=0x17c7cc, words=[]),
     'ls_register_bundle_url': dict(offset=0x127918, words=[]),
     'cvia_table': dict(offset=0x337058, words=[]),
+    'cvmin_table': dict(offset=0x336170, words=[]),
     'cvia_kernel_add': dict(offset=0x10a48c, words=[]),
     'cvia_kernel_subs': dict(offset=0x10a520, words=[]),
     'cvia_kernel_plusd': dict(offset=0x10ab8c, words=[]),
@@ -75,10 +76,10 @@ B8['frl_bw_resume']['uuid'] = B8['frl_poll_path']['uuid'] = B8['frl_doobs']['uui
 B8['uis_listener_port']['uuid'] = bytes.fromhex('ff603b08461e35c482e63ad8e5d12848')                  # libxpc.dylib
 for n in ('ls_register_application', 'ls_register_bundle_url'):
     B8[n]['uuid'] = bytes.fromhex('27d2320d91df3974a815fbee4375327a')                              # CoreServices
-for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvhid_abf'):
+for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf'):
     B8[n]['uuid'] = bytes.fromhex('8be360dff68a37c799eeddaf3da9a99f')                              # QuartzCore
 # Compile-time constants DH_CACHE_* asserts against (dh_cache_pins/23F77.json lists the same literals).
-B8_CONSTS = {'cvia_table': 0x337058, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04}
+B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04}
 
 
 def descriptors():

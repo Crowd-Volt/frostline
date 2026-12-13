@@ -587,6 +587,16 @@
     "digest": "def94fe5ce3221978ab66c061b118eac480ae2aab7ed45188a37ad595855b606"
    }
   },
+  "runtime/arm-genuine-ca/sw_minify.h": {
+   "offset": {
+    "count": 20,
+    "digest": "f5847558f2ba406456afeb9eb396663b57979f9fe45071e0a99f130d0bd49409"
+   },
+   "version": {
+    "count": 1,
+    "digest": "1d1adfcad80f64dc529b108f2a87bf05f9f1010181850ba6b2560477298b5dca"
+   }
+  },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {
    "offset": {
     "count": 13,

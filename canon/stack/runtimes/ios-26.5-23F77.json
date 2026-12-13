@@ -556,6 +556,23 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.sampler-table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "SWContext span sampler table (29 formats x 16 variants)",
+      "kind": "image_offset",
+      "offset_hint": 3367280,
+      "offset_hint_hex": "0x336170",
+      "site_type": "data",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "note": "Sampler table draw_elements indexes by format and variant (sw_minify.h).",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_minify.h",
+        "name": "cvmin_table",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.updater.add-background-filters",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "CA::Render::Updater::add_background_filters_",
