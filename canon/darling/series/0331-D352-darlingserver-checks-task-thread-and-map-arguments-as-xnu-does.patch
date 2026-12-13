@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 14:14:13 +0000
+Subject: [PATCH] fix(darlingserver): check task, thread and map arguments as
+ XNU does (D352)
+
+XNU's VM, task_info and thread routines start by refusing a null object with KERN_INVALID_ARGUMENT
+(mach_vm_msync with KERN_INVALID_TASK). The MIG
+conversion of a port of another kind (a host, thread or name port where a task is due, or MACH_PORT_NULL as the source
+of a remap) gives that null object. Darling's replacement bodies of mach_vm_region(_recurse), mach_vm_protect,
+mach_vm_msync, mach_vm_allocate_kernel, mach_vm_remap_external, task_info, thread_info, thread_get_state,
+thread_set_state and thread_terminate dropped the test; they now refuse it first again, and task_info_from_user returns
+before calling task_info. vm_map_deallocate takes VM_MAP_NULL as a no-op, as XNU's does (task_deallocate and
+thread_deallocate already do): the MIG stub releases the refused null map.
+---
+ .../darlingserver/duct-tape/src/memory.c      | 28 +++++++++++++++++++
+ .../darlingserver/duct-tape/src/task.c        |  9 ++++++
+ .../darlingserver/duct-tape/src/thread.c      | 16 +++++++++++
+ 3 files changed, 53 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index a93984d..a292a49 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -697,6 +697,10 @@ void vm_map_reference(vm_map_t map) {
+ };
+ 
+ void vm_map_deallocate(vm_map_t map) {
++	/* Darling D352: VM_MAP_NULL is a no-op, as in XNU: a MIG stub releases the null map a routine refused. */
++	if (map == VM_MAP_NULL) {
++		return;
++	}
+ 	os_ref_release_live(&map->map_refcnt);
+ };
+ 
+@@ -1346,6 +1350,10 @@ kern_return_t vm_map_remove(vm_map_t map, vm_map_offset_t start, vm_map_offset_t
+ };
+ 
+ kern_return_t mach_vm_allocate_kernel(vm_map_t map, mach_vm_offset_t* addr, mach_vm_size_t size, int flags, vm_tag_t tag) {
++	/* Darling D352: XNU refuses a null map first, as a port of another kind converts to NULL. */
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	if (map == kernel_map) {
+ 		vm_offset_t tmp;
+ 		kern_return_t kr = kernel_memory_allocate(map, &tmp, size, VM_MAP_PAGE_MASK(map), flags, tag);
+@@ -2416,6 +2424,10 @@ static kern_return_t dtape_vm_map_external_impl(vm_map_t target_map, mach_vm_off
+ };
+ 
+ kern_return_t mach_vm_msync(vm_map_t map, mach_vm_offset_t address, mach_vm_size_t size, vm_sync_t sync_flags) {
++	/* Darling D352: XNU refuses a null map first, here with KERN_INVALID_TASK, as a port of another kind converts to NULL. */
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_TASK;
++	}
+ 	int linux_flags = 0;
+ 
+ 	// TODO: give the Linux bits names/macros
+@@ -2452,6 +2464,10 @@ kern_return_t mach_vm_page_range_query(vm_map_t map, mach_vm_offset_t address, m
+ };
+ 
+ kern_return_t mach_vm_protect(vm_map_t map, mach_vm_offset_t start, mach_vm_size_t size, boolean_t set_maximum, vm_prot_t new_protection) {
++	/* Darling D352: XNU refuses a null map first, as a port of another kind converts to NULL. */
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	// we ignore `set_maximum`
+ 
+ 	int prot = 0;
+@@ -2489,6 +2505,10 @@ kern_return_t mach_vm_read_list(vm_map_t map, mach_vm_read_entry_t data_list, na
+ };
+ 
+ kern_return_t mach_vm_region(vm_map_t map, mach_vm_offset_t* address, mach_vm_size_t* size, vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t* count, mach_port_t* object_name) {
++	/* Darling D352: XNU refuses a null map first, as a port of another kind converts to NULL. */
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	switch (flavor) {
+ 		case VM_REGION_BASIC_INFO:
+ 		case VM_REGION_BASIC_INFO_64: {
+@@ -2584,6 +2604,10 @@ region_info_out:
+ };
+ 
+ kern_return_t mach_vm_region_recurse(vm_map_t map, mach_vm_address_t* address, mach_vm_size_t* size, uint32_t* depth, vm_region_recurse_info_t info, mach_msg_type_number_t* infoCnt) {
++	/* Darling D352: XNU refuses a null map first, as a port of another kind converts to NULL. */
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	kern_return_t kr = KERN_FAILURE;
+ 	dtape_memory_region_info_t region_info;
+ 
+@@ -2845,6 +2869,10 @@ out:
+ };
+ 
+ kern_return_t mach_vm_remap_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t src_map, mach_vm_offset_t memory_address, boolean_t copy, vm_prot_t* cur_protection, vm_prot_t* max_protection, vm_inherit_t inheritance) {
++	/* Darling D352: XNU refuses null maps first, as a port of another kind converts to NULL. */
++	if (target_map == VM_MAP_NULL || src_map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	kern_return_t kr = KERN_SUCCESS;
+ 	vm_map_copy_t mem_copy = NULL;
+ 	vm_map_address_t addr = 0;
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 6e460a5..14e4916 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -336,6 +336,10 @@ kern_return_t task_get_state(task_t  task, int flavor, thread_state_t state, mac
+ };
+ 
+ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_info_out, mach_msg_type_number_t* task_info_count) {
++	/* Darling D352: XNU refuses a null task first, as a port of another kind converts to NULL. */
++	if (xtask == TASK_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	dtape_task_t* task = dtape_task_for_xnu_task(xtask);
+ 
+ 	switch (flavor) {
+@@ -1247,6 +1251,11 @@ task_info_from_user(
+ 		task = convert_port_to_task_name(task_port);
+ 	}
+ 
++	/* Darling D352: XNU refuses a null task first, as a port of another kind converts to NULL. */
++	if (task == TASK_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
+ 	ret = task_info(task, flavor, task_info_out, task_info_count);
+ 
+ 	task_deallocate(task);
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 12fc731..8fa9008 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -972,6 +972,10 @@ wait_result_t thread_mark_wait_locked(thread_t thread, wait_interrupt_t interrup
+ };
+ 
+ kern_return_t thread_terminate(thread_t xthread) {
++	/* Darling D352: XNU refuses a null thread first, as a port of another kind converts to NULL. */
++	if (xthread == THREAD_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 	dtape_hooks->thread_terminate(thread->context);
+ 	return KERN_SUCCESS;
+@@ -1041,6 +1045,10 @@ thread_set_state(
+     thread_state_t          state,
+     mach_msg_type_number_t  state_count)
+ {
++	/* Darling D352: XNU refuses a null thread first, as a port of another kind converts to NULL. */
++	if (thread == THREAD_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	dtape_thread_t* dthread = dtape_thread_for_xnu_thread(thread);
+ 	dtape_task_t* dtask = dtape_task_for_thread(dthread);
+ 	dtape_thread_user_state_t* user_state = LIST_FIRST(&dthread->user_states);
+@@ -1337,6 +1345,10 @@ thread_get_state_internal(
+     mach_msg_type_number_t  *state_count,   /*IN/OUT*/
+     boolean_t               to_user)
+ {
++	/* Darling D352: XNU refuses a null thread first, as a port of another kind converts to NULL. */
++	if (thread == THREAD_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	dtape_thread_t* dthread = dtape_thread_for_xnu_thread(thread);
+ 	dtape_task_t* dtask = dtape_task_for_thread(dthread);
+ 	dtape_thread_user_state_t* user_state = LIST_FIRST(&dthread->user_states);
+@@ -1745,6 +1757,10 @@ kern_return_t thread_depress_abort_from_user(thread_t thread) {
+ };
+ 
+ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_t thread_info_out, mach_msg_type_number_t* thread_info_count) {
++	/* Darling D352: XNU refuses a null thread first, as a port of another kind converts to NULL. */
++	if (xthread == THREAD_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 
+ 	switch (flavor) {
+-- 
+2.43.0
+

@@ -53,6 +53,7 @@ probes=(
     run_sendmsg_name_test.sh
     run_posix_spawn_attrs_test.sh
     run_getattrlist_vol_sizes_test.sh
+    run_mig_object_guard_test.py
 )
 for probe in "${probes[@]}"; do
     case "$probe" in
