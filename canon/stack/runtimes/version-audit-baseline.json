@@ -621,6 +621,16 @@
     "digest": "cf3e288b02e7f8ea3d1d3df080bd0b21494dd8fe699a92207d5377650a43d3ab"
    }
   },
+  "runtime/arm-genuine-ca/sw_surface_clear.h": {
+   "offset": {
+    "count": 2,
+    "digest": "a0f7b5f57f7e2c0ee24ae598c461a4746485d6d298b6baf241a067cc8ccd3aa9"
+   },
+   "version": {
+    "count": 2,
+    "digest": "7c5a5c41b000a919c88448c74feb194b5ea10e5300fc000534e51ebc718ec623"
+   }
+  },
   "runtime/arm-getattrlist-support/getattrlist_support_control.c": {
    "offset": {
     "count": 8,

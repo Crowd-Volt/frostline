@@ -344,6 +344,15 @@
    "source": "arm-genuine-ca/sw_ignore_alpha.h"
   },
   {
+   "id": "sw-surface-clear.create-surface-slot",
+   "kind": "pointer-scan",
+   "image": "QuartzCore",
+   "offset": "0x343ba0",
+   "end": "0x343f00",
+   "target": "0x103d3c",
+   "source": "arm-genuine-ca/sw_surface_clear.h"
+  },
+  {
    "id": "demand.raster-slot",
    "kind": "text",
    "image": "QuartzCore",

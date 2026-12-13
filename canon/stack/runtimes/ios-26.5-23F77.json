@@ -710,6 +710,40 @@
         "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
         "name": "cvia_kernel_plusd"
       }
+    },
+    {
+      "id": "quartzcore.swcontext.vtable",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "vtable for CA::OGL::SWContext",
+      "symbol_mangled": "__ZTVN2CA3OGL9SWContextE",
+      "kind": "symbol_offset",
+      "site_type": "data",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 3423136,
+      "offset_hint_hex": "0x343ba0",
+      "note": "SWContext vtable; slot 91 holds create_surface_with_properties (sw_surface_clear.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+        "name": "cvsc_vtable",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.create-surface",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SWContext::create_surface_with_properties",
+      "symbol_mangled": "__ZN2CA3OGL9SWContext30create_surface_with_propertiesEiRKNS_6BoundsEjRKNS0_7Context17SurfacePropertiesEPK10__CFString",
+      "kind": "symbol_offset",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 1064252,
+      "offset_hint_hex": "0x103d3c",
+      "note": "The function the SWContext vtable slot must hold (sw_surface_clear.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+        "name": "cvsc_create_surface"
+      }
     }
   ],
   "audit": {

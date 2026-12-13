@@ -70,16 +70,21 @@ B8 = {
     'cvia_kernel_subs': dict(offset=0x10a520, words=[]),
     'cvia_kernel_plusd': dict(offset=0x10ab8c, words=[]),
     'cvhid_abf': dict(offset=0xe7ed8, words=[0xd10283ff, 0xa9046ffc, 0xa90567fa, 0xa9065ff8]),
+    # np1 r4 (after B8): SWContext vtable and the function its slot 91 holds (sw_surface_clear.h)
+    'cvsc_vtable': dict(offset=0x343ba0, words=[]),
+    'cvsc_create_surface': dict(offset=0x103d3c, words=[]),
 }
 B8['frl_bw_resume']['uuid'] = B8['frl_poll_path']['uuid'] = B8['frl_doobs']['uuid'] = B8['frl_site']['uuid']
 # MEASURED on the 23F77 RuntimeRoot (B8 did not key these by UUID; the rows now are):
 B8['uis_listener_port']['uuid'] = bytes.fromhex('ff603b08461e35c482e63ad8e5d12848')                  # libxpc.dylib
 for n in ('ls_register_application', 'ls_register_bundle_url'):
     B8[n]['uuid'] = bytes.fromhex('27d2320d91df3974a815fbee4375327a')                              # CoreServices
-for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf'):
+for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf',
+          'cvsc_vtable', 'cvsc_create_surface'):
     B8[n]['uuid'] = bytes.fromhex('8be360dff68a37c799eeddaf3da9a99f')                              # QuartzCore
 # Compile-time constants DH_CACHE_* asserts against (dh_cache_pins/23F77.json lists the same literals).
-B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04}
+B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04,
+             'cvsc_vtable': 0x343ba0}
 
 
 def descriptors():
