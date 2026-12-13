@@ -357,6 +357,7 @@ class Shard(unittest.TestCase):
         cache = json.loads((self.root / 'durations-cache.json').read_text())
         self.assertIn('test_many.A', cache['classes']['s'])
         self.assertIn('test_many', cache['suites']['s'])
+        self.assertGreaterEqual(cache['cpu']['s']['test_many'], 0.0)              # what the next run weighs its jobs by
 
     def test_a_long_class_without_class_fixtures_is_dealt_test_by_test(self):
         s = self.suite(test_two=TWO_LONG_CLASSES)
@@ -400,6 +401,19 @@ class Shard(unittest.TestCase):
         got = json.loads(rec.read_text())['suites']['s']
         self.assertEqual(sorted(got), ['script test_script.py', 'test_a', 'test_b'])
         self.assertTrue(all(v >= 0 for v in got.values()))
+
+    def test_each_file_records_the_cpu_it_used_beside_its_wall_time(self):
+        burn = 'import time, unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        end = time.process_time() + 0.4\n' \
+               '        while time.process_time() < end:\n            pass\n'
+        nap = 'import time, unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        time.sleep(0.4)\n'
+        s = self.suite(test_burn=burn, test_nap=nap)
+        rec = self.root / 'durations.json'
+        rc, out = self.run_check('--suite', s, '--record-durations', str(rec))
+        self.assertEqual(rc, 0, out)
+        got = json.loads(rec.read_text())
+        self.assertGreaterEqual(got['cpu']['s']['test_burn'], 0.35, got)
+        self.assertLess(got['cpu']['s']['test_nap'], 0.2, got)
+        self.assertGreaterEqual(got['suites']['s']['test_nap'], 0.35, got)
 
     def test_sigterm_during_parallel_jobs_leaves_nothing_behind(self):
         s = self.suite(**{'test_f%d' % i: RECORDING for i in range(4)})
@@ -804,6 +818,53 @@ class Planner(unittest.TestCase):
         self.assertAlmostEqual(m.stall, 0.0)
         self.assertEqual(m.samples, 2)
         self.assertIsNone(PC.CpuMeter(window=0.0, read=lambda: None).idle_share())
+
+    def test_a_job_counts_as_the_cpu_its_files_used_per_second_of_their_wall_time(self):
+        sr = self.runs({'waits': 40.0, 'works': 10.0, 'half': 10.0, 'new': 5.0})
+        sr.cpu = {'waits': 2.0, 'works': 12.0, 'half': 5.0}
+        self.assertEqual(PC.cpu_share(sr, ['works']), 1.0)                       # more CPU than wall (children): one CPU
+        self.assertEqual(PC.cpu_share(sr, ['waits']), PC.SHARE_MIN)               # a sleeper counts at least SHARE_MIN
+        self.assertAlmostEqual(PC.cpu_share(sr, ['half']), 0.5)
+        self.assertAlmostEqual(PC.cpu_share(sr, ['half@1/3']), 0.5)               # a part, by its whole file
+        self.assertEqual(PC.cpu_share(sr, ['half', 'waits']), PC.SHARE_MIN)        # 7 CPU s over 50 s together
+        self.assertEqual(PC.cpu_share(sr, ['new']), 1.0)                          # no CPU record: one CPU, as before
+        self.assertEqual(PC.cpu_share(sr, ['half', 'new']), 1.0)
+        with mock.patch.object(PC, 'SPLIT_S', 0):
+            PC.plan_jobs([sr])
+        self.assertEqual({tuple(j.names): j.share for j in sr.jobs},
+                         {('waits',): PC.SHARE_MIN, ('works',): 1.0, ('half',): 0.5, ('new',): 1.0})
+
+    def admitted(self, shares, fair, idle=None):
+        """The most jobs of these shares run_pool ran at once with a fair share of FAIR processes and a box whose CPU meter reads IDLE."""
+        import threading
+        lock, now, most = threading.Lock(), [0], [0]
+        go = threading.Event()
+
+        def run_job(job):
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            go.wait(0.6)
+            with lock:
+                now[0] -= 1
+
+        class Run:
+            suite, lock, t0 = 's', threading.Lock(), None
+        jobs = []
+        for n, share in enumerate(shares):
+            job = PC.Job(Run(), n, 'units', [f'test_f{n}'], est=10.0 - n * 0.01)
+            job.share = share
+            jobs.append(job)
+        with mock.patch.object(PC, 'run_job', run_job), mock.patch.object(PC, 'worker_allowance', lambda own_slot=True: fair), \
+                mock.patch.object(PC.CpuMeter, 'idle_share', lambda self: idle), mock.patch.object(PC, 'fixed_workers', lambda environ=None: None):
+            PC.run_pool(jobs, False, lambda job: None)
+        return most[0]
+
+    def test_jobs_that_mostly_wait_run_beyond_the_share_up_to_the_extra_bound_and_cpu_bound_jobs_do_not(self):
+        self.assertEqual(self.admitted([1.0] * 8, fair=2), 2)                     # whole CPUs: the share, as before
+        self.assertEqual(self.admitted([0.25] * 8, fair=2), PC.extra_allowance(2))   # 4 x 0.25 = 1 CPU, but never past the bound
+        self.assertEqual(self.admitted([1.0, 1.0, 0.5, 0.5, 0.5], fair=3), 4)      # 1+1 by count, then 0.5 fits (2.5), the next would not
+        self.assertEqual(self.admitted([0.25] * 4, fair=1), 2)                    # fair 1: up to 2 processes
 
     def test_a_check_may_run_beyond_its_share_only_up_to_the_extra_factor_and_the_hard_cap(self):
         with mock.patch.object(PC, 'EXTRA_FACTOR', 2.0), mock.patch.object(PC, 'HARD_WORKERS', 16):

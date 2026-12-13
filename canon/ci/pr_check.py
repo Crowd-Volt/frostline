@@ -518,10 +518,12 @@ def run_units(result_path, names):
     tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
     made = {}
     seconds = {}                         # module -> seconds from the end of the module's previous test (its set-up counts)
+    cpu = {}                             # module -> CPU seconds over the same spans (this process and the children it waited for)
     classes = {}                         # module.Class -> the same, by class (how a split file's parts are balanced next time)
     parts = {}                           # module -> {'total': tests in the whole module, 'ran': [ids of this part]} for a `module@i/k` name
     per_test = {}                        # test id -> [wall seconds, CPU seconds (this process and the children it waited for)]
     clock = [None]
+    cpu_clock = [None]
 
     def ls():
         try:
@@ -535,6 +537,7 @@ def run_units(result_path, names):
             self._fl_t0 = (time.monotonic(), sum(os.times()[:4]))
             if clock[0] is None:
                 clock[0] = time.monotonic()
+                cpu_clock[0] = self._fl_t0[1]
             super().startTest(test)
 
         def stopTest(self, test):
@@ -546,6 +549,9 @@ def run_units(result_path, names):
                 per_test[test.id()] = [round(now - t0[0], 2), round(sum(os.times()[:4]) - t0[1], 2)]
             mod = type(test).__module__
             seconds[mod] = seconds.get(mod, 0.0) + now - (clock[0] or now)
+            spent = sum(os.times()[:4])
+            cpu[mod] = cpu.get(mod, 0.0) + spent - (spent if cpu_clock[0] is None else cpu_clock[0])
+            cpu_clock[0] = spent
             key = f'{mod}.{type(test).__name__}'
             classes[key] = round(classes.get(key, 0.0) + now - (clock[0] or now), 3)
             clock[0] = now
@@ -628,7 +634,7 @@ def run_units(result_path, names):
             not_rerunnable += 1                          # setUpClass, setUpModule, a module that does not import
     Path(result_path).write_text(json.dumps({'ran': res.testsRun, 'failed': failed, 'not_rerunnable': not_rerunnable,
                                              'skipped': [[test.id(), ' '.join(str(why).split())[:300]] for test, why in res.skipped],
-                                             'seconds': seconds, 'tests': per_test, 'classes': classes, 'parts': parts,
+                                             'seconds': seconds, 'cpu': cpu, 'tests': per_test, 'classes': classes, 'parts': parts,
                                              'made': {n: t for n, t in made.items() if os.path.lexists(os.path.join(tmp, n))}}))
     return 0 if res.wasSuccessful() else 1
 
@@ -698,6 +704,12 @@ EXTRA_FACTOR = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_FACTOR') or 2.0)  
 EXTRA_IDLE = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_IDLE') or 0.25)      # ...one more process at a time, while this share of the box's CPU time was idle
 EXTRA_STALL = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_STALL') or 0.10)    # ...and tasks waited for a CPU for less than this share of the time
 HARD_WORKERS = 16               # and never more than this many test processes
+# A job counts against the share by the CPU its files used per second of their wall time in the last runs (Job.share), not as a whole
+# CPU: MEASURED 2026-12-13 (11-22 durations run, 8-CPU runner) 2825 s of test wall used 1240 CPU s, and files using under a quarter of a
+# CPU (sleeps, sockets, waits on children) held 880 s of it, each in a whole worker's place while the box's CPUs went to others. A job
+# with no CPU record counts as a whole CPU (as before); a share below SHARE_MIN counts as SHARE_MIN; the processes stay at most
+# extra_allowance(fair), the bound the idle-box extras already had.
+SHARE_MIN = float(os.environ.get('FROSTLINE_PR_CHECK_SHARE_MIN') or 0.25)
 BYTES_PER_SECOND = 40000        # a file with no recorded duration is sized by its bytes over this (or the rate of those that have one)
 SCRIPT_GUESS_S = 5
 JOB_PARTS = 24                  # a job is about 1/24 of all the work, or one file when that file is longer
@@ -766,6 +778,21 @@ def run_seconds(runs):
     return files, classes, tests_
 
 
+def run_cpu(runs):
+    """{suite: {file: CPU seconds}} measured in this run (the test process and the children it waited for), the parts of a split
+    file added up. How much of its wall time a file spends on a CPU is what run_pool admits it by (Job.share)."""
+    got = {}
+    for sr in runs:
+        d = {}
+        for job in sr.jobs:
+            if job.res and job.kind == 'units':
+                for k, v in ((job.res.get('rec') or {}).get('cpu') or {}).items():
+                    d[k] = round(d.get(k, 0.0) + v, 2)
+        if d:
+            got[sr.suite] = d
+    return got
+
+
 def update_duration_cache(runs, path=None):
     """Keep what this run measured in the box's cache (pass or fail: a slow file is slow either way), so the next run sizes its jobs by
     today's code, not by the durations file of the last --record-durations. Best effort: a check never fails on its cache."""
@@ -778,7 +805,7 @@ def update_duration_cache(runs, path=None):
     except (OSError, ValueError):
         old = {}
     try:
-        for key, new in (('suites', files), ('classes', classes), ('tests', tests_)):
+        for key, new in (('suites', files), ('classes', classes), ('tests', tests_), ('cpu', run_cpu(runs))):
             got = old.get(key) if isinstance(old.get(key), dict) else {}
             for s, d in new.items():
                 got.setdefault(s, {}).update(d)
@@ -891,6 +918,7 @@ class SuiteRun:
         self.bad, self.ran, self.retries = [], 0, []
         self.lock = threading.Lock()
         self.done = None             # (failed, line, rerun_passed, leftovers) when the suite has finished
+        self.cpu = {}                # {file: CPU seconds} of the last runs (load_durations(key='cpu')): what plan_jobs weighs jobs by
 
 
 class Job:
@@ -900,6 +928,7 @@ class Job:
         self.tmp = None                  # made when the job starts: a short folder (short_tmp), whatever the run folder is
         self.res = None
         self.stopped = None              # set by run_pool: whether its pool has stopped (test_process)
+        self.share = 1.0                 # the CPUs it is counted as while it runs (plan_jobs: its files' recorded CPU per wall second)
 
 
 def prepare_suite(suite, env, work, only, durations):
@@ -959,11 +988,25 @@ def plan_jobs(runs):
             else:
                 bins.append([secs, [name], legacy, alone])
         for secs, names, legacy, _alone in bins:
-            sr.jobs.append(Job(sr, len(sr.jobs), 'units', sorted(names), est=secs, legacy=legacy))
+            job = Job(sr, len(sr.jobs), 'units', sorted(names), est=secs, legacy=legacy)
+            job.share = cpu_share(sr, names)
+            sr.jobs.append(job)
         for f in sr.scripts:
             legacy = sr.suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS
             sr.jobs.append(Job(sr, len(sr.jobs), 'script', script=f, est=sr.durations.get('script ' + f.name, SCRIPT_GUESS_S), legacy=legacy))
         sr.left = len(sr.jobs)
+
+
+def cpu_share(sr, names):
+    """The CPUs a job of these files (or file parts) is counted as: their recorded CPU seconds over their recorded wall seconds, between
+    SHARE_MIN and 1; 1 when any of them has no record of both."""
+    wall = cpu = 0.0
+    for name in {n.split('@')[0] for n in names}:
+        w, c = sr.durations.get(name), sr.cpu.get(name)
+        if not w or w <= 0 or c is None or c < 0:
+            return 1.0
+        wall, cpu = wall + w, cpu + c
+    return min(1.0, max(SHARE_MIN, cpu / wall)) if wall > 0 else 1.0
 
 
 def job_env(job):
@@ -1186,7 +1229,7 @@ def run_pool(jobs, own_slot, done):
     DONE(job) is called by the worker that ended the job. Files named in SERIAL_UNITS run alone, at the end."""
     pending = sorted(jobs, key=lambda j: (j.exclusive, -j.est))
     cv = threading.Condition()
-    state = {'running': 0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0, 'ended': 0}
+    state = {'running': 0, 'load': 0.0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0, 'ended': 0}
 
     def stopped() -> bool:
         with cv:
@@ -1213,11 +1256,14 @@ def run_pool(jobs, own_slot, done):
         fair = allowance()
         if r < fair:
             return True
-        if not fixed_workers() and r < extra_allowance(fair):
-            idle = meter.idle_share()
-            if idle is not None and idle > EXTRA_IDLE and (meter.stall is None or meter.stall < EXTRA_STALL) and meter.samples > extra_at[0]:
-                extra_at[0] = meter.samples
-                return True
+        if fixed_workers() or r >= extra_allowance(fair):
+            return False
+        if state['load'] + pending[0].share <= fair + 1e-9:   # the running jobs' CPU (Job.share) leaves room for this one's
+            return True
+        idle = meter.idle_share()      # or the box's CPU shows it has room: one more process for each fresh reading
+        if idle is not None and idle > EXTRA_IDLE and (meter.stall is None or meter.stall < EXTRA_STALL) and meter.samples > extra_at[0]:
+            extra_at[0] = meter.samples
+            return True
         return False
 
     def worker(idx):
@@ -1231,6 +1277,7 @@ def run_pool(jobs, own_slot, done):
                     cv.wait(0.5)
                 job = pending.pop(0)
                 state['running'] += 1
+                state['load'] += job.share
                 state['alone'] = job.exclusive
             sr = job.sr
             with sr.lock:
@@ -1242,6 +1289,7 @@ def run_pool(jobs, own_slot, done):
                 job.res = {'out': f'pr_check: job crashed: {type(e).__name__}: {e}', 'rc': 1, 'rec': None, 'seconds': 0, 'made': {}}
             with cv:
                 state['running'] -= 1
+                state['load'] -= job.share
                 state['alone'] = False
                 cv.notify_all()
             done(job)
@@ -1328,16 +1376,22 @@ def write_durations(runs, path):
         got_classes = json.loads(Path(path).read_text()).get('classes', {})
     except (OSError, ValueError, AttributeError):
         got_classes = {}
+    try:
+        got_cpu = json.loads(Path(path).read_text()).get('cpu', {})
+    except (OSError, ValueError, AttributeError):
+        got_cpu = {}
     files, classes, _tests = run_seconds(runs)
     for suite, d in files.items():
         got[suite] = dict(sorted(d.items()))
     for suite, d in classes.items():
         got_classes[suite] = dict(sorted(d.items()))
+    for suite, d in run_cpu(runs).items():
+        got_cpu[suite] = dict(sorted(d.items()))
     Path(path).write_text(json.dumps({'_doc': 'Seconds each test file (suites) and each TestCase class (classes) took in one full run of '
                                       'canon/ci/pr_check.py. pr_check.py cuts its jobs by these, and splits a long file into parts by its classes; '
                                       'a file without a record is sized by its bytes. The box\'s own cache of its last runs (DURATIONS_CACHE) is '
-                                      'read over this file. Rewrite: python3 canon/ci/pr_check.py --record-durations FILE',
-                                      'suites': got, 'classes': got_classes}, indent=1) + '\n')
+                                      'read over this file; cpu: the CPU seconds of each file in the same run. Rewrite: python3 canon/ci/pr_check.py --record-durations FILE',
+                                      'suites': got, 'classes': got_classes, 'cpu': got_cpu}, indent=1) + '\n')
 
 
 def print_profile(runs, top=30, dump=None):
@@ -1421,6 +1475,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
     reruns, left = [], []
     durations = load_durations()
     classes, per_test = load_durations(key='classes'), load_durations(key='tests')
+    cpu = load_durations(key='cpu')
     runs = []
     for n, s in enumerate(suites):
         sr, line = prepare_suite(s, env, Path(run_dir) / f's{n}', only.get(s) if isinstance(only, dict) else only, durations)
@@ -1428,6 +1483,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
             say(line)
             rc = 1
         else:
+            sr.cpu = cpu.get(s, {})
             runs.append(sr)
             parts = sr.work / 'parts.json'                   # what every part of a split file deals by: one copy, so all parts agree
             parts.write_text(json.dumps({'classes': classes.get(s, {}), 'tests': per_test.get(s, {})}))
