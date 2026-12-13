@@ -160,6 +160,10 @@ class Fallback(unittest.TestCase):
             server = Mock()
             server.__enter__ = lambda _self: server
             server.proc.pid = 2
+
+            def make_server(*_: object) -> Mock:
+                return server
+            make_server.__enter__ = SimpleNamespace(guest_guarded=True)   # the guarded start guest_server_patch puts on it
             state = dict(
                 args=SimpleNamespace(standby_claim=True, relaunch_requests=True, relaunch_keep_server=True,
                                      device_host=True, seconds=100, textinputui_input=None,
@@ -168,7 +172,7 @@ class Fallback(unittest.TestCase):
                 app_copy=root, receipt={'executable': 'Profile', 'bundle_id': 'profile'}, users=users,
                 standby_seed=seed, argv=['Profile'], env={}, integrity={'revoked': None}, bootstrap=None,
                 record={'launch': {'argv': ['Profile']}, 'launch_orientation': {'orientation': 1}}, save=Mock(),
-                seeded={'seed': b'owned'}, h=SimpleNamespace(Server=lambda *_: server, SERVER='darlingserver'),
+                seeded={'seed': b'owned'}, h=SimpleNamespace(Server=make_server, SERVER='darlingserver'),
                 build={'artifacts': {'darlingserver': {'path': '/fake/darlingserver'}}},
             )
             claim = {'body': {}, 'taken_wall': runner.time.time()}
@@ -278,7 +282,7 @@ with open(sys.argv[1], 'rb'):
         for name in ('System-x-v2.csstore', 'SystemDataOnly-System-x-v2.csstore'):
             (lsdb / name).write_bytes(b'system only')
             (kept / name).write_bytes(b'system + app')
-        pairs = runner.standby_lsd_store_stage(self.users.parent, lsdb, sorted(kept.iterdir()))
+        pairs = runner.lsd_store_stage(self.users.parent, lsdb, sorted(kept.iterdir()), '.claim-')
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system only'})
         return lsdb, pairs
 
@@ -298,7 +302,7 @@ with open(sys.argv[1], 'rb'):
         os.mkfifo(lsdb / '.claim-SystemDataOnly-System-x-v2.csstore')
         old_umask = os.umask(0o077)   # SEC-2525-delta T2: the 0660 comes from fchmod, not from the box's umask (002 here)
         try:
-            pairs = runner.standby_lsd_store_stage(self.users.parent, lsdb, sorted(kept.iterdir()))
+            pairs = runner.lsd_store_stage(self.users.parent, lsdb, sorted(kept.iterdir()), '.claim-')
         finally:
             os.umask(old_umask)
         self.assertEqual(outside.read_bytes(), b'canary')
@@ -311,7 +315,7 @@ with open(sys.argv[1], 'rb'):
         linked = self.users.parent / 'linked'
         linked.symlink_to(outside.parent)
         with self.assertRaises(OSError):
-            runner.standby_lsd_store_stage(self.users.parent, linked, sorted(kept.iterdir()))
+            runner.lsd_store_stage(self.users.parent, linked, sorted(kept.iterdir()), '.claim-')
         self.assertEqual(sorted(p.name for p in outside.parent.iterdir()), ['canary'])
 
     def test_the_claim_install_never_renames_through_a_swapped_store_folder(self):
