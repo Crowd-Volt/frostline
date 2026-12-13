@@ -1,5 +1,4 @@
 import builtins
-import io
 import json
 import tempfile
 import unittest
@@ -98,19 +97,34 @@ class ExportLimits(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), stat.S_IMODE((out/'sibling.json').stat().st_mode))
                 self.assertEqual([p.name for p in out.iterdir() if p.name.startswith('.motion-')], [])
 
-    def test_growing_export_cannot_exceed_copy_budget_or_replace_output(self):
+    def test_growing_export_is_copied_to_its_size_at_open(self) -> None:
+        import os
         with tempfile.TemporaryDirectory() as d:
             fr, out = Path(d)/'frames', Path(d)/'out'
-            fr.mkdir(); out.mkdir()
+            fr.mkdir()
+            out.mkdir()
             source = fr/'frostline-motion.jsonl'
             source.write_bytes(b'x')
+            real_pread = os.pread
+
+            def pread(fd: int, n: int, at: int) -> bytes:
+                with source.open('ab') as grow:   # the app writes on while the export is copied
+                    grow.write(b'y' * 4096)
+                return real_pread(fd, n, at)
+            with mock.patch.object(M.os, 'pread', pread):
+                path, size = M.collect(fr, out, max_mb=2e-6)
+            self.assertEqual((path.read_bytes(), size), (b'x', 1))
+            self.assertEqual([p.name for p in out.iterdir()], ['motion.jsonl'])
+
+    def test_export_over_budget_keeps_the_previous_output(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d)/'frames', Path(d)/'out'
+            fr.mkdir()
+            out.mkdir()
+            (fr/'frostline-motion.jsonl').write_bytes(b'xxx')
             (out/'motion.jsonl').write_bytes(b'previous export')
-            real_open = Path.open
-            def opened(path, *args, **kw):
-                return io.BytesIO(b'xxx') if path == source else real_open(path, *args, **kw)
-            with mock.patch.object(Path, 'open', opened):
-                with self.assertRaises(M.MotionError):
-                    M.collect(fr, out, max_mb=2e-6)
+            with self.assertRaisesRegex(M.MotionError, 'over --max-mb'):
+                M.collect(fr, out, max_mb=2e-6)
             self.assertEqual((out/'motion.jsonl').read_bytes(), b'previous export')
             self.assertEqual([p.name for p in out.iterdir()], ['motion.jsonl'])
 

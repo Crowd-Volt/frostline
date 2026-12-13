@@ -417,7 +417,8 @@ def _rec_epoch_s(fj, rows):
 
 # ------------------------------------------------------------------------------------------------------------ export copy
 def collect(frames_dir, out_dir, max_mb=512):
-    """Merge the ring's segments in bounded chunks, enforcing the budget during copying."""
+    """Merge the ring's segments in bounded chunks: refused (MotionError) when their sizes at open are over MAX_MB (the
+    observer's ring: 64 MiB by default, at most 512 MiB, text_input.m motion_into)"""
     try:
         limit = float(max_mb) * 1e6
     except (TypeError, ValueError, OverflowError):
@@ -426,12 +427,18 @@ def collect(frames_dir, out_dir, max_mb=512):
         raise MotionError('--max-mb must be finite and positive')
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    segs = segment_files(frames_dir)
-    total = sum(p.stat().st_size for p in segs)
-    if total > limit:
-        raise MotionError('the export is %.0f MB, over --max-mb %g' % (total / 1e6, max_mb))
+    import frostline_runs as FRU  # FRAMES is the app's: no link (nor a swapped FRAMES), a FIFO never blocks, the size at open
+    dfd = FRU.open_guest_dir(frames_dir)
+    segs = []
     tmp = None
     try:
+        for name in ('frostline-motion.1.jsonl', 'frostline-motion.jsonl') if dfd is not None else ():
+            fd = FRU.open_guest_at(dfd, name)[0]
+            if fd is not None:
+                segs.append((fd, os.fstat(fd).st_size))
+        total = sum(size for _, size in segs)
+        if total > limit:
+            raise MotionError('the export is %.0f MB, over --max-mb %g' % (total / 1e6, max_mb))
         # lab 5 r5: not tempfile (always 0600, which also zeroes the stage directory's ACL mask): the installed client's
         # caller could not read motion.jsonl back out of its stage ("Permission denied", stage left behind). 0666 under
         # the process umask is what every other file of the export gets (frostline.py _stage_umask).
@@ -439,18 +446,18 @@ def collect(frames_dir, out_dir, max_mb=512):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0), 0o666)
         with os.fdopen(fd, 'wb') as target:
             total = 0
-            for segment in segs:
-                with segment.open('rb') as source:
-                    while True:
-                        block = source.read(1 << 20)
-                        if not block:
-                            break
-                        total += len(block)
-                        if total > limit:
-                            raise MotionError('the export grew over --max-mb %g while copying' % max_mb)
-                        target.write(block)
+            for source, size in segs:   # never past the size at open: a segment the app grows meanwhile is not followed
+                at = 0
+                while at < size and (block := os.pread(source, min(size - at, 1 << 20), at)):
+                    target.write(block)
+                    at += len(block)
+                total += at
         os.replace(tmp, out / 'motion.jsonl')
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+        for source, _ in segs:
+            os.close(source)
+        if dfd is not None:
+            os.close(dfd)
     return out / 'motion.jsonl', total

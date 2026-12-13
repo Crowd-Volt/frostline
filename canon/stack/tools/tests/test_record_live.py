@@ -257,7 +257,7 @@ class BoundedRecorder(unittest.TestCase):
                 with self.assertRaises(BlockingIOError), REC.core_worker_lease(scratch, 'instance', 'session'):
                     self.fail('worker ignored an exclusive cleanup lock')
 
-    def test_reauthorizes_before_mapping_a_replacement_frame(self) -> None:
+    def test_reauthorizes_before_opening_a_replacement_frame(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             frames = Path(scratch) / 'frames'
             frames.mkdir()
@@ -270,7 +270,7 @@ class BoundedRecorder(unittest.TestCase):
 
             def authorize() -> None:
                 nonlocal checks
-                if sys._getframe(1).f_code.co_name == 'mapped':
+                if sys._getframe(1).f_code.co_name == 'opened':
                     if checks == 2:
                         raise RuntimeError('replacement permission revoked')
                     return

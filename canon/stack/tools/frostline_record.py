@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import IO, Any
 
 import frostline_openat as OA  # SEC-H2: frames/ is below a guest write root: written and removed by descriptor
+import frostline_runs as FRU  # and read as guest files: no link (nor a swapped frames/), a FIFO never blocks, bounded
 
 MAGIC = 0x52504c46   # 'FLPR'
 HDR = struct.Struct('<IIQQQddIIII')   # magic, version, seq, count, present_ns, render_media, present_media, w, h, scale, reserved
@@ -84,23 +85,24 @@ def png(raw, w, h, level=1, *, alpha: bool = False):
 
 
 def read_header(path):
-    try:
-        with open(path, 'rb') as f:
-            b = f.read(HDR.size)
-        if len(b) < HDR.size:
-            return None
-        h = dict(zip(('magic', 'version', 'seq', 'count', 'present_ns', 'render_media', 'present_media', 'width', 'height',
-                      'scale', 'reserved'), HDR.unpack(b)))
-        return h if h['magic'] == MAGIC and h['version'] == 1 else None
-    except OSError:
+    b = FRU.read_guest_file(path, HDR.size)
+    if len(b) < HDR.size:
         return None
+    h = dict(zip(('magic', 'version', 'seq', 'count', 'present_ns', 'render_media', 'present_media', 'width', 'height',
+                  'scale', 'reserved'), HDR.unpack(b)))
+    return h if h['magic'] == MAGIC and h['version'] == 1 else None
+
+
+def _header(fd: int) -> tuple | None:
+    """the present record's header fields from the open display.present; None when it is cut short"""
+    b = os.pread(fd, HDR.size, 0)
+    return HDR.unpack(b) if len(b) == HDR.size else None
 
 
 def orientation_at(frames_dir):
     if os.environ.get('FROSTLINE_INTERFACE_COORDS', '1') == '0':
         return 1
     try:
-        import frostline_runs as FRU  # frames/ is the guest's: no link, no FIFO, bounded
         value = int(FRU.read_guest_file(Path(frames_dir) / 'scene-orientation', 64).split()[0])
         return value if value in (1, 2, 3, 4) else 1
     except (OSError, ValueError, IndexError):
@@ -120,19 +122,12 @@ def upright(data, w, h, orientation):
 
 def read_composed(path):
     """L4-0164: counter of successful renders, even when pixels did not change. Old kits: None."""
-    try:
-        with open(path, 'rb', buffering=0) as f:
-            f.seek(64)
-            a = f.read(32)
-            f.seek(64)
-            b = f.read(32)
-        if len(a) != 32 or a != b:
-            return None
-        magic, version, seq, count, ns = struct.unpack('<IIQQQ', a)
-        if magic == 0x4f434c46 and version == 1 and not seq & 1:
-            return {'count': count, 'ns': ns}
-    except OSError:
-        pass
+    a, b = (FRU.read_guest_file(path, 96)[64:] for _ in range(2))
+    if len(a) != 32 or a != b:
+        return None
+    magic, version, seq, count, ns = struct.unpack('<IIQQQ', a)
+    if magic == 0x4f434c46 and version == 1 and not seq & 1:
+        return {'count': count, 'ns': ns}
     return None
 
 
@@ -148,6 +143,7 @@ def _stats(xs):
 
 PERIOD_NS = 1000000000 // 60   # one display period: how long the still first frame is shown before a --start-on-motion take moves
 MOTION_TIMEOUT = 30.0   # --start-on-motion: app seconds to wait for the first new frame
+EVENTS_MAX = 8 << 20   # the newest of frame-budget.events: a 42-byte line per 0.1 s throttled (host_scene.m), ~5 h of one scene
 
 
 def dev_clock_ns(host_ns, n, epoch, app: int | None = None):
@@ -174,34 +170,30 @@ def frame_budget(frames_dir, start_ns, end_ns, time_scale=1, running=True, prese
     generations = [p for p in frames_dir.parent.glob(frames_dir.name + '.g*') if p.suffix[2:].isdigit()]
     intervals = []
     supported = active = False
-    samples = 0
-    for directory in generations + [frames_dir]:
+    samples = used = 0
+    # read as guest files (a linked generation folder is refused), newest first, EVENTS_MAX in all
+    for directory in [frames_dir] + sorted(generations, key=lambda p: int(p.suffix[2:]), reverse=True):
         open_intervals = {}
-        try:
-            fd = os.open(directory / 'frame-budget.events', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-            with os.fdopen(fd, encoding='ascii', errors='replace') as events:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    continue
-                for line in events:
-                    try:
-                        identity, at_ns, action = line.split()
-                        at_ns = int(at_ns)
-                    except ValueError:
-                        continue
-                    if action not in ('S', 'B', 'P', 'E'):
-                        continue
-                    supported = True
-                    if action == 'B':
-                        open_intervals[identity] = (at_ns, at_ns)
-                    elif action == 'P' and identity in open_intervals:
-                        samples += int(start_ns <= at_ns < end_ns)
-                        open_intervals[identity] = (open_intervals[identity][0], at_ns)
-                    elif action == 'E' and identity in open_intervals:
-                        began, _ = open_intervals.pop(identity)
-                        intervals.append((began, at_ns))
-                        active |= began <= end_ns < at_ns
-        except OSError:
-            continue
+        raw = FRU.read_guest_file(directory / 'frame-budget.events', EVENTS_MAX - used, tail=True) if used < EVENTS_MAX else b''
+        used += len(raw)
+        for line in raw.decode('ascii', 'replace').splitlines()[used >= EVENTS_MAX:]:   # a cut first line is no event
+            try:
+                identity, at_ns, action = line.split()
+                at_ns = int(at_ns)
+            except ValueError:
+                continue
+            if action not in ('S', 'B', 'P', 'E'):
+                continue
+            supported = True
+            if action == 'B':
+                open_intervals[identity] = (at_ns, at_ns)
+            elif action == 'P' and identity in open_intervals:
+                samples += int(start_ns <= at_ns < end_ns)
+                open_intervals[identity] = (open_intervals[identity][0], at_ns)
+            elif action == 'E' and identity in open_intervals:
+                began, _ = open_intervals.pop(identity)
+                intervals.append((began, at_ns))
+                active |= began <= end_ns < at_ns
         for began, last in open_intervals.values():
             still_running = directory == frames_dir and running
             active |= still_running and began <= end_ns
@@ -611,22 +603,24 @@ class Recorder(_LiveClock):
                 raise ValueError('region %r outside %dx%d' % (self.region, self.w, self.h))
         self.out.mkdir(parents=True, exist_ok=True)
 
-        def mapped():
+        def opened():
             self.authorize()
             # lab 4 t86: a native relaunch keeps the old generation as frames.g<N> and starts DisplayHost on a fresh frames/;
-            # the take follows the path, so it maps the new files whenever the path names other files than the maps
-            with contextlib.ExitStack() as resources:
-                f = resources.enter_context(open(fb_path, 'rb'))
-                if os.fstat(f.fileno()).st_size < n:
+            # the take follows the path, so it opens the new files whenever the path names other files than the open ones.
+            # Read by pread, never mapped: the app can cut a file it owns, and a mapped page past the new end is SIGBUS
+            fds = []
+            try:
+                for path in (fb_path, hdr_path) if first else (fb_path,):
+                    if (fd := FRU.open_guest_file(path)) is None:
+                        raise FileNotFoundError(errno.ENOENT, 'missing or refused', str(path))
+                    fds.append(fd)
+                if os.fstat(fds[0]).st_size < n:
                     raise OSError('display.rgba smaller than %dx%d' % (self.display_w, self.display_h))
-                m = resources.enter_context(mmap.mmap(f.fileno(), n, prot=mmap.PROT_READ))
-                g = gm = None
-                if first:
-                    g = resources.enter_context(open(hdr_path, 'rb'))
-                    gm = resources.enter_context(mmap.mmap(g.fileno(), HDR.size, prot=mmap.PROT_READ))
-                ids = [(st.st_dev, st.st_ino) for st in (os.fstat(f.fileno()),) + ((os.fstat(g.fileno()),) if g else ())]
-                resources.pop_all()
-            return f, m, g, gm, ids
+            except OSError:
+                for fd in fds:
+                    os.close(fd)
+                raise
+            return fds[0], fds[1] if first else None, [(st.st_dev, st.st_ino) for st in map(os.fstat, fds)]
 
         def replaced(ids):
             try:
@@ -636,14 +630,13 @@ class Recorder(_LiveClock):
             return now != ids
 
         try:
-            fb_f, fb, hf, hm, map_ids = mapped()
+            fb, hm, map_ids = opened()
         except FileNotFoundError as error:
             missing = Path(error.filename).name if error.filename else fb_path.name
             raise NoFirstFrame(f'DisplayHost has not published the first frame ({missing} is missing)') from error
         with contextlib.ExitStack() as resources:
-            for mapping in (fb, fb_f, hm, hf):
-                if mapping is not None:
-                    resources.callback(mapping.close)
+            for fd in (fb, hm) if hm is not None else (fb,):
+                resources.callback(os.close, fd)
             # Stop can arrive after dispatch but before capture starts. A take owns
             # its output directory; never discard its already-requested cancellation.
             if self.raw:
@@ -660,7 +653,7 @@ class Recorder(_LiveClock):
         if self.ts_n > 1 and self.ts_epoch is None and hm is not None:
             # no epoch on record: P = E + (H - E) / N  =>  E = (N P - H) / (N - 1), from the newest present (its copy lag, a few
             # ms of host time, shifts E by lag * N / (N - 1): inside one frame)
-            p_ns = struct.unpack_from('<QQQ', hm, 8)[2]
+            p_ns = (_header(hm) or [0] * 5)[4]
             h_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
             if p_ns:
                 self.ts_epoch = (self.ts_n * p_ns - h_ns) // (self.ts_n - 1)
@@ -704,24 +697,25 @@ class Recorder(_LiveClock):
                         if first and (not hdr_new or (hdr_new['width'], hdr_new['height']) != (self.display_w, self.display_h)):
                             continue   # not written yet (or another size: keep polling the old one until it is valid)
                         try:
-                            nf, nm, ng, ngm, nids = mapped()
+                            nfb, nhm, nids = opened()
                         except (OSError, ValueError):
                             continue
-                        for x in (fb, fb_f) + ((hm, hf) if hm is not None else ()):
-                            x.close()
-                        fb_f, fb, hf, hm, map_ids = nf, nm, ng, ngm, nids
+                        for fd in (fb, hm) if hm is not None else (fb,):
+                            os.close(fd)
+                        fb, hm, map_ids = nfb, nhm, nids
                         restarts += 1
                         last_count = None   # the new DisplayHost counts from 1 again
                         switches.append({'at_frame': len(self.rows), 'host_s': round(now - t0, 3)})
                 polls += 1
                 if hm is not None:
-                    s1, c = struct.unpack_from('<QQ', hm, 8)
-                    if s1 & 1 or c == last_count:
+                    h = _header(hm)
+                    if h is None or h[2] & 1 or h[3] == last_count:
                         time.sleep(0.0004)
                         continue
-                    data = fb[:n]
-                    h = HDR.unpack(hm[:HDR.size])
-                    if h[2] != s1:   # a present landed during the copy: torn; take the next stable one
+                    s1, c = h[2], h[3]
+                    data = os.pread(fb, n, 0)
+                    h = _header(hm)
+                    if len(data) < n or h is None or h[2] != s1:   # torn (a present landed during the copy) or a file was cut
                         torn += 1
                         continue
                     seen_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
@@ -737,8 +731,8 @@ class Recorder(_LiveClock):
                     row = {'count': c, 'present_ns': h[4], 'render_media': round(h[5], 6), 'present_media': round(h[6], 6),
                            'lag_ms': round((seen_ns - h[4]) / 1e6, 3)}
                 else:
-                    data = fb[:n]
-                    if data == last_raw:
+                    data = os.pread(fb, n, 0)
+                    if data == last_raw or len(data) < n:
                         time.sleep(0.0008)
                         continue
                     last_raw = data
@@ -789,11 +783,8 @@ class Recorder(_LiveClock):
                 t.join()
             if self.raw:
                 self._raw.close()
-            fb.close()
-            fb_f.close()
-            if hm is not None:
-                hm.close()
-                hf.close()
+            for fd in (fb, hm) if hm is not None else (fb,):
+                os.close(fd)
         end = read_header(hdr_path) if first else None
         self.counts = {'missed': missed, 'torn_retries': torn, 'restarts': restarts, 'polls': polls, 'generation_switches': switches,
                        'first_count': base_count, 'last_count': last_count, 'end_count': end and end['count']}
@@ -903,17 +894,12 @@ class Recorder(_LiveClock):
         summary['start'] = {'on_motion': self.start_on_motion, 'motion_seen': self.motion_seen if self.start_on_motion else None,
                             'waited_ms': self.motion_wait_ms, 'motion_timeout_s': self.motion_timeout if self.start_on_motion else None}
         # L3-0357: a live run's compiler counters are independent of FPS or frame content.
-        try:
-            counter = self.fr / 'shader-counters.json'
-            if not counter.is_symlink() and counter.stat().st_size <= 4096:
-                observed = json.loads(counter.read_text())
-                if isinstance(observed, dict):
-                    summary.update({k: observed.get(k) for k in ('gl_shader_build_failed', 'gl_shader_counter_active',
-                                                                'gl_interpreter_forced', 'metal_pipeline_failed', 'metal_shader_build_failed', 'gl_shader_build_count',
-                                                                'gl_shader_content_count', 'gl_shader_content_failed',
-                                                                'gl_shader_function_count', 'gl_shader_function_failed')})
-        except (OSError, ValueError):
-            pass
+        observed = FRU.read_guest_json(self.fr / 'shader-counters.json', 4096)
+        if observed is not None:
+            summary.update({k: observed.get(k) for k in ('gl_shader_build_failed', 'gl_shader_counter_active',
+                                                        'gl_interpreter_forced', 'metal_pipeline_failed', 'metal_shader_build_failed', 'gl_shader_build_count',
+                                                        'gl_shader_content_count', 'gl_shader_content_failed',
+                                                        'gl_shader_function_count', 'gl_shader_function_failed')})
         summary['pre_roll_ms'] = pre_roll_ms
         # lab 5 r6 (dogfood 1 item 13: "a 10 s recording holds 6.3-7.6 s of footage"): how much of the take shows motion.
         # seconds = the whole take; footage_s = first to last presented frame; the rest is the still screen before and after

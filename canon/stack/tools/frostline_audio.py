@@ -6,12 +6,14 @@ gives on the device's mach_absolute_time, CLOCK_MONOTONIC and CLOCK_REALTIME. No
 - copy(): a standalone WAV with a correct header (a session that was killed may leave the header up to 1 s short).
 `frostline audio` (levels, the copy, the mux with a take's frames) is served by the Go core (service/verbs/observe/media_audio.go);
 what is left here is what `record` still reads: the capture's place, its sidecar and the copy. Standard library only."""
-import json
 import os
 import struct
 from pathlib import Path
 
+import frostline_runs as FRU  # the device writes /frames/audio: read as guest files (no link, a FIFO never blocks, bounded)
+
 HEADER = 44
+MAX_FRAMES = 3600 * 48000   # audiohald stops at LINUX_DISPLAY_AUDIO_CAPTURE_MAX_S, 3600 s by default, of 48 kHz (audio_server.c)
 
 
 def find(frames_dir, run_dir=None):
@@ -23,30 +25,30 @@ def find(frames_dir, run_dir=None):
 
 
 def meta(d):
-    try:
-        return json.loads((Path(d) / 'device.json').read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def _frames(path, m):
-    size = os.path.getsize(path)
-    return max(0, (size - HEADER) // 4), m.get('rate', 48000)
+    return FRU.read_guest_json(Path(d) / 'device.json', 64 << 10) or {}
 
 
 def copy(d, out):
-    """device.wav -> OUT with its header rewritten for the bytes on disk"""
+    """device.wav -> OUT with its header rewritten for the bytes on disk: at most MAX_FRAMES of the size it had when opened.
+    OSError when it is missing or refused (a link, a FIFO, a hard link): the caller's take then has no audio track"""
     d = Path(d)
-    n, rate = _frames(d / 'device.wav', meta(d))
-    with open(d / 'device.wav', 'rb') as src, open(out, 'wb') as dst:
-        src.seek(HEADER)
-        dst.write(b'RIFF' + struct.pack('<I', 36 + n * 4) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 2, rate, rate * 4, 4, 16)
-                  + b'data' + struct.pack('<I', n * 4))
-        left = n * 4
-        while left > 0:
-            b = src.read(min(left, 1 << 20))
-            if not b:
-                break
-            dst.write(b)
-            left -= len(b)
+    rate = meta(d).get('rate')
+    rate = rate if isinstance(rate, int) and 0 < rate < 1 << 30 else 48000
+    src = FRU.open_guest_file(d / 'device.wav')
+    if src is None:
+        raise OSError('device.wav is missing or refused')
+    try:
+        n = min(MAX_FRAMES, max(0, (os.fstat(src).st_size - HEADER) // 4))
+        with open(out, 'wb') as dst:
+            dst.write(b'RIFF' + struct.pack('<I', 36 + n * 4) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 2, rate, rate * 4, 4, 16)
+                      + b'data' + struct.pack('<I', n * 4))
+            at, end = HEADER, HEADER + n * 4
+            while at < end:
+                b = os.pread(src, min(end - at, 1 << 20), at)
+                if not b:
+                    break
+                dst.write(b)
+                at += len(b)
+    finally:
+        os.close(src)
     return {'path': str(out), 'frames': n, 'seconds': round(n / rate, 3)}
