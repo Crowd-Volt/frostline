@@ -16,7 +16,7 @@
 #endif
 
 /*
- * metal-batch-13: AVPlayer video that falls behind real time no longer freezes for good. Opt-in: FROSTLINE_VIDEO_QOS_GUARD=1.
+ * metal-batch-13: AVPlayer video that falls behind real time no longer freezes for good. On by default; FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
  *
  * Why (MEASURED, metal-batch-12, Swifty360 at 3x): Apple's software H.264 decoder runs in the app and falls behind at startup;
  * MediaToolbox's video media consumer then climbs its quality-of-service ladder to I-frames only within ~1 s, the clip has no
@@ -142,7 +142,7 @@ static void added(const struct mach_header *header, intptr_t slide) {
 
 __attribute__((constructor))
 static void frostline_vmc_qos_guard_init(void) {
-    g_floor = fl_vmc_qos_floor(getenv("FROSTLINE_VIDEO_QOS_GUARD"));   // opt-in while measured (root, metal-batch-13)
+    g_floor = fl_vmc_qos_floor(getenv("FROSTLINE_VIDEO_QOS_GUARD"));   // on unless =0 (root 12-11, with #2242)
     if (g_floor < 0 || !fl_vmc_qos_role_ok(FL_VMC_QOS_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;
     _dyld_register_func_for_add_image(added);
 }

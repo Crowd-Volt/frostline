@@ -14,7 +14,7 @@ may name a surface (metal-16: DESIGN-iosurface-boundary.md).
 4. The client table cut verbatim from iosurface_oneway.m over a fake server: one ask per surface, the mode fixed at first
    touch, own counts and their order, IsInUse = own > 0 || others, a retired page asks again, refusals and the full table.
 5. Mutation: removing each guard (header, server cut or client cut) makes a test program fail.
-6. Wiring: all four anchors or none, the aligned entry writer, the opt-in switch and role, run.py's two compiles; the server
+6. Wiring: all four anchors or none, the aligned entry writer, the off switch (=0) and role, run.py's two compiles; the server
    marks global surfaces at create, refuses a lookup on a connection with no context or at the reference ceiling, and drops
    a connection's references only when it is gone.
 On a lab only: the page is read-only in the app, answers equal the server's, sync calls per frame (DESIGN-iosurface-oneway-use.md);
@@ -688,7 +688,8 @@ class LedgerTest(unittest.TestCase):
         self.assertIn('iosl_adrp_ldrb(site[3] + 7, (uintptr_t)(site[3] + 7)) != flag', install)
         self.assertLess(install.index('refuse("emulated-flag")'), install.index('mmap('))
         init = cut(r'(static void frostline_iosurface_oneway_init\(.*?\n\})', src, 'init')
-        self.assertIn('if (!v || strcmp(v, "1") || !iosl_role_ok(FL_IOSOW_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;', init)
+        # on by default (root 12-11, with #2242): only FROSTLINE_IOSURFACE_ONEWAY=0 turns it off
+        self.assertIn('if ((v && !strcmp(v, "0")) || !iosl_role_ok(FL_IOSOW_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;', init)
         self.assertIn('send_use(id, delta)', client_cut(src))
         self.assertIn('xpc_connection_send_message(g_conn, m);', cut(r'(static void send_use\(.*?\n\})', src, 'send_use'))
         import json
