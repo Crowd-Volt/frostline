@@ -44,7 +44,7 @@ class SharedDNSSDTests(unittest.TestCase):
         self.helper_path = TOOL / 'arm-dnssd/serve.py'
         self.helper_sha = rv.sha(self.helper_path)
         self.out = self.work / 'arm-dnssd/runs' / self.run.name
-        tree = ast.parse((TOOL / 'demoapp-launch/run.py').read_text())
+        tree = self.tree = ast.parse((TOOL / 'demoapp-launch/run.py').read_text())
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
         self.main = main
         startup = next(n for n in ast.walk(main) if isinstance(n, ast.If)
@@ -60,17 +60,34 @@ class SharedDNSSDTests(unittest.TestCase):
 
     def argv(self):
         state = dict(args=self.options(), run=self.run, dns_namespace=self.namespace, record={'dns_sd': {}},
-                     workspace=self.workspace, Path=Path, os=os, json=json, min=min, INFRA=TOOL)
+                     workspace=self.workspace, Path=Path, os=os, stat=stat, json=json, min=min,
+                     INFRA=self.work / 'infra')   # the launch infrastructure's copy of the guard is not serve.py's sibling
+        check = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == 'dns_output_check')
+        exec(compile(ast.Module(body=[check], type_ignores=[]), '<dns-output-check>', 'exec'), state)
         exec(self.startup_code, state)
         return state['daemon_argv']
 
-    def test_daemon_argv_writes_its_own_fresh_output(self):
+    def test_daemon_argv_takes_the_output_the_host_made(self):
+        # each device keeps its own run folders: launch.py (prepare_run) makes the daemon's output before the device's tree starts,
+        # and serve.py's preallocated mode takes it as it is (its guard beside it, the identity it compares)
+        with self.assertRaisesRegex(RuntimeError, 'launch.py makes it'):
+            self.argv()
+        self.out.mkdir(parents=True)
+        os.chmod(self.out, 0o700)
         argv = self.argv()
         self.assertEqual(Path(argv[argv.index('--out')+1]), self.out)
         self.assertEqual(Path(argv[argv.index('--source-guard')+1]), TOOL / 'arm-cpu-query/source_guard.py')
         self.assertEqual(argv[argv.index('--seconds')+1], '110')
-        self.assertNotIn('--preallocated-out-identity', argv)
-        self.assertFalse(self.out.exists())
+        serve = load('dns_serve_preallocated', 'arm-dnssd/serve.py')
+        with patch.object(serve, 'ROOT', self.work):
+            identity = json.loads(argv[argv.index('--preallocated-out-identity')+1])
+            self.assertEqual(identity, serve.preallocated_out_identity(self.out))
+            serve.check_preallocated_out(self.out, identity)
+        self.assertEqual(Path(argv[argv.index('--source-guard')+1]),
+                         Path(serve.__file__).resolve().parent.parent / 'arm-cpu-query/source_guard.py')
+        (self.out / 'stdout.log').write_text('')
+        with self.assertRaisesRegex(RuntimeError, 'not empty'):
+            self.argv()
 
     def test_app_child_writable_roots_exclude_the_daemon_output(self):
         # Evaluate the exact existing app-child argv assignment, without Popen.
@@ -80,7 +97,7 @@ class SharedDNSSDTests(unittest.TestCase):
             and "'--allow-output'" in ast.unparse(n))
         child_state = dict(APP_LIMITS=[], os=os, guest_guard=TOOL / 'arm-cpu-query/source_guard.py', overlay_mode=False, msl_requests=None,
             run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'], xct=None,
-            args=types.SimpleNamespace(child_env=[]), indium_cache_grant=lambda out_root, child_env: [])   # SEC-H2: no R/tmp root
+            args=types.SimpleNamespace(child_env=[], device_data=None), indium_cache_grant=lambda device_data, child_env: [])   # SEC-H2: no R/tmp root
         code = compile(ast.Module(body=[assignment], type_ignores=[]), '<app-argv-only>', 'exec')
         # `test --same-path-rw` adds exactly the folders its XCTest config names to this launch's grants.
         writable = dict(child_state, xct={'writable': ['/state/device-io/test-1/same-0']})

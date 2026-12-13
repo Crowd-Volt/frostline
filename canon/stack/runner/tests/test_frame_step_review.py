@@ -37,7 +37,8 @@ for name in ('TimePage', 'FrameStep'):
     m = re.search(r'^class %s\b.*\n(?:(?:    .*|)\n)+' % name, RUN, re.M)
     assert m, 'run.py has no %s' % name
     exec(m.group(0), NS)
-TimePage, FrameStep = NS['TimePage'], NS['FrameStep']
+from _time_page_host import LAUNCH, host_made  # noqa: E402  (launch.py makes the page before the runner opens it)
+TimePage, FrameStep = host_made(NS['TimePage']), NS['FrameStep']
 
 
 def now_ns():
@@ -68,41 +69,48 @@ class ClockPageReview(Base):
         self.assertNotIn("fl_switch('FROSTLINE_TIME_PAGE_TEST_STALL", RUN)
 
     def test_a_dead_runners_page_is_swept_a_live_ones_is_kept(self):
-        """clock-page review follow-up D: a SIGKILLed runner never removes its page; the next runner removes pages nobody holds"""
-        live = self.page('live.page')
-        live.open_step_control()
-        self.dir.mkdir(parents=True, exist_ok=True)
-        for leaf in ('dead.page', 'dead.page.step', 'young.page'):
-            (self.dir / leaf).write_bytes(b'\0' * 4096)
-        old = time.time() - 3600
-        for leaf in ('dead.page', 'live.page'):
-            os.utime(self.dir / leaf, (old, old))   # ctime stays new; sweep is told it is an hour later instead
+        """clock-page review follow-up D, on the host (launch.py sweep_time_pages): a SIGKILLed runner never removes its page; the
+        next launch removes pages whose run ended, never a page whose runner lives or has not started yet"""
+        runs = Path(self.d.name) / 'demoapp-launch/r'
+        live, dead, gone, waiting = ('20261201T00000%dZ-abcd' % i for i in range(4))
+        page = self.page(live + '.page')
+        page.open_step_control()
+        (runs / live).mkdir(parents=True)
+        lock = os.open(runs / live / 'runner.lock', os.O_RDONLY | os.O_CREAT, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)   # this process stands in for the live runner
+        self.addCleanup(os.close, lock)
+        (runs / dead).mkdir()
+        (runs / dead / 'runner.lock').write_text('')   # its runner ended: the lock is free
+        (runs / waiting).mkdir()   # launch.py made it; its runner has not taken its lock yet
+        for leaf in (dead + '.page', dead + '.page.step', gone + '.page', waiting + '.page', waiting + '.page.step', 'notes.page'):
+            (self.dir / leaf).write_bytes(b'')
         fd = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            removed = TimePage.sweep(fd, now=time.time() + 3600)
+            removed = LAUNCH.sweep_time_pages(fd, runs)
         finally:
             os.close(fd)
-        self.assertEqual(sorted(removed), ['dead.page', 'dead.page.step', 'young.page'])
-        self.assertTrue(live.path.exists() and live.ctl_path.exists())   # its runner holds the lock
+        self.assertEqual(sorted(removed), [dead + '.page', gone + '.page'])
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()),
+                         sorted([live + '.page', live + '.page.step', waiting + '.page', waiting + '.page.step', 'notes.page']))
+        os.close(page.lock_fd)   # the runner's own lock goes with it: its page goes at the next sweep once its run ended
+        page.lock_fd = None
+        fcntl.flock(lock, fcntl.LOCK_UN)
         fd = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY)
-        try:   # a page younger than the minimum age may be a runner between O_EXCL and flock: kept
-            (self.dir / 'new.page').write_bytes(b'\0' * 4096)
-            self.assertEqual(TimePage.sweep(fd), [])
+        try:
+            self.assertEqual(LAUNCH.sweep_time_pages(fd, runs), [live + '.page'])
         finally:
             os.close(fd)
 
-    def test_a_new_runner_sweeps_on_creation_and_holds_its_own_lock(self):
-        self.dir.mkdir(parents=True, exist_ok=True)
-        (self.dir / 'gone.page').write_bytes(b'\0' * 4096)
-        with mock.patch.object(TimePage, 'SWEEP_MIN_AGE_S', -1):
-            p = self.page('mine.page')
-        self.assertEqual(p.swept, ['gone.page'])
+    def test_the_runner_takes_the_host_made_page_and_holds_its_own_lock(self):
+        p = self.page('mine.page')
+        self.assertFalse(hasattr(p, 'swept'))   # the runner sweeps nothing: launch.py does, before the tree starts
         fd = os.open(p.path, os.O_RDONLY)
         try:
             with self.assertRaises(OSError):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
             os.close(fd)
+        self.assertNotIn('def sweep(', RUN[RUN.index('class TimePage'):RUN.index("TIME_PAGE = {}   # 'page'")])
 
     def test_a_reparented_device_process_is_still_checked(self):
         """re-read of #916 (hardening 1): unmapped() saw only descendants; a device process reparented to init escaped. The launch
@@ -125,16 +133,16 @@ class ClockPageReview(Base):
         with mock.patch.object(TimePage, 'unit_pids', classmethod(lambda cls: [12])):
             self.assertEqual(p.unmapped(proc=str(proc)), ['12 mldr'])
 
-    def test_a_failed_control_page_leaves_no_file(self):
-        """review of #1224 (non-blocking): a pwrite that fails after O_CREAT|O_EXCL used to leave the .step file"""
+    def test_a_failed_control_page_can_be_set_up_again(self):
+        """review of #1224 (non-blocking): a pwrite that fails leaves the .step page (launch.py made it) as it was, unmapped"""
         p = self.page()
         real = os.pwrite
         with mock.patch.object(os, 'pwrite', lambda fd, data, off: 0 if len(data) == TimePage.CTL_SIZE else real(fd, data, off)):
             with self.assertRaises(OSError):
                 p.open_step_control()
-        self.assertFalse((self.dir / 'r1.page.step').exists())
-        p.open_step_control()   # and the next attempt can create it
-        self.assertTrue(p.ctl_path.exists())
+        self.assertEqual(((self.dir / 'r1.page.step').stat().st_size, p.ctl_path, p.ctl_mm), (0, None, None))
+        p.open_step_control()   # and the next attempt sets it up
+        self.assertEqual((p.ctl_path.stat().st_size, p.ctl_path.stat().st_mode & 0o777), (TimePage.CTL_SIZE, 0o444))
 
 
 class FrameReadReview(Base):
@@ -240,7 +248,7 @@ class ControlFolderReview(unittest.TestCase):
         self.assertIn("page.finish(S['control'], record", end)
         body = RUN[RUN.index('class TimePage'):RUN.index("TIME_PAGE = {}   # 'page'")]
         self.assertNotRegex(body, r"\brun / \(|\brun\.glob\(|run_dir")
-        self.assertIn("control = control_dir_create(run, workspace)", RUN)
+        self.assertIn("run, control = run_folders_check(workspace.output_root(), args.run_name)", RUN)
 
 
 if __name__ == '__main__':

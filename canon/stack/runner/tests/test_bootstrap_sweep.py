@@ -1,6 +1,7 @@
 """#1023 review C: the verified DisplayHost copy (R/.display-bootstrap-*/) of a runner killed with SIGKILL is removed by the
 next launch; a live runner's copy (its .lock held) and a folder still being made are kept."""
 
+import ast
 import importlib.util
 import os
 from pathlib import Path
@@ -64,6 +65,43 @@ class BootstrapSweep(unittest.TestCase):
         self.assertEqual(GP.sweep_bootstrap_dirs(self.root), [old.name])
         self.assertTrue(young.is_dir())
         self.assertTrue((target / 'f').exists())
+
+
+class OwnNamespace(unittest.TestCase):
+    """each device keeps its own scratch: the runner makes its verified copy in its own launch namespace folder (R/dn-*, beside p
+    and native) and sweeps only there, never at the state root shared by every device of the account"""
+
+    def statements(self):
+        main = next(n for n in ast.parse((ROOT / 'runtime/demoapp-launch/run.py').read_text()).body
+                    if isinstance(n, ast.FunctionDef) and n.name == 'main')
+        for node in ast.walk(main):
+            body = getattr(node, 'body', None)
+            if not isinstance(body, list):
+                continue
+            for i, stmt in enumerate(body):
+                if isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == 'bootstrap_dir':
+                    return compile(ast.Module(body=body[i - 2:i + 1], type_ignores=[]), '<bootstrap-dir>', 'exec')
+        raise AssertionError('run.py makes no bootstrap_dir')
+
+    def test_the_copy_is_made_and_swept_in_the_own_namespace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            own = state / 'dn-0123abcd'
+            own.mkdir(mode=0o700)
+            for root in (state, own):   # a dead runner's copy (no lock, old) at each place
+                dead = root / (GP.BOOTSTRAP_PREFIX + 'dead')
+                dead.mkdir()
+                os.utime(dead, (time.time() - 3600,) * 2)
+            ns = {'dns_namespace': own, 'record': {}, 'guest_policy': GP, 'tempfile': tempfile,
+                  'workspace': type('W', (), {'output_root': staticmethod(lambda: state)})}
+            exec(self.statements(), ns)
+            self.addCleanup(ns['bootstrap_dir'].cleanup)
+            self.assertEqual(Path(ns['bootstrap_dir'].name).parent, own)
+            self.assertEqual(ns['record']['display_bootstrap_swept'], [GP.BOOTSTRAP_PREFIX + 'dead'])
+            self.assertFalse((own / (GP.BOOTSTRAP_PREFIX + 'dead')).exists())
+            self.assertTrue((state / (GP.BOOTSTRAP_PREFIX + 'dead')).exists())   # not this device's: left alone
+            with self.assertRaisesRegex(RuntimeError, 'launch namespace'):
+                exec(self.statements(), dict(ns, dns_namespace=None))
 
 
 if __name__ == '__main__':

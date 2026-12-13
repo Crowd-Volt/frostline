@@ -114,7 +114,8 @@ def time_page_class():
     ns = {'fcntl': fcntl, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
       'threading': threading, 'ctypes': ctypes, 'platform': platform}
     exec(m.group(0), ns)
-    return ns['TimePage']
+    from _time_page_host import host_made   # launch.py makes the page before the runner opens it
+    return host_made(ns['TimePage'])
 
 
 SLEEPER = r'''

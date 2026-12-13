@@ -24,7 +24,8 @@ assert m, 'run.py has no TimePage'
 NS = {'fcntl': fcntl, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
       'threading': threading, 'ctypes': ctypes, 'platform': platform}
 exec(m.group(0), NS)
-TimePage = NS['TimePage']
+from _time_page_host import LAUNCH, host_made  # noqa: E402  (launch.py makes the page before the runner opens it)
+TimePage = host_made(NS['TimePage'])
 
 
 def read(path):
@@ -56,7 +57,7 @@ class TimePageTests(unittest.TestCase):
         self.assertEqual(p['hm'], p['am'])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o444)
         self.assertEqual(struct.unpack_from('<5q', self.path.read_bytes(), 120), p['slots'][0])
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(RuntimeError, 'in use'):   # its runner holds it
             TimePage(self.path, 1, p['hm'], p['hr'])
 
     def slice_now(self):
@@ -114,14 +115,29 @@ class TimePageTests(unittest.TestCase):
         TimePage.require_guard(True, guard)
 
     def test_directory_mode_does_not_use_umask(self):
-        path = Path(self.d.name) / 'time-pages/test.page'
+        state = Path(self.d.name) / 'state'
+        state.mkdir(mode=0o700)
         before = os.umask(0o002)
         try:
-            page = TimePage(path, 1, 1, 1)
+            name = LAUNCH.prepare_run(state)   # launch.py makes the directory and the page, with the caller's umask
         finally:
             os.umask(before)
-        self.addCleanup(page.close)
+        path = state / 'protected/time-pages' / (name + '.page')
         self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((path.stat().st_size, path.with_name(name + '.page.step').stat().st_size), (0, 0))
+        page = NS['TimePage'](path, 1, 1, 1)   # the runner's own class: it opens, never makes
+        self.addCleanup(page.close)
+        self.assertEqual((path.stat().st_size, path.stat().st_mode & 0o777), (4096, 0o444))
+
+    def test_the_runner_never_makes_a_page(self):
+        path = Path(self.d.name) / 'prefix/never-made.page'
+        with self.assertRaisesRegex(RuntimeError, 'launch.py makes it'):
+            NS['TimePage'](path, 1, 1, 1)
+        self.assertFalse(path.exists())
+        os.chmod(path.parent, 0o755)   # a page directory others may read is not the one launch.py made
+        (path.parent / 'other.page').write_bytes(b'')
+        with self.assertRaisesRegex(RuntimeError, 'mode 0700'):
+            NS['TimePage'](path.parent / 'other.page', 1, 1, 1)
 
     def test_refuses_a_symlink_as_the_page_directory(self):
         directory = Path(self.d.name) / 'time-pages'

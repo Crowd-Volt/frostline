@@ -988,12 +988,15 @@ def start_supervisor(
         )  # REVIEW-1561 P1: named only now, just before the supervisor starts
         env["FROSTLINE_LAUNCH_SECRETS"] = str(launch_secrets_file)
     env.pop("FROSTLINE_GEO_CACHE_DIR", None)
+    env.pop("FROSTLINE_DEVICE_DATA", None)
     if (
         overlay_expected is None and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
     ):  # lab 2 t147: geod's cache is the device's (as on the simulator), for up and test
         env["FROSTLINE_GEO_CACHE_DIR"] = str(
             host.APP_DATA / host.app_data_device() / ".frostline-geo"
         )
+        # the device's own folder (launch.py: its Indium shader cache, the stores a standby claim may name)
+        env["FROSTLINE_DEVICE_DATA"] = str(host.APP_DATA / host.app_data_device())
     store = (s.get("app_data") or {}).get("store")
     if store:  # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
         env["FROSTLINE_APP_DATA_STORE"] = store

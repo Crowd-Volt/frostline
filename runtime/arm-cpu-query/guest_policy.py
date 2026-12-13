@@ -101,8 +101,8 @@ def hold_bootstrap_dir(path):
 
 
 def sweep_bootstrap_dirs(root, grace_s=60, now=None):
-    """#1023 review C: remove the verified DisplayHost copies (ROOT/.display-bootstrap-*/) that a runner killed with SIGKILL
-    left behind: a folder whose .lock nobody holds, or one without a .lock older than GRACE_S (a runner between making the
+    """#1023 review C: remove the verified DisplayHost copies (ROOT/.display-bootstrap-*/, ROOT the device's own launch namespace
+    folder R/dn-*: each device keeps its own) that a runner killed with SIGKILL left behind: a folder whose .lock nobody holds, or one without a .lock older than GRACE_S (a runner between making the
     folder and locking it is younger). Links and other names are left alone. Returns the names removed."""
     import fcntl
     import shutil

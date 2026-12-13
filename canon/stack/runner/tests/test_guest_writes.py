@@ -289,39 +289,86 @@ class FramesAndPrefix(GuestRoot):
 
 
 class TmpGrant(unittest.TestCase):
-    """SEC-H2: R/tmp is no guest write root (the core and the tools stage there); only the Indium shader cache below it is"""
+    """SEC-H2: R/tmp is no guest write root (the core and the tools stage there); of the device's own data (launch.py --device-data,
+    STATE/appdata/<device>) only its Indium shader cache is, made by launch.py, never by the runner"""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name)
-        (self.out / 'tmp').mkdir()
-        self.cache = self.out / 'tmp/flindium-cache'
+        self.own = self.out / 'appdata/d1'
+        self.own.mkdir(parents=True)
+        self.cache = self.own / '.frostline-indium'
         self.env = ['FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % self.cache]
 
     def test_no_cache_asked_grants_nothing(self):
-        self.assertEqual(runner.indium_cache_grant(self.out, []), [])
+        self.assertEqual(runner.indium_cache_grant(self.own, []), [])
+        self.assertEqual(runner.indium_cache_grant(None, self.env), [])
 
-    def test_the_cache_folder_is_made_and_granted(self):
-        self.assertEqual(runner.indium_cache_grant(self.out, self.env), [str(self.cache)])
-        self.assertTrue(stat.S_ISDIR(os.lstat(self.cache).st_mode))
+    def test_the_host_made_cache_folder_is_granted_and_never_made_here(self):
+        self.assertEqual(runner.indium_cache_grant(self.own, self.env), [])
+        self.assertFalse(os.path.lexists(self.cache))
+        self.cache.mkdir(mode=0o700)
+        self.assertEqual(runner.indium_cache_grant(self.own, self.env), [str(self.cache)])
 
     def test_a_linked_or_shared_cache_folder_is_not_granted(self):
         os.symlink(self.out, self.cache)
-        self.assertEqual(runner.indium_cache_grant(self.out, self.env), [])
+        self.assertEqual(runner.indium_cache_grant(self.own, self.env), [])
         os.unlink(self.cache)
         self.cache.mkdir(mode=0o777)
         os.chmod(self.cache, 0o777)
-        self.assertEqual(runner.indium_cache_grant(self.out, self.env), [])
+        self.assertEqual(runner.indium_cache_grant(self.own, self.env), [])
 
-    def test_a_cache_outside_r_tmp_is_not_granted(self):
-        self.assertEqual(runner.indium_cache_grant(self.out, ['FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % self.out]), [])
+    def test_a_cache_outside_the_devices_own_folder_is_not_granted(self):
+        for elsewhere in (self.out / 'tmp/flindium-cache', self.out / 'appdata/d2/.frostline-indium', self.own / 'other'):
+            elsewhere.mkdir(parents=True, mode=0o700)
+            self.assertEqual(runner.indium_cache_grant(self.own, ['FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % elsewhere]), [])
 
     def test_the_guest_argv_names_no_r_tmp_root(self):
         src = RUN_PY.read_text()
         self.assertNotIn("['--allow-output', str(workspace.output_root() / 'tmp')]", src)
-        self.assertIn('indium_cache_grant(workspace.output_root(), args.child_env)', src)
+        self.assertIn('indium_cache_grant(args.device_data, args.child_env)', src)
 
+
+class HostMadeDeviceData(unittest.TestCase):
+    """launch.py makes the device's own folder and its Indium cache on the host and names them to the runner"""
+
+    def setUp(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        spec = importlib.util.spec_from_file_location('launch_device_data', ROOT / 'canon/stack/runner/launch.py')
+        self.launch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.launch)
+        self.launch.FL_STATE = self.state = Path(tmp.name)
+
+    def test_the_device_folder_is_made_and_checked(self):
+        self.assertIsNone(self.launch.device_data_dir({}))
+        d = self.launch.device_data_dir({'FROSTLINE_DEVICE_DATA': str(self.state / 'appdata/d1')})
+        self.assertEqual(d, self.state / 'appdata/d1')
+        self.assertFalse(os.stat(d).st_mode & 0o022)
+        for bad in (self.state / 'tmp', self.state / 'appdata/.x', self.state / 'appdata/d1/sub'):
+            with self.assertRaises(SystemExit):
+                self.launch.device_data_dir({'FROSTLINE_DEVICE_DATA': str(bad)})
+        shared = self.state / 'appdata/d3'   # a device folder an earlier up made under umask 002 is still the device's
+        shared.mkdir(mode=0o775)
+        shared.chmod(0o775)
+        self.assertEqual(self.launch.device_data_dir({'FROSTLINE_DEVICE_DATA': str(shared)}), shared)
+        (self.state / 'appdata/d2').symlink_to(self.state / 'appdata/d1')
+        with self.assertRaises(SystemExit):
+            self.launch.device_data_dir({'FROSTLINE_DEVICE_DATA': str(self.state / 'appdata/d2')})
+
+    def test_the_indium_cache_is_the_devices_own(self):
+        src = (ROOT / 'canon/stack/runner/launch.py').read_text()
+        self.assertNotIn("FL_TMP / 'flindium-cache'", src)
+        self.assertIn("cache = private_dir(device_data / '.frostline-indium', 'Indium shader cache')", src)
+        self.assertIn("flags += ['--device-data', str(device_data)] if device_data else []", src)
+        self.assertIn("'--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % cache", src)
+        self.assertEqual(self.launch.private_dir(self.state / '.frostline-indium', 'cache'), self.state / '.frostline-indium')
+        self.assertEqual(runner.INDIUM_CACHE, '.frostline-indium')
+        up = (ROOT / 'canon/stack/tools/frostline_commands/up_effects.py').read_text()   # `up` names the device's own folder
+        self.assertIn('env["FROSTLINE_DEVICE_DATA"] = str(host.APP_DATA / host.app_data_device())', up)
 
 if __name__ == '__main__':
     unittest.main()

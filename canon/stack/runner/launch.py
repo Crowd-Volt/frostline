@@ -173,6 +173,138 @@ def sub1(text, a, b, what):
     return text.replace(a, b, 1)
 
 
+# Each device keeps its own run folders and scratch, all made here on the host before the device's tree starts: the runner
+# (run.py --run-name, run_folders_check) only checks them and never names or creates an entry in the state's shared folders.
+RUN_NAME = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{4}')
+
+
+def private_dir(path, what):
+    """PATH as a real directory of this user with mode 0700, made when missing; anything else is refused"""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise SystemExit('frostline: the %s %s must be a directory of this user with mode 0700' % (what, path))
+    return Path(path)
+
+
+RUNNER_LOCK = 'runner.lock'   # run.py RUNNER_LOCK: flocked for the runner's whole life
+
+
+def run_lock_free(run):
+    """True once RUN's runner ended (its lock can be taken); False while it lives or before it took its lock"""
+    import fcntl
+    try:
+        fd = os.open(Path(run) / RUNNER_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def make_time_page(directory_fd, leaf):
+    """LEAF and LEAF.step in the time-page directory: empty files of this user (mode 0600) the runner fills (run.py TimePage)"""
+    for name in (leaf, leaf + '.step'):
+        os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=directory_fd))
+
+
+def sweep_time_pages(directory_fd, runs):
+    """review of #916 (follow-up D), on the host: the time pages (and their .step control pages) of runs that ended. The run
+    folder RUNS/<name> is gone or its runner lock is free (the kernel drops it however the runner ends, SIGKILL and the OOM
+    killer included), and nobody holds the page's own lock (a guest can at most hold a shared lock on a page it can read, which
+    keeps that page, 4 KiB, until it lets go). A page whose runner has not started yet is kept. -> the page names removed"""
+    import fcntl
+    removed = []
+    for name in sorted(os.listdir(directory_fd)):
+        if not name.endswith('.page') or not RUN_NAME.fullmatch(name[:-len('.page')]):
+            continue
+        run = Path(runs) / name[:-len('.page')]
+        if os.path.lexists(run) and not run_lock_free(run):
+            continue
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory_fd)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue
+            for leaf in (name, name + '.step'):
+                try:
+                    os.unlink(leaf, dir_fd=directory_fd)
+                except FileNotFoundError:
+                    pass
+            removed.append(name)
+        finally:
+            os.close(fd)
+    return removed
+
+
+def device_data_dir(env):
+    """this device's own folder STATE/appdata/<device> (`up` names it: FROSTLINE_DEVICE_DATA), made when missing, or None when no
+    device is named (a background build, a dev overlay). Its .frostline-indium is the device's Indium shader cache."""
+    raw = env.get('FROSTLINE_DEVICE_DATA')
+    if not raw:
+        return None
+    d = Path(raw)
+    if d.parent != FL_STATE / 'appdata' or d.name.startswith('.'):
+        raise SystemExit('frostline: FROSTLINE_DEVICE_DATA must be a device folder STATE/appdata/<device>: %s' % d)
+    for folder in (d.parent, d):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        st = os.lstat(folder)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():   # its mode is the account's (a 0775 one from umask 002 is kept)
+            raise SystemExit('frostline: %s must be a directory of this user' % folder)
+    return d
+
+
+def prepare_run(state):
+    """-> the run name: this launch's run folder STATE/demoapp-launch/r/<name>, its control folder STATE/control/<name> (0700,
+    outside every guest write root) and its DNS-SD daemon's output STATE/arm-dnssd/runs/<name> (0700, empty: serve.py's
+    preallocated mode), and its time page STATE/protected/time-pages/<name>.page with the .step control page beside it (empty:
+    the runner fills them). Before it, control folders of runs whose run folder is gone go, and so do the time pages of runs that
+    ended, with the frames their frame-step takes saved in the control folder (`down` can end a runner before it deletes them)."""
+    import secrets
+    import shutil
+    import time
+    state = Path(state)
+    runs = state / 'demoapp-launch/r'
+    for folder in (runs.parent, runs):   # as the runner made them (umask 077)
+        folder.mkdir(mode=0o700, exist_ok=True)
+    control = private_dir(state / 'control', 'control folder')
+    for old in os.listdir(control):
+        if RUN_NAME.fullmatch(old) and not (runs / old).exists():
+            shutil.rmtree(control / old, ignore_errors=True)
+    name = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2)
+    os.mkdir(runs / name, 0o700)
+    os.mkdir(control / name, 0o700)
+    dns = state / 'arm-dnssd/runs'
+    for folder in (dns.parent, dns):   # as serve.py made them under the runner's umask 077
+        folder.mkdir(mode=0o700, exist_ok=True)
+    os.mkdir(dns / name, 0o700)
+    (state / 'protected').mkdir(mode=0o700, exist_ok=True)
+    pages = private_dir(state / 'protected/time-pages', 'time-page directory')
+    fd = os.open(pages, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for page in sweep_time_pages(fd, runs):
+            for folder in (control / page[:-len('.page')]).glob('frame-step-*'):
+                shutil.rmtree(folder, ignore_errors=True)
+        make_time_page(fd, name + '.page')
+    finally:
+        os.close(fd)
+    return name
+
+
 # lab 2 C82: runtime LaunchDaemons hosted as demand jobs on every runtime-base-layer launch (token nosysd = off); nanoregistryd is
 # wcd's paired-device registry (wcd's boot waits on it)
 # lab 2 t148: launch.py gates that keep a default `up` job off in test runs (`not args.xct`), and route parity turns on in a test run
@@ -719,7 +851,9 @@ def main():
     flags += ['--uitarget-indium-metal'] if ut_indium else []
     # lab 3 v51 L3-0290: the layer's shader caches persist in the state, shared by every device: Iridium's translations
     # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
-    # compiled pipeline code). tmp/flindium-cache is the one folder of the state's tmp/ an app may write. Habo,
+    # compiled pipeline code). Each device keeps its own: STATE/appdata/<device>/.frostline-indium, made here, is the one folder of
+    # the device's own data an app may write; it persists across launches as the device's data
+    # does (the launch namespace dn-*/p is a tmpfs gone at teardown) and a launch without a named device has none. Habo,
     # lab 3 (M): newLibrary 1.39 s -> 3 ms, first frame readback 0.78 -> 0.05 s. noshadercache = off (translate every launch).
     # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
     # retired as the default: with the layer on it stands aside for the layer's device, which now draws those Skia canvases (MEASURED
@@ -753,8 +887,11 @@ def main():
     # A/B showed no tree-read cost. nohostedtree (or FROSTLINE_HOSTED_TREE_DEFAULT=0) = off.
     if 'nohostedtree' not in tokens and ('hostedtree' in tokens or os.environ.get('FROSTLINE_HOSTED_TREE_DEFAULT', '1') != '0'):
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
-    if not overlay_requested and ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
-        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
+    device_data = None if overlay_requested else device_data_dir(os.environ)
+    flags += ['--device-data', str(device_data)] if device_data else []
+    if device_data and ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
+        cache = private_dir(device_data / '.frostline-indium', 'Indium shader cache')
+        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % cache]
     # lab 3 v46 L3-0268 (opt-in, with indiummetal or webgl; installed kits): MSL source compilation for -[MTLDevice
     # newLibraryWithSource:] (ANGLE builds every WebGL program from MSL source). The launch worker runs `flmslc.py serve` on
     # $FROSTLINE_STATE/flmsl/<receipt> for the session: host space outside every guest write root, made here (ensure_cache),
@@ -1133,6 +1270,7 @@ def main():
     if args.app_directory:
         assert args.app_receipt_sha256 and sha(Path(args.app_directory) / 'receipt.json') == args.app_receipt_sha256, 'app receipt differs'
         flags += ['--app-receipt-sha256', args.app_receipt_sha256]
+    flags += ['--run-name', prepare_run(FL_STATE)]   # both routes: the runner only checks what the host made
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
                      " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"

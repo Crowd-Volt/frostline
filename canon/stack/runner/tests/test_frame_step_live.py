@@ -197,7 +197,8 @@ def time_page_class():
     m = re.search(r'^class TimePage\b.*\n(?:(?:    .*|)\n)+', RUN, re.M)
     assert m, 'run.py has no TimePage'
     exec(m.group(0), ns)
-    return ns['TimePage']
+    from _time_page_host import host_made   # launch.py makes the page before the runner opens it
+    return host_made(ns['TimePage'])
 
 
 class FreezeFrames(unittest.TestCase):
@@ -230,20 +231,25 @@ class FreezeFrames(unittest.TestCase):
 """, RUN)
 
     def test_the_next_launch_deletes_what_a_dead_launch_left(self):
-        """`down` of a frozen device ends the runner before it deletes anything: the launch whose sweep removes that page does"""
-        ns = runner_ns()
+        """`down` of a frozen device ends the runner before it deletes anything: the next launch (launch.py prepare_run, on the
+        host) removes the frames of each run whose time page it sweeps"""
+        from _time_page_host import LAUNCH
         with tempfile.TemporaryDirectory() as d:
-            base = Path(d) / 'control'
-            dead, live = base / '20261130T000000Z-dead', base / '20261130T000000Z-live'
-            for folder in (dead / 'frame-step-frz1', dead / 'frame-step-take2', live / 'frame-step-frz3'):
+            state = Path(d)
+            os.chmod(state, 0o700)
+            dead = LAUNCH.prepare_run(state)
+            live = LAUNCH.prepare_run(state)
+            (state / 'demoapp-launch/r' / dead / 'runner.lock').write_text('')   # its runner ended
+            base = state / 'control'
+            for folder in (base / dead / 'frame-step-frz1', base / dead / 'frame-step-take2', base / live / 'frame-step-frz3'):
                 folder.mkdir(parents=True)
                 (folder / 'f00000.png').write_bytes(b'x')
-            (dead / 'frostline-frame-step-frz1.jsonl').write_text('{}')
-            ns['frame_step_drop_dead_frames'](base, [dead.name + '.page', dead.name + '.page.step'])
-            self.assertEqual(sorted(p.name for p in dead.iterdir()), ['frostline-frame-step-frz1.jsonl'])
-            self.assertTrue((live / 'frame-step-frz3/f00000.png').is_file())
-        self.assertIn("    frame_step_drop_dead_frames(control.parent, getattr(page, 'swept', ()))\n",
-                      RUN[RUN.index('def frame_step_prepare('):RUN.index('def frame_step_drop(')])
+            (base / dead / 'frostline-frame-step-frz1.jsonl').write_text('{}')
+            LAUNCH.prepare_run(state)
+            self.assertEqual(sorted(p.name for p in (base / dead).iterdir()), ['frostline-frame-step-frz1.jsonl'])
+            self.assertTrue((base / live / 'frame-step-frz3/f00000.png').is_file())
+            self.assertFalse((state / 'protected/time-pages' / (dead + '.page')).exists())
+        self.assertNotIn('frame_step_drop_dead_frames', RUN)
 
     def test_the_end_of_a_generation_deletes_them(self):
         import time
@@ -391,7 +397,8 @@ class FallsBackToAPlainDevice(unittest.TestCase):
         self.assertIs(page, self.made[-1])
         self.assertEqual((page.closed, page.ctl_path, args.time_scale_live, args.frame_step_ready), (False, None, True, False))
 
-    def test_a_real_page_is_removed_when_the_warden_cannot_start(self):
+    def test_a_real_page_is_given_up_when_the_warden_cannot_start(self):
+        import fcntl
         import time
         TimePage = time_page_class()
         TimePage.start_warden = lambda self, note_dir=None: (_ for _ in ()).throw(OSError(11, 'no'))
@@ -399,8 +406,14 @@ class FallsBackToAPlainDevice(unittest.TestCase):
         make = lambda: TimePage(path, 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
         page, _, _ = self.prepare(make)
         self.assertIsNone(page)
-        self.assertFalse(path.exists())
-        self.assertFalse(path.with_name('p.page.step').exists())
+        fd = os.open(path, os.O_RDONLY)   # the page stays (launch.py removes it once the run ended) and nobody holds it
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        again = make()   # asked_live: the same page is taken again
+        self.addCleanup(again.close)
+        self.assertEqual(path.stat().st_size, 4096)
 
     def test_dropping_clears_every_variable_and_record(self):
         names = ('FROSTLINE_TIME_SCALE', 'FROSTLINE_TIME_EPOCH_NS', 'FROSTLINE_TIME_EPOCH_REAL_NS', 'FROSTLINE_TIME_PAGE')

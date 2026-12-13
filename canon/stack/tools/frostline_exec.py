@@ -15,7 +15,7 @@ PROGRAM not found.
 --same-path HOST[=GUEST] shows the folder HOST inside the device at its own path (or at GUEST). PROGRAM is a path inside the
 device: a runtime path (/usr/..., /System/...) or a file below one of these folders. The tool may write the device prefix and
 its scratch folder, and the folders too with --same-path-rw (Landlock, the launch's own write boundary; SEC-H2: not the
-state's tmp/, only its tmp/flindium-cache with indiummetal).
+state's tmp/).
 """
 import argparse
 import contextlib
@@ -929,6 +929,23 @@ def only_staged(writable: Iterable[Path], fl: ModuleType | SimpleNamespace) -> N
             raise ExecError(EXIT_EXEC, '%s: only the folders the core staged for this call are writable' % folder)
 
 
+def exec_scratch(state: str | Path, prefix: str | Path, tag: str) -> Path:
+    """lab 4 L4-0233 (#438 second review N5): a fresh 0700 scratch per exec is the tool's only tmp (the shared R/tmp, where the CLI
+    keeps its own files, is not in the tool's write set). Each device keeps its own scratch: it is made in the device's own launch
+    namespace folder, the one holding its prefix (STATE/dn-*/exec/), which goes with the launch (nsprune)."""
+    import tempfile
+    namespace = Path(prefix).parent
+    if namespace.parent != Path(state) or not re.fullmatch(r'dn-[0-9a-f]{8}', namespace.name) or Path(prefix).name != 'p':
+        raise ExecError(EXIT_EXEC, f'the device prefix {prefix} is not STATE/dn-*/p')
+    base = namespace / 'exec'
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(base, 0o700)
+    st = os.lstat(base)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise ExecError(EXIT_EXEC, f'{base} must be a directory of this user with mode 0700')
+    return Path(tempfile.mkdtemp(prefix=tag + '-', dir=str(base)))
+
+
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
     handed = getattr(a, '_session', None)
     s = device_session(fl, a.up) if handed is None else ready_session(handed, fl)
@@ -936,13 +953,8 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         check_test_tree(fl, s, a._test_tree)
     prefix = s['prefix']
     env0, mldr, _ = launch_record(s, fl)
-    st = Path(fl.R)
-    import tempfile
     tag = '%d-%d' % (int(t_start * 1000), os.getpid())
-    # lab 4 L4-0233 (#438 second review N5): a fresh 0700 scratch per exec is the tool's only tmp (the shared R/tmp, where the
-    # CLI keeps its own files, is no longer in the tool's write set)
-    (st / 'tmp' / 'frostline-exec').mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix=tag + '-', dir=str(st / 'tmp' / 'frostline-exec')))
+    scratch = exec_scratch(fl.R, prefix, tag)
     rep['_scratch'] = str(scratch)
     env = {k: env0[k] for k in ENV_KEYS if k in env0}
     env.update({k: v for k, v in env0.items() if k.startswith('SIMULATOR_')})

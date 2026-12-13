@@ -42,7 +42,8 @@ for name in ('TimePage', 'FrameStep'):
     m = re.search(r'^class %s\b.*\n(?:(?:    .*|)\n)+' % name, RUN, re.M)
     assert m, 'run.py has no %s' % name
     exec(m.group(0), NS)
-TimePage, FrameStep = NS['TimePage'], NS['FrameStep']
+from _time_page_host import host_made  # noqa: E402  (launch.py makes the page before the runner opens it)
+TimePage, FrameStep = host_made(NS['TimePage']), NS['FrameStep']
 W, H = 8, 4
 # A hang guard for one take (Base.take joins it): the cases assert outcomes, not time. MEASURED 12-10 on a loaded check runner, the
 # take thread's wall time: 1.3-2.0 s idle (the four check-pool cases); whole TakeTests under GIL starvation (2 busy threads in the

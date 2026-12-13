@@ -4862,6 +4862,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         env.update(overlay.worker_environment(s['dev_overlay']['requested']))
         env.pop('FROSTLINE_APP_DATA_STORE', None)
         env.pop('FROSTLINE_GEO_CACHE_DIR', None)
+        env.pop('FROSTLINE_DEVICE_DATA', None)
         run_argv += ['off', overlay_source]
     started = time.monotonic()
     import frostline_unit as FUN

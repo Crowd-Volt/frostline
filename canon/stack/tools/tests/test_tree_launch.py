@@ -722,7 +722,7 @@ class WhatASpawnMayDo(unittest.TestCase):
         self.state = self.root / "state"
         self.staged = self.state / "device-io/test-1/same-0"
         self.runtime = self.root / "runtime"
-        self.prefix = self.root / "dn/p"
+        self.prefix = self.state / "dn-0123abcd/p"
         for folder in (
             self.staged,
             self.runtime / "usr/bin",

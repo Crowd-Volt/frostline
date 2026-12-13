@@ -10,7 +10,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -38,7 +37,9 @@ class Standby(unittest.TestCase):
         self.r = Path(tmp.name)
         self.run = self.r / 'demoapp-launch/r/20261122T150000Z-abcd'
         self.run.mkdir(parents=True)
-        self.ctl = runner.control_dir_create(self.run, SimpleNamespace(output_root=lambda: self.r))
+        self.ctl = self.r / 'control' / self.run.name
+        self.ctl.mkdir(parents=True)
+        os.chmod(self.ctl, 0o700)
 
     def write(self, name, body):
         # as control_write does: a reader woken by the create must never see an empty file (lab 3 v197: the wait test read
@@ -113,6 +114,8 @@ class Standby(unittest.TestCase):
         self.assertTrue(runner.standby_store_ok(good, 'com.example.app', self.r))
         good.mkdir(parents=True)
         self.assertTrue(runner.standby_store_ok(good, 'com.example.app', self.r))
+        # `up --device auto` claims a slot's standby with the data of `default`: another data folder than the slot's own
+        self.assertTrue(runner.standby_store_ok(self.r / 'appdata/default/com.example.app', 'com.example.app', self.r))
         self.assertFalse(runner.standby_store_ok(good, 'com.other.app', self.r))
         self.assertFalse(runner.standby_store_ok(self.r / 'elsewhere/d1/com.example.app', 'com.example.app', self.r))
         self.assertFalse(runner.standby_store_ok(self.r / 'appdata/com.example.app', 'com.example.app', self.r))

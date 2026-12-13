@@ -812,5 +812,38 @@ class LabTools(GuestRoot):
         self.assertNotIn("'.ready.json.tmp').write_text", src)
 
 
+class ExecScratch(unittest.TestCase):
+    """each device keeps its own scratch: an exec's scratch is made in the device's own launch namespace (STATE/dn-*/exec/),
+    never in the state's shared tmp/"""
+
+    def test_the_scratch_is_in_the_devices_own_namespace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            prefix = state / "dn-0123abcd/p"
+            prefix.mkdir(parents=True)
+            first = E.exec_scratch(state, prefix, "1-2")
+            second = E.exec_scratch(state, prefix, "1-2")
+            for scratch in (first, second):
+                self.assertEqual(scratch.parent, state / "dn-0123abcd/exec")
+                self.assertEqual(stat.S_IMODE(os.lstat(scratch).st_mode), 0o700)
+            self.assertNotEqual(first, second)
+            self.assertEqual(
+                stat.S_IMODE(os.lstat(state / "dn-0123abcd/exec").st_mode), 0o700
+            )
+            self.assertFalse((state / "tmp").exists())
+            for bad in (
+                state / "tmp/p",
+                state / "dn-0123abcd/q",
+                state / "x/dn-0123abcd/p",
+            ):
+                with self.assertRaises(E.ExecError):
+                    E.exec_scratch(state, bad, "1-2")
+            other = state / "dn-89abcdef"
+            other.mkdir()
+            (other / "exec").symlink_to(state / "dn-0123abcd/exec")
+            with self.assertRaises(E.ExecError):
+                E.exec_scratch(state, other / "p", "1-2")
+
+
 if __name__ == "__main__":
     unittest.main()

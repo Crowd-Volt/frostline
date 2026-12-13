@@ -9,7 +9,7 @@ RUN="$1"; BOUND="${2:-600}"; CACHE="${3:-off}"
 OVERLAY=()
 if [ -n "${4:-}" ]; then
   OVERLAY=(--dev-overlay-source="$4")
-  unset FROSTLINE_APP_DATA_STORE FROSTLINE_GEO_CACHE_DIR
+  unset FROSTLINE_APP_DATA_STORE FROSTLINE_GEO_CACHE_DIR FROSTLINE_DEVICE_DATA
 fi
 : "${RECIPE:?RECIPE must name the canon3 recipe}"; : "${RECIPE_SHA:?RECIPE_SHA must name its digest}"
 # canon4.10 H13: installed mode (FROSTLINE_HOME = the kit, FROSTLINE_STATE = writable state, FROSTLINE_CACHE = setup cache)
