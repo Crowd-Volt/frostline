@@ -894,6 +894,33 @@ class Refill(unittest.TestCase):
             (self.box.state / "pool-refill.json").exists()
         )  # a skip withdraws its own request
 
+    def test_the_request_stands_until_the_standby_is_recorded(self) -> None:
+        # canary-lite script-paths (12-13): a refill that dropped its request before its up was invisible to `down --all`, whose
+        # AllBegin waits only on devices with a request; the standby then outlived the down --all
+        req = self.box.state / "pool-refill.json"
+
+        class Parser:
+            def parse_args(self, argv: list[str]) -> SimpleNamespace:
+                return SimpleNamespace(argv=argv)
+
+        seen = []
+
+        def up(_a: SimpleNamespace) -> dict[str, object]:
+            seen.append(req.exists())
+            return {"ok": True, "session": "sb-2"}
+
+        def fails(_a: SimpleNamespace) -> dict[str, object]:
+            seen.append(req.exists())
+            raise OSError("the up failed")
+
+        for launch in (up, fails):
+            out = self.request()
+            ns = self.box.ns(parser=lambda: Parser(), launch_up=launch)
+            with contextlib.suppress(OSError):
+                ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
+            self.assertFalse(req.exists(), launch.__name__)
+        self.assertEqual(seen, [True, True])
+
     def test_device_in_use_pool_full_memory_kit(self) -> None:
         out = self.request()
         tok = out["requested"]

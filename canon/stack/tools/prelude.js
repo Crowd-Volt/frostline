@@ -604,14 +604,16 @@ const handles = new WeakMap();   // each device handle this prelude made -> its 
 
 // d.all(devices) is a group: each fanout method runs on every member at once on the broker and answers one slot per member, in
 // the group's order. It never throws for one member's failure (reply.ok is false and reply.failed names them); a refused
-// call shape throws before anything is sent. d.all() is every device of this session that is up.
+// call shape throws before anything is sent. d.all() is every device of this session that is up; an unclaimed warm-pool standby
+// (standby: true from its first state, booting) is none of them, though a down of a device boots one under that device's name.
 function all(...given) {
     const named = given.length === 1 && plainObject(given[0]) && Object.keys(given[0]).join() === "devices";
     let list = named ? given[0].devices : given[0];
     if (given.length > 1 || (list !== undefined && !Array.isArray(list))) throw usage("all", "takes one list of devices or device names");
     if (list === undefined) {
         list = invoke("device.list", {}).devices
-            .filter(row => typeof row.device === "string" && !["ended", "failed", "orphaned"].includes(row.state)).map(row => row.device);
+            .filter(row => typeof row.device === "string" && !["ended", "failed", "orphaned", "standby"].includes(row.state) && row.standby !== true)
+            .map(row => row.device);
         if (!list.length) throw usage("all", 'found no device of this session up: name them, d.all(["a", "b"])');
     }
     const names = list.map(item => {

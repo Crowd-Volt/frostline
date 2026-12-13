@@ -1343,7 +1343,6 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
                 if req is not None and req.get("token") == a.token:
                     fl._pool_cancel_request()  # a skip withdraws its own request: none outlives its refill (pool.py)
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
-            fl._pool_cancel_request()
             cfg = req["pool"]
             ns = fl.parser().parse_args(
                 [
@@ -1373,7 +1372,10 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
                     "decided": round(time.time(), 3),
                 },
             }
-            out = fl.launch_up(ns)
+            try:
+                out = fl.launch_up(ns)
+            finally:  # the request stands until the standby is recorded, so `down --all` waits on its lock and stops it
+                fl._pool_cancel_request()
             return {
                 "ok": bool(out.get("ok")),
                 "refilled": True,

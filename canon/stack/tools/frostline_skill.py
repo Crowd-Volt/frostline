@@ -117,7 +117,7 @@ _Setup check_
 
 ```sh
 frostline doctor --json      # this machine: CPU, disk floor, runtime, kit, systemd --user, every host tool a verb needs; read nested *.usable fields in `selftest`, not only top-level ok
-frostline device list --json                 # what is up: devices, apps, time left, leftover processes
+frostline device list --json                 # what is up: devices, apps, time left, leftover processes; a row with standby: true is a warm-pool standby, not yours
 frostline gc --dry-run              # disk: what can be removed (old run records); gc --yes removes exactly that list
 frostline setup --status --json     # iOS runtime installed?
 frostline status --json             # a session running? state, run dir, remaining_s

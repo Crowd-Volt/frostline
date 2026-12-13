@@ -389,6 +389,9 @@ class Groups(unittest.TestCase):
                 {"device": "d1", "state": "ready"},
                 {"device": "b", "state": "ready"},
                 {"device": "gone", "state": "ended"},
+                # a down of a device boots a warm-pool refill under its name: no device of the session up, in any state
+                {"device": "c", "state": "booting", "standby": True},
+                {"device": "e", "state": "standby", "standby": True},
             ],
         }
         devices = Devices({"device": listed})

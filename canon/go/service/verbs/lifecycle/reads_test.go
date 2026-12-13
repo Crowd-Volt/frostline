@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -525,5 +526,52 @@ func TestDeviceListMarksAPausedDevice(t *testing.T) {
 	}}), "\n")
 	if !strings.Contains(lines, "ready (paused)") || strings.Count(lines, "(paused)") != 1 {
 		t.Fatalf("%s", lines)
+	}
+}
+
+// A warm-pool refill's standby is marked on its row from its first state (booting, launching), not only once it reads standby: an
+// idle wait that leaves standbys out of its count read a booting refill as a live device (canary-lite script-paths, lab). A claimed
+// standby is a launch again and a plain device is no standby; `live` still counts all three.
+func TestDeviceListMarksAnUnclaimedStandbyInEveryLiveState(t *testing.T) {
+	rec := func(id, device, state, extra string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"` + state + `","prefix":"/s/dn-aaaaaa/p","t_up":1000,` +
+			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5` + extra + `}`
+	}
+	reads := psReads(t, map[string]string{
+		"p1": rec("pool-1", "p1", "booting", `,"standby":{"pool":"default"},"_pool":{"name":"default"}`),
+		"p2": rec("pool-2", "p2", "launching", `,"standby":{"idle_s":600}`),
+		"p3": rec("pool-3", "p3", "standby", `,"standby":{"claimed_at":0}`),
+		"c1": rec("pool-4", "c1", "ready", `,"standby":{"claimed_at":1050,"claim_bundle_id":"com.example.app"}`),
+		"d1": rec("s1", "d1", "booting", ""),
+	})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	h := &Devices{Reads: reads}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{}`)
+	if out, err := h.Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	if reply["live"] != 5.0 {
+		t.Fatalf("live %v: %s", reply["live"], buf.String())
+	}
+	marks := map[any]any{}
+	rows, _ := reply["devices"].([]any)
+	for _, r := range rows {
+		row, _ := r.(map[string]any)
+		v, has := row["standby"]
+		marks[row["device"]] = has
+		if has && v != true {
+			t.Fatalf("standby %v on %v", v, row["device"])
+		}
+	}
+	want := map[any]any{"p1": true, "p2": true, "p3": true, "c1": false, "d1": false}
+	if fmt.Sprint(marks) != fmt.Sprint(want) {
+		t.Fatalf("standby marks %v, want %v", marks, want)
 	}
 }
