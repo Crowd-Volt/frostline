@@ -824,10 +824,13 @@ func (s *supervisor) appCheck() {
 	})
 }
 
+// receiptPidMax bounds the client pid file: a pid and a newline.
+const receiptPidMax = 64
+
 // bindApp is _bind_app_pfd for the current receipt.
 func (s *supervisor) bindApp() {
 	pid := 0
-	if b, err := os.ReadFile(s.receipt); err == nil {
+	if b, err := readGuestFile(s.receipt, receiptPidMax); err == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
 	unbind := func() {

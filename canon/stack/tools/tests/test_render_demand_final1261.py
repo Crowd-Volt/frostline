@@ -141,6 +141,7 @@ class RecordHoldsItsLease(Base):
         "(fresh_frame's semantics) before it copies",
         "resident-worker/ctrlcapture_test.go": "frame.capture's tests: a DisplayHost simulator (a producer)",
         "resident-worker/ctrlverify1434_test.go": "frame.capture's regression tests: a DisplayHost simulator (a producer)",
+        "resident-worker/guestfolder_test.go": "the guest-file tests: plant links and FIFOs at the frame files (a producer)",
     }
     # the runtime side: producers, and the one guest-side reader
     RUNTIME_READERS = {

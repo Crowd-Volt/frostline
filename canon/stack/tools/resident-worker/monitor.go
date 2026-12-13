@@ -548,17 +548,32 @@ func (m *monitorPark) closePresent() {
 	}
 }
 
+// The app writes frames/: each pass pins the folder once (openGuestFolder, -1 when refused) and opens display.present and
+// display.rgba beneath it by openRegularAt's rules (no link, never waiting on a FIFO, a regular file of one link, the
+// service user's), as monitor.py's first-frame read does (FRU.read_guest_file).
+const (
+	monPresentName = "display.present"
+	monRgbaName    = "display.rgba"
+)
+
+func (m *monitorPark) framesDir() int {
+	fd, err := openGuestFolder(m.st.Prefix + "/frames")
+	if err != nil {
+		return -1
+	}
+	return fd
+}
+
 // presentKey: the 16 bytes after the present record's magic and version, hex, or nil.
-func (m *monitorPark) presentKey() *string {
-	path := m.st.Prefix + "/frames/display.present"
+func (m *monitorPark) presentKey(dfd int) *string {
 	var s syscall.Stat_t
-	if syscall.Stat(path, &s) != nil {
+	if dfd < 0 || statBeneath(dfd, monPresentName, &s) != nil {
 		m.closePresent()
 		return nil
 	}
 	if m.presentFd < 0 || s.Ino != m.presentIno {
 		m.closePresent()
-		fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+		fd, err := openRegularAt(dfd, monPresentName, syscall.O_RDONLY)
 		if err != nil {
 			return nil
 		}
@@ -584,9 +599,9 @@ func (m *monitorPark) presentKey() *string {
 	return &h
 }
 
-func rgbaSig(path string) []int64 {
+func rgbaSig(dfd int) []int64 {
 	var s syscall.Stat_t
-	if syscall.Stat(path, &s) != nil {
+	if dfd < 0 || statBeneath(dfd, monRgbaName, &s) != nil {
 		return nil
 	}
 	return []int64{int64(s.Ino), s.Mtim.Sec*1e9 + s.Mtim.Nsec, s.Size}
@@ -612,9 +627,13 @@ func sameKey(a, b *string) bool {
 }
 
 // hashFrame reads the whole display.rgba as monitor.py's read_bytes() does and returns (sha256 of all, sha256 of rows
-// >= 64, ok). ok is false when the file is missing or not exactly one 402x874 frame.
-func (m *monitorPark) hashFrame(path string) (string, string, bool) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+// >= 64, ok). ok is false when the file is missing, refused or not exactly one 402x874 frame (no more than one frame and a
+// chunk is read).
+func (m *monitorPark) hashFrame(dfd int) (string, string, bool) {
+	if dfd < 0 {
+		return "", "", false
+	}
+	fd, err := openRegularAt(dfd, monRgbaName, syscall.O_RDONLY)
 	if err != nil {
 		return "", "", false
 	}
@@ -810,21 +829,7 @@ func (m *monitorPark) loop() (code int) {
 				m.cpuLast[s.Pid] = [2]int64{cur.Utime, cur.Stime}
 			}
 		}
-		fp := st.Prefix + "/frames/display.rgba"
-		key := m.presentKey()
-		curSig := rgbaSig(fp)
-		releasing := lexists2(st.Out + "/release")
-		fallback := monFullFrameS
-		if key != nil {
-			fallback = monPresentFallbackS
-		}
-		if key == nil || !sameKey(key, st.FrameKey) || !sameSig(curSig, st.RgbaSig) || releasing ||
-			now-st.LastFullFrame >= fallback {
-			st.FrameKey, st.RgbaSig, st.LastFullFrame = key, curSig, now
-			if digest, body, ok := m.hashFrame(fp); ok {
-				m.frame(digest, body, now)
-			}
-		}
+		m.framePass(now, lexists2(st.Out+"/release"))
 		if lexists2(st.Out + "/release") {
 			st.Reason = "explicit-keepalive-release"
 			return m.back("end", "")
@@ -849,6 +854,28 @@ func (m *monitorPark) loop() (code int) {
 	}
 	st.Reason = "bound"
 	return m.back("end", "")
+}
+
+// framePass hashes display.rgba when the present record or the file's stat changed, at a release, or at the fallback period.
+func (m *monitorPark) framePass(now float64, releasing bool) {
+	st := &m.st
+	dfd := m.framesDir()
+	if dfd >= 0 {
+		defer func() { _ = syscall.Close(dfd) }()
+	}
+	key := m.presentKey(dfd)
+	curSig := rgbaSig(dfd)
+	fallback := monFullFrameS
+	if key != nil {
+		fallback = monPresentFallbackS
+	}
+	if key == nil || !sameKey(key, st.FrameKey) || !sameSig(curSig, st.RgbaSig) || releasing ||
+		now-st.LastFullFrame >= fallback {
+		st.FrameKey, st.RgbaSig, st.LastFullFrame = key, curSig, now
+		if digest, body, ok := m.hashFrame(dfd); ok {
+			m.frame(digest, body, now)
+		}
+	}
 }
 
 func lexists2(p string) bool { // Path.exists(): follows links

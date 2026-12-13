@@ -5,9 +5,14 @@ package main
 // change the counters are computed exactly as shader_counts() computes them and frames/shader-counters.json is replaced
 // with the same bytes json.dumps writes. stderr.log is read incrementally (complete lines once; a trailing partial line
 // is counted but not committed, as a full re-read would count it). result.json's copy is refreshed by run.py's next save().
+// The app can write frames/ and stderr.log, so each is opened beneath its folder by openRegularAt's rules (no link, no FIFO,
+// one link, the service user's) and read within a bound: a gl-shaders file whole up to shaderJSONMax, stderr.log at most
+// stderrTickBudget per pass (the next pass goes on where it stopped) with a partial line kept to its first stderrLineMax bytes.
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,6 +22,12 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+)
+
+const (
+	shaderJSONMax    = 4096
+	stderrTickBudget = 32 << 20
+	stderrLineMax    = 64 << 10
 )
 
 var cvmsStages = []string{"gl_shader_build_count", "gl_shader_content_count", "gl_shader_content_failed",
@@ -31,9 +42,13 @@ type shaderGate struct {
 	forced                 any
 	next                   float64
 	sig                    string
-	// incremental stderr.log state
+	// incremental stderr.log state: off is the next byte to read, carry the line it is in (at most stderrLineMax bytes of
+	// it), behind that the last pass stopped at its budget
 	ino, off int64
+	carry    []byte
+	behind   bool
 	done     lineCounts
+	buf      []byte
 }
 
 func newShaderGate(m map[string]any) *shaderGate {
@@ -49,14 +64,14 @@ func newShaderGate(m map[string]any) *shaderGate {
 	return g
 }
 
-func (g *shaderGate) glFiles() []string {
-	ents, err := os.ReadDir(g.frames)
+// glFiles lists the gl-shaders-*.json names in the frames folder DFD is open on.
+func glFiles(dfd int) []string {
+	ents, err := guestFolderNames(dfd)
 	if err != nil {
 		return nil
 	}
 	var names []string
-	for _, e := range ents {
-		n := e.Name()
+	for _, n := range ents {
 		if strings.HasPrefix(n, "gl-shaders-") && strings.HasSuffix(n, ".json") {
 			names = append(names, n)
 		}
@@ -75,10 +90,13 @@ func (g *shaderGate) signature() string {
 		b.WriteString("-;")
 	}
 	var sigs []string
-	for _, n := range g.glFiles() {
-		if syscall.Lstat(filepath.Join(g.frames, n), &st) == nil {
-			sigs = append(sigs, fmt.Sprintf("%s/%d/%d", n, st.Size, st.Mtim.Nano()))
+	if dfd, err := openGuestFolder(g.frames); err == nil {
+		for _, n := range glFiles(dfd) {
+			if statBeneath(dfd, n, &st) == nil {
+				sigs = append(sigs, fmt.Sprintf("%s/%d/%d", n, st.Size, st.Mtim.Nano()))
+			}
 		}
+		_ = syscall.Close(dfd)
 	}
 	sort.Strings(sigs)
 	if len(sigs) > 256 {
@@ -98,11 +116,14 @@ func (g *shaderGate) tick(force bool) {
 	}
 	g.next = now + 5
 	sig := g.signature()
-	if !force && sig == g.sig {
+	if !force && sig == g.sig && !g.behind {
 		return
 	}
 	g.sig = sig
 	g.write()
+	if g.behind {
+		g.next = now // stderr.log is not read through yet: go on at the next pass
+	}
 }
 
 // pyInt: a JSON number Python's json.loads turns into an int (no fraction or exponent)
@@ -140,66 +161,96 @@ func countLine(c *lineCounts, line []byte) {
 	}
 }
 
-// stderrCounts follows stderr.log; universal newlines (\n, \r, \r\n) end a line as in Python's text mode.
+// stderrCounts follows stderr.log; universal newlines (\n, \r, \r\n) end a line as in Python's text mode. One pass reads at
+// most stderrTickBudget bytes, to the size the file had when opened.
 func (g *shaderGate) stderrCounts() lineCounts {
-	f, err := os.Open(g.stderr)
+	g.behind = false
+	fd, err := openRegular(g.stderr, syscall.O_RDONLY)
 	if err != nil {
 		return lineCounts{}
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = syscall.Close(fd) }()
 	var st syscall.Stat_t
-	if syscall.Fstat(int(f.Fd()), &st) != nil {
+	if syscall.Fstat(fd, &st) != nil {
 		return lineCounts{}
 	}
 	if int64(st.Ino) != g.ino || st.Size < g.off {
-		g.ino, g.off, g.done = int64(st.Ino), 0, lineCounts{}
+		g.ino, g.off, g.done, g.carry = int64(st.Ino), 0, lineCounts{}, nil
 	}
-	buf := make([]byte, 256<<10)
-	var carry []byte
-	pos := g.off
-	for {
-		n, err := f.ReadAt(buf, pos)
-		if n > 0 {
-			data := append(carry, buf[:n]...) //nolint:gocritic // appendAssign: carry is set from data's tail below
-			start := 0
-			for i := 0; i < len(data); i++ {
-				if data[i] == '\n' || data[i] == '\r' {
-					countLine(&g.done, data[start:i])
-					start = i + 1
-				}
-			}
-			g.off = pos + int64(n) - int64(len(data)-start)
-			carry = append([]byte{}, data[start:]...)
-			pos += int64(n)
+	end := st.Size
+	if end-g.off > stderrTickBudget {
+		end, g.behind = g.off+stderrTickBudget, true
+	}
+	if g.buf == nil {
+		g.buf = make([]byte, 256<<10)
+	}
+	for g.off < end {
+		want := int64(len(g.buf))
+		if r := end - g.off; r < want {
+			want = r
 		}
-		if err != nil || n == 0 {
+		n, err := syscall.Pread(fd, g.buf[:want], g.off)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil || n <= 0 {
 			break
 		}
+		g.takeStderr(g.buf[:n])
+		g.off += int64(n)
 	}
 	out := g.done
-	if len(carry) > 0 {
-		countLine(&out, carry) // counted now, read again once complete
+	if len(g.carry) > 0 {
+		countLine(&out, g.carry) // counted now, committed once its line ends
 	}
 	return out
 }
 
+// takeStderr counts the lines data ends and keeps the start of the one it leaves open.
+func (g *shaderGate) takeStderr(data []byte) {
+	start := 0
+	for i, c := range data {
+		if c != '\n' && c != '\r' {
+			continue
+		}
+		if len(g.carry) == 0 {
+			line := data[start:i]
+			if len(line) > stderrLineMax {
+				line = line[:stderrLineMax]
+			}
+			countLine(&g.done, line)
+		} else {
+			g.keepStderr(data[start:i])
+			countLine(&g.done, g.carry)
+			g.carry = g.carry[:0]
+		}
+		start = i + 1
+	}
+	g.keepStderr(data[start:])
+}
+
+func (g *shaderGate) keepStderr(part []byte) {
+	if room := stderrLineMax - len(g.carry); len(part) > room {
+		part = part[:room]
+	}
+	g.carry = append(g.carry, part...)
+}
+
 func (g *shaderGate) write() {
+	g.behind = false
+	dfd, err := openGuestFolder(g.frames)
+	if err != nil {
+		return // the counters go in this folder: without it there is nothing to write
+	}
+	defer func() { _ = syscall.Close(dfd) }()
 	glTotal, glActive := int64(0), false
 	stages := make([]int64, len(cvmsStages))
-	files := g.glFiles()
+	files := glFiles(dfd)
 	if len(files) > 256 {
 		files = files[:256]
 	}
 	for _, n := range files {
-		p := filepath.Join(g.frames, n)
-		var st syscall.Stat_t
-		if syscall.Lstat(p, &st) != nil || st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
-			continue
-		}
-		if syscall.Stat(p, &st) != nil || st.Size > 4096 {
-			continue
-		}
-		b, err := os.ReadFile(p)
+		b, err := readGuestFileAt(dfd, n, shaderJSONMax)
 		if err != nil {
 			continue
 		}
@@ -247,8 +298,26 @@ func (g *shaderGate) write() {
 			vals = append(vals, nil)
 		}
 	}
-	tmp := strings.TrimSuffix(g.target, ".json") + ".tmp"
-	if os.WriteFile(tmp, pyJSON(keys, vals, false), 0o666) == nil {
-		_ = os.Rename(tmp, g.target)
+	writeBeneath(dfd, filepath.Base(g.target), pyJSON(keys, vals, false))
+}
+
+// writeBeneath replaces NAME in the guest-writable folder DFD is open on (openGuestFolder: no link followed to it) with data:
+// the temp file is created new (never an existing name or link) in it, and the rename is by that folder's descriptor. A
+// refusal skips the write: the counters are a convenience.
+func writeBeneath(dfd int, name string, data []byte) {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return
+	}
+	tmp := "." + name + "." + hex.EncodeToString(rnd[:]) + ".tmp"
+	fd, err := syscall.Openat(dfd, tmp, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o644)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(fd), tmp)
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil || cerr != nil || syscall.Renameat(dfd, tmp, dfd, name) != nil {
+		_ = syscall.Unlinkat(dfd, tmp)
 	}
 }

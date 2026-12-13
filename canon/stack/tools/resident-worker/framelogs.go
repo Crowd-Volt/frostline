@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -144,18 +145,22 @@ func (f *frameLogs) tick() {
 }
 
 func (f *frameLogs) sync(final bool) {
-	ents, err := os.ReadDir(f.Frames)
 	var names []string
+	dfd, err := openGuestFolder(f.Frames)
 	if err == nil {
-		for _, e := range ents {
-			if frameLogName.MatchString(e.Name()) {
-				names = append(names, e.Name())
+		defer func() { _ = syscall.Close(dfd) }()
+		ents, _ := guestFolderNames(dfd)
+		for _, n := range ents {
+			if frameLogName.MatchString(n) {
+				names = append(names, n)
 			}
 		}
+	} else if !errors.Is(err, syscall.ENOENT) {
+		f.addError("frames: " + strerror(err))
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := f.follow(name); err != nil {
+		if err := f.follow(dfd, name); err != nil {
 			f.addError(name + ": " + strerror(err))
 		}
 	}
@@ -183,8 +188,8 @@ func (f *frameLogs) sync(final bool) {
 	}
 }
 
-func (f *frameLogs) follow(name string) error {
-	fd, err := syscall.Open(filepath.Join(f.Frames, name), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+func (f *frameLogs) follow(dfd int, name string) error {
+	fd, err := openRegularAt(dfd, name, syscall.O_RDONLY)
 	if err != nil {
 		return err
 	}
@@ -192,9 +197,6 @@ func (f *frameLogs) follow(name string) error {
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
 		return err
-	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return nil
 	}
 	x := f.Files[name]
 	if x == nil {
@@ -216,8 +218,29 @@ func (f *frameLogs) follow(name string) error {
 		f.buf = make([]byte, flChunk)
 	}
 	buf := f.buf
-	for {
-		n, err := syscall.Pread(fd, buf, x.Pos)
+	// Only to the size the file had when opened: a file the app keeps growing is followed on the next pass, not here.
+	for x.Pos < st.Size {
+		if x.HeadUsed >= f.Head || f.Kept >= f.TotalCap {
+			// Only the last budget bytes can be kept: a far larger file is not read through.
+			budget := f.Head
+			if b := f.TotalCap - (f.Kept - x.TailLen); b < budget {
+				budget = b
+			}
+			if budget < 0 {
+				budget = 0
+			}
+			if skip := st.Size - budget - x.Pos; skip > 0 {
+				x.Pos += skip
+				x.Seen += skip
+				x.Truncated = true
+				f.Dirty = true
+			}
+		}
+		want := int64(len(buf))
+		if r := st.Size - x.Pos; r < want {
+			want = r
+		}
+		n, err := syscall.Pread(fd, buf[:want], x.Pos)
 		if n <= 0 || err != nil {
 			if err != nil && err != syscall.EAGAIN {
 				return err

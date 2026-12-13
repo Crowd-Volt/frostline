@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,17 +22,78 @@ const (
 // refused, never waited on), at most limit bytes: a larger file is refused, not cut short (#2605).
 func readGuestFile(path string, limit int64) ([]byte, error) {
 	fd, err := openRegular(path, syscall.O_RDONLY)
+	return readBounded(fd, err, filepath.Base(path), limit)
+}
+
+// readGuestFileAt is readGuestFile for NAME in the folder DFD is open on (openGuestFolder).
+func readGuestFileAt(dfd int, name string, limit int64) ([]byte, error) {
+	fd, err := openRegularAt(dfd, name, syscall.O_RDONLY)
+	return readBounded(fd, err, name, limit)
+}
+
+func readBounded(fd int, err error, name string, limit int64) ([]byte, error) {
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	f := os.NewFile(uintptr(fd), path)
+	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("%s is over %d bytes", filepath.Base(path), limit)
+		return nil, fmt.Errorf("%s is over %d bytes", name, limit)
 	}
 	return b, nil
+}
+
+// guestFolderNames lists the folder DFD is open on (openGuestFolder), by that descriptor, never by its path again.
+func guestFolderNames(dfd int) ([]string, error) {
+	dup, err := syscall.Dup(dfd)
+	if err != nil {
+		return nil, err
+	}
+	dir := os.NewFile(uintptr(dup), ".")
+	defer func() { _ = dir.Close() }()
+	if _, err := dir.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return dir.Readdirnames(-1)
+}
+
+// openGuestFolder opens the folder at path for listing and *at calls: its last component is resolved beneath its parent with
+// no link followed, and must be a folder of the service user, so a guest that swapped the folder for a link gets nothing.
+func openGuestFolder(path string) (int, error) {
+	dir, name := filepath.Split(path)
+	if name == "" || name == "." || name == ".." {
+		return -1, errors.New("not a single path component")
+	}
+	pfd, err := syscall.Open(filepath.Clean(dir), oPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	defer func() { _ = syscall.Close(pfd) }()
+	fd, err := openat2(pfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		resolveBeneath|resolveNoSymlinks|resolveNoMagiclinks)
+	if err != nil {
+		return -1, err
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || int(st.Uid) != guestUID() {
+		_ = syscall.Close(fd)
+		return -1, errors.New("a folder of another owner")
+	}
+	return fd, nil
+}
+
+// statBeneath stats NAME in the folder DFD is open on without opening it for I/O: a link is not followed but refused, a FIFO
+// is never waited on.
+func statBeneath(dfd int, name string, st *syscall.Stat_t) error {
+	node, err := openat2(dfd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		resolveBeneath|resolveNoSymlinks|resolveNoMagiclinks|resolveNoXdev)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Close(node) }()
+	return syscall.Fstat(node, st)
 }
