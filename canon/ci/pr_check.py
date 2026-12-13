@@ -318,6 +318,13 @@ def lint(env):
             rc = subprocess.run([sys.executable, '-B', str(renames)], cwd=REPO, env=env).returncode
             if rc:
                 return rc
+        # the public export's own secret scan over the changed files (ESCAPES 12-13: a seventh reviewed key header in a test
+        # file passed every check and stopped the release export); 1-3 s
+        exported = REPO / 'canon/ci/export_changed_scan.py'
+        if exported.is_file():
+            rc = subprocess.run([sys.executable, '-B', str(exported)], cwd=REPO, env=env).returncode
+            if rc:
+                return rc
         quality = REPO / 'canon/ci/cli_quality.py'
         if quality.is_file():
             if not shutil.which('uv'):
