@@ -11,7 +11,7 @@
 // * The ObjC objects are thin: they read Apple's own descriptor objects through public properties and forward to
 //   Indium's C++ runtime, whose API mirrors Metal (enum values are Metal's own, so they cast directly).
 // * Presentation: CAMetalLayer -nextDrawable is swizzled only for this device; a presented drawable is read back
-//   once its last writer completed and shown as a CGImage on a private sublayer (0235's path).
+//   once its last writer completed, copied into a pooled IOSurface and shown as that surface on a private sublayer.
 //   FlutterMetalLayer (IOSurface front buffers) is turned off for this device so Flutter takes the CAMetalLayer path.
 // * Every protocol selector that is not implemented answers 0/nil and is logged once (missing-API log);
 //   FROSTLINE_INDIUM_TRACE=1 also logs the first call of every implemented selector (the coverage trace).
@@ -251,7 +251,6 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     // objc_storeWeak / objc_loadWeakRetained are atomic. A committed command buffer stays alive until it completes (the
     // Indium completion handler holds it), so a nil weak writer means there is nothing left to wait for.
     __weak FLICommandBuffer *_lastWriter;
-    @public long _relFrame; double _relMs;   // L3-0310: when the presented image over it was released
     @public id _heap; NSUInteger _heapOffset, _heapBytes; std::atomic<bool> _aliasable;   // L3-0388
     @public MTLTextureSwizzleChannels _swz; BOOL _hasSwz;   // lab 3 v151: the descriptor's swizzle (identity when unset)
 }
@@ -1265,7 +1264,7 @@ static bool fl_cb_order(void) {
 
 // Frame statistics (FROSTLINE_INDIUM_FRAMESTATS=1): present-to-present interval, the wait for the last writer, the
 // readback or wrap time, and the main-queue delay and CATransaction time of the contents swap.
-struct fl_stats_t { std::mutex m; double last = 0; std::vector<double> iv, wait, prep, mq, ca; long reused = 0, created = 0, fallback = 0, coolForced = 0; };
+struct fl_stats_t { std::mutex m; double last = 0; std::vector<double> iv, wait, prep, mq, ca; long reused = 0, created = 0, fallback = 0, coolForced = 0, reuseInUse = 0, dropped = 0, trimmed = 0; };
 static fl_stats_t fl_stats;
 static double fl_pct(std::vector<double> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(p * (v.size() - 1) + 0.5))]; }
 static double fl_mean(const std::vector<double>& v) { double t = 0; for (double x : v) t += x; return v.empty() ? 0 : t / v.size(); }
@@ -1282,39 +1281,195 @@ static void fl_stats_main(double mq, double ca) {
     if (fl_stats.ca.size() < (size_t)fl_framestats) return;
     size_t n = fl_stats.iv.size(); double sum = 0; for (double x : fl_stats.iv) sum += x;
     FLLOG("framestats mode=%s frames=%zu interval_ms p50=%.1f p90=%.1f mean=%.1f fps=%.1f wait_ms p50=%.1f p90=%.1f prep_ms p50=%.2f p90=%.2f "
-          "mainq_ms p50=%.1f p90=%.1f ca_ms p50=%.2f p90=%.2f mean=%.2f textures created=%ld reused=%ld fallback=%ld cool_forced=%ld",
+          "mainq_ms p50=%.1f p90=%.1f ca_ms p50=%.2f p90=%.2f mean=%.2f surfaces created=%ld reused=%ld (in use %ld) failed=%ld cool_forced=%ld frames_replaced=%ld trimmed=%ld",
           fl_present_readback ? "readback" : "linear", n, fl_pct(fl_stats.iv, .5), fl_pct(fl_stats.iv, .9), n ? sum / n : 0, sum > 0 ? 1000.0 * n / sum : 0,
           fl_pct(fl_stats.wait, .5), fl_pct(fl_stats.wait, .9), fl_pct(fl_stats.prep, .5), fl_pct(fl_stats.prep, .9),
           fl_pct(fl_stats.mq, .5), fl_pct(fl_stats.mq, .9), fl_pct(fl_stats.ca, .5), fl_pct(fl_stats.ca, .9), fl_mean(fl_stats.ca),
-          fl_stats.created, fl_stats.reused, fl_stats.fallback, fl_stats.coolForced);
+          fl_stats.created, fl_stats.reused, fl_stats.reuseInUse, fl_stats.fallback, fl_stats.coolForced, fl_stats.dropped, fl_stats.trimmed);
     fl_stats.iv.clear(); fl_stats.wait.clear(); fl_stats.prep.clear(); fl_stats.mq.clear(); fl_stats.ca.clear(); fl_stats.last = 0;
 }
 
-// Linear drawable textures, per layer, recycled once CoreGraphics and CoreAnimation let go of the image over them
-// (the data provider's release callback). A texture of another size or format is dropped.
+// Linear drawable textures, per layer. A presented frame is copied out of its texture into an IOSurface (below), so the
+// texture is free again once that copy is done: nothing outside this file reads it. A texture of another size or format
+// is dropped.
 @interface FLIDrawablePool : NSObject { @public NSMutableArray<FLITexture *> *_free; std::mutex _m; }
 @end
 @implementation FLIDrawablePool
 @end
 static const void *kFLLinearPoolKey = &kFLLinearPoolKey;
-struct fl_present_ref { FLITexture *tex; FLIDrawablePool *pool; };
-// lab 3 v56 L3-0310: the image's release is not the end of the display's use of its memory. CoreAnimation lets go of the
-// previous contents as soon as the next image is set, while the display can still compose from those pages; a texture
-// handed straight back to Flutter was then cleared and redrawn under it, and the screen showed the clear colour alone
-// (Lichess: 2 of 6 tries flat; 0 of 6 frames flat when presented, every reuse one frame after its image was shown;
-// MEASURED lab 3 v56). A released texture now cools: it is reused only once FROSTLINE_INDIUM_POOL_COOL_FRAMES (default 2)
-// later frames were presented and FROSTLINE_INDIUM_POOL_COOL_MS (default 100) passed; until then nextDrawable makes
-// another (at most 6 per layer, then the oldest is taken). FROSTLINE_INDIUM_POOL_COOL=0 restores immediate reuse.
+static void fl_linear_return(FLIDrawablePool *pool, FLITexture *t) {
+    if (!pool || !t) return;
+    std::lock_guard<std::mutex> g(pool->_m);
+    if (pool->_free.count < 6) [pool->_free addObject:t];
+}
+
+// metal-batch-5: a presented frame reaches DisplayHost as an IOSurface set
+// as layer contents. IOSurface memory is DisplayHost's own (runtime/arm-display/iosurface_remote.c), mapped by the app and
+// by the render server alike, so CoreAnimation's commit carries a reference to the surface. A CGImage's bitmap was sent
+// instead as an out-of-line Mach message that darlingserver copied on its one worker thread: 12.7 MB per frame at 3x,
+// which queued every other Mach message on the device behind the frames (Swifty360's video decoder starved; MEASURED, 419
+// copies of 12,669,496 bytes in 8 s; an IOSurface-contents app 0 copies over 1 MB). The frame is copied into a surface of
+// the layer's pool under IOSurfaceLock; the unlock moves the surface's seed.
+// lab 3 v56 L3-0310 holds for surfaces: the display can still compose from contents that were just replaced, so a replaced
+// surface cools before it is drawn into again: FROSTLINE_INDIUM_POOL_COOL_FRAMES (default 2) later frames were presented
+// and FROSTLINE_INDIUM_POOL_COOL_MS (default 100) passed; FROSTLINE_INDIUM_POOL_COOL=0 reuses at once. Until then another
+// surface is made (at most 6 per layer, then the oldest replaced one is taken).
+@interface FLIPresentSurface : NSObject { @public IOSurfaceRef _s; size_t _w, _h; long _relFrame; double _relMs; }
+@end
+@implementation FLIPresentSurface
+- (void)dealloc { if (_s) CFRelease(_s); }
+@end
+@interface FLISurfacePool : NSObject {
+    @public NSMutableArray<FLIPresentSurface *> *_free; FLIPresentSurface *_shown, *_pending; NSMutableArray *_waiting; bool _posted; long _frames; std::mutex _m;
+    double _lastTakeMs, _sizeMs; size_t _curW, _curH, _prevW, _prevH;
+}
+@end
+@implementation FLISurfacePool
+@end
+static const void *kFLSurfacePoolKey = &kFLSurfacePoolKey;
 static long fl_cool_frames = 2; static double fl_cool_ms = 100;
-static void fl_present_release(void *info, const void *data, size_t size) {
-    fl_present_ref *r = (fl_present_ref *)info;
-    FLIDrawablePool *pool = r->pool; FLITexture *t = r->tex;
-    if (pool && t) {
-        t->_relFrame = fl_frames.load(); t->_relMs = fl_now_ms();
-        std::lock_guard<std::mutex> g(pool->_m); if (pool->_free.count < 6) [pool->_free addObject:t];
-        else { static std::atomic<unsigned long long> hits{0}; fl_limit_hit(hits, "metal-drawable-pool", pool->_free.count + 1, 6, "n/a", "dropped"); }
+// FROSTLINE_INDIUM_FRAMESTAMP=1 (diagnostic): the frame's number as 16 blocks of 24x24 px (white = 1, MSB first)
+// at the left of the middle row, then a white and a black reference block, so a capture shows which frame it composed.
+static int fl_framestamp = 0;
+static void fl_stamp(uint8_t *dst, size_t bpr, size_t w, size_t h, unsigned n) {
+    if (w < 18 * 24 || h < 48) return;
+    for (int i = 0; i < 18; i++) {
+        uint32_t v = i < 16 ? (((n >> (15 - i)) & 1) ? 0xffffffffu : 0xff000000u) : (i == 16 ? 0xffffffffu : 0xff000000u);
+        for (size_t y = h / 2; y < h / 2 + 24; y++) { uint32_t *r = (uint32_t *)(dst + y * bpr) + i * 24; for (int x = 0; x < 24; x++) r[x] = v; }
     }
-    delete r;
+}
+// Review 7 (REVIEW-indium-iosurface-present): free surfaces are trimmed to one when a layer has not presented for
+// FROSTLINE_INDIUM_POOL_IDLE_MS (default 1000; 0 = never) and on a memory warning or entering the background, so a
+// static or hidden scene does not keep ~6 x w x h x 4 bytes (76 MB at 3x) of surfaces it is not using.
+// The timer also drops the previous size's free surfaces FL_SURFACE_PREV_MS after a size change: a change back within
+// that time reuses them (rotation, review 6), and they hold no memory after it.
+static NSHashTable *fl_pools; static std::mutex fl_pools_m;
+static const double FL_SURFACE_PREV_MS = 10000;
+// idleMs: trim a pool that has not taken a surface for that long (0 = now: memory warning, background;
+// INFINITY = never, only the previous size's expiry runs).
+static size_t fl_surface_trim(double idleMs, NSUInteger keep) {
+    NSArray *pools; { std::lock_guard<std::mutex> g(fl_pools_m); pools = fl_pools.allObjects; }
+    double now = fl_now_ms(); size_t n = 0; NSMutableArray *drop = [NSMutableArray array];
+    for (FLISurfacePool *pool in pools) {
+        std::lock_guard<std::mutex> g(pool->_m);
+        bool trim = idleMs <= 0 || now - pool->_lastTakeMs >= idleMs;   // 0: every pool, even one that took a surface after now
+        if (trim || now - pool->_sizeMs >= FL_SURFACE_PREV_MS)   // other sizes go first, so a trim keeps a current-size one
+            for (NSUInteger i = 0; i < pool->_free.count;) {
+                FLIPresentSurface *c = pool->_free[i];
+                if (c->_w != pool->_curW || c->_h != pool->_curH) { [drop addObject:c]; [pool->_free removeObjectAtIndex:i]; n++; } else i++;
+            }
+        if (!trim) continue;
+        // the newest go: the oldest (front) has cooled, so the next present reuses it instead of creating one
+        while (pool->_free.count > keep) { [drop addObject:pool->_free.lastObject]; [pool->_free removeLastObject]; n++; }
+    }
+    [drop removeAllObjects];   // the surfaces are released here, outside the pools' locks
+    if (n) { std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.trimmed += n; }
+    return n;
+}
+static void fl_surface_trim_start(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fl_pools = [NSHashTable weakObjectsHashTable];
+        for (NSString *name in @[ @"UIApplicationDidReceiveMemoryWarningNotification", @"UIApplicationDidEnterBackgroundNotification" ])
+            [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                size_t n = fl_surface_trim(0, 1);
+                FLLOG("present surfaces: %s trimmed %zu free surface(s)", note.name.UTF8String, n);
+            }];
+        const char *v = getenv("FROSTLINE_INDIUM_POOL_IDLE_MS"); double idle = v ? atof(v) : 1000;
+        if (idle <= 0) idle = INFINITY;
+        // at least once a second, so the previous size's expiry runs with idle trimming off or a long idle time
+        double period = fmin(idle, 1000);
+        // a static strong reference: under ARC a local source is released at the end of this block and never fires
+        // (MEASURED metal-batch-7: a map idle for 10 s trimmed nothing)
+        static dispatch_source_t t; t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(period * NSEC_PER_MSEC)), (uint64_t)(period * NSEC_PER_MSEC), (uint64_t)(period * NSEC_PER_MSEC / 4));
+        dispatch_source_set_event_handler(t, ^{ fl_surface_trim(idle, 1); });
+        dispatch_resume(t);
+    });
+}
+static FLISurfacePool *fl_surface_pool(CAMetalLayer *layer) {
+    @synchronized (layer) {
+        FLISurfacePool *pool = objc_getAssociatedObject(layer, kFLSurfacePoolKey);
+        if (!pool) { pool = [FLISurfacePool new]; pool->_free = [NSMutableArray array]; pool->_waiting = [NSMutableArray array];
+                     pool->_lastTakeMs = fl_now_ms();
+                     objc_setAssociatedObject(layer, kFLSurfacePoolKey, pool, OBJC_ASSOCIATION_RETAIN);
+                     fl_surface_trim_start();
+                     std::lock_guard<std::mutex> g(fl_pools_m); [fl_pools addObject:pool]; }
+        return pool;
+    }
+}
+static FLIPresentSurface *fl_surface_take(CAMetalLayer *layer, size_t w, size_t h) {
+    FLISurfacePool *pool = fl_surface_pool(layer);
+    FLIPresentSurface *ps = nil; bool forced = false;
+    {   std::lock_guard<std::mutex> g(pool->_m);
+        double now = fl_now_ms(); long frames = pool->_frames; pool->_lastTakeMs = now;
+        if (pool->_curW != w || pool->_curH != h) { pool->_prevW = pool->_curW; pool->_prevH = pool->_curH; pool->_curW = w; pool->_curH = h; pool->_sizeMs = now; }
+        for (NSUInteger i = 0; i < pool->_free.count && !ps;) {   // oldest first
+            FLIPresentSurface *c = pool->_free[i];
+            if (c->_w != w || c->_h != h) { i++; continue; }   // another size stays for one change back (rotation), review 6
+            if (frames - c->_relFrame >= fl_cool_frames && now - c->_relMs >= fl_cool_ms) { ps = c; [pool->_free removeObjectAtIndex:i]; break; }
+            i++;
+        }
+        if (!ps) {   // no cooled surface of this size: drop surfaces of sizes other than this one and the last other one
+            for (NSUInteger i = 0; i < pool->_free.count;) {
+                FLIPresentSurface *c = pool->_free[i];
+                bool here = c->_w == w && c->_h == h, prev = c->_w == pool->_prevW && c->_h == pool->_prevH;
+                if (!here && !prev) [pool->_free removeObjectAtIndex:i]; else i++;
+            }
+            NSUInteger same = 0; FLIPresentSurface *first = nil;
+            for (FLIPresentSurface *c in pool->_free) if (c->_w == w && c->_h == h) { same++; if (!first) first = c; }
+            if (same >= 5) { ps = first; [pool->_free removeObject:first]; forced = true; }
+        }
+    }
+    if (ps) {
+        bool inUse = fl_framestats && IOSurfaceIsInUse(ps->_s);   // measured only with frame statistics on (one XPC call)
+        std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.reused++; if (forced) fl_stats.coolForced++; if (inUse) fl_stats.reuseInUse++;
+        return ps;
+    }
+    NSDictionary *props = @{ (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4,
+                             (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') };
+    IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    if (!s || !IOSurfaceGetBaseAddress(s) || IOSurfaceGetBytesPerRow(s) < w * 4) {
+        static std::atomic<unsigned long long> hits{0};
+        fl_limit_hit(hits, "metal-present-surface", w * h * 4, 0, "n/a", "frame dropped");
+        if (s) CFRelease(s);
+        std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.fallback++;
+        return nil;
+    }
+    CGColorSpaceRef cs = layer.colorspace ? CGColorSpaceRetain(layer.colorspace) : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CFPropertyListRef pl = cs ? CGColorSpaceCopyPropertyList(cs) : NULL;
+    if (pl) { IOSurfaceSetValue(s, kIOSurfaceColorSpace, pl); CFRelease(pl); }
+    CGColorSpaceRelease(cs);
+    ps = [FLIPresentSurface new]; ps->_s = s; ps->_w = w; ps->_h = h; ps->_relFrame = 0; ps->_relMs = 0;
+    std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.created++;
+    return ps;
+}
+// On the main queue, after ps became the layer's contents: the surface it replaced starts to cool (frames of this layer).
+static void fl_surface_shown(FLISurfacePool *pool, FLIPresentSurface *ps) {
+    std::lock_guard<std::mutex> g(pool->_m);
+    pool->_frames++;
+    FLIPresentSurface *old = pool->_shown; pool->_shown = ps;
+    if (!old || old == ps) return;
+    old->_relFrame = pool->_frames; old->_relMs = fl_now_ms();
+    // the cap of 6 free surfaces is per size: the previous size's free surfaces stay for a change back (rotation, review 6)
+    // until a third size, a trim, or FL_SURFACE_PREV_MS after the change (fl_surface_trim)
+    // a surface of neither the current nor the previous size (a third size within one frame) is not kept
+    if ((old->_w != pool->_curW || old->_h != pool->_curH) && (old->_w != pool->_prevW || old->_h != pool->_prevH)) return;
+    NSUInteger same = 0;
+    for (FLIPresentSurface *c in pool->_free) if (c->_w == old->_w && c->_h == old->_h) same++;
+    if (same < 6) [pool->_free addObject:old];
+    else { static std::atomic<unsigned long long> hits{0}; fl_limit_hit(hits, "metal-present-surface-pool", same + 1, 6, "n/a", "dropped"); }
+}
+// Rows of 4-byte pixels; swap exchanges bytes 0 and 2 (RGBA drawables into the BGRA surface).
+static void fl_copy_rows(uint8_t *dst, size_t dbpr, const uint8_t *src, size_t sbpr, size_t w, size_t h, bool swap) {
+    size_t rb = w * 4;
+    if (!swap && dbpr == sbpr) { memcpy(dst, src, sbpr * (h - 1) + rb); return; }
+    for (size_t y = 0; y < h; y++) {
+        const uint8_t *s = src + y * sbpr; uint8_t *d = dst + y * dbpr;
+        if (!swap) { memcpy(d, s, rb); continue; }
+        const uint32_t *s32 = (const uint32_t *)s; uint32_t *d32 = (uint32_t *)d;
+        for (size_t x = 0; x < w; x++) { uint32_t p = s32[x]; d32[x] = (p & 0xff00ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu); }
+    }
 }
 
 @implementation FLIDrawable {
@@ -1329,6 +1484,7 @@ static void fl_present_release(void *info, const void *data, size_t size) {
 - (void)addPresentedHandler:(MTLDrawablePresentedHandler)h { @synchronized (self) { [_presentedHandlers addObject:[h copy]]; } }
 - (void)fl_return { @synchronized (self) { if (_returned) return; _returned = YES; } dispatch_semaphore_signal(_pool); }
 - (void)dealloc { if (!_returned) dispatch_semaphore_signal(_pool); }
+static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, const uint8_t *bytes);
 - (void)fl_presentNow {
     FLITexture *t = _texture; CAMetalLayer *layer = _layer;
     if (fl_plog_state.load() == 1) fl_plog_line("presentNow tex=%p layer=%p", (__bridge void *)t, (__bridge void *)layer);
@@ -1336,70 +1492,82 @@ static void fl_present_release(void *info, const void *data, size_t size) {
     double t0 = fl_now_ms();
     { FLICommandBuffer *lw = t->_lastWriter; [lw fl_wait]; }   // L3-0418: a retained load, never a message to a dying writer
     double tw = fl_now_ms();
+    FLIPresentSurface *ps = fl_surface_take(layer, t->_w, t->_h);
+    if (!ps) { fl_linear_return(_linear, t); [self fl_return]; return; }
+    bool swap = !(t->_fmt == MTLPixelFormatBGRA8Unorm || t->_fmt == MTLPixelFormatBGRA8Unorm_sRGB);
+    IOSurfaceLock(ps->_s, 0, NULL);
+    uint8_t *dst = (uint8_t *)IOSurfaceGetBaseAddress(ps->_s); size_t dbpr = IOSurfaceGetBytesPerRow(ps->_s);
     Indium::TextureHostMapping hm;
     if (_linear && t->_t->hostMapping(0, 0, hm) && hm.bytesPerRow >= t->_w * 4) {
-        // the render target is host memory: CoreGraphics reads it in place; the texture goes back to the pool when the
-        // image is released
-        [self fl_return];
-        fl_present_ref *ref = new fl_present_ref { t, _linear };
-        size_t n = hm.bytesPerRow * (t->_h - 1) + t->_w * 4;
-        CGDataProviderRef dp = CGDataProviderCreateWithData(ref, hm.contents, n, fl_present_release);
-        [self fl_finishPresent:t provider:dp rowBytes:hm.bytesPerRow t0:t0 waited:tw];
-        return;
+        // the render target is host memory: its rows go straight into the surface, and the texture back to its pool
+        fl_copy_rows(dst, dbpr, (const uint8_t *)hm.contents, hm.bytesPerRow, t->_w, t->_h, swap);
+        fl_linear_return(_linear, t);
+    } else {
+        // read back through a shared buffer (the drawable texture is private storage)
+        size_t rb = t->_w * 4, n = rb * t->_h;
+        static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
+        static std::shared_ptr<Indium::Buffer> staging; static size_t stagingSize;
+        std::unique_lock<std::recursive_mutex> guard(fl_gpu_lock);
+        if (stagingSize < n) { staging = fl_idev->newBuffer(n, Indium::ResourceOptions::StorageModeShared); stagingSize = n; }
+        auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
+        bl->copy(t->_t, 0, 0, { 0, 0, 0 }, { t->_w, t->_h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+        fl_copy_rows(dst, dbpr, (const uint8_t *)staging->contents(), rb, t->_w, t->_h, swap);
     }
-    size_t rb = t->_w * 4, n = rb * t->_h;
-    // read back through a shared buffer (the drawable texture is private storage)
-    static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
-    static std::shared_ptr<Indium::Buffer> staging; static size_t stagingSize;
-    std::unique_lock<std::recursive_mutex> guard(fl_gpu_lock);
-    if (stagingSize < n) { staging = fl_idev->newBuffer(n, Indium::ResourceOptions::StorageModeShared); stagingSize = n; }
-    auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
-    bl->copy(t->_t, 0, 0, { 0, 0, 0 }, { t->_w, t->_h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
-    uint8_t *copy = (uint8_t *)malloc(n); memcpy(copy, staging->contents(), n);
-    guard.unlock();
     [self fl_return];
-    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, copy, n, kCFAllocatorMalloc);
-    CGDataProviderRef dp = CGDataProviderCreateWithCFData(data); CFRelease(data);
-    [self fl_finishPresent:t provider:dp rowBytes:rb t0:t0 waited:tw];
-}
-static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, bool bgra, CGDataProviderRef dp);
-- (void)fl_finishPresent:(FLITexture *)t provider:(CGDataProviderRef)dp rowBytes:(size_t)rb t0:(double)t0 waited:(double)tw {
-    CAMetalLayer *layer = _layer;
-    BOOL bgra = t->_fmt == MTLPixelFormatBGRA8Unorm || t->_fmt == MTLPixelFormatBGRA8Unorm_sRGB;
-    CGBitmapInfo info = bgra ? (kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : (kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     if (fl_plog_state.load() == 1 && t->_w > 8 && t->_h > 300) {   // L3-0392 diagnostic: three pixels down the middle column
-        NSData *px = (__bridge_transfer NSData *)CGDataProviderCopyData(dp); const uint8_t *b = (const uint8_t *)px.bytes; size_t x = t->_w / 2;
-        auto at = [&](size_t y) { const uint8_t *q = b + y * rb + x * 4; return [NSString stringWithFormat:@"%02x%02x%02x%02x", q[0], q[1], q[2], q[3]]; };
-        if (b && px.length >= rb * (t->_h - 1) + t->_w * 4) fl_plog_line("present %s opaque=%d px(%zu,100)=%s px(%zu,300)=%s px(%zu,%zu)=%s", bgra ? "bgra" : "rgba", (int)layer.opaque,
+        size_t x = t->_w / 2;
+        auto at = [&](size_t y) { const uint8_t *p = dst + y * dbpr + x * 4; return [NSString stringWithFormat:@"%02x%02x%02x%02x", p[0], p[1], p[2], p[3]]; };
+        fl_plog_line("present bgra opaque=%d px(%zu,100)=%s px(%zu,300)=%s px(%zu,%zu)=%s", (int)layer.opaque,
             x, at(100).UTF8String, x, at(300).UTF8String, x, t->_h - 40, at(t->_h - 40).UTF8String);
     }
-    CGColorSpaceRef cs = layer.colorspace ? CGColorSpaceRetain(layer.colorspace) : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef img = CGImageCreate(t->_w, t->_h, 8, 32, rb, cs, info, dp, NULL, false, kCGRenderingIntentDefault);
-    CGColorSpaceRelease(cs); CGDataProviderRelease(dp);
-    NSArray *handlers; @synchronized (self) { handlers = [_presentedHandlers copy]; [_presentedHandlers removeAllObjects]; }
-    id obj = (__bridge_transfer id)img;
     long frame = ++fl_frames;
-    fl_dump_present(frame, t->_w, t->_h, rb, bgra, CGImageGetDataProvider(img));
+    if (fl_framestamp && dst) fl_stamp(dst, dbpr, t->_w, t->_h, (unsigned)frame);
+    fl_dump_present(frame, t->_w, t->_h, dbpr, dst);
+    uint32_t seed = 0; IOSurfaceUnlock(ps->_s, 0, &seed);
     double readMs = fl_now_ms() - t0;
     fl_stats_frame(fl_now_ms(), tw - t0, fl_now_ms() - tw);
     double tq = fl_now_ms();
     if (frame <= 3 || (frame & (frame - 1)) == 0) {
         long n = fl_cb_n.exchange(0); double ms = fl_cb_ms.exchange(0);
-        FLLOG("present frame=%ld %lux%lu t_ms=%.0f readback_ms=%.1f draws_total=%ld cb_mean_ms=%.1f (n=%ld)", frame, (unsigned long)t->_w, (unsigned long)t->_h,
-              fl_now_ms(), readMs, fl_draws.load(), n ? ms / n : 0.0, n);
+        FLLOG("present frame=%ld %lux%lu t_ms=%.0f copy_ms=%.1f surface bpr=%zu draws_total=%ld cb_mean_ms=%.1f (n=%ld)", frame, (unsigned long)t->_w, (unsigned long)t->_h,
+              fl_now_ms(), readMs, dbpr, fl_draws.load(), n ? ms / n : 0.0, n);
     }
+    // One frame at most waits for the main queue per layer: a newer frame takes its place, and the surface it replaces goes
+    // straight back to the pool (it was never shown). Without this a slow main thread let frames pile up, each holding a
+    // surface, so every present made a new one (MEASURED, lab 3: main queue 32 s behind, 822 surfaces made in 60 s).
+    FLISurfacePool *pool = fl_surface_pool(layer);
+    bool post = false, dropped = false;
+    {   std::lock_guard<std::mutex> g(pool->_m);
+        FLIPresentSurface *old = pool->_pending; pool->_pending = ps;
+        if (old) { old->_relFrame = LONG_MIN / 2; old->_relMs = -1e300; [pool->_free insertObject:old atIndex:0]; dropped = true; }
+        [pool->_waiting addObject:self];
+        if (!pool->_posted) { pool->_posted = true; post = true; }
+    }
+    if (dropped) { std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.dropped++; }
+    if (!post) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         double tm = fl_now_ms();
+        FLIPresentSurface *show; NSArray<FLIDrawable *> *waiting;
+        {   std::lock_guard<std::mutex> g(pool->_m);
+            show = pool->_pending; pool->_pending = nil; pool->_posted = false;
+            waiting = pool->_waiting; pool->_waiting = [NSMutableArray array];
+        }
+        if (!show) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         CALayer *sl = objc_getAssociatedObject(layer, kFLTexKey);
         if (!sl) { sl = [CALayer layer]; sl.name = @"FLIndiumPresent"; sl.contentsGravity = kCAGravityResize;
                    objc_setAssociatedObject(layer, kFLTexKey, sl, OBJC_ASSOCIATION_RETAIN); [layer addSublayer:sl]; }
         if (!CGRectEqualToRect(sl.frame, layer.bounds)) sl.frame = layer.bounds;
-        sl.contentsScale = layer.contentsScale; sl.contents = obj;
+        sl.contentsScale = layer.contentsScale; sl.contents = (__bridge id)show->_s;
         [CATransaction commit];
+        fl_surface_shown(pool, show);
         fl_stats_main(tm - tq, fl_now_ms() - tm);
-        self->_presentedTime = CACurrentMediaTime();
-        for (MTLDrawablePresentedHandler h in handlers) h(self);
+        CFTimeInterval now = CACurrentMediaTime();
+        for (FLIDrawable *d in waiting) {   // the last one is the frame shown; earlier ones were replaced (presentedTime 0)
+            NSArray *hs; @synchronized (d) { hs = [d->_presentedHandlers copy]; [d->_presentedHandlers removeAllObjects]; }
+            d->_presentedTime = d == waiting.lastObject ? now : 0;
+            for (MTLDrawablePresentedHandler h in hs) h(d);
+        }
     });
 }
 - (void)present { FLHIT(); FLIDrawable *me = self; dispatch_async(fl_present_queue(), ^{ [me fl_presentNow]; }); }
@@ -1953,17 +2121,16 @@ static void fl_cache_install(void) {
 }
 // lab 3 v45 (diagnostic): FROSTLINE_INDIUM_DUMP_DIR=<host dir in the app's run folder> writes the first
 // FROSTLINE_INDIUM_DUMP_FRAMES (default 16) presented drawables as raw rows: present-<n>-<w>x<h>-<rowbytes>-<bgra|rgba>.raw
-static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, bool bgra, CGDataProviderRef dp) {
+static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, const uint8_t *bytes) {
     static const char *dir = getenv("FROSTLINE_INDIUM_DUMP_DIR");
     static long limit = getenv("FROSTLINE_INDIUM_DUMP_FRAMES") ? atol(getenv("FROSTLINE_INDIUM_DUMP_FRAMES")) : 16;
     fl_hostio *h2 = dir ? fl_host() : nullptr;
     if (fl_plog_path) {   // L3-0392: with the pass log, only frames inside its window (the first DUMP_FRAMES of them)
         static std::atomic<long> w{0}; if (fl_plog_state.load() != 1 || ++w > limit) return; frame = w.load() + 1000;
     } else if (frame > limit) return;
-    if (!h2 || !dp) return;
-    NSData *d = (__bridge_transfer NSData *)CGDataProviderCopyData(dp);
-    if (!d) return;
-    NSString *path = [NSString stringWithFormat:@"%s/present-%03ld-%zux%zu-%zu-%s.raw", dir, frame, w, h, rb, bgra ? "bgra" : "rgba"];
+    if (!h2 || !bytes) return;
+    NSData *d = [NSData dataWithBytes:bytes length:rb * (h - 1) + w * 4];
+    NSString *path = [NSString stringWithFormat:@"%s/present-%03ld-%zux%zu-%zu-bgra.raw", dir, frame, w, h, rb];
     if (int e = fl_host_write(h2, path, d)) FLLOG("dump %s: errno %d", path.UTF8String, e);
 }
 static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
@@ -2317,24 +2484,18 @@ static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
             if (!lp) { lp = [FLIDrawablePool new]; lp->_free = [NSMutableArray array]; objc_setAssociatedObject(self, kFLLinearPoolKey, lp, OBJC_ASSOCIATION_RETAIN); }
         }
         {   std::lock_guard<std::mutex> g(lp->_m);
-            // oldest first; a texture of another size or format is dropped (L3-0310: one still cooling stays)
-            double now = fl_now_ms(); long frames = fl_frames.load();
-            for (NSUInteger i = 0; i < lp->_free.count && !t;) {
-                FLITexture *c = lp->_free[i];
-                if (c->_w != (NSUInteger)sz.width || c->_h != (NSUInteger)sz.height || c->_fmt != pf) { [lp->_free removeObjectAtIndex:i]; continue; }
-                if (frames - c->_relFrame >= fl_cool_frames && now - c->_relMs >= fl_cool_ms) { t = c; [lp->_free removeObjectAtIndex:i]; break; }
-                i++;
+            // a texture of another size or format is dropped
+            while (lp->_free.count && !t) {
+                FLITexture *c = lp->_free.firstObject; [lp->_free removeObjectAtIndex:0];
+                if (c->_w == (NSUInteger)sz.width && c->_h == (NSUInteger)sz.height && c->_fmt == pf) t = c;
             }
-            if (!t && lp->_free.count >= 5) { t = lp->_free.firstObject; [lp->_free removeObjectAtIndex:0]; std::lock_guard<std::mutex> g2(fl_stats.m); fl_stats.coolForced++; }
         }
-        if (t) { std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.reused++; }
-        else {
+        if (!t) {
             d.storageMode = MTLStorageModeShared;
             t = fl_new_texture(d, /* linear */ true);
             Indium::TextureHostMapping hm;
             if (t && !t->_t->hostMapping(0, 0, hm)) t = nil;
-            std::lock_guard<std::mutex> g(fl_stats.m);
-            if (t) fl_stats.created++; else { fl_stats.fallback++; lp = nil; }
+            if (!t) lp = nil;
             d.storageMode = MTLStorageModePrivate;
         }
     }
@@ -2720,7 +2881,8 @@ __attribute__((constructor)) static void fl_init(void) {
     const char *sl = getenv("FROSTLINE_INDIUM_SYSLOG"); fl_syslog_copy = sl && !strcmp(sl, "1");
     const char *pm = getenv("FROSTLINE_INDIUM_PRESENT"); fl_present_readback = pm && !strcmp(pm, "readback");
     const char *fs = getenv("FROSTLINE_INDIUM_FRAMESTATS"); fl_framestats = fs ? atoi(fs) : 0;
-    {   // lab 3 v56 L3-0310: drawable cool-down (see fl_present_release)
+    fl_framestamp = getenv("FROSTLINE_INDIUM_FRAMESTAMP") && !strcmp(getenv("FROSTLINE_INDIUM_FRAMESTAMP"), "1");
+    {   // lab 3 v56 L3-0310: present surface cool-down (see fl_surface_take)
         const char *c = getenv("FROSTLINE_INDIUM_POOL_COOL"), *cf = getenv("FROSTLINE_INDIUM_POOL_COOL_FRAMES"), *cm = getenv("FROSTLINE_INDIUM_POOL_COOL_MS");
         if (c && !strcmp(c, "0")) { fl_cool_frames = 0; fl_cool_ms = 0; }
         else { if (cf) fl_cool_frames = atol(cf); if (cm) fl_cool_ms = atof(cm); }

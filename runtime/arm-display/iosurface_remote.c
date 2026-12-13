@@ -274,7 +274,28 @@ static ocid lc_init_with_id(ocid self, void *cmd, uint32_t sid) {
     }
     pthread_mutex_unlock(&lc_mu);
     if (evict) oc_release(evict);
+    /* SEC-2319 F1: a release that the server ran after it answered this lookup and before the insert above found no entry
+     * to drop, and nothing names the surface again. Check once more on the server queue, behind that release. A surface that
+     * only this process holds is not kept. */
+    if (slot != -2 && q) dispatch_async(q, ^{ lc_drop_if_unshared(sid); });
     return r;
+}
+
+/* metal-batch-5: layer contents. CoreAnimation sends an IOSurface set as layer contents as a mach port, and the render server
+ * looks it up with IOSurfaceLookupFromMachPort (-[IOSurface initWithMachPort:]) on every commit, then releases it: a lookup
+ * XPC plus a map and an unmap of the whole surface per frame (MEASURED, Indium presenting through IOSurfaces at 3x: 786
+ * mmaps and 788 munmaps over 1 MB in DisplayHost in 10 s). In this process the send right has the server's receive-right
+ * name, so the port names its surface here; the lookup then goes through the id cache above. */
+static ocid (*orig_init_with_port)(ocid, void *, mach_port_t);
+static void *sel_init_with_id;
+static uint64_t pc_hits, pc_misses;
+static ocid lc_init_with_port(ocid self, void *cmd, mach_port_t port) {
+    __block uint32_t sid = 0;
+    if (MACH_PORT_VALID(port) && q) dispatch_sync(q, ^{ struct surf *s = by_port(port); if (s) sid = s->id; });
+    pthread_mutex_lock(&lc_mu); if (sid) pc_hits++; else pc_misses++; uint64_t h = pc_hits, mi = pc_misses; pthread_mutex_unlock(&lc_mu);
+    static uint64_t last_ns; uint64_t now_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (h + mi == 1 || now_ns - last_ns > 5000000000ull) { last_ns = now_ns; fprintf(stderr, "linux-display iosurface-remote port-lookups by-id=%llu other=%llu\n", (unsigned long long)h, (unsigned long long)mi); }
+    return sid ? lc_init_with_id(self, sel_init_with_id, sid) : orig_init_with_port(self, cmd, port);
 }
 
 /* server queue: drop the cache entry of a surface no other process holds any more */
@@ -302,7 +323,10 @@ static void lc_install(void) {
     if (!m || !set_imp || !oc_retain || !oc_release) { LOG("lookup-cache unavailable class=%d method=%d\n", cls != NULL, m != NULL); return; }
     lc_q = dispatch_queue_create("frostline.iosurface-lookup-cache", DISPATCH_QUEUE_SERIAL);
     *(void **)&orig_init_with_id = set_imp(m, (void *)lc_init_with_id);
-    LOG("lookup-cache on (-[IOSurface initWithSurfaceID:] in this process)\n");
+    sel_init_with_id = reg("initWithSurfaceID:");
+    void *mp = inst(cls, reg("initWithMachPort:"));
+    if (mp) *(void **)&orig_init_with_port = set_imp(mp, (void *)lc_init_with_port);
+    LOG("lookup-cache on (-[IOSurface initWithSurfaceID:]%s in this process)\n", mp ? " and initWithMachPort:" : "");
 }
 
 static struct surf *surf_new(CFDictionaryRef props) {

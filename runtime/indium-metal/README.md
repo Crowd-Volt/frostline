@@ -20,6 +20,14 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 - **Presentation (lab 3 v43, L3-0252, M):** drawables are linear shared textures (Indium `Texture::hostMapping`, L3-0251);
   the CGImage reads the lavapipe render target in place. No blit, no fence wait, no copy. Open Food Facts 23.4–23.6 →
   20.7–21.6 ms per frame; per-frame present work 0.38–0.44 → 0.02 ms; pixels identical to the readback path.
+- **Presentation through IOSurfaces:** a presented frame
+  is copied into an IOSurface from the layer's pool and set as the sublayer's contents. IOSurface memory is DisplayHost's
+  own, so the commit carries a reference: the CGImage's 12.7 MB per 3x frame went through darlingserver as an out-of-line
+  copy that queued every other Mach message behind it (Swifty360 at 3x: 295 such copies in 10 s, 0 now; decoder IOSurface
+  round trip p50 19 → 3.5 ms; presents 28 → 45 per second). One frame at most waits for the main queue per layer (a newer
+  one replaces it), and a replaced surface cools (`FROSTLINE_INDIUM_POOL_COOL*`, L3-0310) before it is drawn into again.
+  DisplayHost's lookup cache also serves `-[IOSurface initWithMachPort:]`, the render server's lookup of a layer's surface
+  on every commit (runtime/arm-display/iosurface_remote.c).
 - **Event loop (lab 3 v43, L3-0254, M):** Indium's poller waited on all pending semaphores with wait-any, which Mesa
   implements as a zero-timeout poll loop. It spun at 28–59 % of a core in `futex`. It now waits on one semaphore. Open Food
   Facts 20.4–22.2 → 17.6–19.4 ms per frame, Habo 25.3–26.1 → 22.2–23.7 ms.
@@ -55,8 +63,8 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 - `FlutterMetalLayer` is turned off for this device, so Flutter uses CAMetalLayer. It needs `IOSurfaceCreate`, and this
   runtime has no IOSurface service (`com.apple.IOSurface.Remote` is a simulator-to-host service), so it cannot be retired
   until IOSurface exists (lab 3 v43).
-- The presented image is a CGImage over the drawable's memory on a private sublayer; CoreAnimation still encodes it into
-  each transaction (no shared-memory surface to DisplayHost yet).
+- A presented frame is still copied once in the app (texture rows into the surface; 5-8 ms at 3x). Rendering straight into
+  the surface (lavapipe host-pointer import) would remove it.
 - `newBufferWithBytesNoCopy` copies once.
 - Heaps (lab 3 v76): each heap resource is its own Indium allocation; the heap keeps Metal's accounting only, so
   aliasing never shares memory (`makeAliasable` returns the bytes to the heap's accounting) and sparse heaps are automatic ones.
@@ -81,7 +89,8 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_SYSLOG=1` | the syslog copy alone |
 | `FROSTLINE_INDIUM_KEEP_FML=1` | keep `FlutterMetalLayer` |
 | `FROSTLINE_INDIUM_PRESENT=readback` | v41's present path (private drawable, blit, fence wait, copy), for A/B |
-| `FROSTLINE_INDIUM_FRAMESTATS=1` (or `=N`) | log present-interval percentiles and per-stage times every 128 (N) frames |
+| `FROSTLINE_INDIUM_FRAMESTATS=1` (or `=N`) | log present-interval percentiles and per-stage times every 128 (N) frames, and the present surfaces made, reused (and how many of those DisplayHost still had in use) and replaced before they were shown |
+| `FROSTLINE_INDIUM_FRAMESTAMP=1` | diagnostic: draw each presented frame's number as 16 black/white blocks at the left of the middle row, so a capture shows which frame was composed (stale-frame checks) |
 | `FROSTLINE_INDIUM_MSL_CACHE=DIR` | lab 3 v45: serve `newLibraryWithSource:` from flmslc's cache in DIR (a host path under `$FROSTLINE_STATE/tmp/`; `msl/README.md`) |
 | `FROSTLINE_INDIUM_MSL_WAIT_MS=N` | how long a cache miss waits for the compiler (default 20000) |
 | `FROSTLINE_INDIUM_APPLE_FAMILY=N` | also claim `MTLGPUFamilyApple1..AppleN` (default 0: Common1 only); each family asked for is logged once |

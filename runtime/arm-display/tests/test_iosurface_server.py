@@ -16,7 +16,10 @@ server's own pid). The scenario:
 - a release from a non-holder frees nothing, and every surface is freed exactly once (ASan);
 - no mach port name outlives its surface, and no right is released twice.
 Mutations of the server source (the guards, the row drop, the pid cache, the creator's row, the global flag, a second
-lookup after the gate) must each fail an expectation."""
+lookup after the gate) must each fail an expectation.
+
+LookupCacheTest compiles DisplayHost's lookup cache (lc_init_with_id, lc_init_with_port, lc_drop_if_unshared) into the
+same server and drives it through fake IOSurface objects whose dealloc releases on DisplayHost's connection."""
 import os
 import re
 import shutil
@@ -45,7 +48,7 @@ struct fo { int type; int rc; };
 typedef const void *CFTypeRef; typedef long CFIndex; typedef unsigned long CFTypeID;
 typedef struct fdict *CFMutableDictionaryRef; typedef const struct fdict *CFDictionaryRef; typedef const struct fstr *CFStringRef;
 struct fstr { struct fo h; const char *s; };
-struct fdict { struct fo h; int n; const void *k[32]; const void *v[32]; };
+struct fdict { struct fo h; int n; const void *k[256]; const void *v[256]; };
 static struct fo bool_true = {T_BOOL, 1 << 30}, bool_false = {T_BOOL, 1 << 30};
 #define kCFBooleanTrue ((CFTypeRef)&bool_true)
 #define kCFStringEncodingUTF8 0
@@ -174,7 +177,7 @@ static int lc_drops;
 static void lc_drop_if_unshared(uint32_t id) { (void)id; lc_drops++; }
 '''
 
-MAIN = r'''
+HELPERS = r'''
 static int failed;
 #define EXPECT(got, want) do { long g_ = (long)(got); if (g_ != (long)(want)) { printf("line %d: %s = %ld, want %ld\n", __LINE__, #got, g_, (long)(want)); failed = 1; } } while (0)
 #define NOT_FOUND 0xe00002f0ULL
@@ -212,8 +215,8 @@ static long refs_of(uint32_t id) { struct surf *s = by_id(id); return s ? (long)
 static long reply_id(void) { struct xent *e = last_reply ? xget(last_reply, K_SurfaceState) : NULL; return e ? (long)*(const uint32_t *)((const char *)e->obj + 4) : -1; }
 static int found(struct fconn *c, uint32_t id) { int mem = 0; return req(c, 2, 0, id, 0, NULL, &mem, NULL) == 0 && mem; }
 static int found_port(struct fconn *c, mach_port_t p) { int mem = 0; return req(c, 2, 0, 0, p, NULL, &mem, NULL) == 0 && mem; }
-
-int main(void) {
+static void setup(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);   /* a sanitizer stop exits without flushing: keep every expectation line */
     K_Method = "Method"; K_SurfaceID = "SurfaceID"; K_LookupID = "LookupID"; K_MachPort = "MachPort"; K_MemoryObject = "MemoryObject";
     K_ErrorCode = "ErrorCode"; K_SurfaceState = "SurfaceState"; K_PropertiesDictionary = "PropertiesDictionary"; K_Limits = "Limits";
     K_Options = "Options"; K_PlaneIndex = "PlaneIndex"; K_PlaneState = "PlaneState"; K_NeedsBindAccelerator = "NeedsBindAccelerator";
@@ -221,7 +224,12 @@ int main(void) {
     em_create = fake_create; em_release = fake_release; em_lock = em_unlock = fake_lock; em_set_value = fake_set_value;
     em_copy_all = fake_copy_all; em_remove_value = fake_remove_value; em_use_inc = em_use_dec = fake_use; em_in_use = fake_in_use;
     em_cat_inc = em_cat_dec = fake_cat; em_cat_in_use = em_cat_other = fake_cat_in_use; de_props = fake_de_props; se_props = fake_se_props;
+}
+'''
 
+MAIN = r'''
+int main(void) {
+    setup();
     struct fconn *dh = peer(1, 1), *a = peer(100, 1), *b = peer(200, 1);
     int mem, state;
     uint32_t x = create(a, -1);
@@ -298,6 +306,114 @@ int main(void) {
 }
 '''
 
+CACHE_MAIN = r'''
+/* ---- DisplayHost's own IOSurface objects. The framework's -initWithSurfaceID: and -initWithMachPort: look the surface up
+ * on DisplayHost's connection, and its dealloc releases it there (method 3). ---- */
+struct obj { int rc; uint32_t sid; int init; };
+static struct fconn *DH, *A, *B;
+static int objs_live, inits_by_id, inits_by_port;
+static void (*before_insert)(void);   /* a message the server runs after it answered a lookup, before the cache insert */
+static void *f_retain(void *o) { ((struct obj *)o)->rc++; return o; }
+static void f_release(void *o) {
+    struct obj *b = o; if (--b->rc) return;
+    if (b->init) req(DH, 3, b->sid, 0, 0, NULL, NULL, NULL);
+    free(b); objs_live--;
+}
+static void deferred_add(void *o) { if (ndeferred == 256) abort(); deferred[ndeferred++] = o; }
+static void drain(void) { while (ndeferred) f_release(deferred[--ndeferred]); }   /* lc_q runs */
+static void *alloc_obj(void) { struct obj *b = calloc(1, sizeof *b); b->rc = 1; objs_live++; return b; }
+static void *f_init_id(void *self, void *cmd, uint32_t sid) {
+    (void)cmd; inits_by_id++; f_release(self);
+    int mem = 0; if (req(DH, 2, 0, sid, 0, NULL, &mem, NULL) || !mem) return NULL;
+    struct obj *b = alloc_obj(); b->sid = (uint32_t)reply_id(); b->init = 1;
+    if (before_insert) { void (*h)(void) = before_insert; before_insert = NULL; h(); }
+    return b;
+}
+static void *f_init_port(void *self, void *cmd, mach_port_t p) {
+    (void)cmd; inits_by_port++; f_release(self);
+    int mem = 0; if (req(DH, 2, 0, 0, p, NULL, &mem, NULL) || !mem) return NULL;
+    struct obj *b = alloc_obj(); b->sid = (uint32_t)reply_id(); b->init = 1; return b;
+}
+static struct obj *lookup_port(mach_port_t p) { return lc_init_with_port(alloc_obj(), (void *)"initWithMachPort:", p); }
+static uint32_t sid_of(struct obj *o) { return o ? o->sid : 0; }
+static void put(struct obj *o) { if (o) f_release(o); }
+static int cache_n(void) { int n = 0; for (int i = 0; i < LC_MAX; i++) n += lc[i].obj != NULL; return n; }
+static int cached(uint32_t id) { for (int i = 0; i < LC_MAX; i++) if (lc[i].obj && lc[i].id == id) return 1; return 0; }
+static int live_surfaces(void) { int n = 0; for (struct surf *s = surfs; s; s = s->next) n++; return n; }
+static mach_port_t port_of(struct fconn *c, uint32_t id) {
+    req(c, 14, id, 0, 0, NULL, NULL, NULL); struct xent *e = xget(last_reply, K_MachPort); return e ? (mach_port_t)e->u : 0;
+}
+static uint32_t race_id;
+static void app_releases(void) { EXPECT(req(A, 3, race_id, 0, 0, NULL, NULL, NULL), 0); }
+
+int main(void) {
+    setup();
+    oc_retain = f_retain; oc_release = f_release; orig_init_with_id = f_init_id; orig_init_with_port = f_init_port;
+    sel_init_with_id = (void *)"initWithSurfaceID:";
+    q = (dispatch_queue_t)1;   /* the server queue: work sent to it runs inline here */
+    DH = peer(1, 1); A = peer(100, 1); B = peer(200, 1);
+
+    /* A's port names A's surface in DisplayHost: the first lookup goes by id (one server call), the second is a cache hit */
+    uint32_t x = create(A, -1); mach_port_t px = port_of(A, x);
+    unsigned long long s0 = served;
+    struct obj *r1 = lookup_port(px);
+    EXPECT(sid_of(r1), x); EXPECT(served - s0, 1); EXPECT(inits_by_id, 1); EXPECT(inits_by_port, 0);
+    s0 = served;
+    struct obj *r2 = lookup_port(px);
+    EXPECT(r2 == r1, 1); EXPECT(served - s0, 0); EXPECT(cached(x), 1); EXPECT(refs_of(x), 2);
+    put(r1); put(r2);
+    EXPECT(refs_of(x), 2); EXPECT(cached(x), 1);                           /* A and the cache's object */
+
+    /* a port that names no surface takes the old path and finds nothing; B's port gives B's surface, A's port still A's */
+    EXPECT(lookup_port(0x7777) == NULL, 1); EXPECT(inits_by_port, 1);
+    uint32_t y = create(B, -1); mach_port_t py = port_of(B, y);
+    struct obj *ry = lookup_port(py); EXPECT(sid_of(ry), y); put(ry);
+    struct obj *rx = lookup_port(px); EXPECT(sid_of(rx), x); put(rx);      /* y is first in the server's list now */
+    EXPECT(inits_by_port, 1);
+
+    /* A lets go: the entry goes at once, the surface once lc_q released the cache's object */
+    EXPECT(req(A, 3, x, 0, 0, NULL, NULL, NULL), 0);
+    EXPECT(cached(x), 0); EXPECT(ndeferred, 1);
+    drain();
+    EXPECT(by_id(x), NULL);
+
+    /* SEC-2319 F1: A's release reaches the server after it answered DisplayHost's lookup and before the cache insert.
+     * Once the render server lets go too, nothing may keep the surface. */
+    uint32_t z = create(A, -1); mach_port_t pz = port_of(A, z);
+    race_id = z; before_insert = app_releases;
+    struct obj *rz = lookup_port(pz); EXPECT(sid_of(rz), z); put(rz); drain();
+    EXPECT(cached(z), 0); EXPECT(by_id(z), NULL);
+
+    /* the bound: 70 surfaces looked up while A holds them leave LC_MAX entries; A going frees every one */
+    struct fconn *a1 = A; A = peer(101, 1);
+    uint32_t ids[70];
+    for (int i = 0; i < 70; i++) { ids[i] = create(A, -1); put(lookup_port(port_of(A, ids[i]))); }
+    EXPECT(cache_n(), LC_MAX);
+    conn_gone(A); drain();
+    int alive = 0; for (int i = 0; i < 70; i++) alive += by_id(ids[i]) != NULL;
+    EXPECT(alive, 0); EXPECT(cache_n(), 0);
+
+    /* the race at an app's pace: 80 raced presents, then the app goes. Only B's y is left. */
+    struct fconn *a2 = A; A = peer(102, 1);
+    for (int i = 0; i < 80; i++) {
+        uint32_t w = create(A, -1); mach_port_t pw = port_of(A, w);
+        race_id = w; before_insert = app_releases; put(lookup_port(pw)); drain();
+    }
+    conn_gone(A); drain();
+    EXPECT(live_surfaces(), 1);
+
+    /* B goes: nothing is left, every object and surface freed exactly once (ASan reports a double free) */
+    conn_gone(B); drain();
+    EXPECT(live_surfaces(), 0); EXPECT(cache_n(), 0); EXPECT(objs_live, 0); EXPECT(clients_live, 0);
+    EXPECT(port_names_live(), 0); EXPECT(bad_releases, 0);
+    conn_gone(DH); conn_gone(a1);
+    if (last_reply) xpc_release(last_reply);
+    free(DH); free(a1); free(a2); free(A); free(B);
+    if (!failed) printf("cache ok\n");
+    return failed;
+}
+'''
+
 
 def cut(pattern, text, what):
     m = re.search(pattern, text, re.S)
@@ -316,6 +432,25 @@ def server_parts(src):
     ])
 
 
+def lookup_cache(src):
+    """DisplayHost's lookup cache (the C83 id cache and #2319's port path), verbatim but for its queue hand-offs: work sent
+    to the server queue q runs inline (the test is that queue), and lc_q's releases wait in a list until drain()."""
+    lc = cut(r'\n(typedef void \*ocid;.*?\nstatic void lc_drop_if_unshared\(uint32_t id\) \{.*?\n\}\n)', src, 'lookup cache')
+
+    def inline(m):
+        queue, body = m.group(1), m.group(2)
+        if queue == 'q':
+            return '{ %s }' % body
+        if queue == 'lc_q':
+            return '{ %s }' % body.replace('oc_release(', 'deferred_add(')
+        raise AssertionError('lookup cache: work sent to an unknown queue: ' + queue)
+    lc, n = re.subn(r'dispatch_(?:a?sync)\((\w+), \^\{ (.*?) \}\);', inline, lc)
+    if n < 2 or re.search(r'dispatch_a?sync\(|\^\{', lc):
+        raise AssertionError('lookup cache: a queue hand-off the test does not model')
+    return ('#include <pthread.h>\n#define __block\nstatic void *deferred[256]; static int ndeferred;\n'
+            'static void deferred_add(void *o);\n' + lc)
+
+
 def cc():
     for name in ('cc', 'clang', 'gcc'):
         if shutil.which(name):
@@ -323,14 +458,20 @@ def cc():
     return None
 
 
-def build_run(server_src, header_text):
+def build_run(server_src, header_text, cache=False):
     compiler = cc()
     if not compiler:
         raise unittest.SkipTest('no host C compiler')
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / 'iosurface_ledger.h').write_text(header_text)
-        (d / 't.c').write_text(PRELUDE + server_parts(server_src) + MAIN)
+        prelude, main = PRELUDE, HELPERS + MAIN
+        if cache:   # the real lc_drop_if_unshared instead of the stub
+            stub = 'static int lc_drops;\nstatic void lc_drop_if_unshared(uint32_t id) { (void)id; lc_drops++; }\n'
+            prelude, main = PRELUDE.replace(stub, ''), lookup_cache(server_src) + HELPERS + CACHE_MAIN
+            if prelude == PRELUDE:
+                raise AssertionError('the lc_drop_if_unshared stub moved')
+        (d / 't.c').write_text(prelude + server_parts(server_src) + main)
         b = subprocess.run([compiler, '-std=gnu11', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                             '-I', str(d), str(d / 't.c'), '-o', str(d / 't')], capture_output=True, text=True, timeout=120)
         if b.returncode:
@@ -372,6 +513,37 @@ class ServerTest(unittest.TestCase):
                 self.assertNotEqual((s, h), (src, header), 'mutation did not apply: ' + name)
                 rc, out = build_run(s, h)
                 # caught = an expectation failed (a sanitizer stop alone does not count; one may follow a failure)
+                self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
+                self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
+
+
+
+class LookupCacheTest(unittest.TestCase):
+    """DisplayHost's lookup cache and the port path into it (#2319; SEC-2319 F1 and F2). The scenario: A's port resolves
+    to A's surface with one server call and then from the cache; a made-up port takes the old path; B's port gives B's
+    surface; a release drops the entry and frees the surface; a release that the server runs between its answer and the
+    cache insert does not pin the surface (F1); the cache holds at most LC_MAX entries; nothing outlives its holders."""
+
+    def test_cache(self):
+        rc, out = build_run(SERVER.read_text(), HEADER.read_text(), cache=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('cache ok', out)
+
+    def test_cache_mutations_fail(self):
+        src, header = SERVER.read_text(), HEADER.read_text()
+        mutations = {
+            'no re-check after the insert': src.replace('    if (slot != -2 && q) dispatch_async(q, ^{ lc_drop_if_unshared(sid); });\n', ''),
+            'no drop on a release': src.replace('if (conn != self_conn) lc_drop_if_unshared(rid); }', '}'),
+            'no drop when a connection goes': src.replace('if (c != self_conn) for (CFIndex i = 0; i < n; i++) lc_drop_if_unshared(', 'if (0) for (CFIndex i = 0; i < n; i++) lc_drop_if_unshared('),
+            'drop ignores other holders': src.replace('if (s && (intptr_t)s->refs > mine) return;', 'if (0) return;'),
+            'evicted entry kept alive': src.replace('if (slot < 0) { slot = lru; evict = lc[slot].obj; }', 'if (slot < 0) slot = lru;'),
+            'port path skips the cache': src.replace('return sid ? lc_init_with_id(self, sel_init_with_id, sid) : orig_init_with_port(self, cmd, port);', 'return orig_init_with_port(self, cmd, port);'),
+            'any port finds the first surface with a port': src.replace('if (s->port && s->port == p) return s;', 'if (s->port) return s;'),
+        }
+        for name, s in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertTrue(s != src, 'mutation did not apply: ' + name)
+                rc, out = build_run(s, header, cache=True)
                 self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
                 self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
 
