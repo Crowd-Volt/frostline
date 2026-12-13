@@ -97,6 +97,7 @@ func TestOutAnnouncementLastsTheCallThenExpires(t *testing.T) {
 	var h *harness
 	var d Digest
 	var during bool
+	scripted := make(chan struct{}) // d and during are written on the script's goroutine: read them after this closes
 	// The server's clock moves only when the test moves it: with the real one and a short TTL, the client's own fetch of the
 	// output (after the exit frame) came too late on a loaded box and was refused as expired.
 	const ttl = time.Minute
@@ -111,6 +112,7 @@ func TestOutAnnouncementLastsTheCallThenExpires(t *testing.T) {
 			}
 			pass(100 * ttl) // the call is still running, however long
 			during = h.srv.announced(Grant{Name: "admin", Key: 1}, d)
+			close(scripted)
 			_ = conn.Send(wire.Exit{Code: 0})
 			_, _, _ = conn.Recv()
 		}})
@@ -120,6 +122,7 @@ func TestOutAnnouncementLastsTheCallThenExpires(t *testing.T) {
 		func(context.Context, wire.Artifact, *os.File) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+	<-scripted
 	if !during {
 		t.Fatal("the announcement expired while its call was still running")
 	}
