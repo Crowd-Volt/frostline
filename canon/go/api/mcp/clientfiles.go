@@ -29,7 +29,7 @@ func ReadClientRequest(reader *bufio.Reader) (line, answer []byte, err error) {
 // ClientRequest is the agent's end of an MCP session piped to a box whose server runs with ClientFiles. It takes one
 // request line and returns the lines to send on (each ends in a newline) and the lines to answer the agent with here.
 // An execute call that names a file is rewritten to the file's text, read on this machine; one whose file cannot be sent
-// is answered here and not sent. Every other line goes on byte for byte. s.Surface and s.ReadFile are used, and an initialize
+// is answered here and not sent. Every other line goes on byte for byte. s.Surface and s.Folders are used, and an initialize
 // passing through sets s.protocol (noteInitialize).
 func (s *Server) ClientRequest(ctx context.Context, line []byte) (forward, answer []byte, err error) {
 	msg, whole := decodeLine(line)
@@ -118,7 +118,7 @@ func (s *Server) clientItem(ctx context.Context, item any, out, here io.Writer) 
 	if !isFile {
 		return writeLine(out, item)
 	}
-	reader := &Server{Surface: s.Surface, ReadFile: s.ReadFile} // reads here, whatever s.ClientFiles says
+	reader := &Server{Surface: s.Surface, Folders: s.Folders} // reads here, whatever s.ClientFiles says
 	resolved, failure, err := reader.resolveFile(args)
 	var result toolResult
 	switch {

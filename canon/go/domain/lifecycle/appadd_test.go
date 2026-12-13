@@ -42,6 +42,14 @@ func TestAppNameError(t *testing.T) {
 		strings.Repeat("é", 150): "app alias allows at most 232 filename bytes (got 300)",
 		"bad name/Demo":          "member name must match [A-Za-z0-9_][A-Za-z0-9._-]{0,63}",
 		"a\x00b":                 "app alias must be nonempty and cannot start with a dot or contain a NUL",
+		"-":                      "app alias cannot start with - (it would read as a flag)",
+		"--force":                "app alias cannot start with - (it would read as a flag)",
+		"alice/-x":               "app alias cannot start with - (it would read as a flag)",
+		"x\ny":                   "app alias cannot hold a control character (a newline, a tab)",
+		"a\tb":                   "app alias cannot hold a control character (a newline, a tab)",
+		"a\u0085b":               "app alias cannot hold a control character (a newline, a tab)",
+		"a b":                    "",
+		"-x/Demo":                "member name must match [A-Za-z0-9_][A-Za-z0-9._-]{0,63}",
 	} {
 		if got := AppNameError(name); got != want {
 			t.Errorf("AppNameError(%q) = %q, want %q", name, got, want)

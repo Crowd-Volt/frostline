@@ -170,7 +170,7 @@ func canonical(value any) string {
 	return string(data)
 }
 
-func runGo(t *testing.T, s *session, version string) ([]string, []invokeCall) {
+func runGo(t *testing.T, s *session, version, dir string) ([]string, []invokeCall) {
 	t.Helper()
 	surface, err := codemode.Load(nil)
 	if err != nil {
@@ -178,7 +178,7 @@ func runGo(t *testing.T, s *session, version string) ([]string, []invokeCall) {
 	}
 	invoker := &fakeInvoker{replies: append([]cannedReply(nil), s.replies...)}
 	server := &Server{Surface: surface, Invoker: invoker, Version: version, ClientFiles: s.files == "client",
-		Device: func() string { return s.device }}
+		Device: func() string { return s.device }, Folders: codemode.NewFolders(dir, nil, filepath.Join(filepath.Dir(dir), "no-home"))}
 	var out bytes.Buffer
 	in := strings.NewReader(strings.Join(s.requests, "\n") + "\n")
 	if err := server.Serve(t.Context(), in, &out); err != nil {
@@ -198,7 +198,8 @@ func runGo(t *testing.T, s *session, version string) ([]string, []invokeCall) {
 // goldenFile holds what frostline_mcp.serve answered for each scripted session, recorded before the Python server
 // was deleted (FROSTLINE_RECORD_MCP_GOLDEN=1 with FROSTLINE_MCP_ORACLE naming the oracle.py of a tree that still has
 // frostline_mcp.py). Temp paths read {DIR}; only the tools list, the fl.d.ts text and successful search pages are
-// masked, because they follow the catalog and codemode checks them.
+// masked, because they follow the catalog and codemode checks them. One answer is Go's own, set by hand when execute({file})
+// took the folders rule (codemode.Folders): files response 17, a ~ path outside the session's folders, is file-outside.
 const goldenFile = "testdata/python-sessions.json"
 
 type goldenSession struct {
@@ -428,7 +429,7 @@ func TestPythonParity(t *testing.T) {
 		if !ok {
 			t.Fatalf("golden lacks session %s", s.name)
 		}
-		got, gotCalls := runGo(t, s, want.Version)
+		got, gotCalls := runGo(t, s, want.Version, dir)
 		got = checkStructured(t, s.name, s.requests, got)
 		got, gotCalls = normalize(got, gotCalls, s.requests, dir)
 		if len(got) != len(expected.Responses) {

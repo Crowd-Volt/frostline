@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/api/mcp"
 	"frostline/cli/lforward"
 	"frostline/cli/remote"
 	"frostline/codemode"
@@ -49,10 +50,10 @@ type Runner struct {
 	started    map[string]*started
 	claimed    map[string]bool // the session devices the box has recorded as the person's
 	stop       context.CancelFunc
-	roots      *BuildRoots // the folders the app tool reads builds from (nil: none)
-	Executable string      // this front
-	Context    string      // the context the MCP session runs in
-	ConfigDir  string      // its configuration folder
+	folders    *codemode.Folders // the folders the app tool reads builds from
+	Executable string            // this front
+	Context    string            // the context the MCP session runs in
+	ConfigDir  string            // its configuration folder
 	device     string
 	session    string
 	Environ    []string // the caller's environment (nil: os.Environ)
@@ -74,14 +75,20 @@ type started struct {
 type ownForward struct{ port, pid, since string }
 
 // New is the runner of a session in a context: this front's own executable (the running one when executable is empty), its
-// context and configuration folder. device is the session's device when the session was given one ("" until Learn); roots are
+// context and configuration folder. device is the session's device when the session was given one ("" until Learn); folders are
 // the folders the app tool may add builds from (nil: none, so every add is refused).
-func New(executable string, rc *remote.Resolved, configDir func() (string, error), device string, roots *BuildRoots) *Runner {
+func New(executable string, rc *remote.Resolved, configDir func() (string, error), device string, folders *codemode.Folders) *Runner {
 	if executable == "" {
 		executable, _ = os.Executable()
 	}
 	dir, _ := configDir()
-	return &Runner{Executable: executable, Context: rc.Name, ConfigDir: dir, device: device, roots: roots}
+	return &Runner{Executable: executable, Context: rc.Name, ConfigDir: dir, device: device, folders: folders}
+}
+
+// Server is the MCP server of an agent session through a context: its machine tools run here, and execute({file}) reads its
+// check files by the same folders as the app tool.
+func (r *Runner) Server(surface *codemode.Surface) *mcp.Server {
+	return &mcp.Server{Surface: surface, Machine: r.Call, Folders: r.folders}
 }
 
 // Learn takes the session and the device the box named in its first answer. A device the session was given stays.
@@ -233,7 +240,7 @@ func (r *Runner) run(ctx context.Context, device string, argv []string) *codemod
 		environ = os.Environ()
 	}
 	cmd.Env = append(slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }),
-		"FROSTLINE_CONFIG="+r.ConfigDir)
+		"FROSTLINE_CONFIG="+r.ConfigDir, codemode.FoldersEnv+"="+codemode.FoldersOf(r.folders)) // an add reads only inside them
 	var out, errText cappedBuffer
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &out, &errText, waitDelay
 	runErr := cmd.Run()

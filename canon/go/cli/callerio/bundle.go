@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+
+	"frostline/codemode"
 )
 
 // A Bundle is a directory prepared for a remote call: the manifest the box assembles the tree from, and the files it
@@ -20,10 +22,15 @@ import (
 // if the box lacks it, to send it.
 type Bundle struct {
 	root *os.Root
+	// hashed is each file as it was hashed, by manifest entry: Open sends a file only if it is still that file (os.SameFile:
+	// device and inode).
+	hashed map[int]fs.FileInfo
 	// Manifest is the strict JSON the core's `_blob need` and `_blob assemble` read.
 	Manifest []byte
 	// Files are the manifest's file entries that carry bytes, in entry order. An empty file has no blob.
 	Files []BundleFile
+	// add marks an add's bundle: a file it sends must also still have one name (Open).
+	add bool
 }
 
 // BundleFile is one file entry of a manifest.
@@ -53,7 +60,8 @@ type manifestEntryJSON struct {
 }
 
 // PrepareBundle walks path and builds its manifest. Entries are in fs.WalkDir order, with the entry, depth and size
-// limits Snapshot applies.
+// limits Snapshot applies. Under an add (withPrivateRefusal) the walk is also the build's check (buildTree): what it sends
+// is what it checked, read through the one opened root.
 func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -69,7 +77,17 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open input tree: %w", err)
 	}
-	b := &Bundle{root: root}
+	return prepareRoot(ctx, root)
+}
+
+// prepareRoot is PrepareBundle of an opened root, which the bundle keeps (and closes).
+func prepareRoot(ctx context.Context, root *os.Root) (*Bundle, error) {
+	_, add := ctx.Value(privateRefusalKey{}).(string)
+	b := &Bundle{root: root, hashed: map[int]fs.FileInfo{}, add: add}
+	var tree *buildTree
+	if add {
+		tree = newBuildTree()
+	}
 	manifest := manifestJSON{V: 1, Entries: []manifestEntryJSON{}}
 	remaining := int64(MaxTreeBytes)
 	count := 0
@@ -87,11 +105,19 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 		if count > MaxTreeEntries || strings.Count(name, "/")+1 > MaxTreeDepth {
 			return errInputLimit
 		}
+		if tree != nil {
+			if refusal := tree.add(ctx, name, entry); refusal != nil {
+				return refusal
+			}
+		}
 		switch {
 		case entry.Type()&os.ModeSymlink != 0:
 			target, lerr := root.Readlink(name)
 			if lerr != nil {
 				return lerr
+			}
+			if tree != nil {
+				tree.links[name] = target // the target the manifest sends is the one checked
 			}
 			if linkErr := checkLink(name, target); linkErr != nil {
 				return linkRefusal(ctx, name, linkErr)
@@ -117,6 +143,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 			}
 			size := file.Size
 			file.Entry = len(manifest.Entries)
+			b.hashed[file.Entry] = file.info
 			manifest.Entries = append(manifest.Entries, manifestEntryJSON{Path: name, Mode: &mode, Size: &size, SHA256: hex.EncodeToString(file.SHA256[:])})
 			if size > 0 {
 				b.Files = append(b.Files, file.BundleFile)
@@ -126,6 +153,9 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 		}
 		return nil
 	})
+	if walkErr == nil && tree != nil {
+		walkErr = tree.checkLinks(ctx)
+	}
 	if walkErr != nil {
 		b.Close()
 		return nil, fmt.Errorf("read input tree: %w", walkErr)
@@ -134,6 +164,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 		b.Close()
 		return nil, ErrEmptyBundle
 	}
+	var err error
 	if b.Manifest, err = json.Marshal(manifest); err != nil {
 		b.Close()
 		return nil, fmt.Errorf("encode manifest: %w", err)
@@ -142,6 +173,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 }
 
 type hashedFile struct {
+	info fs.FileInfo
 	BundleFile
 	exec bool
 }
@@ -157,6 +189,9 @@ func (b *Bundle) hashFile(ctx context.Context, name string, remaining *int64) (*
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err
+	}
+	if _, add := ctx.Value(privateRefusalKey{}).(string); add && codemode.SingleFile(file) != nil {
+		return nil, hardLinkRefusal(ctx, name)
 	}
 	if info.Mode().Perm() == 0o600 {
 		if refusal := privateRefusal(ctx, name); refusal != nil {
@@ -176,21 +211,36 @@ func (b *Bundle) hashFile(ctx context.Context, name string, remaining *int64) (*
 		return nil, fmt.Errorf("%q changed while it was read", name)
 	}
 	*remaining -= n
-	out := &hashedFile{BundleFile: BundleFile{Path: name, Size: n}, exec: info.Mode().Perm()&0o111 != 0}
+	out := &hashedFile{BundleFile: BundleFile{Path: name, Size: n}, info: info, exec: info.Mode().Perm()&0o111 != 0}
 	h.Sum(out.SHA256[:0])
 	return out, nil
 }
 
-// Open reopens a file the manifest names, without following a link, and checks it still has the size the manifest
-// recorded. A file whose bytes changed since it was hashed is caught by the box's digest check when it is sent.
+// Open reopens a file the manifest names, without following a link, and checks it is still the file that was hashed (same
+// device and inode) with the size the manifest recorded. A file whose bytes changed in place since it was hashed is caught
+// by the box's digest check when it is sent; a file swapped for another, a hard link to a file outside the build included,
+// is refused here before a byte of it is read. An add's file must also still have one name.
 func (b *Bundle) Open(ctx context.Context, f BundleFile) (*os.File, error) {
 	file, err := openRegular(ctx, f.Path, b.root.OpenFile)
 	if err != nil {
+		if b.add {
+			return nil, buildChanged()
+		}
 		return nil, err
 	}
-	info, err := file.Stat()
-	if err != nil || info.Size() != f.Size {
+	same := false
+	if info, statErr := file.Stat(); statErr == nil {
+		hashed := b.hashed[f.Entry]
+		same = info.Size() == f.Size && hashed != nil && os.SameFile(hashed, info)
+	}
+	if same && b.add {
+		same = codemode.SingleFile(file) == nil
+	}
+	if !same {
 		_ = file.Close()
+		if b.add {
+			return nil, buildChanged()
+		}
 		return nil, fmt.Errorf("%q changed while it was prepared", f.Path)
 	}
 	return file, nil

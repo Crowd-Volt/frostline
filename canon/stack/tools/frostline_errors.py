@@ -439,7 +439,7 @@ ERROR_CLASSES = frozenset((
     'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',
     'relaunch-abandoned', 'outcome-unknown', 'stale-session',   # look and screenshot (Go observation): their verb's `errors` table in verbs.json
     # agent check files
-    'file-not-found', 'file-too-large', 'file-not-text', 'file-kind', 'file-not-resolved', 'flow-header-missing', 'flow-invalid',
+    'file-not-found', 'file-too-large', 'file-not-text', 'file-kind', 'file-not-resolved', 'file-outside', 'flow-header-missing', 'flow-invalid',
     'use-execute-file'))   # the recorder's two (#907 on main, #958) and dev's (#936, #1091); no generic class: every result names what went wrong (rule 2)
 GENERIC_ERROR_SITES = 0   # result sites with the generic class `error`: none, and the build test keeps it so
 

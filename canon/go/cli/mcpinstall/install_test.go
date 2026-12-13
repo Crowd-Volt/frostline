@@ -571,10 +571,10 @@ func stageAndCommit(to file, old content, data []byte) error {
 	return s.commit()
 }
 
-// A build root the person names once here is written into the entry's own arguments, absolute, so the agent's app tool reads
-// builds from it too and no tool call can name another. A folder that is no fit root (home, a parent of it, one on the deny-list,
-// one that is not there) writes nothing.
-func TestABuildRootIsTheEntrysOwnArgument(t *testing.T) {
+// A folder the person names once here is written into the entry's own arguments, resolved, so the agent's tools read from
+// it too and no tool call can name another. A folder that is no fit one (home, a parent of it, one on the deny-list, one that
+// is not there) writes nothing.
+func TestAFolderIsTheEntrysOwnArgument(t *testing.T) {
 	l := newLaptop(t)
 	derived := filepath.Join(l.home, "Library", "Developer", "Xcode", "DerivedData")
 	if err := os.MkdirAll(filepath.Join(l.home, ".ssh", "builds"), 0o700); err != nil {
@@ -585,45 +585,37 @@ func TestABuildRootIsTheEntrysOwnArgument(t *testing.T) {
 	}
 	for _, root := range []string{l.home, filepath.Dir(l.home), filepath.Join(l.home, ".ssh", "builds"), filepath.Join(l.home, "gone")} {
 		var refusal *frontdocs.Refusal
-		if _, err := l.run(t, "--client", "claude", "--build-root", root); !errors.As(err, &refusal) || !strings.Contains(refusal.Message, "--build-root") {
+		if _, err := l.run(t, "--client", "claude", "--folder", root); !errors.As(err, &refusal) || !strings.Contains(refusal.Message, "--folder") {
 			t.Errorf("%s: %v", root, err)
 		}
 	}
 	l.missing(t, ".claude.json")
-	l.ok(t, "--client", "claude", "--build-root="+derived)
-	want := append(slices.Clone(wantArgs), "--build-root", derived)
+	l.ok(t, "--client", "claude", "--folder="+derived)
+	want := append(slices.Clone(wantArgs), "--folder", derived)
 	if got := server(t, l.get(t, ".claude.json")); !slices.Equal(got.Args, want) {
 		t.Fatalf("args %v, want %v", got.Args, want)
 	}
 }
 
-// The app tool's build roots are the entry's own words (`mcp install --build-root` writes them), each kept in order, in either
-// spelling; nothing else in the session can add one.
-func TestTheMCPEntryNamesItsBuildRoots(t *testing.T) {
-	o, problem := ParseServe([]string{"--build-root", "/b/one", "--keep", "--build-root=/b/two"})
-	if problem != "" || !slices.Equal(o.BuildRoots, []string{"/b/one", "/b/two"}) || !o.Keep {
+// The folders are the entry's own words (`mcp install --folder` writes them), each kept in order, in either spelling; nothing
+// else in the session can add one, and one that is none now (DerivedData wiped) stops no server.
+func TestTheMCPEntryNamesItsFolders(t *testing.T) {
+	o, problem := ParseServe([]string{"--folder", "/b/one", "--keep", "--folder=/b/two"})
+	if problem != "" || !slices.Equal(o.Folders, []string{"/b/one", "/b/two"}) || !o.Keep {
 		t.Fatalf("%+v %q", o, problem)
 	}
-	if _, problem := ParseServe([]string{"--build-roots", "/b"}); problem == "" {
-		t.Fatal("a misspelled flag passed")
-	}
-	// a root that is no fit root now (DerivedData wiped) stops no server: the app tool names it (cli/machine tests)
-	if roots := (&Serve{BuildRoots: []string{"relative/build", "/gone"}}).Roots(func(string) string { return t.TempDir() }); roots == nil {
-		t.Fatal("no roots")
-	}
-	// on the box itself there is no app tool: --build-root is refused, not taken and ignored
-	for _, words := range [][]string{{"--build-root", "/b"}, {"--keep", "--build-root=/b"}} {
-		if _, problem := ParseLocal(words); !strings.Contains(problem, "--build-root is for frostline mcp through a context") {
-			t.Fatalf("%v: %q", words, problem)
+	for _, words := range [][]string{{"--folders", "/b"}, {"--build-root", "/b"}} {
+		if _, problem := ParseServe(words); problem == "" {
+			t.Fatalf("%v passed", words)
 		}
 	}
-	if o, problem := ParseLocal([]string{"--keep", "--client-files"}); problem != "" || !o.Keep || !o.ClientFiles {
-		t.Fatalf("%+v %q", o, problem)
+	if folders := (&Serve{Folders: []string{"relative/build", "/gone"}}).Open(func(string) string { return t.TempDir() }); folders == nil {
+		t.Fatal("no folders")
 	}
 }
 
-// A root named through a link is written as the folder it leads to, so changing the link later moves no root.
-func TestABuildRootIsWrittenResolved(t *testing.T) {
+// A folder named through a link is written as the folder it leads to, so changing the link later moves no folder.
+func TestAFolderIsWrittenResolved(t *testing.T) {
 	l := newLaptop(t)
 	derived := filepath.Join(l.home, "Library", "DerivedData")
 	if err := os.MkdirAll(derived, 0o700); err != nil {
@@ -633,8 +625,8 @@ func TestABuildRootIsWrittenResolved(t *testing.T) {
 	if err := os.Symlink(derived, link); err != nil {
 		t.Fatal(err)
 	}
-	l.ok(t, "--client", "claude", "--build-root", link)
-	want := append(slices.Clone(wantArgs), "--build-root", derived)
+	l.ok(t, "--client", "claude", "--folder", link)
+	want := append(slices.Clone(wantArgs), "--folder", derived)
 	if got := server(t, l.get(t, ".claude.json")); !slices.Equal(got.Args, want) {
 		t.Fatalf("args %v, want %v", got.Args, want)
 	}

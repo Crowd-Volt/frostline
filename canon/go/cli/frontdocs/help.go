@@ -18,7 +18,7 @@ var MCPPage = argparse.Page{
 		"login adds rn and net, which run on the laptop.",
 	Usage: []string{
 		"frostline mcp [flags]",
-		"frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--build-root DIR]... [--dry-run] [--diff]",
+		"frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--folder DIR]... [--dry-run] [--diff]",
 		"frostline mcp call TOOL [JSON-OBJECT]",
 		"frostline mcp skill [--install [--dir DIR] | --refresh | --print]",
 	},
@@ -85,8 +85,9 @@ A laptop can also drive the box with its own frostline, without ssh:
   3. For the agents on the laptop:  frostline mcp install --device NAME
      It adds the MCP server to Claude Code (with the agent skill), Codex and Cursor, whichever are there, and shows
      what it changes (--dry-run only shows it). Another agent: have it run frostline mcp --device NAME, and
-     frostline mcp skill --install --dir DIR puts the skill where it reads skills. An agent's app tool adds builds from
-     the folder it was started in; --build-root DIR (Xcode's DerivedData, say) lets it add from that folder too.
+     frostline mcp skill --install --dir DIR puts the skill where it reads skills. An agent's tools read files of the laptop
+     (execute's check files, the app tool's builds) only in the folder it was started in; --folder DIR (Xcode's
+     DerivedData, say) opens that folder to them too.
 
 Then frostline up App, frostline look and the rest run from the laptop with your own token.
 frostline context ls lists your boxes, frostline help the verbs that run from the laptop (help VERB for

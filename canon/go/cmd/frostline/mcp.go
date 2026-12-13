@@ -47,7 +47,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	case len(words) > 0 && words[0] == "skill":
 		return app.mcpSkill(words[1:], "", jsonMode), true
 	}
-	options, problem := mcpinstall.ParseLocal(words)
+	options, problem := mcpinstall.ParseServe(words)
 	if problem != "" {
 		_, _ = fmt.Fprintf(app.stderr, "usage: frostline mcp [-h] [--device DEVICE] [--client-files]\nfrostline mcp: error: %s\n", problem)
 		return 2, true
@@ -220,11 +220,11 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	server := &mcp.Server{
 		Report: report, Custody: store.ForeignTo(record.ID),
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
-		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.ClientFiles,
+		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.ClientFiles, Folders: options.Open(app.getenv),
 		Delegated: app.getenv("FROSTLINE_MCP_RUN_AUTH"), BeforeRun: connection.BeforeRun,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}
-	// a stop (serve's SIGTERM, a client's own) ends the running tool call, whose process group would otherwise outlive this one
+	// a stop ends the running tool call, whose process group would else outlive this one
 	serveErr := connection.Run(ctx, os.Getpid(), func(ctx context.Context) error { return server.Serve(ctx, app.stdin, app.stdout) })
 	if serveErr != nil {
 		return writeFailure(app.stderr, serveErr)

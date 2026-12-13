@@ -443,13 +443,14 @@
     "file-not-text",
     "file-kind",
     "file-not-resolved",
+      "file-outside",
     "flow-header-missing",
     "flow-invalid"
    ],
    "doc": [
-    "Keep a check: save it as a file on your machine (checks/NAME.ts) and run that file, not a copy of it.",
-    "  MCP: execute({file: \"/work/checks/signin.ts\"})   CLI: frostline run checks/signin.ts   CI: frostline up App && frostline run checks/signin.ts",
-    "The file's text is sent (up to 64 KiB); the Frostline machine never opens a path on your machine.",
+    "Keep a check: save it as a file in the folder you were started in (checks/NAME.ts) and run that file, not a copy of it.",
+    "  MCP: execute({file: \"checks/signin.ts\"})   CLI: frostline run checks/signin.ts   CI: frostline up App && frostline run checks/signin.ts",
+    "The file's text is sent (up to 64 KiB); the Frostline machine never opens a path on your machine. Only files inside the folder you were started in, or one the person opened (frostline mcp install --folder DIR), are read, never through .git, .ssh and the like.",
     "A check passes when its run is ok. In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
     "  d.tap({label: \"Sign in\"}); d.wait({label: \"Signed in as demo\", timeout: 20});   // a wait that times out fails the check",
     "Maestro flows (.yaml) run the same way and need their header: appId: <bundle id>, then a --- line."
@@ -472,7 +473,7 @@
     }
    },
    "app": {
-    "description": "Add a simulator build from THIS machine (the machine you run the agent on, not the box): app({action: \"add\", path: \"build/MyApp.app\", name: \"MyApp\"}) uploads it and installs it as your app; then d.up(\"MyApp\") in a script launches it. path is a .app folder, or a .zip or .tar.gz holding one, inside the folder the agent was started in or a build folder the person named once at install (frostline mcp install --build-root DIR, for example Xcode's DerivedData). Credential and version-control folders (.ssh, .git, .config and the like) are refused, and so is a bundle with a link that leaves it or a special or hard-linked file. At most 4 adds per session; the token needs the install scope. Call this tool directly: scripts have no d.app.add, only d.app.list and d.app.remove.",
+    "description": "Add a simulator build from THIS machine (the machine you run the agent on, not the box): app({action: \"add\", path: \"build/MyApp.app\", name: \"MyApp\"}) uploads it and installs it as your app; then d.up(\"MyApp\") in a script launches it. path is a .app folder, or a .zip or .tar.gz holding one, inside the folder the agent was started in or a folder the person opened to it once at install (frostline mcp install --folder DIR, for example Xcode's DerivedData). Credential and version-control folders (.ssh, .git, .config and the like) are refused, in the path and inside the build, and so is a bundle with a link that leaves it or a special or hard-linked file. At most 4 adds per session; the token needs the install scope. Call this tool directly: scripts have no d.app.add, only d.app.list and d.app.remove.",
     "keywords": "add build upload install app simulator bundle xcode deriveddata derived data zip tar new version",
     "actions": ["add"],
     "properties": {

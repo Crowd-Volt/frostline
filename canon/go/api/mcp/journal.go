@@ -42,7 +42,7 @@ budget disk ambiguous selection-changed not-drawn metal-mismatch session flow-fa
 recording-not-ready not-in-kit update-refused internal audit still not-ready skipped step-failed unknown-tool app-exited
 covered not-hittable device-failed evidence-unavailable tool-failed script-error cpu-limit image-budget scheme-not-registered session-ended
 recorder-gone uncertain-start no-project dev-partial native-rebuild-needed file-not-found file-too-large file-not-text
-file-kind file-not-resolved flow-header-missing flow-invalid use-execute-file relaunch-abandoned outcome-unknown stale-session`)
+file-kind file-not-resolved file-outside flow-header-missing flow-invalid use-execute-file relaunch-abandoned outcome-unknown stale-session`)
 
 func setErrorClass(entry, record *codemode.Record) {
 	if !record.IsObject() || record.Get("ok").JSON(codemode.JSONStyle{}) != "false" {

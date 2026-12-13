@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -347,20 +348,21 @@ func (s *Server) agentFile(raw any) (string, string, string, *codemode.Record) {
 		return "", "", "", fileFailure("file-kind", shown+" is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)",
 			"save the check as checks/NAME.ts, then call execute({file: ...}) again", fileField{shown, "path"}, fileField{names, "kinds"})
 	}
-	read := s.ReadFile
-	if read == nil {
-		read = readLocal
-	}
-	data, err := read(expandUser(path), limit)
+	data, refusal, err := readCheck(s.Folders, expandUser(path), limit)
 	var notRegular *notRegularError
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case refusal != nil && !refusal.Missing:
+		return "", "", "", fileFailure("file-outside", "execute refused: "+refusal.Message, refusal.Next, fileField{"agent", "where"})
+	case refusal != nil || errors.Is(err, os.ErrNotExist):
 		inner := codemode.Quote(shown, true)
 		return "", "", "", fileFailure("file-not-found", "no file "+shown+" on the agent's machine (where you call execute from)",
 			"save the check at "+shown+" first (your Write tool), then call execute({file: "+inner+"}) again",
 			fileField{shown, "path"}, fileField{"agent", "where"})
 	case errors.As(err, &notRegular):
 		return "", "", "", fileFailure("file-not-text", shown+" is not a regular file", "", fileField{shown, "path"}, fileField{"agent", "where"})
+	case errors.Is(err, codemode.ErrHardLinked):
+		return "", "", "", fileFailure("file-not-text", shown+" has other hard links, so it may be another of your files under a second name",
+			"save the check as a file of its own, then call again", fileField{shown, "path"}, fileField{"agent", "where"})
 	case err != nil:
 		return "", "", "", fileFailure("file-not-text", "cannot read "+shown+" on the agent's machine: "+strerror(err), "",
 			fileField{shown, "path"}, fileField{"agent", "where"})
@@ -379,24 +381,27 @@ type notRegularError struct{}
 
 func (*notRegularError) Error() string { return "not a regular file" }
 
-// readLocal reads at most limit+1 bytes of a regular file without blocking on a FIFO. A symlink as the last path part is refused.
-func readLocal(path string, limit int) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0) // #nosec G304 -- the agent's own check file
-	if errors.Is(err, syscall.ELOOP) {
-		return nil, &notRegularError{}
+// readCheck reads at most limit+1 bytes of a check file the folders allow (codemode.Folders, the rule the app tool reads
+// builds by), opened below its folder's own root without blocking on a FIFO: a regular file with one link. A symlink as the
+// last path part is refused, as is one in the path that leads out of the folders.
+func readCheck(folders *codemode.Folders, path string, limit int) ([]byte, *codemode.FolderRefusal, error) {
+	resolved, root, refusal := folders.Resolve(path)
+	if refusal != nil {
+		return nil, refusal, nil
+	}
+	if info, err := os.Lstat(folders.Join(path)); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return nil, nil, &notRegularError{}
+	}
+	file, err := codemode.OpenFile(root, resolved, syscall.O_NONBLOCK|syscall.O_CLOEXEC)
+	if errors.Is(err, codemode.ErrNotRegular) {
+		return nil, nil, &notRegularError{}
 	}
 	if err != nil {
-		return nil, err //nolint:wrapcheck // matched with errors.Is and shown as strerror
+		return nil, nil, err //nolint:wrapcheck // matched with errors.Is and shown as strerror
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err //nolint:wrapcheck // shown as strerror
-	}
-	if !info.Mode().IsRegular() {
-		return nil, &notRegularError{}
-	}
-	return io.ReadAll(io.LimitReader(file, int64(limit)+1)) //nolint:wrapcheck // shown as strerror
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	return data, nil, err //nolint:wrapcheck // shown as strerror
 }
 
 // strerror is Python's OSError.strerror: the C library message, capitalized.

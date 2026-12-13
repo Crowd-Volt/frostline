@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"bytes"
-	"os"
 	"strings"
 	"testing"
 
@@ -61,7 +60,8 @@ func TestTheFrontKeepsTheProtocolItRelays(t *testing.T) {
 	missingFile := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute","arguments":{"file":"gone.ts"}}}` + "\n"
 	for protocol, want := range map[string]bool{"2025-03-26": false, "2024-11-05": false, "2025-06-18": true, "2025-11-25": true} {
 		t.Run(protocol, func(t *testing.T) {
-			agent := &Server{Surface: surface, ClientFiles: true, ReadFile: func(string, int) ([]byte, error) { return nil, os.ErrNotExist }}
+			folders, _ := checkFolder(t)
+			agent := &Server{Surface: surface, ClientFiles: true, Folders: folders}
 			initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + protocol + `"}}` + "\n"
 			forward, answer, err := agent.ClientRequest(t.Context(), []byte(initialize))
 			if err != nil || string(forward) != initialize || answer != nil {

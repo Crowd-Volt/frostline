@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"frostline/api/wire"
+	"frostline/codemode"
 	"frostline/schema"
 )
 
@@ -68,7 +69,9 @@ type Transfer struct {
 	names map[int]string
 	// plist is the Info.plist of an app given by path (push-file), sent in the slot after the source.
 	plist *os.File
-	Specs []wire.FDSpec
+	// folders are the session's folders when this add is the app tool's (codemode.FoldersEnv), nil for a person's own add
+	folders *codemode.Folders
+	Specs   []wire.FDSpec
 	// Files is one entry per Specs entry. With bundles on (a remote call), a directory input has no file: its slot is nil
 	// here and its Bundle is at the same index of Bundles.
 	Files   []*os.File
@@ -125,11 +128,16 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	}
 	result.push = grammar.Prog == "frostline state push"
 	if result.add = grammar.Prog == "frostline app add"; result.add {
+		if bundles {
+			result.folders = codemode.FoldersFrom(os.Getenv(codemode.FoldersEnv))
+		}
 		if err := refuseName(args); err != nil {
 			return nil, err
 		}
-		if err := refuseMissing(args); err != nil {
-			return nil, err
+		if result.folders == nil { // the app tool's add says missing only as its folders allow (agentSource)
+			if err := refuseMissing(args); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if grammar.Prog == "frostline test xctest" {
@@ -292,8 +300,20 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 			ctx = withPrivateRefusal(ctx, filepath.Base(path))
 		}
 		switch {
+		case t.add && t.folders != nil:
+			bundle, file, openErr = agentSource(ctx, t.folders, path)
+			fdKind = wire.FDInFile
+			if bundle != nil {
+				fdKind = wire.FDInDir
+			}
 		case t.add && isArchiveFile(path):
 			file, openErr = OpenFile(ctx, path)
+			if openErr == nil && t.bundles { // an upload: on the box itself the core reads the file
+				if scanErr := scanArchive(ctx, file, path); scanErr != nil {
+					_ = file.Close()
+					file, openErr = nil, scanErr
+				}
+			}
 			fdKind = wire.FDInFile
 		case t.bundles && (kind == schema.InDir || kind == schema.TestBundle) && !isIPA(kind, path):
 			if kind == schema.TestBundle {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,12 +18,14 @@ func TestClientRequestSendsACheckFileAsText(t *testing.T) {
 		t.Fatal(err)
 	}
 	// ClientFiles set: this end reads the file whatever the field says.
-	agent := &Server{Surface: surface, ClientFiles: true, ReadFile: func(path string, _ int) ([]byte, error) {
-		if path == "checks/login.ts" {
-			return []byte("return 1 < 2"), nil
-		}
-		return nil, os.ErrNotExist
-	}}
+	folders, work := checkFolder(t)
+	if err = os.MkdirAll(filepath.Join(work, "checks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(work, "checks", "login.ts"), []byte("return 1 < 2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := &Server{Surface: surface, ClientFiles: true, Folders: folders}
 	call := func(id int, arguments string) string {
 		return `{"jsonrpc":"2.0","id":` + string(rune('0'+id)) + `,"method":"tools/call","params":{"name":"execute","arguments":` + arguments + `}}`
 	}
@@ -124,4 +127,20 @@ func TestMachineToolsAreListedBehindAFrontAndAnsweredThere(t *testing.T) {
 	if ferr != nil || strings.Count(string(forward), "\n") != 1 || !strings.Contains(string(forward), `"search"`) || strings.Contains(string(forward), `"net"`) || !strings.Contains(string(answer), `"id":8`) {
 		t.Fatalf("batch: forward %q answer %q (%v)", forward, answer, ferr)
 	}
+}
+
+// checkFolder is an agent's working folder opened to its tools, under a home folder that does not hold it.
+func checkFolder(t *testing.T) (*codemode.Folders, string) {
+	t.Helper()
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, work := filepath.Join(top, "home"), filepath.Join(top, "work")
+	for _, dir := range []string{home, work} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return codemode.NewFolders(work, nil, home), work
 }

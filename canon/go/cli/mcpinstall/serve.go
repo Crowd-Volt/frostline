@@ -6,16 +6,16 @@ import (
 	"strconv"
 	"strings"
 
-	"frostline/cli/machine"
+	"frostline/codemode"
 )
 
 // Serve is what `frostline mcp` takes: the words of its entry (Install writes them) and the person's own.
 type Serve struct {
 	SessionID string
 	Grace     string
-	// BuildRoots are the folders besides the working folder the app tool may add builds from: the entry's own words, which
-	// `mcp install --build-root` wrote (never a tool call's)
-	BuildRoots  []string
+	// Folders are the folders besides the working folder the agent's tools read from (execute's check files, the app tool's
+	// builds): the entry's own words, which `mcp install --folder` wrote (never a tool call's)
+	Folders     []string
 	Keep        bool
 	ClientFiles bool
 	GraceGiven  bool
@@ -29,7 +29,7 @@ func ParseServe(words []string) (Serve, string) {
 		word := words[k]
 		flag, value, eq := strings.Cut(word, "=")
 		switch {
-		case flag == "--session" || flag == "--name" || flag == "--grace" || flag == "--build-root":
+		case flag == "--session" || flag == "--name" || flag == "--grace" || flag == codemode.FolderFlag:
 			if !eq {
 				k++
 				value = ""
@@ -42,8 +42,8 @@ func ParseServe(words []string) (Serve, string) {
 				sessionGiven = value
 			case "--name":
 				named = value
-			case "--build-root":
-				o.BuildRoots = append(o.BuildRoots, value)
+			case codemode.FolderFlag:
+				o.Folders = append(o.Folders, value)
 			default:
 				o.Grace, o.GraceGiven = value, true
 			}
@@ -62,21 +62,11 @@ func ParseServe(words []string) (Serve, string) {
 	return o, ""
 }
 
-// ParseLocal is ParseServe for `frostline mcp` on the box itself, which has no app tool (a build there is added with `frostline
-// app add PATH`), so it refuses --build-root rather than take it and do nothing with it.
-func ParseLocal(words []string) (Serve, string) {
-	o, problem := ParseServe(words)
-	if problem == "" && len(o.BuildRoots) > 0 {
-		problem = "--build-root is for frostline mcp through a context, whose app tool adds builds from your machine; here run frostline app add PATH"
-	}
-	return o, problem
-}
-
-// Roots are the folders the app tool reads builds from: the folder the agent started the server in, and the entry's --build-root
-// folders, each checked as Install checked it. One that is no fit root now is left out and named in the app tool's refusals.
-func (o *Serve) Roots(getenv func(string) string) *machine.BuildRoots {
+// Open is the folders the agent's tools read from: the folder the agent started the server in, and the entry's --folder
+// folders, each checked as Install checked it. One that is none now is left out and named in the tools' refusals.
+func (o *Serve) Open(getenv func(string) string) *codemode.Folders {
 	workdir, _ := os.Getwd()
-	return machine.NewBuildRoots(workdir, o.BuildRoots, machine.Home(getenv))
+	return codemode.NewFolders(workdir, o.Folders, codemode.Home(getenv))
 }
 
 // RemoteArgs are the box's `mcp` arguments for a server through a context; session is the caller's own session, used when the

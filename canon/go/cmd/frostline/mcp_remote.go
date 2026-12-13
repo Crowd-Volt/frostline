@@ -29,7 +29,7 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 	options, problem := mcpinstall.ParseServe(words)
 	if problem != "" {
 		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage,
-			"through a context, frostline mcp takes --device, --session, --name, --keep, --grace and --build-root ("+problem+")", "frostline mcp --help", 2)
+			"through a context, frostline mcp takes --device, --session, --name, --keep, --grace and --folder ("+problem+")", "frostline mcp --help", 2)
 	}
 	encoded, problem := options.RemoteArgs(app.getenv(session.Env))
 	if problem != "" {
@@ -41,13 +41,13 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 	}
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }() // ends the pump when the call ends first
-	// The machine tools act on the session's device; what the agent starts with them ends with the session.
-	runner := machine.New(app.executable, app.remoteContext, app.configDir, string(device), options.Roots(app.getenv))
+	// What the agent starts with the machine tools (on the session's device) ends with the session.
+	runner := machine.New(app.executable, app.remoteContext, app.configDir, string(device), options.Open(app.getenv))
 	defer func() { runner.End(context.WithoutCancel(ctx)) }()
 	output := &mcp.AgentOutput{W: app.stdout, Observe: runner.Observe}
 	defer output.Flush()
 	go func() {
-		_ = writer.CloseWithError(mcp.PumpAgent(ctx, &mcp.Server{Surface: surface, Machine: runner.Call}, app.stdin, writer, output.Answer))
+		_ = writer.CloseWithError(mcp.PumpAgent(ctx, runner.Server(surface), app.stdin, writer, output.Answer))
 	}()
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) // an MCP client ends its server with any of them

@@ -64,7 +64,9 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	dial := remoteBox(t, front, box)
-	check := filepath.Join(t.TempDir(), "login.ts")
+	project := t.TempDir()
+	t.Chdir(project) // the agent's working folder, the one its check files are read from
+	check := filepath.Join(project, "login.ts")
 	if err := os.WriteFile(check, []byte("return d.status()\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

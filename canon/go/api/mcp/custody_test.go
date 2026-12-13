@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -25,14 +27,19 @@ func TestExecuteRefusesAnotherSessionsDeviceAtTheEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	invoker := &fakeInvoker{}
+	folders, work := checkFolder(t)
+	for _, name := range []string{"check.yaml", "check.js"} {
+		if err := os.WriteFile(filepath.Join(work, name), []byte("appId: x\n---\n- tapOn: \"Sign in\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	server := &Server{Surface: surface, Invoker: invoker, Custody: store.ForeignTo("sessa"),
-		Device:   func() string { return "a-sessa" },
-		ReadFile: func(string, int) ([]byte, error) { return []byte("appId: x\n---\n- tapOn: \"Sign in\"\n"), nil }}
+		Device: func() string { return "a-sessa" }, Folders: folders}
 	for name, args := range map[string]map[string]any{
 		"javascript": {"script": `d.look()`, "device": "a-sessb"},
 		"lang flow":  {"script": "appId: x\n---\n- stopApp\n", "lang": "flow", "device": "a-sessb"},
-		"yaml file":  {"file": "/work/check.yaml", "device": "a-sessb"},
-		"js file":    {"file": "/work/check.js", "device": "a-sessb"},
+		"yaml file":  {"file": "check.yaml", "device": "a-sessb"},
+		"js file":    {"file": filepath.Join(work, "check.js"), "device": "a-sessb"},
 		"wait only":  {"script": `d.wait({ms: 20000})`, "device": "a-sessb"},
 	} {
 		got := server.callTool(t.Context(), codemode.ToolExecute, args)

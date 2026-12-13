@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,12 @@ func AppNameError(name string) string {
 	}
 	if alias == "" || strings.HasPrefix(alias, ".") || strings.ContainsRune(alias, 0) {
 		return "app alias must be nonempty and cannot start with a dot or contain a NUL"
+	}
+	if strings.HasPrefix(alias, "-") {
+		return "app alias cannot start with - (it would read as a flag)"
+	}
+	if strings.ContainsFunc(alias, unicode.IsControl) {
+		return "app alias cannot hold a control character (a newline, a tab)"
 	}
 	return ""
 }

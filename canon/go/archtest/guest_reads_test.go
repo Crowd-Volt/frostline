@@ -194,8 +194,9 @@ func hostReadHelper(file, function string) bool {
 		"cli/mcpinstall/confine.go:write",                                // host: stages the new text beside one of them under that os.Root, O_EXCL
 		"cli/mcpinstall/refresh.go:skillCopies",                          // host: lists the caller's own ~/.claude-NAME agent config folders (a glob, no read)
 		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
-		"cli/machine/app.go:checkBundle",                                 // host: the caller's own .app build inside a build root, walked below an os.Root, no link followed
-		"cli/machine/app.go:missingInside",                               // host: the link names on a build path that does not resolve, to say missing only inside a root
+		"codemode/folders.go:OpenRoot",                                   // host: a folder an agent's tool reads, opened below the folder the person opened to it
+		"codemode/folders.go:OpenFile",                                   // host: a file an agent's tool reads, opened below the folder the person opened to it
+		"codemode/folders.go:missingInside",                              // host: the link names on a path that does not resolve, to say missing only inside a folder
 		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
@@ -260,7 +261,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
-		"api/mcp/tools.go:readLocal",                                     // host: reads the caller's own file
+		"api/mcp/tools.go:readCheck",                                     // host: the caller's own check file, inside its folders (codemode.Folders)
 		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files
 		"session/keeper.go:keeperLock",                                   // host: the caller's own session lock
 		"session/keeper.go:watchable",                                    // host: lists the caller's own session store (names only; Read opens each)
