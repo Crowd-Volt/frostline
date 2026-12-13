@@ -1,0 +1,272 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 12 Dec 2026 21:31:23 +0000
+Subject: [PATCH] fix(xnu-emulation): vchroot lets the kernel resolve a path's
+ directories beneath the current root (D349)
+
+What: vchroot_expand walked a path one component at a time: a Linux lstat per component and a
+readlink per symlink. Before walking, vchroot_run now opens the walk's current root and asks
+openat2 for every component but the last, with RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS, then reads
+the directory reached from /proc/self/fd. Whatever the kernel cannot do stays with the walk: an
+absolute link (the walk re-roots it), ".." above the root, a magic link, a name that exists only in
+another case, the virtual exit path (a SystemRoot component in the prefix, or a directory reached on
+it), a cwd or dfd in a sibling directory that only shares the root's spelling, and a directory
+deleted between the open and the readback. The last component always takes the walk. The check is
+tried at the start of a walk, after a resolved symlink and after the exit path. ENOSYS or EPERM
+turns it off for the process. It is never inlined and has one 4 KB buffer, so a stat's stack peak
+stays at the walk's own (arm64 gcc 13: 9.36 KB, was 9.22 KB).
+
+Where the answer differs from the walk's, it stays inside the current root (security read
+SEC-2768, D1-D7): a link text over 511 bytes is followed whole (the walk cut it at 511); link
+chains deeper than the walk's 10 resolve (40 per openat2, retried at each level); a link that climbs
+out of a real Volumes/SystemRoot directory inside the prefix stays in the prefix (the walk switched
+to the host there); intermediate paths over the walk's 4096-byte buffer resolve.
+
+The walk itself: a relative path against a dfd that is not a directory answers ENOTDIR, as Linux and
+Darwin do. It used to take the dfd's readback ("anon_inode:[eventfd]") as a path, and a following
+".." read before current_path (ASan stack-buffer-underflow in vchroot_run).
+
+Why: Foundation resolves symlinks by lstat-ing every prefix of a path, and AX init's bundle loads
+resolve every loaded image's path. dyld names images through the runtime view, whose directories
+are relative links, so each of those lstats cost about 20 Linux calls.
+
+Evidence: MEASURED lab 4, 4.38.36, S12-ntfy with AX on, cached launches: AX init main-thread CPU
+533 -> 457 ms (median of 5 each, idle box). The host probe run_vchroot_fast_dirs_test.sh compiles
+the file before this patch and after it, runs 21,092 expansions on a fixture with the security
+read's layouts (sibling-prefix cwd and dfd, eventfd dfd, long links, decoy SystemRoot, link chains,
+magic links and bind mounts in a user namespace): 20,508 are equal, the documented differences stay
+in the prefix, a deleted directory falls back, and each fold fails it when reverted.
+
+Origin: Frostline (native-parity-1).
+---
+ .../linux_premigration/vchroot_userspace.c    | 174 +++++++++++++++++-
+ 1 file changed, 173 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index ab4b8e1..dcca0e7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -17,6 +17,7 @@
+ #	define LINUX_ENOENT ENOENT
+ #	define LINUX_ELOOP ELOOP
+ #	define LINUX_ENAMETOOLONG ENAMETOOLONG
++#	define LINUX_ENOTDIR ENOTDIR
+ 
+ #	define LINUX_S_IFMT S_IFMT
+ #	define LINUX_S_IFLNK S_IFLNK
+@@ -113,6 +114,43 @@ struct context
+ 
+ static int vchroot_run(const char* path, struct context* ctxt);
+ 
++// D349: the directories of a path in a few Linux calls. A Darwin lstat or open used to cost one Linux lstat per component
++// and a readlink per symlink (MEASURED lab 4, 4.38.36: 0.75 us per component; dyld's image paths run through the runtime
++// view, whose directories are relative links, ~20 Linux calls per lstat). Foundation's symlink resolution lstats every
++// prefix of a path, and AX init's bundle loads resolve every loaded image's path.
++// The kernel resolves the directories instead: openat2 from the walk's current root with RESOLVE_BENEATH (no absolute
++// link, no ".." above the root) and RESOLVE_NO_MAGICLINKS, then /proc/self/fd names the directory reached. Whatever it
++// cannot do stays with the walk: an absolute link (the walk re-roots it), ".." above the root, a /proc magic link, a name
++// that exists only in another case, the virtual exit path, a cwd or dfd the walk does not hold as a path under its root,
++// and a directory deleted before its name is read back. The last component always takes the walk (follow or no-follow,
++// ENOENT, casefold).
++// Where the answer differs from the walk's, it never leaves the current root (security read SEC-2768, D1-D7):
++//  - D1: a link whose text is over 511 bytes is followed whole; the walk cut it at 511 bytes (link[512]).
++//  - D2: Linux allows 40 links per openat2 and the check is retried at each nesting level, where the walk stops at 10
++//    with ELOOP: deeper chains of relative links resolve.
++//  - D4: a real Volumes/SystemRoot directory inside the prefix that a link climbs back out of with "..": the walk
++//    switches to the host at SystemRoot and climbs the host's directories, the kernel stays in the prefix's directory.
++//  - D7: intermediate paths longer than the walk's 4096-byte buffer resolve.
++// And one fix of the walk itself: a relative path against a dfd that is not a directory answers ENOTDIR (vchroot_expand).
++#ifndef __NR_openat2
++#define __NR_openat2 437
++#endif
++#define VCHROOT_LINUX_O_PATH 010000000
++#define VCHROOT_RESOLVE_NO_MAGICLINKS 0x02
++#define VCHROOT_RESOLVE_BENEATH 0x08
++#define VCHROOT_LINUX_ENOSYS 38
++#define VCHROOT_LINUX_EPERM 1
++struct vchroot_open_how { unsigned long long flags, mode, resolve; };
++// openat2 absent or refused (ENOSYS, or EPERM from seccomp or anything else): never tried again in this process. A plain
++// int: threads that race on it each make one more refused call. Turning it off only costs speed.
++static int vchroot_fast_off;
++#ifdef FROSTLINE_VCHROOT_TEST
++int vchroot_test_fast_calls, vchroot_test_fast_hits;
++bool vchroot_test_fast_disabled;
++void (*vchroot_test_after_open)(void); // between openat2 and the readback (the deletion race)
++#endif
++__attribute__((noinline)) static bool vchroot_fast_dirs(const char** input_path, struct context* ctxt);
++
+ #ifndef TEST
+ VISIBLE
+ #endif
+@@ -234,6 +272,11 @@ int vchroot_expand(struct vchroot_expand_args* args)
+ 			ctxt.current_path_len = rv;
+ 			ctxt.current_path[rv] = '\0';
+ 		}
++		// D349 (SEC-2768): a dfd that is not a directory (an eventfd reads back as "anon_inode:[eventfd]") answers
++		// ENOTDIR, as Linux and Darwin do. The walk used to take that text as a path and a later ".." read before
++		// current_path.
++		if (ctxt.current_path[0] != '/' && ctxt.current_path_len > 0)
++			return -LINUX_ENOTDIR;
+ 
+ 		// Are we outside the vchrooted area already?
+ 		if (ctxt.current_path_len < ctxt.current_root_len || strncmp(ctxt.current_path, ctxt.current_root, ctxt.current_root_len) != 0)
+@@ -357,8 +400,18 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
+ 	}
+ 
+ 	const char* end;
+-	while (next_component(input_path, &end))
++	bool try_fast = true;
++	while (*input_path == '/')
++		input_path++;
++	while (true)
+ 	{
++		if (try_fast)
++		{
++			try_fast = false;
++			vchroot_fast_dirs(&input_path, ctxt);
++		}
++		if (!next_component(input_path, &end))
++			break;
+ 		const unsigned int len = end - input_path;
+ 
+ 		if ((len == 1 && input_path[0] == '.') || len == 0) // . or nothing (//)
+@@ -514,6 +567,7 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
+ 
+ 							if (rv != 0)
+ 								return rv;
++							try_fast = true;
+ 						}
+ 					}
+ 				}
+@@ -535,6 +589,7 @@ ignore_symlink:
+ 						// link reached from a /Volumes/SystemRoot path (a cached image's rooted path, the CoreGlyphs
+ 						// bundle) was left to Linux, where it dangles. The exit path itself is never a real component.
+ 						ctxt->unknown_component = false;
++						try_fast = true;
+ 					}
+ 				}
+ 			}
+@@ -549,6 +604,123 @@ ignore_symlink:
+ 	return 0;
+ }
+ 
++// D349: *input_path is at a component; on success its directories (all but the last component) are resolved, current_path
++// is the directory reached and *input_path moves to the last component. false = nothing changed.
++static bool vchroot_fast_dirs(const char** input_path, struct context* ctxt)
++{
++#ifdef FROSTLINE_VCHROOT_TEST
++	if (vchroot_test_fast_disabled)
++		return false;
++#endif
++	if (vchroot_fast_off || ctxt->unknown_component || ctxt->nofollow_any)
++		return false;
++	// the walk's invariant, which the rest relies on: current_path is a path under current_root (SEC-2768 F1). A cwd or
++	// dfd in a sibling that only shares the root's spelling (<root>0/x) is not: vchroot_expand keeps the root for it.
++	if (ctxt->current_root_len > 0 &&
++	    (ctxt->current_path_len < ctxt->current_root_len || strncmp(ctxt->current_path, ctxt->current_root, ctxt->current_root_len) != 0 ||
++	        (ctxt->current_path[ctxt->current_root_len] != '/' && ctxt->current_path[ctxt->current_root_len] != '\0')))
++		return false;
++	const char* p = *input_path;
++	const char* end;
++	const char* last = NULL; // the last component
++	const char* last_end = NULL;
++	const char* prev_end = NULL; // the end of the component before it
++	int n = 0;
++	while (next_component(p, &end))
++	{
++		const int len = end - p;
++		// the exit path is virtual: its last component is only ever reached by the walk
++		if (ctxt->current_root_len > 0 && len == sizeof("SystemRoot") - 1 && strncasecmp_l(p, "SystemRoot", len, LC_C_LOCALE) == 0)
++			return false;
++		if (len > 0 && !(len == 1 && p[0] == '.'))
++		{
++			prev_end = last_end;
++			last = p;
++			last_end = end;
++			n++;
++		}
++		p = end;
++		while (*p == '/')
++			p++;
++	}
++	if (n < 3 || !prev_end)
++		return false; // two components or fewer: the walk costs no more than this
++	// One buffer (SEC-2768 F3: two 4 KB arrays here took a stat's stack from ~9 KB to ~13 KB), and never inlined (gcc 13
++	// on arm64 inlined it into vchroot_run, whose frame then held the buffer through the walk's casefold call): its
++	// frame is the casefold frame's size and the two are never live together. First the directories, relative to the
++	// current root (what current_path adds to it, then the input's directories), then the readback.
++	char buf[sizeof(ctxt->current_path)];
++	int rlen = 0;
++	const char* under = ctxt->current_path + ctxt->current_root_len;
++	while (*under == '/')
++		under++;
++	const int ulen = strlen(under), dlen = prev_end - *input_path;
++	if (ulen + 1 + dlen + 1 > (int)sizeof(buf))
++		return false;
++	if (ulen)
++	{
++		memcpy(buf, under, ulen);
++		buf[ulen] = '/';
++		rlen = ulen + 1;
++	}
++	memcpy(buf + rlen, *input_path, dlen);
++	buf[rlen + dlen] = '\0';
++
++#ifdef FROSTLINE_VCHROOT_TEST
++	vchroot_test_fast_calls++;
++#endif
++	int root = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, ctxt->current_root_len ? ctxt->current_root : "/",
++	    VCHROOT_LINUX_O_PATH | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
++	if (root < 0)
++		return false;
++	struct vchroot_open_how how = { VCHROOT_LINUX_O_PATH | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0,
++	    VCHROOT_RESOLVE_BENEATH | VCHROOT_RESOLVE_NO_MAGICLINKS };
++	int fd = LINUX_SYSCALL(__NR_openat2, root, buf, &how, sizeof(how));
++	LINUX_SYSCALL(__NR_close, root);
++	if (fd < 0)
++	{
++		if (fd == -VCHROOT_LINUX_ENOSYS || fd == -VCHROOT_LINUX_EPERM)
++			vchroot_fast_off = 1;
++		return false;
++	}
++#ifdef FROSTLINE_VCHROOT_TEST
++	if (vchroot_test_after_open)
++		vchroot_test_after_open();
++#endif
++	char fdpath[48];
++	__simple_sprintf(fdpath, "/proc/self/fd/%d", fd);
++	int got = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, fdpath, buf, sizeof(buf) - 1);
++	LINUX_SYSCALL(__NR_close, fd);
++	if (got <= 0 || got >= (int)sizeof(buf) - 1 || buf[0] != '/')
++		return false;
++	buf[got] = '\0';
++	// a directory removed after the open reads back as "<path> (deleted)", a name the walk never gives (SEC-2768 F2)
++	static const char deleted[] = " (deleted)";
++	if (got >= (int)sizeof(deleted) - 1 && memcmp(buf + got - (sizeof(deleted) - 1), deleted, sizeof(deleted) - 1) == 0)
++		return false;
++	// beneath the root by construction; say so before trusting it, and never land on the virtual exit path
++	if (ctxt->current_root_len > 0)
++	{
++		if (got < ctxt->current_root_len || strncmp(buf, ctxt->current_root, ctxt->current_root_len) != 0 ||
++		    (buf[ctxt->current_root_len] != '/' && buf[ctxt->current_root_len] != '\0'))
++			return false;
++		const char* tail = buf + ctxt->current_root_len;
++		if (strncasecmp_l(tail, EXIT_PATH, sizeof(EXIT_PATH) - 1, LC_C_LOCALE) == 0 &&
++		    (tail[sizeof(EXIT_PATH) - 1] == '/' || tail[sizeof(EXIT_PATH) - 1] == '\0'))
++			return false;
++	}
++	if (got == 1) // the host root: the walk spells it ""
++		got = 0;
++	memcpy(ctxt->current_path, buf, got);
++	ctxt->current_path[got] = '\0';
++	ctxt->current_path_len = got;
++#ifdef FROSTLINE_VCHROOT_TEST
++	vchroot_test_fast_hits++;
++#endif
++	*input_path = last;
++	return true;
++}
++
+ static bool next_component(const char* from, const char** end)
+ {
+ 	const char* pos = from;

@@ -9,6 +9,7 @@ probes=(
     run_proc_pidpathinfo_test.sh
     run_large_io_test.sh
     run_vchroot_nofollow_test.sh
+    run_vchroot_fast_dirs_test.sh
     run_at_resolve_beneath_test.sh
     run_sim_host_identity_test.sh
     run_connectx_test.py
