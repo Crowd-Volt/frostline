@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -45,6 +46,10 @@ class Fixture(unittest.TestCase):
     def seed(self, *entries: str) -> None:
         self.core.write_text(json.dumps({'darling_tree': {'series': list(entries)}}))
 
+    def pins(self) -> dict[str, str]:
+        """{repo path: sha256} of the fixture's series, as series_for hands it to apply_series"""
+        return {f'canon/darling/series/{f.name}': cp.sha(f) for f in self.series.iterdir()}
+
 
 class Order(Fixture):
     def test_the_seed_in_core_json_order_then_the_rest_in_name_order(self) -> None:
@@ -70,20 +75,34 @@ class Order(Fixture):
             cp.series_order(self.core, self.series, {})
 
     def test_a_superseded_file_is_left_out_and_a_stale_rule_refused(self) -> None:
-        name = next(iter(cp.SUPERSEDED))
+        superseded = cp.superseded_of(cp.SUPERSEDED_JSON)
+        name = next(iter(superseded))
         for n in ('0001-D01-first.patch', name, '0300-D300-later.patch'):
             self.write(n)
         self.seed('D01: first')
-        seed, added = cp.series_order(self.core, self.series)
+        seed, added = cp.series_order(self.core, self.series, superseded)
         self.assertEqual([p.name for p in added], ['0300-D300-later.patch'])
         (self.series / name).unlink()
         with self.assertRaisesRegex(cp.Refused, 'superseded series file is gone'):
-            cp.series_order(self.core, self.series)
+            cp.series_order(self.core, self.series, superseded)
+
+    def test_an_entry_that_is_not_a_regular_patch_file_is_refused_never_listed(self) -> None:
+        """SEC-2864 R1: a FIFO, a link (to /dev/stdin, say) or a folder named *.patch was listed and applied unhashed"""
+        self.write('0001-D01-first.patch')
+        self.seed('D01: first')
+        bad = self.series / '0999-ZZ-extra.patch'
+        for make, kind in ((lambda: os.mkfifo(bad), 'not a regular file'), (lambda: bad.symlink_to('/dev/stdin'), 'a link'),
+                           (lambda: bad.symlink_to('0001-D01-first.patch'), 'a link'), (lambda: bad.mkdir(), 'not a regular file'),
+                           (lambda: (self.series / 'notes.txt').write_text('x'), 'not a .patch')):
+            make()
+            with self.assertRaisesRegex(cp.Refused, f'series entry .* is {kind}: a series holds regular'):
+                cp.series_order(self.core, self.series, {})
+            subprocess.run(['rm', '-rf', str(bad), str(self.series / 'notes.txt')], check=True)
 
     def test_the_tree_s_own_series_maps_one_to_one(self) -> None:
         seed, added = cp.series_order()
         self.assertEqual(len(seed), len(json.loads(cp.CORE_JSON.read_text())['darling_tree']['series']))
-        self.assertEqual(len(seed) + len(added) + len(cp.SUPERSEDED), len(list(cp.SERIES.glob('*.patch'))))
+        self.assertEqual(len(seed) + len(added) + len(cp.superseded_of(cp.SUPERSEDED_JSON)), len(cp.series_entries(cp.SERIES)))
         self.assertEqual(added, sorted(added, key=lambda p: p.name.encode()))
 
 
@@ -104,7 +123,7 @@ class Apply(Fixture):
         self.write('0003-D03-to-d.patch', patch_file(3, 'D03: to d', 'src/f.txt', 'c', 'd'))
         self.seed('D02: to b', 'D01: to c')
         with mock.patch.dict(os.environ, HOSTILE):
-            rec = cp.apply_series(g, self.tmp / 'repo', self.core, self.series, {})
+            rec = cp.apply_series(g, self.tmp / 'repo', self.core, self.series, {}, self.pins())
         repo = self.tmp / 'repo'
         self.assertEqual((repo / 'src/f.txt').read_text(), 'd\n')
         self.assertEqual(rec['seed'], 2)
@@ -115,6 +134,21 @@ class Apply(Fixture):
         seed_tree = subprocess.run(['git', 'rev-parse', 'HEAD~1^{tree}'], cwd=repo, env=cp.env(), capture_output=True,
                                    text=True).stdout.strip()
         self.assertEqual(rec['seed_tree'], seed_tree)
+        self.assertEqual(rec['series_digest'], {'order': ['0002-D02-to-b.patch', '0001-D01-to-c.patch', '0003-D03-to-d.patch'],
+                                                'files': {k.rsplit('/', 1)[1]: v for k, v in self.pins().items()}})
+
+    def test_the_bytes_applied_are_the_bytes_hashed_and_the_set_is_the_hashed_set(self) -> None:
+        """SEC-2864 R2: a file swapped between the hash and git am was applied under the release's record"""
+        g = self.gate()
+        self.write('0001-D01-to-b.patch', patch_file(1, 'D01: to b', 'src/f.txt', 'a', 'b'))
+        self.seed('D01: to b')
+        pins = self.pins()
+        self.write('0001-D01-to-b.patch', patch_file(1, 'D01: to b', 'src/f.txt', 'a', 'EVIL'))
+        with self.assertRaisesRegex(cp.Refused, 'series file 0001-D01-to-b.patch changed after it was hashed'):
+            cp.apply_series(g, self.tmp / 'repo', self.core, self.series, {}, pins)
+        self.write('0002-D02-new.patch', patch_file(2, 'D02: new', 'src/f.txt', 'b', 'c'))
+        with self.assertRaisesRegex(cp.Refused, 'not the set that was hashed'):
+            cp.apply_series(g, self.tmp / 'repo2', self.core, self.series, {}, self.pins() | {'canon/darling/series/x.patch': 'y'})
 
     def test_a_file_that_does_not_apply_is_named(self) -> None:
         g = self.gate()
@@ -122,13 +156,13 @@ class Apply(Fixture):
         self.write('0002-D02-wrong.patch', patch_file(2, 'D02: wrong', 'src/f.txt', 'zzz', 'q'))
         self.seed('D01: to b')
         with self.assertRaisesRegex(cp.Refused, r'series file 2/2 0002-D02-wrong.patch does not apply'):
-            cp.apply_series(g, self.tmp / 'repo', self.core, self.series, {})
+            cp.apply_series(g, self.tmp / 'repo', self.core, self.series, {}, self.pins())
 
     def test_an_existing_folder_is_refused(self) -> None:
         (self.tmp / 'repo').mkdir()
         self.seed()
         with self.assertRaisesRegex(cp.Refused, 'exists'):
-            cp.apply_series(self.gate(), self.tmp / 'repo', self.core, self.series, {})
+            cp.apply_series(self.gate(), self.tmp / 'repo', self.core, self.series, {}, self.pins())
 
 
 LINE = ('cd /b && : && /tc/clang -fPIC -nostdlib -Wl,-dylib_install_name,/usr/lib/system/libsystem_kernel.dylib '
@@ -209,68 +243,281 @@ class Parity(unittest.TestCase):
         self.assertEqual((r['load_commands_only_public'], r['load_commands_only_sealed']), (['LC_RPATH path /p'], ['LC_RPATH path /q']))
 
 
+def make_tree(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+
+
+def commit_all(repo: Path, msg: str) -> str:
+    subprocess.run(['git', 'add', '-A'], cwd=repo, check=True, env=cp.env())
+    subprocess.run(['git', 'commit', '-q', '-m', msg], cwd=repo, check=True, env=cp.env())
+    return subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, check=True, env=cp.env(), capture_output=True,
+                          text=True).stdout.strip()
+
+
+TREE = {'canon/darling/series/0001-D01-first.patch': 'one', 'canon/stack/core.json': json.dumps({'darling_tree': {'series': ['D01: first']}}),
+        'canon/darling/superseded.json': json.dumps({'superseded': {}}), 'canon/darling/core_public.py': '# selection code\n',
+        'canon/darling/base_replay.py': '# replay code\n', 'canon/darling/tpidrro_rows.py': '# rows\n',
+        'canon/darling/base.json': '{}', 'canon/darling/base-o2-overrides.diff': '', 'runtime/arm-bootstrap/inputs.lock.json': '{}',
+        'runtime/arm-hello/hello.lock.json': '{}', 'runtime/arm-workqueue/inputs.json': '{}'}
+
+
 class SeriesAt(Fixture):
-    """--series-at: the series and core.json come from one commit, not this checkout (MEASURED 12-12: main's series, with D314
-    re-landed after alpha-4.38.36, made a core that alpha-4.38.36 refused every app with), with the build-only files laid over."""
-
-    BUILD_ONLY = {'0324-D345-build-only.patch': 'the public CMake build only'}
-
-    def commit(self, repo: Path, files: dict[str, str], msg: str) -> str:
-        for rel, text in files.items():
-            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-            (repo / rel).write_text(text)
-        subprocess.run(['git', 'add', '-A'], cwd=repo, check=True, env=cp.env())
-        subprocess.run(['git', 'commit', '-q', '-m', msg], cwd=repo, check=True, env=cp.env())
-        return subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, check=True, env=cp.env(), capture_output=True,
-                              text=True).stdout.strip()
+    """The series and core.json are a release's (MEASURED 12-12: main's series, with D314 re-landed after alpha-4.38.36, made a
+    core that alpha-4.38.36 refused every app with). --series-at REF reads them at a commit; with none, the checkout's are used
+    only when series-at.json pins every file and HEAD has them committed, which an export of a release tag has
+    (canon/ci/export.py writes the record; test_export.py TestSeriesRecord). Both routes compose from a copy."""
 
     def setUp(self) -> None:
         super().setUp()
         self.repo = self.tmp / 'repo'
         self.repo.mkdir()
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=cp.env())
-        core = json.dumps({'darling_tree': {'series': ['D01: first']}})
-        self.sealed = self.commit(self.repo, {'canon/darling/series/0001-D01-first.patch': 'one',
-                                              'canon/stack/core.json': core}, 'sealed')
-        self.main = self.commit(self.repo, {'canon/darling/series/0294-D314-after-the-seal.patch': 'later'}, 'main')
-        self.write('0324-D345-build-only.patch', 'build only')   # this checkout's series
+        make_tree(self.repo, TREE)
+        self.sealed = commit_all(self.repo, 'sealed')
+        make_tree(self.repo, {'canon/darling/series/0294-D314-after-the-seal.patch': 'later'})
+        self.main = commit_all(self.repo, 'main')
+        self.record = self.repo / 'canon/darling/series-at.json'
 
     def at(self, ref: str, name: str = 'at') -> dict:
-        return cp.series_at(ref, self.tmp / name, self.repo, self.series, self.BUILD_ONLY)
+        return cp.series_at(ref, self.tmp / name, self.repo)
 
-    def test_the_commit_s_series_and_core_json_with_the_build_only_files_whatever_the_caller_s_git_env(self) -> None:
+    def export(self) -> str:
+        """the tree as an export of the sealed commit holds it: the record written in it, then committed"""
+        subprocess.run(['git', 'checkout', '-q', self.sealed], cwd=self.repo, check=True, env=cp.env())
+        cp.write_series_at('4.38.37', 'a' * 40, self.record, self.repo)
+        return commit_all(self.repo, 'export')
+
+    def pinned(self, name: str = 'copy') -> dict:
+        return cp.pinned_series(self.tmp / name, self.record, self.repo)
+
+    def test_the_commit_s_series_whatever_the_caller_s_git_env_is_never_a_release_series(self) -> None:
         with mock.patch.dict(os.environ, HOSTILE):
             at = self.at(self.sealed[:12])
-        self.assertEqual(at['commit'], self.sealed)
-        self.assertEqual(sorted(p.name for p in at['series'].iterdir()), ['0001-D01-first.patch', '0324-D345-build-only.patch'])
-        seed, added = cp.series_order(at['core_json'], at['series'], {})
-        self.assertEqual([p.name for p in seed + added], ['0001-D01-first.patch', '0324-D345-build-only.patch'])
+        self.assertEqual((at['commit'], at['release'], at['release_series'], at['record_sha256']), (self.sealed, None, False, None))
+        self.assertEqual(at['source'], f'git {self.sealed[:12]} (not a release series)')
+        self.assertEqual(sorted(p.name for p in at['series'].iterdir()), ['0001-D01-first.patch'])
         self.assertIn('0294-D314-after-the-seal.patch', [p.name for p in self.at(self.main, 'at-main')['series'].iterdir()])
-
-    def test_a_stale_build_only_rule_a_missing_file_and_a_bad_ref_are_refused(self) -> None:
-        has = self.commit(self.repo, {'canon/darling/series/0324-D345-build-only.patch': 'build only'}, 'sealed with it')
-        with self.assertRaisesRegex(cp.Refused, 'already has build-only series file.*0324-D345-build-only.patch: drop them'):
-            self.at(has)
-        (self.series / '0324-D345-build-only.patch').unlink()
-        with self.assertRaisesRegex(cp.Refused, 'build-only series file 0324-D345-build-only.patch is not in'):
-            self.at(self.sealed, 'at2')
         with self.assertRaisesRegex(cp.Refused, '--series-at nosuch is not a commit'):
             self.at('nosuch', 'at3')
 
-    def test_the_default_is_sealed_json_s_main(self) -> None:
-        good = self.tmp / 'SEALED-good.json'   # the canary's own record is private: the public tree has none
-        good.write_text(json.dumps({'release': '4.38.36', 'main': 'a' * 40}))
-        self.assertEqual(cp.sealed_release(good)['main'], 'a' * 40)
-        bad = self.tmp / 'SEALED.json'
-        bad.write_text(json.dumps({'release': '4.38.36', 'main': '688d1fa77'}))
-        with self.assertRaisesRegex(cp.Refused, 'names no release and full main commit'):
-            cp.sealed_release(bad)
+    def test_a_ref_from_before_superseded_json_gets_the_checkout_s_and_says_so(self) -> None:
+        subprocess.run(['git', 'rm', '-q', 'canon/darling/superseded.json'], cwd=self.repo, check=True, env=cp.env())
+        old = commit_all(self.repo, 'before superseded.json')
+        at = self.at(old)
+        self.assertTrue(at['source'].endswith('; superseded.json from this checkout'))
+        self.assertEqual(cp.superseded_of(at['superseded']), cp.superseded_of(cp.SUPERSEDED_JSON))
+
+    def test_the_writer_pins_every_series_file_and_the_selection_data_and_code(self) -> None:
+        self.export()
+        rec = json.loads(self.record.read_text())
+        self.assertEqual((rec['release'], rec['private_commit']), ('4.38.37', 'a' * 40))
+        self.assertEqual(rec['files'], {k: cp.sha(self.repo / k) for k in TREE})
+        (self.repo / 'canon/darling/series/0999-ZZ-stdin.patch').symlink_to('/dev/stdin')   # the hash side refuses it too (R1)
+        with self.assertRaisesRegex(cp.Refused, 'series entry 0999-ZZ-stdin.patch is a link'):
+            cp.write_series_at('4.38.37', 'a' * 40, self.record, self.repo)
+        (self.repo / 'canon/darling/series/0999-ZZ-stdin.patch').unlink()
+        for release, commit, why in (('alpha-4.38.37', 'a' * 40, 'is not a release number'), ('4.38.37', 'a' * 12, 'not a full commit id')):
+            with self.assertRaisesRegex(cp.Refused, why):
+                cp.write_series_at(release, commit, self.record, self.repo)
+
+    def test_the_default_names_head_and_composes_from_a_copy_of_the_hashed_bytes(self) -> None:
+        head = self.export()
+        at = self.pinned()
+        self.assertEqual((at['commit'], at['release'], at['release_series'], at['private_commit']), (head, '4.38.37', True, 'a' * 40))
+        self.assertEqual(at['source'], f'series-at.json: matches the record in this tree at {head}')
+        self.assertEqual(at['record_sha256'], cp.sha(self.record))
+        self.assertEqual(at['series'], self.tmp / 'copy/canon/darling/series')
+        self.assertEqual({k: cp.sha(self.tmp / 'copy' / k) for k in TREE}, at['files'])
+
+    def test_series_for_with_no_ref_runs_the_check(self) -> None:
+        """SEC-2864 R5: a default path that reads the record without the check left every test green"""
+        self.export()
+        (self.repo / 'canon/darling/series/0001-D01-first.patch').write_text('one, edited')
+        commit_all(self.repo, 'an edit, committed')
+        with mock.patch.object(cp, 'REPO', self.repo), mock.patch.object(cp, 'SERIES_AT', self.record):
+            with self.assertRaisesRegex(cp.Refused, 'changed: canon/darling/series/0001-D01-first.patch'):
+                cp.pinned_series(self.tmp / 'c')
+            with mock.patch.object(cp, 'pinned_series', wraps=cp.pinned_series) as checked, \
+                    self.assertRaises(cp.Refused):
+                cp.series_for(None, self.tmp / 'c2')
+            checked.assert_called_once()
+
+    def test_a_changed_missing_or_unpinned_file_or_changed_code_is_refused_naming_it(self) -> None:
+        self.export()
+        for rel, text, why in (('canon/darling/series/0294-D314-after-the-seal.patch', 'later', 'not pinned: canon/darling/series/0294'),
+                               ('canon/darling/core_public.py', '# SUPERSEDED grew\n', 'changed: canon/darling/core_public.py'),
+                               ('canon/darling/superseded.json', json.dumps({'superseded': {'0001-D01-first.patch': 'x'}}),
+                                'changed: canon/darling/superseded.json')):
+            subprocess.run(['git', 'reset', '-q', '--hard'], cwd=self.repo, check=True, env=cp.env())
+            make_tree(self.repo, {rel: text})
+            commit_all(self.repo, 'change ' + rel)
+            with self.assertRaisesRegex(cp.Refused, why + '.*commit your series and pass --series-at HEAD'):
+                self.pinned('c-' + rel.rsplit('/', 1)[1])
+            subprocess.run(['git', 'reset', '-q', '--hard', 'HEAD~1'], cwd=self.repo, check=True, env=cp.env())
+        (self.repo / 'canon/darling/series/0001-D01-first.patch').unlink()
+        commit_all(self.repo, 'remove')
+        with self.assertRaisesRegex(cp.Refused, 'missing: canon/darling/series/0001-D01-first.patch'):
+            self.pinned('c-missing')
+
+    def test_an_uncommitted_change_or_a_rewritten_record_is_refused(self) -> None:
+        """SEC-2864 R3: `series-at` rewrote the record after an edit and the build took the edit as the release's"""
+        self.export()
+        (self.repo / 'canon/darling/series/0001-D01-first.patch').write_text('one, edited')
+        with self.assertRaisesRegex(cp.Refused, 'uncommitted changes to the pinned files'):
+            self.pinned('c1')
+        cp.write_series_at('4.38.37', 'a' * 40, self.record, self.repo)   # the record re-written over the edit
+        with self.assertRaisesRegex(cp.Refused, 'uncommitted changes to the pinned files'):
+            self.pinned('c2')
+        subprocess.run(['git', 'checkout', '-q', '--', '.'], cwd=self.repo, check=True, env=cp.env())
+        make_tree(self.repo, {'canon/darling/series/0999-ZZ-untracked.patch': 'x'})
+        with self.assertRaisesRegex(cp.Refused, 'uncommitted changes to the pinned files.*0999-ZZ-untracked.patch'):
+            self.pinned('c3')
+
+    def test_a_record_that_is_absent_or_names_no_release_commit_and_files_or_a_tree_without_git_is_refused(self) -> None:
+        subprocess.run(['git', 'checkout', '-q', self.sealed], cwd=self.repo, check=True, env=cp.env())
+        with self.assertRaisesRegex(cp.Refused, 'cannot be read.*pass --series-at REF'):
+            self.pinned()
+        for bad in ({'release': '4.38.37', 'private_commit': '688d1fa77', 'files': {'x': 'y'}},
+                    {'release': 'canon4.38.37', 'private_commit': 'a' * 40, 'files': {'x': 'y'}},
+                    {'release': '4.38.37', 'private_commit': 'a' * 40, 'files': {}},
+                    {'release': '4.38.37', 'main': 'a' * 40, 'files': {'x': 'y'}}, ['not', 'a', 'record']):
+            self.record.write_text(json.dumps(bad))
+            commit_all(self.repo, 'bad record')
+            with self.assertRaisesRegex(cp.Refused, 'names no release, private commit and files'):
+                self.pinned()
+        plain = self.tmp / 'plain'
+        make_tree(plain, TREE)
+        cp.write_series_at('4.38.37', 'a' * 40, plain / 'canon/darling/series-at.json', plain)
+        with self.assertRaisesRegex(cp.Refused, 'is not the top of a git work tree with a commit'):
+            cp.pinned_series(self.tmp / 'c', plain / 'canon/darling/series-at.json', plain)
 
 
-class KitMatches(Fixture):
-    """parity refuses a kit that was not sealed from the commit the core's series was read at, naming both."""
+class SeriesAtHidden(Fixture):
+    """SEC-2864-delta R-new1: each way below made `git status` call an edited series clean, and the build then named it the
+    release's series at the genuine commit. The check compares the bytes read with HEAD's blobs and never asks git about the
+    work tree, so each is refused. Every case first proves its hiding works (`git status` says clean)."""
 
-    MAIN = 'a' * 40
+    PATCH = 'canon/darling/series/0001-D01-first.patch'
+    RECORD = 'canon/darling/series-at.json'
+
+    def fresh(self, name: str) -> Path:
+        repo = self.tmp / name
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=cp.env())
+        make_tree(repo, TREE)
+        cp.write_series_at('4.38.37', 'a' * 40, repo / self.RECORD, repo)
+        commit_all(repo, 'export')
+        return repo
+
+    def git(self, repo: Path, *args: str) -> str:
+        return subprocess.run(['git', *args], cwd=repo, check=True, env=cp.env(), capture_output=True, text=True).stdout
+
+    def edit(self, repo: Path) -> None:
+        """the R3 move: edit a patch, then let the tool re-write the record over the edit"""
+        (repo / self.PATCH).write_text('one, edited')
+        cp.write_series_at('4.38.37', 'a' * 40, repo / self.RECORD, repo)
+
+    def refused(self, repo: Path, why: str = 'uncommitted changes to the pinned files') -> None:
+        self.assertEqual(self.git(repo, 'status', '--porcelain', '--untracked-files=all'), '')   # the hiding works
+        with self.assertRaisesRegex(cp.Refused, why):
+            cp.pinned_series(self.tmp / ('copy-' + repo.name), repo / self.RECORD, repo)
+
+    def test_an_index_flag_hides_nothing(self) -> None:
+        for flag in ('--skip-worktree', '--assume-unchanged'):
+            repo = self.fresh(flag.strip('-'))
+            self.git(repo, 'update-index', flag, self.PATCH, self.RECORD)
+            self.edit(repo)
+            self.refused(repo)
+
+    def test_core_worktree_pointing_at_a_pristine_copy_hides_nothing(self) -> None:
+        repo = self.fresh('worktree')
+        pristine = self.tmp / 'pristine'
+        shutil.copytree(repo, pristine, ignore=shutil.ignore_patterns('.git'))
+        self.git(repo, 'config', 'core.worktree', str(pristine))
+        self.edit(repo)
+        self.refused(repo, 'is not the top of a git work tree')
+
+    def test_a_replace_object_hides_nothing(self) -> None:
+        repo = self.fresh('replace')
+        head = self.git(repo, 'rev-parse', 'HEAD').strip()
+        self.edit(repo)
+        edited = commit_all(repo, 'the edit')
+        self.git(repo, 'reset', '-q', '--soft', head)
+        self.git(repo, 'replace', head, edited)
+        self.assertEqual(self.git(repo, 'rev-parse', 'HEAD').strip(), head)
+        self.refused(repo)
+
+    def test_a_parent_repository_that_ignores_the_tree_hides_nothing(self) -> None:
+        parent = self.tmp / 'parent'
+        parent.mkdir()
+        subprocess.run(['git', 'init', '-q', str(parent)], check=True, env=cp.env())
+        (parent / '.gitignore').write_text('/*\n!/.gitignore\n')
+        commit_all(parent, 'parent')
+        tree = parent / 'export'
+        make_tree(tree, TREE)
+        self.edit(tree)
+        self.refused(tree, 'is not the top of a git work tree')
+
+    def test_a_record_only_rewrite_is_refused(self) -> None:
+        """SHOULD-2: a committed series with an uncommitted record that renames the release"""
+        repo = self.fresh('record')
+        rec = json.loads((repo / self.RECORD).read_text())
+        (repo / self.RECORD).write_text(json.dumps(dict(rec, release='9.9.91')))
+        with self.assertRaisesRegex(cp.Refused, 'uncommitted changes to the pinned files.*series-at.json'):
+            cp.pinned_series(self.tmp / 'copy-record', repo / self.RECORD, repo)
+
+    def test_the_control_passes(self) -> None:
+        repo = self.fresh('control')
+        self.assertTrue(cp.pinned_series(self.tmp / 'copy-control', repo / self.RECORD, repo)['release_series'])
+
+
+class SeriesRecords(Fixture):
+    """a build of a series that is not a release's (--series-at REF, the one route to it) says so in every record: compose.json,
+    then core-public.json, which the seal's darling_tree reads; release_series is true only from series-at.json's pinned files"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.tmp / 'base.json'
+        self.base.write_text(json.dumps({'canon_darling_base_tree': 'fe09137b'}))
+
+    def records(self, at: dict) -> dict:
+        out = self.tmp / ('out-' + str(at['release_series']))
+        digest = {'order': ['0001-D01-first.patch'], 'files': {'0001-D01-first.patch': 'f' * 64}}
+        with mock.patch.object(cp, 'series_for', return_value=at), \
+                mock.patch.object(cp.base_replay, 'replay', return_value=self.tmp / 'tree'), \
+                mock.patch.object(cp.base_replay, 'gate', return_value='fe09137b'), \
+                mock.patch.object(cp, 'apply_series', return_value={'head_tree': 'ed4efa0a', 'series_digest': digest}), \
+                mock.patch.object(cp, 'superseded_of', return_value={}), \
+                mock.patch.object(cp, 'overlay'), mock.patch.object(cp.shutil, 'copytree'), \
+                mock.patch.object(cp.base_replay, 'BASE', self.base):
+            src = self.tmp / 'src'
+            (src / 'src/external/xnu').mkdir(parents=True, exist_ok=True)
+            rec = cp.compose(out, self.tmp / 'fork', src, at.get('ref'))
+        written = json.loads((out / 'compose.json').read_text())
+        self.assertEqual(rec, written)
+        return written
+
+    def test_a_git_ref_build_is_never_a_release_series_and_the_pinned_one_is(self) -> None:
+        own = {'commit': 'c' * 40, 'release': None, 'series': self.series, 'core_json': self.core, 'superseded': self.core,
+               'ref': 'HEAD', 'files': {'canon/darling/series/0001-D01-first.patch': 'f' * 64}, 'record_sha256': None,
+               'private_commit': None, 'source': 'git HEAD (not a release series)', 'release_series': False}
+        rel = dict(own, release='4.38.37', source='series-at.json: matches the record in this tree at ' + 'c' * 40,
+                   release_series=True, ref=None, record_sha256='e' * 64, private_commit='a' * 40)
+        for at in (own, rel):
+            w = self.records(at)
+            self.assertEqual((w['release_series'], w['series_release'], w['series_source'], w['series_at']),
+                             (at['release_series'], at['release'], at['source'], at['commit']))
+            self.assertEqual((w['series_record_sha256'], w['series_private_commit'], w['series_files']),
+                             (at['record_sha256'], at['private_commit'], at['files']))
+
+
+class KitMatches(SeriesAt):
+    """parity refuses a kit that does not carry this core's series: a release series against the kit's sealed series digest,
+    any other by the kit's release tag on the commit it was read at"""
+
+    DIGEST = {'order': ['0001-D01-first.patch'], 'files': {'0001-D01-first.patch': 'f' * 64}}
 
     def setUp(self) -> None:
         super().setUp()
@@ -278,28 +525,36 @@ class KitMatches(Fixture):
         self.out.mkdir()
         (self.kit / 'stack').mkdir(parents=True)
         (self.kit / 'core').mkdir()
-        self.sealed = self.tmp / 'SEALED.json'
-        self.sealed.write_text(json.dumps({'release': '4.38.36', 'main': self.MAIN, 'kit': '7c018091802c'}))
+        subprocess.run(['git', 'tag', 'alpha-4.38.37', self.sealed], cwd=self.repo, check=True, env=cp.env())
 
-    def case(self, release: str, series_at: str) -> str:
+    def case(self, release: str, comp: dict, sealed_digest: dict | None = None) -> str:
         (self.kit / 'stack/KIT-VERSION.json').write_text(json.dumps({'release': release}))
-        (self.out / 'compose.json').write_text(json.dumps({'series_at': series_at}))
-        return cp.kit_matches(self.out, self.kit / 'core', self.sealed)
+        (self.kit / 'stack/core.json').write_text(json.dumps({'darling_tree': {'series_digest': sealed_digest} if sealed_digest else {}}))
+        (self.out / 'compose.json').write_text(json.dumps(comp))
+        return cp.kit_matches(self.out, self.kit / 'core', self.repo)
 
-    def test_the_sealed_kit_and_its_commit_match(self) -> None:
-        self.assertEqual(self.case('canon4.38.36', self.MAIN), 'canon4.38.36')
+    def test_a_release_series_matches_the_kit_s_sealed_digest_only(self) -> None:
+        comp = {'release_series': True, 'series_release': '4.38.37', 'series_digest': self.DIGEST, 'series_at': 'c' * 40}
+        self.assertEqual(self.case('canon4.38.37', comp, self.DIGEST), 'canon4.38.37')
+        other = {'order': self.DIGEST['order'], 'files': {'0001-D01-first.patch': '0' * 64}}
+        with self.assertRaisesRegex(cp.Refused, 'sealed from another series than this core.s: 0001-D01-first.patch'):
+            self.case('canon4.38.37', comp, other)
+        with self.assertRaisesRegex(cp.Refused, 'records no series digest'):
+            self.case('canon4.38.37', comp)
+        with self.assertRaisesRegex(cp.Refused, 'is canon4.38.36; this core.s series is 4.38.37.s record'):
+            self.case('canon4.38.36', comp, self.DIGEST)
 
-    def test_a_series_at_another_commit_is_refused_naming_both(self) -> None:
-        with self.assertRaisesRegex(cp.Refused, 'is canon4.38.36, sealed from aaaaaaaaaaaa; this core.s series is at '
-                                                'bbbbbbbbbbbb: compose again with --series-at aaaaaaaaaaaa'):
-            self.case('canon4.38.36', 'b' * 40)
-
-    def test_a_kit_sealed_json_does_not_name_is_refused(self) -> None:
-        with self.assertRaisesRegex(cp.Refused, 'is canon4.38.35; SEALED.json names 4.38.36 .aaaaaaaaaaaa.'):
-            self.case('canon4.38.35', self.MAIN)
+    def test_any_other_series_matches_by_the_kit_s_release_tag_on_its_commit(self) -> None:
+        """the private route: compose --series-at alpha-4.38.37, then parity on a 4.38.37 kit"""
+        comp = {'release_series': False, 'series_release': None, 'series_at': self.at('alpha-4.38.37')['commit']}
+        self.assertEqual(self.case('canon4.38.37', comp), 'canon4.38.37')
+        with self.assertRaisesRegex(cp.Refused, 'does not carry the tag alpha-4.38.36: compose again with --series-at alpha-4.38.36'):
+            self.case('canon4.38.36', comp)
+        with self.assertRaisesRegex(cp.Refused, 'does not carry the tag alpha-4.38.37'):
+            self.case('canon4.38.37', dict(comp, series_at=self.main))
         (self.kit / 'stack/KIT-VERSION.json').unlink()
         with self.assertRaisesRegex(cp.Refused, 'has no stack/KIT-VERSION.json release'):
-            cp.kit_matches(self.out, self.kit / 'core', self.sealed)
+            cp.kit_matches(self.out, self.kit / 'core', self.repo)
 
 
 def macho(uuid: bytes, pad: bytes = b'') -> bytes:

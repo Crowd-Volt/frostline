@@ -1,0 +1,6 @@
+{
+ "_doc": "series files the seed does not name that the 4.38 train replaced: they stay in the folder (the 4.37.3 point release shipped them) but are not applied (core_public.py series_order). MEASURED 12-12: without them the order gives alpha-4.38.36's Darling tree. Data, not code, so series-at.json pins it.",
+ "superseded": {
+  "0208-D228-kqchan-copyout-takes-its-own-read-reply.patch": "canon 4.37.3's D228, on a tree without D224-D227 (darling_series.py); 0214-D228-...-438 is the same fix on the 4.38 train"
+ }
+}

@@ -2,22 +2,39 @@
 """Build canon's Darling core from public inputs (BOOTSTRAP-public.md section 2 step 4; DESIGN-bootstrap-core layer 3).
 
   core_public.py series [--series-at REF]                print the series order, every file pinned to its place
+  core_public.py series-at --release R --private-commit C  write series-at.json from this checkout (export.py's step)
   core_public.py compose --out D [--fork F] [--series-at REF]
                                                          D/replay (base_replay), D/series (git), D/src/{base,canon}
   core_public.py build --out D --link-root R [--jobs N]  two CMake builds, the link-root relink, D/artifacts, D/core-public.json
   core_public.py parity --out D --core K                 D/parity.json: each artifact against the sealed core's in K/artifacts,
-                                                         refused unless K's kit was sealed from the series' commit
+                                                         refused unless K's kit was sealed from this series (kit_matches)
 
 Inputs are the fork clone (runtime/arm-bootstrap/inputs.lock.json "darling"; base_replay.py fetch --all makes one; --fork or the work folder's fork/), this tree
 and the private toolchain and host packages core_build.py fetches (its toolchain and deps steps, ARM_BOOTSTRAP_PRIVATE).
 
-The series: canon/stack/core.json's darling_tree.series names the seed in the order it was applied (MEASURED 12-12: on the
-replayed base it gives darling_tree.tree, 1e0c6814). Every series file the seed does not name follows in name order, as the
-release build applies its added patches (LC_ALL=C), except the ones the 4.38 train superseded (SUPERSEDED). The series and
-core.json are read at one commit (--series-at; default: the sealed release's, canary/SEALED.json "main"), not from this
-checkout, so the core matches the kit it goes into: main's series runs ahead of every sealed kit (MEASURED 12-12: a core with
-D314, re-landed after alpha-4.38.36, refused every app on that kit: frostline-ptracer-refused reason=not-the-checked-server).
-BUILD_ONLY files are laid over a series that lacks them: they change only the public CMake build, never a lab-built byte.
+The series: canon/stack/core.json's darling_tree.series names the seed in the order it was applied (MEASURED 12-12, private
+tree: on the replayed base it gives darling_tree.tree, 1e0c6814; an export's scrub rewrites 40 series files, so its trees are
+its own). Every series file the seed does not name follows in name order, as the release build applies its added patches
+(LC_ALL=C), except the ones superseded.json names. The series must be a release's, so the core matches the kit it goes into:
+main's series runs ahead of every sealed kit (MEASURED 12-12: a core with D314, re-landed after alpha-4.38.36, refused every
+app on that kit: frostline-ptracer-refused reason=not-the-checked-server).
+
+By default the series is this checkout's, used only when every pinned file (each series file, core.json, superseded.json,
+core_public.py and base_replay.py) is the one series-at.json pins and is committed at HEAD. canon/ci/export.py writes the
+record into an export of a release tag, after the scrub, so a one-commit export, which has no history, builds the release's
+series. Records then say it matches the record in this tree at commit HEAD: the export's commit. The bytes read are compared
+with HEAD's blobs (never with git status, which an index flag or a config line can silence), and the tree's top must be the
+repository's. Compose reads only a copy of the bytes it hashed, and a series holds regular *.patch files only.
+
+A private checkout has no record: --series-at REF (alpha-4.38.37, say) reads the series at commit REF (git archive). That is
+also the one route to a series of your own (commit it, then --series-at HEAD); every record of such a build says
+release_series false with series_release null. A missing, unreadable or unmatched record, or an uncommitted pinned file,
+refuses: nothing falls back. parity compares a release series with the kit's sealed series digest, and any other with the
+kit's release tag on REF's commit.
+
+What the records are: the builder's own statement, written by honest tooling (a builder who edits compose.json or runs a
+patched interpreter can write anything). What ties a core to a series for anyone else is the series digest a released kit
+was sealed with (stack/core.json darling_tree.series_digest, computed by the seal from the tree it sealed), or a rebuild.
 
 The build: canon's tree gives mldr, darlingserver, libsystem_kernel (and its firstpass), libsystem_platform and
 libsystem_pthread; the replayed base gives dyld, which canon never rebuilds (its tree's dyld does not link). Every compile
@@ -38,6 +55,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,7 +65,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 SERIES = HERE / 'series'
 CORE_JSON = REPO / 'canon/stack/core.json'
-SEALED_JSON = REPO / 'canon/valtools/release-driver/canary/SEALED.json'
+SERIES_AT = HERE / 'series-at.json'
+SUPERSEDED_JSON = HERE / 'superseded.json'
 WQ_INPUTS = REPO / 'runtime/arm-workqueue/inputs.json'
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / 'runtime/arm-bootstrap'))
@@ -146,65 +165,206 @@ def slug(title: str) -> str:
     return re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
 
 
-# series files the seed does not name that the 4.38 train replaced: they stay in the folder (the 4.37.3 point release
-# shipped them) but are not applied. MEASURED 12-12: without them the order above gives alpha-4.38.36's Darling tree.
-SUPERSEDED = {
-    '0208-D228-kqchan-copyout-takes-its-own-read-reply.patch':
-        "canon 4.37.3's D228, on a tree without D224-D227 (darling_series.py); 0214-D228-...-438 is the same fix on the 4.38 "
-        'train',
-}
+RELEASE_RE = r'\d+\.\d+\.\d+(\.\d+)?'
+# what series-at.json pins besides the series: the seed order (core.json), the files left out (superseded.json), the code
+# that picks and applies the patches and the base replay's inputs: the gate tree, the O2 overrides and the locks
+PINNED = ('canon/stack/core.json', 'canon/darling/superseded.json', 'canon/darling/core_public.py', 'canon/darling/base_replay.py',
+          'canon/darling/tpidrro_rows.py', 'canon/darling/base.json', 'canon/darling/base-o2-overrides.diff',
+          'runtime/arm-bootstrap/inputs.lock.json', 'runtime/arm-hello/hello.lock.json', 'runtime/arm-workqueue/inputs.json')
+SERIES_REL = 'canon/darling/series'
 
 
-# series files the public build needs that a sealed release's series may lack. Each changes only the CMake build, which the lab's
-# build_canon3.py never reads, so the lab-built core is the same with or without it. Laid over a --series-at commit that lacks it;
-# a commit that has it makes the rule stale, and a stale rule is refused (it goes once every sealed release carries the file).
-BUILD_ONLY = {
-    '0324-D345-the-emulation-cmake-build-compiles-psynch-inproc.patch':
-        "G5/G6: the emulation CMake build compiles psynch_inproc.c and process.hpp's include; ships in the next seal's tree",
-}
+def series_entries(series: Path) -> list[str]:
+    """the names in a series folder, refused unless every entry is a regular *.patch file: a link (to /dev/stdin, say), a
+    FIFO or a folder is never hashed and never applied"""
+    names = []
+    for e in sorted(os.scandir(series), key=lambda e: e.name.encode()):
+        st = os.lstat(e.path)
+        if not stat.S_ISREG(st.st_mode) or not e.name.endswith('.patch'):
+            kind = 'a link' if stat.S_ISLNK(st.st_mode) else 'not a regular file' if not stat.S_ISREG(st.st_mode) else 'not a .patch'
+            raise Refused(f'series entry {e.name} is {kind}: a series holds regular *.patch files only')
+        names.append(e.name)
+    return names
 
 
-def sealed_release(sealed_json: Path = SEALED_JSON) -> dict:
-    """canary/SEALED.json: the release the canary labs are sealed on and the main commit it was built from"""
-    rec = json.loads(sealed_json.read_text())
-    if not re.fullmatch(r'[0-9a-f]{40}', str(rec.get('main'))) or not rec.get('release'):
-        raise Refused(f'{sealed_json} names no release and full main commit')
+def read_regular(path: Path) -> bytes:
+    """a regular file's bytes, read once through an fd that refuses a link (O_NOFOLLOW) and checked as regular on that fd"""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(f'{path} is not a regular file')
+        with os.fdopen(fd, 'rb', closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def tree_files(root: Path) -> dict[str, bytes]:
+    """{repo path: bytes} of what series-at.json pins in the tree at ROOT, each read once"""
+    try:
+        got = {f'{SERIES_REL}/{n}': read_regular(root / SERIES_REL / n) for n in series_entries(root / SERIES_REL)}
+        got.update({rel: read_regular(root / rel) for rel in PINNED})
+    except OSError as e:
+        raise Refused(f'cannot read a pinned file in {root}: {e}') from None
+    return got
+
+
+def digest(files: dict[str, bytes]) -> dict[str, str]:
+    return {k: hashlib.sha256(v).hexdigest() for k, v in sorted(files.items())}
+
+
+def copy_out(files: dict[str, bytes], dest: Path) -> None:
+    """the bytes that were hashed, written to DEST: compose reads only this copy, never the checkout again"""
+    for rel, data in files.items():
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dest / rel).write_bytes(data)
+
+
+def head_git(repo: Path, *args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+    """git at REPO that no setting of the checkout can steer: no replace objects, no lazy fetch (a partial clone's cat-file
+    never fetches), no fsmonitor, no hooks, no pager, no system or global config (env() already strips every GIT_ variable)"""
+    e = dict(env(), GIT_NO_REPLACE_OBJECTS='1', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_PAGER='cat',
+             GIT_NO_LAZY_FETCH='1')
+    return subprocess.run(('git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--no-pager') + args, cwd=repo,
+                          env=e, input=data, capture_output=True)
+
+
+def committed_blobs(repo: Path, commit: str, paths: list[str]) -> dict[str, bytes | None]:
+    """{path: COMMIT's blob bytes, None when COMMIT has no such blob}, read by object id (cat-file --batch): no index, status,
+    work tree, filter or textconv is consulted"""
+    r = head_git(repo, 'cat-file', '--batch', data=''.join(f'{commit}:{p}\n' for p in paths).encode())
+    if r.returncode:
+        raise Refused(f'git cat-file at {commit[:12]}: {r.stderr.decode(errors="replace").strip()[:300]}')
+    out, i, got = r.stdout, 0, {}
+    for p in paths:
+        end = out.index(b'\n', i)
+        head = out[i:end].split()
+        i = end + 1
+        if len(head) != 3 or head[1] != b'blob':
+            got[p] = None
+            continue
+        size = int(head[2])
+        got[p], i = out[i:i + size], i + size + 1
+    return got
+
+
+def clean_commit(repo: Path, files: dict[str, bytes], record: Path, raw: bytes) -> str:
+    """HEAD of the repository whose top level is REPO, refused unless FILES (the bytes just read, hashed and copied) and the
+    record are HEAD's blobs byte for byte and the series folder holds exactly HEAD's names. git is never asked whether the
+    tree is dirty: an index flag (skip-worktree, assume-unchanged), core.worktree, a replace object or a parent repository
+    that ignores the tree each made `git status` say clean over an edit."""
+    top = head_git(repo, 'rev-parse', '--show-toplevel')
+    head = head_git(repo, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}')
+    if top.returncode or head.returncode or Path(top.stdout.decode().strip()).resolve() != repo.resolve():
+        raise Refused(f'{repo} is not the top of a git work tree with a commit: the default series names the commit it was '
+                      'read at, so it needs one (or pass --series-at REF)')
+    commit = head.stdout.decode().strip()
+    try:
+        record_rel = record.resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        raise Refused(f'{record} is not in {repo}: the record is checked against the commit it sits in') from None
+    listed = head_git(repo, 'ls-tree', '--name-only', '-z', commit, SERIES_REL + '/')
+    names = {f'{SERIES_REL}/{n.decode().rsplit("/", 1)[-1]}' for n in listed.stdout.split(b'\0') if n}
+    read = {k for k in files if k.startswith(SERIES_REL + '/')}
+    want = dict(files, **{record_rel: raw})
+    blobs = committed_blobs(repo, commit, sorted(want))
+    bad = sorted((names ^ read) | {k for k, v in want.items() if blobs.get(k) != v})
+    if listed.returncode or bad:
+        raise Refused(f'uncommitted changes to the pinned files at {commit[:12]}: {" ".join(bad[:12])}: commit them (then '
+                      'the build is of your commit, --series-at HEAD) or check out the release')
+    return commit
+
+
+def pinned_series(dest: Path, record: Path | None = None, repo: Path | None = None) -> dict:
+    """the checkout's series, core.json, superseded.json and selection code copied to DEST, refused unless they are exactly the
+    files series-at.json pins (none missing, none added, each sha256 equal) and committed at HEAD.
+    -> {commit, release, series, core_json, superseded, source, release_series, files, record_sha256, private_commit}"""
+    record, repo = record or SERIES_AT, repo or REPO
+    try:
+        raw = read_regular(record)
+        rec = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise Refused(f'{record} cannot be read ({e}): pass --series-at REF') from None
+    if (not isinstance(rec, dict) or not re.fullmatch(r'[0-9a-f]{40}', str(rec.get('private_commit')))
+            or not re.fullmatch(RELEASE_RE, str(rec.get('release'))) or not isinstance(rec.get('files'), dict)
+            or not rec['files']):
+        raise Refused(f'{record} names no release, private commit and files')
+    files = tree_files(repo)
+    commit = clean_commit(repo, files, record, raw)
+    have, want = digest(files), rec['files']
+    wrong = sorted(k for k in want.keys() & have.keys() if want[k] != have[k])
+    missing, added = sorted(want.keys() - have.keys()), sorted(have.keys() - want.keys())
+    if wrong or missing or added:
+        why = '; '.join(f'{label}: {", ".join(names[:5])}' + (f' (+{len(names) - 5})' if len(names) > 5 else '')
+                        for label, names in (('changed', wrong), ('missing', missing), ('not pinned', added)) if names)
+        raise Refused(f'this checkout\'s series is not the one {record.name} pins for {rec["release"]} ({why}): commit your '
+                      f'series and pass --series-at HEAD, or check out the release')
+    copy_out(files, dest)
+    return {'commit': commit, 'release': rec['release'], 'series': dest / SERIES_REL, 'core_json': dest / PINNED[0],
+            'superseded': dest / PINNED[1], 'files': have, 'record_sha256': hashlib.sha256(raw).hexdigest(),
+            'private_commit': rec['private_commit'], 'release_series': True,
+            'source': f'series-at.json: matches the record in this tree at {commit}'}
+
+
+def write_series_at(release: str, private_commit: str, record: Path = SERIES_AT, root: Path = REPO) -> dict:
+    """series-at.json for RELEASE from the tree at ROOT: canon/ci/export.py runs it in the export it just wrote from the release
+    tag's commit, after the scrub, so it pins the bytes the export holds. private_commit is that tag's commit in the private
+    repository: provenance only, since the scrub changed some of its bytes (the export's own commit is what a build names)."""
+    if not re.fullmatch(RELEASE_RE, release):
+        raise Refused(f'--release {release} is not a release number such as 4.38.37')
+    if not re.fullmatch(r'[0-9a-f]{40}', private_commit):
+        raise Refused(f'--private-commit {private_commit} is not a full commit id')
+    rec = {'release': release, 'private_commit': private_commit, 'files': digest(tree_files(root))}
+    record.write_text(json.dumps(rec, indent=1, sort_keys=True) + '\n')
     return rec
 
 
-def series_at(ref: str, dest: Path, repo: Path = REPO, series: Path = SERIES,
-              build_only: dict[str, str] = BUILD_ONLY) -> dict:
-    """dest/canon/darling/series and dest/canon/stack/core.json as commit REF has them (git archive), with each BUILD_ONLY
-    file REF lacks copied from this checkout's series. -> {commit, series, core_json, build_only}"""
+def series_at(ref: str, dest: Path, repo: Path = REPO) -> dict:
+    """dest/canon/darling/series, core.json and superseded.json as commit REF has them (git archive), each entry checked as
+    regular. A REF from before superseded.json gets this checkout's, and the record says so.
+    -> the same keys as pinned_series, never a release series"""
     try:
         commit = git('rev-parse', '--verify', '--quiet', ref + '^{commit}', cwd=repo)
     except Refused:
         raise Refused(f'--series-at {ref} is not a commit in {repo}') from None
     dest.mkdir(parents=True)
-    tar = subprocess.run(('git', 'archive', '--format=tar', commit, '--', 'canon/darling/series', 'canon/stack/core.json'),
-                         cwd=repo, env=env(), capture_output=True)
+    has_superseded = subprocess.run(('git', 'cat-file', '-e', f'{commit}:{PINNED[1]}'), cwd=repo, env=env(),
+                                    capture_output=True).returncode == 0
+    paths = (SERIES_REL, PINNED[0]) + ((PINNED[1],) if has_superseded else ())
+    tar = subprocess.run(('git', 'archive', '--format=tar', commit, '--', *paths), cwd=repo, env=env(), capture_output=True)
     if tar.returncode:
         raise Refused(f'git archive {commit[:12]}: {tar.stderr.decode(errors="replace").strip()[:500]}')
     subprocess.run(('tar', '-x', '-C', str(dest)), input=tar.stdout, check=True)
-    at = dest / 'canon/darling/series'
-    stale = sorted(n for n in build_only if (at / n).exists())
-    if stale:
-        raise Refused(f'{ref} ({commit[:12]}) already has build-only series file(s) {", ".join(stale)}: drop them from BUILD_ONLY')
-    for n in sorted(build_only):
-        if not (series / n).is_file():
-            raise Refused(f'build-only series file {n} is not in {series}')
-        shutil.copy2(series / n, at / n)
-    return {'commit': commit, 'series': at, 'core_json': dest / 'canon/stack/core.json', 'build_only': sorted(build_only)}
+    if not has_superseded:
+        shutil.copyfile(SUPERSEDED_JSON, dest / PINNED[1])
+    files = {f'{SERIES_REL}/{n}': read_regular(dest / SERIES_REL / n) for n in series_entries(dest / SERIES_REL)}
+    files.update({rel: read_regular(dest / rel) for rel in PINNED[:2]})
+    files.update({rel: read_regular(REPO / rel) for rel in PINNED[2:]})   # the code and base inputs compose uses: this checkout's
+    # never a release's series by this route, whatever REF is: only series-at.json's pinned files are (release_series)
+    return {'commit': commit, 'release': None, 'series': dest / SERIES_REL, 'core_json': dest / PINNED[0],
+            'superseded': dest / PINNED[1], 'files': digest(files), 'record_sha256': None, 'private_commit': None,
+            'release_series': False, 'source': f'git {ref} (not a release series)'
+            + ('' if has_superseded else '; superseded.json from this checkout')}
+
+
+def series_for(ref: str | None, dest: Path) -> dict:
+    """--series-at REF, or with none the checkout's series as series-at.json pins it; both copied to DEST"""
+    return series_at(ref, dest) if ref else pinned_series(dest)
+
+
+def superseded_of(path: Path) -> dict[str, str]:
+    return json.loads(read_regular(path))['superseded']
 
 
 def series_order(core_json: Path = CORE_JSON, series: Path = SERIES,
-                 superseded: dict[str, str] = SUPERSEDED) -> tuple[list[Path], list[Path]]:
+                 superseded: dict[str, str] | None = None) -> tuple[list[Path], list[Path]]:
     """(seed, added): the files core.json's darling_tree.series names, in its order, then every other file, in name order.
 
     A file's name is NNNN-<slug of "ID: title">, cut short by format-patch for a long title: an entry takes the file whose
     slug is its own, else the one file whose slug its own starts with. An entry with no file, or with two, is refused."""
+    superseded = superseded_of(SUPERSEDED_JSON) if superseded is None else superseded
     entries = json.loads(core_json.read_text())['darling_tree']['series']
-    files = sorted(series.glob('*.patch'), key=lambda p: p.name.encode())
+    files = [series / n for n in series_entries(series)]
     by_slug = {}
     for f in files:
         by_slug.setdefault(slug(f.name[5:-len('.patch')]), []).append(f)
@@ -239,19 +399,26 @@ def git(*args: str, cwd: Path, data: bytes | None = None) -> str:
     return r.stdout.decode().strip()
 
 
-def apply_series(gate: Path, repo: Path, core_json: Path = CORE_JSON, series: Path = SERIES,
-                 superseded: dict[str, str] = SUPERSEDED) -> dict:
-    """repo: a copy of the replayed base's gate, committed, with the series applied (git am, one commit per file)."""
+def apply_series(gate: Path, repo: Path, core_json: Path, series: Path, superseded: dict[str, str],
+                 pinned: dict[str, str]) -> dict:
+    """repo: a copy of the replayed base's gate, committed, with the series applied (git am, one commit per file). PINNED is
+    {repo path: sha256} as series_for hashed it: the series names must be exactly its series names, and each file's bytes
+    are checked against it as they are read for git am."""
     if repo.exists():
         raise Refused(f'{repo} exists: compose writes a new folder')
     seed, added = series_order(core_json, series, superseded)
+    names = {f'{SERIES_REL}/{f.name}' for f in seed + added} | {f'{SERIES_REL}/{n}' for n in superseded}
+    if names != {k for k in pinned if k.startswith(SERIES_REL + '/')}:
+        raise Refused('the series to apply is not the set that was hashed')
     shutil.copytree(gate, repo, symlinks=True)
     git('commit', '-q', '-m', 'base', cwd=repo)
     base = git('rev-parse', 'HEAD^{tree}', cwd=repo)
     seed_tree = None
     for n, f in enumerate(seed + added, 1):
         # a series file's header may carry a preamble before its From line (the release build drops it the same way)
-        text = f.read_bytes()
+        text = read_regular(f)
+        if hashlib.sha256(text).hexdigest() != pinned[f'{SERIES_REL}/{f.name}']:
+            raise Refused(f'series file {f.name} changed after it was hashed')
         at = re.search(rb'^From [0-9a-f]{40} Mon Sep 17', text, re.M)
         try:
             git('am', '-q', '--keep-cr', '--committer-date-is-author-date', cwd=repo, data=text[at.start():] if at else text)
@@ -261,7 +428,9 @@ def apply_series(gate: Path, repo: Path, core_json: Path = CORE_JSON, series: Pa
         if n == len(seed):
             seed_tree = git('rev-parse', 'HEAD^{tree}', cwd=repo)
     return {'base_tree': base, 'seed': len(seed), 'seed_tree': seed_tree, 'added': [f.name for f in added],
-            'head_tree': git('rev-parse', 'HEAD^{tree}', cwd=repo)}
+            'head_tree': git('rev-parse', 'HEAD^{tree}', cwd=repo),
+            'series_digest': {'order': [f.name for f in seed + added],
+                              'files': {f.name: pinned[f'{SERIES_REL}/{f.name}'] for f in seed + added}}}
 
 
 def overlay(src: Path, dest: Path, delete: bool) -> None:
@@ -271,21 +440,22 @@ def overlay(src: Path, dest: Path, delete: bool) -> None:
     subprocess.run(cmd, check=True)
 
 
-def compose(out: Path, fork: Path, private_source: Path, ref: str) -> dict:
-    """D/replay, D/series and D/src/{base,canon}, the series as commit REF has it (series_at). private_source is core_build.py's
+def compose(out: Path, fork: Path, private_source: Path, ref: str | None) -> dict:
+    """D/replay, D/series and D/src/{base,canon}, the series as commit REF has it, or as series-at.json pins it (series_for). private_source is core_build.py's
     checkout of the fork at its pin with the core build's submodules (core_build.py nested, then source --label L, unpatched)."""
     if out.exists():
         raise Refused(f'{out} exists: compose writes a new folder')
     if not (private_source / 'src/external/xnu').is_dir():
         raise Refused(f'{private_source} is not a core_build.py source tree (core_build.py nested; source --label L)')
     out.mkdir(parents=True)
-    at = series_at(ref, out / 'series-at')
+    at = series_for(ref, out / 'series-at')
     tree = base_replay.replay(fork, out / 'replay')
     got = base_replay.gate(out / 'replay')
     want = json.loads(base_replay.BASE.read_text())['canon_darling_base_tree']
     if got != want:
         raise Refused(f'the replayed base is tree {got}, not canon base {want}')
-    rec = apply_series(out / 'replay' / 'gate', out / 'series', at['core_json'], at['series'])
+    rec = apply_series(out / 'replay' / 'gate', out / 'series', at['core_json'], at['series'], superseded_of(at['superseded']),
+                       at['files'])
     base_src, canon_src = out / 'src' / 'base', out / 'src' / 'canon'
     shutil.copytree(private_source, base_src, symlinks=True, ignore=shutil.ignore_patterns('.git'))
     overlay(tree / 'src/startup', base_src / 'src/startup', delete=True)
@@ -296,7 +466,8 @@ def compose(out: Path, fork: Path, private_source: Path, ref: str) -> dict:
         overlay(out / 'series' / sub, canon_src / sub, delete=True)
     overlay(out / 'series' / 'src', canon_src / 'src', delete=False)
     rec.update(fork=str(fork), private_source=str(private_source), replayed_base=got, series_at=at['commit'],
-               build_only=at['build_only'])
+               series_release=at['release'], series_source=at['source'], release_series=at['release_series'],
+               series_record_sha256=at['record_sha256'], series_private_commit=at['private_commit'], series_files=at['files'])
     (out / 'compose.json').write_text(json.dumps(rec, indent=1) + '\n')
     return rec
 
@@ -380,7 +551,10 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
     compose_rec = json.loads((out / 'compose.json').read_text())
     rec.update(kind='frostline-core-public', artifacts=built, series_head_tree=compose_rec['head_tree'],
                replayed_base=compose_rec['replayed_base'], series_at=compose_rec['series_at'],
-               build_only=compose_rec['build_only'],
+               series_release=compose_rec['series_release'], series_source=compose_rec['series_source'],
+               release_series=compose_rec['release_series'] is True, series_digest=compose_rec['series_digest'],
+               series_record_sha256=compose_rec['series_record_sha256'],
+               series_private_commit=compose_rec['series_private_commit'], series_files=compose_rec['series_files'],
                link_root={'path': str(link_root), 'libSystem_sha256': sha(libsystem)},
                # a tree-mode kit compares its arm-workqueue/inputs.json with a core record's inputs: this
                # core was built from this tree, so it records this tree's
@@ -452,22 +626,39 @@ def diff_report(size_a: int, size_b: int, exp_a: list[str], exp_b: list[str], lc
             'load_commands_only_sealed': [x for x in lc_b if x not in lc_a]}
 
 
-def kit_matches(out: Path, core: Path, sealed_json: Path = SEALED_JSON) -> str:
-    """refused unless the kit whose core folder is CORE was sealed from the commit this core's series was read at (compose.json
-    series_at): the kit names only its release (stack/KIT-VERSION.json), and canary/SEALED.json maps that release to its main
-    commit. -> the kit's release"""
+def kit_matches(out: Path, core: Path, repo: Path = REPO) -> str:
+    """refused unless the kit whose core folder is CORE carries the series this core was composed from (compose.json). One of
+    two ways, never a string of this tree checked against itself:
+    - a release series (series-at.json): the kit's sealed stack/core.json darling_tree.series_digest equals this compose's
+      (the apply order and each file's sha256), and its release is the record's;
+    - any other (--series-at REF, a private checkout): REF's commit carries the kit's release tag alpha-X.Y.Z in REPO.
+    -> the kit's release"""
     try:
         release = json.loads((core.parent / 'stack/KIT-VERSION.json').read_text())['release']
     except (OSError, ValueError, KeyError) as e:
         raise Refused(f'{core.parent} has no stack/KIT-VERSION.json release ({e}): --core is an installed kit\'s core folder') from None
-    at = json.loads((out / 'compose.json').read_text()).get('series_at')
-    sealed = sealed_release(sealed_json)
-    if release != 'canon' + sealed['release']:
-        raise Refused(f'the kit at {core.parent} is {release}; {sealed_json.name} names {sealed["release"]} ({sealed["main"][:12]}), '
-                      f'so the commit {release} was sealed from is unknown; this core\'s series is at {str(at)[:12]}')
-    if at != sealed['main']:
-        raise Refused(f'the kit at {core.parent} is {release}, sealed from {sealed["main"][:12]}; this core\'s series is at '
-                      f'{str(at)[:12]}: compose again with --series-at {sealed["main"][:12]}')
+    comp = json.loads((out / 'compose.json').read_text())
+    if comp.get('release_series') is True:
+        try:
+            sealed = json.loads((core.parent / 'stack/core.json').read_text())['darling_tree'].get('series_digest')
+        except (OSError, ValueError, KeyError) as e:
+            raise Refused(f'{core.parent} has no stack/core.json darling_tree ({e})') from None
+        if release != 'canon' + str(comp.get('series_release')):
+            raise Refused(f'the kit at {core.parent} is {release}; this core\'s series is {comp.get("series_release")}\'s record')
+        if not sealed:
+            raise Refused(f'the kit at {core.parent} ({release}) records no series digest (a kit sealed before it did): '
+                          'compare in a private checkout with --series-at alpha-X.Y.Z')
+        if sealed != comp.get('series_digest'):
+            diff = sorted(n for n in set(sealed.get('files', {})) | set(comp['series_digest']['files'])
+                          if sealed.get('files', {}).get(n) != comp['series_digest']['files'].get(n))
+            raise Refused(f'the kit at {core.parent} ({release}) was sealed from another series than this core\'s: '
+                          + (', '.join(diff[:5]) if diff else 'the same files in another order'))
+        return release
+    at = str(comp.get('series_at'))
+    tags = git('tag', '--points-at', at, cwd=repo).split() if re.fullmatch(r'[0-9a-f]{40}', at) else []
+    if 'alpha-' + release.removeprefix('canon') not in tags:
+        raise Refused(f'the kit at {core.parent} is {release}; this core\'s series is at {at[:12]}, which does not carry the '
+                      f'tag alpha-{release.removeprefix("canon")}: compose again with --series-at alpha-{release.removeprefix("canon")}')
     return release
 
 
@@ -494,12 +685,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('series')
-    p.add_argument('--series-at', help='the commit whose series and core.json to read (default: SEALED.json main)')
+    p.add_argument('--series-at', help='the commit whose series and core.json to read (default: the checkout, as series-at.json pins it)')
+    p = sub.add_parser('series-at')
+    p.add_argument('--release', required=True, help='the release the export is of, such as 4.38.37')
+    p.add_argument('--private-commit', required=True, help="the release tag's commit in the private repository")
     p = sub.add_parser('compose')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--fork', type=Path, help="the fork clone (default: the core build's work folder's fork/)")
     p.add_argument('--source', type=Path, required=True, help="core_build.py's source tree (PRIVATE/src/darling-L)")
-    p.add_argument('--series-at', help='the commit whose series and core.json to read (default: SEALED.json main)')
+    p.add_argument('--series-at', help='the commit whose series and core.json to read (default: the checkout, as series-at.json pins it)')
     p = sub.add_parser('build')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--link-root', type=Path, required=True)
@@ -509,12 +703,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--core', type=Path, required=True)
     a = ap.parse_args(argv)
     try:
-        ref = (a.series_at or sealed_release()['main']) if a.cmd in ('series', 'compose') else None
+        if a.cmd == 'series-at':
+            rec = write_series_at(a.release, a.private_commit)
+            print(SERIES_AT, rec['release'], rec['private_commit'], len(rec['files']), 'files')
+            return 0
+        ref = a.series_at if a.cmd in ('series', 'compose') else None
         if a.cmd == 'series':
             with tempfile.TemporaryDirectory(prefix='core-public-series-') as d:
-                at = series_at(ref, Path(d) / 'at')
-                seed, added = series_order(at['core_json'], at['series'])
-            print('series at', at['commit'], 'build-only', ' '.join(at['build_only']) or '-')
+                at = series_for(ref, Path(d) / 'at')
+                seed, added = series_order(at['core_json'], at['series'], superseded_of(at['superseded']))
+            print('series at', at['commit'], at['release'] or '-', 'from', at['source'],
+                  'release series' if at['release_series'] else 'NOT a release series')
             for n, f in enumerate(seed + added, 1):
                 print(n, 'seed' if n <= len(seed) else 'added', f.name)
             return 0

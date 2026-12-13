@@ -6,8 +6,10 @@
             [--report-file FILE] [--skip-pr-check]
   export.py --install-scanners DIR        # gitleaks and trufflehog into DIR, no sudo, tarballs checked against the pins
 
-Design: a private note. Step 1 of its order: this is the REPORT MODE tool. It never talks to GitHub, never
-adds a remote and never pushes. Publishing is a different command that does not exist yet.
+Design: a private note. Step 1 of its order: this is the REPORT MODE tool. It never adds a remote and never
+pushes. Its one read of GitHub: for an export of a release tag, `git ls-remote --tags origin` checks that origin has the tag
+on the same commit (tag_on_origin), a guard against exporting the wrong ref, not a control a builder cannot get around.
+Publishing is a different command that does not exist yet.
 
 What it does
   1. `git archive` of the files the whitelist covers, from the object store of REF (a work tree can never leak in), into an
@@ -209,6 +211,56 @@ def generated_files(git, ref):
         raise Refuse('%s at %s has no usable public section (%s)' % (SUITES_PATH, ref, e))
     doc = 'The suites and lint roots canon/ci/pr_check.py runs in this tree. Written by canon/ci/export.py from the source tree\'s file: only the public section.'
     return {SUITES_PATH: (json.dumps({'_doc': doc, 'public': pub}, indent=1, sort_keys=True) + '\n').encode()}
+
+
+SERIES_AT_PATH = 'canon/darling/series-at.json'   # written into an export of a release tag (series_record)
+RELEASE_TAG = re.compile(r'alpha-(\d+\.\d+\.\d+(?:\.\d+)?)')
+
+
+def series_record(git, ref, out):
+    """{SERIES_AT_PATH: bytes} for an export of a ref that carries one release tag: core_public.py's own `series-at`, run in the
+    export after the scrub, so it pins each series file and core.json as the export holds them, with the release and the commit
+    they come from (the commit is not in a one-commit export). {} for an export without core_public.py. Refused when the ref
+    carries no release tag or two, or a release tag the ref names is not on its commit: an export without the record would
+    hold a core build that can only refuse."""
+    tool = out / 'canon/darling/core_public.py'
+    if not tool.is_file():
+        return {}
+    commit = run(git + ['rev-parse', '--verify', '--quiet', ref + '^{commit}']).stdout.decode().strip()
+    tags = run(git + ['tag', '--points-at', commit]).stdout.decode().split() if commit else []
+    releases = sorted({m.group(1) for t in tags if (m := RELEASE_TAG.fullmatch(t))})
+    named = RELEASE_TAG.fullmatch(ref.removeprefix('refs/tags/'))
+    if named and named.group(1) not in releases:
+        raise Refuse('%s is not a release tag on the commit it names (%s)' % (ref, commit[:12] or 'none'))
+    if not releases:
+        raise Refuse('%s (%s) carries no release tag (alpha-X.Y.Z): export a release tag, so the export records the series its '
+                     'core is built from (canon/darling/series-at.json)' % (ref, commit[:12] or 'none'))
+    if len(releases) > 1:
+        raise Refuse('%s (%s) carries the release tags of %s: one release per export' % (ref, commit[:12], ', '.join(releases)))
+    tag_on_origin(git, 'alpha-' + releases[0], commit)
+    r = run([sys.executable, '-I', '-B', str(tool.resolve()), 'series-at', '--release', releases[0], '--private-commit', commit],
+            cwd=str(out.resolve()))
+    if r.returncode:
+        raise Refuse('core_public.py series-at failed in the export: %s' % r.stderr.decode(errors='replace').strip()[-500:])
+    return {SERIES_AT_PATH: (out / SERIES_AT_PATH).read_bytes()}
+
+
+def tag_on_origin(git, tag, commit):
+    """refused unless origin has TAG on COMMIT (an annotated tag peeled): a local tag of the same name proves nothing (SEC-2864
+    S3: a local alpha-9.9.90 on another commit made a record a build accepted). A guard against a mistake, not a control: whoever
+    runs the export controls origin's URL. What ties a core to a series for anyone else is a released kit's sealed digest.
+    The one network read besides --install-scanners, of the private repository's own remote."""
+    r = run(git + ['ls-remote', '--tags', 'origin', 'refs/tags/' + tag, 'refs/tags/%s^{}' % tag])
+    if r.returncode:
+        raise Refuse('cannot read the tags on origin (%s): a release export checks its tag there'
+                     % r.stderr.decode(errors='replace').strip()[-300:])
+    refs = {}
+    for line in r.stdout.decode().splitlines():
+        sha, _, name = line.partition('\t')
+        refs[name] = sha
+    target = refs.get('refs/tags/%s^{}' % tag) or refs.get('refs/tags/' + tag)
+    if target != commit:
+        raise Refuse('%s on origin is %s, not %s: export the release tag as origin has it' % (tag, (target or 'absent')[:12], commit[:12]))
 
 
 def own_record(git, ref):
@@ -845,6 +897,8 @@ def check_paths(out, selected, refused, unused, files, generated=None, derived=N
     findings = []
     for rule in unused:
         findings.append({'path': rule, 'what': 'whitelist rule matches no tracked file'})
+    if SERIES_AT_PATH in want:
+        findings.append({'path': SERIES_AT_PATH, 'what': 'a tracked series record is never exported: the export writes its own'})
     for _, kind, _, p in refused:
         findings.append({'path': p, 'what': 'covered by the whitelist but is a %s' % ('submodule' if kind == 'commit' else 'symlink or non-file; not exported')})
     for p in sorted(set(files) - set(want) - {MANIFEST} - set(generated)):
@@ -1730,7 +1784,7 @@ def main(argv=None):
     ap.add_argument('--skip-pr-check', action='store_true')
     ap.add_argument('--author', help='"Name <email>" of the one commit (default: %s <%s>, a placeholder)' % AUTHOR)
     ap.add_argument('--suite', action='append', help='run only this pr_check suite in the export (repeatable; for iterating)')
-    ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); this is the ONLY thing in this tool that uses the network')
+    ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); the only download; the one other network read is of the tags on origin for a release export (tag_on_origin)')
     a = ap.parse_args(argv)
     try:
         if a.install_scanners:
@@ -1785,6 +1839,7 @@ def main(argv=None):
     try:
         write_export(git, a.ref, selected, out)
         selected, generated, transformed = transform(out, selected, generated, spec, frozenset(r[3] for r in rows))
+        generated.update(series_record(git, a.ref, out))
         write_generated(out, generated)
         files = walk(out)
         results.append(transformed)

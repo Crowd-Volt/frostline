@@ -71,6 +71,8 @@ canon/darling/darling_series.py
 canon/darling/export_split.sh
 canon/darling/normalize_headers.py
 canon/darling/series/
+# superseded.json: the series files core_public.py leaves out (data that series-at.json pins)
+canon/darling/superseded.json
 canon/darling/tests/
 canon/darling/tpidrro-pins/
 # the one TPIDRRO kit-row check that core_public.py, make_kit412.py and labctl overlay apply (#2719)

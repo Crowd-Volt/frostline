@@ -5,6 +5,7 @@ pieces, so this file holds nothing a secret scanner could mistake for a real one
 import base64
 import collections
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -240,6 +241,124 @@ class TestExport(Fixture):
         rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o4'), '--whitelist', str(self.root / 'wl.txt'),
                       '--report-file', str(self.root / 'o4/rep.json')])
         self.assertEqual(rc, 2)
+
+
+class TestSeriesRecord(Fixture):
+    """series-at.json: an export of a release tag (on origin, with the same target) holds core_public.py's own record of the
+    release, the private commit (absent from a one-commit export) and the exported series, written in the export after the
+    scrub; an export of any other ref that holds core_public.py is refused."""
+
+    # stands in for canon/darling/core_public.py (its real writer: test_core_public.py SeriesAt): it hashes the series it finds
+    WRITER = ("import hashlib, json, os, sys\n"
+              "a = sys.argv[1:]\n"
+              "assert a[0] == 'series-at' and a[1] == '--release' and a[3] == '--private-commit', a\n"
+              "d = 'canon/darling/series'\n"
+              "files = {d + '/' + n: hashlib.sha256(open(d + '/' + n, 'rb').read()).hexdigest() for n in sorted(os.listdir(d))}\n"
+              "open('canon/darling/series-at.json', 'w').write(json.dumps({'release': a[2], 'private_commit': a[4], 'files': files}) + '\\n')\n")
+
+    def setUp(self):
+        super().setUp()
+        self.write('canon/darling/core_public.py', self.WRITER)
+        self.write('canon/darling/series/0001-D01-a.patch', 'one acmeapp\n')
+        self.commit('core')
+        self.head = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+        self.origin = self.root / 'origin.git'
+        subprocess.run(['git', 'init', '-q', '--bare', str(self.origin)], env=GENV, check=True)
+        git(self.repo, 'remote', 'add', 'origin', str(self.origin))
+
+    def tag(self, name, push=True):
+        git(self.repo, 'tag', name)
+        if push:
+            git(self.repo, 'push', '-q', 'origin', 'refs/tags/' + name)
+
+    def checks(self):
+        return {c['check']: c for c in json.loads((self.root / 'out.json').read_text())['checks']}
+
+    def test_a_release_tag_s_export_holds_the_record_of_the_scrubbed_bytes_and_its_checks_pass(self):
+        """SEC-2864 S2: the record is written after the scrub (the scrub rewrites the series file the writer hashes)"""
+        self.tag('alpha-4.38.37')
+        rules = self.root / 'rules.json'
+        rules.write_text(json.dumps({'kinds': {'app_name': 'acmeapp'}, 'scope': [''], 'notes': [], 'tests': [],
+                                     'rewrite': [{'find': 'acmeapp', 'replace': 'demoapp', 'category': 'customer-name'}]}))
+        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report', '--words', str(rules)]), 0)
+        out = self.root / 'out'
+        rec = json.loads((out / ex.SERIES_AT_PATH).read_text())
+        self.assertEqual((rec['release'], rec['private_commit']), ('4.38.37', self.head))
+        patch = out / 'canon/darling/series/0001-D01-a.patch'
+        self.assertNotIn('acmeapp', patch.read_text())   # the fixture's scrub word, rewritten
+        self.assertEqual(rec['files'], {'canon/darling/series/0001-D01-a.patch': hashlib.sha256(patch.read_bytes()).hexdigest()})
+        self.assertIn(ex.SERIES_AT_PATH, json.loads((out / ex.MANIFEST).read_text())['generated'])
+        rep = self.checks()
+        self.assertEqual((rep['paths']['status'], rep['repo']['status']), ('PASS', 'PASS'))
+        self.assertIn(ex.SERIES_AT_PATH, git(out, 'ls-files').decode().split())
+
+    def test_a_ref_with_no_release_tag_or_two_is_refused_and_an_export_without_the_tool_needs_none(self):
+        self.tag('v1')
+        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report']), 2)
+        self.assertFalse((self.root / 'out' / ex.SERIES_AT_PATH).exists())
+        g = ex.gitcmd(self.repo / '.git')   # the refusals come before the writer runs: the source tree stands in for an export
+        with self.assertRaisesRegex(ex.Refuse, 'carries no release tag .alpha-X.Y.Z.: export a release tag'):
+            ex.series_record(g, 'HEAD', self.repo)
+        self.assertEqual(self.export('pub/a.txt\n', ['--report'], out='plain'), 0)   # no core_public.py exported: no record needed
+        self.assertFalse((self.root / 'plain' / ex.SERIES_AT_PATH).exists())
+        self.tag('alpha-4.38.37')
+        self.tag('alpha-4.38.37.1')
+        with self.assertRaisesRegex(ex.Refuse, 'carries the release tags of 4.38.37, 4.38.37.1: one release per export'):
+            ex.series_record(g, 'HEAD', self.repo)
+        git(self.repo, 'tag', '-d', 'alpha-4.38.37.1')
+        git(self.repo, 'branch', 'alpha-4.38.38')   # a branch named like a release, on a commit tagged 4.38.37
+        with self.assertRaisesRegex(ex.Refuse, 'alpha-4.38.38 is not a release tag on the commit it names'):
+            ex.series_record(g, 'alpha-4.38.38', self.repo)
+
+    def test_a_relative_export_folder_runs_the_writer_in_it(self):
+        """SEC-2864 S6: the tool and its cwd are resolved, so a relative OUT runs the export's own writer in the export"""
+        self.tag('alpha-4.38.37')
+        out = self.root / 'rel'
+        for rel in ('canon/darling/core_public.py', 'canon/darling/series/0001-D01-a.patch'):
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            (out / rel).write_bytes((self.repo / rel).read_bytes())
+        here = os.getcwd()
+        os.chdir(self.root)
+        try:
+            got = ex.series_record(ex.gitcmd(self.repo / '.git'), 'HEAD', Path('rel'))
+        finally:
+            os.chdir(here)
+        self.assertEqual(json.loads(got[ex.SERIES_AT_PATH])['release'], '4.38.37')
+
+    def test_a_release_tag_origin_lacks_or_has_elsewhere_is_refused(self):
+        """SEC-2864 S3: a local alpha-9.9.90 on a commit that is no release made a record a build accepted"""
+        g = ex.gitcmd(self.repo / '.git')
+        self.tag('alpha-9.9.90', push=False)
+        with self.assertRaisesRegex(ex.Refuse, 'alpha-9.9.90 on origin is absent, not %s' % self.head[:12]):
+            ex.series_record(g, 'HEAD', self.repo)
+        self.write('pub/a.txt', 'other\n')
+        self.commit('other')
+        git(self.repo, 'push', '-q', 'origin', 'HEAD:refs/tags/alpha-9.9.90')   # origin's tag of that name is on another commit
+        with self.assertRaisesRegex(ex.Refuse, 'alpha-9.9.90 on origin is [0-9a-f]{12}, not %s' % self.head[:12]):
+            ex.series_record(g, self.head, self.repo)
+        git(self.repo, 'tag', '-a', '-m', 'release', 'alpha-4.38.37', self.head)   # an annotated tag: origin's peeled target
+        git(self.repo, 'push', '-q', 'origin', 'refs/tags/alpha-4.38.37')
+        git(self.repo, 'tag', '-d', 'alpha-9.9.90')
+        ex.tag_on_origin(g, 'alpha-4.38.37', self.head)
+        git(self.repo, 'remote', 'remove', 'origin')
+        with self.assertRaisesRegex(ex.Refuse, 'cannot read the tags on origin'):
+            ex.tag_on_origin(g, 'alpha-4.38.37', self.head)
+
+    def test_a_tracked_series_record_is_refused_outright(self):
+        """SEC-2864 S2: a committed series-at.json the whitelist covers shipped as is for a ref with no tag"""
+        self.write('canon/darling/series-at.json', '{}\n')
+        self.commit('a tracked record')
+        self.tag('alpha-4.38.37')
+        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report']), 0)
+        found = [f for f in self.checks()['paths'].get('findings', []) if f['path'] == ex.SERIES_AT_PATH]
+        self.assertIn('a tracked series record is never exported', ' '.join(f['what'] for f in found))
+        self.assertEqual(self.checks()['paths']['status'], 'FAIL')
+
+    def test_a_writer_that_fails_is_refused(self):
+        self.write('canon/darling/core_public.py', 'raise SystemExit("no series")\n')
+        self.commit('broken writer')
+        self.tag('alpha-4.38.37')
+        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report']), 2)
 
 
 class TestChecks(Fixture):
