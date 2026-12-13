@@ -20,7 +20,7 @@
 #endif
 
 /*
- * metal-batch-15: IOSurface use counts without a synchronous round trip per call. On by default; FROSTLINE_IOSURFACE_ONEWAY=0 turns it off.
+ * metal-batch-15: IOSurface use counts without a synchronous round trip per call. Opt-in: FROSTLINE_IOSURFACE_ONEWAY=1.
  *
  * Why (MEASURED, metal-batch-13, lab 8, Swifty360 3x): per decoded video frame CoreVideo's pool made about 10 synchronous XPC
  * calls to com.apple.IOSurface.Remote (runtime/arm-display/iosurface_remote.c, one serial queue in DisplayHost): IsInUse,
@@ -385,7 +385,7 @@ static void *stats_loop(void *arg) {
 __attribute__((constructor))
 static void frostline_iosurface_oneway_init(void) {
     const char *v = getenv("FROSTLINE_IOSURFACE_ONEWAY");
-    if ((v && !strcmp(v, "0")) || !iosl_role_ok(FL_IOSOW_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;   // on unless =0 (root 12-11, with #2242)
+    if (!v || strcmp(v, "1") || !iosl_role_ok(FL_IOSOW_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;   // opt-in (root, metal-batch-14)
     const char *st = getenv("FROSTLINE_IOSURFACE_ONEWAY_STATS");
     if (st && !strcmp(st, "1")) { pthread_t t; if (!pthread_create(&t, NULL, stats_loop, NULL)) pthread_detach(t); }
     _dyld_register_func_for_add_image(added);

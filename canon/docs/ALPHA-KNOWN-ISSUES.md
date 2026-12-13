@@ -65,17 +65,15 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   `frostline up APP --scale 1`.
 - **React Native Skia on the Graphite renderer** draws blank canvases. The Ganesh Metal renderer draws.
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
-- **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
-  RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
 - **No camera.**
 - **No photo library or contacts seeding.** `frostline state push` puts photos, videos, `.vcf` files and other files where
   the app can import them (`frostline help media`, on the box).
 - **A third-party keyboard is one of an app the session ran** (`frostline device keyboard add`). A separate keyboard
   app: `up` the app under test with `--dev`, `relaunch --app` the keyboard app, add its keyboard, `relaunch --app` back.
-- **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and
+- **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre) need `clang-19`, `llvm-19` and
   `llvm-19-dev` on the box. The installer adds them in the background; `frostline doctor` says whether they work.
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
-- Apps that link MapKit, Metal, SceneKit or RealityKit draw through the software Metal layer. To try one without it:
+- Apps that link MapKit, Metal or RealityKit draw through the software Metal layer. To try one without it:
   `frostline up MyApp --variant noindiummetal`.
 
 ## Laptop login

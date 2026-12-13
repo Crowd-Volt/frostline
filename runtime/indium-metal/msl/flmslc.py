@@ -614,12 +614,9 @@ def record_copy_declarations(src):
                 continue
             # lab 3 v115: a nested anonymous struct/union (SceneKit's scn_light) has no constructor of its own, so the
             # defaulted constant copy cannot be formed: copy the bytes. The record stops being an aggregate.
-            # metal-batch 12-06: one constant-size memcpy, not a byte loop. A loop over a record too large to unroll (scn_light,
-            # 256 bytes) stores at a run-time byte offset into the local, which SROA cannot split and Iridium refuses
-            # ("getelementptr steps past a local or constant object"): SceneKit's commonprofile_frag was left out and no
-            # lit model drew. The memcpy is what clang emits for a defaulted copy; SROA splits it into typed loads.
             declarations = (f' {name}() = default; {name}(const {name}&) = default; {name}(const constant {name}& o) {{ '
-                            f'__builtin_memcpy(this, &o, sizeof({name})); }} ')
+                            f'const constant uchar* s = (const constant uchar*)&o; uchar* d = (uchar*)this; '
+                            f'for (ulong i = 0; i < sizeof({name}); ++i) d[i] = s[i]; }} ')
         # A valid aggregate with const fields can have an unused deleted default
         # constructor. That is generated-code diagnostics, not a shader warning.
         pragma = lambda message: '_Pragma(' + json.dumps(message) + ') '

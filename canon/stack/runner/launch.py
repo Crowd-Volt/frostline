@@ -1276,12 +1276,12 @@ def metal_device_users(app):
                     # lab 3 v76 L3-0388: RealityKit renders through CoreRE, which asks for the default device itself (the layer's
                     # renderer list answers it). FROSTLINE_METAL_RULE=imports = off.
                     users.append(im.name + ' (RealityKit)')
-                elif os.environ.get('FROSTLINE_METAL_RULE') != 'imports' and _image_links(im, (b'/Metal.framework/', b'/SceneKit.framework/')):
+                elif os.environ.get('FROSTLINE_METAL_RULE') != 'imports' and _image_links(im, (b'/Metal.framework/',)):
                     # lab 3 v74 L3-0384: an image that links Metal.framework (strong or weak) reaches a device some other way
-                    # (MTKView/CAMetalLayer preferredDevice, a device from a framework it embeds). metal-batch 12-06: SceneKit too; without
-                    # a device it draws on the software GL renderer (golden board 4.38.28: herebedragons without floor or shadows, glTF
-                    # magenta); the layer gives SceneKit, SpriteKit and QuartzCore the device by name. FROSTLINE_METAL_RULE=imports = off.
-                    users.append(im.name + ' (Metal.framework or SceneKit)')
+                    # (MTKView/CAMetalLayer preferredDevice, a device from a framework it embeds). MEASURED lab 3: 0 of 62 apps
+                    # change (every Metal-linking image there also imports MTLCreateSystemDefaultDevice); GL apps (ClassiCube,
+                    # STK, SpriteKit/SceneKit) and Flutter do not link it from their own images. FROSTLINE_METAL_RULE=imports = off.
+                    users.append(im.name + ' (Metal.framework)')
         except (OSError, ValueError):
             continue
     if not users and os.environ.get('FROSTLINE_METAL_RULE') != 'nomap':

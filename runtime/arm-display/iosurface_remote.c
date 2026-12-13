@@ -29,9 +29,8 @@
  * metal-batch-15: use counts are kept per holding process (iosurface_ledger.h): only a holder may change or read them, a
  * process's counts leave the surface with its last reference, and the surface's creator may map a read-only page that says
  * whether anything else uses the surface, then send 15/16 without a reply (runtime/linux-ui-observer/iosurface_oneway.m,
- * on by default in the app; FROSTLINE_IOSURFACE_ONEWAY=0 there turns it off). LINUX_DISPLAY_IOSURFACE_ONEWAY=0 turns all
- * of it off: no pages, no one-way messages, and the counts change as before this change (no per-process floor, nothing
- * taken off at the last reference). */
+ * opt-in in the app). LINUX_DISPLAY_IOSURFACE_ONEWAY=0 turns all of it off: no pages, no one-way messages, and the counts
+ * change as before this change (no per-process floor, nothing taken off at the last reference). */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <xpc/xpc.h>

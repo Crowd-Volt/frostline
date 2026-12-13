@@ -3,7 +3,7 @@ runtime/linux-ui-observer/fl_vmc_qos_guard.h (the decision), the hook in vmc_qos
 entry_patch.h (the 16-byte entry branch), and source checks of how vmc_qos_guard.m installs itself.
 
 1. Decision: a step up at the floor (1) or above is refused; below the floor, steps down and the guard off go through.
-2. Switch: on by default (root 12-11, with #2242); only FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
+2. Switch: only FROSTLINE_VIDEO_QOS_GUARD=1 turns it on.
 3. The hook as written in vmc_qos_guard.m: reads the level at vmc+608, returns without calling MediaToolbox when refused,
    calls it with the same arguments otherwise, logs the first refusal and then at powers of two.
 4. Mutation: removing each guard in a copy of the header or the hook makes the test program fail.
@@ -30,11 +30,11 @@ static int failed;
 #define EXPECT(got, want) do { long g_ = (long)(got); if (g_ != (long)(want)) { printf("line %d: %ld, want %ld\n", __LINE__, g_, (long)(want)); failed = 1; } } while (0)
 int main(void) {
     EXPECT(fl_vmc_qos_floor("1"), 1);
-    EXPECT(fl_vmc_qos_floor(0), 1);                                   /* unset: on */
-    EXPECT(fl_vmc_qos_floor("0"), -1);                                /* the off switch */
-    EXPECT(fl_vmc_qos_floor(""), 1);
-    EXPECT(fl_vmc_qos_floor("00"), 1);
-    EXPECT(fl_vmc_qos_floor("yes"), 1);
+    EXPECT(fl_vmc_qos_floor(0), -1);
+    EXPECT(fl_vmc_qos_floor("0"), -1);
+    EXPECT(fl_vmc_qos_floor(""), -1);
+    EXPECT(fl_vmc_qos_floor("10"), -1);
+    EXPECT(fl_vmc_qos_floor("yes"), -1);
     int f = fl_vmc_qos_floor("1");
     EXPECT(fl_vmc_qos_refuse(f, 0, 1), 0);    /* all frames -> non-droppable: allowed */
     EXPECT(fl_vmc_qos_refuse(f, 1, 1), 1);    /* non-droppable -> I-frames only: refused */
@@ -148,9 +148,7 @@ HEADER_MUTATIONS = [
     ('return floor >= 0 && dir >= 0 && level >= floor;', 'return dir >= 0 && level >= floor;'),     # off switch dropped
     ('return floor >= 0 && dir >= 0 && level >= floor;', 'return floor >= 0 && dir >= 0 && level > floor;'),
     ('return floor >= 0 && dir >= 0 && level >= floor;', 'return floor >= 0 && dir > 0 && level >= floor;'),  # dir 0 let through
-    ("return sw && sw[0] == '0' && !sw[1] ? -1 : FL_VMC_QOS_FLOOR;", "return sw && sw[0] == '0' ? -1 : FL_VMC_QOS_FLOOR;"),
-    ("return sw && sw[0] == '0' && !sw[1] ? -1 : FL_VMC_QOS_FLOOR;", "return sw ? -1 : FL_VMC_QOS_FLOOR;"),            # any value turns it off
-    ("return sw && sw[0] == '0' && !sw[1] ? -1 : FL_VMC_QOS_FLOOR;", "return sw && sw[0] == '0' && !sw[1] ? -1 : -1;"),  # never on
+    ("return sw && sw[0] == '1' && !sw[1] ? FL_VMC_QOS_FLOOR : -1;", "return sw && sw[0] == '1' ? FL_VMC_QOS_FLOOR : -1;"),
     ('FL_VMC_QOS_FLOOR = 1 }', 'FL_VMC_QOS_FLOOR = 2 }'),
     ('return n && !(n & (n - 1));', 'return n != 0;'),
     ('return !helper_only || (wk_service && wk_service[0]);', 'return 1;'),                     # bridge copy in the app too
@@ -260,7 +258,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('#include "fl_vmc_qos_guard.h"', src)
         self.assertIn('#include "entry_patch.h"', src)
         init = src[src.index('static void frostline_vmc_qos_guard_init(void) {'):]
-        self.assertIn('g_floor = fl_vmc_qos_floor(getenv("FROSTLINE_VIDEO_QOS_GUARD"));', init)   # on unless =0, read once
+        self.assertIn('g_floor = fl_vmc_qos_floor(getenv("FROSTLINE_VIDEO_QOS_GUARD"));', init)   # opt-in, read once
         self.assertLess(init.index('if (g_floor < 0 || !fl_vmc_qos_role_ok(FL_VMC_QOS_HELPER_ONLY, getenv("FROSTLINE_WK_SERVICE"))) return;'),
                         init.index('_dyld_register_func_for_add_image(added);'))
         # the observer's copy (no define) installs in the app; only the bridge's compile sets the define

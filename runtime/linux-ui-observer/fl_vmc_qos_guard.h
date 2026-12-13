@@ -16,10 +16,10 @@
  * them (+0x4c `ldr x0, [x0, #0x258]`, +0x58 `ldr w21, [x19, #0x260]`), so a runtime with other offsets never gets the guard. */
 enum { FL_VMC_QOS_LEVEL_OFFSET = 608, FL_VMC_QOS_FLOOR = 1 };
 
-/* The floor the switch asks for. On by default (root 12-11, with #2242: SceneKit on Metal froze AVPlayer video without it):
- * FROSTLINE_VIDEO_QOS_GUARD=0 gives -1, the guard off; anything else (unset, 1, other text) gives FL_VMC_QOS_FLOOR. */
+/* The floor the switch asks for: FROSTLINE_VIDEO_QOS_GUARD=1 gives FL_VMC_QOS_FLOOR; anything else (unset, 0, other text)
+ * gives -1, the guard off. */
 static inline int fl_vmc_qos_floor(const char *sw) {
-    return sw && sw[0] == '0' && !sw[1] ? -1 : FL_VMC_QOS_FLOOR;
+    return sw && sw[0] == '1' && !sw[1] ? FL_VMC_QOS_FLOOR : -1;
 }
 
 /* 1 = refuse this adjustment (return without calling MediaToolbox, which is its own no-op path): a step up (dir >= 0) while
