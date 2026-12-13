@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 15:08:56 +0000
+Subject: [PATCH] fix(darlingserver): bound and scope server call inputs (D354)
+
+- uidgid: as setuid(2)/setgid(2), only a task whose effective uid is 0 changes its ids; any other may set only the ones
+  it has, else -EPERM and nothing changes.
+- get_executable_path: answers for a live process of this server's registry (the rule proc_peer_stat follows); every
+  other pid gets ESRCH with a zero length; the length is set on every path.
+- Sizes: kprintf reads at most 16 KiB of the string; set_executable_path refuses a path over 4076 bytes
+  (-ENAMETOOLONG; PATH_MAX less the 19-byte "/Volumes/SystemRoot" a reader may put in front, less the NUL); groups
+  sets at most 16 (Darwin's NGROUPS_MAX, -EINVAL).
+- kqchans: a process holds at most 1024 open channels (-EMFILE), and a channel whose setup failed is not kept.
+- get_executable_path answers only with a terminated path: when the path and its NUL do not fit in the caller's
+  buffer, the answer is ENAMETOOLONG with the full length and nothing is written.
+---
+ .../include/darlingserver/duct-tape.h         |   2 +-
+ .../darlingserver/duct-tape/src/task.c        |  15 ++-
+ .../darlingserver/process.hpp                 |   4 +
+ src/external/darlingserver/src/call.cpp       | 120 ++++++++++++------
+ src/external/darlingserver/src/process.cpp    |   5 +
+ 5 files changed, 100 insertions(+), 46 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 2e403ea..a9ee102 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -123,7 +123,7 @@ void dtape_thread_sigexc_exit(dtape_thread_t* thread);
+ void dtape_thread_sigexc_enter2(dtape_thread_t* thread);
+ void dtape_thread_dying(dtape_thread_t* thread);
+ 
+-void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid);
++bool dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid);
+ void dtape_task_retain(dtape_task_t* task);
+ void dtape_task_release(dtape_task_t* task);
+ void dtape_task_dying(dtape_task_t* task);
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 6e460a5..d1d43f0 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -196,13 +196,21 @@ void dtape_task_destroy(dtape_task_t* task) {
+ 	free(task);
+ };
+ 
+-void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid) {
++bool dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid) {
+ 	task_lock(&task->xnu_task);
++	int uid = task->xnu_task.audit_token.val[1];
++	int gid = task->xnu_task.audit_token.val[2];
+ 	if (old_uid) {
+-		*old_uid = task->xnu_task.audit_token.val[1];
++		*old_uid = uid;
+ 	}
+ 	if (old_gid) {
+-		*old_gid = task->xnu_task.audit_token.val[2];
++		*old_gid = gid;
++	}
++	/* Darling D354: as setuid(2) and setgid(2): only a task whose effective uid is 0 changes its ids; any other may only set
++	 * the ones it has. Refused, nothing changes. */
++	if (uid != 0 && ((new_uid >= 0 && new_uid != uid) || (new_gid >= 0 && new_gid != gid))) {
++		task_unlock(&task->xnu_task);
++		return false;
+ 	}
+ 	if (new_uid >= 0) {
+ 		task->xnu_task.audit_token.val[1] = new_uid;
+@@ -211,6 +219,7 @@ void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_ui
+ 		task->xnu_task.audit_token.val[2] = new_gid;
+ 	}
+ 	task_unlock(&task->xnu_task);
++	return true;
+ };
+ 
+ void dtape_task_retain(dtape_task_t* task) {
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 6b4fd75..52efaab 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -189,6 +189,10 @@ namespace DarlingServer {
+ 		void noteExecFailed();
+ 
+ 		void registerKqchan(std::shared_ptr<Kqchan> kqchan);
++		size_t kqchanCount() const;
++		/* Darling D354: the most kqchans one process may hold open. The most measured is 44 (locationd; an app 31), and each
++		 * also holds a descriptor in its process, whose default limit is 1024. */
++		static constexpr size_t kqchanLimit = 1024;
+ 		void unregisterKqchan(std::shared_ptr<Kqchan> kqchan);
+ 
+ 		void registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan);
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 286afeb..b257a2d 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -23,6 +23,7 @@
+ #include <sys/uio.h>
+ #include <fstream>
+ #include <cstring>
++#include <limits.h>
+ #include <stdio.h>
+ 
+ #include <darlingserver/logging.hpp>
+@@ -722,11 +723,14 @@ void DarlingServer::Call::Kprintf::processCall() {
+ 
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
+-			char* tmp = (char*)malloc(_body.string_length + 1);
++			// Darling D354: the string is read up to kprintfLimit bytes (the longest measured is 108)
++			static constexpr uint64_t kprintfLimit = 16384;
++			size_t length = std::min<uint64_t>(_body.string_length, kprintfLimit);
++			char* tmp = (char*)malloc(length + 1);
+ 
+ 			if (tmp) {
+-				if (process->readMemory(_body.string, tmp, _body.string_length, &code)) {
+-					size_t len = _body.string_length;
++				if (process->readMemory(_body.string, tmp, length, &code)) {
++					size_t len = length;
+ 
+ 					// strip trailing whitespace
+ 					while (len > 0 && isspace(tmp[len - 1])) {
+@@ -802,7 +806,9 @@ void DarlingServer::Call::Uidgid::processCall() {
+ 		if (auto process = thread->process()) {
+ 			// HACK
+ 			// we shouldn't need to access _dtapeTask; Process should provide a method for this (but it doesn't yet because i'm not sure how to make that API feel at-home in C++)
+-			dtape_task_uidgid(process->_dtapeTask, _body.new_uid, _body.new_gid, &uid, &gid);
++			if (!dtape_task_uidgid(process->_dtapeTask, _body.new_uid, _body.new_gid, &uid, &gid)) {
++				code = -EPERM;   // Darling D354
++			}
+ 		} else {
+ 			code = -ESRCH;
+ 		}
+@@ -939,18 +945,25 @@ void DarlingServer::Call::KqchanMachPortOpen::processCall() {
+ 
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
+-			auto kqchan = std::make_shared<Kqchan::MachPort>(process, _body.port_name, _body.receive_buffer, _body.receive_buffer_size, _body.saved_filter_flags);
++			// Darling D354: at most kqchanLimit open channels per process, and a channel whose setup failed is not kept
++			if (process->kqchanCount() >= Process::kqchanLimit) {
++				code = -EMFILE;
++			} else {
++				auto kqchan = std::make_shared<Kqchan::MachPort>(process, _body.port_name, _body.receive_buffer, _body.receive_buffer_size, _body.saved_filter_flags);
++
++				try {
++					socket = kqchan->setup();
++				} catch (std::system_error e) {
++					code = -e.code().value();
++				} catch (...) {
++					// just report that we couldn't find the port
++					code = -ESRCH;
++				}
+ 
+-			try {
+-				socket = kqchan->setup();
+-			} catch (std::system_error e) {
+-				code = -e.code().value();
+-			} catch (...) {
+-				// just report that we couldn't find the port
+-				code = -ESRCH;
++				if (code == 0) {
++					process->registerKqchan(kqchan);
++				}
+ 			}
+-
+-			process->registerKqchan(kqchan);
+ 		} else {
+ 			code = -ESRCH;
+ 		}
+@@ -967,18 +980,25 @@ void DarlingServer::Call::KqchanProcOpen::processCall() {
+ 
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
+-			auto kqchan = std::make_shared<Kqchan::Process>(process, _body.pid, _body.flags);
++			// Darling D354: at most kqchanLimit open channels per process, and a channel whose setup failed is not kept
++			if (process->kqchanCount() >= Process::kqchanLimit) {
++				code = -EMFILE;
++			} else {
++				auto kqchan = std::make_shared<Kqchan::Process>(process, _body.pid, _body.flags);
++
++				try {
++					socket = kqchan->setup();
++				} catch (std::system_error e) {
++					code = -e.code().value();
++				} catch (...) {
++					// just report that we couldn't find the process
++					code = -ESRCH;
++				}
+ 
+-			try {
+-				socket = kqchan->setup();
+-			} catch (std::system_error e) {
+-				code = -e.code().value();
+-			} catch (...) {
+-				// just report that we couldn't find the process
+-				code = -ESRCH;
++				if (code == 0) {
++					process->registerKqchan(kqchan);
++				}
+ 			}
+-
+-			process->registerKqchan(kqchan);
+ 		} else {
+ 			code = -ESRCH;
+ 		}
+@@ -1351,6 +1371,16 @@ void DarlingServer::Call::SetExecutablePath::processCall() {
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
+ 			std::string tmpstr;
++			// Darling D354: buffer_size is the path's length without a NUL (mldr sends strlen). The longest measured is 135.
++			// A reader (libsystem_kernel's PROC_PIDPATHINFO) takes the path into a PATH_MAX (4096) byte buffer and, for a
++			// path outside the prefix, puts the 19-byte "/Volumes/SystemRoot" in front of it in place, then a NUL; so a
++			// path is at most PATH_MAX - 19 - 1 = 4076 bytes.
++			static constexpr uint64_t executablePathLimit = PATH_MAX - (sizeof("/Volumes/SystemRoot") - 1) - 1;
++			static_assert(executablePathLimit == 4076, "set_executable_path takes at most 4076 bytes");
++			if (_body.buffer_size > executablePathLimit) {
++				_sendReply(-ENAMETOOLONG);
++				return;
++			}
+ 			tmpstr.resize(_body.buffer_size);
+ 			if (!process->readMemory((uintptr_t)_body.buffer, tmpstr.data(), _body.buffer_size, &code)) {
+ 				code = -code;
+@@ -1368,29 +1398,31 @@ void DarlingServer::Call::SetExecutablePath::processCall() {
+ }
+ 
+ void DarlingServer::Call::GetExecutablePath::processCall() {
+-	int code = 0;
+-	uint64_t fullLength;
++	// Darling D354: the answer is for a live process of this server's own registry (as proc_peer_stat answers); every
++	// other pid, an exited process's included, gets the same ESRCH with a zero length; the length is set on every path.
++	// ESRCH stays positive: the client takes it as an ordinary answer, a negative code as an internal error.
++	// The answer is always a terminated path: when the path and its NUL do not fit in buffer_size, the reply is a positive
++	// ENAMETOOLONG with the full length and nothing is written.
++	int code = ESRCH;
++	uint64_t fullLength = 0;
+ 
+ 	if (auto callingThread = _thread.lock()) {
+ 		if (auto callingProcess = callingThread->process()) {
+-			if (auto maybeTargetProcess = processRegistry().lookupEntryByNSID(_body.pid)) {
+-				auto targetProcess = *maybeTargetProcess;
+-				auto path = targetProcess->executablePath();
+-				auto len = std::min(path.length() + 1, _body.buffer_size);
+-				if (!callingProcess->writeMemory((uintptr_t)_body.buffer, path.c_str(), len, &code)) {
+-					code = -code;
+-				}
++			auto maybeTargetProcess = processRegistry().lookupEntryByNSID(_body.pid);
++			if (maybeTargetProcess && Identity::live(maybeTargetProcess->get())) {
++				auto path = (*maybeTargetProcess)->executablePath();
+ 				fullLength = path.length();
+-			} else {
+-				// not negated because this is an acceptable case.
+-				// e.g. the target process may have died before the call was processed.
+-				code = ESRCH;
++				if (_body.buffer_size < (uint64_t)path.length() + 1) {
++					code = ENAMETOOLONG;
++				} else {
++					code = 0;
++					if (!callingProcess->writeMemory((uintptr_t)_body.buffer, path.c_str(), path.length() + 1, &code)) {
++						code = -code;
++						fullLength = 0;
++					}
++				}
+ 			}
+-		} else {
+-			code = -ESRCH;
+ 		}
+-	} else {
+-		code = -ESRCH;
+ 	}
+ 
+ 	_sendReply(code, fullLength);
+@@ -1404,7 +1436,11 @@ void DarlingServer::Call::Groups::processCall() {
+ 		if (auto process = thread->process()) {
+ 			oldGroups = process->groups();
+ 
+-			if (_body.new_groups != 0 && _body.new_group_count > 0) {
++			// Darling D354: at most 16 groups, as Darwin's setgroups(2) (NGROUPS_MAX); none was set while measured
++			static constexpr uint64_t groupsLimit = 16;
++			if (_body.new_groups != 0 && _body.new_group_count > groupsLimit) {
++				code = -EINVAL;
++			} else if (_body.new_groups != 0 && _body.new_group_count > 0) {
+ 				std::vector<uint32_t> newGroups;
+ 				newGroups.resize(_body.new_group_count);
+ 
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index c3d51a4..0ddcf4e 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -601,6 +601,11 @@ void DarlingServer::Process::registerKqchan(std::shared_ptr<Kqchan> kqchan) {
+ 	_kqchannels[kqchan->_idForProcess()] = kqchan;
+ };
+ 
++size_t DarlingServer::Process::kqchanCount() const {
++	std::shared_lock lock(_rwlock);
++	return _kqchannels.size();
++};
++
+ void DarlingServer::Process::unregisterKqchan(std::shared_ptr<Kqchan> kqchan) {
+ 	std::unique_lock lock(_rwlock);
+ 
+-- 
+2.43.0
+
