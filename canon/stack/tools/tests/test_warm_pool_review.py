@@ -220,6 +220,167 @@ class P1CapacityCrossMember(unittest.TestCase):
         self.assertNotIn("a-2", text)
 
 
+class SoloUpBesideAStandby(unittest.TestCase):
+    """root 12-13 (#2830 turned the pool on): a plain solo `up` beside a free pool standby asks it to yield and boots, never busy;
+    a claimed standby is a real device (busy names it); a standby that does not end in time is named, and nothing hangs"""
+
+    def solo(self, box: T.Box, ends: bool) -> Record:
+        ns = box_ns(
+            self,
+            box,
+            DEVICE=None,
+            _same_up_on_device=lambda: "frostline --device auto up",
+        )
+        ns["_holder"] = lambda p, x: {"device": p, "session": x["id"]}
+        ns["_holder_text"] = lambda h: f"{h['session']} on {h['device']}"
+        ns["_down_cmd"] = ns["_run_text"] = str
+        t0 = ns["_t0"] = ns["_now"] = time.time()
+
+        def sleep(_s: float) -> None:  # its supervisor ends it a few seconds after
+            if ends and ns["_now"] - t0 >= 3:  # the request: the up waits for that
+                box.alive.discard("p-1")
+            ns["_now"] = ns["_now"] + 1
+
+        ns["time"] = SimpleNamespace(
+            time=lambda: ns["_now"], sleep=sleep, monotonic=time.monotonic
+        )
+        return ns
+
+    def test_a_free_standby_yields_and_the_solo_up_proceeds(self) -> None:
+        box = T.Box(self, device="a-1")
+        pool_standby(box, "a-2", "p-1", 10)
+        ns = self.solo(box, ends=True)
+        ns["busy_if_devices"](evict=True)
+        self.assertEqual(
+            json.loads((box.agent / "devices" / "pool-reclaim.json").read_text())[
+                "device"
+            ],
+            None,
+        )
+        ns["busy_if_devices"]()  # no busy
+
+    def test_a_claimed_standby_is_a_real_device(self) -> None:
+        box = T.Box(self, device="a-1")
+        box.put(
+            {
+                "id": "p-1",
+                "state": "ready",
+                "t_up": 10,
+                "standby": {"pool": {"token": "t"}, "claimed_at": 20.0},
+            },
+            device="a-2",
+        )
+        ns = self.solo(box, ends=True)
+        ns["busy_if_devices"](evict=True)
+        self.assertFalse((box.agent / "devices" / "pool-reclaim.json").exists())
+        with self.assertRaises(Fail) as cm:
+            ns["busy_if_devices"]()
+        self.assertEqual(
+            (cm.exception.kind, "p-1 on a-2" in str(cm.exception)), ("busy", True)
+        )
+
+    def test_a_standby_that_does_not_end_is_named_without_a_hang(self) -> None:
+        box = T.Box(self, device="a-1")
+        pool_standby(box, "a-2", "p-1", 10)
+        ns = self.solo(box, ends=False)
+        with self.assertRaises(Fail) as cm:
+            ns["busy_if_devices"](evict=True)
+        self.assertIn("p-1 on a-2", str(cm.exception))  # named, with its down
+        self.assertIn("'device': 'a-2'", str(cm.exception))
+        self.assertLessEqual(ns["_now"] - ns["_t0"], 25)  # bounded (fake clock)
+
+    def test_a_claim_at_the_lock_wins_and_the_solo_up_is_busy(self) -> None:
+        box = T.Box(self, device="a-1")
+        pool_standby(box, "a-2", "p-1", 10)
+        sup = box_ns(self, box, DEVICE="a-2", STATE=box.agent / "devices" / "a-2")
+        (box.agent / "devices" / "a-2").mkdir()
+        claim = os.open(
+            box.agent / "devices" / "a-2" / "standby-claim.lock", os.O_RDWR | os.O_CREAT
+        )
+        self.addCleanup(os.close, claim)
+        fcntl.flock(claim, fcntl.LOCK_EX)  # a claimant holds the claim lock
+        got: list[object] = []
+        ns = self.solo(box, ends=False)
+
+        def update(**kw: object) -> None:
+            box.put({**(box.read("a-2") or {}), **kw}, device="a-2")
+
+        def sleep(_s: float) -> None:  # the standby's supervisor tries to yield
+            rec = box.read("a-2") or {}
+            if sup["_pool_should_yield"](rec):
+                got.append(sup["_standby_expire"](rec, None, update))
+            if len(got) == 2 and not rec["standby"].get("claimed_at"):
+                sb = {**rec["standby"], "claimed_at": 30.0}
+                update(state="ready", standby=sb)  # the claim commits
+                fcntl.flock(claim, fcntl.LOCK_UN)
+            ns["_now"] += 1
+
+        ns["time"].sleep = sleep
+        with self.assertRaises(Fail) as cm:
+            ns["busy_if_devices"](evict=True)
+        self.assertIn("p-1 on a-2", str(cm.exception))
+        rec = box.read("a-2") or {}
+        self.assertEqual(got[:2], [None, None])  # the yield waited on the claim
+        self.assertEqual(
+            (rec["state"], "expired_at" in rec["standby"]), ("ready", False)
+        )
+        self.assertLess(ns["_now"] - ns["_t0"], 10)  # busy at once, no 20 s wait
+
+    def test_the_solo_up_asks_before_it_takes_the_host_lock(self) -> None:
+        src = (HERE.parent / "frostline_commands" / "up_effects.py").read_text()
+        self.assertLess(
+            src.index("host.busy_if_devices(evict=True)"),
+            src.index("os.open(host.LAUNCH_LOCK"),
+        )
+
+
+class AutoSlotBesideAStandby(unittest.TestCase):
+    """root 12-13: every `--device auto` slot live, one a free pool standby: it gives its slot back (the pool's discard), the up
+    takes it; a claimed standby is a real device: busy"""
+
+    def auto(self, box: T.Box) -> tuple[Record, SimpleNamespace]:
+        ns = box_ns(self, box, DEVICE=None)
+
+        def set_device(name: str) -> None:
+            ns["DEVICE"], ns["STATE"] = name, box.agent / "devices" / name
+
+        def lock(name: str) -> int | None:  # a live supervisor holds its slot
+            set_device(name)
+            if (box.read(name) or {}).get("id") in box.alive:
+                return None
+            fd = os.open(os.devnull, os.O_RDONLY)
+            self.addCleanup(os.close, fd)
+            return fd
+
+        ns.update(
+            _auto_names=lambda: ["d1", "d2"],
+            set_device=set_device,
+            _lock_device=lock,
+            read_session=lambda: box.read(ns["DEVICE"]),
+            clear_dead_session=lambda s: None,
+            _holder=lambda p, x: {"device": p},
+        )
+        return ns, SimpleNamespace(_locks=[])
+
+    def test_a_free_standby_gives_its_slot_to_auto(self) -> None:
+        box = T.Box(self, device="d1")
+        box.put({"id": "real", "state": "ready", "t_up": 5}, device="d1")
+        pool_standby(box, "d2", "p-1", 10)
+        ns, a = self.auto(box)
+        self.assertIsNotNone(ns["auto_slot"](a))
+        self.assertEqual((ns["DEVICE"], [x[1] for x in box.stops]), ("d2", ["p-1"]))
+
+    def test_a_claimed_standby_keeps_auto_busy(self) -> None:
+        box = T.Box(self, device="d1")
+        box.put({"id": "real", "state": "ready", "t_up": 5}, device="d1")
+        sb = {"pool": {"token": "t"}, "claimed_at": 20.0}
+        box.put({"id": "p-1", "state": "ready", "t_up": 10, "standby": sb}, device="d2")
+        ns, a = self.auto(box)
+        with self.assertRaises(Fail) as cm:
+            ns["auto_slot"](a)
+        self.assertEqual((cm.exception.kind, box.stops), ("busy", []))
+
+
 class P1TrustAndTimeZone(unittest.TestCase):
     def setUp(self) -> None:
         self.box = T.Box(self)

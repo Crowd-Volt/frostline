@@ -30,6 +30,7 @@ Both .tar and .tar.zst kits are supported. No Frostline code hosts or distribute
 ever created here, and the runtime is never copied into a tarball.
 """
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -103,16 +104,10 @@ def current_piece(fixture_pid=None):
                 continue
             try:
                 comm = (Path('/proc') / pid / 'comm').read_bytes().strip()
+                argv = [] if comm in names else (Path('/proc') / pid / 'cmdline').read_bytes().split(b'\0')
             except OSError:
                 continue
-            if comm in names:
-                out.append(int(pid))
-                continue
-            try:
-                argv = (Path('/proc') / pid / 'cmdline').read_bytes().split(b'\0')
-            except OSError:
-                continue
-            if b'_supervise' in argv and any(x.endswith(b'/frostline.py') for x in argv):
+            if comm in names or b'_supervise' in argv and any(x.endswith(b'/frostline.py') for x in argv):
                 out.append(int(pid))
     except OSError:
         pass
@@ -121,7 +116,13 @@ def current_piece(fixture_pid=None):
 
 def device_is_up(cfg, _processes=None):
     """refuse an update (and a rollback below the session store, root ruling 2) while anything could be torn down by it: a device
-    process is running. The standalone updater has no way to the core's session store; the processes are the ground truth (L4-0180)."""
+    process is running. The standalone updater has no way to the core's session store; the processes are the ground truth (L4-0180).
+    root 12-13: a free warm-pool standby (state `standby`; claimed is `ready`) is nobody's device: its `down --unclaimed` ends it first"""
+    if _processes is None and current_piece():
+        with contextlib.suppress(OSError):   # no installed front: nothing to ask
+            for r in _as_account(None, ['device', 'list'], False).get('devices') or []:
+                if r.get('state') == 'standby' and not r.get('internal') and r.get('device'):
+                    _as_account(None, ['--device', r['device'], 'down', '--unclaimed'], False)
     return bool(current_piece(_processes))
 
 

@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _HOME = tempfile.TemporaryDirectory()
@@ -210,8 +211,33 @@ class OthersCanWriteParity(unittest.TestCase):
             )
 
 
+def fake_front(
+    test: unittest.TestCase, rows: list[dict[str, str | bool]]
+) -> list[list[str]]:
+    """the installed front as the updater asks it (`device list`, `--device D down --unclaimed`): never the real one"""
+    calls: list[list[str]] = []
+
+    def answer(
+        _home: object, args: list[str], _interactive: bool, capture: bool = True
+    ) -> dict[str, object]:
+        calls.append(list(args))
+        return (
+            {"ok": True, "devices": rows}
+            if args[:2] == ["device", "list"]
+            else {"ok": True}
+        )
+
+    patch = unittest.mock.patch.object(FU, "_as_account", answer)
+    patch.start()
+    test.addCleanup(patch.stop)
+    return calls
+
+
 class RollbackRefusal(unittest.TestCase):
     """root ruling 2 (11-28): no rollback below the session store kit while a session is live"""
+
+    def setUp(self) -> None:
+        fake_front(self, [])
 
     MESSAGE = "A rollback below this kit needs every session down first: run `frostline down --all`, then roll back."
 
@@ -251,6 +277,29 @@ class DeviceUpRefusal(unittest.TestCase):
     def setUp(self):
         self.kit, _ = make_kit("4.32")
         self.root = Path(self.kit).parent / ".kits"
+        self.calls = fake_front(self, [])
+
+    def test_a_free_standby_is_stopped_and_does_not_refuse(self) -> None:
+        """root 12-13: a free warm-pool standby is nobody's device; a claimed one (`ready`) is not stopped"""
+        rows = [
+            {"device": "a-2", "state": "standby", "internal": False},
+            {"device": "a-3", "state": "ready", "internal": False},
+        ]
+        calls = fake_front(self, rows)
+        down = ["--device", "a-2", "down", "--unclaimed"]
+        patch = unittest.mock.patch.object(
+            FU, "current_piece", lambda fed=None: [] if down in calls else [4242]
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+        cfg = make_cfg(self.kit)
+        Path(cfg.state).mkdir(parents=True, exist_ok=True)
+        with self.assertRaises(FU.UpdateError) as e:  # the missing tarball is next
+            FU.cmd_update(self._args(), cfg)
+        self.assertNotIn("device is up", str(e.exception))
+        self.assertEqual(
+            calls, [["device", "list"], ["--device", "a-2", "down", "--unclaimed"]]
+        )
 
     def _args(self):
         return FU.argparse.Namespace(

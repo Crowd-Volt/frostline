@@ -468,53 +468,7 @@ def reserve_launch(
                 "only tool devices (exec-host) were up: this launch took a free device"
             )
     if host._DEV_ARG == "auto":  # lab 4 L4-0097: first free d1..d16
-        names, stuck = host._auto_names(), {}
-        for name in names:
-            lock_fd = host._lock_device(name)
-            if lock_fd is not None:
-                a._locks.append(lock_fd)
-                s = host.read_session()
-                if not (
-                    s
-                    and s.get("state") not in ("ended", "failed")
-                    and host.supervisor_alive(s)
-                ):
-                    try:  # a slot that cannot be cleaned does not stop the others
-                        host.clear_dead_session(s)
-                        break
-                    except host.Fail as e:
-                        if e.kind != "cleanup-failed":
-                            raise
-                        stuck[name] = e.message
-                os.close(a._locks.pop())
-                lock_fd = None
-        if lock_fd is None and stuck:
-            why = "; ".join(f"{n}: {stuck.get(n, 'in use')}" for n in names)
-            raise host.Fail(
-                "cleanup-failed",
-                f"No device could be started. {why}",
-                next=host._next_down({"device": next(iter(stuck)), "owner": None}),
-            )
-        if lock_fd is None:  # L4-0247 (was: 'no free device (d1..dN all live)')
-            held = [
-                dict(
-                    host._holder(p, x),
-                    **(
-                        {"pool": True}
-                        if x.get("standby")
-                        and not (x["standby"] or {}).get("claimed_at")
-                        else {}
-                    ),
-                )
-                for p, x in host.live_sessions()
-                if host._session_device(p) not in (None, host.BG_DEVICE)
-            ]  # lab 3 v198 (P3)
-            raise host.Fail(
-                "busy",
-                f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
-                holders=held,
-                next="frostline device list   (who holds which device)",
-            )
+        lock_fd = host.auto_slot(a)
     trace_stop = (
         host.readahead_start(a) if overlay_expected is None else None
     )  # lab 4 L4-0051/L4-0081: before seal verify (canon4.12 r7)
@@ -558,6 +512,8 @@ def reserve_launch(
     if lock_fd is None:
         if host.DEVICE:
             host.STATE.mkdir(parents=True, exist_ok=True)
+        else:  # the warm pool's free standbys yield to a solo launch (they hold the host lock shared)
+            host.busy_if_devices(evict=True)
         lock_fd = os.open(host.LAUNCH_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         try:
             host._launch_lock(lock_fd, fcntl.LOCK_EX)

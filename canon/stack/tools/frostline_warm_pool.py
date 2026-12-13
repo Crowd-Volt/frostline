@@ -1577,7 +1577,7 @@ def _pool_evict_for_capacity(fl: ModuleType, why: str) -> int:
     """a real up found the box full: ask the host's free pool standbys to yield and wait (up to 20 s) for room. Each standby's
     own supervisor ends it (_pool_should_yield: the oldest free pool standby first, one at a time); this launch never stops,
     names or learns another device's standby, and a member's own `up --standby` never yields (lab 3 v198, REVIEW-1266 P1-1).
-    Returns how many pool standbys went away while it waited."""
+    A solo up (root 12-13) waits for every free pool standby to end instead of for room. Returns how many pool standbys went away while it waited."""
 
     def free() -> set[str]:
         return {
@@ -1591,19 +1591,14 @@ def _pool_evict_for_capacity(fl: ModuleType, why: str) -> int:
         return 0
     deadline, asked = time.time() + 20, 0.0
     while time.time() < deadline:
-        if (
-            time.time() - asked >= 2.0
-        ):  # again while still full: the next oldest yields once the first is gone
+        if time.time() - asked >= 2.0:  # again: the next oldest yields next
             tmp = fl.AGENT_ROOT / "devices" / f".pool-reclaim.{os.getpid()}"
-            tmp.write_text(
-                json.dumps(
-                    {"t": time.time(), "device": fl.DEVICE, "why": "the box is full"}
-                )
-            )
+            req = {"t": time.time(), "device": fl.DEVICE, "why": "the box is full"}
+            tmp.write_text(json.dumps(req))
             os.replace(tmp, fl._pool_reclaim_path())
             asked = time.time()
         time.sleep(0.2)
-        if fl._room_why() is None:
+        if not (free() if fl.DEVICE is None else fl._room_why()):
             break
     return len(before - free())
 

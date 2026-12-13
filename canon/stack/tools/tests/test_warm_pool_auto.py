@@ -73,6 +73,9 @@ NAMES = {
     "_pool_default",  # root 12-13
     "_pool_slot_why",
     "_room_why",
+    "_free_standby",  # root 12-13: a solo up beside free standbys
+    "busy_if_devices",
+    "auto_slot",
 }
 CONSTS = {
     "STANDBY_BOOTING",

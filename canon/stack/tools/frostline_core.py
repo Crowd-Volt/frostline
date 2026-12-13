@@ -3050,8 +3050,52 @@ def _proc_launch(pid):
     return None, None
 
 
-def busy_if_devices():
-    """L4-0247: a solo launch refused because device sessions are live: list them and point at --device auto"""
+def auto_slot(a):
+    """lab 4 L4-0097: `--device auto` takes the first free d1..dN: its LAUNCH.lock fd (in a._locks), a dead session cleared. Every
+    slot live (root 12-13): the oldest free pool standby among them gives its slot back first (the pool's own discard, bounded)"""
+    names, stuck = _auto_names(), {}
+
+    def take(name):
+        if (fd := _lock_device(name)) is not None:
+            a._locks.append(fd)
+            s = read_session()
+            if not (s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s)):
+                try:   # a slot that cannot be cleaned does not stop the others
+                    return clear_dead_session(s) or fd
+                except Fail as e:
+                    if e.kind != 'cleanup-failed':
+                        raise
+                    stuck[name] = e.message
+            os.close(a._locks.pop())
+
+    if (fd := next((fd for n in names if (fd := take(n)) is not None), None)) is not None:
+        return fd
+    if stuck:
+        raise Fail('cleanup-failed', 'No device could be started. ' + '; '.join('%s: %s' % (n, stuck.get(n, 'in use')) for n in names),
+                   next=_next_down({'device': next(iter(stuck)), 'owner': None}))
+    live = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+    if pool := sorted((x.get('t_up') or 0, d, x) for p, x in live if (d := _session_device(p)) in names and _free_standby(x) and x['standby'].get('pool')):
+        set_device(pool[0][1])
+        _pool_discard(pool[0][2], 'every device slot is in use', timeout=20.0)
+        if (fd := take(pool[0][1])) is not None:
+            return fd
+    raise Fail('busy', 'All %d devices are in use. End one you no longer need (`frostline --device dN down`), then try again.' % DEVICE_MAX,
+               holders=[dict(_holder(p, x), **({'pool': True} if _free_standby(x) else {})) for p, x in live],   # lab 3 v198 (P3)
+               next='frostline device list   (who holds which device)')
+
+
+def _free_standby(x):   # lab 3 v197: an unclaimed standby (a pool one is the host's: it yields to a real up)
+    return bool(x.get('standby')) and not (x['standby'] or {}).get('claimed_at')
+
+
+def busy_if_devices(evict=False):
+    """L4-0247: a solo launch refused because device sessions are live: list them and point at --device auto. EVICT (root 12-13: a
+    solo up before the host lock): when only free pool standbys are up they yield first (their own supervisors end them, bounded)"""
+    if evict:
+        devs = [x for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+        if not devs or not all(_free_standby(x) and x['standby'].get('pool') for x in devs):
+            return   # none, or a real device: the host lock and preflight refuse as before
+        _pool_evict_for_capacity('a solo launch needs the whole box')
     devs = [_holder(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')
@@ -3225,7 +3269,7 @@ def _holders():
         row['up_for_min'] = round((time.time() - x.get('t_up', time.time())) / 60, 1)
         if x.get('exec_host'):
             row['exec_host'] = True
-        if x.get('standby') and not (x['standby'] or {}).get('claimed_at'):
+        if _free_standby(x):
             row['pool'] = True   # lab 3 v197: a free standby: the host's memory, evicted before a real up is refused
         row.update({'mem_gb': round(_unit_gb(x), 2)} if x.get('state') in BOOTING_STATES else {})   # what it holds so far
         out.append(row)
