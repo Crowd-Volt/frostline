@@ -338,3 +338,50 @@ func TestPinnedRulesNameFlagsTheGrammarHas(t *testing.T) {
 		}
 	}
 }
+
+// A launch that carries an app installs it, so it needs install; a launch of an installed app by name, and a flow test that
+// uploads its flows folder, stay drive verbs.
+func TestPolicyUploadedAppNeedsInstall(t *testing.T) {
+	p := testPolicy(t)
+	upload := []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}
+	grants := map[string]https.Grant{
+		"drive":          {Name: "a", Scopes: []https.Scope{ScopeDrive}},
+		"drive pinned":   {Name: "a", Scopes: []https.Scope{ScopeDrive}, Devices: []wire.DeviceID{"alice-2"}},
+		"install":        {Name: "a", Scopes: []https.Scope{ScopeDrive, ScopeInstall}},
+		"install pinned": {Name: "a", Scopes: []https.Scope{ScopeDrive, ScopeInstall}, Devices: []wire.DeviceID{"alice-2"}},
+		"admin":          {Name: "a", Scopes: []https.Scope{ScopeAdmin}},
+	}
+	admit := func(name string, argv []string, fds []wire.FDSpec) error {
+		c := realArgs(t, argv...)
+		c.FDs = fds
+		if len(grants[name].Devices) > 0 {
+			c.Device = grants[name].Devices[0]
+		}
+		return p.Admit(context.Background(), grants[name], c)
+	}
+	for _, argv := range [][]string{{"up", "/home/alice/Uploaded.app"}, {"up", "--app", "/home/alice/Uploaded.app"}, {"relaunch", "--app", "/home/alice/Uploaded.app"}} {
+		for _, name := range []string{"drive", "drive pinned"} {
+			err := admit(name, argv, upload)
+			if !errors.Is(err, https.ErrScope) || !strings.Contains(err.Error(), "requires install permission") {
+				t.Errorf("%v with %s and an upload: %v, want a scope refusal naming install", argv, name, err)
+			}
+		}
+		for _, name := range []string{"install", "install pinned", "admin"} {
+			if err := admit(name, argv, upload); err != nil {
+				t.Errorf("%v with %s and an upload: %v", argv, name, err)
+			}
+		}
+		if err := admit("drive", argv, nil); err != nil {
+			t.Errorf("%v by name with drive: %v", argv, err)
+		}
+		if err := admit("drive pinned", argv, nil); err != nil {
+			t.Errorf("%v by name with a pinned drive token: %v", argv, err)
+		}
+	}
+	flows := []wire.FDSpec{{Name: "flows", Kind: wire.FDInDir}}
+	for _, name := range []string{"drive", "drive pinned"} {
+		if err := admit(name, []string{"test", "flow", "/tmp/flows"}, flows); err != nil {
+			t.Errorf("test flow with an uploaded folder and %s: %v", name, err)
+		}
+	}
+}

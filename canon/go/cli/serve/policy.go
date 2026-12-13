@@ -108,6 +108,11 @@ func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) er
 	if !admin && !slices.ContainsFunc(need, func(s https.Scope) bool { return slices.Contains(held, s) }) {
 		return fmt.Errorf("%w: %s requires %s permission", https.ErrScope, verb, strings.Join(scopeNames(need), " or "))
 	}
+	// A launch that carries its app (a file slot on the call) installs it first, as `app add` does, so it needs the install
+	// scope too; a launch by an installed app's name carries no slot and stays a drive verb.
+	if (verb == "up" || verb == "relaunch") && len(call.FDs) > 0 && !admin && !slices.Contains(held, ScopeInstall) {
+		return fmt.Errorf("%w: %s with an uploaded app requires install permission", https.ErrScope, verb)
+	}
 	if err := p.pinnedAdmit(verb, call, pinned, admin); err != nil {
 		return err
 	}
