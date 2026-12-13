@@ -321,6 +321,9 @@ func TestAnOverdueCallWedgesItsDeviceUntilItEnds(t *testing.T) {
 	c := dcall(Exclusive, 1000, true)
 	c.Deadline = clock.Now().Add(time.Minute)
 	stuck := mustAdmit(t, d, "d1", c)
+	// The caller hears Started before the loop arms the watchdog, and a timer armed after an Advance counts from the new time:
+	// settled is a round trip through the loop, so the watchdog is armed once it returns.
+	settled(t, d, func(v device.View) bool { return len(v.Running) == 1 })
 	clock.Advance(time.Minute + WatchdogGrace - time.Millisecond)
 	if v := d.inspect("d1"); v.Phase != "reachable" {
 		t.Fatal("wedged before its time")
