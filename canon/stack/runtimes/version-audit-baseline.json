@@ -29,6 +29,12 @@
     "digest": "aef2c4122d8e85b80584b6ae29b8f7635894d443af0a4925d905652006c71600"
    }
   },
+  "canon/stack/kit/derive_inputs.py": {
+   "version": {
+    "count": 3,
+    "digest": "b7a5dae7c2ff9c6160af94f3856c7395b74dc8073a7f33e9e3da60550f02eb8d"
+   }
+  },
   "canon/stack/kit/install.sh": {
    "offset": {
     "count": 2,
@@ -97,12 +103,6 @@
    "version": {
     "count": 4,
     "digest": "4fdd94878cc58f17abb2db2059838f8ad21150918a3f780c3aefe000f3c9aba2"
-   }
-  },
-  "canon/stack/tools/frostline_client_main.py": {
-   "offset": {
-    "count": 1,
-    "digest": "97487751e89f5c54016c1a5c99ee0e85edbaad3fb663ddec3d6fd8d838239771"
    }
   },
   "canon/stack/tools/frostline_core.py": {
