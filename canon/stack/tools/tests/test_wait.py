@@ -163,7 +163,7 @@ class Cache(unittest.TestCase):
                 RECIPE=recipe,
                 _cache_tools_problem=lambda: None,
                 _bg_record=lambda: {"state": "done"},
-                stored_sessions=lambda: {},
+                stored_sessions=lambda *_: {},
                 _launch_caches=lambda r: {"dyld_cache": {"state": "not-admitted"}},
                 own_app_run=lambda s: None,
             ):

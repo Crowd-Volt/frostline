@@ -157,7 +157,7 @@ class StepWorkers(unittest.TestCase):
                 INSTALLED=True,
                 DEVICE=None,
                 read_session=lambda: None,
-                stored_sessions=lambda: {},
+                stored_sessions=lambda *_: {},
             ),
             mock.patch.object(F, "_bg_build_cpus", return_value=[0]),
             self.probe_popen(F),

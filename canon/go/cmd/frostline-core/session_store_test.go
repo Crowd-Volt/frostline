@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -229,6 +231,28 @@ func TestSessionListPagesFitOneFrame(t *testing.T) {
 	}
 	if len(seen) != records || pages < 3 {
 		t.Fatalf("%d records in %d pages", len(seen), pages)
+	}
+}
+
+// A box keeps a record per device name it ever used: a live list leaves out the ended and failed ones, so an `up` that asks
+// for the live sessions pays for those alone (lab 5: 1,001 ended records, 0.2 s a list, about 7 lists in every `up`).
+func TestSessionLiveListLeavesOutEndedRecords(t *testing.T) {
+	store := testOwners(t)
+	h := sessionHandler(store, t.TempDir())
+	for i, state := range []string{"ended", "failed", "booting", "ready", "ended", "stopping"} {
+		seedSession(t, store, fmt.Sprintf("d-%d", i), []byte(fmt.Sprintf(`{"id":"s%d","state":%q}`, i, state)))
+	}
+	listed := func(action string) []string {
+		_, res := sessionCall(t, h, serviceUser, jsonArg(t, map[string]string{"action": action}))
+		var page map[string]json.RawMessage
+		must(t, json.Unmarshal(res["sessions"], &page))
+		return slices.Sorted(maps.Keys(page))
+	}
+	if got := listed("live"); !slices.Equal(got, []string{"d-2", "d-3", "d-5"}) {
+		t.Fatalf("live list: %v", got)
+	}
+	if got := listed("list"); len(got) != 6 {
+		t.Fatalf("a full list lost records: %v", got)
 	}
 }
 

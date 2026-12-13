@@ -93,7 +93,7 @@ class LatePrefix(unittest.TestCase):
                 mock.patch.object(
                     core,
                     "stored_sessions",
-                    side_effect=lambda: {"@solo": dict(session)},
+                    side_effect=lambda *_: {"@solo": dict(session)},
                 ),
                 mock.patch.object(core, "supervisor_alive", return_value=True),
                 mock.patch.object(shutdown, "wait_for_launch_stop", side_effect=wait),

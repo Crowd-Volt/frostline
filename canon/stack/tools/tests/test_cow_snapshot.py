@@ -518,7 +518,7 @@ class SnapshotCommand(unittest.TestCase):
         runs = F.APP_DATA.parent / 'runs'
         runs.mkdir(parents=True, exist_ok=True)
         with (mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', F.APP_DATA.parent),
-              mock.patch.object(F, 'stored_sessions', lambda: {})):
+              mock.patch.object(F, 'stored_sessions', lambda *_: {})):
             dry = run_gc(F.parser().parse_args(['gc', '--dry-run']))
             self.assertEqual([r['name'] for r in dry['snapshots']['stale']], ['old-login'])
             self.assertIn('--snapshots', dry['snapshots']['next'])

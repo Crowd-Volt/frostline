@@ -390,6 +390,16 @@ class CoreCall(unittest.TestCase):
                     (code, code is None),
                 )
 
+    def test_the_live_callers_ask_the_store_for_live_records_only(self) -> None:
+        # lab 5: 1,001 ended records, 0.2 s a full list, about 7 lists in every `up`: the store leaves them out
+        replies = [{"sessions": {"a": {"id": "1", "state": "ready"}}, "next": "t1"}, {"sessions": {}}]
+        with mock.patch.object(SSF.U, "core_call", side_effect=replies * 3) as call, \
+                mock.patch.object(F, "supervisor_alive", return_value=True), mock.patch.object(F, "_boot_id", return_value=None):
+            self.assertEqual([k for k, _ in F.live_sessions()], ["a"])
+            self.assertEqual([k for k, _ in F._sessions_reserving()], ["a"])
+            self.assertTrue(F._bg_fg_live())
+        self.assertEqual([c.args[1]["action"] for c in call.call_args_list], ["live", "list"] * 3)
+
     def test_a_list_starts_over_when_its_snapshot_is_gone(self) -> None:
         replies = [
             {"sessions": {"a": {"id": "1"}}, "next": "t1"},

@@ -114,7 +114,7 @@ class Orphans(unittest.TestCase):
         runs.mkdir()
         p = F.parser()
         with mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', self.t), \
-                mock.patch.object(F, 'stored_sessions', lambda: {}):
+                mock.patch.object(F, 'stored_sessions', lambda *_: {}):
             o = run_gc(p.parse_args(['gc']))
             self.assertEqual((o['native_raw']['count'], o['dry_run']), (1, True))
             self.assertIn('frostline gc --yes', o['next'])

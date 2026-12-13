@@ -129,7 +129,7 @@ class Remove(Box):
         p = F.parser()
         sess = {'@solo': {'run': str(self.runs / 'agent-live'), 'app_run': str(self.lr / '20261117T000000Z-bbbb')}}
         with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
-                mock.patch.object(F, 'stored_sessions', lambda: sess):
+                mock.patch.object(F, 'stored_sessions', lambda *_: sess):
             o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
             self.assertTrue((self.runs / 'agent-old1').is_dir())

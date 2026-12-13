@@ -126,7 +126,7 @@ func TestAnArgumentNamingTheSoloSessionIsChecked(t *testing.T) {
 	// Only _session's get, put and merge name a device by that argument: its other actions use it for a run, a count or a cursor,
 	// and keep the check of the call's device, here the session started without --device.
 	for _, args := range []string{`{"action":"run-recent","device":"5"}`, `{"action":"run-get","device":"run-solo"}`,
-		`{"action":"boot-get","device":"run-solo"}`, `{"action":"list","device":"cursor1"}`, `{"action":"app-list","device":"a-sessa"}`} {
+		`{"action":"boot-get","device":"run-solo"}`, `{"action":"list","device":"cursor1"}`, `{"action":"live"}`, `{"action":"app-list","device":"a-sessa"}`} {
 		if refused, ran, text := soloSend(t, g, "_session", args, "", sessionA, true); !refused || ran {
 			t.Errorf("_session %s naming no device reached the solo session: refused %v ran %v: %s", args, refused, ran, text)
 		}

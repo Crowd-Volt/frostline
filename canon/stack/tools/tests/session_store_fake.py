@@ -164,8 +164,13 @@ class FakeSessions:
             )
             self.rev[device] += 1
             return {"wrote": True, "rev": self.rev[device]}
-        if action == "list":
-            return {"sessions": copy.deepcopy(self.docs)}
+        if action in ("list", "live"):
+            keep = {
+                k: d
+                for k, d in self.docs.items()
+                if action == "list" or d.get("state") not in ("ended", "failed")
+            }
+            return {"sessions": copy.deepcopy(keep)}
         if action == "boot-put":
             self.boots[device] = arg["doc"]
             return {"wrote": True}

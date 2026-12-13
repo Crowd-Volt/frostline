@@ -40,7 +40,7 @@ class CacheFailure(unittest.TestCase):
         patches = mock.patch.multiple(
             F, R=root, AGENT_ROOT=root, BG_RECORD=root / 'bgcache.json', BG_WANT=root / 'bgcache.want',
             BG_STARTING=root / 'bgcache.starting', BG_HOLDER=root / 'bgcache.holder', BG_LOCK=root / 'bgcache.lock',
-            INSTALLED=True, DEVICE=None, read_session=lambda: None, stored_sessions=lambda: {},
+            INSTALLED=True, DEVICE=None, read_session=lambda: None, stored_sessions=lambda *_: {},
             BG_RETRY_PAUSE_S=0.05,   # a refused launch is looked at again at once here
         )
         patches.start()

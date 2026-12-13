@@ -69,7 +69,7 @@ type Session struct {
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
 
-var errSessionUsage = errors.New("usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]")
+var errSessionUsage = errors.New("usage: _session get|put|merge|list|live DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]")
 
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
@@ -84,6 +84,7 @@ func (h *Session) Native() service.Native {
 //	_session merge DEVICE --doc D --fields F [--expect E]  → {"wrote": bool, "rev": N}   compare-and-set merge
 //	_session list [CURSOR]               → {"sessions": {DEVICE: doc}, "next": CURSOR?} one reply-sized page of one
 //	                                       snapshot, or {"expired": true}: the snapshot is gone, list again
+//	_session live                        → the same, without the records whose state is ended or failed (later pages: list CURSOR)
 //	_session boot-put RUN --doc D        → {"wrote": true}
 //	_session boot-get RUN                → {"doc": {...}|null}
 //	_session run-get RUN                 → {"doc": {...}|null}          the run's own copy of its session record
@@ -190,8 +191,8 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 			return nil, err
 		}
 		return map[string]any{"wrote": wrote, "rev": rev}, nil
-	case "list":
-		return h.list(ctx, key)
+	case "list", "live":
+		return h.list(ctx, key, action == "live")
 	case "boot-put":
 		if err := store.PutBoot(ctx, key, doc); err != nil {
 			return nil, err
@@ -297,6 +298,14 @@ func runOf(doc []byte) (string, error) {
 // jsonObject decodes data into v and reports whether it decoded.
 func jsonObject(data []byte, v any) bool { return json.Unmarshal(data, v) == nil }
 
+// over says a stored record's session is over: its state is ended or failed.
+func over(doc []byte) bool {
+	var d struct {
+		State string `json:"state"`
+	}
+	return jsonObject(doc, &d) && (d.State == "ended" || d.State == "failed")
+}
+
 // listPageBytes bounds the records of one list reply, under the wire's frame cap: a long-lived box keeps hundreds.
 const listPageBytes = wire.MaxFrame * 3 / 4
 
@@ -314,12 +323,17 @@ type pendingList struct {
 }
 
 // list answers one page. The first call reads every record in one query, and the later pages come from that read, so a
-// device that starts or a record that changes between two pages is never missed, doubled or mixed in.
-func (h *Session) list(ctx context.Context, cursor string) (any, error) {
+// device that starts or a record that changes between two pages is never missed, doubled or mixed in. A live list leaves out
+// the records whose state is ended or failed: a box keeps one per device name it ever used (lab 5: 1,001 records, 4.25 MB,
+// 0.2 s a list, about 7 lists in every `up`), and most callers drop them at once.
+func (h *Session) list(ctx context.Context, cursor string, live bool) (any, error) {
 	if cursor == "" {
 		all, err := h.Store.Sessions(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if live {
+			maps.DeleteFunc(all, func(_ string, doc json.RawMessage) bool { return over(doc) })
 		}
 		return h.page(&pendingList{at: time.Now(), rest: all, keys: slices.Sorted(maps.Keys(all))})
 	}

@@ -119,7 +119,7 @@ class Readiness(unittest.TestCase):
             INSTALLED=True,
             DEVICE=None,
             read_session=lambda: None,
-            stored_sessions=lambda: {},
+            stored_sessions=lambda *_: {},
             CFG=SimpleNamespace(home=self.home, protected=root / "protected"),
         )
         patches.start()

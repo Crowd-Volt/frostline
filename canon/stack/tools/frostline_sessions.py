@@ -252,10 +252,10 @@ def merge(
     return bool(got.get("wrote"))
 
 
-def list_all() -> dict[str, dict[str, Any]]:
+def list_all(live: bool = False) -> dict[str, dict[str, Any]]:
     for _ in range(3):  # reply-sized pages of one snapshot; the core may let it go
         out: dict[str, dict[str, Any]] = {}
-        got = _call("list")
+        got = _call("live" if live else "list")  # live: no ended or failed one
         while not got.get("expired"):
             out.update(got.get("sessions") or {})
             if "next" not in got:

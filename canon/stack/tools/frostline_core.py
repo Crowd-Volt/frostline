@@ -2367,16 +2367,15 @@ def _bg_hold_end(rec):
 
 def _bg_fg_live():
     """canon4.16: True while a foreground session (solo, or a device other than bgcache) is booting or running"""
-    return any(k != BG_DEVICE and s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
-               for k, s in stored_sessions().items())
+    return any(k != BG_DEVICE and supervisor_alive(s) for k, s in stored_sessions(True).items())
 
 
 def _bg_fg_booting():
     """canon4.37.9 (setup 4c): True while a foreground session (solo, or a device other than the two internal ones) is before its
     first screen: its record is written, it is not ready yet, and its supervisor is alive (or not started yet and under 10 min old)"""
     now = time.time()
-    for k, s in stored_sessions().items():
-        if k in (BG_DEVICE, 'bgls') or s.get('state') in ('ready', 'stopping', 'ended', 'failed'):
+    for k, s in stored_sessions(True).items():
+        if k in (BG_DEVICE, 'bgls') or s.get('state') in ('ready', 'stopping'):
             continue
         if supervisor_alive(s) or (not s.get('supervisor_pid') and now - (s.get('t_up') or 0) < 600):
             return True
@@ -2968,13 +2967,13 @@ def _lock_device(name):
         return None
 
 
-def stored_sessions():
-    """lab 4 L4-0097: every stored session record by device key (SS.SOLO for the solo session)"""
-    return SS.list_all()
+def stored_sessions(live=False):
+    """lab 4 L4-0097: every stored session record by device key (SS.SOLO for the solo session); LIVE: no ended or failed one"""
+    return SS.list_all(live)
 
 
 def live_sessions():
-    return [(k, s) for k, s in stored_sessions().items() if s.get('state') not in ('ended', 'failed') and supervisor_alive(s)]
+    return [(k, s) for k, s in stored_sessions(True).items() if supervisor_alive(s)]
 
 
 def _session_touched(s):
@@ -3724,9 +3723,7 @@ def _sessions_reserving():
     """lab 4 L4-0099: sessions whose CPU budget counts: live ones, and ones written in the last 10 min whose supervisor has
     not started yet (a concurrent `up` between allocation and the supervisor start)"""
     out = []
-    for k, s in stored_sessions().items():
-        if s.get('state') in ('ended', 'failed'):
-            continue
+    for k, s in stored_sessions(True).items():
         if s.get('boot_id') and _boot_id() and s['boot_id'] != _boot_id():
             continue
         if supervisor_alive(s) or (not s.get('supervisor_pid') and time.time() - s.get('t_up', 0) < 600):
@@ -14479,9 +14476,8 @@ LS_WAIT_S = 420   # canon4.20 goal 4: the longest an `up` waits for a live Launc
 
 def _ls_prep_live():
     """canon4.20 goal 4: the live LaunchServices prep launch (a session named lsprep-* on the background devices), or None"""
-    for x in stored_sessions().values():
-        if (x.get('device') in (BG_DEVICE, LS_DEVICE) and str(x.get('id', '')).startswith('lsprep-') and
-                x.get('state') not in ('ended', 'failed') and supervisor_alive(x)):
+    for x in stored_sessions(True).values():
+        if x.get('device') in (BG_DEVICE, LS_DEVICE) and str(x.get('id', '')).startswith('lsprep-') and supervisor_alive(x):
             return x
     return None
 
