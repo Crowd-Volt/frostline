@@ -2,9 +2,8 @@
 # Frostline kit build (canon4.12): a reproducible linux-arm64 kit from the canon trees and pinned inputs.
 #
 #   build.sh --out DIR [--zstd] [--include-ipsw] [--check-reproducible] [--canon /run/ios-linux-lab-1000/frostline-canon3]
-#   build.sh --record-prebuilt APP.app [--cli PATH] [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
-#                                                     (on a build host with /opt/frostline-toolchain (toolchain.py), through
-#                                                      the installed command (--cli, default /usr/local/bin/frostline): record the prebuilt store for
+#   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
+#                                                     (on a host with the toolchain + SDK: record the prebuilt store for
 #                                                      every variant in kit/variants.txt, one pbrec launch each; lab 3 0232:
 #                                                      each --record-xct is one `frostline test xctest --variant pbrec` launch, the
 #                                                      xct.logic / xct.hosted entries of variants.txt; canon's inputs:
@@ -24,8 +23,8 @@
 # install.sh next to it. --zstd writes .tar.zst and its checksum instead. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
 # --check-reproducible builds twice from scratch and compares the tar digests.
 set -euo pipefail
-OUT=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; BOOTSTRAP=0; RECAPP=""; RECXCT=(); RECUI=(); CLI=/usr/local/bin/frostline
-export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-$HOME/.local/state/frostline/tmp/frostline-prebuilt-record}"
+OUT=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; BOOTSTRAP=0; RECAPP=""; RECXCT=(); RECUI=()
+export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-/run/ios-linux-lab-1000/tmp/frostline-prebuilt-record-c412b}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift ;;
@@ -34,7 +33,7 @@ while [ $# -gt 0 ]; do
     --canon) CANON="$2"; shift ;;
     --check-reproducible) TWICE=1 ;;
     --record-prebuilt) RECAPP="$2"; shift ;;
-    --cli) CLI="$2"; shift ;;   # the installed command the recording launches through
+    --record) FROSTLINE_PREBUILT_RECORD="$2"; shift ;;
     --record-ui) RECUI+=("$2"); shift ;;   # C150: record the actual UI launch configuration
     --bootstrap) BOOTSTRAP=1; KIT_FLAGS+=(--bootstrap) ;;   # a kit with no recorded launches: the canary build installs it as the core its own recording runs against, and never ships it
     --record-xct) RECXCT+=("$2"); shift ;;   # lab 3 0232
@@ -45,28 +44,37 @@ while [ $# -gt 0 ]; do
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per documented variant
-  # The recording goes through the installed command, as the account, like every other launch: the kit it records with (the
-  # canary build installs a bootstrap kit from this tree) runs each tool step with the build host's compiler lane, which a device
-  # namespace sees at /opt/frostline-toolchain (toolchain.py), and keeps it in the account's record folder
-  # (FROSTLINE_PREBUILT_RECORD's default). The installed core stops what it started.
-  F() {
-    env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u FROSTLINE_CALLER -u FROSTLINE_STATE -u FROSTLINE_HOME \
-      OS_ACTIVITY_MODE=disable FROSTLINE_OUTPUT=json "$CLI" "$@" < /dev/null
+  F="python3 -B $CANON/stack/tools/frostline.py"
+  # `test` is the Go core's, and the installed core runs it as the box service (its user manager is stopped while the build records,
+  # canary 11-30 r12: "systemd-run --user failed"). A recording runs from this tree as this user, so it runs the core's own XCTest
+  # step the way the core does (FROSTLINE_CORE_STEP=1): same arguments, same recording environment, same launch route as `up` above.
+  rec_test() {   # rec_test PRODUCTS-DIR ARG...: the step takes the core's words (action first) and the one .xctestrun it would have found (the Go verb resolves it)
+    local d=$1 f; local -a xr=(); shift
+    for f in "$d"/*.xctestrun; do [ -e "$f" ] || continue; case ${f##*/} in ._*) ;; *) xr+=("--xctestrun=$f") ;; esac; done
+    [ "${#xr[@]}" = 1 ] || { echo "recording: $d must hold exactly one .xctestrun"; return 2; }
+    FROSTLINE_CORE_STEP=1 $F _test-step run --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' xctest "$d" "${xr[@]}" "$@")"
   }
-  rec_down() { F down --all --wait; }
+  # a recording's launch runs from this tree as this user, so the tree stops it itself (the box service's `down` cannot reach it)
+  lab_down() { bash "$CANON/stack/tools/lab_down.sh" < /dev/null; }
+  # with the tree's prebuilt core (lab_core.sh): a tree that cannot stop its launches records nothing
+  lab_core=$(bash "$CANON/stack/tools/lab_core.sh" check "$CANON" 2>&1) || {
+    echo "RECORDING REFUSED: the tree cannot stop its own launches ($lab_core): build its core where Go is" \
+      "(bash stack/tools/lab_core.sh build $CANON) and ship $CANON/lab-core with the tree"
+    exit 3
+  }
   # A recording launch is a way to make the build compile and record its launch configuration, not a check of the app: the app of a
   # variant can die on a race of the runtime (canary 12-01 r16: Ice Cubes, `diagverbs`, SIGSEGV in libdispatch's worker thread 10 s
   # after its first screen, one launch in some forty) after the entries were compiled. A launch that fails is stopped and made again,
   # up to REC_TRIES times, and each failure is said in the log; a launch that fails every time still fails the build.
   REC_TRIES=${FROSTLINE_REC_TRIES:-3}
-  rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (a `down` in between), its last status when out of tries
+  rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (the tree's stop in between), its last status when out of tries
     local what=$1 n=1 rc stop said; shift
     while :; do
       rc=0; "$@" || rc=$?
-      stop=0; said=$(rec_down) || stop=$?
+      stop=0; said=$(lab_down) || stop=$?
       printf '%s\n' "$said" | cut -c1-200
       # a stop that failed may leave the launch up beside the next one: the recording ends there
-      [ "$stop" = 0 ] || { echo "RECORDING STOP FAILED $what: down exited $stop, its launch may still be up"; return 1; }
+      [ "$stop" = 0 ] || { echo "RECORDING STOP FAILED $what: the tree's stop exited $stop, its launch may still be up"; return 1; }
       [ "$rc" != 0 ] || return 0
       echo "RECORDING FLAKE $what: attempt $n of $REC_TRIES failed (status $rc)"
       [ "$n" -lt "$REC_TRIES" ] || return "$rc"
@@ -74,7 +82,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     done
   }
   rec_up() {   # rec_up VARIANT-ID TARGET: one `up` of a variant; every attempt has its own session name
-    F up --ephemeral --name "kitrec-${1//_/-}-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$2" | cut -c1-120
+    $F up --ephemeral --name "kitrec-${1//_/-}-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$2" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
   }
   grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
     case "$v" in xct.*) continue ;; esac   # lab 3 0232: recorded by --record-xct below
@@ -82,7 +90,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     rec_try "variant $v" rec_up "$v" "$t"
   done
   rec_xct() {   # rec_xct PRODUCTS-DIR [TARGET]
-    F test xctest "$1" ${2:+--target "$2"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 | cut -c1-160
+    rec_test "$1" ${2:+--target "$2"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
   }
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
   # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test xctest` at observer-link
@@ -93,8 +101,8 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   done
   rec_ui() {   # rec_ui PRODUCTS-DIR [TARGET]
     FROSTLINE_UITEST_TARGET_JOB=1 FROSTLINE_UITEST_APP_SCENE=1 FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1 \
-      F test xctest "$1" ${2:+--target "$2"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
-        --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 | cut -c1-160
+      rec_test "$1" ${2:+--target "$2"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
+        --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160
   }
   for x in ${RECUI[@]+"${RECUI[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
