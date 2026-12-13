@@ -151,10 +151,16 @@ class Fixture:
                 if name == "icu"
                 else "System/Library/Fonts/A.ttc"
             )
-            receipt = {
-                "kind": "t",
-                "resources": [{"relative": src, "sha256": self.by_path[src]}],
-            }
+            rows = [{"relative": src, "sha256": self.by_path[src]}]
+            if name.startswith("additions"):
+                rows.append(
+                    {
+                        "relative": "usr/lib/libFrostlineX.dylib",
+                        "sha256": sha(self.lib),
+                        "size": len(self.lib),
+                    }
+                )
+            receipt = {"kind": "t", "resources": rows}
             rtext = (json.dumps(receipt, indent=1, sort_keys=True) + "\n").encode()
             entries = [
                 {"p": "bundle", "m": 0o755, "t_ns": T_NS, "k": "d"},
@@ -532,6 +538,161 @@ class ThePinnedPackages(unittest.TestCase):
                 DI.deb_member(cache, pkg, "usr/lib/aarch64-linux-gnu/libx.so.1"),
                 b"the library",
             )
+
+
+def ours_build(
+    folder: Path, files: dict[str, bytes], layer_stamp: object = False
+) -> Path:
+    """build_ours.py's out folder: the files and a build-ours.json that names them."""
+    folder.mkdir(parents=True)
+    outputs = {}
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+        outputs[name] = {"sha256": sha(data), "size": len(data)}
+    (folder / "build-ours.json").write_text(
+        json.dumps(
+            {
+                "format": DI.OURS_BUILD_FORMAT,
+                "outputs": outputs,
+                "layer_stamp": layer_stamp,
+            }
+        )
+    )
+    return folder
+
+
+class OurDylibs(unittest.TestCase):
+    """--ours: a build of this tree's dylibs enters the trees only when it equals the pins, unless --ours-not-release says
+    otherwise, and derive.json says which."""
+
+    TREE = "resources/usr/lib/libFrostlineX.dylib"
+
+    def setUp(self) -> None:
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.f = Fixture(self.top)
+
+    def tree_file(self, out: Path, rel: str) -> bytes:
+        return (out / DI.TREES["additions"] / "files" / rel).read_bytes()
+
+    def test_without_ours_the_pins_are_used_and_the_record_says_pinned(self) -> None:
+        top = self.f.derive()
+        self.assertEqual(top["ours"]["source"], DI.PINNED)
+        self.assertEqual(top["ours"]["files"][self.TREE]["from"], "pinned")
+
+    def test_a_build_equal_to_the_pins_is_taken_and_recorded_as_built(self) -> None:
+        b = ours_build(self.top / "b", {"libFrostlineX.dylib": self.f.lib})
+        top = self.f.derive(ours=b)
+        self.assertEqual(top["ours"]["source"], DI.BUILT_EQUAL)
+        self.assertEqual(
+            top["ours"]["files"][self.TREE],
+            {"sha256": sha(self.f.lib), "pin": sha(self.f.lib), "from": "built"},
+        )
+        self.assertEqual(self.tree_file(self.top / "out", self.TREE), self.f.lib)
+        self.assertEqual(
+            self.tree_file(self.top / "out", "receipt.json"),
+            self.f.expected["additions"],
+        )
+        on_disk = json.loads((self.top / "out/derive.json").read_text())
+        self.assertEqual(
+            on_disk["ours"]["build_record_sha256"],
+            sha((b / "build-ours.json").read_bytes()),
+        )
+
+    def test_a_build_that_differs_from_a_pin_is_refused_by_default(self) -> None:
+        b = ours_build(self.top / "b", {"libFrostlineX.dylib": b"other sources"})
+        with self.assertRaisesRegex(DI.Refused, "--ours-not-release"):
+            self.f.derive(ours=b)
+        self.assertFalse((self.top / "out/derive.json").exists())
+
+    def test_not_release_takes_it_rewrites_the_receipts_and_says_so(self) -> None:
+        other = b"other sources"
+        b = ours_build(self.top / "b", {"libFrostlineX.dylib": other})
+        top = self.f.derive(ours=b, ours_not_release=True)
+        self.assertEqual(top["ours"]["source"], DI.BUILT_NOT_RELEASE)
+        self.assertEqual(top["ours"]["differ_from_pins"], ["libFrostlineX.dylib"])
+        out = self.top / "out"
+        # the marker is not only in the top record: every place the file went is named, and every folder says so
+        for name in ("additions", "additions-car", "additions-glass", "additions-xct"):
+            self.assertIn(
+                f"derive/{name}/files/{self.TREE}", top["differs_from_release"]
+            )
+        for folder in top["folders"]:
+            rec = json.loads((out / folder / "derive.json").read_text())
+            self.assertEqual(rec["ours"], DI.BUILT_NOT_RELEASE, folder)
+        self.assertEqual(self.tree_file(out, self.TREE), other)
+        for name in ("additions", "additions-car", "additions-glass", "additions-xct"):
+            receipt = json.loads(
+                (out / DI.TREES[name] / "files/receipt.json").read_bytes()
+            )
+            row = next(
+                r
+                for r in receipt["resources"]
+                if r["relative"] == "usr/lib/libFrostlineX.dylib"
+            )
+            self.assertEqual(
+                (row["sha256"], row["size"]), (sha(other), len(other)), name
+            )
+            self.assertIn(DI.BUILT_NOT_RELEASE, row["origin"])
+            layout = json.loads((out / DI.TREES[name] / "layout.json").read_bytes())
+            rsha = sha((out / DI.TREES[name] / "files/receipt.json").read_bytes())
+            self.assertEqual(layout["receipt_sha256"], rsha, name)
+
+    def test_not_release_without_ours_is_refused(self) -> None:
+        with self.assertRaisesRegex(DI.Refused, "needs --ours"):
+            self.f.derive(ours_not_release=True)
+
+    def test_a_dylib_the_build_lacks_is_refused_not_taken_from_the_pins(self) -> None:
+        b = ours_build(self.top / "b", {})
+        with self.assertRaisesRegex(DI.Refused, "the build has no libFrostlineX.dylib"):
+            self.f.derive(ours=b)
+
+    def test_a_stamped_overlay_build_or_a_record_without_the_field_is_refused(
+        self,
+    ) -> None:
+        for i, stamp in enumerate((True, None)):
+            b = ours_build(
+                self.top / f"b{i}", {"libFrostlineX.dylib": self.f.lib}, stamp
+            )
+            with self.assertRaisesRegex(DI.Refused, "labctl's overlay"):
+                self.f.derive(ours=b, ours_not_release=True)
+
+    def test_a_stamped_dylib_is_refused_whatever_its_record_says(self) -> None:
+        stamped = b"macho fl-layer-sources:" + b"0" * 64
+        b = ours_build(self.top / "b", {"libFrostlineX.dylib": stamped})
+        with self.assertRaisesRegex(DI.Refused, "carries a layer stamp"):
+            self.f.derive(ours=b, ours_not_release=True)
+
+    def test_a_pinned_derive_marks_every_folder_pinned(self) -> None:
+        top = self.f.derive()
+        for folder in top["folders"]:
+            rec = json.loads((self.top / "out" / folder / "derive.json").read_text())
+            self.assertEqual(rec["ours"], DI.PINNED, folder)
+
+    def test_a_file_changed_after_its_record_is_refused(self) -> None:
+        b = ours_build(self.top / "b", {"libFrostlineX.dylib": self.f.lib})
+        (b / "libFrostlineX.dylib").write_bytes(b"swapped")
+        with self.assertRaisesRegex(DI.Refused, "build-ours.json says"):
+            self.f.derive(ours=b, ours_not_release=True)
+
+    def test_a_symlink_or_fifo_in_the_build_is_refused(self) -> None:
+        b = ours_build(self.top / "b", {"libFrostlineX.dylib": self.f.lib})
+        real = self.top / "real.dylib"
+        real.write_bytes(self.f.lib)
+        (b / "libFrostlineX.dylib").unlink()
+        (b / "libFrostlineX.dylib").symlink_to(real)
+        with self.assertRaisesRegex(DI.Refused, "regular file"):
+            self.f.derive(ours=b)
+        (b / "libFrostlineX.dylib").unlink()
+        os.mkfifo(b / "libFrostlineX.dylib")
+        with self.assertRaisesRegex(DI.Refused, "regular file"):
+            self.f.derive(ours=b)
+
+    def test_a_record_naming_a_file_the_spec_lacks_is_refused(self) -> None:
+        b = ours_build(
+            self.top / "b", {"libFrostlineX.dylib": self.f.lib, "libExtra.dylib": b"x"}
+        )
+        with self.assertRaisesRegex(DI.Refused, "libExtra.dylib"):
+            self.f.derive(ours=b)
 
 
 if __name__ == "__main__":

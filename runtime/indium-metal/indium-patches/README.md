@@ -1,6 +1,6 @@
 # indium-patches
 
-`git am` onto `darlinghq/indium` `15e3a7b` in order; `../build.sh` builds the layer from that tree.
+Applied in name order onto `darlinghq/indium` `15e3a7b` (commit and tree pinned in `canon/stack/kit/ours.lock.json`); `canon/stack/kit/build_ours.py fetch` does it, and `../build.sh` builds the layer from that tree.
 
 | patch | lab id | what |
 |---|---|---|

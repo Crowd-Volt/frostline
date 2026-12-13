@@ -1452,7 +1452,7 @@
   "runtime/indium-metal/build.sh": {
    "version": {
     "count": 1,
-    "digest": "ba874b38db7763725595772a699e97cadbea6b366732cd21a401ebdb614d0136"
+    "digest": "691094323817ec45db962dfa55dfe1e390bda2b536dc9c14943e7e3e82e18d1f"
    }
   },
   "runtime/indium-metal/census/test_shadercorpus.py": {
@@ -1742,7 +1742,7 @@
   "runtime/ui-runtime-inputs/guards/build_guard.sh": {
    "version": {
     "count": 2,
-    "digest": "b421ce9bee020b33a9f7988de82b1e72049877a9153c5f73d132a95cf86a164e"
+    "digest": "f5c3fe0c3715c55cb9432c03546f9b02507991e042eee7552d13711c6f75e1b2"
    }
   },
   "runtime/ui-runtime-inputs/guards/go_tls.c": {

@@ -3,6 +3,7 @@
 
   derive_inputs.py fetch  --cache DIR
   derive_inputs.py derive --runtime RUNTIMEROOT --out DIR --cache DIR [--sdk iPhoneSimulator.sdk --native-build DIR | --xct omit]
+                          [--ours BUILT [--ours-not-release]]
   derive_inputs.py spec   --kit IMPORT_ONLY_KIT --sealed SEALED_KIT --out canon/stack/derive-spec   (maintainers, per release)
 
 The kit holds no Apple file. It holds layouts: for each input tree the path, mode, time and source of every entry
@@ -29,6 +30,14 @@ that tree on the user's machine. Frostline's own files come from the repository 
 capabilities record) and from two pinned Ubuntu packages (the Vulkan loader and Mesa lavapipe), which `fetch` downloads
 into the cache; `derive` itself downloads nothing.
 
+Our dylibs (canon/stack/derive-spec/ours) are the pinned files by default. `--ours BUILT` takes them from a build of this
+tree instead (BUILT = build_ours.py's out folder, with its build-ours.json), each one read once and checked against that
+record, and only when it equals its pin: the kit then has the release's bytes, and derive.json's `ours` says "built, equal to
+the release's pins". A build that differs from a pin is refused, unless `--ours-not-release`: then the built files go into
+the trees, the receipts that list them are rewritten to their sha256 and size, and derive.json's `ours` says "built locally,
+not the release's" in the top derive.json and in every folder's (differs_from_release names every built file that is not its
+pin and every sealed receipt and layout that changed). A release never takes that route.
+
 It refuses, naming what it wants and what it got: a runtime of another build, a runtime whose fingerprint differs, a
 runtime that lacks a file a layout needs, an SDK of another version, an output folder inside the repository or not empty,
 a spec file that differs from its pin, and a cache without the pinned packages.
@@ -46,6 +55,7 @@ import os
 import plistlib
 import posixpath
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -144,11 +154,14 @@ def read_spec(spec_dir: Path) -> dict:
     return spec
 
 
-def ours_bytes(spec: dict, spec_dir: Path, cache: Path, rel: str) -> bytes:
-    """A Frostline-made file of a tree (rel inside the tree), from where spec.json's `ours` says, checked by its pin."""
+def ours_bytes(spec: dict, spec_dir: Path, cache: Path, rel: str, built: dict[str, bytes] | None = None) -> bytes:
+    """A Frostline-made file of a tree (rel inside the tree), from where spec.json's `ours` says, checked by its pin; or the
+    built file `read_ours_build` checked (BUILT)."""
     src = spec["ours"].get(rel)
     if src is None:
         raise Refused(f"the spec names no source for the Frostline file {rel}")
+    if built is not None and rel in built:
+        return built[rel]
     if "tree" in src:
         data = (REPO / src["tree"]).read_bytes()
     elif "spec" in src:
@@ -160,6 +173,100 @@ def ours_bytes(spec: dict, spec_dir: Path, cache: Path, rel: str) -> bytes:
             f"{rel}: its source ({json.dumps({k: v for k, v in src.items() if k != 'sha256'})}) does not hash as pinned"
         )
     return data
+
+
+OURS_BUILD_FORMAT = "frostline-ours-build-1"
+LAYER_STAMP_MARK = b"fl-layer-sources:"  # runtime/indium-metal/build.sh's stamp
+PINNED, BUILT_EQUAL, BUILT_NOT_RELEASE = "pinned", "built, equal to the release's pins", "built locally, not the release's"
+
+
+def regular_bytes(path: Path) -> bytes:
+    """A regular file's bytes, read once through one descriptor; a symlink or any other kind of entry is refused."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NONBLOCK: a FIFO is refused, not waited on
+    except OSError as e:
+        raise Refused(f"{path}: cannot be read as a regular file ({e.strerror})") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(f"{path} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def read_ours_build(folder: Path, spec: dict, not_release: bool) -> tuple[dict[str, bytes], dict]:
+    """--ours FOLDER: every dylib of the spec's `ours`, from build_ours.py's out folder, by its tree path. Each file is read
+    once and must hash as build-ours.json says; each must equal its pin unless NOT_RELEASE. A dylib the build lacks is
+    refused (never taken from the pins instead). Returns (bytes by tree path, derive.json's `ours`)."""
+    try:
+        record_raw = regular_bytes(folder / "build-ours.json")
+        record = json.loads(record_raw)
+    except (Refused, ValueError) as e:
+        raise Refused(f"--ours {folder}: no readable build-ours.json ({e})") from None
+    if record.get("format") != OURS_BUILD_FORMAT:
+        raise Refused(f"--ours {folder}: build-ours.json is not {OURS_BUILD_FORMAT}")
+    if record.get("layer_stamp") is not False:
+        raise Refused(f"--ours {folder}: a build for labctl's overlay (--layer-stamp), not for a kit; build again without it")
+    outputs = record.get("outputs", {})
+    built: dict[str, bytes] = {}
+    files: dict[str, dict] = {}
+    differs = []
+    for rel, src in sorted(spec["ours"].items()):
+        if not rel.endswith(".dylib"):
+            continue
+        name = rel.rsplit("/", 1)[1]
+        if name not in outputs:
+            raise Refused(f"--ours {folder}: the build has no {name}")
+        data = regular_bytes(folder / name)
+        if LAYER_STAMP_MARK in data:  # whatever the record says: a stamped layer is labctl's overlay, never a kit's
+            raise Refused(f"--ours {folder}: {name} carries a layer stamp (a build for labctl's overlay), not for a kit")
+        got = sha_bytes(data)
+        if got != outputs[name].get("sha256"):
+            raise Refused(f"--ours {folder}: {name} hashes {got[:12]}, build-ours.json says {str(outputs[name].get('sha256'))[:12]}")
+        if got != src["sha256"]:
+            differs.append(name)
+            if not not_release:
+                raise Refused(
+                    f"--ours {folder}: {name} was built as {got[:12]}, the release's pin is {src['sha256'][:12]}: a build of "
+                    "other sources. Derive with the pins (leave out --ours), or pass --ours-not-release (the kit's record "
+                    "then says so)"
+                )
+        built[rel] = data
+        files[rel] = {"sha256": got, "pin": src["sha256"], "from": "built"}
+    extra = sorted(set(outputs) - {r.rsplit("/", 1)[1] for r in built})
+    if extra:
+        raise Refused(f"--ours {folder}: build-ours.json names files the spec does not: {', '.join(extra)}")
+    return built, {
+        "source": BUILT_NOT_RELEASE if differs else BUILT_EQUAL,
+        "differ_from_pins": differs,
+        "files": files,
+        "build_record_sha256": sha_bytes(record_raw),
+        "build_record": record,
+    }
+
+
+def pinned_ours(spec: dict) -> dict:
+    return {
+        "source": PINNED,
+        "differ_from_pins": [],
+        "files": {rel: {"sha256": s["sha256"], "pin": s["sha256"], "from": "pinned"}
+                  for rel, s in sorted(spec["ours"].items()) if rel.endswith(".dylib")},
+    }
+
+
+def rewrite_receipt(data: bytes, built: dict[str, bytes], spec: dict) -> bytes:
+    """A tree receipt with the rows of the built files that differ from their pins set to their sha256 and size."""
+    changed = {rel.removeprefix("resources/"): b for rel, b in built.items() if sha_bytes(b) != spec["ours"][rel]["sha256"]}
+    if not changed:
+        return data
+    receipt = json.loads(data)
+    for row in receipt.get("resources", []):
+        b = changed.get(row.get("relative"))
+        if b is not None:
+            row["sha256"], row["size"] = sha_bytes(b), len(b)
+            row["origin"] = row.get("origin", "") + f" ({BUILT_NOT_RELEASE}: build_ours.py, {sha_bytes(b)[:12]})"
+    return (json.dumps(receipt, indent=1, sort_keys=True) + "\n").encode()
 
 
 # ---------------------------------------------------------------------------------------------------- pinned packages
@@ -412,6 +519,7 @@ def derive_tree(
     w: Writer,
     fd: ModuleType,
     runtime: Path,
+    built: dict[str, bytes] | None = None,
 ) -> None:
     folder = TREES[name]
     layout = json.loads(hydrate(f"{name}/layout.json"))
@@ -423,9 +531,9 @@ def derive_tree(
             continue
         rel = e["p"]
         data = (
-            hydrate(f"{name}/files/{rel}")
+            rewrite_receipt(hydrate(f"{name}/files/{rel}"), built or {}, spec)
             if rel == "receipt.json"
-            else ours_bytes(spec, spec_dir, cache, rel)
+            else ours_bytes(spec, spec_dir, cache, rel, built)
         )
         e["h"], e["s"] = sha_bytes(data), len(data)
         w.put(folder, "files/" + rel, data)
@@ -452,12 +560,17 @@ def derive(
     spec_dir: Path = SPEC,
     row: dict | None = None,
     base_layer: Path | None = None,
+    ours: Path | None = None,
+    ours_not_release: bool = False,
 ) -> dict:
     out = check_out(out)
     runtime = runtime.resolve()
     if not runtime.is_dir():
         raise Refused(f"no runtime folder at {runtime}")
     spec = read_spec(spec_dir)
+    if ours_not_release and ours is None:
+        raise Refused("--ours-not-release needs --ours BUILT")
+    built, ours_record = read_ours_build(ours, spec, ours_not_release) if ours is not None else (None, pinned_ours(spec))
     tools = check_sdk(sdk, native, xct)
     for name, pkg in sorted(spec["packages"].items()):  # before the long runtime read
         if (
@@ -493,7 +606,7 @@ def derive(
     w.put("runtime-base", "inventory.jsonl.xz", lzma.compress(payload, preset=1))
     fd = load("frostline_derive_di", STACK / "tools/frostline_derive.py")
     for name in TREES:
-        derive_tree(name, spec, spec_dir, hydrate, by_path, cache, w, fd, runtime)
+        derive_tree(name, spec, spec_dir, hydrate, by_path, cache, w, fd, runtime, built)
         say(stage="derive", tree=name, folder=TREES[name])
     combined = json.loads(hydrate("runtime/layout.json"))
     layer_check(combined["entries"], by_path, "runtime")
@@ -504,15 +617,22 @@ def derive(
     if tools is not None:
         build_xct(w, tools)
     shutil.rmtree(out / ".home", ignore_errors=True)
-    unequal = sorted(
+    unequal = {
         rel
         for rel, want in spec.get("sealed", {}).items()
         if record_of(w, rel) not in (None, want)
-    )
+    }
+    # a built dylib that is not its pin: every place it went is named, whatever the spec seals
+    not_pinned = [r for r, b in (built or {}).items() if sha_bytes(b) != spec["ours"][r]["sha256"]]
+    for name, folder in TREES.items():
+        files = w.records.get(folder, {})
+        unequal.update(f"derive/{name}/files/{r}" for r in not_pinned if f"files/{r}" in files)
+    unequal = sorted(unequal)
     common = {
         "runtime_build": row["build"],
         "runtime_version": row["version"],
         "fingerprint": digest,
+        "ours": ours_record["source"],
     }
     for folder, files in sorted(w.records.items()):
         (out / folder / "derive.json").write_text(
@@ -530,10 +650,11 @@ def derive(
         xct=xct,
         folders=sorted(w.records),
         differs_from_release=unequal,
+        ours=ours_record,
     )
     (out / "derive.json").write_text(json.dumps(top, indent=1, sort_keys=True) + "\n")
     say(
-        stage="done", out=str(out), folders=len(w.records), differs_from_release=unequal
+        stage="done", out=str(out), folders=len(w.records), differs_from_release=unequal, ours=ours_record["source"]
     )
     return top
 
@@ -724,6 +845,16 @@ def main(argv: list[str] | None = None) -> int:
         help="folder with the pinned Swift 6.3.3 clang and cctools ld (build_xct_helper.sh)",
     )
     d.add_argument("--xct", choices=("build", "omit"), default="build")
+    d.add_argument(
+        "--ours",
+        type=Path,
+        help="build_ours.py's out folder: take our dylibs from that build (each must equal its pin)",
+    )
+    d.add_argument(
+        "--ours-not-release",
+        action="store_true",
+        help="with --ours: accept built dylibs that differ from the pins; the kit's record says they are not the release's",
+    )
     d.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     s = sub.add_parser(
         "spec",
@@ -747,7 +878,10 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "fetch":
             fetch(a.cache, read_spec(SPEC))
         elif a.cmd == "derive":
-            derive(a.runtime, a.out, a.cache, a.sdk, a.native_build, a.xct, a.jobs)
+            derive(
+                a.runtime, a.out, a.cache, a.sdk, a.native_build, a.xct, a.jobs,
+                ours=a.ours, ours_not_release=a.ours_not_release,
+            )
         else:
             old = json.loads((a.out / "spec.json").read_text())
             make_spec(a.kit, a.sealed, a.out, old["ours"], old["packages"])
