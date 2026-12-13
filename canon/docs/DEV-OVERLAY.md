@@ -68,9 +68,7 @@ The worker and systemd teardown remove the private snapshot.
 ## Build one artifact
 
 On the build host, use a Frostline checkout matching the installed kit, with the
-kit's pinned simulator SDK and toolchain at the paths used when it was built: `/opt/frostline-toolchain`, which
-`canon/stack/kit/toolchain.py LOCK /opt/frostline-toolchain` makes as root from a native-build tree (LOCK is that tree's
-`runtime/arm-hello/hello.lock.json`).
+kit's pinned simulator SDK and toolchain at the paths used when it was built.
 Use `result.json` from a normal installed-kit launch with the intended app and variant.
 The launch must have recorded the artifact you want to rebuild. The builder verifies
 each recorded recipe against the configured installed kit's root-owned inventory and
