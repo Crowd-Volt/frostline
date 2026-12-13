@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 18:00:00 +0000
+Subject: [PATCH] fix(darlingserver): a forked child takes its parent's dyld info
+ (D357)
+
+task_info(TASK_DYLD_INFO) waits until the task's dyld info is set, and only mldr's set_dyld_info sets it, once per exec. A
+forked child runs no mldr: its task never had dyld info, so the call on a forked child's task port (vmmap, a debugger, or
+the child asking about itself) waited for ever (MEASURED: a tool's call hung until the 60 s spawn timeout, the same call
+on its own task answered; guest probe task_dyld_info_fork on the sealed series: the child's own call never returns). A forked child's memory is its parent's copy, and XNU's task_create_internal copies
+all_image_info_addr and _size into a child that inherits memory: the child's check-in (is_fork, which the server did not
+read) now copies its parent's, before the parent learns the fork is complete. An exec still sets its image's own.
+
+---
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -128,6 +128,7 @@
+ void dtape_task_release(dtape_task_t* task);
+ void dtape_task_dying(dtape_task_t* task);
+ void dtape_task_set_dyld_info(dtape_task_t* task, uint64_t address, uint64_t length);
++void dtape_task_inherit_dyld_info(dtape_task_t* task, dtape_task_t* parent_task); // Darling D357
+ /* Darling D210: record a memfd-backed MAP_SHARED|MAP_ANONYMOUS mapping of the task; takes ownership of fd. 0 or -errno. */
+ int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t size, uint64_t offset, int fd);
+ /* Darling D211: a dup of the memfd one live record maps at [address, address + size), and the byte offset. 0 or -errno. */
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -234,6 +234,20 @@
+ 	dtape_condvar_signal(&task->dyld_info_condvar, SIZE_MAX);
+ };
+ 
++// Darling D357: a forked child's memory is its parent's copy, so its dyld info is the parent's, as XNU's
++// task_create_internal copies all_image_info_addr and _size into a child that inherits memory. Only mldr's set_dyld_info at
++// an exec set it, so TASK_DYLD_INFO on a forked child (its own call, or a caller holding its task port) waited for ever.
++// A parent with none yet gives none: the child waits as a call on the parent would.
++void dtape_task_inherit_dyld_info(dtape_task_t* task, dtape_task_t* parent_task) {
++	dtape_mutex_lock(&parent_task->dyld_info_lock);
++	uint64_t address = parent_task->dyld_info_addr;
++	uint64_t length = parent_task->dyld_info_length;
++	dtape_mutex_unlock(&parent_task->dyld_info_lock);
++	if (address != 0 || length != 0) {
++		dtape_task_set_dyld_info(task, address, length);
++	}
++};
++
+ void dtape_task_set_sigexc_enabled(dtape_task_t* task, bool enabled) {
+ 	// FIXME: we should probably have a lock for this
+ 	task->has_sigexc = enabled;
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -498,6 +498,24 @@
+ 
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
++			// Darling D357: a forked child takes its parent's dyld info (its memory is the parent's copy) before its parent
++			// learns the fork is complete; an exec's image sets its own (mldr's set_dyld_info)
++			if (_body.is_fork) {
++				if (auto parent = process->parentProcess()) {
++					dtape_task_t* parentTask = nullptr;
++					{
++						std::shared_lock parentLock(parent->_rwlock);
++						if (!parent->_dead && parent->_dtapeTask) {
++							parentTask = parent->_dtapeTask;
++							dtape_task_retain(parentTask);
++						}
++					}
++					if (parentTask) {
++						dtape_task_inherit_dyld_info(process->_dtapeTask, parentTask);
++						dtape_task_release(parentTask);
++					}
++				}
++			}
+ 			// the process needs to know when the checkin occurs, in case it has a pending replacement
+ 			// and also to notify its parent about when the fork is complete
+ 			process->notifyCheckin(static_cast<Process::Architecture>(_header.architecture), thread->nsid() == process->nsid());
+-- 
+2.43.0
