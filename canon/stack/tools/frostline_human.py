@@ -182,6 +182,8 @@ def app_info(path):
 
 
 RECIPE_GATED: bool = False
+RECIPE_READ_ONLY: bool = False   # a script's or an agent's up replays the person's recipe and never replaces it (SEC-2758 O4): the
+#                                  core's launch request says so (recipe_read_only, lifecycle.serve)
 
 
 def _app_dirs(d):
@@ -465,7 +467,7 @@ def up_recipe(a: argparse.Namespace, stored: dict | None) -> tuple[dict, dict]:
 def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict, now: float | None = None) -> dict | None:
     import frostline_sessions as SS
 
-    if not recipe_allowed(cfg, app_path):
+    if RECIPE_READ_ONLY or not recipe_allowed(cfg, app_path):
         return None
     p = Path(app_path)
     recipe = _recipe_without_diagnostics({k: given[k] for k in RECIPE_KEYS if given.get(k) not in (None, '')})

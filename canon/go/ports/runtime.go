@@ -120,6 +120,9 @@ type BootSpec struct {
 	// never a command line and never logged.
 	Secrets   map[string]string `json:"secrets,omitempty"`
 	SecretEnv []string          `json:"secret_env,omitempty"`
+	// RecipeReadOnly says the launch replays the app's saved launch options but never replaces them: a script's or an agent's up
+	// (a run-owner-only call, SEC-2758 O4). The core sets it, never a caller's words.
+	RecipeReadOnly bool `json:"recipe_read_only,omitempty"`
 }
 
 // RelaunchSpec is one `relaunch`.

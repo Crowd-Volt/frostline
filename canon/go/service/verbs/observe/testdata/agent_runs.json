@@ -1,0 +1,26 @@
+{
+  "_doc": "What an agent session's call (a Code Mode run with no scoped token) gets for its last run, a named run and its run list. The Go core answers it for logs and report (logs_run.go runArg with RunOwnerOnly; custody.go ReachRun, for the verb run); the Code Mode broker answers d.run.show and d.run.list by the same rule (frostline_run_policy.agent_runs). Both sides read this file: agent_runs_test.go, service/agent_runs_test.go and tests/test_agent_runs.py. runs: the run folders, newest first. record: the run the call device's session record names (null: no record). ask: the name the call gives (null: none, its last run). want: the run it reads, or the failure. list: the runs its run list gives.",
+  "runs": ["r-other-agent", "r-mine", "prewarm-1"],
+  "cases": [
+    {"case": "no session record of its own", "device": "", "record": null, "ask": null,
+     "want": {"error": "not-found", "message": "this session has no run record of its own to read as its last run", "next": "frostline run list"}, "list": []},
+    {"case": "no session record of its own, on a named device", "device": "d1", "record": null, "ask": null,
+     "want": {"error": "not-found", "message": "device d1 has no run record of its own to read as its last run", "next": "frostline run list"}, "list": []},
+    {"case": "a record whose run folder is gone", "device": "", "record": "r-gone", "ask": null,
+     "want": {"error": "not-found", "message": "this session has no run record of its own to read as its last run", "next": "frostline run list"}, "list": []},
+    {"case": "a record that names a kit launch", "device": "d1", "record": "prewarm-1", "ask": null,
+     "want": {"error": "not-found", "message": "device d1 has no run record of its own to read as its last run", "next": "frostline run list"}, "list": []},
+    {"case": "no run records at all", "device": "", "record": null, "ask": null, "runs": [],
+     "want": {"error": "not-found", "message": "no run records yet", "next": "frostline run list"}, "list": []},
+    {"case": "its own session's run", "device": "", "record": "r-mine", "ask": null, "want": {"run": "r-mine"}, "list": ["r-mine"]},
+    {"case": "its own session's run, on a named device", "device": "d1", "record": "r-mine", "ask": null, "want": {"run": "r-mine"}, "list": ["r-mine"]},
+    {"case": "another session's run by name", "device": "", "record": "r-mine", "ask": "r-other-agent",
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}},
+    {"case": "another session's run by name, with no record of its own", "device": "d1", "record": null, "ask": "r-other-agent",
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}},
+    {"case": "its own run by name", "device": "", "record": "r-mine", "ask": "r-mine",
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}},
+    {"case": "last by name", "device": "", "record": "r-mine", "ask": "last",
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}}
+  ]
+}

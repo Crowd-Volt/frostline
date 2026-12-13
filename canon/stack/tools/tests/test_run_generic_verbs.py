@@ -1,10 +1,11 @@
 """Contract tests for the manifest-driven device surface."""
 
+import contextlib
 import json
 import os
 import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -33,9 +34,24 @@ class GenericVerbs(unittest.TestCase):
             )
         )
 
-    @staticmethod
-    def token(scope: str) -> dict[str, Any]:
-        return {"scopes": [scope], "devices": ["d2"], "name": "verbs", "hash": "d" * 64}
+    pinned = True  # the fixture token is pinned to d2; unpinned() lifts it for what serve refuses a pinned token
+
+    def token(self, scope: str) -> dict[str, Any]:
+        devices = ["d2"] if self.pinned else []
+        return {
+            "scopes": [scope],
+            "devices": devices,
+            "name": "verbs",
+            "hash": "d" * 64,
+        }
+
+    @contextlib.contextmanager
+    def unpinned(self) -> Generator[None]:
+        self.pinned = False
+        try:
+            yield
+        finally:
+            self.pinned = True
 
     def execute(
         self,
@@ -64,7 +80,13 @@ class GenericVerbs(unittest.TestCase):
                 ).relative_to("out")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(b"fixture")
-            return reply or {"ok": True, "state": "ready", "processes": []}
+            # found_by: a run show of the device's own last run (an agent's run list reads it first: agent_runs)
+            return reply or {
+                "ok": True,
+                "state": "ready",
+                "processes": [],
+                "found_by": "this device's last session",
+            }
 
         cli = Mock(side_effect=respond)
         broker = run.Broker(
@@ -161,9 +183,12 @@ class GenericVerbs(unittest.TestCase):
         self.assertTrue(parsed.app.endswith("Fixture.app"))
         self.assertTrue(parsed.clear_state and parsed.no_wait)
         self.assertEqual(parsed.app_arg, ["-demo", "one"])
-        argv = self.entry(
-            "up", "admin", ["Fixture"], **{"from": "d3", "take-over-data": True}
-        )
+        with (
+            self.unpinned()
+        ):  # serve refuses --from and --take-over-data to a pinned token
+            argv = self.entry(
+                "up", "admin", ["Fixture"], **{"from": "d3", "take-over-data": True}
+            )
         self.assertEqual(F.parser().parse_args(argv).from_device, "d3")
         self.assertTrue(
             F.parser()
@@ -171,7 +196,11 @@ class GenericVerbs(unittest.TestCase):
             .clear_state
         )
         self.assertIn("--wait", self.entry("down", wait=True))
-        self.assertIn("--all", self.entry("down-all", "admin"))
+        with self.unpinned():  # serve refuses down --all to a pinned token
+            self.assertIn("--all", self.entry("down-all", "admin"))
+        result, cli, _ = self.execute("down-all", {"flags": {}}, scope="admin")
+        self.assertEqual(result, {"ok": False, "error": "scope"})
+        cli.assert_not_called()
 
     def test_device_inventory_and_stats(self) -> None:
         self.assertEqual(self.entry("status")[0], "status")
@@ -228,9 +257,11 @@ class GenericVerbs(unittest.TestCase):
         self.assertEqual(proxy.call_args.args[0][3:], ["tap", "--index=1", "Page"])
 
     def test_wait_assertions_and_batch(self) -> None:
-        self.assertEqual(
-            self.entry("wait", **{"for": ["file", "input/ready"]})[-2], "file"
-        )
+        with self.unpinned():  # a file condition is for an unpinned admin only
+            self.assertEqual(
+                self.entry("wait", "admin", **{"for": ["file", "input/ready"]})[-2],
+                "file",
+            )
         self.assertIn("--gone", self.entry("wait", pos=["Loading"], gone=True))
         self.assertEqual(
             self.entry("wait", still=True, ms=300)[-2:], ["--still", "--ms=300"]
@@ -258,7 +289,8 @@ class GenericVerbs(unittest.TestCase):
                 result, cli, _ = self.execute(name, {"flags": {}}, scope="admin")
                 self.assertEqual(result, {"ok": False, "error": "scope"})
                 cli.assert_not_called()
-        self.assertIn("--run=last", self.entry("logs", **{"run": "last"}))
+        with self.unpinned():  # serve refuses logs --run to a pinned token
+            self.assertIn("--run=last", self.entry("logs", **{"run": "last"}))
 
     def test_flows_tests_and_manual(self) -> None:
         for name, pos in (
@@ -321,5 +353,5 @@ class GenericVerbs(unittest.TestCase):
         for name, spec in verbs.routes().items():
             if spec["cli"] == [name] and name in auth.VERBS:
                 self.assertEqual(
-                    spec["scope"], json.loads(json.dumps(auth.VERBS[name][0])), name
+                    spec["scope"], json.loads(json.dumps(auth.VERBS[name])), name
                 )

@@ -7,6 +7,8 @@ the next `up DJ` replays it."""
 import argparse
 import ast
 import importlib.util
+import io
+import json
 import os
 import re
 import sys
@@ -122,6 +124,55 @@ class Store(unittest.TestCase):
         self.assertEqual(
             H.save_recipe(self.cfg, self.app, dict(WORKED, minutes=30), now=400),
             dict(WORKED, minutes=30, at=400),
+        )
+
+    def test_a_scripts_up_never_replaces_the_persons_recipe(self) -> None:
+        """SEC-2758 O4, through the launch request the core sends: a script's or an agent's up (a run-owner-only call, a
+        delegated token's among them; the core marks it recipe_read_only) replays the person's recipe and leaves it as it
+        was; the person's own up, which carries no mark, keeps saving"""
+        from frostline_commands import lifecycle
+
+        H.save_recipe(self.cfg, self.app, WORKED, now=100)
+        self.addCleanup(setattr, H, "RECIPE_READ_ONLY", H.RECIPE_READ_ONLY)
+        kept = []
+
+        def finish(
+            a: argparse.Namespace, host: object
+        ) -> dict:  # what finish_launch does with the launch's options
+            kept.append(
+                H.launch_recipe_result(
+                    self.cfg,
+                    self.app,
+                    dict(WORKED, minutes=5, timezone="Asia/Kathmandu"),
+                    {},
+                )
+            )
+            return {"ok": True}
+
+        def launch(spec: dict) -> None:
+            host = mock.MagicMock(Fail=fl.Fail, CORE_STEP=True, GATED=False, H=H)
+            request = {
+                "v": 1,
+                "method": "boot.settle",
+                "spec": {"spec": spec, "token": {}, "running": True},
+            }
+            with mock.patch.object(lifecycle, "up_step", side_effect=finish):
+                lifecycle.serve(
+                    argparse.Namespace(serves="up"),
+                    host,
+                    io.StringIO(json.dumps(request)),
+                )
+
+        launch({"words": ["--", "DJ"], "recipe_read_only": True})
+        self.assertEqual(kept.pop(), {})
+        self.assertEqual(
+            H.launch_settings(self.app, self.cfg)["recipe"], dict(WORKED, at=100)
+        )
+        H.RECIPE_READ_ONLY = False  # each step is its own process: the person's next up starts without the mark
+        launch({"words": ["--", "DJ"]})
+        self.assertEqual(
+            H.launch_settings(self.app, self.cfg)["recipe"]["timezone"],
+            "Asia/Kathmandu",
         )
 
     def test_nothing_is_written_beside_an_app_outside_the_store(self) -> None:

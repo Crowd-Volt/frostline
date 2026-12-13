@@ -302,9 +302,9 @@ interface FrostlineAppNamespace {
 }
 
 interface FrostlineRunNamespace {
-  /** Your earlier Code Mode runs, newest first: each row's name is what d.run.show takes. limit: at most this many (default 20, at most 200). */
+  /** Your earlier Code Mode runs, newest first: your session's last run, or with a scoped token its device's runs, whose names d.run.show takes. limit: at most this many (default 20, at most 200). */
   list(options?: { limit?: number }): FrostlineRuns;
-  /** One earlier run's outcome: d.run.show() is the last run, d.run.show({name}) one from d.run.list(). A run of another device or session is refused with error permission. */
+  /** One earlier run's outcome: d.run.show() is your session's last run (not-found if it has none). A name is refused with error permission, except with a scoped token: then a name from d.run.list() is a run of its device, and another device's run is refused with error run. */
   show(options?: { name?: string }): FrostlineRunShow;
 }
 

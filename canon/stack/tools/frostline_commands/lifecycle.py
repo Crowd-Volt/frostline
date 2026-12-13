@@ -176,6 +176,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     words: Any = spec.get("words")
     secrets: Any = spec.get("secrets") or {}
     path, launch = spec.get("app_path"), spec.get("launch")
+    read_only: Any = spec.get("recipe_read_only", False)
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
@@ -183,14 +184,20 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     ]
     if (
         not all(isinstance(v, str) for v in texts)
-        or set(spec) - {"words", "app_path", "secrets", "launch"}
+        or set(spec) - {"words", "app_path", "secrets", "launch", "recipe_read_only"}
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
             and re.fullmatch(r"[0-9a-f]{32}", str(launch))
         )
+        or not isinstance(read_only, bool)
+        or read_only
+        and not host.CORE_STEP  # only the core marks a script's up
     ):
         raise host.Fail("usage", f"{method} is not asked with those values")
+    # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
+    if read_only:
+        host.H.RECIPE_READ_ONLY = True
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
     ns = argparse.Namespace(

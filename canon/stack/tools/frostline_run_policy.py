@@ -27,7 +27,6 @@ SCOPES = ("drive", "install", "admin")
 # T+ text that may be given more than once (action='append'); COND a `wait --for` condition (first-ui | ready | device-gone |
 # cache-ready | background-idle, or run-done RUN, or file PI); RUN a run record name (last or a name): the run must be one of
 # the call's own device (checked against the run's record in the core's store through the CLI before the call, then pinned by name).
-_DRIVE_WAIT = {"--timeout": "N"}
 # lab 5 r5 (#685): every action can say what must happen after it
 # SURFACE-V2 census: tap keeps visible/gone/change/contains and --expect-timeout; swipe, key and type keep --expect-visible with its
 # --expect-timeout, as does gesture (--expect-navigated and --expect-pixel are gone everywhere)
@@ -52,250 +51,56 @@ WAIT_CONDS = {
     "run-done": "RUN",
     "file": "PI",
 }
-VERBS = {
-    "up": (
-        "drive",
-        ["A"],
-        {
-            "--name": "W",
-            "--minutes": "N",
-            "--timeout": "N",
-            "--time-scale": "N",
-            "--ui-timeout": "N",
-            "--appearance": "W",
-            "--language": "W",
-            "--locale": "W",
-            "--device-type": "W",
-            "--status-bar-941": "F",
-            "--status-bar-time": "W",
-            "--auto-allow-alerts": "F",
-            "--clear-state": "F",
-            "--keychain": "F",
-            "--keep-keychain": "F",
-            "--location": "W",
-            "--dev": "F",
-            "--no-wait": "F",
-            "--app": "PI",
-            "--app-arg": "L+",
-        },
-    ),
-    # (review 2 N7: --secrets/--secret-env/--secret-arg set any environment variable of the app, DYLD_* included: admin only)
-    "down": ("drive", [], dict(_DRIVE_WAIT, **{"--session": "W"})),
-    "relaunch": (
-        "drive",
-        [],
-        {
-            "--timeout": "N",
-            "--clear-state": "F",
-            "--app": "A",
-            "--until": "W",
-        },
-    ),
-    "tap": (
-        "drive",
-        ["C", "N"],
-        {
-            "--hold-ms": "N",
-            "--count": "N",
-            "--text": "T",
-            "--contains": "F",
-            "--index": "N",
-            "--wait": "N",
-            "--scroll": "N",
-        },
-    ),
-    "swipe": (
-        "drive",
-        ["N", "N", "N", "N", "N"],
-        {"--hold-ms": "N", "--after": "W", "--curve": "W", "--fingers": "N"},
-    ),
-    "gesture": (
-        "drive",
-        ["W", "PI", "N", "N", "N", "N"],
-        {"--ms": "N", "--hold-ms": "N", "--distance": "N", "--plan-json": "J"},
-    ),
-    "type": (
-        "drive",
-        ["T"],
-        {
-            "--via": "W",
-            "--no-verify": "F",
-            "--secret": "F",
-            "--no-check": "F",
-            "--into": "T",
-            "--clear": "F",
-            "--submit": "W",
-        },
-    ),
-    "key": (
-        "drive",
-        ["W"],
-        {
-            "--count": "N",
-            "--hold-ms": "N",
-            "--down": "F",
-            "--up": "F",
-            "--timeline": "W",
-        },
-    ),
-    "device rotate": ("drive", ["W"], {}),
-    "record": (
-        "drive",
-        ["PO"],
-        {
-            "--seconds": "N:600",
-            "--background": "F",
-            "--stop": "F",
-            "--region": "W",
-            "--element": "T",
-            "--rect": "T",
-            "--scale": "W",
-            "--video": "F",
-            "--max-mb": "N:2048",
-            "--slowmo": "N:1000",
-            "--strip": "F",
-            "--strip-every": "N",
-            "--strip-count": "N:200",
-            "--layers": "F",
-        },
-    ),
-    "status": ("drive", [], {}),
-    "device list": ("drive", [], {"--all": "F"}),
-    "device types": ("drive", [], {}),
-    "logs": (
-        "drive",
-        [],
-        {
-            "--since": "N",
-            "--cursor": "N",
-            "--tail": "N",
-            "--grep": "T",
-            "--js": "F",
-            "--native": "F",
-            "--app-stdout": "F",
-        },
-    ),
-    # review 2 N1: no --run / run positional: a session id names any device's run (screenshots, logs); the default is the
-    # forced device's last session
-    "report": ("drive", [], {"--out": "PO", "--max-mb": "N:200", "--shots": "N:50"}),
-    "doctor": ("drive", [], {}),
-    "app list": (("drive", "install"), [], {}),
-    "version": (("drive", "install"), [], {}),
-    "app add": (
-        "install",
-        ["PI"],
-        {
-            "--name": "W",
-            "--no-warm": "F",
-            "--replace": "F",
-            "--resources-only": "F",
-        },
-    ),
-    "app remove": ("install", ["A"], {}),
-    # an agent session claims its own fresh device (a-ID) so its first forward is armed for it: needs a session id, takes no option
-    "device claim": ("drive", ["W"], {}),
-    "state push": ("install", ["A", "PI", "T"], {"--to": "W"}),
-    "state list": ("drive", [], {}),
-    "state clear": (
-        "install",
-        ["A"],
-        {"--all": "F", "--keep-keychain": "F"},
-    ),
-    "state save": ("drive", ["W"], {"--app": "APP", "--replace": "F"}),
-    "state restore": ("drive", ["W"], {}),
-    "state rm": ("drive", ["W"], {}),
-    # tooling verbs of 11-17/18 (#695 #697 #700 #701 #714, lab 5 #685). Admin only, by being absent: gc (#711: removes run
-    # records of every device), down --all / --wait (#700: every device of the account), capture (#706: runs flow files,
-    # whose takeScreenshot / startRecording paths and runFlow files serve cannot confine), flow and test as before.
-    "look": (
-        "drive",
-        [],
-        {
-            "--image": "F",
-            "--inline-png": "F",
-            "--zoom": "T",
-            "--labels": "N:200",
-            "--all-labels": "F",
-            "--only": "W",
-        },
-    ),
-    "wait": (
-        "drive",
-        ["T"],
-        {
-            "--gone": "F",
-            "--contains": "F",
-            "--new": "F",
-            "--timeout": "N",
-            "--still": "F",
-            "--ms": "N",
-            "--or-after": "N",
-            "--whole": "F",
-            "--for": "COND",
-            "--hold": "N",
-        },
-    ),
-    "expect": (
-        "drive",
-        [],
-        {
-            "--visible": "T+",
-            "--gone": "T+",
-            "--change": "F",
-            "--navigated": "F",
-            "--contains": "F",
-            "--timeout": "W",
-            "--step": "W",
-        },
-    ),
-    # a member's own device, as the CLI's `test flow`, `net probe` and `autopsy` are (Code Mode d.test.flow, d.net.probe, d.autopsy)
-    "test flow": ("drive", ["PI"], {"--output": "PO", "--strict": "F"}),
-    "net": (
-        "drive",
-        ["W", "T"],
-        {"--method": "W", "--contains": "T"},
-    ),
-    "net status": ("drive", [], {}),
-    "autopsy": ("drive", [], {"--run": "RUN"}),
-    "run": (
-        "drive",
-        ["W", "RUN"],
-        {"--limit": "N:200", "--all": "F"},
-    ),  # show [RUN] | list; list output: own device's runs
-    "device open-url": ("drive", ["T"], {"--inline-png": "F", "--wait": "W"}),
-    "device clipboard": ("drive", [], {"--set": "T"}),
-    "device push": ("drive", ["W", "PI"], {"--payload-text": "T"}),
-    "device privacy": ("drive", ["W", "W", "W"], {}),
-    "device location": ("drive", ["W", "T"], {"--speed": "N"}),
-    "device keyboard": ("drive", ["W", "W"], {}),
-    "device shake": ("drive", [], {}),
-    "device pause": ("drive", [], {}),
-    "device resume": ("drive", [], {}),
-    "device home": ("drive", [], {"--for": "N"}),
-    "device foreground": ("drive", [], {}),
-    "device appearance": (
-        "drive",
-        ["W"],
-        {"--wait": "N:600"},
-    ),  # light | dark on the live device (lab 2 t134, dd4bc5b5)
+# the scope each verb a script reaches needs (the kinds of its flags are the catalog routes' own, verbs.json)
+VERBS: dict[str, str | tuple[str, ...]] = {
+    "up": "drive",
+    "down": "drive",
+    "relaunch": "drive",
+    "tap": "drive",
+    "swipe": "drive",
+    "gesture": "drive",
+    "type": "drive",
+    "key": "drive",
+    "device rotate": "drive",
+    "record": "drive",
+    "status": "drive",
+    "device list": "drive",
+    "device types": "drive",
+    "logs": "drive",
+    "report": "drive",
+    "doctor": "drive",
+    "app list": ("drive", "install"),
+    "version": ("drive", "install"),
+    "app add": "install",
+    "app remove": "install",
+    "device claim": "drive",
+    "state push": "install",
+    "state list": "drive",
+    "state clear": "install",
+    "state save": "drive",
+    "state restore": "drive",
+    "state rm": "drive",
+    "look": "drive",
+    "wait": "drive",
+    "expect": "drive",
+    "test flow": "drive",
+    "net": "drive",
+    "net status": "drive",
+    "autopsy": "drive",
+    "run": "drive",
+    "device open-url": "drive",
+    "device clipboard": "drive",
+    "device push": "drive",
+    "device privacy": "drive",
+    "device location": "drive",
+    "device keyboard": "drive",
+    "device shake": "drive",
+    "device pause": "drive",
+    "device resume": "drive",
+    "device home": "drive",
+    "device foreground": "drive",
+    "device appearance": "drive",
 }
-for _v, _opts in EXPECT_OPTS.items():
-    VERBS[_v][2].update(_opts)
-# lab 5 r6 (#703): input verbs wait for changed-then-still; and the small options of the same train
-SETTLE_ACTIONS = (
-    "tap",
-    "swipe",
-    "key",
-    "type",
-    "gesture",
-)
-for _v in SETTLE_ACTIONS:
-    VERBS[_v][2].update({"--no-settle": "F"})
-VERBS["tap"][2].update({"--strict": "F", "--step": "W"})
-# logs of a run record (#695): --run RUN, or --service / --launcher, which read the device's last run (pinned by serve)
-VERBS["logs"][2].update(
-    {"--run": "RUN", "--service": "W", "--launcher": "F", "--all": "F"}
-)
 WORD = re.compile(r"^[A-Za-z0-9._:,@+%=#() -]{1,200}$")
 APPNAME = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$"
@@ -401,15 +206,11 @@ def piped_flow_refusal(text: str) -> str | None:
     return None
 
 
-def require_verb_scope(
-    rec: dict[str, Any], verb: str
-) -> tuple[str | tuple[str, ...], list[str], dict[str, str]] | None:
-    spec = VERBS.get(verb)
-    required = spec[0] if spec else "admin"
+def require_verb_scope(rec: dict[str, Any], verb: str) -> None:
+    required = VERBS.get(verb, "admin")
     allowed = required if isinstance(required, tuple) else (required,)
     if not is_admin(rec) and not scopes_of(rec).intersection(allowed):
         raise scope_refusal(rec, verb, allowed)
-    return spec
 
 
 def mcp_run_auth(raw: str, uid: int) -> dict[str, Any]:
@@ -850,6 +651,27 @@ def list_limit(rec: dict[str, Any], argv: list[str]) -> int | None:
     else:
         argv.insert(1, f'--limit={RUN_LIST_SCAN}')
     return want
+
+
+def agent_runs(argv: list[str], device: str | None, cli: Callable[[list[str]], object]) -> object:
+    """`run show` and `run list` of a Code Mode call with no scoped token, by the core's rule for an agent session's call (custody.go
+    ReachRun; logs_run.go runArg with RunOwnerOnly; go/service/verbs/observe/testdata/agent_runs.json): it names no run, its last
+    run is its own session record's run, else not-found, and its run list is that run or none. -> the reply, in the core's words"""
+    if argv[:2] == ['run', 'show'] and argv[2:]:
+        return {'ok': False, 'cmd': 'run', 'error': 'permission', 'refused_by': 'custody', 'next': 'run frostline run NAME from a shell',
+                'message': "an agent session's call cannot use run NAME: it names a run, which may be another agent session's"}
+    last = cli(['run', 'show'])
+    if isinstance(last, dict) and last.get('ok') and last.get('found_by') != "this device's last session":   # frostline_runs.resolve
+        mine = f'device {device}' if device and device != 'solo' else 'this session'
+        last = {'ok': False, 'cmd': 'run', 'error': 'not-found', 'message': mine + ' has no run record of its own to read as its last run',
+                'next': 'frostline run list'}
+    if argv[:2] == ['run', 'show'] or not isinstance(last, dict) or not last.get('ok') and last.get('error') != 'not-found':
+        return last
+    listed = cli(['run', 'list', f'--limit={RUN_LIST_SCAN}']) if last.get('ok') else {'ok': True, 'runs': []}
+    if not isinstance(listed, dict) or not listed.get('ok'):
+        return listed
+    rows = [x for x in listed.get('runs') or [] if isinstance(x, dict) and x.get('run') == last.get('run')]
+    return {'ok': True, 'cmd': 'run', 'runs': rows, 'count': len(rows), 'next': 'frostline run show'}
 
 
 def filter_output(rec: dict[str, Any], argv: list[str], device: str | None, out: bytes, want: int | None = None) -> bytes:

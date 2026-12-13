@@ -267,6 +267,12 @@ func seamSteps(t *testing.T) map[string]seamStep {
 	runtime := func(s *seam) pyruntime.Runtime { return pyruntime.Runtime{CLI: s.runner, Jobs: s.runner} }
 	app, label, one := "Demo", "x", 1.0
 	boot := ports.BootSpec{App: &app, Label: &label, Timeout: &one}
+	// a Code Mode caller's launch carries the core's recipe mark: the real step must take it
+	marked := func(as ports.RunAs) *ports.BootSpec {
+		spec := boot
+		spec.RecipeReadOnly = as.RunOwnerOnly
+		return &spec
+	}
 	step := func(serves string, inner ...string) [][]string {
 		want := [][]string{{"_runtime", serves}}
 		if len(inner) > 0 {
@@ -277,10 +283,10 @@ func seamSteps(t *testing.T) map[string]seamStep {
 	run := func(err error) error { return err }
 	return map[string]seamStep{
 		"Runtime.Admit": {parsed: step("up", "up"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			return runtime(s).Admit(ctx, as, &boot)
+			return runtime(s).Admit(ctx, as, marked(as))
 		}},
 		"Runtime.Boot": {parsed: step("up", "up"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-			_, err := runtime(s).Boot(ctx, as, &boot)
+			_, err := runtime(s).Boot(ctx, as, marked(as))
 			return run(err)
 		}},
 		"Runtime.Settle": {parsed: step("up", "up"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
@@ -292,7 +298,7 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			if err != nil {
 				return err
 			}
-			_, err = runtime(s).Settle(ctx, as, &boot, &ports.Launch{Token: token}, ports.Observed{})
+			_, err = runtime(s).Settle(ctx, as, marked(as), &ports.Launch{Token: token}, ports.Observed{})
 			return run(err)
 		}},
 		"Runtime.Relaunch": {parsed: step("relaunch", "relaunch"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {

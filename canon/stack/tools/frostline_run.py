@@ -41,6 +41,7 @@ MAX_SCRIPT_BYTES = 64 * 1024
 MAX_REQ_BYTES = 64 * 1024
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_CALLS = 2000
+MAX_CONTAINS_PROBES = 64   # net probe calls with contains in one run: each answers one bit of a page (SEC-2758 O5)
 EXPECT_TIMEOUT_S = 10.0   # how long an expectation waits when the script names no timeout (app seconds)
 DEFAULT_TIMEOUT_S = 300.0
 MAX_TIMEOUT_S = 600.0
@@ -618,6 +619,7 @@ class Broker:
         self.last_presented = None
         self.after_action = False
         self.log_cursors = {}
+        self.contains_probes = 0
         self.token_policy = token_policy
         self.scoped = token_policy is not None and not AUTH.is_admin(token_policy)
         self.capture_images = capture_images
@@ -1281,6 +1283,11 @@ class Broker:
             if (waited := met.get('waited_app_ms')) and waited / 1000 > used / 2:
                 met['slow'] = {'waited_s': round(waited / 1000, 1), 'timeout_s': used}
 
+    def _contains_room(self) -> bool:
+        with self._lock:
+            self.contains_probes += 1
+            return self.contains_probes <= MAX_CONTAINS_PROBES
+
     def _generic_call(self, args, seq, started):
         from frostline_run_verbs import (
             artifact_path,
@@ -1298,6 +1305,8 @@ class Broker:
         options = VERBS.normalized(name, args.get('args', {}), admin=rec is None or AUTH.is_admin(rec))
         root = artifact_root(rec, state_dir())
         route, argv = translate(name, options, root, rec, self.device)
+        if rec is not None and (why := VERBS.pinned_refusal(rec, argv)):
+            raise AUTH.Refused(403, 'scope', why)
         flags = options.get('flags', {})
         screen = route.get('screen')
         want_image = self.capture_images and screen and options.get('image', False)
@@ -1355,7 +1364,8 @@ class Broker:
             for target in targets:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             before = {target: written_stamp(target) for target in targets}
-            reply = self._run_cli(argv, input_data=input_data)
+            reply = (AUTH.agent_runs(argv, self.device, self._run_cli) if not self.scoped and name in ('run-show', 'run-list')
+                     else self._run_cli(argv, input_data=input_data))   # with no scoped token, as the core rules an agent's (SEC-2780 R1)
             if name == 'expect':
                 self._expect_timeout(reply, flags.get('timeout'))
             if not isinstance(reply, dict):
@@ -1823,6 +1833,8 @@ class Broker:
                     return self._typed_call(typed_path, spec, args, seq, t0)
                 op, args, repeat, expect_flags = direct
                 args, option_flags = direct_options(spec, op, args)
+                if op == 'net_probe' and 'contains' in option_flags and not self._contains_room():
+                    return self._reject(op, seq, t0, f'a run may make at most {MAX_CONTAINS_PROBES} net probe calls with contains; start another run', error='budget', terminal=False)
             if op == 'artifacts':
                 return self._artifact_call(args)
             if op == 'record':
@@ -1837,6 +1849,8 @@ class Broker:
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
                 argv, repeat = [*argv, '--count', '2'], 1
             action_argv = _with_expect(argv, expect_flags)
+            if self.token_policy is not None and (why := VERBS.pinned_refusal(self.token_policy, action_argv)):
+                raise AUTH.Refused(403, 'scope', why)   # serve's pinned rule, on every door's words (SEC-2787)
             if self.scoped and self.token_policy is not None:
                 AUTH.authorize_code_call(self.token_policy, self.device, action_argv)
         except MalformedCall as error:
@@ -2067,7 +2081,7 @@ def direct_options(spec: dict[str, Any], op: str, args: dict[str, Any]) -> tuple
 def _with_expect(argv: list[str], flags: dict[str, Any]) -> list[str]:
     if not flags:
         return argv
-    opts, kinds = [], AUTH.VERBS[argv[0]][2]
+    opts, kinds = [], AUTH.EXPECT_OPTS.get(argv[0], {})
     for key, value in flags.items():
         if '--' + key not in kinds:
             taken = ', '.join(flag[9:] for flag in kinds if flag.startswith('--expect-'))

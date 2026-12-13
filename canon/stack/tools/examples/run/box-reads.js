@@ -6,7 +6,7 @@ const kit = d.version();
 const health = d.doctor();
 const failing = (health.checks ?? []).filter(c => c.status === "fail").map(c => `${c.name}: ${c.fix}`);
 const runs = d.run.list({limit: 3});
-const last = runs.runs.length ? d.run.show({name: runs.runs[0].run}) : null;
+const last = runs.runs.length ? d.run.show() : null;   // this session's own last run
 const frames = d.frame.stats({seconds: 1});
 let unknown = null;
 try {

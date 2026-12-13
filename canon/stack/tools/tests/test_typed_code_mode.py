@@ -370,11 +370,14 @@ class TypedBroker(unittest.TestCase):
                     self.cli.assert_not_called()
         member = run.Broker(
             self.cli, run_id="typed", device="d2", journal=False
-        )  # a person's own run: no token
-        self.assertTrue(self.call(member, "run.show", name="last")["ok"])
+        )  # a run with no token: its own session's last run, never a named one (SEC-2780 R1, test_agent_runs)
+        self.cli.return_value = {"ok": True, "found_by": "this device's last session"}
+        self.assertTrue(self.call(member, "run.show")["ok"])
         self.assertEqual(
-            self.cli.call_args.args[0],
-            ["--json", "--device", "d2", "run", "show", "last"],
+            self.cli.call_args.args[0], ["--json", "--device", "d2", "run", "show"]
+        )
+        self.assertEqual(
+            self.call(member, "run.show", name="last")["error"], "permission"
         )
         with mock.patch.object(run_policy, "run_cli", return_value=(1, b"", b"")):
             mine = self.call(
@@ -508,6 +511,118 @@ class TypedBroker(unittest.TestCase):
         self.assertEqual(argv[:3], ["report", "--max-mb=10", "--shots=2"])
         self.assertTrue(argv[3].startswith("--out=" + str(self.root.resolve())), argv)
         F.parser().parse_args(argv)
+
+    def test_a_run_makes_at_most_64_probes_with_contains(self) -> None:
+        """SEC-2758 O5: each contains probe answers one bit of a page; a run has 64, and a probe without contains is not counted"""
+        self.cli.return_value = {"ok": True, "status": 200, "contains_matched": False}
+        broker = self.broker("drive")
+        for n in range(run.MAX_CONTAINS_PROBES):
+            reply = self.call(
+                broker, "net.probe", url="https://e.test/", contains="ready"
+            )
+            self.assertTrue(reply["ok"], (n, reply))
+        self.assertTrue(self.call(broker, "net.probe", url="https://e.test/")["ok"])
+        self.cli.reset_mock()
+        over = self.call(broker, "net.probe", url="https://e.test/", contains="ready")
+        self.assertEqual(over["error"], "budget", over)
+        self.assertIn("at most 64 net probe calls with contains", over["message"])
+        self.cli.assert_not_called()
+        self.assertEqual(run.MAX_CONTAINS_PROBES, 64)
+
+    def test_serves_pinned_rules_hold_on_the_command_line(self) -> None:
+        """SEC-2787: every serve_pinned flag and value of the catalog is refused to a device-pinned token, admin or not, on the
+        words a script's call becomes, and admitted for the person; unprivileged values bind every token but an unpinned admin"""
+        catalog = json.loads((Path(run.__file__).parent / "verbs.json").read_text())
+        cases = []
+        for verb, operation in catalog["operations"].items():
+            rule = operation.get("guard", {}).get("serve_pinned") or {}
+            words = verb.split()
+            cases += [([*words, flag], True) for flag in rule.get("flags", ())]
+            cases += [
+                ([*words, f"{flag}={start} x"], True)
+                for flag, starts in rule.get("values", {}).items()
+                for start in starts
+            ]
+            cases += [
+                ([*words, flag, f"{start} x"], True)
+                for flag, starts in rule.get("values", {}).items()
+                for start in starts
+            ]
+            cases += [
+                ([*words, f"{flag}={start} x"], False)
+                for flag, starts in rule.get("unprivileged_values", {}).items()
+                for start in starts
+            ]
+        self.assertGreater(len(cases), 8)
+        member, unpinned_admin = (
+            {"scopes": ["drive"], "devices": []},
+            {"scopes": ["admin"], "devices": []},
+        )
+        for argv, pinned_only in cases:
+            with self.subTest(argv=argv):
+                for scopes in (["drive"], ["admin"], ["admin", "drive"]):
+                    self.assertTrue(
+                        run.VERBS.pinned_refusal(
+                            {"scopes": scopes, "devices": ["d2"]}, argv
+                        ),
+                        (scopes, argv),
+                    )
+                self.assertIsNone(run.VERBS.pinned_refusal(unpinned_admin, argv))
+                self.assertEqual(
+                    run.VERBS.pinned_refusal(member, argv) is None, pinned_only
+                )
+        # SEC-pinned F2: an abbreviation of a ruled flag (argparse would take it as the flag) is refused to every token, so the
+        # rule never depends on the spelling; a flag spelled in full that the rule does not name passes
+        ruled = [
+            (verb.split(), flag)
+            for verb, operation in catalog["operations"].items()
+            for flag in [
+                *(operation.get("guard", {}).get("serve_pinned") or {}).get(
+                    "flags", ()
+                ),
+                *(operation.get("guard", {}).get("serve_pinned") or {}).get(
+                    "values", {}
+                ),
+            ]
+        ]
+        self.assertIn((["up"], "--from"), ruled)
+        for words, flag in ruled:
+            for short in (flag[:-1], f"{flag[:-1]}=x"):
+                with self.subTest(words=words, short=short):
+                    for rec in (
+                        member,
+                        unpinned_admin,
+                        {"scopes": ["drive"], "devices": ["d2"]},
+                    ):
+                        self.assertIn(
+                            "in full",
+                            run.VERBS.pinned_refusal(rec, [*words, short]) or "",
+                            rec,
+                        )
+        for rec in (member, unpinned_admin):
+            self.assertIsNone(
+                run.VERBS.pinned_refusal(
+                    rec, ["up", "--label=x", "--minutes=5", "demo"]
+                )
+            )
+        # a pinned admin token's d.up({from}) never reaches the CLI, whatever its scopes say
+        for scopes in (["admin"], ["admin", "drive"]):
+            broker = run.Broker(
+                self.cli,
+                run_id="typed",
+                device="d2",
+                journal=False,
+                token_policy={
+                    "scopes": scopes,
+                    "devices": ["d2"],
+                    "name": "fixture",
+                    "hash": "f" * 64,
+                },
+            )
+            self.cli.reset_mock()
+            refused = self.call(broker, "up", app="demo", **{"from": "snap"})
+            self.assertEqual(refused["error"], "scope", refused)
+            self.cli.assert_not_called()
 
     def test_doctor_findings_are_its_answer(self) -> None:
         """a machine check that found something answers ok with its checks: each failed one names its fix"""

@@ -385,6 +385,47 @@ def pinned_refused() -> frozenset[str]:
     return frozenset(r for o in pinned for r in o.get("routes", {})) - {"device-list"}
 
 
+def pinned_refusal(rec: dict[str, Any], argv: list[str]) -> str | None:
+    """why serve's serve_pinned rule refuses this command line to the token, or None: a device-pinned token (admin or not)
+    may not set the rule's flags or start the rule's values with its words, and no token but an unpinned admin may start its
+    unprivileged values with theirs. Read from the catalog for the verb the words name, on the script's words before the
+    broker adds its own (own_runs' checked --run). device list is answered instead, cut to the token's devices."""
+    ops = code_mode.catalog()["operations"]
+    verb = " ".join(argv[:2]) if " ".join(argv[:2]) in ops else argv[0]
+    rule = ops.get(verb, {}).get("guard", {}).get("serve_pinned") or {}
+    pinned, words = (
+        bool(rec.get("devices")),
+        argv[1 : argv.index("--") if "--" in argv else len(argv)],
+    )
+    if pinned and rule.get("refuse") and verb.replace(" ", "-") in pinned_refused():
+        return (
+            f"{verb} reaches past one device; a token pinned to a device cannot use it"
+        )
+    refused = dict(rule.get("values", {}) if pinned else {})
+    if pinned or not auth.is_admin(rec):
+        for flag, starts in rule.get("unprivileged_values", {}).items():
+            refused[flag] = [*refused.get(flag, []), *starts]
+    ruled = [*rule.get("flags", ()), *rule.get("values", {}), *refused]
+    spelled = {f for arg in ops.get(verb, {}).get("args", ()) for f in arg["flags"]}
+    for i, word in enumerate(words):
+        flag, _, value = word.partition("=")
+        # argparse takes an abbreviation of a ruled flag as the flag: refused, so the rule never hangs on the spelling
+        if (
+            flag[:2] == "--"
+            and flag not in spelled
+            and any(r.startswith(flag) for r in ruled)
+        ):
+            return f"{verb} {flag}: spell the flag out in full"
+        if pinned and flag in rule.get("flags", ()):
+            return f"{verb} {flag} reaches past the device this token is pinned to"
+        if flag in refused:
+            # TODO(team-sec): one wait --for normaliser (cond:arg, job/run aliases) for this and serve's refusedWord
+            value = value or (words[i + 1] if i + 1 < len(words) else "")
+            if value.split()[:1] and value.split()[0] in refused[flag]:
+                return f"{verb} {flag} {value.split()[0]}: a token pinned to a device cannot use it"
+    return None
+
+
 def checked_route(
     name: object, rec: dict[str, Any] | None, device: str | None
 ) -> dict[str, Any]:

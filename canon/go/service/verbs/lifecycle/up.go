@@ -339,6 +339,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.refuseLaunch(c, "up", started, cliFail("usage", err.Error(), nil)), nil
 	}
 	spec := bootSpec(args)
+	// a script's or an agent's up (fork's and fl.each's included) replays the person's saved launch options and never replaces
+	// them; only the person's own up saves them
+	spec.RecipeReadOnly = c.RunOwnerOnly
 	if c.InputFile != nil {
 		path, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
 		if failed != nil {

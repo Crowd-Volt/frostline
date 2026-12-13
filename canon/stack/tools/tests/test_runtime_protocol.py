@@ -135,6 +135,45 @@ class Boots(unittest.TestCase):
                 GATED=True,
             )
 
+    def test_only_the_cores_launch_marks_a_scripts_up_and_the_mark_keeps_the_recipe(
+        self,
+    ) -> None:
+        """SEC-2758 O4: the core marks a script's or an agent's up recipe_read_only on its launch and its settle; the step
+        then never replaces the app's saved launch options. A person's up carries no mark; a mark that is not true or false,
+        or one a request of the runtime's own sends, is refused"""
+        for method, wrap in (
+            ("boot.launch", lambda spec: spec),
+            ("boot.settle", lambda spec: {"spec": spec, "token": {}, "running": True}),
+        ):
+            for mark, read_only in ((True, True), (False, False), (None, False)):
+                with (
+                    self.subTest(method=method, mark=mark),
+                    mock.patch.object(
+                        lifecycle, "up_step", return_value={"reply": {"ok": True}}
+                    ),
+                ):
+                    spec = {"words": ["--", "Demo"]}
+                    if mark is not None:
+                        spec["recipe_read_only"] = mark
+                    _, h = ask(
+                        "up",
+                        method,
+                        wrap(spec),
+                        H=argparse.Namespace(RECIPE_READ_ONLY=False),
+                    )
+                    self.assertIs(h.H.RECIPE_READ_ONLY, read_only)
+        for mark in (1, "true", None, {}):
+            with self.subTest(mark=mark), self.assertRaises(F.Fail):
+                ask("up", "boot.launch", {"words": [], "recipe_read_only": mark})
+        with self.assertRaises(F.Fail):  # only the core marks a launch
+            ask(
+                "up",
+                "boot.run",
+                {"words": ["x"], "recipe_read_only": True},
+                CORE_STEP=False,
+                GATED=True,
+            )
+
     def test_an_early_end_is_answered_whole(self) -> None:
         with mock.patch.object(
             lifecycle, "up_step", return_value={"reply": {"ok": True}}

@@ -168,7 +168,15 @@ class FlagsReachTheCli(unittest.TestCase):
         self.enterContext(
             mock.patch.object(run, "artifact_root", return_value=self.root)
         )
-        self.cli = mock.Mock(return_value={"ok": True, "state": "ready", "devices": []})
+        # found_by: a run show of the device's own last run, which an agent's run list reads first (agent_runs)
+        self.cli = mock.Mock(
+            return_value={
+                "ok": True,
+                "state": "ready",
+                "devices": [],
+                "found_by": "this device's last session",
+            }
+        )
 
     def test_every_option_is_on_the_command_line(self) -> None:
         for path, operation in OPERATIONS.items():

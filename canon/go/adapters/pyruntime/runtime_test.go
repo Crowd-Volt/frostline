@@ -215,3 +215,37 @@ func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
+
+// SEC-2758 O4: a script's up is marked on its launch's and its settle's request (recipe_read_only), never as a word of the up and
+// never on the command line, so no caller's words can set or clear it; the person's own up sends no mark.
+func TestTheRecipeMarkIsAFieldOfTheLaunchRequestOnly(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		cli := &recorder{answers: []string{`{"launch":{"session":"s1","token":{}}}`}}
+		r := Runtime{CLI: cli}
+		spec := &ports.BootSpec{Target: text("Demo"), RecipeReadOnly: marked}
+		launch, err := r.Boot(t.Context(), ports.RunAs{Device: "a1"}, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Settle(t.Context(), ports.RunAs{Device: "a1"}, spec, &launch, ports.Observed{}); err != nil {
+			t.Fatal(err)
+		}
+		for i, raw := range cli.stdin {
+			method, sent := request(t, raw)
+			if method == "boot.settle" {
+				var inner map[string]json.RawMessage
+				if err := json.Unmarshal(sent["spec"], &inner); err != nil {
+					t.Fatal(err)
+				}
+				sent = inner
+			}
+			_, has := sent["recipe_read_only"]
+			if has != marked || marked && string(sent["recipe_read_only"]) != "true" || string(sent["words"]) != `["--","Demo"]` {
+				t.Errorf("marked %v: %s request %v", marked, method, sent)
+			}
+			if strings.Contains(strings.Join(cli.argv[i], " "), "recipe") {
+				t.Errorf("marked %v: the mark is on the command line %q", marked, cli.argv[i])
+			}
+		}
+	}
+}
