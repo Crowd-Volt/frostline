@@ -1136,7 +1136,7 @@
    },
    "version": {
     "count": 35,
-    "digest": "2aaec992c79708c5418ae5ae44078483fcbc23fcc3a1368e4f0c02d8b942cab5"
+    "digest": "846378c9d9f37f97f0e6a667f1ebb3d327005a69dba0cf2c0ccb9e69a92a85a4"
    }
   },
   "runtime/demoapp-launch/skia_raster_bg.mm": {
@@ -1457,6 +1457,10 @@
    "offset": {
     "count": 4,
     "digest": "5aa97a74bf6204f2ddd1ee007697417cd20c0800fbffc97ecee6e1645422f42a"
+   },
+   "version": {
+    "count": 1,
+    "digest": "f1cb89e24089bf500933282498fe5dc19535aac6eaec174e1cc78aaffb0ca946"
    }
   },
   "runtime/indium-metal/build.sh": {
@@ -1469,6 +1473,12 @@
    "offset": {
     "count": 1,
     "digest": "c840bc3dae6c037d29c3a87fb2d055847acdabbef11ca2efa64ccba7b33aebc4"
+   }
+  },
+  "runtime/indium-metal/fl_qc_scope.h": {
+   "version": {
+    "count": 1,
+    "digest": "9cd5691667755c43a40cc1ec5ca40fceb14d79ada4f34c1e74d303d26aebdbaa"
    }
   },
   "runtime/indium-metal/fl_webgl.h": {

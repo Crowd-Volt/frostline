@@ -744,6 +744,22 @@
         "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
         "name": "cvsc_create_surface"
       }
+    },
+    {
+      "id": "quartzcore.cametallayer-init.default-device",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "-[CAMetalLayer init] +0x590: bl MTLCreateSystemDefaultDevice",
+      "kind": "image_offset",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 1689628,
+      "offset_hint_hex": "0x19c81c",
+      "pattern_hex": "9404597c 94045c5a aa0003e1 aa1403e0",
+      "note": "The call that gives a new CAMetalLayer its default device. QuartzCore's other caller, CAMetalContextCreate (+0x28cc4c, CA's own Metal render context), must keep Metal's answer (fl_qc_scope.h).",
+      "c": {
+        "file": "runtime/indium-metal/fl_qc_scope.h",
+        "name": "qc_layer_default_device"
+      }
     }
   ],
   "audit": {

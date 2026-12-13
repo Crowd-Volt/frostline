@@ -73,6 +73,8 @@ B8 = {
     # np1 r4 (after B8): SWContext vtable and the function its slot 91 holds (sw_surface_clear.h)
     'cvsc_vtable': dict(offset=0x343ba0, words=[]),
     'cvsc_create_surface': dict(offset=0x103d3c, words=[]),
+    # np1 re-land of #2242: -[CAMetalLayer init]'s default-device call (FLIndiumMetal.mm fl_qc_pin)
+    'qc_layer_default_device': dict(offset=0x19c81c, words=[0x9404597c, 0x94045c5a, 0xaa0003e1, 0xaa1403e0]),
 }
 B8['frl_bw_resume']['uuid'] = B8['frl_poll_path']['uuid'] = B8['frl_doobs']['uuid'] = B8['frl_site']['uuid']
 # MEASURED on the 23F77 RuntimeRoot (B8 did not key these by UUID; the rows now are):
@@ -80,7 +82,7 @@ B8['uis_listener_port']['uuid'] = bytes.fromhex('ff603b08461e35c482e63ad8e5d1284
 for n in ('ls_register_application', 'ls_register_bundle_url'):
     B8[n]['uuid'] = bytes.fromhex('27d2320d91df3974a815fbee4375327a')                              # CoreServices
 for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf',
-          'cvsc_vtable', 'cvsc_create_surface'):
+          'cvsc_vtable', 'cvsc_create_surface', 'qc_layer_default_device'):
     B8[n]['uuid'] = bytes.fromhex('8be360dff68a37c799eeddaf3da9a99f')                              # QuartzCore
 # Compile-time constants DH_CACHE_* asserts against (dh_cache_pins/23F77.json lists the same literals).
 B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04,

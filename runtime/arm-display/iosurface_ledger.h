@@ -23,7 +23,7 @@
  * them all off the surface's count. That is the kernel's rule on iOS (use counts belong to the client that made them);
  * before, a count outlived the process that made it, and any process could lower or pin another's.
  *
- * Page (opt-in in the app, runtime/linux-ui-observer/iosurface_oneway.m): the process that created a surface may map one
+ * Page (on by default in the app, runtime/linux-ui-observer/iosurface_oneway.m): the process that created a surface may map one
  * read-only page for it (method IOSL_PAGE_METHOD). Other holders keep round trips, so a count they add is applied before
  * their call returns, as before (a consumer's increment must be visible to the owner before the consumer says so). Its
  * `others` word says whether the surface is in use by anything except this process's own plain count: other processes' plain counts, or any category count (also this process's). The app keeps its own plain count

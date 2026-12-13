@@ -242,7 +242,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 @end
 @implementation FLITexture {
     @public std::shared_ptr<Indium::Texture> _t; MTLTextureType _type; MTLPixelFormat _fmt; NSUInteger _w, _h, _d, _mips, _array, _samples;
-    MTLTextureUsage _usage; MTLStorageMode _storage; BOOL _framebufferOnly; FLITexture *_parent; IOSurfaceRef _surface;
+    MTLTextureUsage _usage; MTLStorageMode _storage; BOOL _framebufferOnly; FLITexture *_parent; IOSurfaceRef _surface; NSUInteger _plane;
     // lab 3 v86 (L3-0418): weak. It was a strong ivar written with a plain ARC store from every thread that encodes into the
     // texture (render-pass attachments, blit/compute writes). objc_storeStrong is load-old / retain-new / store / release-old,
     // not atomic: two threads encoding passes on one texture at once (Bevy/wgpu record command buffers in parallel tasks)
@@ -253,6 +253,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     __weak FLICommandBuffer *_lastWriter;
     @public id _heap; NSUInteger _heapOffset, _heapBytes; std::atomic<bool> _aliasable;   // L3-0388
     @public MTLTextureSwizzleChannels _swz; BOOL _hasSwz;   // lab 3 v151: the descriptor's swizzle (identity when unset)
+    @public std::atomic<uint32_t> _seed;   // metal-batch 12-07: the IOSurface seed this texture's contents were last synced at
 }
 + (Protocol *)fl_protocol { return @protocol(MTLTexture); }
 // lab 3 v139 (Iridium 0063): bindless textures: the slot a shader reads from a buffer (texture2d<T> stored in device memory)
@@ -284,8 +285,8 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 - (id<MTLTexture>)rootResource { return _parent; }
 - (id<MTLBuffer>)buffer { return nil; }
 - (NSUInteger)bufferBytesPerRow { return 0; }
-- (IOSurfaceRef)iosurface { return _surface; }
-- (NSUInteger)iosurfacePlane { return 0; }
+- (IOSurfaceRef)iosurface { return _parent ? _parent.iosurface : _surface; }
+- (NSUInteger)iosurfacePlane { return _parent ? _parent.iosurfacePlane : _plane; }
 - (MTLTextureSwizzleChannels)swizzle { return _hasSwz ? _swz : MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
 - (void)makeAliasable { if (!_parent && _heap && !_aliasable.exchange(true)) fl_heap_return(_heap, _heapBytes); }
@@ -794,9 +795,11 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setStencilReferenceValue:(uint32_t)v { FLHIT(); _e->setStencilReferenceValue(v); }
 - (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b { FLHIT(); _e->setStencilReferenceValue(f, b); }
 - (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a { FLHIT(); _e->setBlendColor(r, g, b, a); }
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {}
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {}
-- (void)useResources:(const id<MTLResource> *)r count:(NSUInteger)n usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {}
+// metal-batch 12-07: a resource reached through an argument buffer is used by this command buffer too (an IOSurface texture
+// there is refreshed at commit like a bound one). Indium's allocations are always resident; nothing else to do.
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u { REF(r); }
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s { REF(r); }
+- (void)useResources:(const id<MTLResource> *)r count:(NSUInteger)n usage:(MTLResourceUsage)u stages:(MTLRenderStages)s { for (NSUInteger k = 0; k < n; k++) REF(r[k]); }
 - (void)useHeap:(id<MTLHeap>)h {}   // lab 3 v76 (L3-0388): residency; Indium's allocations are always resident
 - (void)useHeap:(id<MTLHeap>)h stages:(MTLRenderStages)s {}
 - (void)useHeaps:(const id<MTLHeap> *)h count:(NSUInteger)n {}
@@ -907,8 +910,8 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
     FLHIT(); REF(ib); _e->dispatchThreadgroups(B(ib), io, { t.width, t.height, t.depth });
 }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s {}
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {}
-- (void)useResources:(const id<MTLResource> *)r count:(NSUInteger)n usage:(MTLResourceUsage)u {}
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u { REF(r); }
+- (void)useResources:(const id<MTLResource> *)r count:(NSUInteger)n usage:(MTLResourceUsage)u { for (NSUInteger k = 0; k < n; k++) REF(r[k]); }
 - (void)useHeap:(id<MTLHeap>)h {}   // lab 3 v76 (L3-0388)
 - (void)useHeaps:(const id<MTLHeap> *)h count:(NSUInteger)n {}
 @end
@@ -926,9 +929,14 @@ static dispatch_queue_t fl_present_queue(void) {
 
 // lab 3 v54 L3-0305: copy a texture's level 0 into its IOSurface (row by row: the surface's rows may be padded)
 static dispatch_queue_t fl_present_queue(void);
+static void fl_surface_refresh(FLITexture *t);
 static void fl_surface_writeback(FLITexture *t) {
     FLITexture *root = t->_surface ? t : t->_parent;
     IOSurfaceRef s = root->_surface;
+    if (root->_plane) {   // metal-batch 12-06: the copy below writes the surface's base (plane 0); a plane's texture is never written back
+        static std::atomic<long> pl{0}; if (++pl <= 3) FLLOG("iosurface writeback skipped: texture of plane %lu", (unsigned long)root->_plane);
+        return;
+    }
     size_t bpe = fl_bpp(root->_fmt), sw = IOSurfaceGetWidth(s), sh = IOSurfaceGetHeight(s), sbpr = IOSurfaceGetBytesPerRow(s);
     size_t w = MIN(root->_w, sw), h = MIN(root->_h, sh), rb = w * bpe, n = rb * h;
     if (!w || !h || IOSurfaceGetBytesPerElement(s) != bpe || rb > sbpr) {
@@ -945,7 +953,7 @@ static void fl_surface_writeback(FLITexture *t) {
     IOSurfaceLock(s, 0, NULL);
     uint8_t *dst = (uint8_t *)IOSurfaceGetBaseAddress(s); const uint8_t *src = (const uint8_t *)staging->contents();
     if (dst) for (size_t y = 0; y < h; y++) memcpy(dst + y * sbpr, src + y * rb, rb);
-    IOSurfaceUnlock(s, 0, NULL);
+    uint32_t seed = 0; IOSurfaceUnlock(s, 0, &seed); root->_seed = seed;   // texture and surface agree again: no upload back
     guard.unlock();
     static std::atomic<long> wn{0}; long k = ++wn;
     if (k <= 3 || (fl_trace && (k & (k - 1)) == 0)) FLLOG("iosurface writeback #%ld %zux%zu fmt=%lu surface bpr=%zu%s", k, w, h, (unsigned long)root->_fmt, sbpr, dst ? "" : " (no base address)");
@@ -1160,6 +1168,8 @@ static bool fl_cb_order(void) {
         dispatch_group_enter(_done); if (!_scheduling) _scheduling = dispatch_group_create(); dispatch_group_enter(_scheduling);
         _committed = YES;
     }
+    NSArray *used; @synchronized (self) { used = _refs.allObjects; }
+    for (id r in used) if ([r isKindOfClass:[FLITexture class]]) fl_surface_refresh((FLITexture *)r);   // metal-batch 12-07
     [self fl_advance:MTLCommandBufferStatusCommitted]; _commitMs = fl_now_ms();
     if (fl_plog_state.load() == 1) { static std::atomic<long> cn{0}; fl_plog_line("commit cb#%ld present=%lu", ++cn, (unsigned long)_present.count); }
     [(FLICommandQueue *)_queue fl_commit:self];
@@ -1890,8 +1900,74 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
     FLIBuffer *b = [self fl_buffer:p length:len options:o]; if (b) { b->_noCopy = p; b->_dealloc = [d copy]; } return b;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d { FLHIT(); return fl_new_texture(d); }
+// metal-batch 12-06: a texture made over an IOSurface starts with the surface's contents. Video frames reach Metal this way
+// (CVMetalTextureCache: one texture per plane of a decoded YCbCr frame); without the upload they read as zeros and a
+// SceneKit/SpriteKit video material drew solid green (G4-Swifty360, MEASURED lab 3). One copy of the plane at creation, clipped
+// to the smaller of texture and plane (as the writeback clips). 12-07: CoreVideo keeps one texture per surface of the decoder's
+// pool (Swifty360: 7 surfaces x 2 planes made in the first seconds, then none, MEASURED), so the copy is made again when a
+// command buffer that uses the texture is committed and the surface's seed moved since the last copy (fl_surface_refresh);
+// a copy only at creation froze the video. A texture the command buffer reaches only through an argument buffer is refreshed
+// when the app declares it with useResource (Metal requires that); one read from a bindless slot without it is not. A format of unknown size, an element-size or row-pitch mismatch, or a texture that is not
+// shared storage, uploads nothing and logs (the texture stays zero, as before): a private texture would wait on a blit, and
+// from a completion handler that blit could never run. The texture is GPU memory of its own: CPU writes reach it at the next
+// commit that uses it, and GPU writes reach the surface by fl_surface_writeback, which records the seed it leaves.
+// The element size of the colour formats a texture over an IOSurface plane can have (CoreVideo's Metal-compatible formats);
+// 0 for any other: the upload refuses it rather than guess a size.
+static size_t fl_surface_bpe(MTLPixelFormat f) {
+    switch (f) {
+        case MTLPixelFormatA8Unorm: case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Unorm_sRGB: case MTLPixelFormatR8Uint: return 1;
+        case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Float: case MTLPixelFormatR16Uint: case MTLPixelFormatRG8Unorm:
+        case MTLPixelFormatRG8Unorm_sRGB: case MTLPixelFormatRG8Uint: return 2;
+        case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm: case MTLPixelFormatRG16Unorm: case MTLPixelFormatRG16Float:
+        case MTLPixelFormatR32Float: case MTLPixelFormatR32Uint: return 4;
+        case MTLPixelFormatRGBA16Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRG32Float: return 8;
+        case MTLPixelFormatRGBA32Float: return 16;
+        default: return 0;
+    }
+}
+static void fl_surface_upload(FLITexture *t, IOSurfaceRef s, NSUInteger plane) {
+    size_t planes = IOSurfaceGetPlaneCount(s);
+    if (plane && plane >= planes) { static std::atomic<long> bad{0}; if (++bad <= 3) FLLOG("iosurface upload skipped: plane %lu of %zu", (unsigned long)plane, planes); return; }
+    size_t sw = planes ? IOSurfaceGetWidthOfPlane(s, plane) : IOSurfaceGetWidth(s), sh = planes ? IOSurfaceGetHeightOfPlane(s, plane) : IOSurfaceGetHeight(s);
+    size_t sbpe = planes ? IOSurfaceGetBytesPerElementOfPlane(s, plane) : IOSurfaceGetBytesPerElement(s);
+    size_t sbpr = planes ? IOSurfaceGetBytesPerRowOfPlane(s, plane) : IOSurfaceGetBytesPerRow(s);
+    size_t bpe = fl_surface_bpe(t->_fmt), w = MIN(t->_w, sw), h = MIN(t->_h, sh);
+    if (!bpe || !w || !h || sbpe != bpe || sbpr % bpe || w * bpe > sbpr || t->_storage != MTLStorageModeShared) {
+        static std::atomic<long> bad{0}; if (++bad <= 3) FLLOG("iosurface upload skipped: texture %lux%lu fmt=%lu storage=%lu, plane %lu %zux%zu bpe=%zu bpr=%zu",
+            (unsigned long)t->_w, (unsigned long)t->_h, (unsigned long)t->_fmt, (unsigned long)t->_storage, (unsigned long)plane, sw, sh, sbpe, sbpr);
+        return;
+    }
+    // the seed is the one at lock time, stored once the copy is done: a commit on another thread that sees it skips only
+    // after this copy (a decoder write during the copy moves the seed, so the next commit copies again)
+    uint32_t seed = 0;
+    if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, &seed) != KERN_SUCCESS) {
+        static std::atomic<long> bad{0}; if (++bad <= 3) FLLOG("iosurface upload skipped: the surface did not lock");
+        return;
+    }
+    const void *src = planes ? IOSurfaceGetBaseAddressOfPlane(s, plane) : IOSurfaceGetBaseAddress(s);
+    try { if (src) [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:src bytesPerRow:sbpr]; t->_seed = seed; }
+    catch (const std::exception& e) { static std::atomic<long> bad{0}; if (++bad <= 3) FLLOG("iosurface upload failed: %s", e.what()); }
+    IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+}
+// A texture over an IOSurface (or a view of one) copies the surface again when its seed moved since the last copy or
+// writeback. Called for each texture a command buffer uses, at commit: what the GPU reads is the surface as it is when the
+// work is submitted. A refused upload is not retried until the surface changes again. A texture the GPU writes is not
+// refreshed while a command buffer that wrote it is alive: its output may not be written back yet, and the surface would
+// overwrite it (the refresh waits for a later commit; the seed is left as it was).
+static void fl_surface_refresh(FLITexture *t) {
+    FLITexture *root = t->_surface ? t : (t->_parent && t->_parent->_surface ? t->_parent : nil);
+    if (!root) return;
+    { FLICommandBuffer *w = root->_lastWriter, *v = t->_lastWriter; if (w || v) return; }
+    uint32_t now = IOSurfaceGetSeed(root->_surface), was = root->_seed.load();
+    if (now == was) return;
+    fl_surface_upload(root, root->_surface, root->_plane);
+    uint32_t z = was; root->_seed.compare_exchange_strong(z, now);
+    if (fl_plog_state.load() == 1) fl_plog_line("iosurface refresh %p seed %u->%u", (__bridge void *)root, was, root->_seed.load());
+}
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)s plane:(NSUInteger)plane {
-    FLHIT(); FLITexture *t = fl_new_texture(d); if (t && s) t->_surface = (IOSurfaceRef)CFRetain(s);
+    FLHIT(); FLITexture *t = fl_new_texture(d);
+    if (t && s) { t->_surface = (IOSurfaceRef)CFRetain(s); t->_plane = plane; fl_surface_upload(t, s, plane); }
     if (fl_plog_state.load() == 1) fl_plog_line("iosurface texture %p fmt=%lu %lux%lu surface=%p", (__bridge void *)t, (unsigned long)d.pixelFormat, (unsigned long)d.width, (unsigned long)d.height, (void *)s);
     return t;
 }
@@ -2666,6 +2742,7 @@ static id<MTLDevice> fl_device(void) {
     });
     return fl_shared;
 }
+#include "fl_qc_scope.h"   // np1 (re-land of #2242): which QuartzCore call gets this device
 static id<MTLDevice> fl_system_device(void) {
     static id<MTLDevice> sys; static dispatch_once_t once;
     dispatch_once(&once, ^{ sys = MTLCreateSystemDefaultDevice(); FLLOG("system default device: %s", sys ? [[sys description] UTF8String] : "nil"); });
@@ -2675,6 +2752,29 @@ static void *fl_MTLCreateSystemDefaultDevice(void) {
     id<MTLDevice> d = fl_system_device() ?: fl_device();
     if (d == fl_shared) fl_patch_flutter();
     return (__bridge_retained void *)d;
+}
+// np1 (re-land of #2242): QuartzCore asks for the default device in two places (23F77, MEASURED call sites): -[CAMetalLayer init],
+// the layer's default device, which SCNView needs (without it SCNView never committed a frame), and CAMetalContextCreate, CA's
+// own Metal render context, which CA's in-process renderers create (CG accelerated drawing, IOSurface-to-CGImage, the window
+// server renderers). Given this device, that context builds CA::OGL::MetalContext, which needs QuartzCore's metallib and aborts
+// without it (`metallib_url != nil`, ogl-metal.mm: PDFView, compatprobe pdfkit.document-view). On the iOS simulator both get the
+// host GPU; here only the layer's call gets this device, and every other QuartzCore caller gets Metal's own answer (nil: CA
+// keeps its CPU path, as before #2242). The call is matched by return address, pinned per QuartzCore LC_UUID with the call's
+// instruction words; no row or other words: no QuartzCore call gets this device (one log line).
+static uintptr_t fl_qc_layer_return, fl_qc_header;   // QuartzCore's address just after -[CAMetalLayer init]'s call (0 = none); its header
+static void fl_qc_pin(const struct mach_header *mh) {
+    fl_qc_header = (uintptr_t)mh;
+    const char *why = NULL;
+    fl_qc_layer_return = fl_qc_site(mh, &why);
+    if (!fl_qc_layer_return) { FLLOG("QuartzCore: %s; no QuartzCore call gets this device (Metal's answer)", why); return; }
+    FLLOG("QuartzCore: CAMetalLayer's default device call pinned at +0x%lx; CA's own contexts keep Metal's answer", (unsigned long)(fl_qc_layer_return - 4 - fl_qc_header));
+}
+static void *fl_qc_MTLCreateSystemDefaultDevice(void) {
+    uintptr_t lr = (uintptr_t)__builtin_return_address(0);
+    if (fl_qc_gives_device(lr, fl_qc_layer_return)) return fl_MTLCreateSystemDefaultDevice();
+    static std::atomic<long> n{0}; if (++n <= 3) FLLOG("QuartzCore asked for a device outside CAMetalLayer init (return +0x%lx): Metal's answer",
+        (unsigned long)(lr - fl_qc_header));
+    return (__bridge_retained void *)fl_system_device();
 }
 static void *fl_MTLCopyAllDevices(void) {
     NSArray *a = fl_system_device() ? MTLCopyAllDevices() : (fl_device() ? @[fl_device()] : @[]);
@@ -2697,6 +2797,7 @@ static const struct fl_rebind fl_rebinds[] = {
 static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, const struct nlist_64 *symtab, const char *strtab,
                               const uint32_t *indirect, const char *path) {
     const uint32_t *ind = indirect + sect->reserved1;
+    const bool qc = !fl_scope_all && strstr(path, "/QuartzCore.framework/QuartzCore");   // np1: fl_qc_MTLCreateSystemDefaultDevice
     void **slots = (void **)((uintptr_t)slide + sect->addr);
     for (uint64_t i = 0; i < sect->size / sizeof(void *); i++) {
         uint32_t si = ind[i];
@@ -2705,9 +2806,12 @@ static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, con
         for (size_t k = 0; k < sizeof fl_rebinds / sizeof fl_rebinds[0]; k++) {
             if (strcmp(nm, fl_rebinds[k].name)) continue;
             if (fl_rebinds[k].replacement == (void *)fl_syslog && !fl_trace && !fl_syslog_copy) continue;
+            void *with = fl_rebinds[k].replacement;
+            if (qc && with == (void *)fl_MTLCopyAllDevices) continue;   // QuartzCore: only the layer's call (fl_qc_MTLCreateSystemDefaultDevice)
+            if (qc && with == (void *)fl_MTLCreateSystemDefaultDevice) with = (void *)fl_qc_MTLCreateSystemDefaultDevice;
             uintptr_t page = (uintptr_t)&slots[i] & ~(uintptr_t)(getpagesize() - 1);
             mprotect((void *)page, getpagesize() * 2, PROT_READ | PROT_WRITE);
-            slots[i] = fl_rebinds[k].replacement;
+            slots[i] = with;
             if (fl_rebinds[k].replacement != (void *)fl_syslog) FLLOG("rebound %s in %s", nm, strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
         }
     }
@@ -2715,14 +2819,19 @@ static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, con
 // lab 3 v71 (L3-0374): system frameworks whose only renderer is Metal and that draw an app's own content get this device
 // too: VectorKit (MKMapView's renderer: Apple's basemap and every MKOverlay / MKTileOverlay) and, lab 3 v76 (L3-0388),
 // CoreRE (RealityKit's engine: RealityView / ARView content; it asserts "Unable to create default system Metal device"
-// without one). Matched by framework name;
+// without one). metal-batch 12-06: SceneKit and SpriteKit, which render with Metal on iOS and otherwise fall back to the
+// Apple software OpenGL ES renderer (a different picture: SceneKit's Metal shader modifiers fail there, shadows and floors
+// go missing); SpriteKit too, because a SceneKit view's overlay SKScene needs SpriteKit on Metal once SceneKit is (lab 3 v115);
+// QuartzCore too: with SceneKit's device but none in QuartzCore (CAMetalLayer), SCNView never committed a frame (MEASURED
+// lab 3: blank window, 0 tree nodes, main thread idle after -supportsFeatureSet:; with QuartzCore listed it draws).
+// Matched by framework name;
 // FROSTLINE_INDIUM_METAL_IMAGES=A,B replaces the list, =none turns it off (v69 behaviour: app images only).
 // A pointer, not a std::vector object: fl_init (a constructor attribute) runs before this file's C++ dynamic
 // initialisers, which would reset a vector filled there, so images loaded later (a dlopen) saw an empty list.
 static std::vector<std::string> *fl_renderers;
 static void fl_renderers_init(void) {
     fl_renderers = new std::vector<std::string>();
-    const char *v = getenv("FROSTLINE_INDIUM_METAL_IMAGES"); std::string list = v ? v : "VectorKit,CoreRE";
+    const char *v = getenv("FROSTLINE_INDIUM_METAL_IMAGES"); std::string list = v ? v : "VectorKit,CoreRE,SceneKit,SpriteKit,QuartzCore";
     if (list == "none") return;
     size_t a = 0; while (a <= list.size()) { size_t b = list.find(',', a); if (b == std::string::npos) b = list.size();
         if (b > a) fl_renderers->push_back("/" + list.substr(a, b - a) + ".framework/"); a = b + 1; }
@@ -2837,6 +2946,7 @@ static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     if (strstr(path, "libFrostlineIndiumMetal")) return;
     if (!fl_scope_all && (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) && !fl_system_renderer(path)) return;
     if (fl_trace && fl_system_renderer(path)) FLLOG("renderer image %s", path);
+    if (!fl_scope_all && strstr(path, "/QuartzCore.framework/QuartzCore")) fl_qc_pin(mh0);
     const struct segment_command_64 *linkedit = NULL; const struct symtab_command *st = NULL; const struct dysymtab_command *dst = NULL;
     const uint8_t *p = (const uint8_t *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
