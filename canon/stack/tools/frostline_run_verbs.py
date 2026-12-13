@@ -38,6 +38,8 @@ on t_start time_scale timeline t hitch_count hitches t_s gap_ms span_s period_ms
 element_held_frames time_base cx cy opacity sx sy angle distance duration_ms duration_s overshoot_pct residual_rms
 outputs n target accepted phase available why clock clock_why state ready_by profile root sha256 subject image_attached image_reason image_bounds image_scale image_error
 met step waited_app_ms timeout_s timeout_default slow parent paused_ms waited_ms method copied not_copied recent_writes_may_be_missing ends
+types default release kit_content source_offer mode capabilities unsupported host_tools leftover clean unused background
+seconds display total_rss_mb total_cpu_pct time_note app_note kit times end calls limits_hit limits_note server_died note app_exit
 """.split()
 )
 PRIVATE_KEY = re.compile(

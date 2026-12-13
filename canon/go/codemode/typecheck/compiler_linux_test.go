@@ -364,7 +364,7 @@ func TestEachEventHandlerGetsItsOwnPayloadType(t *testing.T) {
 func TestTheEventAndGestureExamplesCheck(t *testing.T) {
 	tsc, surface := compiler(t), kitSurface(t)
 	examples := os.DirFS(filepath.Join("..", "..", "..", "stack", "tools", "examples", "run"))
-	for _, name := range []string{"allow-prompts.js", "report-a-crash.js", "pinch-rotate-swipe.js"} {
+	for _, name := range []string{"allow-prompts.js", "report-a-crash.js", "pinch-rotate-swipe.js", "box-reads.js"} {
 		script, err := fs.ReadFile(examples, name)
 		if err != nil {
 			t.Fatal(err)

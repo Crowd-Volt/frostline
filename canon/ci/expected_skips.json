@@ -12,6 +12,11 @@
    "max": 7
   },
   {
+   "reason": "needs a device that is up: FROSTLINE_TEST_DEVICE=NAME and the installed frostline",
+   "why": "runs the Code Mode parity examples end to end on a device, which only a lab has (FROSTLINE_TEST_DEVICE set there)",
+   "max": 1
+  },
+  {
    "reason": "requires a live LocalSend fixture",
    "why": "needs a running service and its cgroup, which only a lab has",
    "max": 1

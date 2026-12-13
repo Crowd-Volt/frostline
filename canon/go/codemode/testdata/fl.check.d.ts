@@ -87,6 +87,15 @@ interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bund
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string } }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }
+interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }
+interface FrostlineVersion extends FrostlineResult { release: string | null; version: string | null; format?: string | null; kit_content?: string | null; source_offer: { where: string; darling_base?: string; tarball?: string; bytes?: number; sha256?: string } | null }
+interface FrostlineDoctorCheck { name: string; status: "ok" | "warn" | "fail"; saw: string; fix: string | null; [key: string]: unknown }
+interface FrostlineCapability { name: string; title: string; status: "supported" | "partial" | "unsupported"; detail?: string; next?: string }
+interface FrostlineDoctor extends FrostlineResult { status?: "ok" | "warn" | "fail"; checks?: FrostlineDoctorCheck[]; host_tools?: { tool: string; present: boolean; install: string; [key: string]: unknown }[]; clean?: boolean; leftover?: { prefix: string | null; count: number; oldest_s: number | null; [key: string]: unknown }[]; unused?: { name: string; days: number; since: string; expires_at: string; next: string }[]; mode?: "requires"; capabilities?: FrostlineCapability[]; unsupported?: string[] }
+interface FrostlineFrameStats extends FrostlineResult { seconds: number; time_scale: number; app_fps: { source: string; fps: number | null; frames?: number; interval_ms_p50?: number; interval_ms_p90_worst?: number; why?: string; how?: string }; display: { screen_changes_per_s: number | null; compositor_frames_per_s: number | null; screen_changes: number | null; note: string }; app: { pid: number; name: string; cpu_pct: number; rss_mb: number; main_thread_cpu_pct: number | null; busiest_threads: { tid: number; name: string; cpu_pct: number }[] } | null; processes: { pid: number; name: string; rss_mb: number; cpu_pct: number; threads: number }[]; total_rss_mb: number; total_cpu_pct: number; time_note?: string; app_note?: string }
+interface FrostlineRuns extends FrostlineResult { runs: { run: string; changed: string | null }[]; count: number }
+interface FrostlineRunShow extends FrostlineResult { run: string; device: string | null; state: string; app: { name: string | null; display?: string | null; bundle_id?: string | null; version?: string | null } | null; kit?: { release?: string | null; kit_content?: string | null }; launch?: { variant?: unknown; minutes: number | null; time_scale: number | null; ready_by?: unknown }; times?: { started?: string | null; ready?: string | null; ended?: string | null; up_s?: number | null; lived_s?: number | null; remaining_s?: number | null }; end?: { cause: string | null; [key: string]: unknown } | null; calls?: { count: number; failed: number; last: { t: number; verb: string; ok: boolean; error?: string }[] } | null; logs?: { [source: string]: unknown }; limits_hit?: { [key: string]: unknown }[]; server_died?: { [key: string]: unknown }; note?: string; app_exit?: unknown }
 
 type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
 type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
@@ -103,9 +112,11 @@ type KeyArguments = { name: string; count?: number; holdMs?: number; settle?: bo
 type KeyOptions = { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions };
 type WaitOptions = { gone?: boolean; contains?: boolean; timeout?: number; or_after?: number };
 type ExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number };
+type DoctorOptions = { requires?: string };
 type RecordOptions = { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
 type FrameFreezeOptions = { hz?: number };
 type FrameStepOptions = { count?: number; hz?: number; output?: string };
+type FrameStatsOptions = { seconds?: number };
 type NetProbeArguments = { url: string; timeout?: number };
 type NetProbeOptions = { timeout?: number };
 type NetForwardOptions = { port: number; to?: string; end?: boolean };
@@ -134,6 +145,8 @@ type TestFlowOptions = { output?: string; strict?: boolean };
 type ArtifactsListOptions = { cursor?: string; limit?: number };
 type ArtifactsReadArguments = { id: string; range?: { offset?: number; length?: number } };
 type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
+type RunListOptions = { limit?: number };
+type RunShowOptions = { name?: string };
 type GroupUpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
 type GroupUpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number };
 type GroupRelaunchOptions = { clearState?: boolean };
@@ -147,6 +160,7 @@ type GroupWaitOptions = { gone?: boolean; contains?: boolean; timeout?: number; 
 type GroupExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number };
 type GroupFrameFreezeOptions = { hz?: number };
 type GroupFrameStepOptions = { count?: number; hz?: number; output?: string };
+type GroupFrameStatsOptions = { seconds?: number };
 type GroupNetProbeArguments = { url: string; timeout?: number };
 type GroupNetProbeOptions = { timeout?: number };
 type GroupStateClearArguments = { app: string };
@@ -190,13 +204,17 @@ interface FrostlineDevice {
   expect(options: ExpectOptions): FrostlineAction;
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean } | { since_last?: boolean }): FrostlineLogs;
   autopsy(options?: Record<string, never>): FrostlineAutopsy;
+  doctor(options?: DoctorOptions): FrostlineDoctor;
   record(options: RecordOptions): FrostlineRecord;
+  version(options?: Record<string, never>): FrostlineVersion;
   readonly frame: FrostlineFrameNamespace;
   readonly net: FrostlineNetNamespace;
   readonly state: FrostlineStateNamespace;
   readonly device: FrostlineDeviceNamespace;
   readonly test: FrostlineTestNamespace;
   readonly artifacts: FrostlineArtifactsNamespace;
+  readonly app: FrostlineAppNamespace;
+  readonly run: FrostlineRunNamespace;
 }
 declare const d: FrostlineDevice;
 
@@ -204,6 +222,7 @@ interface FrostlineFrameNamespace {
   freeze(options?: FrameFreezeOptions): FrostlineFrame;
   step(options?: FrameStepOptions): FrostlineFrame;
   resume(options?: Record<string, never>): FrostlineFrame;
+  stats(options?: FrameStatsOptions): FrostlineFrameStats;
   // Advanced
   status(options?: Record<string, never>): FrostlineFrame;
 }
@@ -239,6 +258,7 @@ interface FrostlineDeviceNamespace {
   home(options?: DeviceHomeOptions): FrostlineScene;
   foreground(options?: Record<string, never>): FrostlineScene;
   list(options?: DeviceListOptions): FrostlineDevices;
+  types(options?: Record<string, never>): FrostlineDeviceTypes;
 }
 
 interface FrostlineTestNamespace {
@@ -249,6 +269,15 @@ interface FrostlineTestNamespace {
 interface FrostlineArtifactsNamespace {
   list(options?: ArtifactsListOptions): FrostlineArtifactPage;
   read(id?: ArtifactsReadArguments | string, options?: ArtifactsReadOptions): FrostlineArtifactChunk;
+}
+
+interface FrostlineAppNamespace {
+  list(options?: Record<string, never>): FrostlineApps;
+}
+
+interface FrostlineRunNamespace {
+  list(options?: RunListOptions): FrostlineRuns;
+  show(options?: RunShowOptions): FrostlineRunShow;
 }
 
 interface FrostlineGroup {
@@ -277,6 +306,7 @@ interface FrostlineFrameGroup {
   step(options?: GroupFrameStepOptions): FrostlineGroupResult<FrostlineFrame>;
   resume(options?: Record<string, never>): FrostlineGroupResult<FrostlineFrame>;
   status(options?: Record<string, never>): FrostlineGroupResult<FrostlineFrame>;
+  stats(options?: GroupFrameStatsOptions): FrostlineGroupResult<FrostlineFrameStats>;
 }
 interface FrostlineNetGroup {
   probe(url: GroupNetProbeArguments | string, options?: GroupNetProbeOptions): FrostlineGroupResult<FrostlineProbe>;
@@ -302,7 +332,7 @@ interface FrostlineDeviceGroup {
   foreground(options?: Record<string, never>): FrostlineGroupResult<FrostlineScene>;
 }
 
-type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";
+type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts" | "app" | "run";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }

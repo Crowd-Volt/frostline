@@ -132,11 +132,11 @@ func TestSearchShowsTheTypeTheQueryNames(t *testing.T) {
 func TestSearchPagesByNamespaceInCatalogOrder(t *testing.T) {
 	surface := loadSurface(t)
 	first, err := surface.Search([]byte(`{"namespace":"frame","limit":2}`))
-	if err != nil || first.Next == nil || first.Remaining != 2 {
+	if err != nil || first.Next == nil || first.Remaining != 3 {
 		t.Fatalf("%v %+v", err, first)
 	}
 	got := searchPaths(t, surface, `{"namespace":"frame"}`)
-	if want := []string{"d.frame.freeze", "d.frame.step", "d.frame.resume", "d.frame.status"}; !slices.Equal(got, want) {
+	if want := []string{"d.frame.freeze", "d.frame.step", "d.frame.resume", "d.frame.status", "d.frame.stats"}; !slices.Equal(got, want) {
 		t.Fatalf("%v", got)
 	}
 	if got = searchPaths(t, surface, `{"namespace":"frame","query":"resume"}`); !slices.Equal(got, []string{"d.frame.resume"}) {

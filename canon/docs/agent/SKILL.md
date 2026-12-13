@@ -21,7 +21,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **Settling:** `d.tap`, `d.type`, `d.swipe`, `d.key` return once the input is delivered (`settled: false`); the next call on the device waits for the screen to settle and carries the effect as `previous_input` (`effect.navigated`, `effect.covered`). `{settle: true}` waits in the call and returns `effect`; `{expect}` checks in the call.
 - **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. A keyboard extension: `frostline device keyboard add ID`, the globe `Next keyboard`; another app's: `relaunch --app` it first (`up --dev`).
 - **Recording:** `d.record({target?, layers?, analyze?, keep?, during})` returns `presented`, `missed`, `moved`, fits (5 elements, 2 s), `artifact` if keep; CLI `record DIR --layers`, `record analyze DIR`.
-- **Namespaces:** `d.frame` (freeze, step exact frames; animations need no freeze), `d.net` (probe, status), `d.state` (app data), `d.device` (rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts` (retained files).
+- **Namespaces:** `d.frame` (freeze, step, stats; animations need no freeze), `d.net` (probe, status), `d.state` (app data), `d.device` (rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts`, `d.app`, `d.run`.
 - **CLI only:** `frostline app add`, `artifacts save`, `report`. **MCP tools on a laptop login, run there:** `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 

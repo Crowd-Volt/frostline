@@ -190,7 +190,7 @@ func (s *Surface) ExecuteDescription() string {
 		"Core device methods:",
 	}
 	for _, entry := range available {
-		if strings.Count(entry.Path, ".") == 1 {
+		if strings.Count(entry.Path, ".") == 1 && entry.Group != "advanced" { // an advanced one is named on the last line only
 			lines = append(lines, entry.Signature)
 		}
 	}

@@ -91,11 +91,11 @@ func TestExecuteDescriptionListsTheCoreAndTheNamespaces(t *testing.T) {
 			}
 		}
 		for _, entry := range surface.Entries() {
-			if strings.Count(entry.Path, ".") == 1 {
+			if strings.Count(entry.Path, ".") == 1 && entry.Group != "advanced" {
 				core = append(core, entry.Signature)
 			}
 		}
-		want := []string{"d.frame (4)", "d.net (3)", "d.state (6)", "d.device (14)", "d.test (2)", "d.artifacts (2)"}
+		want := []string{"d.frame (5)", "d.net (3)", "d.state (6)", "d.device (15)", "d.test (2)", "d.artifacts (2)", "d.app (1)", "d.run (2)"}
 		description := strings.Join(lines, "\n")
 		switch {
 		case !slices.Equal(signatures, core):
@@ -104,7 +104,7 @@ func TestExecuteDescriptionListsTheCoreAndTheNamespaces(t *testing.T) {
 			t.Errorf("caps %v: namespaces %q", caps, namespaces)
 		case !slices.Contains(lines, surface.catalog.text("saved_check_lifecycle")) || !slices.Contains(lines, surface.catalog.text("several_devices")):
 			t.Errorf("caps %v: a catalog line is missing", caps)
-		case strings.Contains(description, "d.net.record") || len(description) >= 3500:
+		case strings.Contains(description, "d.net.record") || len(description) >= 3600:
 			t.Errorf("caps %v: %d bytes or a deleted method", caps, len(description))
 		}
 	}

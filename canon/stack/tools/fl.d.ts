@@ -100,6 +100,15 @@ interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bund
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string } }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }
+interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }
+interface FrostlineVersion extends FrostlineResult { release: string | null; version: string | null; format?: string | null; kit_content?: string | null; source_offer: { where: string; darling_base?: string; tarball?: string; bytes?: number; sha256?: string } | null }
+interface FrostlineDoctorCheck { name: string; status: "ok" | "warn" | "fail"; saw: string; fix: string | null; [key: string]: unknown }
+interface FrostlineCapability { name: string; title: string; status: "supported" | "partial" | "unsupported"; detail?: string; next?: string }
+interface FrostlineDoctor extends FrostlineResult { status?: "ok" | "warn" | "fail"; checks?: FrostlineDoctorCheck[]; host_tools?: { tool: string; present: boolean; install: string; [key: string]: unknown }[]; clean?: boolean; leftover?: { prefix: string | null; count: number; oldest_s: number | null; [key: string]: unknown }[]; unused?: { name: string; days: number; since: string; expires_at: string; next: string }[]; mode?: "requires"; capabilities?: FrostlineCapability[]; unsupported?: string[] }
+interface FrostlineFrameStats extends FrostlineResult { seconds: number; time_scale: number; app_fps: { source: string; fps: number | null; frames?: number; interval_ms_p50?: number; interval_ms_p90_worst?: number; why?: string; how?: string }; display: { screen_changes_per_s: number | null; compositor_frames_per_s: number | null; screen_changes: number | null; note: string }; app: { pid: number; name: string; cpu_pct: number; rss_mb: number; main_thread_cpu_pct: number | null; busiest_threads: { tid: number; name: string; cpu_pct: number }[] } | null; processes: { pid: number; name: string; rss_mb: number; cpu_pct: number; threads: number }[]; total_rss_mb: number; total_cpu_pct: number; time_note?: string; app_note?: string }
+interface FrostlineRuns extends FrostlineResult { runs: { run: string; changed: string | null }[]; count: number }
+interface FrostlineRunShow extends FrostlineResult { run: string; device: string | null; state: string; app: { name: string | null; display?: string | null; bundle_id?: string | null; version?: string | null } | null; kit?: { release?: string | null; kit_content?: string | null }; launch?: { variant?: unknown; minutes: number | null; time_scale: number | null; ready_by?: unknown }; times?: { started?: string | null; ready?: string | null; ended?: string | null; up_s?: number | null; lived_s?: number | null; remaining_s?: number | null }; end?: { cause: string | null; [key: string]: unknown } | null; calls?: { count: number; failed: number; last: { t: number; verb: string; ok: boolean; error?: string }[] } | null; logs?: { [source: string]: unknown }; limits_hit?: { [key: string]: unknown }[]; server_died?: { [key: string]: unknown }; note?: string; app_exit?: unknown }
 
 interface FrostlineDevice {
   /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. */
@@ -158,14 +167,20 @@ interface FrostlineDevice {
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs;
   /** Summarize the last device failure with redacted diagnostics. */
   autopsy(): FrostlineAutopsy;
+  /** Check the Frostline machine: the kit, the device service, CPUs, disk and leftover processes. Each check has status (ok, warn or fail), what it saw and the fix; a failed check is in the answer, not an error. requires checks iOS capabilities instead, comma-separated: d.doctor({requires: "push,keychain"}) answers supported, partial or unsupported for each, with why, and throws FrostlineError code unsupported when one is unsupported. */
+  doctor(options?: { requires?: string }): FrostlineDoctor;
   /** Record a take while the synchronous callback acts: every presented frame, or a region (target) with a contact strip of `frames` samples (2 to 12, default 8). presented and missed count the app's frames over the take (missed: null where the kit has no present record). layers: true keeps the app's per-frame layer export, and moved lists what moved most. analyze (it implies layers) returns the curve fits of at most 5 elements (labels or #IDs; default: the one that moved most) and, with stutter: true, the missed frames, all within 2 s; more elements are a TypeError, and an element past the budget is listed in analysis.refused. keep: true keeps the take as the reply's artifact (a tar of its folder: frostline artifacts save ID take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR reads all of it); without keep the take is analysed and dropped, and the reply carries no artifact. A region take keeps at most about 13 s of frames on the largest screen (24 s on a 402-point one). */
   record(options: { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineRecord;
+  /** The installed kit: its release, version and content hash, and source_offer: where the source of its GPL-licensed parts is. */
+  version(): FrostlineVersion;
   readonly frame: FrostlineFrameNamespace;
   readonly net: FrostlineNetNamespace;
   readonly state: FrostlineStateNamespace;
   readonly device: FrostlineDeviceNamespace;
   readonly test: FrostlineTestNamespace;
   readonly artifacts: FrostlineArtifactsNamespace;
+  readonly app: FrostlineAppNamespace;
+  readonly run: FrostlineRunNamespace;
 }
 declare const d: FrostlineDevice;
 
@@ -176,6 +191,8 @@ interface FrostlineFrameNamespace {
   step(options?: { count?: number; hz?: number; output?: string }): FrostlineFrame;
   /** Resume the device clock. */
   resume(): FrostlineFrame;
+  /** The device's frame timing over a window: frames presented, the rate and the hitches. seconds is the window in host seconds (default 5, 0.2 to 600). */
+  stats(options?: { seconds?: number }): FrostlineFrameStats;
   // Advanced
   /** Check whether the frame clock is frozen. */
   status(): FrostlineFrame;
@@ -251,6 +268,8 @@ interface FrostlineDeviceNamespace {
   /** List devices available to the caller. From an agent session, only this session's devices are listed, each with role (session: its own device; started: one its runs started) and ends (session: its end stops it). A run of no session lists the devices no session owns. */
   list(options: { all?: boolean }): FrostlineDevices;
   list(options?: { all?: boolean }): FrostlineDevices;
+  /** The device types d.up({deviceType}) can start (an id, its model name and screen size in points), and the default one. */
+  types(): FrostlineDeviceTypes;
 }
 
 interface FrostlineTestNamespace {
@@ -268,6 +287,18 @@ interface FrostlineArtifactsNamespace {
   /** Read a bounded byte range of one retained file by its id. Another agent session's is refused with error permission. */
   read(options?: { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
   read(id: string, options?: { range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
+}
+
+interface FrostlineAppNamespace {
+  /** The builds added to the Frostline machine that d.up can start: each row's name is what d.up({app}) takes. */
+  list(): FrostlineApps;
+}
+
+interface FrostlineRunNamespace {
+  /** Your earlier Code Mode runs, newest first: each row's name is what d.run.show takes. limit: at most this many (default 20, at most 200). */
+  list(options?: { limit?: number }): FrostlineRuns;
+  /** One earlier run's outcome: d.run.show() is the last run, d.run.show({name}) one from d.run.list(). A run of another device or session is refused with error permission. */
+  show(options?: { name?: string }): FrostlineRunShow;
 }
 
 interface FrostlineGroup {
@@ -306,6 +337,7 @@ interface FrostlineFrameGroup {
   step(options?: { count?: number; hz?: number; output?: string }): FrostlineGroupResult<FrostlineFrame>;
   resume(): FrostlineGroupResult<FrostlineFrame>;
   status(): FrostlineGroupResult<FrostlineFrame>;
+  stats(options?: { seconds?: number }): FrostlineGroupResult<FrostlineFrameStats>;
 }
 interface FrostlineNetGroup {
   probe(options: { url: string; timeout?: number }): FrostlineGroupResult<FrostlineProbe>;
@@ -345,7 +377,7 @@ interface FrostlineDeviceGroup {
   foreground(): FrostlineGroupResult<FrostlineScene>;
 }
 
-type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts";
+type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts" | "app" | "run";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }

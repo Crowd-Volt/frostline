@@ -384,7 +384,7 @@ class GuestPrelude(unittest.TestCase):
                 self.assertEqual(frames, [])
         code, out, _ = self.run_guest("d.frame.foo()")
         self.assertIn(
-            'd.frame.foo is not a device method; d.frame has freeze, step, resume, status; search("foo")',
+            'd.frame.foo is not a device method; d.frame has freeze, step, resume, status, stats; search("foo")',
             out,
         )
         code, out, _ = self.run_guest("d.quux()")

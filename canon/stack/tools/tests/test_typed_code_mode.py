@@ -318,6 +318,105 @@ class TypedBroker(unittest.TestCase):
             )
         self.cli.assert_not_called()
 
+    def test_box_reads_are_methods_with_their_cli_scope(self) -> None:
+        """the reads a person runs on their box (codemode-parity A1): (path, a scope that may, one that may not, options, CLI)"""
+        cases = (
+            ("app.list", "install", None, {}, ["app", "list"]),
+            ("device.types", "drive", "install", {}, ["device", "types"]),
+            ("version", "drive", None, {}, ["version"]),
+            ("doctor", "drive", "install", {}, ["doctor"]),
+            (
+                "doctor",
+                "drive",
+                "install",
+                {"requires": "push,keychain"},
+                ["doctor", "--requires=push,keychain"],
+            ),
+            (
+                "frame.stats",
+                "drive",
+                "install",
+                {"seconds": 2},
+                ["frame", "stats", "--seconds=2"],
+            ),
+            (
+                "run.list",
+                "drive",
+                "install",
+                {"limit": 5},
+                ["run", "list", "--limit=5"],
+            ),
+        )
+        for path, may, may_not, options, expected in cases:
+            with self.subTest(path=path, options=options):
+                self.cli.reset_mock()
+                reply = self.call(self.broker(may), path, **options)
+                self.assertTrue(reply["ok"], reply)
+                argv = self.cli.call_args.args[0]
+                self.assertEqual(argv[:3], ["--json", "--device", "d2"])
+                self.assertEqual(
+                    [word for word in argv[3:] if not word.startswith("--limit=")],
+                    [word for word in expected if not word.startswith("--limit=")],
+                )
+                F.parser().parse_args(argv[3:])
+                if may_not:
+                    self.cli.reset_mock()
+                    denied = self.call(self.broker(may_not), path, **options)
+                    self.assertEqual(denied["error"], "scope", denied)
+                    self.cli.assert_not_called()
+        member = run.Broker(
+            self.cli, run_id="typed", device="d2", journal=False
+        )  # a person's own run: no token
+        self.assertTrue(self.call(member, "run.show", name="last")["ok"])
+        self.assertEqual(
+            self.cli.call_args.args[0],
+            ["--json", "--device", "d2", "run", "show", "last"],
+        )
+        with mock.patch.object(run_policy, "run_cli", return_value=(1, b"", b"")):
+            mine = self.call(
+                self.broker("drive"), "run.show", name="last"
+            )  # a token reads only its own device's runs: none here
+        self.assertEqual(mine["error"], "not-found", mine)
+        bad = self.call(self.broker("drive"), "frame.stats", seconds="5s")
+        self.assertEqual(bad["error"], "usage", bad)
+        self.assertIn("d.frame.stats(options?: { seconds?: number })", bad["message"])
+
+    def test_doctor_findings_are_its_answer(self) -> None:
+        """a machine check that found something answers ok with its checks: each failed one names its fix"""
+        check = {
+            "name": "disk",
+            "status": "fail",
+            "saw": "3 GB free",
+            "fix": "frostline gc --dry-run",
+        }
+        self.cli.return_value = {
+            "ok": False,
+            "error": "device-failed",
+            "message": "the doctor report has findings",
+            "status": "fail",
+            "checks": [check],
+            "cmd": "doctor",
+        }
+        reply = self.call(self.broker("drive"), "doctor")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["status"], reply["checks"]), ("fail", [check]))
+        self.cli.return_value = {
+            "ok": False,
+            "error": "unsupported",
+            "mode": "requires",
+            "cmd": "doctor",
+            "message": "push is unsupported here",
+            "unsupported": ["push"],
+            "capabilities": [
+                {"name": "push", "title": "Push", "status": "unsupported"}
+            ],
+        }
+        refused = self.call(self.broker("drive"), "doctor", requires="push")
+        self.assertEqual(
+            (refused["ok"], refused["error"], refused["message"]),
+            (False, "unsupported", "push is unsupported here"),
+        )
+
     def test_expect_keeps_the_requested_screen_diagnostics(self) -> None:
         screen = {
             "labels": ["Home"],

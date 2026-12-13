@@ -1363,6 +1363,10 @@ class Broker:
                 if issue := self._look_reply(reply, {'image': want_image, 'zoom': zoom}):
                     return self._reject(name, seq, started, issue, error='image-budget') | {
                         'image_reason': reply['image_reason']}
+            if name == 'doctor' and not reply.get('ok') and isinstance(reply.get('checks'), list) and 'capabilities' not in reply:
+                # the machine check ran and found something: its checks are the answer (each with its fix), not a broken device
+                reply = {key: value for key, value in reply.items() if key not in ('error', 'message')}
+                reply['ok'] = True
             if self.scoped and name in ('device-list', 'run-list'):
                 bounded = AUTH.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
                                               json.dumps(reply).encode(), limit)
