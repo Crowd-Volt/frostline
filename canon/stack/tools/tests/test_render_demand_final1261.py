@@ -311,10 +311,35 @@ class GuestCannotBlockTheHost(Base):
     def test_a_guest_holding_the_pages_lock_cannot_hang_a_request(self) -> None:
         self.hold_lock()
         t0 = time.monotonic()
-        r = D.fresh_frame(self.fr, timeout=2.0)
-        self.assertLess(time.monotonic() - t0, 1.5)
+        r = D.fresh_frame(self.fr, timeout=0.5)
+        waited = time.monotonic() - t0
+        self.assertGreaterEqual(waited, 0.5)  # the reader's own time, no shorter bound
+        self.assertLess(waited, 5.0)  # and no longer: the held lock is never waited on
         self.assertFalse(r["served"], r)  # not written, so not served: never stale
         self.assertEqual(r.get("error"), "demand-page-unwritable")
+
+    def test_a_writer_holding_the_lock_longer_than_a_beat_is_waited_for(self) -> None:
+        # a racing pixel reader holds the page's lock for a pread and a pwrite; on a starved host that hold can outlast the
+        # old fixed 0.25 s wait, which answered "demand-page-unwritable" long before the reader's own timeout (flakes-8c)
+        fd = os.open(self.fr / D.PAGE, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        timer = threading.Timer(0.6, fcntl.flock, (fd, fcntl.LOCK_UN))
+        self.addCleanup(timer.cancel)
+        self.dev.serve()
+        timer.start()
+        r = D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)
+        self.assertTrue(r["served"], r)
+
+    def test_a_record_torn_longer_than_the_no_record_bound_is_waited_for(self) -> None:
+        # a starved DisplayHost can sit between its odd and even seq writes past NO_RECORD_S: the record is there, so the
+        # reader waits its own time for the answer instead of calling it "no-activity-record" (flakes-8c)
+        self.dev.record(count=1, ns=1, seq=3)
+        timer = threading.Timer(D.NO_RECORD_S * 2, self.dev.serve)
+        self.addCleanup(timer.cancel)
+        timer.start()
+        r = D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)
+        self.assertTrue(r["served"], r)
 
     def test_the_lease_enters_and_leaves_under_a_held_lock(self) -> None:
         self.hold_lock()

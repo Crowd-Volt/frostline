@@ -140,10 +140,11 @@ def _open_page(frames: PathLike) -> int:
 
 
 PAGE_SIZE = 4096
-LOCK_WAIT_S = 0.25  # how long a page writer waits for the page's lock: the file is guest-writable, so a guest can hold it
+# the page lock's wait for a beat and a wake-up: one that misses it is tried again BEAT_S / POKE_S later
+BEAT_LOCK_WAIT_S, POKE_LOCK_WAIT_S = 0.25, 0.05
 
 
-def _lock(fd: int, wait_s: float = LOCK_WAIT_S) -> bool:
+def _lock(fd: int, wait_s: float) -> bool:
     """flock(LOCK_EX) without ever blocking: tries again every few ms for wait_s, then gives up (False). Any process that can
     open the page can take its lock and keep it, so a blocking flock would hang every pixel reader, lease and monitor."""
     deadline = time.monotonic() + wait_s
@@ -198,13 +199,16 @@ def _bump(
     field: int,
     served: int | None = None,
     recreate: bool = False,
+    wait_s: float = BEAT_LOCK_WAIT_S,
 ) -> int | None:
     """add 1 to want (field 1) or beat (field 2) under the page's lock; the close is DisplayHost's wake (CLOSE_WRITE).
     Returns the new value, or None without a usable page (an older kit: every frame is drawn; or the page is gone).
 
     The page is guest-writable, so nothing in it is believed: a short, torn or foreign page is rewritten from `served` (the
     activity record's last answered request), and a new want is always strictly after `served`, so DisplayHost (which serves
-    exactly the want it read) can never find the new request already answered. recreate: make the page when it is gone."""
+    exactly the want it read) can never find the new request already answered. recreate: make the page when it is gone.
+    wait_s: the lock wait. A pixel reader waits its own time left: another writer's hold (a pread and a pwrite) can outlast any
+    fixed bound on a starved host, and a guest that holds the lock gains nothing (it can stall the reader by never answering)."""
     try:
         fd = _open_page(frames)
     except OSError:  # no page (an older kit) or something else in its place: no request
@@ -214,9 +218,7 @@ def _bump(
             return None if fd is None else _close_with((served or 0) + 1, fd)
         return None
     try:
-        if not _lock(
-            fd
-        ):  # held by someone else past the bound: the request cannot be written, so it is not served
+        if not _lock(fd, wait_s):  # held past the wait: no request, so none is served
             return None
         raw = os.pread(fd, HEAD.size, 0)
         w = list(HEAD.unpack(raw)) if len(raw) == HEAD.size else None
@@ -243,7 +245,7 @@ def _release_beat(frames: PathLike) -> None:
     except OSError:
         return
     try:
-        if not _lock(fd):
+        if not _lock(fd, BEAT_LOCK_WAIT_S):
             return
         raw = os.pread(fd, HEAD.size, 0)
         if len(raw) == HEAD.size:
@@ -263,7 +265,7 @@ def _poke(frames: PathLike) -> None:
     except OSError:
         return
     try:
-        if not _lock(fd, 0.05):
+        if not _lock(fd, POKE_LOCK_WAIT_S):
             return
         head = os.pread(fd, HEAD.size, 0)
         if len(head) == HEAD.size:
@@ -389,14 +391,13 @@ def fresh_frame(
         return {"requested": False, "render_ms": 0.0, "served": True, "lease": True}
     t0 = clock()
     seen, torn = _activity(frames)
-    for _ in range(
-        25
-    ):  # a writer caught mid-update: the record is there, read it again
+    for _ in range(25):  # a writer caught mid-update: the record is there, read again
         if not torn:
             break
         sleep(0.002)
         seen, torn = _activity(frames)
-    mine = _bump(frames, 1, served=seen["served"] if seen else None, recreate=True)
+    deadline = t0 + (FRESH_TIMEOUT_S if timeout is None else timeout)
+    mine = _bump(frames, 1, seen["served"] if seen else None, True, deadline - clock())
     if mine is None:  # the page cannot be written: never serve what may be stale
         return {
             "requested": False,
@@ -404,12 +405,11 @@ def fresh_frame(
             "served": False,
             "error": "demand-page-unwritable",
         }
-    deadline = t0 + (FRESH_TIMEOUT_S if timeout is None else timeout)
     poke = t0 + POKE_S
-    recorded = seen is not None
+    recorded = seen is not None or torn  # torn: there, mid-update (a starved writer)
     while True:
-        a = activity(frames)
-        recorded = recorded or a is not None
+        a, torn = _activity(frames)
+        recorded = recorded or a is not None or torn
         if a is not None and _ahead(a["served"], mine):
             return {
                 "requested": True,
@@ -438,7 +438,7 @@ def fresh_frame(
                 frames
             ):  # replaced or unlinked under the request: write it again
                 mine = (
-                    _bump(frames, 1, served=a["served"] if a else None, recreate=True)
+                    _bump(frames, 1, a["served"] if a else None, True, POKE_LOCK_WAIT_S)
                     or mine
                 )
             else:
