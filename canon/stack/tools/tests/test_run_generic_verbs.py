@@ -256,12 +256,47 @@ class GenericVerbs(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(proxy.call_args.args[0][3:], ["tap", "--index=1", "Page"])
 
+    def test_a_wait_condition_a_token_may_not_use_never_reaches_the_cli_in_any_spelling(
+        self,
+    ) -> None:
+        """the broker's route, for a pinned token and an unpinned member: run-done and file are refused whatever the
+        spelling (an alias or `cond:arg` is no declared condition of the route: refused as usage before any reading).
+        main's route refuses these too: this shows they cannot be reached, test_wait_condition_reading catches a revert"""
+        cases = [
+            (True, ["run-done", "r1"], "scope"),
+            (True, ["job", "r1"], "usage"),
+            (True, ["run:r1"], "usage"),
+            (True, ["file", "input/ready"], "scope"),
+            (True, ["file:/x"], "usage"),
+            (False, ["file", "input/ready"], "scope"),
+            (False, ["file:/x"], "usage"),
+            (False, ["job", "r1"], "usage"),
+        ]
+        for pinned, cond, error in cases:
+            with self.subTest(pinned=pinned, cond=cond):
+                self.pinned = pinned
+                try:
+                    result, cli, _ = self.execute(
+                        "wait", {"flags": {"for": cond}}, scope="drive"
+                    )
+                finally:
+                    self.pinned = True
+                self.assertEqual(result.get("error"), error, result)
+                cli.assert_not_called()
+        self.assertEqual(
+            self.entry("wait", **{"for": ["ready"]})[-2:], ["--for", "ready"]
+        )
+
     def test_wait_assertions_and_batch(self) -> None:
         with self.unpinned():  # a file condition is for an unpinned admin only
             self.assertEqual(
                 self.entry("wait", "admin", **{"for": ["file", "input/ready"]})[-2],
                 "file",
             )
+        argv = self.entry("wait", pos=["-x"], **{"for": ["ready"]})
+        self.assertEqual(
+            argv[-4:], ["--for", "ready", "--", "-x"]
+        )  # options before `--`
         self.assertIn("--gone", self.entry("wait", pos=["Loading"], gone=True))
         self.assertEqual(
             self.entry("wait", still=True, ms=300)[-2:], ["--still", "--ms=300"]

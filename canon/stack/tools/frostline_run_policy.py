@@ -571,10 +571,13 @@ def run_names(argv: list[str]) -> tuple[list[int], bool]:
             at.append(k)
         elif any(x.startswith('--service=') or x == '--launcher' for x in argv):
             implicit = True
-    if argv[0] == 'wait' and '--for' in argv:
-        k = argv.index('--for')
-        if argv[k + 1:k + 2] == ['run-done']:
-            at.append(k + 2)
+    # every --for, a condition by its own name; after `--` too (a door writes the condition after a label's `--`)
+    for k, word in enumerate(argv if argv[0] == 'wait' else []):
+        if word == '--for' or word.startswith('--for='):
+            value = argv[k + 1] if word == '--for' and k + 1 < len(argv) else None
+            if value not in WAIT_CONDS:
+                raise Refused(400, 'usage', 'a scoped token spells wait --for CONDITION [ARG], the condition by its own name')
+            at += [k + 2] if value == 'run-done' and k + 2 < len(argv) else []
     return at, implicit
 
 

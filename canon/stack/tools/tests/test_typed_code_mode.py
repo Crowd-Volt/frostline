@@ -538,21 +538,32 @@ class TypedBroker(unittest.TestCase):
             rule = operation.get("guard", {}).get("serve_pinned") or {}
             words = verb.split()
             cases += [([*words, flag], True) for flag in rule.get("flags", ())]
+            # a ruled value as a door writes it (the option, then the word), and any other spelling (`--for=start:x`), which
+            # is refused to every token a rule binds: a member too when the option also has an unprivileged rule
             cases += [
-                ([*words, f"{flag}={start} x"], True)
+                (
+                    [*words, f"{flag}={start}:x"],
+                    flag not in rule.get("unprivileged_values", {}),
+                )
                 for flag, starts in rule.get("values", {}).items()
                 for start in starts
             ]
             cases += [
-                ([*words, flag, f"{start} x"], True)
+                ([*words, flag, start, "x"], True)
                 for flag, starts in rule.get("values", {}).items()
                 for start in starts
             ]
             cases += [
-                ([*words, f"{flag}={start} x"], False)
+                ([*words, f"{flag}={start}:x"], False)
                 for flag, starts in rule.get("unprivileged_values", {}).items()
                 for start in starts
             ]
+            for flag in [*rule.get("values", {}), *rule.get("unprivileged_values", {})]:
+                self.assertIn(
+                    (verb, flag),
+                    run.VERBS.PINNED_VALUE_WORDS,
+                    "a value rule with no words",
+                )
         self.assertGreater(len(cases), 8)
         member, unpinned_admin = (
             {"scopes": ["drive"], "devices": []},

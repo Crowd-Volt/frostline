@@ -407,8 +407,14 @@ def pinned_refusal(rec: dict[str, Any], argv: list[str]) -> str | None:
             refused[flag] = [*refused.get(flag, []), *starts]
     ruled = [*rule.get("flags", ()), *rule.get("values", {}), *refused]
     spelled = {f for arg in ops.get(verb, {}).get("args", ()) for f in arg["flags"]}
+    # no door writes an option after `--`: a ruled one there is refused, not left to the core's parser
+    for word in argv[len(words) + 2 :] if (pinned or refused) and "--" in argv else ():
+        if (flag := word.partition("=")[0])[2:] and any(
+            r.startswith(flag) for r in ruled
+        ):
+            return f"{verb} {flag} after --: a token pinned to a device cannot use it"
     for i, word in enumerate(words):
-        flag, _, value = word.partition("=")
+        flag = word.partition("=")[0]
         # argparse takes an abbreviation of a ruled flag as the flag: refused, so the rule never hangs on the spelling
         if (
             flag[:2] == "--"
@@ -418,12 +424,17 @@ def pinned_refusal(rec: dict[str, Any], argv: list[str]) -> str | None:
             return f"{verb} {flag}: spell the flag out in full"
         if pinned and flag in rule.get("flags", ()):
             return f"{verb} {flag} reaches past the device this token is pinned to"
+        # a ruled value only as a door writes it: the option, then one of the verb's own words (no alias, no cond:arg)
         if flag in refused:
-            # TODO(team-sec): one wait --for normaliser (cond:arg, job/run aliases) for this and serve's refusedWord
-            value = value or (words[i + 1] if i + 1 < len(words) else "")
-            if value.split()[:1] and value.split()[0] in refused[flag]:
-                return f"{verb} {flag} {value.split()[0]}: a token pinned to a device cannot use it"
+            value = words[i + 1] if word == flag and i + 1 < len(words) else None
+            known = PINNED_VALUE_WORDS.get((verb, flag), ())
+            if value not in known or value in refused[flag]:
+                return f"{verb} {flag} {value or word}: a token pinned to a device cannot use it"
     return None
+
+
+# the words a value rule judges, each the verb's own name for what it does; any other value is refused
+PINNED_VALUE_WORDS = {("wait", "--for"): auth.WAIT_CONDS}
 
 
 def checked_route(
@@ -515,14 +526,11 @@ def translate(
     # The subcommand selector is a fixed manifest entry, never guest argv.
     if route.get("pos_first"):
         argv = [*fixed, *parsed_pos, *opts, *tail]
+    elif any(v.startswith("-") for v in parsed_pos):
+        # after `--` the core reads only plain words: the tail's options go before it
+        argv = [*fixed, *opts, *tail, "--", *parsed_pos]
     else:
-        argv = [
-            *fixed,
-            *opts,
-            *(["--"] if any(v.startswith("-") for v in parsed_pos) else []),
-            *parsed_pos,
-            *tail,
-        ]
+        argv = [*fixed, *opts, *parsed_pos, *tail]
     return route, argv
 
 
