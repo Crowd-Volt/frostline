@@ -202,19 +202,27 @@ class _Fl(unittest.TestCase):
 
 class CapacityRefusal(_Fl):
     def test_under_budget_passes(self):
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(7)):
+        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(11)):
             b = self.FL.capacity_check()
-        self.assertEqual(b['max_devices'], 8)   # 8 CPUs, 31 GiB: one device per CPU
+        self.assertEqual(b['max_devices'], 12)   # 8 CPUs, 31 GiB: 1.5 devices per CPU
 
-    def test_default_is_one_per_cpu_up_to_what_memory_holds(self):
-        # min(CPUs, floor((GiB - 2) / 1.5)), at least 1
-        for cpus, gib, limit, source in ((8, 31.3, 8, 'cpus'), (4, 15.6, 4, 'cpus'), (16, 62.8, 16, 'cpus'), (8, 15.6, 8, 'cpus'),
-                                         (16, 15.6, 9, 'memory'), (8, 7.7, 3, 'memory'), (2, 7.7, 2, 'cpus'), (2, 3.4, 1, 'memory'), (1, 31.3, 1, 'cpus'),
-                                         (8, 1.0, 1, 'memory')):
+    def test_default_is_one_and_a_half_per_cpu_up_to_what_memory_holds(self) -> None:
+        # min(floor(1.5 x CPUs), floor((GiB - 2) / 1.5)), at least 1
+        for cpus, gib, limit, source in ((8, 31.3, 12, 'cpus'), (4, 15.6, 6, 'cpus'), (16, 62.8, 24, 'cpus'), (8, 15.6, 9, 'memory'),
+                                         (16, 15.6, 9, 'memory'), (8, 7.7, 3, 'memory'), (2, 7.7, 3, 'cpus'), (2, 3.4, 1, 'memory'), (1, 31.3, 1, 'cpus'),
+                                         (3, 31.3, 4, 'cpus'), (8, 1.0, 1, 'memory')):
             with mock.patch.object(self.FL, 'host_cpus', return_value=list(range(cpus))), \
                     mock.patch.object(self.FL, '_mem_total_gb', return_value=gib):
                 b = self.FL.device_budget()
             self.assertEqual((b['max_devices'], b['max_from']), (limit, source), (cpus, gib))
+
+    def test_the_per_cpu_setting_takes_1x_or_2x_and_memory_still_caps_it(self) -> None:
+        # root 12-12: FROSTLINE_MAX_DEVICES=2x is two devices a CPU, 1x one; any other ratio is the 1.5 default
+        for env, gib, limit, source in (('2x', 31.3, 16, 'cpus'), ('1x', 31.3, 8, 'cpus'), ('1.5x', 31.3, 12, 'cpus'),
+                                        ('2x', 15.6, 9, 'memory'), ('3x', 31.3, 12, 'cpus'), ('0.5x', 31.3, 12, 'cpus')):
+            with mock.patch.dict(os.environ, {'FROSTLINE_MAX_DEVICES': env}), mock.patch.object(self.FL, '_mem_total_gb', return_value=gib):
+                b = self.FL.device_budget()
+            self.assertEqual((b['max_devices'], b['max_from']), (limit, source), (env, gib))
 
     def test_status_reports_the_device_cap_it_enforces(self) -> None:
         # DESIGN-limits-usage L4: `status` config.resources carries device_budget's cap and its source, not a second formula
@@ -231,7 +239,7 @@ class CapacityRefusal(_Fl):
         self.assertIn('takes 3 devices (its memory)', e.exception.message)
 
     def test_full_box_refused_at_once_with_holders(self):
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(8)):
+        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):   # d1-d13 less this call's own d9
             t0 = time.monotonic()
             with self.assertRaises(self.FL.Fail) as e:
                 self.FL.capacity_check()
@@ -239,20 +247,20 @@ class CapacityRefusal(_Fl):
         f = e.exception
         self.assertEqual(f.kind, 'full')
         self.assertEqual(self.FL.EXIT['full'], 4)
-        self.assertEqual(len(f.extra['holders']), 8)
+        self.assertEqual(len(f.extra['holders']), 12)
         self.assertIsInstance(f.extra['next'], str)   # L4-0254: one command; the alternatives in next_options
         self.assertEqual(f.extra['next'], f.extra['next_options'][0])
         self.assertTrue(any('frostline device list' in n for n in f.extra['next_options']))
-        self.assertIn('takes 8 devices (8 CPUs)', f.message)
+        self.assertIn('takes 12 devices (8 CPUs at 1.5 a CPU)', f.message)
         # the refusal names the limit it hit and how an administrator raises it
-        self.assertEqual(f.extra['limit'], {'name': 'devices', 'scope': 'box', 'value': 8, 'used': 8})
-        self.assertIn('FROSTLINE_MAX_DEVICES', f.extra['raise'])
+        self.assertEqual(f.extra['limit'], {'name': 'devices', 'scope': 'box', 'value': 12, 'used': 12})
+        self.assertIn('FROSTLINE_MAX_DEVICES=2x', f.extra['raise'])
 
     def test_full_box_human_output_has_one_next_line(self):
         # lab 4 L4-0254 (4.36 review): the human renderer printed next as a Python list ("['frostline ...', ...]")
         import frostline_human as H
         import frostline_ui as UIM
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(8)):
+        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):   # d1-d13 less this call's own d9
             with self.assertRaises(self.FL.Fail) as e:
                 self.FL.capacity_check()
         f = e.exception
@@ -289,10 +297,10 @@ class CapacityRefusal(_Fl):
                     mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None):
                 self.FL.capacity_check()
                 self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], f'{int(8.5 * 2**30)}:uncached')   # 2.5 + 1.0 + 2 x 2.5
-            with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(8)):
+            with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):   # d1-d13 less this call's own d9
                 with self.assertRaises(self.FL.Fail) as e:
                     self.FL.capacity_check()
-        self.assertIn('takes 8 devices (8 CPUs)', e.exception.message)
+        self.assertIn('takes 12 devices (8 CPUs at 1.5 a CPU)', e.exception.message)
 
     def test_a_namespace_record_that_cannot_be_read_keeps_the_cores_memory_test(self) -> None:
         # SEC-2510-12 LOW-1: on a box of one account a corrupt record read "team" and turned off its only memory gate

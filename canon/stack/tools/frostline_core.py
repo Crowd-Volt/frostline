@@ -3184,6 +3184,7 @@ RAM_RESERVE_GB = 1.0
 UNCACHED_DEVICE_RAM_GB = 2.5   # BUG-cache-build-under-load, MEASURED lab 10 (Wikipedia): 2.27-2.31 GB a device uncached, 0.59-0.63 cached
 CACHED_BOOT_RAM_GB = 0.75      # what a cached device still starting reserves (0.59-0.63 GB measured; DEVICE_RAM_GB keeps room for heavy apps)
 BUILD_RAM_GB = 6.0             # ... and a shared-cache build: MemAvailable 11.5 -> 6.1 GB at the builder's peak beside 8 devices
+DEVICES_PER_CPU = 1.5   # MEASURED kit 4.38.36, 8 vCPUs: 8 devices 13.6 flow steps/s, 12 devices 16.9-17.2, 16 devices 17.7 (levels off)
 BOOTING_STATES = ('booting', 'launching', 'launch-pending', 'relaunching')   # domain/lifecycle/document.go, before the first UI
 
 
@@ -3202,17 +3203,16 @@ def _mem_total_gb():
 
 
 def device_budget():
-    """lab 4 L4-0245: how many devices this box takes. FROSTLINE_MAX_DEVICES, else one per allowed CPU, but no more than fit
-    the host's memory at DEVICE_RAM_GB each after 2 GiB (8 CPUs / 31 GiB: 8; MEASURED density-06: 16 idle light devices use
-    7.5 GiB and 3.8% of it). At admission MemAvailable must also keep DEVICE_RAM_GB for the new device plus RAM_RESERVE_GB."""
-    ncpu = len(host_cpus())
-    env = os.environ.get('FROSTLINE_MAX_DEVICES', '')
-    fits = max(1, int((_mem_total_gb() - 2) // DEVICE_RAM_GB))
-    limit, source = min(ncpu, fits), 'cpus' if ncpu <= fits else 'memory'
+    """lab 4 L4-0245: how many devices this box takes. FROSTLINE_MAX_DEVICES=N, else DEVICES_PER_CPU per allowed CPU (FROSTLINE_MAX_DEVICES=1x or 2x
+    sets 1 or 2), no more than fit memory at DEVICE_RAM_GB each after 2 GiB (8 CPUs / 31 GiB: 12). Admission also needs DEVICE_RAM_GB + RAM_RESERVE_GB free."""
+    ncpu, env = len(host_cpus()), os.environ.get('FROSTLINE_MAX_DEVICES', '')
+    per_cpu = float(env[:-1]) if re.fullmatch(r'(1|1\.5|2)x', env) else DEVICES_PER_CPU
+    cap, fits = max(1, int(per_cpu * ncpu)), max(1, int((_mem_total_gb() - 2) // DEVICE_RAM_GB))
+    limit, source = min(cap, fits), 'cpus' if cap <= fits else 'memory'
     if env.isdigit() and int(env) > 0:
         limit, source = int(env), 'FROSTLINE_MAX_DEVICES'
     per = UNCACHED_DEVICE_RAM_GB if INSTALLED and not _admitted_shared_cache() else DEVICE_RAM_GB   # this kit's cache not admitted: uncached
-    return {'cpus': ncpu, 'max_devices': limit, 'max_from': source, 'device_ram_gb': per,
+    return {'cpus': ncpu, 'devices_per_cpu': per_cpu, 'max_devices': limit, 'max_from': source, 'device_ram_gb': per,
             'ram_needed_gb': per + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
 
 
@@ -3243,7 +3243,7 @@ def _unit_gb(s):   # the GB session S's launch unit holds now (anon + shmem: pag
 
 def _capacity_why(b, held):
     if len(held) >= b['max_devices']:
-        source = {'cpus': '%d CPUs' % b['cpus'], 'memory': 'its memory'}.get(b['max_from'], b['max_from'])
+        source = {'cpus': '%d CPUs at %g a CPU' % (b['cpus'], b['devices_per_cpu']), 'memory': 'its memory'}.get(b['max_from'], b['max_from'])
         return 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], source, len(held))
     if b['mem_available_gb'] is None:
         return None
@@ -3286,7 +3286,7 @@ def capacity_check(evict=True):
     nxt = [_next_down(h) for h in held][:1]
     if lim['name'] == 'memory' and b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
         nxt.insert(0, 'frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of the memory)')
-    nxt += ['frostline device list   (who holds what)'] + ([] if lim['name'] == 'memory' else ['an administrator sets FROSTLINE_MAX_DEVICES=N for the Frostline service (systemctl --user edit frostline-core, then systemctl --user restart frostline-core)'])
+    nxt += ['frostline device list   (who holds what)'] + ([] if lim['name'] == 'memory' else ['an administrator sets FROSTLINE_MAX_DEVICES=2x (two devices a CPU, still within memory) or =N for the Frostline service (systemctl --user edit frostline-core, then systemctl --user restart frostline-core)'])
     # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal; the alternatives go in next_options
     raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim, **({} if lim['name'] == 'memory' else {'raise': nxt[-1]}))
 

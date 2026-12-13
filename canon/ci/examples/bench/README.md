@@ -80,7 +80,7 @@ full run takes about 30 to 45 minutes on an 8-vCPU box with the default ladder.
    cut into the RAM reserve. On a team box your account may run at most a set number of devices at once: an admin
    raises that with `frostline team`, and the refusal is recorded as the rung's reason. The record names why the
    ladder stopped (`ladder_stop_kind`): `flow` (flows failed or were too slow, so the box limit lies below that rung),
-   `full` (the kit refused an `up` because the box already holds as many devices as it admits, for example one per CPU,
+   `full` (the kit refused an `up` because the box already holds as many devices as it admits, for example 1.5 per CPU,
    and the bench's own devices fill it: `working_phones` then has `at_most`, the count the kit admits, and the counts
    between the top passing rung and it were not tried), `up` (another refusal or failure: your account's slot cap, a
    memory refusal while devices start together, or a box partly held by other people's devices), `window` (no usable flow results: lengthen `--flow-seconds`), or `guard` (the next rung was not tried). A

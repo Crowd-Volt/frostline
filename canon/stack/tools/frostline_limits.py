@@ -30,7 +30,7 @@ DEVICE_SOURCES = {
     "memory": "the box's memory",
     "FROSTLINE_MAX_DEVICES": "FROSTLINE_MAX_DEVICES",
 }
-DEVICES_RAISE = "an administrator sets FROSTLINE_MAX_DEVICES on the core's unit (systemctl --user edit frostline-core)"
+DEVICES_RAISE = "an administrator sets FROSTLINE_MAX_DEVICES=2x (two a CPU) or =N on the core's unit (systemctl --user edit frostline-core)"
 TEAM_FILE = "/etc/frostline/team.json"
 BOX_SLOTS_RAISE = "an administrator: sudo frostline team box --slots N"
 MEMBER_SLOTS_RAISE = "an administrator: sudo frostline team set NAME --slots N"
