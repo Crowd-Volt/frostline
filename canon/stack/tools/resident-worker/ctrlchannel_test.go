@@ -47,7 +47,7 @@ func closedByServer(t *testing.T, fd int) bool {
 	tv := syscall.NsecToTimeval(int64(2 * time.Second))
 	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
 	var b [1]byte
-	n, err := syscall.Read(fd, b[:])
+	n, err := readRetryingEINTR(func() (int, error) { return syscall.Read(fd, b[:]) })
 	return n == 0 && err == nil
 }
 

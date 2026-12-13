@@ -104,11 +104,27 @@ func readStatus(t *testing.T, coreEnd int) byte {
 	tv := syscall.NsecToTimeval(int64(2 * time.Second))
 	_ = syscall.SetsockoptTimeval(coreEnd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
 	var b [4]byte
-	n, _, err := syscall.Recvfrom(coreEnd, b[:], 0)
+	n, err := readRetryingEINTR(func() (int, error) {
+		n, _, err := syscall.Recvfrom(coreEnd, b[:], 0)
+		return n, err
+	})
 	if err != nil || n != 1 {
 		t.Fatalf("no status byte on the channel: n=%d err=%v", n, err)
 	}
 	return b[0]
+}
+
+// readRetryingEINTR runs a blocking read on a socket with SO_RCVTIMEO set, again after each EINTR, for 2 s in all. A socket
+// read with a timeout is never restarted after a signal handler, even under SA_RESTART (signal(7)), so a SIGCHLD from
+// another test's child or a runtime signal would otherwise end the wait early and fail the test.
+func readRetryingEINTR(read func() (int, error)) (int, error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n, err := read()
+		if !errors.Is(err, syscall.EINTR) || time.Now().After(deadline) {
+			return n, err
+		}
+	}
 }
 
 // attachOn sends one attach message on the core's end: body and the descriptors fds (closed here after sending).
