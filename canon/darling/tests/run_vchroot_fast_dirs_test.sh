@@ -24,9 +24,25 @@ emu="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation"
 mkdir -p "$tmp/darling" "$tmp/old" "$tmp/new"
 ln -s "$emu/include" "$tmp/darling/emulation"
 cp "$darling/$rel" "$tmp/new/vchroot_userspace.c"
-d349=$(git -C "$darling" log -1 --format=%H --grep='(D349)' -- "$rel")
-[ -n "$d349" ] || { echo 'FAIL vchroot fast dirs: no D349 commit in the tree, so no old source to compare with' >&2; exit 1; }
-git -C "$darling" show "$d349^:$rel" > "$tmp/old/vchroot_userspace.c"
+d349=$(git -C "$darling" log -1 --format=%H --grep='(D349)' -- "$rel" 2>/dev/null || true)
+if [ -n "$d349" ]; then
+    # full numbered series (native-checks): the old source is the file at D349's parent commit
+    git -C "$darling" show "$d349^:$rel" > "$tmp/old/vchroot_userspace.c"
+else
+    # a squashed-base tree with no discrete D349 commit (labctl canary-lite/overlay compose the sealed
+    # source as one commit): reconstruct the old source by reverse-applying the series' own D349 patch to
+    # the current file. The full compare still runs; only its old side comes from the patch, not git history.
+    patchfile=$(ls "$(dirname "$self")"/../series/*-D349-*.patch 2>/dev/null | head -1)
+    [ -n "$patchfile" ] || { echo 'FAIL vchroot fast dirs: no D349 commit and no D349 series patch to reverse-apply' >&2; exit 1; }
+    mkdir -p "$tmp/rev/$(dirname "$rel")"
+    cp "$darling/$rel" "$tmp/rev/$rel"
+    if patch -R -p1 -f -s --no-backup-if-mismatch -d "$tmp/rev" < "$patchfile" 2>/dev/null; then
+        cp "$tmp/rev/$rel" "$tmp/old/vchroot_userspace.c"
+    else
+        echo 'vchroot fast dirs NO-TEST-RUN: D349 is folded into a squashed base and its patch no longer reverse-applies (a later patch touches the same lines); the full compare runs in native-checks' >&2
+        exit 0
+    fi
+fi
 if grep -q vchroot_fast_dirs "$tmp/old/vchroot_userspace.c"; then echo "FAIL vchroot fast dirs: the old source already has the check" >&2; exit 1; fi
 
 W=$tmp/w R=$W/T/dev1/p H=$W/H
