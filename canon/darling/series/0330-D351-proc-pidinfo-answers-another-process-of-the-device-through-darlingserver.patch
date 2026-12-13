@@ -1,0 +1,504 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 13:17:09 +0000
+Subject: [PATCH] fix(darling): proc_pidinfo and kern.proc.pid answer another
+ process of the device through darlingserver (D351)
+
+What: _proc_pidinfo_shortbsdinfo (PROC_PIDT_SHORTBSDINFO), _proc_pidinfo_tbsdinfo (PROC_PIDTBSDINFO, both of its stat
+reads) and load_proc for KERN_PROC_PID read /proc/<pid>/stat through read_proc_stat. Its direct read is read_string's,
+unchanged, and comes first. Only when the open fails with ENOENT, EACCES or EPERM (D351_PEER_ERRNOS) does it ask
+darlingserver with one new RPC, proc_peer_stat, appended after every existing call so no wire number moves. The reply is
+typed: comm (16 bytes), state, ppid, pgid, sid, tty_nr, priority, nice and starttime ticks, never the stat line. No uid,
+cmdline, environment or path travels. The client writes those fields as a line in the stat file's layout, so each caller
+parses it as before, D175's comm-from-executable step included. The KERN_PROC_ALL listing and D281's registry filter are
+unchanged.
+
+darlingserver (internal-include/darlingserver/peer_stat.hpp) answers only for a registered caller, and only about a pid
+of its own registry (lookupEntryByNSID). The entry must not be retired and its pidfd must not have turned readable before
+the server reads /proc/<pid>/stat, one bounded read of 1024 bytes. After the read the entry is pinned: its pidfd's own Pid
+(/proc/self/fdinfo) must still be the entry's pid. The pid field must match and every field up to starttime must parse,
+with comm ending at the LAST ')' because comm is guest-controlled. Every other case is -ESRCH with every field 0, the same
+reply as for a pid that does not exist: a host pid, another account's or another device's process, an unregistered,
+exited, zombie or reused pid, a process that exits during the read, and Darling's container mode.
+
+Why: a device's /proc is hidepid=invisible and every Darwin guest is a Landlock domain of its own, so a guest cannot open
+another guest's /proc/<pid> (ENOENT), and these three lookups answered ESRCH for every other process of the device. pkd
+checks its clients that way. MEASURED on a lab (sealed 4.38.37): `pluginkit -m` prints "Connection interrupted" and
+`frostline device keyboard` fails with "the device's pluginkit exited 1"; RunningBoard and ExtensionKit log "Unable to get
+short BSD proc info". darlingserver may read every guest's /proc (D253).
+
+Evidence: the host probe run_proc_peer_stat_test.sh compiles these functions from the tree. On the client side, with
+/proc readable, the bytes and answers are read_string's and darlingserver is never asked. With the peer's open refused
+(ENOENT, EACCES, EPERM), short and bsd info equal the readable answers byte for byte. EMFILE, ENOMEM, EIO and ESRCH are
+not answered, and the listing never asks. On the server side it covers the parse rules and the pin on live, dead, zombie,
+reaped, reused, raced and unpinned children with real pidfds. The release tree without this patch fails it, and so does
+each of 11 mutations of the fix. The guest probe proc_peer_lookup forks a peer, confines itself with a Landlock READ_FILE
+ruleset that leaves only its own /proc/<pid> readable, and looks the peer, a host pid, a missing pid and a reaped child up.
+Mean host cost per lookup (no socket): server 22 us registered, 0.02 us for any other pid; client 0.3-0.4 us host or
+missing pid, 9 us direct read.
+
+Origin: Frostline (codemode-parity).
+---
+ .../darlingserver/peer_stat.hpp               | 236 ++++++++++++++++++
+ .../scripts/generate-rpc-wrappers.py          |  20 ++
+ src/external/darlingserver/src/call.cpp       |  28 +++
+ .../xnu_syscall/bsd/helper/misc/sysctl_proc.h |   2 +
+ .../xnu_syscall/bsd/helper/misc/sysctl_proc.c |  61 ++++-
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c |   4 +-
+ 6 files changed, 346 insertions(+), 5 deletions(-)
+ create mode 100644 src/external/darlingserver/internal-include/darlingserver/peer_stat.hpp
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/peer_stat.hpp b/src/external/darlingserver/internal-include/darlingserver/peer_stat.hpp
+new file mode 100644
+index 0000000..86de53f
+--- /dev/null
++++ b/src/external/darlingserver/internal-include/darlingserver/peer_stat.hpp
+@@ -0,0 +1,236 @@
++/**
++ * This file is part of Darling.
++ *
++ * Copyright (C) 2026 Darling developers
++ *
++ * Darling is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Darling is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/* Darling D351: what proc_pidinfo (SHORTBSDINFO, TBSDINFO) and sysctl KERN_PROC_PID read from /proc/<pid>/stat, for a
++ * process of this darlingserver that the asking guest cannot read itself. A device's /proc is hidepid=invisible and every
++ * guest is a Landlock domain of its own, so a guest opens no other guest's /proc/<pid> (ENOENT); darlingserver, which may
++ * trace every guest (D253), can. The answer is the nine fields those callers parse, never the stat line, and only for a
++ * live process of this server's registry whose pidfd still names the process that was read. Header-only and free of
++ * darlingserver types, so the host test (canon/darling/tests/run_proc_peer_stat_test.sh) compiles this same code. */
++
++#ifndef _DARLINGSERVER_PEER_STAT_HPP_
++#define _DARLINGSERVER_PEER_STAT_HPP_
++
++#include <sys/types.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++
++#include <darlingserver/identity.hpp>
++
++namespace DarlingServer {
++	namespace PeerStat {
++		struct Fields {
++			char comm[16] = {};   // GUEST-CONTROLLED (prctl PR_SET_NAME): any bytes but NUL, ')' and spaces included
++			char state = 0;
++			int32_t ppid = 0, pgid = 0, sid = 0, ttyNr = 0;
++			int64_t priority = 0, nice = 0;
++			uint64_t starttime = 0;   // clock ticks after boot
++		};
++
++		/* The stat file is read once into this many bytes. Everything up to starttime (field 22) of a process fits:
++		 * comm is at most 15 bytes in a user process and each number at most 20 digits. */
++		static constexpr size_t readSize = 1024;
++
++		static inline bool parseSigned(const char*& p, int64_t& out) {
++			bool negative = *p == '-';
++			if (negative) {
++				++p;
++			}
++			if (*p < '0' || *p > '9') {
++				return false;
++			}
++			uint64_t value = 0;
++			while (*p >= '0' && *p <= '9') {
++				if (value > (uint64_t)INT64_MAX / 10) {
++					return false;
++				}
++				value = value * 10 + (uint64_t)(*p++ - '0');
++			}
++			if (value > (uint64_t)INT64_MAX) {
++				return false;
++			}
++			out = negative ? -(int64_t)value : (int64_t)value;
++			return true;
++		};
++
++		static inline bool parseUnsigned(const char*& p, uint64_t& out) {
++			if (*p < '0' || *p > '9') {
++				return false;
++			}
++			uint64_t value = 0;
++			while (*p >= '0' && *p <= '9') {
++				uint64_t digit = (uint64_t)(*p++ - '0');
++				if (value > (UINT64_MAX - digit) / 10) {
++					return false;
++				}
++				value = value * 10 + digit;
++			}
++			out = value;
++			return true;
++		};
++
++		static inline bool parseInt32(const char*& p, int32_t& out) {
++			int64_t value;
++			if (!parseSigned(p, value) || value < INT32_MIN || value > INT32_MAX) {
++				return false;
++			}
++			out = (int32_t)value;
++			return true;
++		};
++
++		/* /proc/<pid>/stat text (NUL-terminated) of process `pid` -> its fields. The pid field must be `pid`. comm runs from
++		 * the first '(' to the LAST ')' of the text (proc(5); D282 N4): comm is guest-controlled and may itself hold ") S 1 ",
++		 * so the first ')' could end it anywhere. Every field up to starttime must be there and end in a space or newline: a
++		 * cut or malformed text is no answer, never a partial one. */
++		static inline bool parse(const char* text, pid_t pid, Fields& result) {
++			result = Fields();
++			Fields out;
++			const char* p = text;
++			int64_t ownPid;
++			if (!parseSigned(p, ownPid) || ownPid != (int64_t)pid || p[0] != ' ' || p[1] != '(') {
++				return false;
++			}
++			const char* name = p + 2;
++			const char* close = strrchr(name, ')');
++			if (!close) {
++				return false;
++			}
++			size_t length = (size_t)(close - name);
++			memcpy(out.comm, name, length < sizeof(out.comm) - 1 ? length : sizeof(out.comm) - 1);
++			p = close + 1;
++			if (p[0] != ' ' || p[1] == '\0' || p[2] != ' ') {
++				return false;
++			}
++			out.state = p[1];
++			p += 3;
++			// fields 4-7: ppid pgrp session tty_nr
++			int32_t* ids[4] = { &out.ppid, &out.pgid, &out.sid, &out.ttyNr };
++			for (int32_t* id : ids) {
++				if (!parseInt32(p, *id) || *p++ != ' ') {
++					return false;
++				}
++			}
++			// fields 8-17: tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime (not answered)
++			for (int i = 0; i < 10; i++) {
++				int64_t skipped;
++				uint64_t skippedUnsigned;
++				const char* q = p;
++				if (!parseSigned(q, skipped)) {
++					q = p;
++					if (!parseUnsigned(q, skippedUnsigned)) {
++						return false;
++					}
++				}
++				p = q;
++				if (*p++ != ' ') {
++					return false;
++				}
++			}
++			// fields 18-19: priority nice
++			if (!parseSigned(p, out.priority) || *p++ != ' ' || !parseSigned(p, out.nice) || *p++ != ' ') {
++				return false;
++			}
++			// fields 20-21: num_threads itrealvalue
++			for (int i = 0; i < 2; i++) {
++				int64_t skipped;
++				if (!parseSigned(p, skipped) || *p++ != ' ') {
++					return false;
++				}
++			}
++			// field 22: starttime
++			if (!parseUnsigned(p, out.starttime) || (*p != ' ' && *p != '\n')) {
++				return false;
++			}
++			result = out;
++			return true;
++		};
++
++		/* One bounded read of /proc/<pid>/stat as darlingserver sees it. False on any failure. */
++		static inline bool readStat(pid_t pid, char* buffer, size_t size) {
++			char path[64];
++			snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
++			int fd = open(path, O_RDONLY | O_CLOEXEC);
++			if (fd < 0) {
++				return false;
++			}
++			ssize_t got;
++			do {
++				got = read(fd, buffer, size - 1);
++			} while (got < 0 && errno == EINTR);
++			close(fd);
++			if (got <= 0) {
++				return false;
++			}
++			buffer[got] = '\0';
++			return true;
++		};
++
++		/* The entry still stands for the Linux process it was registered for, and that process is alive: not retired, its
++		 * pidfd not readable (a pidfd turns readable when its process exits, zombie included), and the pidfd's own Pid
++		 * (/proc/self/fdinfo) is the entry's pid. A pidfd names one process for its whole life, so a pid reused after that
++		 * process was reaped can never pass. No pidfd (a client lifetime pipe, kernels without pidfd_open): never pinned.
++		 * P: id(), isDead(), lifetimeFD(). */
++		template<class P>
++		static inline bool pinned(const P* entry) {
++			if (!entry || entry->isDead()) {
++				return false;
++			}
++			int fd = entry->lifetimeFD();
++			Identity::PidfdInfo info;
++			return fd >= 0 && !Identity::exited(fd) && Identity::pidfdInfo(fd, info) && info.pid > 0 && info.pid == entry->id();
++		};
++
++		/* Cheap check before the read: not retired and its pidfd not readable (one poll). The full pin comes after. */
++		template<class P>
++		static inline bool alive(const P* entry) {
++			return entry && !entry->isDead() && entry->lifetimeFD() >= 0 && !Identity::exited(entry->lifetimeFD());
++		};
++
++		/* Darling D351: the fields of a registered process. 0, or -ESRCH for every other case alike (no entry, a retired or
++		 * exited entry, a pid that names another process now, a stat that cannot be read or parsed, Darling's container mode
++		 * where /proc's pids are not the guests'), with `out` all zero then, so a caller cannot tell why. An exited entry is
++		 * refused before any file read (alive); after the read the entry is pinned: the process alive after the read, by its
++		 * pidfd, is the one that was read. Read(pid, buffer, size) -> bool; Pin(entry) -> bool (tests replace both). */
++		template<class P, class Read, class Pin>
++		static inline int lookup(const P* entry, Fields& out, Read read, Pin pin) {
++			out = Fields();
++			if (!entry || Identity::guestLevel() != 0 || !alive(entry)) {
++				return -ESRCH;
++			}
++			char text[readSize];
++			Fields fields;
++			if (!read(entry->id(), text, sizeof(text)) || !parse(text, entry->id(), fields) || !pin(entry)) {
++				return -ESRCH;
++			}
++			out = fields;
++			return 0;
++		};
++
++		template<class P>
++		static inline int lookup(const P* entry, Fields& out) {
++			return lookup(entry, out, readStat, pinned<P>);
++		};
++	};
++};
++
++#endif // _DARLINGSERVER_PEER_STAT_HPP_
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index fc60401..4352a73 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -784,6 +784,26 @@ calls = [
+ 		('aux_addr', 'uint64_t'),
+ 		('aux_size', 'uint32_t'),
+ 	], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | ALLOW_INTERRUPTIONS),
++
++	# Darling D351 (append-only): the /proc/<pid>/stat fields proc_pidinfo (SHORTBSDINFO, TBSDINFO) and KERN_PROC_PID parse,
++	# for a process of this server that the caller cannot read itself (a device's /proc is hidepid=invisible and each guest
++	# is a Landlock domain of its own). Typed fields only, never the stat line; comm is guest-controlled (16 bytes, NUL
++	# padded: its bytes 0-7 in comm_lo and 8-15 in comm_hi, as memcpy lays them). -ESRCH, all fields 0, for anything but a live registered
++	# process whose pidfd still names it (internal-include/darlingserver/peer_stat.hpp).
++	('proc_peer_stat', [
++		('pid', 'int32_t'),
++	], [
++		('comm_lo', 'uint64_t'),
++		('comm_hi', 'uint64_t'),
++		('state', 'uint8_t'),
++		('ppid', 'int32_t'),
++		('pgid', 'int32_t'),
++		('sid', 'int32_t'),
++		('tty_nr', 'int32_t'),
++		('priority', 'int64_t'),
++		('nice', 'int64_t'),
++		('starttime', 'uint64_t'),
++	]),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 286afeb..60b20b9 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -32,6 +32,7 @@
+ #include <sys/syscall.h>
+ #include <darlingserver/kqchan.hpp>
+ #include <darlingserver/identity.hpp>
++#include <darlingserver/peer_stat.hpp>
+ #include <atomic>
+ 
+ /* lab 3 0220: which of two replies belongs to an interrupted call. A reply's header carries its call number; on a collision
+@@ -1667,6 +1668,33 @@ void DarlingServer::Call::TaskIdentityForPidfd::processCall() {
+ 	_sendReply(code, val[0], val[1], val[2], val[3], val[4], val[5], val[6], val[7], eid);
+ };
+ 
++/* Darling D351: the /proc/<pid>/stat fields of a process of this server that the caller cannot read itself (a device's
++ * /proc is hidepid=invisible and each guest is a Landlock domain of its own; darlingserver may read every guest's, D253).
++ * The caller must be a registered process, as for get_executable_path. Only an entry of this registry (lookupEntryByNSID)
++ * is answered, pinned by the pidfd the entry holds (peer_stat.hpp lookup): every other pid (the host's, the account's
++ * other processes, another device's, an unregistered, dead or reused one) is -ESRCH with every field 0, the reply for a
++ * pid that does not exist. comm in the reply is guest-controlled. */
++void DarlingServer::Call::ProcPeerStat::processCall() {
++	int code = -ESRCH;
++	PeerStat::Fields fields;
++	if (auto thread = _thread.lock()) {
++		if (thread->process()) {
++			if (auto target = processRegistry().lookupEntryByNSID(_body.pid)) {
++				code = PeerStat::lookup((*target).get(), fields);
++			}
++		}
++	}
++	if (code != 0) {
++		code = -ESRCH;
++		fields = PeerStat::Fields();
++	}
++	uint64_t comm[2] = {0, 0};
++	static_assert(sizeof(comm) == sizeof(fields.comm), "comm travels as two 64-bit words");
++	memcpy(comm, fields.comm, sizeof(comm));
++	_sendReply(code, comm[0], comm[1], (uint8_t)fields.state, fields.ppid, fields.pgid, fields.sid, fields.ttyNr,
++		fields.priority, fields.nice, fields.starttime);
++};
++
+ /* lab 3 v85 D195: the identity of the memory behind a process-shared pthread object (duct-tape psynch.c vm_map_page_info).
+  * XNU keys process-shared mutexes, condition variables and rwlocks by (VM object, offset) so that every process mapping
+  * the same memory finds the same wait queue. darlingserver gave libpthread's kernel side no vm_map_page_info callback:
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h
+index 407996e..8da2cc0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h
+@@ -5,6 +5,8 @@
+ 
+ // Utility functions for parsing Linux procfs /proc/XX/stat
+ bool read_string(const char* path, char* dst, int maxlen);
++// D351: read_string of /proc/<pid>/stat (path) that asks darlingserver when the open is refused (sysctl_proc.c)
++bool read_proc_stat(const char* path, int pid, char* dst, int maxlen);
+ const char* next_stat_elem(char** buf);
+ void skip_stat_elems(char** buf, int count);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+index a8bec31..bc431c3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+@@ -165,11 +165,15 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
+ // returned no extensions (QLPreviewController: fatal "No extensions could be found"). The process shares the host's mount and
+ // pid namespaces, so the host files are the right ones; other paths keep the vchroot.
+ extern int strncmp(const char* a, const char* b, __SIZE_TYPE__ n);
+-static int read_string_host(const char* path, char* dst, int maxlen)
++static int read_string_host(const char* path, char* dst, int maxlen, int* open_error)
+ {
+ 	int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, path, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0);
+ 	if (fd < 0)
++	{
++		if (open_error != NULL)
++			*open_error = -fd;   // D351: the open's Linux errno, for read_proc_stat
+ 		return 0;
++	}
+ 	long rd = LINUX_SYSCALL(__NR_read, fd, dst, maxlen - 1);
+ 	if (rd >= 0)
+ 		dst[rd] = '\0';
+@@ -182,7 +186,7 @@ bool read_string(const char* path, char* dst, int maxlen)
+ 	int fd, rd;
+ 
+ 	if (!strncmp(path, "/proc/", 6) || !strncmp(path, "/sys/", 5))
+-		return read_string_host(path, dst, maxlen);
++		return read_string_host(path, dst, maxlen, NULL);
+ 	fd = sys_open(path, BSD_O_RDONLY, 0);
+ 	if (fd < 0)
+ 		return false;
+@@ -195,6 +199,54 @@ bool read_string(const char* path, char* dst, int maxlen)
+ 	return rd >= 0;
+ }
+ 
++// Darling D351: a device's /proc is hidepid=invisible and every Darwin guest is a Landlock domain of its own, so the open of
++// another guest's /proc/<pid>/stat fails (ENOENT) and proc_pidinfo(SHORTBSDINFO/TBSDINFO) and KERN_PROC_PID answered ESRCH
++// for every other process of the device: pkd refused each client ("Connection interrupted"; pluginkit -m and the device
++// keyboard failed), RunningBoard/ExtensionKit "Unable to get short BSD proc info". The direct read stays first and its success
++// is returned as it was. Only when the OPEN fails with one of D351_PEER_ERRNOS is darlingserver asked (proc_peer_stat): it
++// answers the fields these callers parse, for a live process of its own registry, and ESRCH for any other pid. The answer is
++// written as a line in /proc/<pid>/stat's layout (the fields not answered are 0), so every caller parses it as before.
++// D351_PEER_ERRNOS (Linux values): ENOENT (hidepid=invisible), EACCES (Landlock or the ptrace access check), EPERM (an LSM).
++// A failed read after a good open, or any other open error (EMFILE, ENOMEM, ...), is not answered.
++#define D351_LINUX_EPERM 1
++#define D351_LINUX_ENOENT 2
++#define D351_LINUX_EACCES 13
++#define D351_PEER_ERRNOS(e) ((e) == D351_LINUX_ENOENT || (e) == D351_LINUX_EACCES || (e) == D351_LINUX_EPERM)
++
++static bool proc_peer_stat_line(int pid, char* dst, int maxlen)
++{
++	uint64_t comm_lo = 0, comm_hi = 0, starttime = 0;
++	uint8_t state = 0;
++	int32_t ppid = 0, pgid = 0, sid = 0, tty_nr = 0;
++	int64_t priority = 0, nice = 0;
++	char comm[17];
++
++	if (dserver_rpc_proc_peer_stat(pid, &comm_lo, &comm_hi, &state, &ppid, &pgid, &sid, &tty_nr, &priority, &nice,
++			&starttime) != 0)
++		return false;
++	if (state <= ' ' || state > '~')
++		return false;
++	// comm is guest-controlled (the process names itself): any bytes but NUL. It may hold ')' or spaces; next_stat_elem
++	// ends it at the line's LAST ')', which is the one written after it here.
++	memcpy(comm, &comm_lo, 8);
++	memcpy(comm + 8, &comm_hi, 8);
++	comm[16] = '\0';
++	int n = __simple_snprintf(dst, maxlen, "%d (%s) %c %d %d %d %d 0 0 0 0 0 0 0 0 0 0 %lld %lld 0 0 %llu 0\n", pid, comm,
++		(int) state, ppid, pgid, sid, tty_nr, (long long) priority, (long long) nice, (unsigned long long) starttime);
++	return n > 0 && n < maxlen;
++}
++
++bool read_proc_stat(const char* path, int pid, char* dst, int maxlen)
++{
++	int open_error = 0;
++
++	if (read_string_host(path, dst, maxlen, &open_error))
++		return true;
++	if (!D351_PEER_ERRNOS(open_error))
++		return false;
++	return proc_peer_stat_line(pid, dst, maxlen);
++}
++
+ const char* next_stat_elem(char** buf)
+ {
+ 	char* start;
+@@ -269,7 +321,10 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+ 	if (is_64_bit)
+ 		kinfo->kinfo.kp_proc.p_flag |= P_LP64;
+ 
+-	if (!read_string(path, stat, sizeof(stat)))
++	// D351: KERN_PROC_PID of another process of this darlingserver (filtered above) falls back to it; the listing (KERN_PROC_ALL
++	// and the others) reads as before
++	if (!(what == KERN_PROC_PID ? read_proc_stat(path, kinfo->kinfo.kp_proc.p_pid, stat, sizeof(stat))
++			: read_string(path, stat, sizeof(stat))))
+ 		goto retnull;
+ 
+ 	statptr = stat;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index bb74e7c..6928efe 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -284,7 +284,7 @@ static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
+ 	const char* elem;
+ 
+ 	__simple_sprintf(path, "/proc/%d/stat", pid);
+-	if (!read_string(path, stat, sizeof(stat)))
++	if (!read_proc_stat(path, pid, stat, sizeof(stat)))   // D351: another guest's /proc falls back to darlingserver
+ 		return -ESRCH;
+ 
+ #define READELEM() elem = next_stat_elem(&statptr); if (!elem) goto reterr
+@@ -395,7 +395,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+ 	memset(buffer, 0, bufsize);
+ 
+ 	__simple_sprintf(path, "/proc/%d/stat", pid);
+-	if (!read_string(path, stat, sizeof(stat)))
++	if (!read_proc_stat(path, pid, stat, sizeof(stat)))   // D351: another guest's /proc falls back to darlingserver
+ 		return -ESRCH;
+ 
+ 	info->pbsi_pid = pid;
+-- 
+2.43.0
+

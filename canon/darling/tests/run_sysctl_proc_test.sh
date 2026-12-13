@@ -55,6 +55,7 @@ struct kinfo_proc {
 struct bsd_dirent { uint64_t d_ino; uint64_t d_seekoff; uint16_t d_reclen; uint16_t d_namlen; uint8_t d_type; char d_name[1024]; };   /* the old code listed with this */
 struct linux_dirent64 { uint64_t d_ino; int64_t d_off; unsigned short d_reclen; unsigned char d_type; char d_name[]; };
 #define __simple_sprintf sprintf
+#define __simple_snprintf snprintf
 #define __simple_atoi(s, e) atoi(s)
 #define __simple_printf(...) ((void)0)
 static int sys_getuid(void) { return (int)getuid(); }
@@ -67,6 +68,10 @@ static int dserver_rpc_task_is_64_bit(int pid, bool *is_64_bit)
         if (known[i] == pid) { *is_64_bit = true; return 0; }
     return -ESRCH;
 }
+/* D351: darlingserver's stat fallback answers nothing here (run_proc_peer_stat_test.sh covers it) */
+static int dserver_rpc_proc_peer_stat(int pid, uint64_t *lo, uint64_t *hi, uint8_t *state, int32_t *ppid, int32_t *pgid, int32_t *sid,
+                                      int32_t *tty, int64_t *prio, int64_t *nice, uint64_t *start)
+{ (void)pid; (void)lo; (void)hi; (void)state; (void)ppid; (void)pgid; (void)sid; (void)tty; (void)prio; (void)nice; (void)start; return -ESRCH; }
 /* a Frostline prefix has no /proc: the calls the old code made through the vchroot fail */
 static int sys_open_nocancel(const char *path, int flags, int mode) { (void)path; (void)flags; (void)mode; return -ENOENT; }
 static int sys_open(const char *path, int flags, int mode) { (void)path; (void)flags; (void)mode; return -ENOENT; }

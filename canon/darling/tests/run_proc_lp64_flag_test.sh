@@ -52,6 +52,8 @@ static bool read_string(const char *path, char *out, size_t n)
     snprintf(out, n, "42 (probe) S 1 42 42 0 -1 4194304 100 0 0 0 1 1 0 0 20 0 1 0 12345 1000000 100 18446744073709551615");
     return true;
 }
+/* D351: the stat read with darlingserver's fallback (run_proc_peer_stat_test.sh covers it); here the canned line */
+#define read_proc_stat(path, pid, out, n) read_string(path, out, n)
 STUB
     sed -n '/^const char\* next_stat_elem(/,/^}/p; /^void skip_stat_elems(/,/^}/p' "$emu/helper/misc/sysctl_proc.c"
     sed -n '/^static int _proc_comm_linux_only(/,/^}/p' "$emu/impl/misc/proc_info.c" | sed '1i extern char* getenv(const char*);'

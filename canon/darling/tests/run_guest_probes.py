@@ -37,6 +37,7 @@ PROBES = (
     "mach_object_kinds",
     "kqchan_thread_owner",
     "task_dyld_info_fork",
+    "proc_peer_lookup",
 )
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}
