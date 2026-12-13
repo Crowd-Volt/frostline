@@ -1000,15 +1000,15 @@ def start_supervisor(
     store = (s.get("app_data") or {}).get("store")
     if store:  # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
         env["FROSTLINE_APP_DATA_STORE"] = store
-    bid = (s.get("app") or {}).get("bundle_id") or ""
     lr = (
-        host._learned_all().get(bid)
+        host._learned_all().get((s.get("app") or {}).get("bundle_id") or "")
         if host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
         else None
     )
-    # canon4.19 goal 4: launch.py turns the services on (unless a token decides). Never for Settings: genuine tccd grants it the
-    # media library by entitlement, and with no media library daemon General > About aborts (an explicit --variant services still)
-    if lr and lr.get("state") in ("pending", "on") and bid != "com.apple.Preferences":
+    if lr and lr.get("state") in (
+        "pending",
+        "on",
+    ):  # canon4.19 goal 4: launch.py turns the services on (unless a token decides)
         env["FROSTLINE_SERVICES_LEARNED"] = "{} ({})".format(
             lr["state"],
             lr.get("why") or "",

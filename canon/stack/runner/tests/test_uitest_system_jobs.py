@@ -55,6 +55,7 @@ class UITestSystemJobs(unittest.TestCase):
     def test_nouisysd_is_an_accepted_token_and_geod_is_a_system_job(self):
         self.assertIn('nouisysd', launch.ACCEPTED_TOKENS)
         self.assertIn('com.apple.geod', launch.SYSTEM_DEMAND_JOBS)
+        self.assertIn('com.apple.medialibraryd', launch.SYSTEM_DEMAND_JOBS)  # Settings > About on the services route
 
 
 if __name__ == '__main__':

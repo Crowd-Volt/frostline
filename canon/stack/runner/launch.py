@@ -416,7 +416,7 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # "Error requesting pizza ad Live Activity / Could not connect to daemon" became "Requested a pizza ad Live Activity
                       # <id>" with both hosted; 4.37.8 board steps S7-SwiftPizza 04/05). Demand jobs: started by the first lookup of
                       # their names. noliveact = off
-                      'com.apple.liveactivitiesd', 'com.apple.chronod')
+                      'com.apple.liveactivitiesd', 'com.apple.chronod', 'com.apple.medialibraryd')  # medialibraryd: About (ML3)
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
