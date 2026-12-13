@@ -7,9 +7,11 @@ import importlib.util
 import json
 import os
 import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,6 +329,10 @@ class Runner(unittest.TestCase):
             ({'small': L((0, 0), 8, 36.0, 2), 'big': L((1, 1, 1, 0), 16, 16.0, 4)}, ('big', 4)),
             # a client of an older branch running in worktree 6 of a runner that takes 4 counts too
             ({'small': L((1, 0), 8, 4.0, 2), 'big': L((1, 1, 1, 0, 1, 1), 16, 14.0, 4)}, ('small', 2)),
+            # the admission queue: checks waiting there count, over the checks the runner runs at once (12-13: the train's check
+            # waited 2731 s behind lane checks)
+            ({'small': L((1, 0), 8, 4.0, 2, 0, 1), 'big': L((1, 1, 0, 0), 16, 4.0, 4, 3, 2)}, ('small', 2)),
+            ({'small': L((1, 0), 8, 4.0, 2, 2, 1), 'big': L((1, 1, 0, 0), 16, 4.0, 4, 1, 2)}, ('big', 3)),
         ):
             with patch.object(mod, 'runner_load', side_effect=loads.__getitem__):
                 self.assertEqual(mod.select_runner(['small', 'big'])[:2], want, loads)
@@ -337,7 +343,9 @@ class Runner(unittest.TestCase):
         spec.loader.exec_module(mod)
         for out, want in (('0 1 2\n8 3.5 2\n', mod.RunnerLoad((0, 1, 2), 8, 3.5, 2)), ('0 1\n8 3.5 2\n', mod.RunnerLoad((0, 1), 8, 3.5, 2)),
                           ('0 1 2\n', None), ('0\n8 3.5 2\n', None), ('0 1\n8 3.5 0\n', None), ('0 1 2\n8 x 2\n', None),
-                          ('0 1\n0 3.5 2\n', None), ('', None)):
+                          ('0 1\n0 3.5 2\n', None), ('', None),
+                          ('0 1\n8 3.5 2\n3 1\n', mod.RunnerLoad((0, 1), 8, 3.5, 2, 3, 1)), ('0 1\n8 3.5 2\n0 3\n', None),
+                          ('0 1\n8 3.5 2\n-1 1\n', None)):
             with patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=out)):
                 self.assertEqual(mod.runner_load('h'), want, out)
 
@@ -346,15 +354,24 @@ class Runner(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         home = self.root / 'probe'
-        (home / 'wt').mkdir(parents=True)
+        (home / 'wt/queue').mkdir(parents=True)
+        waiting = []
+        (home / 'wt/queue/2-1-gone').touch()                     # a ticket nothing holds is not a waiting check
 
         def probe():
-            r = subprocess.run([sys.executable, '-c', mod.RUNNER_LOAD, str(mod.CHECK_CPUS)], env=dict(os.environ, HOME=str(home)),
-                               capture_output=True, text=True, timeout=30, check=True)
+            r = subprocess.run([sys.executable, '-c', mod.RUNNER_LOAD, str(mod.CHECK_CPUS), str(mod.ADMIT_CPUS)],
+                               env=dict(os.environ, HOME=str(home)), capture_output=True, text=True, timeout=30, check=True)
+            queued, admit = map(int, r.stdout.splitlines()[2].split())
+            self.assertEqual(admit, min(max(1, int(r.stdout.splitlines()[1].split()[0]) // mod.ADMIT_CPUS), int(r.stdout.splitlines()[1].split()[2])))
+            self.assertEqual(queued, len(waiting))
             depths, (cpus, _, slots) = r.stdout.splitlines()[0].split(), r.stdout.splitlines()[1].split()
             return len(depths), int(cpus), int(slots)
         width, cpus, slots = probe()
         self.assertEqual(slots, max(1, cpus // mod.CHECK_CPUS))
+        waiting.append(open(home / 'wt/queue/0-2-train', 'w'))
+        self.addCleanup(waiting[0].close)
+        fcntl.flock(waiting[0], fcntl.LOCK_EX)
+        probe()
         self.assertEqual(width, slots)
         (home / 'wt/lock6').touch()             # an older client's worktree 6: reported, not taken
         self.assertEqual(probe()[0], max(6, slots))
@@ -364,7 +381,7 @@ class Runner(unittest.TestCase):
         (home / 'wt/count').write_text('17\n')
         with self.assertRaises(subprocess.CalledProcessError):
             probe()
-        script = mod.RUNNER_SCRIPT % {'per': mod.CHECK_CPUS, 'repo': '~/fl.git', 'out': 'out'}
+        script = mod.runner_script()
         self.assertIn(f'len(os.sched_getaffinity(0)) // {mod.CHECK_CPUS}', script)
         self.assertIn('--slots "$n"', script)
 
@@ -482,7 +499,7 @@ class T(unittest.TestCase):
                                   stderr=subprocess.STDOUT, text=True) as client:
                 try:
                     self.assertTrue(select.select([client.stdout], [], [], 30)[0], 'runner did not report queue admission')
-                    self.assertIn('all 3 worktrees busy', client.stdout.readline())
+                    self.assertIn('queued: place 1 of 1 (lane)', client.stdout.readline())
                     with self.assertRaises(subprocess.TimeoutExpired):
                         client.wait(timeout=2.3)
                     for lock in locks:
@@ -531,6 +548,181 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('unittest=1 ', out)
 
+
+
+class Queue(unittest.TestCase):
+    """The runner's admission queue (RUNNER_QUEUE, RUNNER_SCRIPT): at most ADMIT checks at once, the train's check first, then a
+    post-merge check, then lane checks, each class in arrival order; a check that went away leaves no place behind."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('pr_check_queue', SRC)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.wt = Path(t.name) / 'wt'
+        (self.wt / 'queue').mkdir(parents=True)
+        self.held = []
+        self.addCleanup(lambda: [f.close() for f in self.held])
+
+    def hold(self, path):
+        f = open(path, 'w')
+        fcntl.flock(f, fcntl.LOCK_EX)
+        self.held.append(f)
+        return f
+
+    def ticket(self, prio, at, name, live=True):
+        path = self.wt / 'queue' / f'{prio}-{at}-{name}'
+        if live:
+            self.hold(path)
+        else:
+            path.touch()
+        return path
+
+    def turn(self, ticket, admit=1, count=4):
+        r = subprocess.run([sys.executable, '-c', self.mod.RUNNER_QUEUE, str(ticket), str(admit), str(count)],
+                           capture_output=True, text=True, timeout=30, check=True)
+        return r.stdout.strip()
+
+    def test_the_trains_check_goes_first_then_a_post_merge_check_then_lanes_in_arrival_order(self):
+        lane1 = self.ticket(2, 100, 'lane-a')
+        lane2 = self.ticket(2, 200, 'lane-b')
+        post = self.ticket(1, 300, 'post')
+        train = self.ticket(0, 400, 'train')
+        self.assertEqual(self.turn(train), 'GO 1')
+        self.assertRegex(self.turn(post), r'^place 2 of 4 \(post-merge\), 0 of 1 running, ETA ~\d+ min$')
+        self.assertTrue(self.turn(lane1).startswith('place 3 of 4 (lane)'))
+        self.assertTrue(self.turn(lane2).startswith('place 4 of 4 (lane)'))
+
+    def test_no_more_than_admit_checks_run_however_many_worktrees_are_free(self):
+        self.hold(self.wt / 'lock1')
+        first, second = self.ticket(2, 1, 'a'), self.ticket(2, 2, 'b')
+        self.assertEqual(self.turn(first, admit=2), 'GO 2')
+        self.assertTrue(self.turn(second, admit=2).startswith('place 2 of 2 (lane), 1 of 2 running'))
+        self.hold(self.wt / 'lock2')
+        self.assertTrue(self.turn(first, admit=2).startswith('place 1 of 2 (lane), 2 of 2 running'))
+        # an older client's worktree past the count is a running check too
+        self.hold(self.wt / 'lock6')
+        self.assertIn('3 of 3 running', self.turn(first, admit=3))
+
+    def test_a_ticket_nothing_holds_is_a_check_that_went_away_and_is_removed(self):
+        gone = self.ticket(0, 1, 'gone', live=False)
+        mine = self.ticket(2, 2, 'mine')
+        self.assertEqual(self.turn(mine), 'GO 1')
+        self.assertFalse(gone.exists())
+
+    def test_the_eta_counts_what_the_running_checks_have_left_and_the_checks_ahead(self):
+        (self.wt / 'history').write_text('1 600 2\n1 600 2\n1 600 2\n')
+        self.hold(self.wt / 'lock1')
+        (self.wt / 'started1').write_text('%d\n' % (time.time() - 240))
+        ahead, mine = self.ticket(2, 1, 'ahead'), self.ticket(2, 2, 'mine')
+        self.assertTrue(self.turn(ahead).endswith('ETA ~6 min'), self.turn(ahead))     # 600 - 240 s left
+        self.assertTrue(self.turn(mine).endswith('ETA ~16 min'), self.turn(mine))      # and one whole check ahead
+
+    def test_the_priority_follows_what_the_check_is(self):
+        self.assertEqual(self.mod.check_priority({'FROSTLINE_KIT_RELEASE': 'alpha-4.38.38'}), self.mod.PRIORITY_TRAIN)
+        self.assertEqual(self.mod.check_priority({'FROSTLINE_KIT_RELEASE': '1'}), self.mod.PRIORITY_POST_MERGE)
+        self.assertEqual(self.mod.check_priority({}), self.mod.PRIORITY_LANE)
+        self.assertLess(self.mod.PRIORITY_TRAIN, self.mod.PRIORITY_POST_MERGE)
+        self.assertLess(self.mod.PRIORITY_POST_MERGE, self.mod.PRIORITY_LANE)
+
+
+class QueueThroughTheRunner(unittest.TestCase):
+    """The queue end to end: clients through the fake ssh, the runner script, a real pr_check. A client is killed alone, as a
+    client that dies on its own box: the runner side sees its ssh's stdin close."""
+    git = Runner.git
+
+    def start(self, **env):
+        return subprocess.Popen([sys.executable, '-B', str(self.repo / 'canon/ci/pr_check.py'), '--runner', 'fake-host', '--suite', 's'],
+                                cwd=self.repo, env=dict(self.env, FROSTLINE_PR_CHECK_REQUIRE_RUNNER='1', **env),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+
+    def queued(self, client):
+        self.assertTrue(select.select([client.stdout], [], [], 60)[0], 'the runner said nothing')
+        line = client.stdout.readline()
+        self.assertIn(': queued: ', line)
+        return line
+
+    def setUp(self):
+        Runner.setUp(self)
+        self.wt = self.runner_home / 'wt'
+        self.wt.mkdir()
+        (self.wt / 'count').write_text('2\n')
+        (self.wt / 'admit').write_text('1\n')
+        self.busy = open(self.wt / 'lock1', 'w')       # one check already runs: the next ones wait
+        fcntl.flock(self.busy, fcntl.LOCK_EX)
+        self.addCleanup(self.busy.close)
+        self.clients = []
+
+        def end():
+            for c in self.clients:
+                if c.poll() is None:
+                    c.kill()
+                    c.wait()
+                c.stdout.close()
+            deadline = time.time() + 30                 # the runner side of a killed client ends on its own (stdin closed)
+            while (self.wt / 'queue').exists() and any((self.wt / 'queue').iterdir()) and time.time() < deadline:
+                time.sleep(0.2)
+        self.addCleanup(end)
+
+    def tickets(self):
+        return sorted(p.name.split('-')[0] for p in (self.wt / 'queue').iterdir())
+
+    def test_a_train_check_that_arrives_later_runs_before_a_lane_check_that_waited(self):
+        lane = self.start()
+        self.clients.append(lane)
+        self.assertIn('place 1 of 1 (lane)', self.queued(lane))
+        train = self.start(FROSTLINE_KIT_RELEASE='alpha-4.38.38')
+        self.clients.append(train)
+        self.assertIn('place 1 of 2 (train)', self.queued(train))
+        self.assertEqual(self.tickets(), ['0', '2'])
+        self.busy.close()                                # the running check ends
+        out, _ = train.communicate(timeout=120)
+        self.assertEqual(train.returncode, 0, out)
+        self.assertIn('PR-CHECK tests PASS suite=s', out)
+        self.assertIsNone(lane.poll(), 'the lane check must wait for the train check, one at a time')
+        out, _ = lane.communicate(timeout=120)
+        self.assertEqual(lane.returncode, 0, out)
+        self.assertEqual(self.tickets(), [])
+        self.assertEqual(len((self.wt / 'history').read_text().splitlines()), 2)
+
+    def test_a_waiting_client_that_dies_leaves_no_place_in_the_queue(self):
+        client = self.start()
+        self.clients.append(client)
+        self.queued(client)
+        self.assertEqual(self.tickets(), ['2'])
+        os.kill(client.pid, signal.SIGKILL)              # the client dies without a word: its ssh's stdin closes
+        client.wait()
+        deadline = time.time() + 30
+        while self.tickets() and time.time() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(self.tickets(), [], 'the runner kept the dead client\'s place')
+        later = self.start()
+        self.clients.append(later)
+        self.assertIn('place 1 of 1 (lane)', self.queued(later))
+        self.busy.close()
+        out, _ = later.communicate(timeout=120)
+        self.assertEqual(later.returncode, 0, out)
+
+    def test_a_running_check_whose_client_dies_frees_its_worktree(self):
+        self.busy.close()
+        slow = self.repo / 's/tests/test_slow.py'
+        slow.write_text('import time, unittest\nclass T(unittest.TestCase):\n    def test_slow(self):\n        time.sleep(60)\n')
+        first = self.start()
+        self.clients.append(first)
+        deadline = time.time() + 60
+        while time.time() < deadline and 'commit ' not in (line := first.stdout.readline()):
+            pass
+        self.assertIn('commit ', line)
+        slow.unlink()
+        second = self.start()
+        self.clients.append(second)
+        self.assertIn('1 of 1 running', self.queued(second))
+        os.kill(first.pid, signal.SIGKILL)
+        first.wait()
+        out, _ = second.communicate(timeout=120)
+        self.assertEqual(second.returncode, 0, out)
+        self.assertIn('PR-CHECK tests PASS suite=s', out)
 
 if __name__ == '__main__':
     unittest.main()

@@ -2860,6 +2860,23 @@ for i in range(1, max([count, *locks]) + 1):
         loads.append(depths.get((os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino), 0))
 print(*loads)
 print(cpus, os.getloadavg()[0], count)
+# the admission queue (RUNNER_QUEUE): live tickets, and how many checks run at once
+import fcntl
+queued = 0
+for ticket in (root / 'queue').glob('[0-9]-*') if (root / 'queue').is_dir() else ():
+    try:
+        fd = os.open(ticket, os.O_RDONLY)
+    except FileNotFoundError:
+        continue
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        queued += 1
+    finally:
+        os.close(fd)
+admit_file = root / 'admit'
+admit = int(admit_file.read_text()) if admit_file.exists() else max(1, cpus // int(sys.argv[2]))
+print(queued, min(max(1, admit), count))
 ''' % {'max': RUNNER_MAX_SLOTS}
 
 
@@ -2875,7 +2892,9 @@ class RunnerLoad(NamedTuple):
     depths: tuple    # checks holding or waiting for each worktree's lock, worktrees past `slots` included (an older client's)
     cpus: int
     load: float      # its 1-minute load average
-    slots: int       # the checks it takes at once: worktrees 1 to slots
+    slots: int       # its worktrees, 1 to slots
+    queued: int = 0  # checks waiting in its admission queue (RUNNER_QUEUE)
+    admit: int = 0   # the checks it runs at once (ADMIT_CPUS); 0: an answer without the queue's line, `slots`
 
     @property
     def per_cpu(self) -> float:
@@ -2884,18 +2903,21 @@ class RunnerLoad(NamedTuple):
 
 def runner_load(host):
     """-> RunnerLoad, or None when the runner cannot be asked."""
-    remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD) + f' {CHECK_CPUS}'
+    remote = 'python3 -c ' + shlex.quote(RUNNER_LOAD) + f' {CHECK_CPUS} {ADMIT_CPUS}'
     try:
         result = subprocess.run([*RUNNER_SSH, host, remote], capture_output=True, text=True, timeout=RUNNER_PROBE_S)
         lines = result.stdout.splitlines() if result.returncode == 0 else []
         depths = tuple(map(int, lines[0].split()))
         cpus, load, slots = lines[1].split()
         cpus, load, slots = int(cpus), float(load), int(slots)
+        queued, admit = map(int, lines[2].split()) if len(lines) > 2 else (0, 0)
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
         return None
     if not 1 <= slots <= min(len(depths), RUNNER_MAX_SLOTS) or min(depths) < 0 or cpus < 1 or not load >= 0:
         return None
-    return RunnerLoad(depths, cpus, load, slots)
+    if queued < 0 or not 0 <= admit <= slots:
+        return None
+    return RunnerLoad(depths, cpus, load, slots, queued, admit)
 
 
 # A full check keeps about CHECK_CPUS CPUs busy while it runs, so a runner takes one check per CHECK_CPUS CPUs (RUNNER_SCRIPT, RUNNER_LOAD).
@@ -2906,12 +2928,12 @@ CHECK_CPUS = 4
 
 
 def runner_score(load: RunnerLoad) -> tuple[float, float]:
-    """How full the runner would be with one more check: the checks holding or waiting for any of its worktrees, this one, and its load
-    over its CPUs as checks of CHECK_CPUS CPUs (work no check of its own explains yet, a lane's load loop or checks just started), over the
-    checks it takes at once. Lower is emptier; equal scores go to the runner with less load per CPU. (2026-12-11: a free worktree
+    """How full the runner would be with one more check: the checks holding or waiting for any of its worktrees or in its queue, this
+    one, and its load over its CPUs as checks of CHECK_CPUS CPUs (work no check of its own explains yet, a lane's load loop or checks just
+    started), over the checks it runs at once (ADMIT_CPUS). Lower is emptier; equal scores go to the runner with less load per CPU. (2026-12-11: a free worktree
     counted as empty however many checks the runner already ran, so a burst of 5 went to one runner.)"""
     over = max(0.0, load.load - load.cpus) / CHECK_CPUS
-    return (sum(load.depths) + 1 + over) / load.slots, load.per_cpu
+    return (sum(load.depths) + load.queued + 1 + over) / (load.admit or load.slots), load.per_cpu
 
 
 def select_runner(hosts):
@@ -2926,10 +2948,91 @@ def select_runner(hosts):
     return host, min(range(load.slots), key=lambda i: load.depths[i]) + 1, load
 
 
+# How many full checks a runner runs at once: one per ADMIT_CPUS CPUs (a ~/wt/admit file sets another number); the others wait in
+# its queue (RUNNER_QUEUE). A full check uses 2900-3800 CPU-s (MEASURED 2026-12-13 on the 16-CPU pool runner): with five at once
+# every one of them crawled, and the release train's check waited 2731 s behind lane checks (12-13, .38).
+ADMIT_CPUS = 8
+# Who goes first when several wait: the release train's check (FROSTLINE_KIT_RELEASE names a release), then a post-merge check
+# (FROSTLINE_KIT_RELEASE=1), then every other check; in arrival order within each.
+PRIORITY_TRAIN, PRIORITY_POST_MERGE, PRIORITY_LANE = 0, 1, 2
+PRIORITY_NAMES = {PRIORITY_TRAIN: 'train', PRIORITY_POST_MERGE: 'post-merge', PRIORITY_LANE: 'lane'}
+
+
+def check_priority(environ=None):
+    release = (os.environ if environ is None else environ).get('FROSTLINE_KIT_RELEASE') or ''
+    return PRIORITY_LANE if not release else PRIORITY_POST_MERGE if release == '1' else PRIORITY_TRAIN
+
+
+# The runner's queue, read by each waiting check every 2 s (RUNNER_SCRIPT): QUEUE TICKET ADMIT WORKTREES prints `GO N` when this
+# check may take worktree N now, else where it stands. A ticket is ~/wt/queue/PRIORITY-ARRIVAL_NS-ID, and its waiting check holds
+# its flock: a ticket nothing holds is a check that went away, removed here. A worktree's lock held is a check running there (an
+# older client's past ADMIT too). ETA: the median of the last 20 checks' times (~/wt/history), what the running ones have left, and
+# the checks ahead, ADMIT at a time.
+RUNNER_QUEUE = r"""
+import fcntl, heapq, os, re, statistics, sys, time
+from pathlib import Path
+mine, admit, count = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+root = mine.parent.parent
+
+
+def held(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+live = []
+for ticket in mine.parent.iterdir():
+    m = re.fullmatch(r"([0-9])-([0-9]{1,25})-(.+)", ticket.name)
+    if not m:
+        continue
+    if ticket == mine or held(ticket):
+        live.append((int(m[1]), int(m[2]), ticket))
+    else:
+        ticket.unlink(missing_ok=True)
+live.sort()
+pos = next(i for i, t in enumerate(live) if t[2] == mine)
+numbers = sorted({int(m[1]) for m in (re.fullmatch(r"lock([0-9]{1,2})", p.name) for p in root.glob("lock*")) if m} | set(range(1, count + 1)))
+running = [i for i in numbers if held(root / f"lock{i}")]
+free = [i for i in range(1, count + 1) if i not in running]
+if pos < admit - len(running) and pos < len(free):
+    print("GO", free[pos])
+    sys.exit()
+now = time.time()
+try:
+    took = [int(line.split()[1]) for line in (root / "history").read_text().splitlines()[-20:] if len(line.split()) >= 2]
+except (OSError, ValueError):
+    took = []
+typical = statistics.median(took) if took else 600
+left = []
+for i in running:
+    try:
+        left.append(max(30.0, typical - (now - int((root / f"started{i}").read_text().split()[0]))))
+    except (OSError, ValueError, IndexError):
+        left.append(typical)
+ends = sorted(left)[:admit] + [0.0] * max(0, admit - len(running))
+heapq.heapify(ends)
+for _ in range(pos):
+    heapq.heappush(ends, heapq.heappop(ends) + typical)
+names = {0: "train", 1: "post-merge", 2: "lane"}
+print("place %d of %d (%s), %d of %d running, ETA ~%d min" % (pos + 1, len(live), names.get(live[pos][0], "?"), len(running), admit,
+                                                             round(ends[0] / 60)))
+"""
+
+
 RUNNER_SCRIPT = r'''
 set -u; umask 002
 exec 3<&0
-id=$1; preferred=$2; shift 2
+id=$1; preferred=$2; prio=$3; shift 3
+case "$prio" in [0-2]) ;; *) exit 97 ;; esac
 cd ~ || exit 97
 # Keep a separate heartbeat, including while a busy runner is waiting for its worktree.
 (
@@ -2953,19 +3056,40 @@ else
 fi
 case "$n" in [1-9]|1[0-6]) ;; *) exit 97 ;; esac
 queued_at=$(date +%%s%%N)
-for i in $(seq 1 $n); do
-  exec 9>~/wt/lock$i
-  if flock -n 9; then W=~/wt/w$i; break; fi
-  exec 9>&-
-done
-if [ -z "$W" ]; then
-  i=$preferred
-  if [ "$i" -lt 1 ] || [ "$i" -gt "$n" ]; then
-    i=$(( $(printf %%s "$id" | cksum | cut -d' ' -f1) %% n + 1 ))
-  fi
-  echo "PR-CHECK runner $(hostname): all $n worktrees busy, waiting for w$i"
-  exec 9>~/wt/lock$i; flock 9 || exit 97; W=~/wt/w$i
+# at most $admit checks at once (ADMIT_CPUS; a ~/wt/admit file sets another number); the others wait in ~/wt/queue (RUNNER_QUEUE),
+# holding their ticket's lock and no CPU. A check whose client goes away while it waits (fd 3 at end of file) leaves the queue.
+if [ -f ~/wt/admit ]; then
+  read -r admit < ~/wt/admit || exit 97
+else
+  admit=$(python3 -c 'import os; print(max(1, len(os.sched_getaffinity(0)) // %(admit_cpus)d))') || exit 97
 fi
+case "$admit" in [1-9]|1[0-6]) ;; *) exit 97 ;; esac
+[ "$admit" -le "$n" ] || admit=$n
+QUEUE=$(cat <<'PRCHECKQUEUE'
+%(queue)s
+PRCHECKQUEUE
+)
+mkdir -p ~/wt/queue
+ticket=~/wt/queue/$prio-$queued_at-$id
+exec 8>"$ticket.new"; flock -n 8 || exit 97; mv "$ticket.new" "$ticket" || exit 97
+said=
+while :; do
+  turn=$(python3 -c "$QUEUE" "$ticket" "$admit" "$n" 8>&-) || { rm -f "$ticket"; exit 97; }
+  case "$turn" in
+    "GO "[0-9]*)
+      i=${turn#GO }
+      exec 9>~/wt/lock$i
+      if flock -n 9; then W=~/wt/w$i; break; fi
+      exec 9>&- ;;
+    *)
+      [ "$turn" = "$said" ] || echo "PR-CHECK runner $(hostname): queued: $turn"
+      said=$turn ;;
+  esac
+  # the client never writes: readable means it closed its end (it ended, or was stopped)
+  if read -r -t 0 -u 3; then rm -f "$ticket"; exit 98; fi
+  sleep 2
+done
+rm -f "$ticket"; exec 8>&-
 echo "PR-CHECK runner admitted"
 # When this slot's check started, before it builds anything: the janitor of another slot keeps every Go cache entry it may use.
 date +%%s > ~/wt/started$i
@@ -2993,8 +3117,18 @@ watch=$!
 exec 3<&-
 wait $pid; rc=$?
 pkill -P $watch 2>/dev/null; kill $watch 2>/dev/null
+# a whole check's time, for the queue's ETA: the last 200
+if [ "$rc" -le 1 ]; then
+  { tail -n 199 ~/wt/history 2>/dev/null || :; echo "$(date +%%s) $(( $(date +%%s) - $(cat ~/wt/started$i) )) $prio"; } > ~/wt/history.$$ &&
+    mv ~/wt/history.$$ ~/wt/history
+fi
 exit $rc
 '''
+
+
+def runner_script():
+    return RUNNER_SCRIPT % {'per': CHECK_CPUS, 'repo': RUNNER_REPO, 'out': RUNNER_OUT, 'admit_cpus': ADMIT_CPUS,
+                            'queue': RUNNER_QUEUE.strip('\n')}
 
 
 def snapshot_commit():
@@ -3234,8 +3368,10 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     if push.returncode != 0:
         detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
         return unavailable(f'unreachable (git push: {detail})')
-    script = RUNNER_SCRIPT % {'per': CHECK_CPUS, 'repo': RUNNER_REPO, 'out': RUNNER_OUT}
-    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred)] + list(args))
+    script = runner_script()
+    prio = check_priority()
+    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(
+        shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred), str(prio)] + list(args))
     p = subprocess.Popen([*RUNNER_SSH, host, remote],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     started = False
@@ -3245,7 +3381,7 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
             mark = line.rstrip()
             if mark == RUNNER_HEARTBEAT:
                 continue
-            if dispatch is not None and (mark == RUNNER_ADMITTED or (mark.startswith(RUNNER_MARK) and 'worktrees busy, waiting for' in mark)):
+            if dispatch is not None and (mark == RUNNER_ADMITTED or (mark.startswith(RUNNER_MARK) and ': queued: ' in mark)):
                 fcntl.flock(dispatch, fcntl.LOCK_UN)
                 dispatch = None
             if mark == RUNNER_ADMITTED:
