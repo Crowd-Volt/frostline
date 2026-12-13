@@ -2162,6 +2162,7 @@ TEAM_TMPFS_UNIT=/etc/systemd/system/frostline-team-tmpfs.service
 TEAM_SYSCTL=/etc/sysctl.d/60-frostline-team.conf
 TEAM_LOGIND=/etc/systemd/logind.conf.d/60-frostline-team.conf
 TEAM_SEM="32000 65536 500 1024"; TEAM_MSGMNI=64; TEAM_MSGMNB=16384
+TEAM_NFT=/usr/sbin/nft   # the namespace service guards the device range with it: no team box without it
 TEAM_LEFT=""   # team_tmpfs writes here "PATH<tab>WHY" for each tmpfs it could not bound now; team_left says them on the terminal
 # writable_inside TMPFS: it holds a folder anyone may write in, one or two levels down, that is not a mount of its own (/run/lock)
 writable_inside() {
@@ -2171,6 +2172,7 @@ writable_inside() {
 }
 team_tmpfs() {
   local t size files why opts lines=""
+  [ -x "$TEAM_NFT" ] || { echo "install.sh: a team box needs nftables ($TEAM_NFT): without it one member could receive another's device connections; sudo apt install nftables, then run this installer again" >&2; return 1; }
   printf '%s\n' "# Frostline (install.sh): a team box: SysV segments end with their last process, few semaphores and message queues" \
     "kernel.shm_rmid_forced = 1" "kernel.sem = $TEAM_SEM" "kernel.msgmni = $TEAM_MSGMNI" "kernel.msgmnb = $TEAM_MSGMNB" > "$TEAM_SYSCTL" \
     && sysctl -q -w kernel.shm_rmid_forced=1 "kernel.sem=$TEAM_SEM" "kernel.msgmni=$TEAM_MSGMNI" "kernel.msgmnb=$TEAM_MSGMNB" || return 1
@@ -2193,6 +2195,9 @@ team_tmpfs() {
   for t in /run/user/*; do
     mountpoint -q -- "$t" && { mount -o remount,size=512M,nr_inodes=16384 -- "$t" || printf '%s\truntime\n' "$t" >> "$TEAM_LEFT"; }
   done
+  # the forward guard over the device range, before any account can listen there (the namespace service asserts it again when it starts,
+  # and makes no member's namespace without it)
+  lines+="${lines:+$'\n'}ExecStart=-/usr/bin/python3 -IB ${PREFIX//%/%%}/stack/tools/frostline_nsd.py forward-guard"
   # last, without "-": its failure shows in the unit's state, and neither logind nor user sessions require the unit (they only wait)
   lines+="${lines:+$'\n'}ExecStart=/usr/bin/python3 -IB ${PREFIX//%/%%}/stack/tools/frostline_nsd.py fair-shares"
   printf '%s\n' "# Frostline (install.sh): a team box's shared tmpfs bounded before any account's manager starts" "[Unit]" \

@@ -324,8 +324,8 @@ def device_address(net: int, uid: int, device: str | None, salt: int = 0) -> str
     """the device's own loopback address: 127.(100+net).x.(1-254), net being the account's own range (team.json; 0 on a box of one
     account), x and the last octet a hash of the account's uid and the device's name. The same for every session of that device.
     Device addresses are forward-only (review 13 I5): the whole range carries the forward guard (frostline_forward_lease), so only a
-    listener carrying the namespace service's root-only mark may receive connections there. Nothing else may bind in
-    127.(100-199).0.0/16: a later feature that needs a listener there must take the mark, not this address alone. Two members'
+    live forward lease's own listener, on the exact address and port its lease admits, may receive connections there. Nothing else
+    may bind in 127.(100-199).0.0/16: a later feature that needs a listener there must take a lease, not this address alone. Two members'
     ranges never overlap, so no name a member picks lands on another member's address; the Go core computes the same
     (adapters/hostfacts.Forwards.Address) and the namespace service computes it itself for a lease."""
     h = hashlib.sha256(('%d\0%s\0%d' % (uid, device or '', salt)).encode()).digest()

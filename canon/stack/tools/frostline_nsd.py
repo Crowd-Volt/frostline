@@ -956,6 +956,7 @@ def ensure_ns(
     kit, a changed team) ends only after the new one stands: a build that fails leaves the account what it had. While the account's core
     runs, only a start of the core replaces a live one: a core stays in the namespace it started in, and every launch after a build under
     it waits for a first frame that never comes (REVIEW-2112 1: a plain `up` after a team or account change)."""
+    require_forward_guard()
     make_account_dir(uid)
     with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # two callers must not both build one
@@ -2567,14 +2568,65 @@ def listening_sockets(
     return out
 
 
-TICK_S = 30  # how often the service looks after what waits on time: the members' ceilings (ARB.reconcile)
+TICK_S = 30  # how often the service looks after what waits on time: the forward guard, the members' ceilings (ARB.reconcile)
+FORWARD_NFT = "/usr/sbin/nft"  # frostline_forward_lease.NFT
 FAST_S = 2  # how often a team box checks that no member is about to reach a ceiling the box could raise (ARB.ceiling_short)
 
 
+def forwards_guarded() -> bool:
+    """whether this box can hold the forward guard (nftables is installed): then every tick asserts it"""
+    return os.access(FORWARD_NFT, os.X_OK)
+
+
+GUARD_FAILED = ""  # why the last assertion of the forward guard failed ("" while it holds); a worker reads its parent's at fork
+
+
+def guard_forwards() -> None:
+    """the forward guard over the device range, made or repaired whether or not a lease is live: at the service's start, before it
+    answers anyone (a boot, a kit switch), and on every tick (a flush or an nftables restart), which also deletes the rules of a lease
+    worker that died. When it cannot be asserted no forward is granted either: a lease asserts it under the same lock first."""
+    global GUARD_FAILED
+    if not forwards_guarded():
+        return
+    import frostline_forward_lease as FL
+
+    try:
+        FL.Firewall().guard_up()
+        GUARD_FAILED = ""
+    except (FL.Refused, OSError, ValueError) as e:
+        GUARD_FAILED = str(e) or type(e).__name__
+        print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
+
+
+def require_forward_guard() -> None:
+    """a team box makes no namespace (no core, no device) while the device-range guard is not confirmed: one more try, then a
+    refusal that says why, so a failed assertion at boot or on a tick, or no nft at all, leaves no member's device reachable by another
+    member. A box of one account is not checked: there is no other member."""
+    if not ARB.is_team_box():
+        return
+    if not forwards_guarded():
+        raise Refused(
+            f"the device-range forward guard needs nftables ({FORWARD_NFT}), which is missing: nothing starts on this team box"
+            " until it is installed (sudo apt install nftables)",
+            "forward-guard",
+        )
+    if not GUARD_FAILED:
+        return
+    guard_forwards()
+    if GUARD_FAILED:
+        raise Refused(
+            f"the device-range forward guard is not in place ({GUARD_FAILED}): nothing starts on this team box until it is"
+            " (journalctl -u frostline-nsd)",
+            "forward-guard",
+        )
+
+
 def tick_due(force: bool = False, now: Callable[[], float] = time.time) -> bool:
-    """whether this tick has work: a fresh start, a team box (its ceilings follow what the members hold), a build lease, or pressure samples"""
+    """whether this tick has work: a fresh start, a box that holds the forward guard, a team box (its ceilings follow what the members
+    hold), a build lease, or pressure samples"""
     return (
         force
+        or forwards_guarded()
         or ARB.limits_due()
         or os.path.exists(ARB.BUILD_LEASE)
         or ARB.pressure_due(now())
@@ -2585,6 +2637,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     """The tick worker's body. Reconcile and the pressure pass fail apart: a reconcile that raises on every tick must not stop the
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
+        ("forward guard", guard_forwards),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
     ):
@@ -2669,6 +2722,7 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
                 return
             workers.pop(pid, None)
 
+    guard_forwards()  # before the first request and before reap(): nft runs as a child of this process here
     signal.signal(signal.SIGCHLD, reap)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
@@ -2785,8 +2839,20 @@ def main(argv: list[str]) -> int:
                 raise Refused("fair-shares runs as root")
             ARB.fair_shares()
             return 0
+        if (
+            argv == ["forward-guard"]
+        ):  # the team box's boot unit: the device range refuses before any account starts
+            if os.geteuid() != 0:
+                raise Refused("forward-guard runs as root")
+            import frostline_forward_lease as FL
+
+            try:
+                FL.Firewall().guard_up()
+            except (FL.Refused, OSError, ValueError) as e:
+                raise Refused(f"forward guard: {e}") from e
+            return 0
         print(
-            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]] | fair-shares",
+            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]] | fair-shares | forward-guard",
             file=sys.stderr,
         )
         return 2

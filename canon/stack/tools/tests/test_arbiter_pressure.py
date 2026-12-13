@@ -271,6 +271,7 @@ class NsdTick(unittest.TestCase):
 
     def test_a_tick_is_due_for_the_pressure_minute_alone(self) -> None:
         with (
+            mock.patch.object(self.N, "forwards_guarded", return_value=False),
             mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "BUILD_LEASE", self.none),
         ):
@@ -383,6 +384,7 @@ class NsdTick(unittest.TestCase):
                 T.box(T.doc({T.MYNAME: T.member()})),
                 self.paths(cg, hist, slots),
                 mock.patch.object(ARB, "reconcile"),
+                mock.patch.object(self.N, "forwards_guarded", return_value=False),
             ):  # box first: it sets paths too
                 write_slice(cg, T.ME, ev=1)
                 self.assertTrue(self.N.tick_due(now=lambda: T0))

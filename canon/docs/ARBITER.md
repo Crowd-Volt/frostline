@@ -217,12 +217,18 @@ The build of a new cache key peaks above 17 GiB in the member's own manager; a m
 ### Forward leases (replaces `frostline_mount.py forward-run`)
 
 `forward.lease` is what the forward supervisor used to be. The service (root) computes the address itself from the member's `net`, uid
-and the device name (`device_address(net, uid, device)`: 127.(100+net).x.y, never from the message), binds `ADDR:0` with `SO_MARK` 0x464c, puts `fwd:` rules for `ADDR:port` in its nft table
-(DNAT to the listener's high port) and replies with the listener descriptor. Over the same connection the agent speaks the old control
+and the device name (`device_address(net, uid, device)`: 127.(100+net).x.y, never from the message), binds the listener on `ADDR:HIGH` (an explicit port, so whoever holds the descriptor cannot move it) with `SO_MARK` 0x464c, puts two `fwd:` rules in its nft table in one
+transaction (the DNAT `ADDR:port` to `ADDR:HIGH`, and the admission of new connections to exactly `ADDR:HIGH`) and replies with the listener descriptor. Over the same connection the agent speaks the old control
 protocol: `R` (activate: the rule is added only now, after the agent's own checks), then, for `--localhost`, one line per device unit to
-attach the localhost redirect. The lease ends when the connection closes or its holder dies: the rules are deleted, then the listener
-is closed. The box guard (reject unmarked listeners on `127.100.0.0-127.199.255.255`) is asserted by the service at start and on
-every `forward.lease`; per-member limit 8 forwards, per box 128. A box of one account leases the same way (one way): the account needs a live namespace here, and is `net` 0; no other account is given a lease.
+attach the localhost redirect. The lease ends when the connection closes or its holder dies: both rules are deleted in one transaction, then the listener
+is closed. The box guard (refuse every new connection to `127.100.0.0-127.199.255.255` that no live lease admits: a socket a member keeps after its lease, or
+rebinds elsewhere, gets no new connection) is asserted at boot by a team box's boot unit (`frostline-team-tmpfs.service`, before any account starts;
+the service is socket-activated and would otherwise first start on its first request), by the service itself at its start, before it answers anyone (a kit
+switch), and on every tick (30 s: an nftables flush or restart, after which live forwards stay refused until their next lease), whether or not a lease is live, and on every `forward.lease` and its ticks; each assertion also deletes the rules
+of a holder that died and the earlier kit's mark-only guard rules. No lease is granted while the guard cannot be asserted (it is asserted under the same lock
+first), and a team box makes no member's namespace (no core, no device) until it is: the service tries once more, then refuses with code
+`forward-guard` and the reason (also when nft is missing; the installer makes no team box without it). Accepted: if an administrator flushes the
+rules during a kit switch while the old kit's lease workers still run, the range can have only the old kit's mark-only guard for up to one tick (30 s). A rollback to a kit before this guard leaves its forwards refused until `sudo nft delete table ip frostline_forward` (or a reboot); per-member limit 8 forwards, per box 128. A box of one account leases the same way (one way): the account needs a live namespace here, and is `net` 0; no other account is given a lease.
 A lease ends when the agent's process ends, when the member leaves the team (checked every few seconds), or when the rules are taken away.
 
 ### Launch-boost tokens (`boost.lease`, 12-09)

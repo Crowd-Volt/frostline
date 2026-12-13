@@ -2,33 +2,31 @@
 that used to live here (started through sudo by the member) is gone: the namespace service holds the lease (frostline_fwlease.py,
 ARBITER.md) and uses this module's Firewall.
 
-  * The listening socket is bound by the service (root) on DEVICE_ADDR:0 with the box's forward mark (SO_MARK needs CAP_NET_ADMIN) and
-    handed to the member's agent. Nothing is ever bound on the port the device dials.
-  * One nft rule per forward in Frostline's own table, tagged with the member's uid, the device address, the port, the listener's
-    port and the lease holder's pid and start time:
+  * The listening socket is bound by the service (root) on DEVICE_ADDR:HIGH, an explicit port (it stays bound when disconnected, so
+    it can never be moved), with the box's forward mark (SO_MARK needs CAP_NET_ADMIN), and handed to the member's agent.
+  * Two nft rules per forward in Frostline's own table, both tagged with the member's uid, the device address, the port, the
+    listener's port and the lease holder's pid and start time, added in one transaction and deleted in one:
         dnat  : DEVICE_ADDR:PORT -> DEVICE_ADDR:HIGH        (every port, not only below 1024)
-    plus the static guard for the whole device range (127.100.0.0-127.199.255.255): input-hook rules reject every new connection to a
-    device address whose receiving socket does not carry the mark (one rule for TCP, one for the rest that have a socket: a tcp-reset
-    reject alone does not cover UDP, MEASURED) and drop every other protocol outright (review 15 N2: the kernel's socket lookup only
-    resolves TCP and UDP, so an unmarked raw socket could otherwise be reached). A process that binds DEVICE_ADDR:PORT or a freed HIGH
-    therefore never receives a device's connection: the device dials PORT and is NATed to a live marked listener, or refused. The guard
-    is asserted on every lease and on every tick of a live one (T2: an nftables reload drops it, and live forwards end visibly).
+        admit : new TCP connections to exactly DEVICE_ADDR:HIGH whose receiving socket carries the mark
+    plus the static guard for the whole device range (127.100.0.0-127.199.255.255), after every admission: every other new connection
+    to a device address is refused (TCP reset, UDP reject, the rest dropped). A marked socket a member moves elsewhere (an accepted
+    child can be rebound) or keeps after its lease ended gets no new connection. The guard is asserted on every lease and on every tick
+    of a live one (T2: an nftables reload drops it, and live forwards end visibly), which also deletes dead holders' rules.
   * Rules are only ever added or removed by this file, by exact tag, under one lock: one forward cannot repoint or remove another's
     rule (R3); a rule whose holder is dead is swept by the next forward. Each member may hold MEMBER_CAP forwards and the box BOX_CAP.
     A rule on an address that another account's rule holds is refused (address ranges never overlap; this is the second line).
-  * `monitor()` (nft netlink events) and `guard_check()` stay for an administrator or a unit that wants the guard asserted within
-    milliseconds of a flush; `guard_uninstall_units` and `guard_inspect` are what the installer's removal of the old units uses.
+  * The namespace service asserts the guard at its start, before it answers anyone, and on every tick, whether or not a lease is live
+    (frostline_nsd.guard_forwards), and a team box makes no member's namespace without it; `guard_uninstall_units` and `guard_inspect` are what the installer's
+    removal of the old units uses.
 """
 
 import fcntl
+import glob
 import json
 import os
 import re
 import stat
 import subprocess
-import sys
-import threading
-import time
 
 import frostline_forward as FWD
 
@@ -39,10 +37,11 @@ LOCK = '/run/frostline-forward.lock'
 MEMBER_CAP = 8
 BOX_CAP = 128           # I6 (review 13): 8 members at MEMBER_CAP filled the old cap of 64; 16 members fit with headroom
 CHECK_S = 5             # how often the supervisor checks that its rules are still in the kernel (review 10 R8)
-GUARD = 'frostline-guard'
+GUARD = 'frostline-lease-guard'
+OLD_GUARD = 'frostline-guard'   # the guard that admitted any marked socket: its rules are deleted
 DEV_RANGE = '127.100.0.0-127.199.255.255'   # every address device_address() can return (T2)
-SOCKET_MARK = 0x464c    # T1b: SO_MARK needs CAP_NET_ADMIN (root); the guard admits only a listener carrying it
-GUARD_RULES = 3         # N2 (review 15): the two socket-lookup rules + one drop for every other protocol
+SOCKET_MARK = 0x464c    # SO_MARK needs CAP_NET_ADMIN (root): a lease's admission also asks for it
+GUARD_RULES = 3         # TCP reset, UDP reject, drop every other protocol (review 15 N2)
 NAT_PRIORITY = -101     # I3 (review 13): ahead of Docker's userland proxy, which hooks nat output at -100
 ADDR_RE = re.compile(r'127\.(1[0-9]{2})\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-4]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]?)')
 
@@ -54,6 +53,7 @@ class Refused(Exception):
 
 
 CG_ROOT = '/sys/fs/cgroup'
+APP_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/*.service'
 
 
 def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
@@ -115,21 +115,28 @@ class Firewall:
         return p.stdout
 
     def _guard_rules(self):
-        """the guard over the whole range: every new connection to a device address is refused unless its receiving
-        socket carries the root-only mark (the socket lookup happens in the input hook, after the DNAT). Three rules:
-        `reject with tcp reset` alone does NOT cover UDP (measured: an unmarked UDP socket received the datagram),
-        because the kernel answers a tcp-reset reject only for TCP and leaves other packets alone, so the generic rule
-        goes first (review 13 T1b/T2); and the kernel's socket lookup only resolves TCP and UDP at all, so every other
-        protocol is dropped outright (review 15 N2: measured an unmarked raw ICMP socket receiving echo requests)."""
-        return ('add rule ip {t} fwd_in ip daddr {r} ct state new socket mark != {m} meta l4proto != tcp reject comment "{g}"\n'
-                'add rule ip {t} fwd_in ip daddr {r} ct state new socket mark != {m} reject with tcp reset comment "{g}"\n'
-                'add rule ip {t} fwd_in ip daddr {r} ct state new meta l4proto != tcp meta l4proto != udp drop comment "{g}"\n'
-                ).format(t=TABLE, g=GUARD, r=DEV_RANGE, m=SOCKET_MARK)
+        """the guard over the whole range, after every lease's admission (admit_rule): every other new connection to a
+        device address is refused, by protocol: a tcp-reset reject covers only TCP (measured), UDP gets the generic reject,
+        and the rest is dropped (review 15 N2: a raw ICMP socket received echo requests). No rule here admits a socket."""
+        return ('add rule ip {t} fwd_in ip daddr {r} ct state new meta l4proto tcp reject with tcp reset comment "{g}"\n'
+                'add rule ip {t} fwd_in ip daddr {r} ct state new meta l4proto udp reject comment "{g}"\n'
+                'add rule ip {t} fwd_in ip daddr {r} ct state new drop comment "{g}"\n'
+                ).format(t=TABLE, g=GUARD, r=DEV_RANGE)
+
+    @staticmethod
+    def admit_rule(addr: str, high: int, tag: str) -> str:
+        """a lease's admission at the head of fwd_in: new TCP connections to its listener's exact pair, on a marked socket;
+        tagged as the lease, so it is added and deleted with the DNAT, in the same transaction"""
+        return f'insert rule ip {TABLE} fwd_in ip daddr {addr} tcp dport {high} ct state new socket mark {SOCKET_MARK} accept comment "{tag}"\n'
+
+    def _dead_holders(self, rules):   # the rules of a worker killed before it could remove them
+        return ''.join('delete rule ip %s %s handle %d\n' % (TABLE, c, h) for c, h, comment in rules
+                       if (t := parse_tag(comment)) is not None and not self.alive(t))
 
     def ensure(self):
         """the table, its chains and the guard; one transaction, so a table never exists without its guard. The caller
-        holds LOCK (activate and guard_up() do). Repairs: an earlier head's layout (no fwd_in chain) is replaced whole,
-        a missing or duplicated guard is re-asserted, and an old frostline_fwd table is removed (I4)."""
+        holds LOCK (activate and guard_up() do). Repairs: an earlier layout (no fwd_in chain) is replaced whole, OLD_GUARD
+        rules and dead holders' rules go, a missing or duplicated guard is re-asserted, an old frostline_fwd table goes (I4)."""
         tables = [x.get('table') or {} for x in json.loads(self.run(['-j', 'list', 'tables']) or '{}').get('nftables', [])]
 
         def have(name):
@@ -146,9 +153,11 @@ class Firewall:
             rules = self.rules()
             if 'fwd_in' not in {chain for chain, _h, _x in rules}:   # a head before the range guard: replace the table
                 script += 'delete table ip %s\n' % TABLE + structure
-            else:
+            else:   # OLD_GUARD admitted any marked socket; an old kit's worker may add it back (inert: after our guard)
+                script += self._dead_holders(rules) + ''.join(
+                    'delete rule ip %s fwd_in handle %d\n' % (TABLE, h) for c, h, x in rules if c == 'fwd_in' and x == OLD_GUARD)
                 stale = ['delete rule ip %s fwd_in handle %d\n' % (TABLE, h) for c, h, x in rules if c == 'fwd_in' and x == GUARD]
-                if len(stale) != GUARD_RULES:     # guard missing, duplicated, or the pre-N2 two-rule set: ours exactly
+                if len(stale) != GUARD_RULES:     # guard missing or duplicated: ours exactly, after every admission
                     script += ''.join(stale) + self._guard_rules()
         if script:
             self.run(['-f', '-'], script)
@@ -203,8 +212,8 @@ class Firewall:
         return fd
 
     def guard_up(self):
-        """ensure() under LOCK: the boot unit and every supervisor tick call this, so the range guard exists before a
-        device's first forward and comes back after an nftables reload (review 13 T2)"""
+        """ensure() under LOCK: the namespace service at its start and every tick, and every live lease's tick, call this, so
+        the range guard exists before any device does and comes back after an nftables reload (review 13 T2)"""
         fd = self._locked()
         try:
             self.ensure()
@@ -212,24 +221,14 @@ class Firewall:
             os.close(fd)
 
     def activate(self, uid, addr, port, high, pid, start):
-        """add this forward's rule, or refuse; returns the tag. Rules of dead supervisors are swept first."""
+        """add this forward's DNAT and admission in one transaction, or refuse; returns the tag (ensure() swept dead holders)"""
         if not ADDR_RE.fullmatch(addr) or not 1 <= port <= 65535 or not 1024 <= high <= 65535:
             raise Refused('usage', 'not a forward the supervisor makes')
         tag = make_tag(uid, addr, port, high, pid, start)
         fd = self._locked()
         try:
             self.ensure()
-            rules = self.rules()
-            stale, live = [], {}
-            for chain, handle, comment in rules:
-                t = parse_tag(comment)
-                if t is None:
-                    continue
-                if self.alive(t):
-                    live[comment] = t
-                else:
-                    stale.append((chain, handle))
-            script = ''.join('delete rule ip %s %s handle %d\n' % (TABLE, c, h) for c, h in stale)
+            live = {comment: t for _c, _h, comment in self.rules() if (t := parse_tag(comment)) is not None and self.alive(t)}
             if any(t[1] == addr and t[0] != uid for t in live.values()):
                 raise Refused('exists', 'that address belongs to another account')   # ranges never overlap: this is a bug or an attack
             if any(t[1] == addr and t[2] == port for t in live.values()):
@@ -240,8 +239,8 @@ class Firewall:
                 raise Refused('forward-limit', 'your account has %d forwards running (the limit per member)' % MEMBER_CAP)
             if len(live) >= BOX_CAP:
                 raise Refused('forward-limit', 'this box has %d forwards running (the limit per box)' % BOX_CAP)
-            script += ('add rule ip {t} fwd_nat ip daddr {a} tcp dport {p} dnat to {a}:{h} comment "{g}"\n'
-                       ).format(t=TABLE, a=addr, p=port, h=high, g=tag)
+            script = ('add rule ip {t} fwd_nat ip daddr {a} tcp dport {p} dnat to {a}:{h} comment "{g}"\n'
+                      ).format(t=TABLE, a=addr, p=port, h=high, g=tag) + self.admit_rule(addr, high, tag)
             self.run(['-f', '-'], script)
             return tag
         finally:
@@ -267,10 +266,8 @@ class Firewall:
         if not pending:
             return []
 
-        def fail(error: OSError) -> None:
-            raise error
-
-        for path, _, _ in os.walk('/sys/fs/cgroup', onerror=fail):
+        # only device app units carry a redirect (frostline_fwlease.unit_cgroup_dir); never a walk of members' own subtrees
+        for path in glob.iglob(APP_UNITS):
             pending.discard(FWD.cgroup_id(path))
             if not pending:
                 break
@@ -309,11 +306,11 @@ class Firewall:
             os.close(fd)
 
     def present(self, tag, localhost: str | None = None):
-        """True when this forward's rule is in the kernel"""
+        """True when this forward's rules (its DNAT, its admission and a localhost redirect it attached) are in the kernel"""
         fd = self._locked()
         try:
             rules = self.rules()
-            if [c for c, _h, comment in rules if comment == tag] != ['fwd_nat'] * (2 if localhost else 1):
+            if sorted(c for c, _h, comment in rules if comment == tag) != ['fwd_in'] + ['fwd_nat'] * (2 if localhost else 1):
                 return False
             return not localhost or (
                 any(chain == 'fwd_out' and comment == localhost for chain, _h, comment in rules)
@@ -339,32 +336,6 @@ class Firewall:
                 self.run(['-f', '-'], script)
         finally:
             os.close(fd)
-
-
-def guard_up():
-    """the boot unit (`frostline_mount.py forward-guard`) and every supervisor tick call this: create or repair the table
-    and the one range guard, under LOCK. Returns 0, or 1 with a JSON line on stderr (the unit's exit code)."""
-    try:
-        Firewall().guard_up()
-        return 0
-    except (Refused, OSError) as exc:
-        print(json.dumps({'ok': False, 'error': getattr(exc, 'kind', 'forward-firewall'), 'message': str(exc)}), file=sys.stderr)
-        return 1
-
-
-def guard_check():
-    """review 16 (lab 5 r24): what `frostline doctor` reads. Read-only, never raises for the state it reports:
-    {'table': True/False, 'rules': n, 'ok': expected} - the caller adds the unit facts (systemd is not ours to read)."""
-    out = {'table': False, 'rules': 0, 'ok': False, 'expected': GUARD_RULES}
-    try:
-        rows = Firewall().rules()
-    except (Refused, OSError) as exc:
-        out['error'] = str(exc)[:200]      # no table, no nft, or nft refused
-        return out
-    out['table'] = True
-    out['rules'] = sum(1 for c, _h, x in rows if c == 'fwd_in' and x == GUARD)
-    out['ok'] = out['rules'] == GUARD_RULES
-    return out
 
 
 GUARD_UNIT_NAMES = ('frostline-forward-guard.service', 'frostline-forward-guard-refresh.service',
@@ -535,56 +506,3 @@ def guard_inspect(remove=False):
         return out
     finally:
         os.close(fd)
-
-
-def monitor(stop=None, fw=None):
-    """review 16 (lab 5 r24), the event-driven half of the guard: `frostline-forward-guard-monitor.service` runs this as
-    root. `nft monitor` streams netlink events; when a delete touches our table, a chain in it or one of its rules (a
-    full `nft flush ruleset` shows as one delete per table), the guard is re-asserted at once - an admin's flush, a
-    docker/ufw/firewalld reload, without waiting for the 15 s timer. Also re-asserts at start (an nftables restart heals
-    immediately). The watcher restarts itself if nft exits; `stop` (a threading.Event) ends it and `fw` (a Firewall) is
-    for the tests, whose namespace has its own lock path."""
-    fw = fw or Firewall()
-
-    def heal(line=None):
-        t0 = time.time()
-        try:
-            fw.guard_up()
-            if line is not None:
-                print('frostline guard monitor: re-asserted after: %s (%.3f s)' % (line.strip()[:160], time.time() - t0), flush=True)
-        except (Refused, OSError, ValueError) as exc:
-            print('frostline guard monitor: could not re-assert the guard: %s' % exc, file=sys.stderr, flush=True)
-
-    while not (stop is not None and stop.is_set()):
-        try:
-            p = subprocess.Popen([NFT, 'monitor'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 text=True, bufsize=1, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
-        except OSError as exc:
-            heal()      # no subscription possible: still try to repair, then retry the watcher
-            print('frostline guard monitor: nft monitor could not start: %s' % exc, file=sys.stderr, flush=True)
-            if stop is not None:
-                stop.wait(5)
-            else:
-                time.sleep(5)
-            continue
-        if stop is not None:
-            # a set stop ends `nft monitor` at once: the loop below is blocked reading its output, and a caller that exits right after
-            # setting stop left the subscriber running (check-speed 2026-11-22: 49 orphaned `nft monitor` on dev-box from the tests)
-            threading.Thread(target=lambda p=p: (stop.wait(), p.poll() is None and p.terminate()), daemon=True).start()
-        try:
-            heal()      # review 17: subscribed FIRST, then reconcile, so a delete during startup is an event too
-            for line in p.stdout:
-                if stop is not None and stop.is_set():
-                    break
-                if line.startswith('delete') and TABLE in line:
-                    heal(line)
-        finally:
-            p.terminate()
-            try:
-                p.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                p.kill()
-        if stop is not None:
-            stop.wait(1)
-        else:
-            time.sleep(1)   # nft exited on its own: watch again

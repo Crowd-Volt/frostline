@@ -25,7 +25,6 @@ def _clean_tmp_dirs():
     for d in _TEMP_DIRS:
         _sh.rmtree(d, ignore_errors=True)
 import unittest
-from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..')
@@ -68,13 +67,12 @@ class GuardStructure(unittest.TestCase):
         self.assertIn('add table ip %s' % FL.TABLE, s)
         self.assertIn('add chain ip %s fwd_nat { type nat hook output priority %d; policy accept; }' % (FL.TABLE, FL.NAT_PRIORITY), s)
         self.assertIn('fwd_in { type filter hook input priority 0; policy accept; }', s)
-        self.assertIn('ip daddr %s ct state new socket mark != %d meta l4proto != tcp reject comment "%s"'
-                      % (FL.DEV_RANGE, FL.SOCKET_MARK, FL.GUARD), s)          # covers UDP too (measured: tcp-reset alone does not)
-        self.assertIn('ip daddr %s ct state new socket mark != %d reject with tcp reset comment "%s"'
-                      % (FL.DEV_RANGE, FL.SOCKET_MARK, FL.GUARD), s)
-        self.assertIn('ip daddr %s ct state new meta l4proto != tcp meta l4proto != udp drop comment "%s"'
-                      % (FL.DEV_RANGE, FL.GUARD), s)                          # N2: no socket lookup for other protocols
-        self.assertEqual(s.count(FL.GUARD), 3)          # three rules for the whole range (N2: two + the drop)
+        self.assertIn('ip daddr %s ct state new meta l4proto tcp reject with tcp reset comment "%s"' % (FL.DEV_RANGE, FL.GUARD), s)
+        self.assertIn('ip daddr %s ct state new meta l4proto udp reject comment "%s"'
+                      % (FL.DEV_RANGE, FL.GUARD), s)                          # covers UDP too (measured: tcp-reset alone does not)
+        self.assertIn('ip daddr %s ct state new drop comment "%s"' % (FL.DEV_RANGE, FL.GUARD), s)   # N2: every other protocol
+        self.assertNotIn('socket mark', s)              # the guard admits nothing: only a lease's own pair is admitted
+        self.assertEqual(s.count(FL.GUARD), 3)          # three rules for the whole range
         self.assertEqual(FL.GUARD_RULES, 3)
         self.assertNotIn('reserved', s)                 # the per-address set is gone (T1b)
         self.assertNotIn('fwd_guard', s)
@@ -92,7 +90,7 @@ class GuardStructure(unittest.TestCase):
         fw.ensure()
         s = fw.scripts[-1]
         self.assertEqual(s.count('delete rule ip %s fwd_in handle' % FL.TABLE), 1)
-        self.assertEqual(s.count('socket mark != %d' % FL.SOCKET_MARK), 2)
+        self.assertEqual(s.count('reject with tcp reset comment "%s"' % FL.GUARD), 1)
         self.assertEqual(s.count('comment "%s"' % FL.GUARD), 3)
         # the pre-N2 two-rule guard is replaced whole (an installed box heals on its next tick)
         fw = Fake(rows=[('fwd_in', 1, FL.GUARD), ('fwd_in', 2, FL.GUARD)])
@@ -104,7 +102,7 @@ class GuardStructure(unittest.TestCase):
         fw.ensure()
         s = fw.scripts[-1]
         self.assertEqual(s.count('delete rule ip %s fwd_in handle' % FL.TABLE), 4)
-        self.assertEqual(s.count('socket mark != %d' % FL.SOCKET_MARK), 2)
+        self.assertEqual(s.count('reject with tcp reset comment "%s"' % FL.GUARD), 1)
 
     def test_ensure_removes_an_old_table_and_an_earlier_layout(self):
         fw = Fake(tables=(FL.OLD_TABLE, FL.TABLE), rows=[('fwd_guard', 3, FL.GUARD)])   # r22 layout + an old table
@@ -114,13 +112,14 @@ class GuardStructure(unittest.TestCase):
         self.assertIn('delete table ip %s' % FL.TABLE, s)           # replaced whole: fwd_in is the fix
         self.assertIn('add chain ip %s fwd_in' % FL.TABLE, s)
 
-    def test_activate_adds_only_the_tagged_dnat_rule(self):
+    def test_activate_adds_only_the_tagged_dnat_and_admission_rules(self):
         fw = Fake()
         t = fw.activate(1001, '127.150.7.9', 8081, 40777, ME, START)
         s = fw.scripts[-1]
         self.assertEqual(s, 'add rule ip %s fwd_nat ip daddr 127.150.7.9 tcp dport 8081 dnat to 127.150.7.9:40777 comment "%s"\n'
-                         % (FL.TABLE, t))
-        fw = Fake(rows=[('fwd_nat', 7, t)])
+                         'insert rule ip %s fwd_in ip daddr 127.150.7.9 tcp dport 40777 ct state new socket mark %d accept comment "%s"\n'
+                         % (FL.TABLE, t, FL.TABLE, FL.SOCKET_MARK, t))
+        fw = Fake(rows=[('fwd_nat', 7, t), ('fwd_in', 8, t)])
         self.assertTrue(fw.present(t))
         self.assertFalse(fw.present(t + 'x'))
 
@@ -143,18 +142,6 @@ class Spec(unittest.TestCase):
         self.assertEqual(F.check_spec({'id': 'abc', 'port': 443, 'name': 'api.test\n'})[0], 'usage')
         self.assertIsNone(F.check_spec({'id': 'abc', 'port': 443, 'name': 'api.test'}))
 
-
-class GuardUp(unittest.TestCase):
-    def test_guard_up_reports_the_nft_error(self):
-        class Broken(FL.Firewall):
-            def __init__(self):
-                super().__init__(lock=os.path.join(_tmpdir(), 'lock'))
-
-            def ensure(self):
-                raise FL.Refused('forward-firewall', 'nft: Operation not permitted')
-        with mock.patch.object(FL, 'Firewall', Broken):
-            rc = FL.guard_up()
-        self.assertEqual(rc, 1)
 
 if __name__ == '__main__':
     unittest.main()

@@ -616,15 +616,6 @@ def main(argv):
                 except SystemExit as e:   # one refused image does not stop the others
                     rc |= int(e.code or 2)
         return rc
-    if argv == ['forward-guard']:   # review 13 (lab 5 r23) T2: the boot unit (as root), and an admin's manual restart
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from frostline_forward_lease import guard_up
-        return guard_up()
-    if argv == ['forward-guard', '--check']:   # review 16 (lab 5 r24): `frostline doctor` reads the guard through this
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from frostline_forward_lease import guard_check
-        print(json.dumps(guard_check()))
-        return 0
     if argv[:1] == ['forward-guard'] and argv[1:] in (['--inspect'], ['--remove']):
         # review 16/17: uninstall and the rollback reconciliation: inspect (and, with --remove, drop) the guard table
         # under the supervisor's own activation lock, refusing to touch a live forward
@@ -632,10 +623,6 @@ def main(argv):
         from frostline_forward_lease import guard_inspect
         print(json.dumps(guard_inspect(remove=argv[1] == '--remove')))
         return 0
-    if argv == ['guard-monitor']:   # review 16 (lab 5 r24): the ruleset watcher service
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from frostline_forward_lease import monitor
-        return monitor()
     uid, gid = int(os.environ.get('SUDO_UID', '-1')), int(os.environ.get('SUDO_GID', '-1'))
     if uid <= 0:
         refuse('no unprivileged SUDO_UID')

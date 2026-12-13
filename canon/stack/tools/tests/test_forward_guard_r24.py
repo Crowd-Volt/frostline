@@ -1,6 +1,6 @@
 """lab 5 r24 (review 16): the three small findings the fifth read named.
 
-- the event-driven guard: `guard_check()` (what doctor reads) and the update/rollback reconciliation of the units that
+- the event-driven guard: the update/rollback reconciliation of the units that
   live outside the kit directories (a rollback to a pre-guard kit must not leave an enabled timer behind);
 - `frostline doctor`'s new guard row (missing rules -> fail with the one-line fix; unreadable -> warn, never a guess);
 - the installer's uninstall of exactly those units, and the units' ConditionPathExists on the helper.
@@ -33,29 +33,12 @@ sys.path.insert(0, TOOLS)
 import frostline_forward_lease as FL  # noqa: E402
 
 
-class GuardCheck(unittest.TestCase):
-    def test_guard_check_reads_the_rules_without_writing(self):
-        class Fake(FL.Firewall):
-            def __init__(self, rows):
-                super().__init__(nft='/nonexistent/nft', lock=os.path.join(_tmpdir(), 'lock'))
-                self.rows = rows
-
-            def rules(self):
-                return self.rows
-
-        with mock.patch.object(FL, 'Firewall', lambda *a, **k: Fake([('fwd_in', 1, FL.GUARD), ('fwd_in', 2, FL.GUARD), ('fwd_in', 3, FL.GUARD)])):
-            self.assertEqual(FL.guard_check(), {'table': True, 'rules': 3, 'ok': True, 'expected': 3})
-        with mock.patch.object(FL, 'Firewall', lambda *a, **k: Fake([('fwd_in', 1, FL.GUARD)])):
-            self.assertEqual(FL.guard_check(), {'table': True, 'rules': 1, 'ok': False, 'expected': 3})
-        with mock.patch.object(FL, 'Firewall', lambda *a, **k: (_ for _ in ()).throw(FL.Refused('forward-firewall', 'no such table'))):
-            out = FL.guard_check()
-        self.assertFalse(out['table'])
-        self.assertIn('no such table', out['error'])
-
-    def test_mount_has_the_check_and_monitor_verbs(self):
+class GuardVerbs(unittest.TestCase):
+    def test_mount_has_no_guard_check_or_unit_verbs(self):
         mount = Path(TOOLS, 'frostline_mount.py').read_text()
-        self.assertIn("argv == ['forward-guard', '--check']", mount)
-        self.assertIn("argv == ['guard-monitor']", mount)
+        self.assertNotIn("argv == ['forward-guard', '--check']", mount)   # a team box refuses ns.up without the guard instead
+        self.assertNotIn("argv == ['guard-monitor']", mount)   # the namespace service asserts the guard itself
+        self.assertNotIn("argv == ['forward-guard']:", mount)
 
 
 class GuardInspect(unittest.TestCase):

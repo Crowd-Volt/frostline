@@ -238,10 +238,10 @@ class TeamBounds(unittest.TestCase):
     """SEC-2425-r2 HIGH-1 / REV-2425-r7: on a team box install.sh bounds what an account can leave behind in shared memory, with the values
     the arbiter checks before it lends (frostline_arbiter.bounds_in_force)."""
 
-    def run_team(self, top: Path, call: str, mount_rc: int = 0) -> subprocess.CompletedProcess:
+    def run_team(self, top: Path, call: str, mount_rc: int = 0, nft: str = '/bin/sh') -> subprocess.CompletedProcess:
         consts = ''.join(f'{line}\n' for line in INSTALL.splitlines()
                          if line.startswith(('TEAM_TMPFS_UNIT=', 'TEAM_SYSCTL=', 'TEAM_LOGIND=', 'TEAM_SEM=')))
-        consts += f'TEAM_LEFT={top}/left\nPREFIX=/opt/frostline\n'
+        consts += f'TEAM_LEFT={top}/left\nPREFIX=/opt/frostline\nTEAM_NFT={nft}\n'
         body = (consts + install_function('writable_inside') + install_function('team_tmpfs')
                 + install_function('team_left') + install_function('team_tmpfs_off')).replace('/etc/', f'{top}/etc/')
         body = body.replace('/run/user/*', f'{top}/run/user/*')
@@ -322,6 +322,9 @@ class TeamBounds(unittest.TestCase):
         # SEC-2425-r4 LOW-2: a raised ceiling is a persistent systemd property; the boot puts every one back to its share first
         self.assertEqual(unit.splitlines()[unit.splitlines().index('[Install]') - 1],
                          'ExecStart=/usr/bin/python3 -IB /opt/frostline/stack/tools/frostline_nsd.py fair-shares')   # a failure shows
+        # the device range refuses every new connection from boot, before the namespace service first starts
+        self.assertEqual(unit.splitlines()[unit.splitlines().index('[Install]') - 2],
+                         'ExecStart=-/usr/bin/python3 -IB /opt/frostline/stack/tools/frostline_nsd.py forward-guard')
         self.assertEqual(logind.splitlines()[1:], ['[Login]', 'RuntimeDirectorySize=512M', 'RuntimeDirectoryInodesMax=16384'])
         self.assertIn(f'WARN team tmpfs: {top}/m/shm holds more than its bound (1 GiB, 65,536 files) now: the boot unit bounds it at the'
                       ' next boot, before anyone writes in it', failed.stdout)   # said on the terminal after the step (REV-2425-r8 M1)
@@ -331,6 +334,17 @@ class TeamBounds(unittest.TestCase):
                       ' boot', failed.stdout)
         self.assertEqual((ARB.SHARED_TMPFS, ARB.RUNTIME_TMPFS), ((1 << 30, 65536), (512 << 20, 16384)))
         self.assertEqual(ARB.TEAM_TMPFS_WANTS, '/etc/systemd/system/sysinit.target.wants/frostline-team-tmpfs.service')
+
+    def test_no_team_box_is_made_without_nftables(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / 'etc/systemd/system').mkdir(parents=True)
+            (top / 'etc/sysctl.d').mkdir(parents=True)
+            done = self.run_team(top, 'team_tmpfs; echo rc=$?\n', nft=f'{top}/no/nft')
+            self.assertIn('rc=1', done.stdout)
+            self.assertIn(f'a team box needs nftables ({top}/no/nft)', done.stderr)
+            self.assertFalse((top / 'etc/systemd/system/frostline-team-tmpfs.service').exists())
+            self.assertFalse((top / 'calls').exists())   # nothing was changed
 
     def test_a_box_that_is_no_longer_a_team_box_loses_the_files(self) -> None:
         start = INSTALL.index('if [ "$PHASE" = apply ] && { [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; }; then\n  TEAM_LEFT=')
