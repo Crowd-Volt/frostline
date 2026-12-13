@@ -1675,6 +1675,56 @@ def go_test_processes(env):
     return {'FROSTLINE_GO_TEST_P': str(n)}
 
 
+CANARY_LAB_FREE = REPO / 'canon/ci/canary_lab_free.py'
+
+
+def start_canary_lab_free(env, scratch):
+    """The canary's lab-free stages (canary_lab_free.py: kind and inputs) on this tree, started beside the suites when a change can
+    alter them (always on a release check): (process, log) or None. MEASURED 2026-12-13: 17 s, most of it the lab core's Go build."""
+    if not CANARY_LAB_FREE.is_file():
+        return None
+    if not env.get('FROSTLINE_KIT_RELEASE'):
+        sys.path.insert(0, str(CANARY_LAB_FREE.parent))
+        try:
+            import canary_lab_free
+        finally:
+            sys.path.pop(0)
+        if not canary_lab_free.wanted(changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'))):
+            return None
+    log = Path(scratch) / 'canary-lab-free.log'
+    out = log.open('w')
+    try:
+        gate = go_tools()   # inputs.sh builds the lab core with `go`: the Go gate's pinned toolchain (a runner has no other)
+        path = str(gate.toolchain(gate.cache_dir(env))) + os.pathsep + env.get('PATH', '')
+        p = subprocess.Popen([sys.executable, '-B', str(CANARY_LAB_FREE)], cwd=REPO, env=dict(env, TMPDIR=str(scratch), PATH=path),
+                             stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    finally:
+        out.close()
+    with LIVE_LOCK:
+        LIVE.add(p)
+    return p, log
+
+
+def finish_canary_lab_free(started):
+    """Wait for start_canary_lab_free's process and say its lines: 0, or 1 when a stage failed."""
+    if not started:
+        return 0
+    p, log = started
+    try:
+        rc = p.wait()
+    finally:
+        with LIVE_LOCK:
+            LIVE.discard(p)
+    text = log.read_text(errors='replace').strip()
+    for line in text.splitlines()[-12:]:
+        say(line)
+    if rc:
+        say('PR-CHECK canary lab-free stages FAIL: the canary would stop at the stage above before any lab work '
+            '(same command: python3 canon/ci/canary_lab_free.py)')
+        return 1
+    return 0
+
+
 def go_verdict(returncode, started):
     say('PR-CHECK Go ' + ('PASS' if returncode == 0 else 'FAIL') + f' {time.monotonic() - started:.0f}s')
     return int(returncode != 0)
@@ -3445,7 +3495,7 @@ def main(argv=None):
         # this check's own worker count (the caller's, or the pool's for a loaded runner) is not its tests': a fixture check one starts
         # sizes itself, and the runner tests read exactly what a check forwards
         test_env = {k: v for k, v in test_env.items() if k != 'FROSTLINE_PR_CHECK_WORKERS'}
-        beside = None
+        beside = lab_free = None
         if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None
             if plan and overlap_room(go_tools().memory_headroom()):
@@ -3455,6 +3505,8 @@ def main(argv=None):
                 rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
         if do_lint:
             rc = max(rc, lint(env))
+        if do_tests and not (a.suite or a.only or a.changed or a.affected):
+            lab_free = start_canary_lab_free(env, scratch)
         if do_tests:
             if a.record_impact is not None:
                 target = a.record_impact or str(IMPACT_DIR / f'{ti().base_commit(REPO)[0]}.json')
@@ -3469,6 +3521,7 @@ def main(argv=None):
                 if TRACE['dir']:
                     force_rmtree(TRACE['dir'])
             gates = max(rc, beside.wait() if beside else 0)     # before the leftover verdict and the scratch's removal: the gate writes there
+            gates = max(gates, finish_canary_lab_free(lab_free))
             if SHORT_OF_DISK and not gates:   # nothing else of this run failed: the refused tests make it no verdict
                 say(SHORT_OF_DISK[0])
                 trc = 2
