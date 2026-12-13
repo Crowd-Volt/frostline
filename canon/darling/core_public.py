@@ -285,13 +285,13 @@ def pinned_series(dest: Path, record: Path | None = None, repo: Path | None = No
         rec = json.loads(raw)
     except (OSError, ValueError) as e:
         raise Refused(f'{record} cannot be read ({e}): pass --series-at REF') from None
-    if (not isinstance(rec, dict) or not re.fullmatch(r'[0-9a-f]{40}', str(rec.get('private_commit')))
-            or not re.fullmatch(RELEASE_RE, str(rec.get('release'))) or not isinstance(rec.get('files'), dict)
-            or not rec['files']):
+    want = record_files(rec.get('files')) if isinstance(rec, dict) else None
+    if (want is None or not re.fullmatch(r'[0-9a-f]{40}', str(rec.get('private_commit')))
+            or not re.fullmatch(RELEASE_RE, str(rec.get('release')))):
         raise Refused(f'{record} names no release, private commit and files')
     files = tree_files(repo)
     commit = clean_commit(repo, files, record, raw)
-    have, want = digest(files), rec['files']
+    have = digest(files)
     wrong = sorted(k for k in want.keys() & have.keys() if want[k] != have[k])
     missing, added = sorted(want.keys() - have.keys()), sorted(have.keys() - want.keys())
     if wrong or missing or added:
@@ -314,9 +314,26 @@ def write_series_at(release: str, private_commit: str, record: Path = SERIES_AT,
         raise Refused(f'--release {release} is not a release number such as 4.38.37')
     if not re.fullmatch(r'[0-9a-f]{40}', private_commit):
         raise Refused(f'--private-commit {private_commit} is not a full commit id')
-    rec = {'release': release, 'private_commit': private_commit, 'files': digest(tree_files(root))}
+    files = digest(tree_files(root))
+    rec = {'release': release, 'private_commit': private_commit,
+           'files': [{'path': k, 'sha256': files[k]} for k in sorted(files)]}
     record.write_text(json.dumps(rec, indent=1, sort_keys=True) + '\n')
-    return rec
+    return dict(rec, files=files)
+
+
+def record_files(rows) -> dict | None:
+    """series-at.json's files, [{path, sha256}] in path order, as {path: sha256}; None for any other shape. A list, not a
+    {path: sha256} map: a secret scanner reads a series file's name (a patch about credentials or tokens) followed by a colon
+    and a hash as a key and its value."""
+    if not isinstance(rows, list) or not rows:
+        return None
+    out = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'path', 'sha256'} or not isinstance(row['path'], str)
+                or not re.fullmatch(r'[0-9a-f]{64}', str(row['sha256'])) or row['path'] in out):
+            return None
+        out[row['path']] = row['sha256']
+    return out if list(out) == sorted(out) else None
 
 
 def series_at(ref: str, dest: Path, repo: Path = REPO) -> dict:

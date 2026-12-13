@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -313,7 +314,10 @@ class SeriesAt(Fixture):
         self.export()
         rec = json.loads(self.record.read_text())
         self.assertEqual((rec['release'], rec['private_commit']), ('4.38.37', 'a' * 40))
-        self.assertEqual(rec['files'], {k: cp.sha(self.repo / k) for k in TREE})
+        self.assertEqual(rec['files'], [{'path': k, 'sha256': cp.sha(self.repo / k)} for k in sorted(TREE)])
+        self.assertEqual(cp.record_files(rec['files']), {k: cp.sha(self.repo / k) for k in TREE})
+        # no line holds a file name, a colon and its hash: a secret scanner reads that as a key and its value
+        self.assertIsNone(re.search(r'"(?!sha256")[^"\n]+":\s*"[0-9a-f]{64}"', self.record.read_text()))
         (self.repo / 'canon/darling/series/0999-ZZ-stdin.patch').symlink_to('/dev/stdin')   # the hash side refuses it too (R1)
         with self.assertRaisesRegex(cp.Refused, 'series entry 0999-ZZ-stdin.patch is a link'):
             cp.write_series_at('4.38.37', 'a' * 40, self.record, self.repo)
@@ -382,7 +386,14 @@ class SeriesAt(Fixture):
         for bad in ({'release': '4.38.37', 'private_commit': '688d1fa77', 'files': {'x': 'y'}},
                     {'release': 'canon4.38.37', 'private_commit': 'a' * 40, 'files': {'x': 'y'}},
                     {'release': '4.38.37', 'private_commit': 'a' * 40, 'files': {}},
-                    {'release': '4.38.37', 'main': 'a' * 40, 'files': {'x': 'y'}}, ['not', 'a', 'record']):
+                    {'release': '4.38.37', 'main': 'a' * 40, 'files': {'x': 'y'}}, ['not', 'a', 'record'],
+                    {'release': '4.38.37', 'private_commit': 'a' * 40, 'files': {'x': 'f' * 64}},   # the old map
+                    {'release': '4.38.37', 'private_commit': 'a' * 40, 'files': [{'path': 'b', 'sha256': 'f' * 64},
+                                                                                 {'path': 'a', 'sha256': 'f' * 64}]},
+                    {'release': '4.38.37', 'private_commit': 'a' * 40, 'files': [{'path': 'a', 'sha256': 'f' * 64}] * 2},
+                    {'release': '4.38.37', 'private_commit': 'a' * 40, 'files': [{'path': 'a', 'sha256': 'F' * 64}]},
+                    {'release': '4.38.37', 'private_commit': 'a' * 40,
+                     'files': [{'path': 'a', 'sha256': 'f' * 64, 'mode': '100644'}]}):
             self.record.write_text(json.dumps(bad))
             commit_all(self.repo, 'bad record')
             with self.assertRaisesRegex(cp.Refused, 'names no release, private commit and files'):
