@@ -974,10 +974,9 @@ def main():
         # profiles: warm for the first LaunchServices call. sharingd starts on its first lookup unless pwsharingd asks for the same
         # early start (sharingd_prewarm_requested).
         pw += ['sharingd@ui'] if sharingd_prewarm_requested(tokens) else []
-        # The network state (configd_sim) after the first UI, in the warm profile: the keyboard decides at its first appearance
-        # whether its Dictate key is on, from the network state it reads then. Started on its first lookup (after sharingd's
-        # prewarm went, #1667, nothing asked early) it answered too late: the key was missing on the first keyboard (MEASURED:
-        # Logseq search keyboard, mic back with configd_sim@ui, not with pkd@ui or the picker). nopwnet = off; lean leaves it.
+        # configd_sim after the first UI (warm profile): the keyboard reads the network state once, at its first appearance, to
+        # decide its Dictate key; on first lookup it answers too late (MEASURED: Logseq search keyboard, #1667; S5-GRDBDemo under
+        # XCUITest 12-13, whose target runs no UI observer, so a UI test's "@ui" entries start at arming). nopwnet = off; lean leaves it.
         pw += ['configd_sim@ui'] if netstate_hosted and netstate_prewarm_requested(tokens) else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'noprewarmui' not in tokens else []
         # lab 2 C182: the keyboard daemon kbd (a demand job) after the first UI too: its first lookup came from the first text
@@ -988,6 +987,7 @@ def main():
         # lab 2 C172: searchd starts on demand, never after the first UI. Prewarmed, it cost the CompatProbe AVPlayer timing probe
         # (avfoundation.avplayer-m4a FAIL 6 of 6; on demand only PASS 3 of 3, MEASURED lab 2 t63), and it did not make the
         # picker's first Recents query succeed: searchd builds its index on the first query (~3.7 s), not at start.
+        pw = [e[:-len('@ui')] + '@0' if e.endswith('@ui') and (xct or {}).get('ui_target') else e for e in pw]   # UI test: no UI observer, @ui never fires
         flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
     # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
     # root per generation.

@@ -46,5 +46,34 @@ class NetstatePrewarm(unittest.TestCase):
         self.assertIn('nopwnet', launch.ACCEPTED_TOKENS)
 
 
+class UiTestPrewarm(unittest.TestCase):
+    """A UI test's app under test runs no UI observer, so its post-UI entries start at arming."""
+    PW = ['containermanagerd@0', 'pasted@0', 'configd_sim@ui', 'lsd@ui', 'kbd@ui']
+    FLAG = "        flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []\n"
+
+    def rewrite(self, pw, xct):
+        """Run the source line just before the flag on pw and xct, as main() does."""
+        text = LAUNCH.read_text()
+        self.assertEqual(text.count(self.FLAG), 1)
+        line = text[:text.index(self.FLAG)].splitlines()[-1].strip()
+        self.assertTrue(line.startswith('pw = ['), line)
+        scope = {'pw': list(pw), 'xct': xct}
+        exec(line, {}, scope)
+        return scope['pw']
+
+    def test_a_ui_test_starts_the_post_ui_entries_at_arming(self):
+        xct = {'mode': 'hosted', 'ui_target': {'path': '/apps/Target.app'}}
+        self.assertEqual(self.rewrite(self.PW, xct),
+                         ['containermanagerd@0', 'pasted@0', 'configd_sim@0', 'lsd@0', 'kbd@0'])
+
+    def test_other_routes_keep_the_list(self):
+        for xct in (None, {}, {'mode': 'hosted'}, {'mode': 'hosted', 'ui_target': {}}, {'ui_target': None}):
+            self.assertEqual(self.rewrite(self.PW, xct), self.PW, xct)
+
+    def test_entries_with_a_delay_are_kept(self):
+        xct = {'ui_target': {'path': '/apps/Target.app'}}
+        self.assertEqual(self.rewrite(['a@+500', 'b@0', 'c@ui'], xct), ['a@+500', 'b@0', 'c@0'])
+
+
 if __name__ == '__main__':
     unittest.main()
