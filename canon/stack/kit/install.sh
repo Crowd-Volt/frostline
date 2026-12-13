@@ -1040,13 +1040,77 @@ echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only
 
 KITS="${PREFIX}-kits"
 
+# others_can_write PATH: prints the first of PATH and its parents that an account other than root and the caller (SUDO_UID, else this account) can
+# change, and who: its owner, every account, or a group with such a member (a user's own group has none). A sticky parent such as
+# /tmp does not count for its write bits: others cannot rename what is below it. A link counts only for its owner. PATH is not
+# followed (lstat). frostline_update.py's others_can_write is the same rule for `frostline update --from`.
+OTHERS_CAN_WRITE_PY='
+import grp, os, pwd, stat, sys
+path, trusted = sys.argv[1], {0, int(sys.argv[2])}
+def name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return "uid %d" % uid
+def members(gid):
+    found = {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid}
+    try:
+        listed = grp.getgrgid(gid).gr_mem
+    except KeyError:
+        listed = []
+    for member in listed:
+        try:
+            found.add(pwd.getpwnam(member).pw_uid)
+        except KeyError:
+            pass
+    return found
+p = path
+while True:
+    s = os.lstat(p)
+    shut = p != path and s.st_mode & stat.S_ISVTX
+    why = None
+    if s.st_uid not in trusted:
+        why = "belongs to " + name(s.st_uid)
+    elif stat.S_ISLNK(s.st_mode) or shut:
+        pass
+    elif s.st_mode & 0o002:
+        why = "can be written by every account"
+    elif s.st_mode & 0o020:
+        others = sorted(members(s.st_gid) - trusted)
+        if others:
+            why = "can be written by " + ", ".join(map(name, others[:3]))
+        elif "system.posix_acl_access" in os.listxattr(p):
+            why = "has an access list that lets more accounts write"
+    if why:
+        print(p, why)
+        break
+    if p == "/":
+        break
+    p = os.path.dirname(p)
+'
+others_can_write() { python3 -I -c "$OTHERS_CAN_WRITE_PY" "$1" "${SUDO_UID:-$(id -u)}"; }
 # ---- 0. kit and machine identity -------------------------------------------------------------------------------------
 if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/frostline/lab ]; then
   if [ "$MODE" = install ] && [ "$LABVAL" = 1 ]; then warn "not a Frostline lab" "lab tree detected; --lab-validation: installing beside it"
   elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
-KIT_SHA=""; KIT_VER=""; KIT_DIR=0
+KIT_SHA=""; KIT_VER=""; KIT_DIR=0; KIT_FROM=""; KIT_COPY_DIR=""
+# private_kit_copy TAR: the installer reads the kit archive only from its own copy in a folder of its own (0700), made once: the
+# hash, the member list and the unpack all read that copy. An archive that more accounts than root and the caller can change (it or
+# a folder above it) is refused. Sets KIT to the copy.
+private_kit_copy() {
+  local real loose p
+  real=$(realpath -e -- "$1") || { bad "kit" "$1 not found"; return 1; }
+  for p in "$(realpath -s -- "$1")" "$real"; do   # the path as given (its links' owners) and the file it names
+    loose=$(others_can_write "$p") || loose="$p could not be checked"
+    [ -z "$loose" ] || { bad "kit" "$loose: put the kit where only root or you can write, then pass --kit FILE"; return 1; }
+  done
+  KIT_COPY_DIR=$(mktemp -d /var/tmp/frostline-kit.XXXXXXXX) || { bad "kit" "no private folder for a copy of $real"; return 1; }
+  trap 'rm -rf -- "$KIT_COPY_DIR"' EXIT
+  cp -- "$real" "$KIT_COPY_DIR/$(basename -- "$real")" || { bad "kit" "$real could not be copied"; return 1; }
+  KIT="$KIT_COPY_DIR/$(basename -- "$real")"
+}
 # REVIEW-1430 r2: the one kit name (KIT-FILES.json on stdin): "canon X.Y.Z" from the release, else the format version. Every kit
 # id (kit_id below) comes from it: the kit being installed, an unpacked --kit DIR and an adopted unversioned kit alike.
 kit_name(){ python3 -I -c 'import json,re,sys;d=json.load(sys.stdin);m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(d.get("release") or ""));print("canon "+m.group(1) if m else d.get("version",""))'; }
@@ -1063,12 +1127,13 @@ if [ -n "$KIT" ] && [ -d "$KIT" ]; then
     ok "kit" "$(basename "$kd") (unpacked in ${PREFIX}-kits, $KIT_VER, content ${KIT_SHA:0:12})"
   else bad "kit" "$KIT is not an unpacked kit directory in ${PREFIX}-kits owned by root"; fi
 elif [ -n "$KIT" ]; then
-  if [ -f "$KIT" ]; then
+  KIT_FROM=$KIT
+  if [ -f "$KIT" ] && private_kit_copy "$KIT"; then
     if [ "$(od -An -tx1 -N4 -- "$KIT" | tr -d '[:space:]')" = 28b52ffd ] && ! command -v zstd >/dev/null; then
       echo "install.sh: this kit needs zstd. Run sudo apt-get install -y zstd, then retry." >&2
       exit 2
     fi
-    members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT is not a readable tar"; members=""; }
+    members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT_FROM is not a readable tar"; members=""; }
     missing_k=()
     for m in ./bin/frostline ./stack/tools/frostline.py ./stack/tools/kit_verify.py ./stack/tools/frostline_derive.py \
              ./stack/tools/frostline_runtimes.py ./stack/runtimes/runtime_descriptor.py \
@@ -1082,8 +1147,8 @@ elif [ -n "$KIT" ]; then
       KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
       KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | kit_name)
       ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), $KIT_VER, content ${KIT_SHA:0:12})"
-    else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
-  else bad "kit" "$KIT not found"; fi
+    else bad "kit" "$KIT_FROM lacks: ${missing_k[*]}"; fi
+  elif [ ! -f "$KIT" ]; then bad "kit" "$KIT not found"; fi
 else
   [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar or .tar.zst next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
@@ -1209,52 +1274,6 @@ runtime_here() {
   for root in "$1" "$store"; do [ ! -f "$root/cache/runtimes/ios-26.5-23F77-arm64/receipt.json" ] || return 0; done
   return 1
 }
-# others_can_write PATH: prints the first of PATH and its parents that an account other than root and the caller (SUDO_UID) can
-# change, and who: its owner, every account, or a group with such a member (a user's own group has none). A sticky parent such as
-# /tmp does not count for its write bits: others cannot rename what is below it.
-OTHERS_CAN_WRITE_PY='
-import grp, os, pwd, stat, sys
-path, trusted = sys.argv[1], {0, int(sys.argv[2])}
-def name(uid):
-    try:
-        return pwd.getpwuid(uid).pw_name
-    except KeyError:
-        return "uid %d" % uid
-def members(gid):
-    found = {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid}
-    try:
-        listed = grp.getgrgid(gid).gr_mem
-    except KeyError:
-        listed = []
-    for member in listed:
-        try:
-            found.add(pwd.getpwnam(member).pw_uid)
-        except KeyError:
-            pass
-    return found
-p = path
-while True:
-    s = os.lstat(p)
-    shut = p != path and s.st_mode & stat.S_ISVTX
-    why = None
-    if s.st_uid not in trusted:
-        why = "belongs to " + name(s.st_uid)
-    elif s.st_mode & 0o002 and not shut:
-        why = "can be written by every account"
-    elif s.st_mode & 0o020 and not shut:
-        others = sorted(members(s.st_gid) - trusted)
-        if others:
-            why = "can be written by " + ", ".join(map(name, others[:3]))
-        elif "system.posix_acl_access" in os.listxattr(p):
-            why = "has an access list that lets more accounts write"
-    if why:
-        print(p, why)
-        break
-    if p == "/":
-        break
-    p = os.path.dirname(p)
-'
-others_can_write() { python3 -I -c "$OTHERS_CAN_WRITE_PY" "$1" "${SUDO_UID:-0}"; }
 # before the disk check: what earlier kit changes left behind comes back first
 if [ "$FAIL" -eq 0 ] && [ "$MODE" = install ] && [ -e "$PREFIX" ]; then prune_shared_caches "$KIT"; fi
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk

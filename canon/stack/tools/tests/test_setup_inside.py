@@ -58,6 +58,14 @@ class RefusedLinksTest(unittest.TestCase):
             self.assertEqual(meta["refused_symlinks_made"], 1)
             self.assertTrue((root / "ok").is_symlink())
 
+    def test_a_line_break_inside_a_target_forges_no_second_line(self) -> None:
+        for brk in ("\u2028", "\x85", "\r"):
+            with self.subTest(brk=brk), tempfile.TemporaryDirectory() as name:
+                line = MSG + f"{PREFIX}/ok : System{brk}" + MSG + f"{PREFIX}/evil : x"
+                root, meta = self.extract(Path(name).resolve(), [line])
+                self.assertFalse((root / "evil").is_symlink())
+                self.assertEqual(meta["refused_symlinks_made"], 1)
+
 
 class DmgSizeTest(unittest.TestCase):
     def test_a_wrong_size_is_refused_and_a_missing_pin_is_not(self) -> None:

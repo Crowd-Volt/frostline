@@ -549,7 +549,7 @@ def extract_root(sevenz, dmg, volume_dir, prefix, logpath, apart: Path | None = 
         code, meta = seven_zip(sevenz, dmg, volume_dir, [prefix + '/*'], logpath, apart)
         refused = []
         other = []
-        for line in Path(logpath).read_text(errors='replace').splitlines():
+        for line in Path(logpath).read_bytes().decode(errors='replace').split('\n'):   # 7-Zip ends a line with \n only
             if not line.strip():
                 continue
             m = 'ERROR: Dangerous symbolic link path was ignored : '

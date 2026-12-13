@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 INSTALL = (Path(__file__).resolve().parents[2] / "kit" / "install.sh").read_text()
-CALL = re.compile(r"python3\s+(-\S+\s+)*(-c\b|-(?=\s|$))")
+# python3, python3.N or python, with -c, -, or nothing but flags before a pipe, heredoc or the end of the line
+CALL = re.compile(r"\bpython(?:3(?:\.\d+)?)?\s+(-\S+\s+)*(-c\b|-(?=\s|$)|(?=[|<;)]|$))")
 
 
 class RootPythonTest(unittest.TestCase):

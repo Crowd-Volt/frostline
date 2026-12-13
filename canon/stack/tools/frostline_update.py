@@ -31,9 +31,11 @@ ever created here, and the runtime is never copied into a tarball.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -168,8 +170,82 @@ def sha256_file(path, bufsize=1 << 22):
     return h.hexdigest()
 
 
+def _private_file(path: Path) -> io.BufferedWriter:
+    """a new file only its owner can read or write (never an existing one, never through a link)"""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb')
+
+
+def others_can_write(path: str, uid: int) -> str:
+    """install.sh's others_can_write (test_update holds the two to one answer): the first of PATH (not followed) and its parents
+    that an account other than root and UID can change, and who; '' when there is none. A sticky parent does not count for its
+    write bits, and a link counts only for its owner."""
+    import grp
+    import pwd
+
+    def name(u: int) -> str:
+        try:
+            return pwd.getpwuid(u).pw_name
+        except KeyError:
+            return f'uid {u}'
+
+    def members(gid: int) -> set[int]:
+        try:
+            listed = grp.getgrgid(gid).gr_mem
+        except KeyError:
+            listed = []
+        return {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid or p.pw_name in listed}
+
+    trusted, p = {0, uid}, path
+    while True:
+        try:
+            s = os.lstat(p)
+            why = ''
+            if s.st_uid not in trusted:
+                why = 'belongs to ' + name(s.st_uid)
+            elif stat.S_ISLNK(s.st_mode) or (p != path and s.st_mode & stat.S_ISVTX):
+                pass
+            elif s.st_mode & 0o002:
+                why = 'can be written by every account'
+            elif s.st_mode & 0o020:
+                others = sorted(members(s.st_gid) - trusted)
+                if others:
+                    why = 'can be written by ' + ', '.join(map(name, others[:3]))
+                elif 'system.posix_acl_access' in os.listxattr(p):
+                    why = 'has an access list that lets more accounts write'
+        except OSError:
+            return f'{p} could not be checked'
+        if why or p == '/':
+            return why and f'{p} {why}'
+        p = os.path.dirname(p)
+
+
+def _copy_in(src: Path, dest: Path, pinned: bool, bufsize: int = 1 << 22) -> str:
+    """copy one regular file (opened once, never through a link) to a new private file; returns the copy's sha256. Unless a hash
+    pins it, a file that more accounts than root and this one can change (it or a folder above it) is refused before the copy."""
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise UpdateError('no kit tarball at %s (%s)' % (src, e.strerror)) from e
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise UpdateError('no kit tarball at %s (not a regular file)' % src)
+    loose = '' if pinned else others_can_write(os.path.abspath(src), os.getuid()) or others_can_write(os.path.realpath(src), os.getuid())
+    if loose:
+        os.close(fd)
+        raise UpdateError(f'{loose}: put the kit where only root or you can write, or pass --sha256 from SHA256SUMS')
+    h = hashlib.sha256()
+    with os.fdopen(fd, 'rb') as f:
+        with _private_file(dest) as out:
+            while b := f.read(bufsize):
+                h.update(b)
+                out.write(b)
+    return h.hexdigest()
+
+
 def fetch_tarball(source, sha256, work):
-    """source -> a verified tarball path inside work. A URL REQUIRES --sha256; a mismatch is refused before anything is unpacked."""
+    """source -> a verified tarball path inside work (a private folder of the caller's): a URL is downloaded into it and a local
+    file is copied into it, and only that copy is checked and read from then on. A URL REQUIRES --sha256; a mismatch is refused
+    before anything is unpacked."""
     src = Path(source).expanduser()
     if source.startswith(('http://', 'https://')):
         if not sha256:
@@ -180,7 +256,7 @@ def fetch_tarball(source, sha256, work):
         tmp = dest.with_name(dest.name + '.part')
         try:
             req = urllib.request.Request(source, headers={'User-Agent': 'frostline-update/1.0'})
-            with urllib.request.urlopen(req, timeout=120) as r, open(tmp, 'wb') as f:
+            with urllib.request.urlopen(req, timeout=120) as r, _private_file(tmp) as f:
                 while b := r.read(1 << 20):
                     f.write(b)
         except (urllib.error.URLError, OSError) as e:
@@ -191,13 +267,12 @@ def fetch_tarball(source, sha256, work):
             raise UpdateError('sha256 %s, expected %s (nothing was installed)' % (got, sha256.lower()))
         os.replace(tmp, dest)
         return dest
-    if not src.is_file():
-        raise UpdateError('no kit tarball at %s' % source)
-    if sha256:
-        got = sha256_file(src)
-        if got != sha256.lower():
-            raise UpdateError('sha256 %s, expected %s (nothing was installed)' % (got, sha256.lower()))
-    return src
+    dest = work / 'kit.tar'
+    got = _copy_in(src, dest, pinned=bool(sha256))
+    if sha256 and got != sha256.lower():
+        dest.unlink(missing_ok=True)
+        raise UpdateError('sha256 %s, expected %s (nothing was installed)' % (got, sha256.lower()))
+    return dest
 
 
 def unpack_zstd(archive, work):
@@ -207,7 +282,7 @@ def unpack_zstd(archive, work):
             return archive
     dest = work / 'uncompressed.tar'
     try:
-        with dest.open('wb') as f:
+        with _private_file(dest) as f:
             subprocess.run(['zstd', '-dc', '--', str(archive.resolve())], stdout=f, stderr=subprocess.PIPE,
                            check=True, text=True)
     except FileNotFoundError as e:
@@ -849,9 +924,8 @@ def installed_update(a, home):
                 'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
     if not a.src:
         raise UpdateError('frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
-    work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))
+    work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
     try:
-        os.chmod(work, 0o755)   # root's installer reads the tarball from here
         archive = fetch_tarball(a.src, a.sha256, work)
         tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)
