@@ -393,11 +393,12 @@ func (m mutate) Admit(_ context.Context, _ Grant, call *wire.Call) error {
 	return nil
 }
 
-// A policy cannot undo the transport's origin, device or descriptor checks.
+// A policy cannot undo the transport's origin, device, pin or descriptor checks.
 func TestPolicyCannotUndoTransportChecks(t *testing.T) {
 	for name, policy := range map[string]mutate{
 		"origin": func(c *wire.Call) { c.Origin = wire.OriginCLI },
 		"device": func(c *wire.Call) { c.Device = "bob" },
+		"pin":    func(c *wire.Call) { c.Pinned = false },
 		"fds":    func(c *wire.Call) { c.FDs[0], c.FDs[1] = c.FDs[1], c.FDs[0] },
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -87,6 +87,35 @@ func TestCallRelaysFramesBlobsAndArtifacts(t *testing.T) {
 	}
 }
 
+// The core reads a call's pin from the token, never from the client: a pinned token's call arrives pinned though the client
+// cleared the mark, and an unpinned token's arrives unpinned though the client set it.
+func TestCallPinIsTheTokens(t *testing.T) {
+	for _, tc := range []struct {
+		device     wire.DeviceID
+		grant      Grant
+		sent, want bool
+	}{
+		{"", Grant{Name: "laptop", Devices: []wire.DeviceID{"alice-2"}}, false, true},
+		{"alice-2", Grant{Name: "laptop", Devices: []wire.DeviceID{"alice-2"}}, true, true},
+		{"alice-2", Grant{Name: "laptop"}, true, false},
+		{"alice-2", Grant{Name: "laptop"}, false, false},
+	} {
+		seen := make(chan *wire.Call, 1)
+		h := newHarness(t, &harnessOpts{grant: tc.grant, script: func(t *testing.T, conn *wire.Conn, call *wire.Call, _ []*os.File) {
+			seen <- call
+			mustSend(t, conn, wire.Exit{Code: 0})
+		}})
+		call := testCall(tc.device)
+		call.Pinned = tc.sent
+		if _, err := h.client.Call(context.Background(), call, nil, Streams{}, nil, nil); err != nil {
+			t.Fatalf("devices %v, client pinned %v: %v", tc.grant.Devices, tc.sent, err)
+		}
+		if got := <-seen; got.Pinned != tc.want || got.Device != "alice-2" {
+			t.Errorf("devices %v, client pinned %v: the core saw pinned %v on device %q, want %v", tc.grant.Devices, tc.sent, got.Pinned, got.Device, tc.want)
+		}
+	}
+}
+
 func TestScopeRefusedBeforeTheCore(t *testing.T) {
 	h := newHarness(t, &harnessOpts{grant: Grant{Name: "agent", Devices: []wire.DeviceID{"alice-2"}}})
 	_, err := h.client.Call(context.Background(), testCall("bob"), nil, Streams{}, nil, nil)

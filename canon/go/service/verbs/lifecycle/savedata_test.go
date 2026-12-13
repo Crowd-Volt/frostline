@@ -456,6 +456,175 @@ func TestStateSnapshotsOfAnotherSessionAreNotACodeModeRuns(t *testing.T) {
 	}
 }
 
+// A call through a token pinned to a device lists, restores, removes and overwrites only the snapshots saved from that device: one
+// saved from another device, and one whose receipt records no device (an older snapshot), are refused as the pin's, with no
+// change to the saved data. Neither the agent mark nor its absence opens them, a pinned call naming no device reaches none, and an
+// unpinned member's call reaches every one as before.
+func TestStateSnapshotsOfAnotherDeviceAreNotAPinnedTokens(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	snaps := []appdata.Snapshot{
+		{Name: "other", Bundle: &bundle, Bytes: 10, Device: "alice-1"},
+		{Name: "mine", Bundle: &bundle, Bytes: 20, Device: "alice-2"},
+		{Name: "old", Bundle: &bundle, Bytes: 40},
+	}
+	fresh := func() *fakeSaved {
+		return &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{"local": snaps},
+			bundles: map[string]string{"local/other": bundle, "local/mine": bundle, "local/old": bundle}}
+	}
+	type call struct {
+		device       wire.DeviceID
+		verb, args   string
+		pinned, mark bool
+	}
+	run := func(f *fakeSaved, k call) (service.Reply, map[string]any) {
+		t.Helper()
+		h := &State{Reads: savedReads(), Saved: f}
+		var out statusOut
+		c := team(t, k.verb, k.args, &out)
+		c.Origin, c.Device, c.Pinned, c.RunOwnerOnly = wire.OriginServe, k.device, k.pinned, k.mark
+		handle := map[string]func(context.Context, *service.Request) (service.Reply, error){
+			"state list": h.list, "state restore": h.restore, "state rm": h.rm, "state save": h.save}[k.verb]
+		reply, err := handle(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply, jsonOut(t, &out)
+	}
+	listed := func(obj map[string]any) []string {
+		var names []string
+		rows, _ := obj["snapshots"].([]any)
+		for _, row := range rows {
+			fields, _ := row.(map[string]any)
+			name, _ := fields["name"].(string)
+			names = append(names, name)
+		}
+		return names
+	}
+	verbs := []struct{ verb, args string }{
+		{"state restore", `{"action":"restore","name":"%s"}`},
+		{"state rm", `{"action":"rm","name":"%s"}`},
+		{"state save", `{"action":"save","name":"%s","app":"Demo","replace":true}`},
+	}
+	for _, mark := range []bool{false, true} {
+		_, obj := run(fresh(), call{"alice-2", "state list", `{"action":"list"}`, true, mark})
+		if names := listed(obj); !slices.Equal(names, []string{"mine"}) || obj["count"] != 1.0 || obj["bytes"] != 20.0 {
+			t.Errorf("a pinned list (agent mark %v) showed %v (%v)", mark, names, obj)
+		}
+		if quota, _ := obj["quota"].(map[string]any); quota["used_count"] != 3.0 {
+			t.Errorf("the quota is the account's: %v", quota)
+		}
+		for _, v := range verbs {
+			for _, name := range []string{"other", "old"} {
+				f := fresh()
+				reply, obj := run(f, call{"alice-2", v.verb, fmt.Sprintf(v.args, name), true, mark})
+				if reply.Code == 0 || obj["error"] != "permission" || obj["refused_by"] != "pin" ||
+					!strings.Contains(fmt.Sprint(obj["message"]), "snapshot "+name+" was not saved from device alice-2") {
+					t.Errorf("pinned %s %s (agent mark %v): %+v %v", v.verb, name, mark, reply, obj)
+				}
+				if len(f.restores)+len(f.removed)+len(f.saves) != 0 {
+					t.Errorf("pinned %s %s reached the saved data: %v %v %v", v.verb, name, f.restores, f.removed, f.saves)
+				}
+			}
+			f := fresh()
+			if reply, obj := run(f, call{"alice-2", v.verb, fmt.Sprintf(v.args, "mine"), true, mark}); reply.Code != 0 ||
+				len(f.restores)+len(f.removed)+len(f.saves) != 1 {
+				t.Errorf("pinned %s of its own device's snapshot (agent mark %v): %+v %v", v.verb, mark, reply, obj)
+			}
+		}
+	}
+	if _, obj := run(fresh(), call{"", "state list", `{"action":"list"}`, true, false}); len(listed(obj)) != 0 {
+		t.Errorf("a pinned call naming no device listed %v", listed(obj))
+	}
+	if reply, obj := run(fresh(), call{"", "state restore", `{"action":"restore","name":"old"}`, true, false}); reply.Code == 0 || obj["refused_by"] != "pin" {
+		t.Errorf("a pinned call naming no device restored a snapshot of no device: %+v %v", reply, obj)
+	}
+	if _, obj := run(fresh(), call{"alice-2", "state list", `{"action":"list"}`, false, false}); !slices.Equal(listed(obj), []string{"other", "mine", "old"}) {
+		t.Errorf("an unpinned list showed %v", listed(obj))
+	}
+	for _, v := range verbs {
+		for _, name := range []string{"other", "old", "mine"} {
+			if reply, obj := run(fresh(), call{"alice-2", v.verb, fmt.Sprintf(v.args, name), false, false}); reply.Code != 0 {
+				t.Errorf("unpinned %s %s: %+v %v", v.verb, name, reply, obj)
+			}
+		}
+	}
+}
+
+// A pinned call whose device is auto or default (a token stored before serve refused such a pin) reaches none of the snapshots
+// saved from the device started without --device, whose data key both share; an unpinned call on either reaches them.
+func TestAPinToTheUnnamedDeviceReachesNoSnapshot(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	snaps := []appdata.Snapshot{{Name: "solo", Bundle: &bundle, Device: "default"}, {Name: "mine", Bundle: &bundle, Device: "alice-2"}}
+	run := func(verb, args string, device wire.DeviceID, pinned bool) (*fakeSaved, service.Reply, map[string]any) {
+		t.Helper()
+		f := &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{"local": snaps},
+			bundles: map[string]string{"local/solo": bundle, "local/mine": bundle}}
+		h := &State{Reads: savedReads(), Saved: f}
+		var out statusOut
+		c := team(t, verb, args, &out)
+		c.Origin, c.Device, c.Pinned = wire.OriginServe, device, pinned
+		handle := map[string]func(context.Context, *service.Request) (service.Reply, error){"state list": h.list, "state restore": h.restore}[verb]
+		reply, err := handle(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, reply, jsonOut(t, &out)
+	}
+	for _, device := range []wire.DeviceID{"auto", "default"} {
+		if _, _, obj := run("state list", `{"action":"list"}`, device, true); obj["count"] != 0.0 {
+			t.Errorf("a call pinned to %s listed %v", device, obj)
+		}
+		if f, reply, obj := run("state restore", `{"action":"restore","name":"solo"}`, device, true); reply.Code == 0 || obj["refused_by"] != "pin" || len(f.restores) != 0 {
+			t.Errorf("a call pinned to %s restored the unnamed device's snapshot: %+v %v", device, reply, obj)
+		}
+		if f, reply, obj := run("state restore", `{"action":"restore","name":"solo"}`, device, false); reply.Code != 0 || len(f.restores) != 1 {
+			t.Errorf("an unpinned call on %s could not restore: %+v %v", device, reply, obj)
+		}
+	}
+}
+
+// The pin marker only takes reach away, so the core honours it from any caller: a member's own Code Mode run (no token, no agent
+// session) whose inner call is marked pinned (callerio.PinnedEnv sets wire.Call.Pinned) restores and lists only the call device's
+// snapshots and is refused another device's, while the same run unmarked reaches every one. No marked call reaches more.
+func TestAMembersOwnRunThatMarksItselfPinnedOnlyLosesReach(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	snaps := []appdata.Snapshot{{Name: "other", Bundle: &bundle, Device: "alice-1"}, {Name: "mine", Bundle: &bundle, Device: "alice-2"}}
+	run := func(verb, args string, pinned bool) (*fakeSaved, service.Reply, map[string]any) {
+		t.Helper()
+		f := &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{"local": snaps},
+			bundles: map[string]string{"local/other": bundle, "local/mine": bundle}}
+		h := &State{Reads: savedReads(), Saved: f}
+		var out statusOut
+		c := team(t, verb, args, &out)
+		c.Caller = service.NewCaller(c.Principal, wire.OriginCodeMode, true, pinned, "")
+		c.Device = "alice-2"
+		handle := map[string]func(context.Context, *service.Request) (service.Reply, error){"state list": h.list, "state restore": h.restore}[verb]
+		reply, err := handle(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, reply, jsonOut(t, &out)
+	}
+	restore := func(name string) string { return `{"action":"restore","name":"` + name + `"}` }
+	for _, name := range []string{"other", "mine"} {
+		if f, reply, obj := run("state restore", restore(name), false); reply.Code != 0 || len(f.restores) != 1 {
+			t.Errorf("the member's own unmarked run could not restore %s: %+v %v", name, reply, obj)
+		}
+	}
+	if f, reply, obj := run("state restore", restore("other"), true); reply.Code == 0 || obj["refused_by"] != "pin" || len(f.restores) != 0 {
+		t.Errorf("the member's own marked run restored another device's snapshot: %+v %v", reply, obj)
+	}
+	if f, reply, obj := run("state restore", restore("mine"), true); reply.Code != 0 || len(f.restores) != 1 {
+		t.Errorf("the member's own marked run could not restore its device's snapshot: %+v %v", reply, obj)
+	}
+	if _, _, obj := run("state list", `{"action":"list"}`, true); obj["count"] != 1.0 {
+		t.Errorf("the member's own marked run listed %v", obj)
+	}
+}
+
 // REVIEW-2008d N5: a person's state restore or clear writes the device's saved data, so it ends every agent session's ended claim
 // of that device (the session's end then leaves the person's data alone); an agent's own write and a session keeper's teardown
 // keep it.

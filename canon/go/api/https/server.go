@@ -504,9 +504,11 @@ func (s *Server) forgetStalestToken() {
 	delete(s.seen, stalest)
 }
 
-// ForceScope applies a token's device scope to a call: a pinned token's single device is filled in, and a device
-// outside the token's list is refused. It never widens a call.
+// ForceScope applies a token's device scope to a call: a pinned token's single device is filled in, a device outside the
+// token's list is refused, and the call is marked pinned exactly when the token is (wire.Call.Pinned: whatever the client
+// sent, the core reads the token's pin). It never widens a call.
 func ForceScope(grant Grant, call *wire.Call) error {
+	call.Pinned = len(grant.Devices) > 0
 	switch {
 	case len(grant.Devices) == 0:
 		return nil
@@ -658,23 +660,23 @@ func (s *Server) open(ctx context.Context, grant Grant, verb wire.VerbName) (*wi
 	return conn, err //nolint:wrapcheck // ErrPipeBusy is matched by the caller
 }
 
-// admit forces origin and device, runs the policy on that call with its own copy of the grant, and refuses a call whose
-// policy changed what the transport checked: the origin, the device, or the descriptors the slot header binds in order.
+// admit forces origin, device and pin, runs the policy on that call with its own copy of the grant, and refuses a call whose
+// policy changed what the transport checked: the origin, the device, the pin, or the descriptors the slot header binds in order.
 func (s *Server) admit(ctx context.Context, grant Grant, call *wire.Call) error {
-	// The transport, not the policy, forces origin and device: no policy can forget them.
+	// The transport, not the policy, forces origin, device and pin: no policy can forget them.
 	call.Origin = wire.OriginServe
 	if err := ForceScope(grant, call); err != nil {
 		return err
 	}
-	device, fds := call.Device, slices.Clone(call.FDs)
+	device, pinned, fds := call.Device, call.Pinned, slices.Clone(call.FDs)
 	view := grant
 	view.Devices = slices.Clone(grant.Devices) // the authenticator may share its slices across requests
 	view.Scopes = slices.Clone(grant.Scopes)
 	if err := s.cfg.Policy.Admit(ctx, view, call); err != nil {
 		return err //nolint:wrapcheck // the policy's sentinel decides the refusal kind
 	}
-	if call.Origin != wire.OriginServe || call.Device != device || !slices.Equal(call.FDs, fds) {
-		return errors.New("https: the policy changed the call's origin, device or descriptors")
+	if call.Origin != wire.OriginServe || call.Device != device || call.Pinned != pinned || !slices.Equal(call.FDs, fds) {
+		return errors.New("https: the policy changed the call's origin, device, pin or descriptors")
 	}
 	return nil
 }

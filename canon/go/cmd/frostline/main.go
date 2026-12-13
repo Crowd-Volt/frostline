@@ -410,7 +410,8 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
-		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv), FDs: transfer.Specs,
+		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv),
+		Pinned: callerio.PinnedAuthority(app.lookupEnv), FDs: transfer.Specs,
 		Session: app.getenv(session.Env),
 	}
 	interrupts := make(chan os.Signal, 2)

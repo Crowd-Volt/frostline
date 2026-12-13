@@ -370,6 +370,11 @@ func (t *Tokens) validate(req CreateRequest) (TokenInfo, error) {
 		if !deviceRe.MatchString(string(d)) {
 			return TokenInfo{}, fmt.Errorf("%w: device %q", ErrTokenRequest, d)
 		}
+		// auto and default name no device of their own: up --device auto makes a new one, and both keep the saved data of the
+		// device started without --device (the core's data key `default`), so a pin to either would reach that device's snapshots
+		if d == "auto" || d == "default" {
+			return TokenInfo{}, fmt.Errorf("%w: a token is pinned to a named device, not %q (it names the device started without --device): pass --device NAME", ErrTokenRequest, d)
+		}
 	}
 	if len(devices) > 0 && slices.Contains(scopes, ScopeAdmin) {
 		return TokenInfo{}, fmt.Errorf("%w: an admin token is not pinned to devices: drop the --device you gave, or the admin scope", ErrTokenRequest)

@@ -258,13 +258,18 @@ func TestForceScope(t *testing.T) {
 		{"b", "b", two, false},
 		{"c", "", two, true},
 	} {
-		call := &wire.Call{Device: tc.device}
-		err := ForceScope(tc.grant, call)
-		if tc.err != (err != nil) || (!tc.err && call.Device != tc.want) {
-			t.Errorf("ForceScope(%v, %q) = %q, %v", tc.grant.Devices, tc.device, call.Device, err)
-		}
-		if tc.err && !errors.Is(err, ErrScope) {
-			t.Errorf("refusal %v is not ErrScope", err)
+		for _, sent := range []bool{false, true} { // the pin is the token's, whatever the client sent
+			call := &wire.Call{Device: tc.device, Pinned: sent}
+			err := ForceScope(tc.grant, call)
+			if tc.err != (err != nil) || (!tc.err && call.Device != tc.want) {
+				t.Errorf("ForceScope(%v, %q) = %q, %v", tc.grant.Devices, tc.device, call.Device, err)
+			}
+			if !tc.err && call.Pinned != (len(tc.grant.Devices) > 0) {
+				t.Errorf("ForceScope(%v, %q, pinned %v) left pinned %v", tc.grant.Devices, tc.device, sent, call.Pinned)
+			}
+			if tc.err && !errors.Is(err, ErrScope) {
+				t.Errorf("refusal %v is not ErrScope", err)
+			}
 		}
 	}
 }

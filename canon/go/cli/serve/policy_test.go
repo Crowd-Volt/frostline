@@ -275,6 +275,9 @@ func TestPolicyDevicePinnedTokenCannotReachPastItsDevice(t *testing.T) {
 	}{
 		{[]string{"device", "list"}, true}, {[]string{"device", "list", "--all"}, true}, {[]string{"device", "types"}, true},
 		{[]string{"device", "rotate", "portrait"}, false}, {[]string{"state", "list"}, false},
+		// the core keeps a pinned call to its device's snapshots (wire.Call.Pinned, forced by the transport): serve admits them
+		{[]string{"state", "restore", "login"}, false}, {[]string{"state", "rm", "login"}, false},
+		{[]string{"state", "save", "login", "--app", "MyApp", "--replace"}, false},
 		{[]string{"down"}, false}, {[]string{"down", "--all"}, true}, {[]string{"down", "--session", "s1"}, true},
 		{[]string{"logs", "--tail", "5"}, false}, {[]string{"logs", "--run", "r1"}, true}, {[]string{"logs", "--all"}, true},
 		{[]string{"report"}, true}, {[]string{"report", "--run", "r1"}, true}, {[]string{"doctor"}, true},

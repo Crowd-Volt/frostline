@@ -413,6 +413,21 @@ func TestTokenRevokeFromAnotherProcessIsSeenByValid(t *testing.T) {
 	}
 }
 
+// A token is pinned only to a named device: auto (a launch word that makes a new device) and default both keep the saved data of
+// the device started without --device, so a pin to either would reach that device's snapshots. A named device is pinned as before.
+func TestTokenStoreRefusesAPinToTheUnnamedDevice(t *testing.T) {
+	store := testTokens(tokenDir(t), time.Now)
+	for _, device := range []wire.DeviceID{"auto", "default"} {
+		_, _, err := store.Create(context.Background(), CreateRequest{Name: https.TokenName("pinned-" + device), Scopes: []https.Scope{ScopeDrive}, Devices: []wire.DeviceID{"d1", device}})
+		if !errors.Is(err, ErrTokenRequest) {
+			t.Errorf("a token pinned to %s: %v", device, err)
+		}
+	}
+	if _, _, err := store.Create(context.Background(), CreateRequest{Name: "pinned", Scopes: []https.Scope{ScopeDrive}, Devices: []wire.DeviceID{"d1"}}); err != nil {
+		t.Fatalf("a token pinned to a named device: %v", err)
+	}
+}
+
 // An admin token is never pinned to devices: pinning would only look like a limit, since the admin-only verbs carry their own
 // device and run selectors (REVIEW-1676-1678-1679, #1679 finding 2).
 func TestTokenStoreRefusesAnAdminTokenPinnedToDevices(t *testing.T) {

@@ -23,3 +23,35 @@ func TestForwardAgentStreamsTheLaptopsFrames(t *testing.T) {
 		t.Fatal("net status reads no stdin")
 	}
 }
+
+// A call under the MCP session of a device-pinned token is marked pinned, and one under an unreadable authority too (fail closed),
+// and an inner call of such a session's run (PinnedEnv, with no authority left), whatever the marker's value; a session of an
+// unpinned token, the member's own session and a shell are not.
+func TestPinnedAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, authority, marker string
+		given, marked, want     bool
+	}{
+		{"pinned token", `{"uid":1000,"name":"agent","hash":"x","scopes":["drive"],"devices":["alice-2"]}`, "", true, false, true},
+		{"unpinned token", `{"uid":1000,"name":"agent","hash":"x","scopes":["drive"],"devices":[]}`, "", true, false, false},
+		{"unreadable authority", `{"devices":"alice-2"}`, "", true, false, true},
+		{"empty authority", "", "", true, false, false},
+		{"no authority", "", "", false, false, false},
+		{"inner call of a pinned run", "", "1", false, true, true},
+		{"marker with any value", "", "", false, true, true},
+		{"marker beside an unpinned token", `{"uid":1000,"name":"agent","hash":"x","scopes":["drive"],"devices":[]}`, "1", true, true, true},
+	} {
+		lookup := func(key string) (string, bool) {
+			switch key {
+			case "FROSTLINE_MCP_RUN_AUTH":
+				return tc.authority, tc.given
+			case PinnedEnv:
+				return tc.marker, tc.marked
+			}
+			return "", false
+		}
+		if got := PinnedAuthority(lookup); got != tc.want {
+			t.Errorf("%s: pinned %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

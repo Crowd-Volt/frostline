@@ -127,6 +127,11 @@ def code_mode_command(args):
     return [sys.executable, '-B', os.path.abspath(ENTRY), *args]
 
 
+# set on every inner call of a run made for a device-pinned token, which no longer carries the token's authority: the Go front then
+# marks the call pinned for the core (wire.Call.Pinned). cli/callerio.PinnedEnv must name the same variable.
+PINNED_ENV = 'FROSTLINE_PINNED'
+
+
 def env_for(json_out):
     env = dict(os.environ, FROSTLINE_OUTPUT='json' if json_out else 'human',
                FROSTLINE_CALLER=os.environ.get('USER') or os.environ.get('LOGNAME') or '')
@@ -572,6 +577,8 @@ def run_as_caller(argv, json_out, interactive, *, inline_script=None):
             device = SERVE.device_for(token_policy, device)
         except (ValueError, SERVE.Refused) as error:
             return fail('permission', getattr(error, 'message', str(error)))
+        if token_policy.get('devices'):   # pinned, as serve pins it: every inner call (env_for), a flow's too, keeps the pin
+            os.environ[PINNED_ENV] = '1'
     policy = RUN.policy_status()
 
     def devices_up():   # the base of the run ceiling: a team member's device slots, else the devices up; asked only past one run
@@ -641,7 +648,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
         os.chmod(path, 0o644)   # a flow holds no secrets; the service account reads the staged copy
         argv = [sys.executable, '-B', os.path.abspath(ENTRY), *(['--device', device] if device else []), 'test', 'flow', str(path), '--json']
         try:
-            stdout, code, status = RUN.run_capped(argv, env=env_for(True), timeout=run_seconds)
+            stdout, code, status = RUN.run_capped(argv, env=env_for(True), timeout=run_seconds)   # PINNED_ENV if pinned
         except OSError as error:
             return fail('cli', 'the flow could not start: %s' % (error.strerror or error))
         if status == 'timeout':

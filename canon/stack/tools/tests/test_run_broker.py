@@ -291,6 +291,69 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
             ):
                 self.assertEqual(seen["devices_up"](), base, answer)
 
+    def test_a_pinned_tokens_run_gives_its_inner_calls_the_pin_marker(self) -> None:
+        """the run drops the token's authority before its inner calls start, so each of them (a script's calls and a flow's
+        `test flow`) carries the pin marker instead: the front then marks the call pinned for the core. An unpinned token's run,
+        an administrator's and the member's own carry none."""
+        import frostline_client_main as client
+        import frostline_run_policy as auth
+
+        identity = {"uid": os.getuid(), "name": "agent", "hash": "a" * 64}
+        authorities = (
+            ("pinned", {**identity, "scopes": ["drive"], "devices": ["test1"]}, True),
+            ("unpinned", {**identity, "scopes": ["drive"], "devices": []}, False),
+            ("admin", {"uid": os.getuid(), "scopes": ["admin"], "devices": []}, False),
+            ("own", None, False),
+        )
+        flow_reply = b'{"ok": true, "cmd": "test", "steps": []}\n'
+
+        seen: list[dict[str, str]] = []
+
+        def script(
+            _script: str, exec_cli: Callable[..., dict[str, object]], **_kw: object
+        ) -> dict[str, object]:
+            exec_cli(["--device", "test1", "state", "list"], "r1")
+            return {"ok": True, "cmd": "run", "stdout": "", "calls": 1, "trace": []}
+
+        def capped(
+            _argv: list[str], *, env: dict[str, str], **_kw: object
+        ) -> tuple[bytes, int, str]:
+            seen.append(env)
+            return flow_reply, 0, "ok"
+
+        for name, authority, want in authorities:
+            for lang in ("js", "flow"):
+                with self.subTest(authority=name, lang=lang):
+                    seen.clear()
+                    given = (
+                        {}
+                        if authority is None
+                        else {auth.MCP_AUTH_ENV: json.dumps(authority)}
+                    )
+                    with (
+                        mock.patch.dict(os.environ, given),
+                        mock.patch.object(client, "DEVICE_ARG", "test1"),
+                        mock.patch.object(RUN, "run_script", side_effect=script),
+                        mock.patch.object(RUN, "run_capped", side_effect=capped),
+                        contextlib.redirect_stdout(io.StringIO()),
+                        contextlib.redirect_stderr(io.StringIO()),
+                    ):
+                        os.environ.pop(client.PINNED_ENV, None)
+                        rc = client.run_as_caller(
+                            ["run", "--lang", lang, "--timeout", "5"],
+                            True,
+                            False,
+                            inline_script="appId: x\n---\n- launchApp",
+                        )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(len(seen), 1)
+                    self.assertNotIn(auth.MCP_AUTH_ENV, seen[0])
+                    self.assertEqual(
+                        seen[0].get(client.PINNED_ENV) == "1",
+                        want,
+                        seen[0].get(client.PINNED_ENV),
+                    )
+
     def test_goru_requires_worker_on_every_layout_by_default(self) -> None:
         cli = mock.Mock()
         with tempfile.TemporaryDirectory() as root:

@@ -131,7 +131,10 @@ type Snapshot struct {
 	Problem string  `json:"problem,omitempty"`
 	Name    string  `json:"name"`
 	// Session is the agent session that saved it, "" for none (its receipt says). The custody check reads it; replies do not carry it.
-	Session   string          `json:"-"`
+	Session string `json:"-"`
+	// Device is the data key of the device it was saved from (its receipt's forked_from), "" when the receipt names none. A call
+	// through a device-pinned token reaches only its device's snapshots; replies do not carry it.
+	Device    string          `json:"-"`
 	SavedAt   json.RawMessage `json:"saved_at"`
 	CloneMode json.RawMessage `json:"clone_mode"`
 	Bytes     int64           `json:"bytes"`

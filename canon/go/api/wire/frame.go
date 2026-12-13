@@ -170,6 +170,10 @@ type Call struct {
 	// steps answer as a run's. Which devices a Code Mode call reaches is decided by Origin and Session (service/custody.go).
 	// It can only take authority away, so the service honours it from any caller; absent means false.
 	RunOwnerOnly bool `json:"run_owner_only,omitempty"`
+	// Pinned marks a call made through a token pinned to a device: Device is then that device, and the call reaches only the
+	// saved data recorded as that device's. api/https sets it from the token on every call it relays, whatever the client sent;
+	// it can only take authority away, so the service honours it from any caller; absent means false.
+	Pinned bool `json:"pinned,omitempty"`
 	// Solo names the box's single session (the global --solo) instead of a device. It excludes Device; the service
 	// decides which verbs accept it.
 	Solo bool `json:"solo,omitempty"`

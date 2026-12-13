@@ -154,7 +154,7 @@ func scopeNames(scopes []https.Scope) []string {
 // pinnedAdmit refuses what a device-pinned token may not do whatever its scope: the transport already forced the call's own
 // device, but a verb whose default is another device's run or that lists every device, a flag that names another device's run
 // or state, or a value that names a run would reach past it. A rule's unprivileged values bind every non-admin token. The core
-// is not told about tokens, so serve is where this is decided.
+// is told only that the call is pinned (wire.Call.Pinned, for the snapshots it may name); the rest is decided here.
 func (p *Policy) pinnedAdmit(verb string, call *wire.Call, pinned, admin bool) error {
 	rule, ok := p.pinned[verb]
 	if !ok || (!pinned && (admin || len(rule.Unprivileged) == 0)) {

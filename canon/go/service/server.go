@@ -709,7 +709,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage("--solo is not supported for "+string(w.Verb)+" on this service yet"))
 		return
 	}
-	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Session) // the caller of this call, made once, here
+	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Pinned, w.Session) // the caller of this call, made once, here
 	made.SetCustody(s.holding, s.claim, s.launched, s.release)
 	made.SetUse(s.markUsed)
 	made.SetShare(func() Limit { return s.callShare(p.UID) })

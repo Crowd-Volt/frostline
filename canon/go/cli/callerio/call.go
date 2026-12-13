@@ -31,6 +31,29 @@ func StreamsInput(catalog *schema.Catalog, verb string, args json.RawMessage) bo
 	return json.Unmarshal(catalog.Verbs[verb].Manifest, &manifest) == nil && (manifest.Guard.Stdin || manifest.Guard.StdinWhen.Matches(args))
 }
 
+// PinnedEnv marks every inner call a helper makes for a device-pinned token's session: a Code Mode run or a flow check of that
+// session drops FROSTLINE_MCP_RUN_AUTH before its inner calls start and sets this instead. The Python caller's copy
+// (frostline_client_main.PINNED_ENV) must name the same variable. It only takes authority away, so any caller may set it.
+const PinnedEnv = "FROSTLINE_PINNED"
+
+// PinnedAuthority reports a call made under the MCP session of a device-pinned token: the authority serve gives the session's
+// tool calls (FROSTLINE_MCP_RUN_AUTH, cli/serve.MCPAuthority) names the devices the token is pinned to, or cannot be read (fail
+// closed), or the call is an inner call of such a session's run (PinnedEnv). The core then reaches only the call device's
+// snapshots (wire.Call.Pinned); a call through serve's transport is marked from its token there instead.
+func PinnedAuthority(lookup func(string) (string, bool)) bool {
+	if _, marked := lookup(PinnedEnv); marked {
+		return true
+	}
+	authority, given := lookup("FROSTLINE_MCP_RUN_AUTH")
+	if !given || authority == "" {
+		return false
+	}
+	var held struct {
+		Devices []string `json:"devices"`
+	}
+	return json.Unmarshal([]byte(authority), &held) != nil || len(held.Devices) > 0
+}
+
 // RequireRunCustody reports a call a script or an agent makes: it reads only runs its caller owns.
 func RequireRunCustody(lookup func(string) (string, bool)) bool {
 	_, codeMode := lookup("FROSTLINE_RUN_ID")

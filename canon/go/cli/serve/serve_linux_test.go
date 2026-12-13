@@ -193,6 +193,28 @@ func TestServeScopesDevicesEnvironmentAndAudit(t *testing.T) {
 	}
 }
 
+// A token's device pin reaches the core as the call's pin, whatever the client sent: the core's snapshot verbs read it to keep a
+// pinned token to its own device's snapshots.
+func TestServeCarriesTheTokensPinToTheCore(t *testing.T) {
+	b := newBox(t, false)
+	pinned := b.token(t, "drive-d1", []wire.DeviceID{"d1"}, ScopeDrive)
+	free := b.token(t, "drive-any", nil, ScopeDrive)
+	for _, c := range []struct {
+		client     *https.Client
+		name       string
+		sent, want bool
+	}{{pinned, "pinned", false, true}, {pinned, "pinned", true, true}, {free, "unpinned", true, false}, {free, "unpinned", false, false}} {
+		call := e2eCall("state restore", "d1")
+		call.Args, call.Pinned = []byte(`{"action":"restore","name":"login"}`), c.sent
+		if exit, err := run(c.client, call); err != nil || exit.Code != 0 {
+			t.Fatalf("%s token's state restore: %v %+v", c.name, err, exit)
+		}
+		if seen := (<-b.core).call; seen.Pinned != c.want || seen.Device != "d1" {
+			t.Errorf("%s token, client pinned %v: the core saw pinned %v on device %q", c.name, c.sent, seen.Pinned, seen.Device)
+		}
+	}
+}
+
 // Revoking a token from a shell on the box (another store on the same file) cuts its live call within 5 s.
 func TestServeRevokeFromAShellCutsALiveCall(t *testing.T) {
 	b := newBox(t, true)

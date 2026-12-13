@@ -81,7 +81,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_manifest.go":       15785,
 	"cmd/frostline-core/blob_park.go":           8157, // +411: what keeps a parked output private (REVIEW-2101 S4)
 	"cmd/frostline-core/blob_store.go":          35723,
-	"cmd/frostline-core/device_broker_linux.go": 8230,
+	"cmd/frostline-core/device_broker_linux.go": 8245, // +15: a pinned call is refused like any field the broker does not take
 	"cmd/frostline-core/enroll_handler.go":      7383,
 	"cmd/frostline-core/main.go":                17426, // L5b: +43: the retention pass after an ok launch (deps.AfterUp), one line; L5: the kit-switch check moved to adapters/workspace, the stop job's launcher and task drain wired in; +155: the lab route's one-shot `frostline-core stop` (cli/labstop), one line; +121: the core's own stop teardown (orphan view, the run's record copy, the kit mount helper); +75: the core's own stop begin and end (hostfacts.Stopper over the runtime's other stop phases), one line; +76: its Stop on the core's stop; +70: the share launch boost (deps.Boost), one line; +144: the pause gate (Config.Pause) and the device pauser (deps.Pause, deps.PauseGate), one line each; +316: the facts connection to the namespace service (hostfacts.FactsLink: admission and the hidden device threads of the mask check); +198: the supervisors' control channels (ctrlchan: a step returns each, a restarted core adopts them from the fd store); +61: the read of a stop's final save, wired into a restart's relaunch; +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
@@ -113,7 +113,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4510,
 	"cmd/frostline/forward_context.go":          11327,
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     20762, // +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser
+	"cmd/frostline/main.go":                     20813, // +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser
 	"cmd/frostline/mcp.go":                      12554,
 	"cmd/frostline/mcp_remote.go":               3068,
 	"cmd/frostline/mcpbroker_linux.go":          530,

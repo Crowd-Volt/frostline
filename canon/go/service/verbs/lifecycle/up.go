@@ -311,7 +311,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}
 	}
 	if args.FromDevice != nil {
-		if err := foreignSnapshot(ctx, h.Saved, c, *args.FromDevice); err != nil {
+		err := foreignSnapshot(ctx, h.Saved, c, *args.FromDevice)
+		if err == nil {
+			err = pinnedSource(ctx, h.Saved, c, *args.FromDevice)
+		}
+		if err != nil {
 			f := refusalOf(err)
 			if f == nil {
 				f = failureOf(err)

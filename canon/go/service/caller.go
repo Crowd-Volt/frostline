@@ -32,12 +32,15 @@ type Caller struct {
 	// RunOwnerOnly marks a call a script or an agent makes (Code Mode, MCP, or a caller that asks): ps hides leftovers and the
 	// Python steps answer as a run's. Which devices a Code Mode call may reach is custody.go's check, on the origin and the session.
 	RunOwnerOnly bool
+	// Pinned marks a call made through a token pinned to a device (wire.Call.Pinned, which serve's transport sets from the token):
+	// the request's device is then that device, and the call reaches only the snapshots recorded as saved from it.
+	Pinned bool
 }
 
-// NewCaller is the one place a caller's facts are put together: the admitted principal, the declared origin and whether the call is
-// owner-only (it is, whenever it comes from Code Mode).
-func NewCaller(p principal.Principal, origin wire.Origin, runOwnerOnly bool, session string) Caller {
-	return Caller{Principal: p, Origin: origin, RunOwnerOnly: runOwnerOnly || origin == wire.OriginCodeMode, Session: session}
+// NewCaller is the one place a caller's facts are put together: the admitted principal, the declared origin, whether the call is
+// owner-only (it is, whenever it comes from Code Mode) and whether a device-pinned token made it.
+func NewCaller(p principal.Principal, origin wire.Origin, runOwnerOnly, pinned bool, session string) Caller {
+	return Caller{Principal: p, Origin: origin, RunOwnerOnly: runOwnerOnly || origin == wire.OriginCodeMode, Pinned: pinned, Session: session}
 }
 
 // Foreign says whether an agent's call (RunOwnerOnly, as custody.go keys it) may not reach a record that agent session owner made
@@ -178,6 +181,14 @@ func (c *Caller) Claim(started *session.Started) *Failure {
 		return Fail(ClassSession, "agent session "+c.Session+" could not record device "+device+" as its own: "+err.Error())
 	}
 	return nil
+}
+
+// PinFailure is the refusal of a call through a token pinned to device that names a record saved from another device, or from
+// none the record names: the token reaches only its own device's records (refused_by pin).
+func PinFailure(device, what string) *Failure {
+	f := Fail(ClassPermission, what+" was not saved from device "+device+", the device this token is pinned to: a pinned token reaches only that device's snapshots")
+	f.Next = "frostline state list   (the snapshots this token may use)"
+	return f.WithText("refused_by", "pin")
 }
 
 // CustodyFailure is the refusal of an agent's call that names a record another agent session made: the broker shows its words as

@@ -69,14 +69,15 @@ func (h *State) list(ctx context.Context, c *service.Request) (service.Reply, er
 	return h.reply(c, "state list", started, res, func(m status.Marks) []string { return stateLines(m, res) })
 }
 
-// visible is the snapshot listing a call may see: not another agent session's (service.Caller.Foreign). state list and state rm
-// answer with it (REVIEW-2008 J4). The quota is the account's, whoever's snapshots this call may see.
+// visible is the snapshot listing a call may see: not another agent session's (service.Caller.Foreign), and for a device-pinned
+// token only its device's (offPin), as its store rows are. state list and state rm answer with it (REVIEW-2008 J4). The quota is
+// the account's, whoever's snapshots this call may see.
 func (h *State) visible(c *service.Request, snaps []appdata.Snapshot) appdata.Listing {
 	listing := appdata.List(snaps, h.Saved.Quota())
 	visible := make([]appdata.Snapshot, 0, len(listing.Snapshots))
 	listing.Bytes = 0
 	for i := range listing.Snapshots {
-		if !c.Foreign(listing.Snapshots[i].Session) {
+		if !c.Foreign(listing.Snapshots[i].Session) && !offPin(c, &listing.Snapshots[i]) {
 			visible = append(visible, listing.Snapshots[i])
 			listing.Bytes += listing.Snapshots[i].Bytes
 		}
@@ -240,10 +241,12 @@ func (h *State) rm(ctx context.Context, c *service.Request) (service.Reply, erro
 	return h.done(c, "state rm", started, res, err)
 }
 
-// foreignSnapshot refuses an agent's call that names a snapshot another agent session saved (service.Caller.Foreign); nil for
-// every other call. state restore, rm and save --replace ask it, and up --from, whose value may be a snapshot's name.
+// foreignSnapshot refuses a call that names a snapshot it may not touch: an agent's that another agent session saved
+// (service.Caller.Foreign), and one through a device-pinned token that was saved from another device or from none its receipt
+// records (offPin); nil for every other call and for a name no snapshot has. state restore, rm and save --replace ask it, and
+// up --from, whose value may be a snapshot's name (a pinned call's up --from also asks pinnedSource).
 func foreignSnapshot(ctx context.Context, saved ports.SavedData, c *service.Request, name string) error {
-	if !c.RunOwnerOnly || saved == nil {
+	if !c.RunOwnerOnly && !c.Pinned || saved == nil {
 		return nil
 	}
 	snaps, err := saved.Snapshots(ctx, snapshotMember)
@@ -251,11 +254,43 @@ func foreignSnapshot(ctx context.Context, saved ports.SavedData, c *service.Requ
 		return err //nolint:wrapcheck // done words the saved-data errors
 	}
 	for i := range snaps {
-		if snaps[i].Name == name && c.Foreign(snaps[i].Session) {
+		switch {
+		case snaps[i].Name != name:
+		case c.Foreign(snaps[i].Session):
 			return &refused{f: service.CustodyFailure(&c.Caller, "snapshot "+name)}
+		case offPin(c, &snaps[i]):
+			return &refused{f: service.PinFailure(string(c.Device), "snapshot "+name)}
 		}
 	}
 	return nil
+}
+
+// pinnedSource refuses the up --from of a device-pinned token's call (service.Caller.Pinned) whose value is not one of its device's
+// snapshots: --from takes only a snapshot, so another device's name, a name no snapshot has and a snapshot saved from another
+// device are all refused here, before the runtime reads the name (refused_by pin). nil for every unpinned call.
+func pinnedSource(ctx context.Context, saved ports.SavedData, c *service.Request, name string) error {
+	if !c.Pinned {
+		return nil
+	}
+	if saved != nil {
+		snaps, err := saved.Snapshots(ctx, snapshotMember)
+		if err != nil {
+			return err //nolint:wrapcheck // done words the saved-data errors
+		}
+		for i := range snaps {
+			if snaps[i].Name == name && !offPin(c, &snaps[i]) {
+				return nil
+			}
+		}
+	}
+	return &refused{f: service.PinFailure(string(c.Device), "snapshot "+name)}
+}
+
+// offPin says whether a call through a device-pinned token (service.Caller.Pinned) may not reach snapshot s: one its receipt does
+// not record as saved from the call's device, which the token forced. A pinned call whose device has the data key of none (no
+// device, auto or default: the device started without --device) reaches none; serve pins no new token to auto or default.
+func offPin(c *service.Request, s *appdata.Snapshot) bool {
+	return c.Pinned && (dataKey(string(c.Device)) == dataKey("") || s.Device != dataKey(string(c.Device)))
 }
 
 func (h *State) remove(ctx context.Context, c *service.Request, member, name string) (map[string]any, error) {

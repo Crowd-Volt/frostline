@@ -406,7 +406,8 @@ func snapshotRows(member int) []appdata.Snapshot {
 		}
 		row.Bytes, row.Files = intOf(meta["bytes"]), intOf(meta["files"])
 		row.SavedAt, row.CloneMode = meta["forked_at"], meta["clone_mode"]
-		_ = json.Unmarshal(meta["session"], &row.Session) // no receipt word: no session saved it
+		_ = json.Unmarshal(meta["session"], &row.Session)    // no receipt word: no session saved it
+		_ = json.Unmarshal(meta["forked_from"], &row.Device) // no receipt word: no device recorded
 		rows = append(rows, row)
 	}
 	return rows

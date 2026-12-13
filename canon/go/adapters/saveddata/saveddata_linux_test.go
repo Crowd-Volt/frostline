@@ -481,3 +481,31 @@ func TestASnapshotRecordsTheSessionThatSavedIt(t *testing.T) {
 		t.Fatalf("the restored store carries the snapshot's session: %s", raw)
 	}
 }
+
+// A snapshot's receipt names the device whose store it was saved from, the listing reads it back, a store record that already
+// names a source does not decide it, and a receipt that names none (an older snapshot) reads as no device.
+func TestASnapshotRecordsTheDeviceItWasSavedFrom(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed("@bob@bob-2", bundle)
+	r.write(filepath.Join(r.store("@bob@bob-2", bundle), "meta.json"), `{"files":2,"bytes":20,"forked_from":"@bob@bob-9"}`)
+	if _, err := r.data.Save(t.Context(), &ports.SnapshotSave{Member: "@bob", Name: "two", App: "Demo",
+		From: ports.StoreRef{Key: "@bob@bob-2", Bundle: bundle}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.save("one", false); err != nil {
+		t.Fatal(err)
+	}
+	r.write(filepath.Join(r.data.snapshots(), "@bob", "old", "meta.json"), `{"snapshot_bundle":"`+bundle+`","files":2,"bytes":20}`)
+	devices := map[string]string{}
+	rows, err := r.data.Snapshots(t.Context(), "@bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		devices[row.Name] = row.Device
+	}
+	if len(devices) != 3 || devices["two"] != "@bob@bob-2" || devices["one"] != "@bob" || devices["old"] != "" {
+		t.Fatalf("devices read back: %v", devices)
+	}
+}

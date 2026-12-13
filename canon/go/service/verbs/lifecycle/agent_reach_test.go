@@ -89,6 +89,54 @@ func TestAnAgentsUpFromNamesNoOtherSessionsSnapshot(t *testing.T) {
 	}
 }
 
+// A pinned token's up --from names only a snapshot saved from its own device: another device's, one whose receipt records no
+// device, and a name no snapshot has (another device's name, or its own) are refused by the core before the launch with the pin's
+// words, whatever the agent mark says; an unpinned member's launches from any.
+func TestAPinnedUpFromNamesOnlyItsDevicesSnapshot(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	saved := &fakeSaved{snapshots: map[string][]appdata.Snapshot{"local": {
+		{Name: "other", Bundle: &bundle, Device: "alice-1"}, {Name: "mine", Bundle: &bundle, Device: "alice-2"}, {Name: "old", Bundle: &bundle},
+	}}}
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := func(from string, pinned, mark bool) (string, bool) {
+		t.Helper()
+		reply := ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
+		boot := &countedBoot{launcherStub: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: reply}}}
+		h := &Up{Runtime: boot, Saved: saved}
+		args, derr := service.NativeDecoders(&cat)["up"](json.RawMessage(`{"target":"Demo","from_device":"` + from + `"}`))
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		var out strings.Builder
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: args, Device: "alice-2"}
+		c.Origin, c.Pinned, c.RunOwnerOnly = wire.OriginServe, pinned, mark
+		if _, herr := h.Handle(t.Context(), c); herr != nil {
+			t.Fatal(herr)
+		}
+		return out.String(), boot.boots > 0
+	}
+	for _, mark := range []bool{false, true} {
+		for _, from := range []string{"other", "old", "alice-1", "alice-2"} {
+			if out, booted := launch(from, true, mark); booted || !strings.Contains(out, `"refused_by":"pin"`) ||
+				!strings.Contains(out, "snapshot "+from+" was not saved from device alice-2") {
+				t.Errorf("a pinned up --from %s (agent mark %v): booted %v, %s", from, mark, booted, out)
+			}
+		}
+		if out, booted := launch("mine", true, mark); !booted {
+			t.Errorf("a pinned up --from its own device's snapshot (agent mark %v) was refused: %s", mark, out)
+		}
+	}
+	for _, from := range []string{"other", "old", "mine", "alice-1"} {
+		if out, booted := launch(from, false, false); !booted {
+			t.Errorf("an unpinned up --from %s was refused: %s", from, out)
+		}
+	}
+}
+
 // An agent's device list leaves out the devices another agent session owns (REVIEW-2006 G5); a person's lists every one.
 func TestAnAgentsDeviceListShowsOnlyItsSessionsDevices(t *testing.T) {
 	rows := map[string]string{}

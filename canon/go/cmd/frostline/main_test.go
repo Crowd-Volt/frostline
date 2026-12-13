@@ -427,6 +427,34 @@ func TestWireSession(t *testing.T) {
 	}
 }
 
+// A call under a pinned token's MCP session (FROSTLINE_MCP_RUN_AUTH; this fake's value, "present", is no authority it can read,
+// so it is held pinned) is marked pinned for the core, and so is an inner call of that session's Code Mode run, which carries the
+// run's id and the pin marker (callerio.PinnedEnv) in place of the authority. An inner call of a run the member started from their
+// own shell or an unpinned session carries the run's id alone and is not pinned.
+func TestWirePinOfAnMCPAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		markers []string
+		want    bool
+	}{
+		{"pinned authority", []string{"FROSTLINE_MCP_RUN_AUTH"}, true},
+		{"inner call of a pinned session's run", []string{"FROSTLINE_RUN_ID", callerio.PinnedEnv}, true},
+		{"inner call of an unpinned run", []string{"FROSTLINE_RUN_ID"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _ := fakeDispatch(t, tc.markers, []string{"--device", "b", "state", "list"}, func(conn *wire.Conn, call *wire.Call) error {
+				if call.Pinned != tc.want {
+					return fmt.Errorf("call pinned = %t, want %t", call.Pinned, tc.want)
+				}
+				return conn.Send(wire.Exit{Code: 0})
+			})
+			if code != 0 {
+				t.Fatalf("state list exit = %d", code)
+			}
+		})
+	}
+}
+
 func TestCoreRefusalDoesNotFallback(t *testing.T) {
 	const denial = "{\"ok\":false,\"error\":\"permission\"}\n"
 	code, out := fakeDispatch(t, []string{"FROSTLINE_RUN_ID"}, []string{"device", "list"}, func(conn *wire.Conn, call *wire.Call) error {
