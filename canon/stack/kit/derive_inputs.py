@@ -1,0 +1,751 @@
+#!/usr/bin/env python3
+"""Derive the kit build's Apple-derived inputs from your own iOS runtime (and, for XCTest, your own simulator SDK).
+
+  derive_inputs.py fetch  --cache DIR
+  derive_inputs.py derive --runtime RUNTIMEROOT --out DIR --cache DIR [--sdk iPhoneSimulator.sdk --native-build DIR | --xct omit]
+  derive_inputs.py spec   --kit IMPORT_ONLY_KIT --sealed SEALED_KIT --out canon/stack/derive-spec   (maintainers, per release)
+
+The kit holds no Apple file. It holds layouts: for each input tree the path, mode, time and source of every entry
+(canon/stack/derive-spec, the kit's derive/ folder). In the committed spec every sha256 of a runtime file is a token
+(@L<n>@ or @U<n>@, n its row in the runtime's canonical inventory), as in the import-only kit (kit_variant.py).
+
+`derive` checks RUNTIMEROOT by the runtime's fingerprint (the runtime descriptor's pins.base_layer.inventory_sha256, the
+check `frostline setup --import-from` runs), then puts the hashes back from that runtime, and writes OUT in the shape of the
+kit build's inputs file (`derived`, format frostline-kit-inputs-1):
+
+  OUT/derive.json                          what was derived, from what (fingerprint, spec digest, script digest)
+  OUT/runtime-base/inventory.jsonl.xz      the runtime's canonical inventory (the rows the fingerprint hashes)
+  OUT/<tree>/layout.json                   the kit's derive/<name>/layout.json, hashes put back
+  OUT/<tree>/files/...                     the kit's derive/<name>/files/: the Frostline-made entries of that tree
+  OUT/<tree>/tree/                         the tree itself, every file checked by sha256 while it is copied
+  OUT/<tree>/derive.json                   per folder: runtime build, fingerprint, and the sha256 of every file written
+  OUT/runtime-combined/                    layout.json and receipt.template.json (the kit's derive/runtime/)
+  OUT/runtime-transfer/                    receipt.json and manifest.jsonl (the kit's infra/runtime-transfer/)
+  OUT/xct/libFrostlineXCTConfig2.dylib     the XCTest helper, built from stack/xct with your SDK (build_xct_helper.sh)
+
+where <tree> is additions, additions-car, additions-glass, additions-xct, or resource-inputs/{coreglyphs,extra-fonts,font,
+icu,textinputui}. additions-xct has no tree/: its XCTest files come from each user's own Xcode, so frostline setup derives
+that tree on the user's machine. Frostline's own files come from the repository (canon/stack/derive-spec/ours, the
+capabilities record) and from two pinned Ubuntu packages (the Vulkan loader and Mesa lavapipe), which `fetch` downloads
+into the cache; `derive` itself downloads nothing.
+
+It refuses, naming what it wants and what it got: a runtime of another build, a runtime whose fingerprint differs, a
+runtime that lacks a file a layout needs, an SDK of another version, an output folder inside the repository or not empty,
+a spec file that differs from its pin, and a cache without the pinned packages.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import io
+import json
+import lzma
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+
+HERE = Path(__file__).resolve().parent
+STACK = HERE.parent
+REPO = STACK.parents[1]
+SPEC = STACK / "derive-spec"
+FORMAT = "frostline-derived-1"
+SPEC_FORMAT = "frostline-derive-spec-1"
+# kit derive/<name> -> the folder under OUT (the inputs file's `derived` layout)
+TREES = {
+    "additions": "additions",
+    "additions-car": "additions-car",
+    "additions-glass": "additions-glass",
+    "additions-xct": "additions-xct",
+    "coreglyphs": "resource-inputs/coreglyphs",
+    "extra-fonts": "resource-inputs/extra-fonts",
+    "font": "resource-inputs/font",
+    "icu": "resource-inputs/icu",
+    "textinputui": "resource-inputs/textinputui",
+}
+NO_TREE = {
+    "additions-xct"
+}  # its Xcode files are each user's own (frostline setup derives the tree)
+COMBINED = (
+    "runtime-combined"  # the kit's derive/runtime: layout.json, receipt.template.json
+)
+TRANSFER = (
+    "runtime-transfer"  # the kit's infra/runtime-transfer: receipt.json, manifest.jsonl
+)
+SDK_VERSION = "26.5"  # the iPhoneSimulator SDK the helpers link against (runtime descriptor sdk.link_sdk_version)
+
+
+class Refused(Exception):
+    """A refusal: the message says what was wanted and what was found."""
+
+
+def load(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise Refused(f"cannot load {path}")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def sha_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def say(**kw: object) -> None:
+    print(json.dumps(kw), flush=True)
+
+
+def inside(path: Path, top: Path) -> bool:
+    try:
+        path.relative_to(top)
+        return True
+    except ValueError:
+        return False
+
+
+# ---------------------------------------------------------------------------------------------------- the spec
+
+
+def read_spec(spec_dir: Path) -> dict:
+    """spec.json, with every file it pins checked (a changed spec file is refused, not used)."""
+    p = spec_dir / "spec.json"
+    if not p.is_file():
+        raise Refused(f"no derive spec at {spec_dir} (spec.json missing)")
+    spec = json.loads(p.read_text())
+    if spec.get("format") != SPEC_FORMAT:
+        raise Refused(
+            f"{p}: format {spec.get('format')!r}, this script reads {SPEC_FORMAT}"
+        )
+    for rel, digest in sorted(spec["files"].items()):
+        f = spec_dir / rel
+        if not f.is_file():
+            raise Refused(f"derive spec file {rel} is missing")
+        if sha(f) != digest:
+            raise Refused(f"derive spec file {rel} differs from its pin in spec.json")
+    return spec
+
+
+def ours_bytes(spec: dict, spec_dir: Path, cache: Path, rel: str) -> bytes:
+    """A Frostline-made file of a tree (rel inside the tree), from where spec.json's `ours` says, checked by its pin."""
+    src = spec["ours"].get(rel)
+    if src is None:
+        raise Refused(f"the spec names no source for the Frostline file {rel}")
+    if "tree" in src:
+        data = (REPO / src["tree"]).read_bytes()
+    elif "spec" in src:
+        data = (spec_dir / src["spec"]).read_bytes()
+    else:
+        data = deb_member(cache, spec["packages"][src["package"]], src["member"])
+    if sha_bytes(data) != src["sha256"]:
+        raise Refused(
+            f"{rel}: its source ({json.dumps({k: v for k, v in src.items() if k != 'sha256'})}) does not hash as pinned"
+        )
+    return data
+
+
+# ---------------------------------------------------------------------------------------------------- pinned packages
+
+
+def deb_path(cache: Path, pkg: dict) -> Path:
+    return cache / "derive-inputs" / pkg["file"]
+
+
+def fetch(cache: Path, spec: dict) -> None:
+    """Download the pinned Ubuntu packages into CACHE (sha256 and size checked; a good copy already there is kept)."""
+    for name, pkg in sorted(spec["packages"].items()):
+        p = deb_path(cache, pkg)
+        if p.is_file() and sha(p) == pkg["sha256"]:
+            say(stage="fetch", package=name, cached=str(p))
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".part")
+        with urllib.request.urlopen(pkg["url"], timeout=120) as r, open(tmp, "wb") as o:  # noqa: S310 (a pinned https URL)
+            shutil.copyfileobj(r, o)
+        if tmp.stat().st_size != pkg["bytes"] or sha(tmp) != pkg["sha256"]:
+            tmp.unlink()
+            raise Refused(
+                f"{pkg['url']} did not give the pinned file (sha256 {pkg['sha256'][:12]}, {pkg['bytes']} bytes)"
+            )
+        os.replace(tmp, p)
+        say(stage="fetch", package=name, path=str(p))
+
+
+def ar_members(data: bytes) -> dict[str, bytes]:
+    """The members of a Debian package (an `ar` archive)."""
+    if not data.startswith(b"!<arch>\n"):
+        raise Refused("not a Debian package (no ar header)")
+    out, i = {}, 8
+    while i + 60 <= len(data):
+        head = data[i : i + 60]
+        name = head[:16].decode().strip().rstrip("/")
+        size = int(head[48:58].decode().strip())
+        out[name] = data[i + 60 : i + 60 + size]
+        i += 60 + size + (size & 1)
+    return out
+
+
+def deb_member(cache: Path, pkg: dict, member: str) -> bytes:
+    """One file of a cached pinned package (data.tar.zst read with the zstd tool: Python 3.12 has no zstd)."""
+    p = deb_path(cache, pkg)
+    if not p.is_file() or sha(p) != pkg["sha256"]:
+        raise Refused(
+            f"the cache {cache} lacks {pkg['file']} (sha256 {pkg['sha256'][:12]}): run derive_inputs.py fetch --cache {cache}"
+        )
+    members = ar_members(p.read_bytes())
+    tar_name = next((n for n in members if n.startswith("data.tar")), None)
+    if tar_name is None:
+        raise Refused(f"{p.name} has no data.tar member")
+    raw = members[tar_name]
+    if tar_name.endswith(".zst"):
+        if shutil.which("zstd") is None:
+            raise Refused(
+                "reading the pinned Ubuntu packages needs the zstd tool (apt install zstd)"
+            )
+        raw = subprocess.run(
+            ["zstd", "-dc"], input=raw, capture_output=True, check=True
+        ).stdout
+    with tarfile.open(
+        fileobj=io.BytesIO(raw)
+    ) as t:  # data.tar.xz and .gz open as they are
+        for name in (member, "./" + member):
+            try:
+                info = t.getmember(name)
+            except KeyError:
+                continue
+            while (
+                info.issym()
+            ):  # a library's soname link: the file it names, in the same folder
+                info = t.getmember(str(Path(info.name).parent / info.linkname))
+            f = t.extractfile(info)
+            if f is not None:
+                return f.read()
+    raise Refused(f"{p.name} has no {member}")
+
+
+# ---------------------------------------------------------------------------------------------------- the runtime
+
+
+def descriptor_row() -> dict:
+    """The default runtime's setup row (frostline_setup.BUILDS): build, version, fingerprint pin."""
+    setup = load("frostline_setup_di", STACK / "tools/frostline_setup.py")
+    return setup.BUILDS[setup.DEFAULT_KEY]
+
+
+def system_build(runtime: Path) -> tuple[str | None, str | None]:
+    p = runtime / "System/Library/CoreServices/SystemVersion.plist"
+    if not p.is_file() or p.is_symlink():
+        raise Refused(
+            f"{runtime} is not a RuntimeRoot (no System/Library/CoreServices/SystemVersion.plist): pass the RuntimeRoot "
+            "folder inside the .simruntime (Contents/Resources/RuntimeRoot), or the one frostline setup installed"
+        )
+    sv = plistlib.loads(p.read_bytes())
+    return sv.get("ProductVersion"), sv.get("ProductBuildVersion")
+
+
+def check_runtime(
+    runtime: Path, row: dict, jobs: int, base_layer: Path
+) -> tuple[str, list]:
+    """The runtime's fingerprint check (frostline_setup.inspect_import), then its inventory rows' hashes in row order."""
+    version, build = system_build(runtime)
+    if build != row["build"] or version != row["version"]:
+        raise Refused(
+            f"this kit build wants the iOS {row['version']} ({row['build']}) simulator runtime; {runtime} is iOS {version} ({build})"
+        )
+    pin = row.get("inventory_sha256")
+    if not pin:
+        raise Refused(f"the tree pins no fingerprint for the {row['build']} runtime")
+    # the fingerprint `frostline setup --import-from` checks (base_layer.tree_inventory), read here without its owner rule:
+    # the runtime setup installed belongs to the service account, and this only reads it
+    t0 = time.monotonic()
+    m = load("frostline_base_layer_di", base_layer)
+    inventory, digest = m.tree_inventory(runtime, jobs)
+    if digest != pin:
+        raise Refused(
+            f"{runtime} is iOS {version} ({build}) but differs from the runtime this kit is built for (fingerprint {digest[:12]}, "
+            f"expected {pin[:12]}; {len(inventory):,} entries): copy it again from Apple's .dmg, or use the one frostline setup installed"
+        )
+    say(
+        stage="runtime",
+        build=build,
+        fingerprint=digest,
+        entries=len(inventory),
+        seconds=round(time.monotonic() - t0, 1),
+    )
+    return digest, inventory
+
+
+# ---------------------------------------------------------------------------------------------------- derive
+
+
+def check_out(out: Path) -> Path:
+    out = out.resolve()
+    if inside(out, REPO) or inside(REPO, out):
+        raise Refused(
+            f"the output folder {out} is inside the repository {REPO} (or holds it): derived files are Apple's and never go in a checkout"
+        )
+    if out.exists() and any(out.iterdir()):
+        raise Refused(
+            f"the output folder {out} is not empty: give a new or empty folder"
+        )
+    return out
+
+
+def sdk_version(sdk: Path) -> str | None:
+    for name in ("SDKSettings.json", "SDKSettings.plist"):
+        p = sdk / name
+        if p.is_file():
+            d = (
+                json.loads(p.read_text())
+                if name.endswith(".json")
+                else plistlib.loads(p.read_bytes())
+            )
+            return str(d.get("Version") or "") or None
+    return None
+
+
+def check_sdk(sdk: Path | None, native: Path | None, xct: str) -> dict[str, str] | None:
+    """The XCTest helper's tools (build_xct_helper.sh's XCT_* variables), or None for a kit without XCTest support."""
+    if xct == "omit":
+        return None
+    if sdk is None:
+        raise Refused(
+            "the XCTest helper needs your Xcode simulator SDK (--sdk .../iPhoneSimulator.sdk); or --xct omit for a kit without XCTest support"
+        )
+    if not (sdk / "usr/lib").is_dir():
+        raise Refused(f"{sdk} is not a simulator SDK (no usr/lib)")
+    got = sdk_version(sdk)
+    if got != SDK_VERSION:
+        raise Refused(
+            f"the XCTest helper links against the iPhoneSimulator {SDK_VERSION} SDK; {sdk} is {got or 'of no stated version'}"
+        )
+    env = {"XCT_SDK": str(sdk)}
+    if native is not None:
+        env["XCT_CLANG"] = str(
+            native / "tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang"
+        )
+        env["XCT_LD"] = str(native / "tools/build-cctools/ld64/src/ld/ld")
+    for k in ("XCT_CLANG", "XCT_LD"):
+        v = env.get(k) or os.environ.get(k)
+        if not v or not os.access(v, os.X_OK):
+            raise Refused(
+                f"no {k} tool (pass --native-build DIR with the pinned Swift 6.3.3 clang and cctools ld, or set {k})"
+            )
+        env[k] = v
+    return env
+
+
+def layer_check(entries: list, by_path: dict, name: str) -> None:
+    """Every runtime-sourced entry: the file is in this runtime at its path, with the hash the layout now names."""
+    missing, wrong = [], []
+    for e in entries:
+        src = e.get("src") or ""
+        if not src.startswith("layer:"):
+            continue
+        got = by_path.get(src[6:])
+        want = e.get("h") or e.get("sha256")
+        if got is None:
+            missing.append(src[6:])
+        elif got != want:
+            wrong.append(src[6:])
+    if missing:
+        raise Refused(
+            f"{name}: the runtime lacks {len(missing)} file(s) the layout needs, first: {', '.join(missing[:3])}"
+        )
+    if wrong:
+        raise Refused(
+            f"{name}: {len(wrong)} runtime file(s) differ from the layout, first: {', '.join(wrong[:3])}"
+        )
+
+
+def compact(d: dict) -> bytes:
+    """A layout as make_kit412.py writes it."""
+    return (json.dumps(d, separators=(",", ":")) + "\n").encode()
+
+
+class Writer:
+    """Writes OUT and records every file's sha256 per folder (that folder's derive.json)."""
+
+    def __init__(self, out: Path) -> None:
+        self.out = out
+        self.records: dict[str, dict[str, str]] = {}
+
+    def put(self, folder: str, rel: str, data: bytes) -> None:
+        p = self.out / folder / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        self.records.setdefault(folder, {})[rel] = sha_bytes(data)
+
+
+def derive_tree(
+    name: str,
+    spec: dict,
+    spec_dir: Path,
+    hydrate: Callable[[str], bytes],
+    by_path: dict,
+    cache: Path,
+    w: Writer,
+    fd: ModuleType,
+    runtime: Path,
+) -> None:
+    folder = TREES[name]
+    layout = json.loads(hydrate(f"{name}/layout.json"))
+    layer_check(layout["entries"], by_path, name)
+    home = w.out / ".home"
+    kit = home / "derive" / name / "files"
+    for e in layout["entries"]:
+        if e.get("src") != "kit":
+            continue
+        rel = e["p"]
+        data = (
+            hydrate(f"{name}/files/{rel}")
+            if rel == "receipt.json"
+            else ours_bytes(spec, spec_dir, cache, rel)
+        )
+        e["h"], e["s"] = sha_bytes(data), len(data)
+        w.put(folder, "files/" + rel, data)
+        (kit / rel).parent.mkdir(parents=True, exist_ok=True)
+        (kit / rel).write_bytes(data)
+    if "receipt_sha256" in layout:
+        layout["receipt_sha256"] = w.records[folder].get("files/receipt.json")
+    w.put(folder, "layout.json", compact(layout))
+    if name in NO_TREE:
+        return
+    fd.HOME = home
+    if not fd.build_tree(name, layout, w.out / folder / "tree", runtime):
+        raise Refused(f"{name}: its tree needs files from Xcode")
+
+
+def derive(
+    runtime: Path,
+    out: Path,
+    cache: Path,
+    sdk: Path | None,
+    native: Path | None,
+    xct: str,
+    jobs: int,
+    spec_dir: Path = SPEC,
+    row: dict | None = None,
+    base_layer: Path | None = None,
+) -> dict:
+    out = check_out(out)
+    runtime = runtime.resolve()
+    if not runtime.is_dir():
+        raise Refused(f"no runtime folder at {runtime}")
+    spec = read_spec(spec_dir)
+    tools = check_sdk(sdk, native, xct)
+    for name, pkg in sorted(spec["packages"].items()):  # before the long runtime read
+        if (
+            not deb_path(cache, pkg).is_file()
+            or sha(deb_path(cache, pkg)) != pkg["sha256"]
+        ):
+            raise Refused(
+                f"the cache {cache} lacks the pinned package {name}: run derive_inputs.py fetch --cache {cache}"
+            )
+    row = row or descriptor_row()
+    if spec["runtime_build"] != row["build"]:
+        raise Refused(
+            f"the derive spec is for runtime {spec['runtime_build']}, the tree's default runtime is {row['build']}"
+        )
+    base_layer = base_layer or REPO / "runtime/ui-runtime-inputs/base_layer.py"
+    digest, inventory = check_runtime(runtime, row, jobs, base_layer)
+    if len(inventory) != spec["inventory_rows"]:
+        raise Refused(
+            f"the runtime has {len(inventory)} inventory rows, the spec's tokens count {spec['inventory_rows']}"
+        )
+    hashes = [i.get("h") for i in inventory]
+    by_path = {i["p"]: i["h"] for i in inventory if i["t"] == "f"}
+    kv = load("kit_variant_di", HERE / "kit_variant.py")
+
+    def hydrate(rel: str) -> bytes:
+        return kv.hydrate((spec_dir / rel).read_bytes(), hashes)
+
+    out.mkdir(parents=True, exist_ok=True)
+    w = Writer(out)
+    payload = "".join(
+        json.dumps(i, sort_keys=True, separators=(",", ":")) + "\n" for i in inventory
+    ).encode()
+    w.put("runtime-base", "inventory.jsonl.xz", lzma.compress(payload, preset=1))
+    fd = load("frostline_derive_di", STACK / "tools/frostline_derive.py")
+    for name in TREES:
+        derive_tree(name, spec, spec_dir, hydrate, by_path, cache, w, fd, runtime)
+        say(stage="derive", tree=name, folder=TREES[name])
+    combined = json.loads(hydrate("runtime/layout.json"))
+    layer_check(combined["entries"], by_path, "runtime")
+    w.put(COMBINED, "layout.json", hydrate("runtime/layout.json"))
+    w.put(COMBINED, "receipt.template.json", hydrate("runtime/receipt.template.json"))
+    for rel in ("receipt.json", "manifest.jsonl"):
+        w.put(TRANSFER, rel, hydrate(f"runtime-transfer/{rel}"))
+    if tools is not None:
+        build_xct(w, tools)
+    shutil.rmtree(out / ".home", ignore_errors=True)
+    unequal = sorted(
+        rel
+        for rel, want in spec.get("sealed", {}).items()
+        if record_of(w, rel) not in (None, want)
+    )
+    common = {
+        "runtime_build": row["build"],
+        "runtime_version": row["version"],
+        "fingerprint": digest,
+    }
+    for folder, files in sorted(w.records.items()):
+        (out / folder / "derive.json").write_text(
+            json.dumps(
+                dict(common, folder=folder, files=files), indent=1, sort_keys=True
+            )
+            + "\n"
+        )
+    top = dict(
+        common,
+        format=FORMAT,
+        spec_sha256=sha(spec_dir / "spec.json"),
+        from_release=spec["from_release"],
+        script_sha256=sha(Path(__file__)),
+        xct=xct,
+        folders=sorted(w.records),
+        differs_from_release=unequal,
+    )
+    (out / "derive.json").write_text(json.dumps(top, indent=1, sort_keys=True) + "\n")
+    say(
+        stage="done", out=str(out), folders=len(w.records), differs_from_release=unequal
+    )
+    return top
+
+
+def record_of(w: Writer, kit_rel: str) -> str | None:
+    """The sha256 written for a kit path (derive/<name>/..., infra/runtime-transfer/...)."""
+    parts = kit_rel.split("/")
+    if parts[0] == "derive" and parts[1] == "runtime":
+        return w.records.get(COMBINED, {}).get("/".join(parts[2:]))
+    if parts[0] == "derive":
+        return w.records.get(TREES.get(parts[1], ""), {}).get("/".join(parts[2:]))
+    if parts[:2] == ["infra", "runtime-transfer"]:
+        return w.records.get(TRANSFER, {}).get("/".join(parts[2:]))
+    return None
+
+
+def build_xct(w: Writer, tools: dict[str, str]) -> None:
+    """stack/xct/libFrostlineXCTConfig2.dylib, built from the tree's source with the user's SDK and checked against helper.json."""
+    with tempfile.TemporaryDirectory() as t:
+        stack = Path(t) / "stack"
+        shutil.copytree(STACK / "xct", stack / "xct")
+        r = subprocess.run(
+            ["bash", str(HERE / "build_xct_helper.sh"), str(stack)],
+            env=dict(os.environ, **tools),
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            raise Refused(
+                "the XCTest helper build failed: "
+                + (r.stderr or r.stdout).strip()[-600:]
+            )
+        name = json.loads((stack / "xct/helper.json").read_text())["dylib"]
+        w.put("xct", name, (stack / "xct" / name).read_bytes())
+
+
+# ---------------------------------------------------------------------------------------------------- spec (maintainers)
+
+
+def make_spec(
+    kit: Path, sealed: Path, out: Path, ours_table: dict, packages: dict
+) -> dict:
+    """The committed spec from a release: KIT its import-only kit (tokenised), SEALED the release's download kit (for the pins
+    of the files that stay equal). Frostline's own files take their bytes from OURS_TABLE's sources, so a file of ours that
+    changed in the tree (the capabilities record) changes its rows here, and every receipt that lists it."""
+    tokens = json.loads((kit / "derive/TOKENS.json").read_text())
+    out.mkdir(parents=True, exist_ok=True)
+    files, sealed_pins = {}, {}
+    ours_new = {rel: src for rel, src in ours_table.items()}
+
+    def write(rel: str, data: bytes) -> None:
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).write_bytes(data)
+        files[rel] = sha_bytes(data)
+
+    for name in [*TREES, "runtime"]:
+        src = kit / "derive" / name
+        for p in sorted(src.rglob("*")):
+            rel = str(p.relative_to(src))
+            if not p.is_file() or (
+                rel.startswith("files/") and rel != "files/receipt.json"
+            ):
+                continue
+            write(f"{name}/{rel}", p.read_bytes())
+    for rel in ("receipt.json", "manifest.jsonl"):
+        write(
+            f"runtime-transfer/{rel}",
+            (kit / "infra/runtime-transfer" / rel).read_bytes(),
+        )
+    for rel, src in ours_new.items():
+        if (
+            "spec" in src
+        ):  # a Frostline binary the release carries (built from runtime/ sources; ours)
+            write(src["spec"], (sealed / "derive/additions/files" / rel).read_bytes())
+    changed = patch_ours(out, files, ours_new)
+    for kit_rel, rec in tokens["files"].items():
+        rel = kit_rel.replace("derive/", "", 1).replace(
+            "infra/runtime-transfer/", "runtime-transfer/", 1
+        )
+        if rel not in changed:
+            sealed_pins[kit_rel] = rec["sha256"]
+    for name in TREES:
+        p = sealed / "derive" / name / "files/receipt.json"
+        if (
+            p.is_file()
+            and f"{name}/files/receipt.json" not in changed
+            and f"derive/{name}/files/receipt.json" not in tokens["files"]
+        ):
+            sealed_pins[f"derive/{name}/files/receipt.json"] = sha(p)
+    spec = {
+        "format": SPEC_FORMAT,
+        "from_release": json.loads((sealed / "stack/KIT-VERSION.json").read_text())[
+            "release"
+        ],
+        "runtime_build": json.loads((kit / "stack/core.json").read_text())[
+            "runtime_base"
+        ]["runtime_build"],
+        "inventory_rows": tokens["inventory_rows"],
+        "files": files,
+        "sealed": sealed_pins,
+        "ours": ours_new,
+        "packages": packages,
+        "changed_from_release": sorted(changed),
+    }
+    (out / "spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
+    return spec
+
+
+def patch_ours(out: Path, files: dict, ours: dict) -> set[str]:
+    """Each receipt row of a Frostline file whose tree source changed: its new sha256 and size. Returns the spec files changed."""
+    changed = set()
+    for name in TREES:
+        rp = out / name / "files/receipt.json"
+        if not rp.is_file():
+            continue
+        receipt = json.loads(rp.read_text())
+        hit = False
+        for r in receipt.get("resources", []):
+            src = ours.get("resources/" + r["relative"])
+            if src and "tree" in src and r["sha256"] != src["sha256"]:
+                r["sha256"], r["size"] = (
+                    src["sha256"],
+                    (REPO / src["tree"]).stat().st_size,
+                )
+                if src.get("origin"):
+                    r["origin"] = src["origin"]
+                hit = True
+        if hit:
+            data = (json.dumps(receipt, indent=1, sort_keys=True) + "\n").encode()
+            rp.write_bytes(data)
+            files[f"{name}/files/receipt.json"] = sha_bytes(data)
+            changed |= {f"{name}/files/receipt.json", f"{name}/layout.json"}
+            lp = out / name / "layout.json"
+            layout = json.loads(lp.read_text())
+            for e in layout[
+                "entries"
+            ]:  # derive rewrites every Frostline row anyway; the spec carries no stale pin
+                src = ours.get(e["p"]) if e.get("src") == "kit" else None
+                if src and "tree" in src:
+                    e["h"], e["s"] = src["sha256"], (REPO / src["tree"]).stat().st_size
+            lp.write_bytes(compact(layout))
+            files[f"{name}/layout.json"] = sha(lp)
+    return changed
+
+
+# ---------------------------------------------------------------------------------------------------- main
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser(
+        "fetch",
+        help="download the two pinned Ubuntu packages (Vulkan loader, Mesa lavapipe) into the cache",
+    )
+    f.add_argument("--cache", type=Path, required=True)
+    d = sub.add_parser("derive", help="derive the inputs from your runtime (and SDK)")
+    d.add_argument(
+        "--runtime", type=Path, required=True, help="the iOS 26.5 (23F77) RuntimeRoot"
+    )
+    d.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="a new folder outside the repository (the inputs file's `derived`)",
+    )
+    d.add_argument(
+        "--cache",
+        type=Path,
+        required=True,
+        help="the inputs file's `cache` (after `fetch`)",
+    )
+    d.add_argument(
+        "--sdk",
+        type=Path,
+        help="Xcode's iPhoneSimulator.sdk (26.5), for the XCTest helper",
+    )
+    d.add_argument(
+        "--native-build",
+        type=Path,
+        help="folder with the pinned Swift 6.3.3 clang and cctools ld (build_xct_helper.sh)",
+    )
+    d.add_argument("--xct", choices=("build", "omit"), default="build")
+    d.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
+    s = sub.add_parser(
+        "spec",
+        help="maintainers: write canon/stack/derive-spec from a release's import-only and sealed kits",
+    )
+    s.add_argument(
+        "--kit",
+        type=Path,
+        required=True,
+        help="the release's import-only kit, unpacked",
+    )
+    s.add_argument(
+        "--sealed",
+        type=Path,
+        required=True,
+        help="the release's sealed (download) kit, unpacked",
+    )
+    s.add_argument("--out", type=Path, default=SPEC)
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "fetch":
+            fetch(a.cache, read_spec(SPEC))
+        elif a.cmd == "derive":
+            derive(a.runtime, a.out, a.cache, a.sdk, a.native_build, a.xct, a.jobs)
+        else:
+            old = json.loads((a.out / "spec.json").read_text())
+            make_spec(a.kit, a.sealed, a.out, old["ours"], old["packages"])
+    except Refused as e:
+        print(f"derive_inputs: refused: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,37 @@
+{
+  "consumer": {
+    "path": "Contents/Resources/RuntimeRoot/usr/lib/libicucore.A.dylib",
+    "sha256": "@L726014@"
+  },
+  "entries": [
+    {
+      "gid": 0,
+      "mode": 33060,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/usr/share/icu/icudt78l.dat",
+      "sha256": "@L727550@",
+      "size": 35444704,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/usr/share/icu/icutzformat.txt",
+      "sha256": "@L727551@",
+      "size": 3,
+      "type": "file",
+      "uid": 0
+    }
+  ],
+  "kind": "pinned-runtime-additive-icu-input",
+  "runtime_build": "23F77",
+  "runtime_version": "26.5",
+  "scope": "Exactly the genuine ICU data files the pinned libicucore loads from IPHONE_SIMULATOR_ROOT/usr/share/icu. No substitution, Foundation, app or parity qualification.",
+  "source": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime",
+  "source_full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+  "source_full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231"
+}

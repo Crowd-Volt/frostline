@@ -1,0 +1,158 @@
+{
+ "addition_entries": 2321,
+ "additions_sha256": "775c2b5bc6ea54704f70cf7ff39f38075cf21dd1f7dedaa0d4d7786ff90ad1a0",
+ "base": {
+  "manifest_sha256": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",
+  "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",
+  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+  "tree": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z/simruntime"
+ },
+ "base_core_unchanged": {
+  "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim": "@L725896@",
+  "Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib": "@L726190@"
+ },
+ "counts": {
+  "dir": 1011,
+  "file": 2148,
+  "symlink": 19
+ },
+ "created_utc": "2026-10-31T03:55:01Z",
+ "declared_identical_overlaps_sha256": "d4de074028b3bccbde1b06112eac6138b615f8d1a4cd13b8eda5d57bb95ed49b",
+ "delta": {
+  "manifest_sha256": "1a88d465df0c5e87bdf001c638b2015a7811c8130c2243939fd14e83f0bf9e0a",
+  "receipt_sha256": "a23169f88c23615bfecfa6768049b72effcc23b4557b7b6c13db6478df74d40c",
+  "transfer": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/input/delta",
+  "tree": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/delta-extracted/simruntime"
+ },
+ "execution": "none: copies, hashes, static metadata only",
+ "file_bytes": 2755563414,
+ "full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+ "full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231",
+ "kind": "ui-runtime-diagnostic-input-composition",
+ "load_closure_sha256": "e89dd435e4dc9e320b6a60500e6a6cb8c44efa894cbb43f221588d91e3652d28",
+ "manifest_entries": 3178,
+ "manifest_sha256": "484ba82ff353583438b1f2ec019f5f3ec59646bef0021475d97374dd564744ad",
+ "plan_sha256": "189b34d4ba50f24f2361f887fc70887bf12ba1f665b7d62c913d11df6feef84b",
+ "qualification": "NEW diagnostic input root; no prior runtime qualification or execution is asserted.",
+ "resources": "Framework Info.plists only; runtime-open/font/assets/dlopen coverage unmeasured.",
+ "runtime_root": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined/simruntime/Contents/Resources/RuntimeRoot",
+ "schema": 1,
+ "shared_base_file_inodes": 0,
+ "source": {
+  "bundle_info": {
+   "content": {
+    "BuildMachineOSBuild": "23A344017",
+    "CFBundleDevelopmentRegion": "English",
+    "CFBundleExecutable": "iOS 26.5",
+    "CFBundleIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": "iOS 26.5",
+    "CFBundlePackageType": "BNDL",
+    "CFBundleShortVersionString": "384",
+    "CFBundleSignature": "????",
+    "CFBundleSupportedPlatforms": [
+     "MacOSX"
+    ],
+    "CFBundleVersion": "384",
+    "DTCompiler": "com.apple.compilers.llvm.clang.1_0",
+    "DTPlatformBuild": "23A344",
+    "DTPlatformName": "macosx",
+    "DTPlatformVersion": "14.0",
+    "DTSDKBuild": "23A344",
+    "DTSDKName": "macosx14.0.internal",
+    "DTXcode": "2630",
+    "DTXcodeBuild": "17E6107",
+    "LSMinimumSystemVersion": "10.10",
+    "NSHumanReadableCopyright": "Copyright \u00a9 2013-2025 Apple Inc. All rights reserved."
+   },
+   "path": "Contents/Info.plist",
+   "sha256": "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67"
+  },
+  "bundle_path": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime",
+  "mount": {
+   "device": "/dev/disk6s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  },
+  "restore_version": {
+   "content": {
+    "RestoreBuildGroup": "0",
+    "RestoreLongVersion": "29.999.999.0.0,0",
+    "RestoreVersion": "29.999.999.0.0"
+   },
+   "path": "Contents/Resources/RuntimeRoot/RestoreVersion.plist",
+   "sha256": "@L91725@"
+  },
+  "system_version": {
+   "content": {
+    "BuildID": "EED42C1C-4994-11F1-A5FB-CB58FD640979",
+    "ProductBuildVersion": "23F77",
+    "ProductCopyright": "1983-2026 Apple Inc.",
+    "ProductName": "iPhone OS",
+    "ProductVersion": "26.5",
+    "SystemImageID": "16D37377-2045-413F-A5AE-72724014C70F"
+   },
+   "path": "Contents/Resources/RuntimeRoot/System/Library/CoreServices/SystemVersion.plist",
+   "sha256": "@L215098@"
+  }
+ },
+ "source_identity_comparison": "All source fields identical except the ephemeral mount.device name; all selected entries independently bound to the same full manifest.",
+ "source_mount_observations": {
+  "base": {
+   "device": "/dev/disk6s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  },
+  "delta": {
+   "device": "/dev/disk7s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  }
+ },
+ "tool": {
+  "commit": "17f072c111e5c7e69d1d14b343088af50e63649e",
+  "files_sha256": {
+   "runtime/arm-bootstrap/closure.py": "4b5da79d58887f0b3b17e2628bbe72369ce34cc728a161ae1513809563139bc7",
+   "runtime/arm-bootstrap/macho.py": "24d98979c6b812cd8521d5cce3808b0f3b63291f2dee8d285a1cb2318be2007e",
+   "runtime/arm-inputs/acquire.py": "7e3e8593bcb980f46806ae9521243fad31331edbfb78b9de2aae5ec6b3fd3407",
+   "runtime/arm-inputs/verify_extract.py": "ad9a84ecab9d90bd9e7f31ca65b8005f49721239f78346383444f314f3324afa",
+   "runtime/ui-runtime-inputs/inputs.py": "ac5d940e671bffc48cb9e3317ea2fc0739ddc6b2743e7e44a2104dfb8ee27fe9"
+  }
+ },
+ "tree": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined/simruntime",
+ "verification_files_sha256": {
+  "base": "37f6665692185f503dd71c385405f2adfe09ec1cd58a9ae0de37c039b5938ab5",
+  "combined": "fdeed3e91899e5ae82b0847912aa1c7eada64a221393b5230421f7b27c889271",
+  "delta": "f855093c290686b55c29e745aebb10b525a191892b82cc17743d86397a88a4e7"
+ }
+}

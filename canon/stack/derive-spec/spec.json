@@ -1,0 +1,119 @@
+{
+ "changed_from_release": [
+  "additions-car/files/receipt.json",
+  "additions-car/layout.json",
+  "additions-glass/files/receipt.json",
+  "additions-glass/layout.json",
+  "additions-xct/files/receipt.json",
+  "additions-xct/layout.json",
+  "additions/files/receipt.json",
+  "additions/layout.json"
+ ],
+ "files": {
+  "additions-car/files/receipt.json": "460cad95655aac230fccb147aa58c408a1a6a83b24ad50ef4a005bdb8f8e4dc3",
+  "additions-car/layout.json": "c36026fc493346cfb616adc71cb9ab2dfceec69b3a04b35637d1cb152816eeba",
+  "additions-glass/files/receipt.json": "76b8a8d8cc7876e297a0700b98b13f1eec1b7ea68b765992582d63cc6aebbffa",
+  "additions-glass/layout.json": "00c514248264373cecc7dda5a5c3c2b7490cc525896055d7e558b5b64cbbbf58",
+  "additions-xct/files/receipt.json": "c77af8d44690a9add71053f4114808f950b0f2f7ea1fc289b1f5d571b50f8ef4",
+  "additions-xct/layout.json": "1ec8aa72b2c58499c5eebb7b16c1749dd2ecb2d39c2e7ae233e9707e8fb61aee",
+  "additions/files/receipt.json": "8eaade6bd99a943bf1c2edff2ddd5f24c881456976b2b15555a819cc8b3c38ea",
+  "additions/layout.json": "9452a27bfa72344fe00ab9bc2aa393b7aca1b1273da4ece24ae02cc73b64ad8d",
+  "coreglyphs/files/receipt.json": "ec54b153abcb88f853559b28d716d829b255044bcdef9d9aee2e64c752dd00c0",
+  "coreglyphs/layout.json": "6d5717ee8c76f9275a03080ef76bb16c0453a9503c3d6059c25f4c5df63cdaae",
+  "extra-fonts/files/receipt.json": "987546236d8566cc20ad3b2141e0657cd28020cb35d1dbf43329ae97a75c3ab4",
+  "extra-fonts/layout.json": "c116dbac8489e568f473aaa4884dc8246b7884c7b2f3e3830921803c727e3752",
+  "font/files/receipt.json": "3cfa5563f92a19c43775d29a50c925ee79ad8bf9bf2a60b7bb237fce9aa0bcda",
+  "font/layout.json": "ba6c5db4921403986935549c63977f08116bd121c300d144cd43b47313908071",
+  "icu/files/receipt.json": "1530ae9ffb804011215ca9ece8e6fadda4543c770621d6f7e9521882cd210a62",
+  "icu/layout.json": "67f8f049344a997c4a30f59b0e4b0c4a482cbf5cf71b140b646ff1ca5926185f",
+  "ours/libFrostlineIndiumMetal.dylib": "ca5779cecf2bdea5a54ab727e28dc77cc7e29438dafedf472806cc728e73ecae",
+  "ours/libFrostlineNoMetalMap.dylib": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
+  "ours/libFrostlineSecuritydInitGuard.dylib": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
+  "ours/libFrostlineTLS19.dylib": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
+  "ours/libnetwork.dylib": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391",
+  "ours/lvp_icd.json": "40832555c02d6a8a6e2de18b64123fdb80dff92e7d019757dd43654180b59f49",
+  "runtime-transfer/manifest.jsonl": "9885ef4ae92aee24e52b01cb9accc628c67ee8b942243f1570ef977b2c5d93e1",
+  "runtime-transfer/receipt.json": "1aeb7459ee6744d12393c9a0c04d9361c0091324e4f29130ce0ada174931c7c9",
+  "runtime/layout.json": "c5bf8a2c706ae69a75ca40e123c682cdf725ee7cab39c5aaee5a7462a6e89ca7",
+  "runtime/receipt.template.json": "68aee93df2d73e59e6697e798b5dca3daececadf837d796305b68e8d834e8ff8",
+  "textinputui/files/receipt.json": "85c214c6035d097690d95b5d38ee2472a20c09ba29ab6024f656cbe39961b766",
+  "textinputui/layout.json": "76ddcdf5aaec1c8d7d81fe02251bd49ac1a378e0a3968ba1446a658541f618ef"
+ },
+ "format": "frostline-derive-spec-1",
+ "from_release": "canon4.38.36",
+ "inventory_rows": 727770,
+ "ours": {
+  "resources/Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist": {
+   "origin": "Frostline's own iPhone 17 device capabilities record (canon/stack/capabilities/iphone-17.capabilities.plist, each key justified by a read); read by the sim libMobileGestalt through SIMULATOR_CAPABILITIES",
+   "sha256": "12b9858862e08e24100f9d74d592f2bb21fe6e6ea06f5962b09f331a21390160",
+   "tree": "canon/stack/capabilities/iphone-17.capabilities.plist"
+  },
+  "resources/usr/lib/frostline-vulkan/libvulkan.so.1": {
+   "member": "usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+   "package": "libvulkan1",
+   "sha256": "1384294a60185c780fb324dfa87fc3367bdd6e4f71a8307a52c329ca2bcafe0a"
+  },
+  "resources/usr/lib/frostline-vulkan/libvulkan_lvp.so": {
+   "member": "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so",
+   "package": "mesa-vulkan-drivers",
+   "sha256": "19ae0299ad7b15f7a66d3ef06a07135c059dbe57e5b3719a041f3aac259adfb2"
+  },
+  "resources/usr/lib/frostline-vulkan/lvp_icd.json": {
+   "sha256": "40832555c02d6a8a6e2de18b64123fdb80dff92e7d019757dd43654180b59f49",
+   "spec": "ours/lvp_icd.json"
+  },
+  "resources/usr/lib/libFrostlineIndiumMetal.dylib": {
+   "sha256": "ca5779cecf2bdea5a54ab727e28dc77cc7e29438dafedf472806cc728e73ecae",
+   "spec": "ours/libFrostlineIndiumMetal.dylib"
+  },
+  "resources/usr/lib/libFrostlineNoMetalMap.dylib": {
+   "sha256": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
+   "spec": "ours/libFrostlineNoMetalMap.dylib"
+  },
+  "resources/usr/lib/libFrostlineSecuritydInitGuard.dylib": {
+   "sha256": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
+   "spec": "ours/libFrostlineSecuritydInitGuard.dylib"
+  },
+  "resources/usr/lib/libFrostlineTLS19.dylib": {
+   "sha256": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
+   "spec": "ours/libFrostlineTLS19.dylib"
+  },
+  "resources/usr/lib/libnetwork.dylib": {
+   "sha256": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391",
+   "spec": "ours/libnetwork.dylib"
+  }
+ },
+ "packages": {
+  "libvulkan1": {
+   "bytes": 149690,
+   "file": "libvulkan1_1.3.275.0-1build1_arm64.deb",
+   "licence": "Apache-2.0 (Khronos Vulkan loader)",
+   "sha256": "9459488a53ead304d00587c874f9b31d56d59c9aeae5c46b6f78801a89d53e63",
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libvulkan1_1.3.275.0-1build1_arm64.deb"
+  },
+  "mesa-vulkan-drivers": {
+   "bytes": 19402364,
+   "file": "mesa-vulkan-drivers_25.2.8-0ubuntu0.24.04.4_arm64.deb",
+   "licence": "MIT (Mesa)",
+   "sha256": "f79fedc658ca9c399462241a6751eb05c6868911ec6ba0fa025741c26ef43f07",
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/mesa-vulkan-drivers_25.2.8-0ubuntu0.24.04.4_arm64.deb"
+  }
+ },
+ "runtime_build": "23F77",
+ "sealed": {
+  "derive/coreglyphs/files/receipt.json": "c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965b",
+  "derive/coreglyphs/layout.json": "6825f84e056fca2702b311611519527df03dff016ce36dd9039bdca9b09ef156",
+  "derive/extra-fonts/files/receipt.json": "7213f4e8ec6d5dd8a0124d014fd622c1e2319f647d1e48e42af9d69ce08d4039",
+  "derive/extra-fonts/layout.json": "3a511dbd34a1a5e67c98541238588252692e2e9665c22501f8903e6938b4f6da",
+  "derive/font/files/receipt.json": "ae562f08360100ba495aa02acf9cdbb91060545d160fdf5a3aff06738743da0b",
+  "derive/font/layout.json": "536dedafbed649c0d558879b86a4f40e331370e3227da1f78fa600cf1058c9e8",
+  "derive/icu/files/receipt.json": "43950aeb15e5e2363d930fe172db1ba856f7a3eef7aa4762450d311ba6c36f32",
+  "derive/icu/layout.json": "f978ec86e5f5b706dcc9852eefc0ec5c427a72626081f9f71f412bc0bb933967",
+  "derive/runtime/layout.json": "ba1dcf075fd32b7660a60a99509bc615296bc371d9dd6a5ce6728ed5e4a6c0e1",
+  "derive/runtime/receipt.template.json": "3a6b7efbe11ced466146f2c9fe79c901482e26624c05be367fd22ad35307bbb4",
+  "derive/textinputui/files/receipt.json": "358d8f5c57b86caf58cc8e3ec87b44d8919b8e87a70187bd8fb51850548e52e0",
+  "derive/textinputui/layout.json": "be163df84277685567f742e6890386e0c1d86e0f7f312ce87ab036ddddf72c75",
+  "infra/runtime-transfer/manifest.jsonl": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",
+  "infra/runtime-transfer/receipt.json": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912"
+ }
+}

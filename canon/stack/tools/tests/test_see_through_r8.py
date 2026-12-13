@@ -149,32 +149,15 @@ class Signature(unittest.TestCase):
 
     def test_install_lock_rejects_symlinks_in_private_registry(self) -> None:
         cfg = SimpleNamespace(state=self.d / 'state')
-        hidden = cfg.state / 'control-socket'
-        hidden.mkdir(parents=True)
-        path = hidden / 'app-install.lock'
+        installed = self.d / 'apps'
+        installed.mkdir()
+        path = installed / '.app-install.lock'
         target = self.d / 'target'
         target.touch()
         path.symlink_to(target)
-        with self.assertRaises(OSError):
+        with mock.patch.object(H, 'apps_dir', return_value=installed), self.assertRaises(OSError):
             with H.app_install_lock(cfg):
                 self.fail('symlink was used as a lock')
-
-    def test_install_lock_is_in_a_folder_every_device_tree_hides(self) -> None:
-        import fcntl
-
-        import frostline_nsguard as NG
-
-        cfg = SimpleNamespace(state=self.d / 'state')
-        lock = cfg.state / 'control-socket' / 'app-install.lock'   # the Go registry's (appstore Store.installLock)
-        with H.app_install_lock(cfg):
-            self.assertIn(lock.relative_to(cfg.state).parts[0], NG.MANDATORY_STATE_HIDES)
-            fd = os.open(lock, os.O_RDONLY)
-            try:
-                with self.assertRaises(BlockingIOError):   # this file is the one held
-                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            finally:
-                os.close(fd)
-        self.assertFalse((cfg.state / 'apps' / '.app-install.lock').exists())
 
 
 

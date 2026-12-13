@@ -372,6 +372,8 @@ runtime/indium-metal/msl/tests/workgroup-position.metal
 canon/go/
 canon/ci/examples/
 canon/stack/kit/
+# the derive spec: each input tree's layout (Apple runtime files by path and size, hashes tokenised) and our own files in them
+canon/stack/derive-spec/
 canon/stack/devices/
 canon/stack/runtimes/
 canon/stack/variants.json

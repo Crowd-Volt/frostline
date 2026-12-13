@@ -1,0 +1,281 @@
+{
+ "acquisition_id": "ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+ "archive": {
+  "format": "POSIX pax tar written by acquire.py, xz-compressed, cut into parts",
+  "part_size": 33554432,
+  "parts": [
+   {
+    "bytes": 33554432,
+    "index": 0,
+    "name": "part-00000.xz",
+    "offset": 0,
+    "sha256": "16ca7343b05c20589912309fc3638919f178e9850e097187339706ac9aeb8b2d"
+   },
+   {
+    "bytes": 33554432,
+    "index": 1,
+    "name": "part-00001.xz",
+    "offset": 33554432,
+    "sha256": "67dacaad52b552e7fe29ce283e6cfda0b44ec41dd0b0705814b32502019e8712"
+   },
+   {
+    "bytes": 33554432,
+    "index": 2,
+    "name": "part-00002.xz",
+    "offset": 67108864,
+    "sha256": "fb8c7515233f2c1512c15d16e4090f35ad58de2be6dfad721126f150bd082069"
+   },
+   {
+    "bytes": 33554432,
+    "index": 3,
+    "name": "part-00003.xz",
+    "offset": 100663296,
+    "sha256": "03c93d3b1190ac0fc6df5825a8e7174f64c288b7e57977d08f3124d3b504dfee"
+   },
+   {
+    "bytes": 33554432,
+    "index": 4,
+    "name": "part-00004.xz",
+    "offset": 134217728,
+    "sha256": "3f827f25893777e57672acc176ec68594157ccda8ef3d6c4b11e780316b3e7d7"
+   },
+   {
+    "bytes": 33554432,
+    "index": 5,
+    "name": "part-00005.xz",
+    "offset": 167772160,
+    "sha256": "65f38b39aed9243b07dcd199908962b5a222a19185f84ab92d9d1c25a54d40c5"
+   },
+   {
+    "bytes": 859880,
+    "index": 6,
+    "name": "part-00006.xz",
+    "offset": 201326592,
+    "sha256": "2a5b398038da5787a6b814c25a8f7e25231726383fb4b054281331d6f37cc263"
+   }
+  ],
+  "tar_bytes": 926791680,
+  "tar_sha256": "c0069a9963933f9222210f826f156ccc3bce1dff3ec76ee98c186eeb1c7de179",
+  "xz_bytes": 202186472,
+  "xz_sha256": "2b54bbe70501ac2719a9c54c194518c7ede2115aa1254c6a6ef0252314a998d7"
+ },
+ "archived_utc": "2026-10-29T08:58:10Z",
+ "counts": {
+  "dir": 362,
+  "file": 495,
+  "hardlink": 0,
+  "symlink": 0
+ },
+ "execution": "none: no file from the bundle was executed; the Mac only read, hashed, archived and copied it",
+ "extras": [
+  {
+   "name": "closure.json",
+   "sha256": "24c9d314d77649bee1e2fb409133d8585df97d1737123db984a8b2693fa16061"
+  }
+ ],
+ "file_bytes": 925981700,
+ "kind": "ios-simruntime-acquisition",
+ "manifest": {
+  "entries": 857,
+  "name": "manifest.jsonl",
+  "sha256": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",
+  "xz_name": "manifest.jsonl.xz",
+  "xz_sha256": "026893d6dbd621deaf313c705de32299225c44a577c33fa9a89328b5b72dcc79"
+ },
+ "schema": 1,
+ "scope": {
+  "excluded_contents": [],
+  "excluded_note": "directory nodes listed here are exported empty with their recorded mode; their contents were unreadable to the invoking user and are not part of this acquisition",
+  "not_preserved": [
+   "ownership: numeric uid/gid are recorded in the manifest only; the tar carries 0/0 and no names",
+   "extended attributes: names are counted in the manifest trailer, values are not exported",
+   "symlink permission bits: recorded, but Linux symlinks are always 0777",
+   "atime, ctime and birth time"
+  ],
+  "root": "SUBSET: exactly the members listed in closure.json (subset_members) plus four identity files and their ancestor directories; this is not the whole RuntimeRoot",
+  "subset": {
+   "closure": {
+    "host_provided_used": [
+     "/usr/lib/system/libsystem_kernel.dylib",
+     "/usr/lib/system/libsystem_platform.dylib",
+     "/usr/lib/system/libsystem_pthread.dylib"
+    ],
+    "members_by_tier": {
+     "launch-closure-rest": 452,
+     "libsystem-layer": 39
+    },
+    "name": "closure.json",
+    "sha256": "24c9d314d77649bee1e2fb409133d8585df97d1737123db984a8b2693fa16061",
+    "starts": [
+     "/usr/lib/dyld_sim",
+     "/usr/lib/libSystem.B.dylib"
+    ],
+    "tiers": {
+     "launch-closure": {
+      "bytes": 925977456,
+      "definition": "every edge kind, as dyld_sim loads it; the set a launch needs",
+      "images": 491
+     },
+     "libsystem-layer": {
+      "bytes": 8321872,
+      "definition": "start images plus load, reexport, weak and lazy edges, not crossing upward edges; not launchable by itself",
+      "images": 39,
+      "upward_edges_not_followed": [
+       {
+        "from": "/usr/lib/system/libdispatch.dylib",
+        "to": "/usr/lib/libobjc.A.dylib"
+       },
+       {
+        "from": "/usr/lib/system/libsystem_blocks.dylib",
+        "to": "/usr/lib/libobjc.A.dylib"
+       },
+       {
+        "from": "/usr/lib/system/libsystem_featureflags.dylib",
+        "to": "/usr/lib/libobjc.A.dylib"
+       },
+       {
+        "from": "/usr/lib/system/libsystem_trace.dylib",
+        "to": "/usr/lib/libobjc.A.dylib"
+       },
+       {
+        "from": "/usr/lib/system/libxpc.dylib",
+        "to": "/usr/lib/libobjc.A.dylib"
+       }
+      ]
+     }
+    },
+    "tool": {
+     "closure_py_blob": "a1cdabfa6c2dc6dc6d053403196fd9df929561da",
+     "commit": "6f713ea1ad371cf8b00e61683ae4c1860b065db0",
+     "component": "runtime/arm-bootstrap",
+     "dirty": false,
+     "file": "closure.py",
+     "macho_py_blob": "15e2ae1d38512f596de39f98d71f12ee68ee5010"
+    }
+   },
+   "identity_files_first": [
+    "Contents/Info.plist",
+    "Contents/Resources/profile.plist",
+    "Contents/Resources/RuntimeRoot/RestoreVersion.plist",
+    "Contents/Resources/RuntimeRoot/System/Library/CoreServices/SystemVersion.plist"
+   ],
+   "members": 495
+  }
+ },
+ "source": {
+  "bundle_info": {
+   "content": {
+    "BuildMachineOSBuild": "23A344017",
+    "CFBundleDevelopmentRegion": "English",
+    "CFBundleExecutable": "iOS 26.5",
+    "CFBundleIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": "iOS 26.5",
+    "CFBundlePackageType": "BNDL",
+    "CFBundleShortVersionString": "384",
+    "CFBundleSignature": "????",
+    "CFBundleSupportedPlatforms": [
+     "MacOSX"
+    ],
+    "CFBundleVersion": "384",
+    "DTCompiler": "com.apple.compilers.llvm.clang.1_0",
+    "DTPlatformBuild": "23A344",
+    "DTPlatformName": "macosx",
+    "DTPlatformVersion": "14.0",
+    "DTSDKBuild": "23A344",
+    "DTSDKName": "macosx14.0.internal",
+    "DTXcode": "2630",
+    "DTXcodeBuild": "17E6107",
+    "LSMinimumSystemVersion": "10.10",
+    "NSHumanReadableCopyright": "Copyright \u00a9 2013-2025 Apple Inc. All rights reserved."
+   },
+   "path": "Contents/Info.plist",
+   "sha256": "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67"
+  },
+  "bundle_path": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime",
+  "mount": {
+   "device": "/dev/disk6s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  },
+  "restore_version": {
+   "content": {
+    "RestoreBuildGroup": "0",
+    "RestoreLongVersion": "29.999.999.0.0,0",
+    "RestoreVersion": "29.999.999.0.0"
+   },
+   "path": "Contents/Resources/RuntimeRoot/RestoreVersion.plist",
+   "sha256": "@L91725@"
+  },
+  "system_version": {
+   "content": {
+    "BuildID": "EED42C1C-4994-11F1-A5FB-CB58FD640979",
+    "ProductBuildVersion": "23F77",
+    "ProductCopyright": "1983-2026 Apple Inc.",
+    "ProductName": "iPhone OS",
+    "ProductVersion": "26.5",
+    "SystemImageID": "16D37377-2045-413F-A5AE-72724014C70F"
+   },
+   "path": "Contents/Resources/RuntimeRoot/System/Library/CoreServices/SystemVersion.plist",
+   "sha256": "@L215098@"
+  }
+ },
+ "started_utc": "2026-10-29T08:57:18Z",
+ "subset_of": {
+  "acquisition_id": "ios-26.5-23F77-arm64-20261029T084348Z-89e309",
+  "all_match": true,
+  "entries_checked": 857,
+  "hardlink_or_file_type_changes": 0,
+  "manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+  "mismatches": [],
+  "note": "a hardlink in the full archive becomes a regular file here when its primary is outside the subset",
+  "receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231"
+ },
+ "tool": {
+  "argv": [
+   "runtime/arm-inputs/acquire.py",
+   "build",
+   "--bundle",
+   "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime",
+   "--out",
+   "runtime/arm-inputs/.local/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+   "--include-list",
+   "runtime/arm-inputs/.local/closure-20261029T085703Z.json",
+   "--subset-of",
+   "runtime/arm-inputs/.local/ios-26.5-23F77-arm64-20261029T084348Z-89e309",
+   "--xz",
+   "/opt/local/bin/xz",
+   "--threads",
+   "6"
+  ],
+  "commit": "d6c252f4cba2afcbda41f79e080ba8e4f9b65843",
+  "component": "runtime/arm-inputs",
+  "git_blobs": {
+   "acquire.py": "6ef99b46d5ba588ce89b30d153c060c49d012a1c",
+   "verify_extract.py": "1fe22af9b4c4ead957038e7e2e6d544113d7b3a5"
+  },
+  "python": "3.9.6",
+  "xz": {
+   "args": [
+    "-9",
+    "-T6",
+    "-c",
+    "-"
+   ],
+   "path": "/opt/local/bin/xz",
+   "sha256": "26d61cccfa707b3b069d7aff210b242370956774a70d787bd0fc1968088e4c3c",
+   "version": "xz (XZ Utils) 5.8.2"
+  }
+ },
+ "transfer": "published separately; see transfer-*.json next to this receipt"
+}

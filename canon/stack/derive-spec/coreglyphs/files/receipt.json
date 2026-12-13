@@ -1,0 +1,230 @@
+{
+  "kind": "pinned-runtime-additive-bundle-input",
+  "runtime_version": "26.5",
+  "runtime_build": "23F77",
+  "source_full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231",
+  "source_full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+  "canonical_path": "System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle",
+  "entries": [
+    {
+      "gid": 0,
+      "mode": 16877,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 15,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle",
+      "type": "dir",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/Assets.car",
+      "sha256": "@L605484@",
+      "size": 151235144,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/Info.plist",
+      "sha256": "@L605485@",
+      "size": 963,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 16877,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 7,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/_CodeSignature",
+      "type": "dir",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/_CodeSignature/CodeDirectory",
+      "sha256": "@L605487@",
+      "size": 149,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 275,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/_CodeSignature/CodeRequirements",
+      "sha256": "@L92921@",
+      "size": 12,
+      "target": "Contents/Resources/RuntimeRoot/System/Cryptexes/App/System/Library/PreferencesSyncBundles/SafariWatchPreferenceSyncServer.bundle/_CodeSignature/CodeRequirements",
+      "type": "hardlink",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/_CodeSignature/CodeRequirements-1",
+      "sha256": "@L605489@",
+      "size": 197,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/_CodeSignature/CodeResources",
+      "sha256": "@L605490@",
+      "size": 5042,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 279,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/_CodeSignature/CodeSignature",
+      "sha256": "@L6555@",
+      "size": 0,
+      "target": "Contents/Resources/RuntimeRoot/System/Cryptexes/App/System/Library/PreferencesSyncBundles/SafariWatchPreferenceSyncServer.bundle/_CodeSignature/CodeSignature",
+      "type": "hardlink",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/categories.plist",
+      "sha256": "@L605492@",
+      "size": 1150,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/legacy_flippable.plist",
+      "sha256": "@L605493@",
+      "size": 2200,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/name_aliases.strings",
+      "sha256": "@L605494@",
+      "size": 62275,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/name_availability.plist",
+      "sha256": "@L605495@",
+      "size": 305581,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/nofill_to_fill.strings",
+      "sha256": "@L605496@",
+      "size": 167849,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/semantic_to_descriptive_name.strings",
+      "sha256": "@L605497@",
+      "size": 413,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/symbol_categories.plist",
+      "sha256": "@L605498@",
+      "size": 322759,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/symbol_order.plist",
+      "sha256": "@L605499@",
+      "size": 256543,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/symbol_restrictions.strings",
+      "sha256": "@L605500@",
+      "size": 35516,
+      "type": "file",
+      "uid": 0
+    },
+    {
+      "gid": 0,
+      "mode": 33188,
+      "mtime_ns": 1778107543000000000,
+      "nlink": 1,
+      "path": "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/symbol_search.plist",
+      "sha256": "@L605501@",
+      "size": 141884,
+      "type": "file",
+      "uid": 0
+    }
+  ],
+  "alias": {
+    "gid": 0,
+    "mode": 41453,
+    "mtime_ns": 1778107543000000000,
+    "nlink": 1,
+    "path": "Contents/Resources/RuntimeRoot/System/Library/CoreServices/CoreGlyphs.bundle",
+    "target": "../PrivateFrameworks/SFSymbols.framework//CoreGlyphs.bundle",
+    "type": "symlink",
+    "uid": 0
+  },
+  "source": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle",
+  "materialized_hardlinks": "copied as regular files with original bytes; original role retained in entries",
+  "scope": "Genuine public symbol resources only; no Apple image or executable changed, no rendering/input acceptance credit."
+}

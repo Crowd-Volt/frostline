@@ -67,7 +67,7 @@ func TestRemoveTakesTheAppItsRecordsAndAnEmptiedOwnerFolder(t *testing.T) {
 	if _, found, _ := s.Book.AppRecord(t.Context(), "alice/Other"); !found {
 		t.Fatal("another app's record went with it")
 	}
-	if left := names(t, apps); len(left) != 0 {
+	if left := names(t, apps); len(left) != 1 || left[0] != ".app-install.lock" {
 		t.Fatalf("the registry holds %v: no moved tree may be left", left)
 	}
 	// the owner's last app takes its folder
@@ -90,7 +90,7 @@ func TestASharedAppsRecordsGoWithIt(t *testing.T) {
 	s := testStore(t)
 	rel := fileApp(t, s, "root", &ports.AppPlan{Shared: true, AddedBy: "root", Sig: "tree:abc"})
 	apps := filepath.Join(s.State, "apps")
-	if len(names(t, apps)) != 1 { // the app: the records are rows
+	if len(names(t, apps)) != 2 { // lock and app: the records are rows
 		t.Fatalf("filed %v", names(t, apps))
 	}
 	if rec, found, err := s.Book.AppRecord(t.Context(), "Demo"); err != nil || !found || rec.AddedBy == nil || *rec.AddedBy != "root" || rec.Source == nil {
@@ -99,7 +99,7 @@ func TestASharedAppsRecordsGoWithIt(t *testing.T) {
 	if _, err := s.Remove(picks(rel)); err != nil {
 		t.Fatal(err)
 	}
-	if left := names(t, apps); len(left) != 0 {
+	if left := names(t, apps); len(left) != 1 {
 		t.Fatalf("the registry holds %v", left)
 	}
 	if _, found, _ := s.Book.AppRecord(t.Context(), "Demo"); found {
@@ -231,7 +231,7 @@ func TestAnAddOfTheSameNameWaitsAndIsNotHalfRemoved(t *testing.T) {
 	if rec, found, rerr := s.Book.AppRecord(t.Context(), "alice/Demo"); rerr != nil || !found || !strings.Contains(string(rec.Source), "tree:new") {
 		t.Fatalf("the new app's source record is %q, %v", rec.Source, rerr)
 	}
-	if left := names(t, filepath.Join(s.State, "apps")); len(left) != 1 {
+	if left := names(t, filepath.Join(s.State, "apps")); len(left) != 2 {
 		t.Fatalf("the registry holds %v", left)
 	}
 }
