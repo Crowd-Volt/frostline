@@ -393,6 +393,9 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
     text = json.dumps(stored['record']).replace(build_prefix + '/', str(prefix) + '/')
     record = dict(json.loads(text), view_generation={'key': view_key, 'home': str(home), 'mount': info['mount'],
                                                    'identity': stored['identity'], 'entries': stored['entries']})
+    tui = getattr(resource_view, 'textinputui', None)
+    if tui is not None and 'textinputui_bundle' in record:   # its copies' ctime as mounted: a publish moved it after the build
+        record['textinputui_bundle'] = tui.launched(record['textinputui_bundle'])
     info['state'] = info['state'] or 'reused'
     info['seconds'] = round(time.monotonic() - t0, 3)
     info['background'] = _background_check(home, stored['identity'], tree_identity, revoke, read_only=read_only)

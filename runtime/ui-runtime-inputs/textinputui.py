@@ -221,6 +221,16 @@ def install(prepared, destination):
     return after(record)
 
 
+def launched(record):
+    """The record a launch's end check compares with: each copy's ctime as the mounted view shows it when the launch starts,
+    everything else as installed. The store's publish (frostline_store.py) makes a built view root's after these copies were
+    recorded, which changes every node's ctime once and before any launch mounts it; within a launch no change is allowed."""
+    copies = [dict(c, installed=dict(c['installed'], identity=dict(c['installed']['identity'],
+                                                                   ctime_ns=os.lstat(c['destination']).st_ctime_ns)))
+              for c in record['copies']]
+    return dict(record, copies=copies)
+
+
 def after(record):
     source = record['input']
     assert prepare(source['directory'], source['receipt_sha256'], record['base']['base']) == {

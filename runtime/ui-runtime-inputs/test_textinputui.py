@@ -213,6 +213,52 @@ class TextInputUITests(unittest.TestCase):
                 if case == 'source-bytes':
                     write(source, b'SYNTHETIC TEXTINPUTUI Info.plist')
 
+    def test_a_published_view_ends_its_launch_unchanged_and_a_change_within_the_launch_still_refuses(self):
+        # The store's publish makes a built view root's after it was recorded (every node's ctime changes) and an idmapped
+        # read-only bind mounts it into later launches: the end check takes the copies' ctime from the launch's mount.
+        spec = importlib.util.spec_from_file_location('tui_view_cache', Path(T.__file__).with_name('view_cache.py'))
+        VC = importlib.util.module_from_spec(spec); spec.loader.exec_module(VC)
+        state, ns = self.work / 'state', self.work / 'ns'
+        state.mkdir(); ns.mkdir()
+        mounts = []
+
+        def mount(view, target, channel=None):   # the bind, as a link: the record's paths then name the stored view
+            os.rmdir(target); os.symlink(view, target); mounts.append(target)
+            return {}
+        args = dict(directory=self.fixture.font, digest=self.fixture.font_digest, runtime_root=self.base,
+                    textinputui_directory=self.directory, textinputui_digest=self.digest)
+
+        def launch(read_only):
+            prefix = ns / ('dn-%08x' % len(mounts)) / 'p'
+            prefix.mkdir(parents=True)
+            record, info = VC.install(resource_view, args, prefix, state, 'k' * 64, {'kind': 'test'}, lambda root: ('t', 0),
+                                      reuse=False, read_only=read_only)
+            home = Path(record['view_generation']['home']) / 'runtime-resources'   # what the bind shows, without the link
+            text = json.dumps(record['textinputui_bundle']).replace(str(prefix / 'runtime-resources'), str(home))
+            return info, json.loads(text), home / T.FRAMEWORK
+        with patch.object(VC, '_mount', mount), patch.object(VC, '_background_check', lambda *a, **k: {}):
+            info, tui, root = launch(False)
+            self.assertEqual(info['state'], 'built')
+            self.assertEqual(T.after(tui), tui)
+            nodes = [root, *sorted(root.rglob('*'))]
+            before = {n: n.lstat() for n in nodes}
+            for n in nodes:   # the publish: ctime only (the test cannot chown; the idmap shows the account's ids again)
+                os.utime(n, ns=(before[n].st_atime_ns, before[n].st_mtime_ns), follow_symlinks=False)
+            self.assertEqual(sum(n.lstat().st_ctime_ns != before[n].st_ctime_ns for n in nodes), 240)
+            with self.assertRaisesRegex(AssertionError, 'installed identity/hash changed'):
+                T.after(tui)   # the build-time record, as every launch of a published view compared before
+            info, tui, root = launch(True)
+            self.assertEqual(info['state'], 'reused')
+            self.assertEqual(T.after(tui), tui)
+            target = root / 'Info.plist'   # within the launch: a ctime-only change, then bytes with size and mtime put back
+            os.utime(target, ns=(before[target].st_atime_ns, before[target].st_mtime_ns))
+            with self.assertRaisesRegex(AssertionError, 'installed identity/hash changed'):
+                T.after(tui)
+            target.chmod(0o644); target.write_bytes(b'x' * before[target].st_size); target.chmod(0o444)
+            os.utime(target, ns=(before[target].st_atime_ns, before[target].st_mtime_ns))
+            with self.assertRaises(AssertionError):
+                T.after(tui)
+
     def test_pairs_and_shared_icu_refuse_before_view_creation(self):
         for kwargs in (dict(textinputui_directory=self.directory), dict(textinputui_digest=self.digest),
                        dict(textinputui_directory=self.directory, textinputui_digest=self.digest, icu_shared=True)):
