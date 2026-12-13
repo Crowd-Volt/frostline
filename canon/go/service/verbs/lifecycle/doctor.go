@@ -41,6 +41,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addLeftover(ctx, res)
 	h.addUnused(ctx, res, c.Output != wire.OutputJSON)
 	h.addBackground(ctx, res)
+	h.addPool(res, c.Env)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
 
@@ -128,6 +129,31 @@ func (h *Doctor) addBackground(ctx context.Context, res map[string]any) {
 	}
 	checks, _ := res["checks"].([]any)
 	res["checks"] = append(checks, row)
+}
+
+// addPool shows the warm pool's decision the caller's next down would make (the same Go poolConfig, with this call's
+// FROSTLINE_WARM_POOL), and `from`, the source that won: root's /etc/frostline/pool/warm-pool, the caller's bound or the default. A
+// policy that is there but cannot be used is a warning, with the reason; off is no fault.
+func (h *Doctor) addPool(res map[string]any, env map[string]string) {
+	if h.Pool == nil {
+		return
+	}
+	d := h.Pool(env)
+	row := map[string]any{"name": "warm pool", "status": "ok", "fix": nil}
+	switch {
+	case d.Error != "":
+		row["status"], row["saw"], row["fix"] = "warn", "off: "+d.Error, "fix /etc/frostline/pool/warm-pool (N [IDLE_MIN], 0 = off)"
+	case d.Size == 0:
+		row["saw"] = "off (from " + d.From + ")"
+	default:
+		row["saw"] = fmt.Sprintf("%d standby(s), %g min idle (from %s)", d.Size, d.IdleMin, d.From)
+	}
+	res["warm_pool"] = d
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, row)
+	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
 }
 
 func intField(m map[string]any, key string) int {

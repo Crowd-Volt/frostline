@@ -124,6 +124,81 @@ func TestDoctorNamesTheBackgroundWork(t *testing.T) {
 	}
 }
 
+// root 12-13 F6: doctor shows the warm pool's decision the caller's next down would make, with its source, without a down: the
+// same decider (Reads.Pool is hostfacts Stopper.PoolDecision) on this call's environment. An unusable policy is a warning.
+func TestDoctorShowsThePoolDecisionAndItsSource(t *testing.T) {
+	for name, c := range map[string]struct {
+		saw, status string
+		cfg         lifecycle.PoolDecision
+	}{
+		"on":       {cfg: lifecycle.PoolDecision{Size: 1, IdleMin: 10, From: "/etc/frostline/pool/warm-pool"}, saw: "1 standby(s), 10 min idle (from /etc/frostline/pool/warm-pool)", status: "ok"},
+		"off":      {cfg: lifecycle.PoolDecision{IdleMin: 10, From: "FROSTLINE_WARM_POOL"}, saw: "off (from FROSTLINE_WARM_POOL)", status: "ok"},
+		"unusable": {cfg: lifecycle.PoolDecision{IdleMin: 10, From: "/etc/frostline/pool/warm-pool", Error: "unusable 'x'"}, saw: "off: unusable 'x'", status: "warn"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+			reads := psReads(t, nil)
+			reads.State, reads.Procs = rec, nil
+			var asked map[string]string
+			reads.Pool = func(env map[string]string) lifecycle.PoolDecision { asked = env; return c.cfg }
+			var out statusOut
+			call := memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)
+			call.Env = map[string]string{"FROSTLINE_WARM_POOL": "0"}
+			if _, err := (&Doctor{Reads: reads}).Handle(t.Context(), call); err != nil {
+				t.Fatal(err)
+			}
+			obj := jsonOut(t, &out)
+			if asked["FROSTLINE_WARM_POOL"] != "0" {
+				t.Errorf("the decider was not given the call's environment: %v", asked)
+			}
+			pool, _ := obj["warm_pool"].(map[string]any)
+			if pool["from"] != c.cfg.From || obj["status"] != c.status {
+				t.Fatalf("%v", obj)
+			}
+			var row map[string]any
+			checks, _ := obj["checks"].([]any)
+			for _, check := range checks {
+				if r, _ := check.(map[string]any); r["name"] == "warm pool" {
+					row = r
+				}
+			}
+			if row == nil || row["saw"] != c.saw || row["status"] != c.status {
+				t.Fatalf("row %v in %v", row, obj["checks"])
+			}
+		})
+	}
+}
+
+// poolStopper is a stop tail with the warm pool's decider (hostfacts Stopper.PoolDecision).
+type poolStopper struct {
+	ports.Stopper
+	d lifecycle.PoolDecision
+}
+
+func (p poolStopper) PoolDecision(map[string]string) lifecycle.PoolDecision { return p.d }
+
+// The family's doctor asks the down's own stop tail for the decision: one decider, wired once.
+func TestTheFamilysDoctorAsksTheStopTailsDecider(t *testing.T) {
+	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+	d := lifecycle.PoolDecision{Size: 2, IdleMin: 5, From: "/etc/frostline/pool/warm-pool"}
+	fam := (&Deps{Reads: &Reads{}, Store: &fakeStore{}, Down: &Down{Stopper: poolStopper{d: d}}, Lent: &service.Lent{},
+		Host: &RuntimeReads{State: rec}, Record: &Record{}}).Family()
+	for _, v := range fam.Verbs {
+		if v.Name != "doctor" {
+			continue
+		}
+		var out statusOut
+		if _, err := v.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+			t.Fatal(err)
+		}
+		if pool, _ := jsonOut(t, &out)["warm_pool"].(map[string]any); pool["size"] != 2.0 || pool["from"] != d.From {
+			t.Fatalf("%v", jsonOut(t, &out))
+		}
+		return
+	}
+	t.Fatal("no doctor verb")
+}
+
 // doctor carries ps's leftover processes as a host check (SURFACE-V2 2b, 2d): a warning row, and the fields ps had.
 func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}

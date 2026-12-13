@@ -26,7 +26,8 @@ no_new_privs and execs. The account's own code never runs with a capability.
 
 The account's namespace (kept alive by an idle root-owned `sleep` that lives in it, `frostline-ns-holder`, with no capability) holds what the runtime's
 installed layout assumes: /var/lib/frostline is the account's real state folder, the kit and the shared store's folders are
-read-only mounts, /etc/frostline is a read-only tmpfs of root's files ending in `userns.json` (the record of what is trusted).
+read-only mounts, /etc/frostline is a read-only tmpfs of root's files ending in `userns.json` (the record of what is trusted), with
+one live folder in it: root's /etc/frostline/pool (the warm pool's policy), bound read-only, so a running core reads a change at once.
 """
 
 import ctypes
@@ -132,8 +133,12 @@ ADMIN_FILES = (
     "frame-step",
     "ksm",
     "ksm-team",
-    "warm-pool",
 )  # root's settings, copied (when root-owned and 0644-or-tighter) into the namespace
+# root's live settings folder (the warm pool's policy, Go hostfacts.WarmPoolFile): made root's 0755 when missing and bound
+# read-only into the namespace, never copied, so an admin's change reaches a running core at its next down (a copy is taken only at a
+# build, and a build waits for every device to end, a standby among them). Its readers judge the folder and the file by what they see,
+# which is the host's own owner and mode: one that is not root's or is writable by others turns the pool off and says why.
+POOL_DIR = ETC + "/pool"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FIXED = ("cache/runtimes", "derived")
 STORE_FILES = ("machine.json",)
@@ -406,6 +411,78 @@ def admin_files() -> dict[str, str]:
     return out
 
 
+def open_pool_dir() -> int:
+    """An O_PATH descriptor of the host's POOL_DIR (made root's 0755 when missing), under the root-checked ETC: a folder, never a link."""
+    check_root_path(ETC)
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(POOL_DIR)
+        os.chmod(
+            POOL_DIR, 0o755
+        )  # its own folder only, whatever the umask (one already there is the admin's: left as it is)
+    try:
+        fd = os.open(
+            POOL_DIR, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+    except OSError as e:
+        raise Refused(f"{POOL_DIR} is not a folder ({e.strerror})", "install") from None
+    return fd
+
+
+def pool_id() -> list[int] | None:
+    """The host's POOL_DIR as a bind sees it (device and inode), None when it is not there: a bind follows the inode, so a
+    namespace whose record names another one shows a folder the admin replaced (or none: an older service made it)."""
+    try:
+        st = os.lstat(POOL_DIR)
+    except OSError:
+        return None
+    return [st.st_dev, st.st_ino]
+
+
+def bind_pool_dir(fd: int) -> None:
+    """The host's POOL_DIR (fd, open_pool_dir) bound at the new ETC's POOL_DIR: read-only, nosuid, nodev, noexec, private, nothing
+    under it."""
+    try:
+        mount(f"/proc/self/fd/{fd}", POOL_DIR, None, MS_BIND)
+        mount(
+            None,
+            POOL_DIR,
+            None,
+            MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+        )
+        # private (this mount only): the namespace's / is a slave of the host's, so the bind would otherwise take mounts made
+        # under the host's folder after it was made (lab 8: shared:348 master:1)
+        mount(None, POOL_DIR, None, MS_PRIVATE)
+    finally:
+        os.close(fd)
+
+
+def make_etc(files: dict[str, str]) -> None:
+    """In the new namespace, the namespace's ETC: root's files in a tmpfs made read-only for good (nothing that runs in the
+    namespace holds CAP_SYS_ADMIN), and the host's POOL_DIR bound read-only in it (opened here, in this namespace: a bind's source
+    must be a mount of it, and before the tmpfs hides the host's folder)."""
+    pool = open_pool_dir()
+    mount(
+        "frostline-etc",
+        ETC,
+        "tmpfs",
+        MS_NOSUID | MS_NODEV | MS_NOEXEC,
+        "size=1m,mode=0755",
+    )
+    for fname, text in files.items():
+        p = os.path.join(ETC, fname)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o644)
+    os.mkdir(POOL_DIR, 0o755)
+    mount(
+        None,
+        ETC,
+        None,
+        MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+    )
+    bind_pool_dir(pool)
+
+
 def settings_digest(admin: dict[str, str]) -> str:
     """What a namespace's copies of root's settings were: a live one whose digest differs is built again at the next core start."""
     return hashlib.sha256(json.dumps(admin, sort_keys=True).encode()).hexdigest()
@@ -439,6 +516,7 @@ def ns_record(
             admin
         ),  # of the root settings files copied in (the ones this namespace was built with)
         "team": ARB.is_team_box(),  # the namespace hides /etc/frostline/team.json: this is how the runtime inside it tells a team box
+        "pool": pool_id(),  # the folder bound (make_etc): another one on the host is taken at the next core start
         "pid": 0,
     }
 
@@ -821,14 +899,6 @@ def build_namespace(
     record = ns_record(
         uid, gid, state, kit, trusted, [rel for rel, _ in parts], root, admin
     )
-    # /etc/frostline: root's files in a tmpfs made read-only for good (nothing that runs in the namespace holds CAP_SYS_ADMIN)
-    mount(
-        "frostline-etc",
-        ETC,
-        "tmpfs",
-        MS_NOSUID | MS_NODEV | MS_NOEXEC,
-        "size=1m,mode=0755",
-    )
     files = {
         "state": STATE_TARGET + "\n",
         "home": kit + "\n",
@@ -837,17 +907,7 @@ def build_namespace(
     }
     files.update(admin)
     files["userns.json"] = json.dumps(record, sort_keys=True) + "\n"
-    for fname, text in files.items():
-        p = os.path.join(ETC, fname)
-        with open(p, "w") as f:
-            f.write(text)
-        os.chmod(p, 0o644)
-    mount(
-        None,
-        ETC,
-        None,
-        MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
-    )
+    make_etc(files)
     # the binds, with the account's own file rights (a path it cannot reach is not mounted for it) and the one capability they need
     become(uid, gid, name, groups=True, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
     sfd = os.open(state, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -970,6 +1030,7 @@ def ensure_ns(
         current = (
             live
             and rec.get("kit") == KIT
+            and rec.get("pool") == pool_id()
             and rec.get("name") == name
             and same_state
             and (

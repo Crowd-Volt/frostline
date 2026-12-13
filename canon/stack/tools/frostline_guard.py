@@ -369,19 +369,6 @@ def return_channel(pair: tuple[socket.socket, socket.socket] | None, pid: int, i
         core.close()
 
 
-def request_refill(device: str, token: str) -> bool:
-    """ask the core, on this step's return socket, to run DEVICE's warm-pool refill TOKEN as its own step once this step
-    has ended (pyruntime refillArgv reads it); False when this step has none to ask on (it is not the core's)"""
-    if not _RETURN:
-        return False
-    import json
-    try:
-        _RETURN[0].send(json.dumps({'refill': token, 'device': device}, separators=(',', ':')).encode())
-    except OSError:
-        return False
-    return True
-
-
 def _adopt_return() -> None:
     value = os.environ.pop(RETURN_ENV, None)
     if value is None:

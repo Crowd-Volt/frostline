@@ -159,7 +159,7 @@ func TestReadReturnsBindsOnlyWellFormedRecords(t *testing.T) {
 	d, dSup := pair(t, syscall.SOCK_STREAM)
 	send(`{"pid":49,"ino":50}`, d) // not a channel
 	_ = syscall.Close(stepEnd)
-	if got := r.ReadReturns(coreEnd, nil); got != 1 || r.Len() != 1 {
+	if got := r.ReadReturns(coreEnd); got != 1 || r.Len() != 1 {
 		t.Fatalf("bound %d (held %d), want 1", got, r.Len())
 	}
 	for i, peer := range []int{aSup, bSup, cSup, dSup} {

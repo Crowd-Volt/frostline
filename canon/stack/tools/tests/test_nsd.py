@@ -4,6 +4,7 @@ test (trust rules, the wire format, who may ask for what, what a spawn request m
 Run: python3 -m unittest canon/stack/tools/tests/test_nsd.py"""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -1083,6 +1084,7 @@ class OneNamespaceAnAccount(unittest.TestCase):
         with scratch_dir() as d:
             current = {
                 "kit": N.KIT,
+                "pool": N.pool_id(),
                 "name": "someone",
                 "state_arg": self.OWN,
                 "net": 0,
@@ -1126,6 +1128,74 @@ class OneNamespaceAnAccount(unittest.TestCase):
         ):  # the record a build writes carries the digest of the files it copied (without it every core start builds again)
             made = N.ns_record(1000, 1000, "/s", N.KIT, [], [], None, {"run": "off\n"})
         self.assertEqual(made["settings"], N.settings_digest({"run": "off\n"}))
+
+    def test_an_update_or_a_replaced_pool_folder_makes_a_new_namespace_at_the_next_core_start(
+        self,
+    ) -> None:
+        """root 12-13 F1/F2: a bind follows the inode. `frostline update` restarts nsd on the new kit (userns-setup.sh) and then the
+        core (install.sh install_user_units); the core's start finds a namespace of another kit path, made by the old service with
+        no pool folder, and makes a new one. A pool folder the admin replaced on the host is not the one bound: the next start of
+        the core makes a new one too. Both even while devices run; a call that is not the core's start leaves the running core's."""
+        with scratch_dir() as d:
+            pool = os.path.join(d, "pool")
+            os.mkdir(pool)
+            old = {
+                "kit": "/old/kit",  # an older kit: its service bound no pool folder, so its record has no `pool`
+                "name": "someone",
+                "state_arg": self.OWN,
+                "net": 0,
+                "team": False,
+                "settings": N.settings_digest({}),
+            }
+            record = Path(d, "record.json")
+            record.write_text(json.dumps(old))
+            with (
+                mock.patch.object(N, "POOL_DIR", pool),
+                mock.patch.object(N, "account_dir", return_value=d),
+                mock.patch.object(N, "make_account_dir"),
+                mock.patch.object(N, "ns_alive", return_value=True),
+                mock.patch.object(N, "holder_of", return_value=4242),
+                mock.patch.object(N, "refresh_ns"),
+                mock.patch.object(N, "core_runs", return_value=True),
+                mock.patch.object(N, "admin_files", return_value={}),
+                mock.patch.object(N.ARB, "net_of", return_value=0),
+                mock.patch.object(N.ARB, "is_team_box", return_value=False),
+                mock.patch.object(
+                    N.ARB, "holds_any", return_value=True
+                ),  # a standby runs in it
+                mock.patch.object(N, "_build_and_bind", return_value={}) as build,
+                mock.patch.object(N, "end_holder") as end,
+            ):
+                N.ensure_ns(1000, 1000, "someone", self.OWN)
+                self.assertEqual(
+                    (build.call_count, end.call_count), (0, 0)
+                )  # not the core's start: its core stays in it
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual((build.call_count, end.call_count), (1, 1))
+                made = dict(old, kit=N.KIT, pool=N.pool_id())
+                record.write_text(json.dumps(made))
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual(
+                    build.call_count, 1
+                )  # the folder bound is the host's: it stays
+                bound = os.open(
+                    pool, os.O_RDONLY | os.O_DIRECTORY
+                )  # as the bind holds it
+                self.addCleanup(os.close, bound)
+                os.rmdir(pool)
+                os.mkdir(pool)  # the admin's rm -r and mkdir
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual((build.call_count, end.call_count), (2, 2))
+            with (
+                mock.patch.object(N, "POOL_DIR", pool),
+                mock.patch.object(N.ARB, "net_of", return_value=0),
+                mock.patch.object(N.ARB, "is_team_box", return_value=False),
+            ):
+                self.assertEqual(
+                    N.ns_record(1000, 1000, "/s", N.KIT, [], [], None, {})["pool"],
+                    N.pool_id(),
+                )
+                self.assertIsNotNone(N.pool_id())
 
     def test_a_settings_file_that_is_not_text_reaches_the_namespace(self) -> None:
         """a root file that is not UTF-8 must not stop every core start (it raised ValueError), nor be dropped: a `run` file the
@@ -1893,13 +1963,191 @@ class FactsConnection(unittest.TestCase):
         self.assertEqual(self.ended(conn, worker), 0)
 
 
-class AdminSettings(unittest.TestCase):
-    def test_the_warm_pool_policy_reaches_the_account_namespace(self) -> None:
-        # the runtime reads root's pool policy inside the namespace, whose /etc/frostline holds only what nsd copies
-        import frostline_warm_pool as W
+def _in_own_namespace(body: Callable[[], object]) -> object:
+    """body's answer, run in a forked child that holds a user and mount namespace of its own (its uid is 0 there), or SkipTest
+    when this kernel gives none to an unprivileged process."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        out: object
+        try:
+            uid, gid = os.getuid(), os.getgid()
+            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
+            Path("/proc/self/setgroups").write_text("deny")
+            Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
+            Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
+            N.mount("none", "/", None, N.MS_REC | N.MS_PRIVATE)
+        except OSError as e:
+            out = {"skip": str(e)}
+        else:
+            try:
+                out = {"ok": body()}
+            except BaseException as e:  # noqa: BLE001
+                out = {"error": repr(e)}
+        os.write(w, json.dumps(out).encode())
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r) as f:
+        got = json.loads(f.read() or '{"error": "no answer"}')
+    os.waitpid(pid, 0)
+    if "skip" in got:
+        raise unittest.SkipTest(f"no user namespace here: {got['skip']}")
+    if "error" in got:
+        raise AssertionError(got["error"])
+    return got["ok"]
 
-        self.assertEqual(W.WARM_POOL_FILE.parent, Path(N.ETC))
-        self.assertIn(W.WARM_POOL_FILE.name, N.ADMIN_FILES)
+
+class PoolPolicyFolder(unittest.TestCase):
+    """root 12-13: the warm pool's policy reaches the core's namespace live. nsd binds root's one policy folder read-only into the
+    namespace's /etc/frostline (never a copy, which a build takes only once every device has ended, a standby among them), so a
+    file written, replaced or removed after the core started is what the core reads at its next down."""
+
+    def test_the_policy_folder_is_the_one_the_core_reads(self) -> None:
+        go = (TOOLS.parents[1] / "go/adapters/hostfacts/stoptail_linux.go").read_text()
+        self.assertIn(f'WarmPoolFile     = "{N.POOL_DIR}/warm-pool"', go)
+        self.assertNotIn("warm-pool", N.ADMIN_FILES)  # one way: bound, not copied
+
+    def view(self, host_has: str | None) -> dict[str, object]:
+        """make_etc in a namespace of its own, on a scratch ETC: what the view shows before and after the host's file changes"""
+        with scratch_dir() as d:
+            etc = os.path.join(d, "etc")
+            os.mkdir(etc)
+            if host_has is not None:
+                os.mkdir(os.path.join(etc, "pool"), 0o755)
+                Path(etc, "pool", "warm-pool").write_text(host_has)
+
+            def body() -> dict[str, object]:
+                host = os.open(
+                    etc, os.O_RDONLY | os.O_DIRECTORY
+                )  # the host's folder, kept before the tmpfs hides it
+                N.make_etc({"state": "/var/lib/frostline\n"})
+                pool = os.path.join(etc, "pool")
+                seen: dict[str, object] = {
+                    "etc": sorted(os.listdir(etc)),
+                    "pool": sorted(os.listdir(pool)),
+                    "text": Path(pool, "warm-pool").read_text()
+                    if os.listdir(pool)
+                    else None,
+                }
+                hostpool = os.open("pool", os.O_RDONLY | os.O_DIRECTORY, dir_fd=host)
+                tmp = os.open(
+                    "warm-pool.new", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=hostpool
+                )
+                os.write(tmp, b"2 5\n")
+                os.close(tmp)
+                os.rename(
+                    "warm-pool.new",
+                    "warm-pool",
+                    src_dir_fd=hostpool,
+                    dst_dir_fd=hostpool,
+                )  # an editor's replace
+                seen["after"] = Path(pool, "warm-pool").read_text()
+                os.unlink("warm-pool", dir_fd=hostpool)
+                seen["removed"] = sorted(os.listdir(pool))
+                try:
+                    Path(pool, "x").write_text("0")
+                    seen["writable"] = True
+                except OSError as e:
+                    seen["writable"] = e.errno
+                return seen
+
+            with (
+                mock.patch.object(N, "ETC", etc),
+                mock.patch.object(N, "POOL_DIR", os.path.join(etc, "pool")),
+                mock.patch.object(N, "check_root_path"),
+            ):
+                got = _in_own_namespace(body)
+            self.assertTrue(
+                os.path.isdir(os.path.join(etc, "pool"))
+            )  # made on the host when missing
+        assert isinstance(got, dict)
+        return got
+
+    def test_the_view_holds_the_hosts_policy_and_follows_its_changes(self) -> None:
+        got = self.view("0\n")
+        self.assertEqual(
+            (got["etc"], got["pool"], got["text"]),
+            (["pool", "state"], ["warm-pool"], "0\n"),
+        )
+        self.assertEqual((got["after"], got["removed"]), ("2 5\n", []))
+        self.assertEqual(got["writable"], errno.EROFS)
+
+    def test_a_host_with_no_policy_shows_none_and_a_later_one_appears(self) -> None:
+        got = self.view(None)
+        self.assertEqual((got["pool"], got["text"]), ([], None))
+        self.assertEqual(got["after"], "2 5\n")  # written after the namespace was built
+        self.assertEqual(got["writable"], errno.EROFS)
+
+    def scratch_etc(self, d: str) -> contextlib.ExitStack:
+        stack = contextlib.ExitStack()
+        etc = os.path.join(d, "etc")
+        os.makedirs(etc, exist_ok=True)
+        stack.enter_context(mock.patch.object(N, "ETC", etc))
+        stack.enter_context(mock.patch.object(N, "POOL_DIR", os.path.join(etc, "pool")))
+        stack.enter_context(mock.patch.object(N, "check_root_path"))
+        return stack
+
+    def test_a_link_at_the_folder_is_refused(self) -> None:
+        # O_NOFOLLOW: a link at /etc/frostline/pool is never followed into the folder it names
+        with scratch_dir() as d, self.scratch_etc(d):
+            os.mkdir(os.path.join(d, "elsewhere"))
+            Path(d, "elsewhere", "warm-pool").write_text("9\n")
+            os.symlink(os.path.join(d, "elsewhere"), N.POOL_DIR)
+
+            def body() -> str:
+                try:
+                    N.make_etc({})
+                except N.Refused as e:
+                    return "refused: " + str(e)
+                return "made: " + ",".join(os.listdir(N.POOL_DIR))
+
+            got = _in_own_namespace(body)
+        self.assertTrue(
+            str(got).startswith("refused: ") and "not a folder" in str(got), got
+        )
+
+    def test_a_mount_under_the_hosts_folder_is_not_carried(self) -> None:
+        # the bind is of the folder alone (no MS_REC): a mount someone made under the host's folder is not in the view
+        with scratch_dir() as d, self.scratch_etc(d):
+            os.makedirs(os.path.join(N.POOL_DIR, "sub"))
+
+            def body() -> object:
+                N.mount("none", os.path.join(N.POOL_DIR, "sub"), "tmpfs", 0, "size=16k")
+                Path(N.POOL_DIR, "sub", "warm-pool").write_text("16\n")
+                N.make_etc({})
+                return sorted(os.listdir(os.path.join(N.POOL_DIR, "sub")))
+
+            self.assertEqual(_in_own_namespace(body), [])
+
+    def test_the_bind_is_private_under_a_shared_parent(self) -> None:
+        # the bind takes no propagation from the namespace's / (a slave of the host's): a later mount under the host's folder
+        # never reaches the view
+        with scratch_dir() as d, self.scratch_etc(d):
+
+            def body() -> object:
+                N.mount(d, d, None, N.MS_BIND)
+                N.mount(None, d, None, N.MS_SHARED)
+                N.make_etc({})
+                for line in Path("/proc/self/mountinfo").read_text().splitlines():
+                    f = line.split(" ")
+                    if f[4] == N.POOL_DIR:
+                        return f[6 : f.index("-")]
+                return "no bind"
+
+            self.assertEqual(_in_own_namespace(body), [])
+
+    def test_its_own_folder_is_0755_whatever_the_umask_and_one_already_there_is_kept(
+        self,
+    ) -> None:
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        with scratch_dir() as d, self.scratch_etc(d):
+            os.close(N.open_pool_dir())
+            self.assertEqual(os.stat(N.POOL_DIR).st_mode & 0o7777, 0o755)
+            os.chmod(N.POOL_DIR, 0o700)  # the admin's choice
+            os.close(N.open_pool_dir())
+            self.assertEqual(os.stat(N.POOL_DIR).st_mode & 0o7777, 0o700)
 
 
 class AccountCgroups(unittest.TestCase):

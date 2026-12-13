@@ -3220,8 +3220,6 @@ def cpu_blocks(host, n):
 
 DEVICE_RAM_GB = 1.5   # lab 4 L4-0245: MEASURED t81 ~1.0-1.1 GB per idle Settings device; 1.5 leaves room for a heavier app (INFERRED)
 RAM_RESERVE_GB = 1.0
-# the warm pool's default needs this MemTotal (root 12-13, INFERRED until a lab measures it): a standby takes 1.1 GB, an 8 GiB box
-WARM_POOL_MIN_MEM_GB = 12.0   # (MemTotal ~7.7) fits 3 devices, where it is a third of one: off; a 16 GiB box (~15.6) fits 9: on
 UNCACHED_DEVICE_RAM_GB = 2.5   # BUG-cache-build-under-load, MEASURED lab 10 (Wikipedia): 2.27-2.31 GB a device uncached, 0.59-0.63 cached
 CACHED_BOOT_RAM_GB = 0.75      # what a cached device still starting reserves (0.59-0.63 GB measured; DEVICE_RAM_GB keeps room for heavy apps)
 BUILD_RAM_GB = 6.0             # ... and a shared-cache build: MemAvailable 11.5 -> 6.1 GB at the builder's peak beside 8 devices
@@ -3320,13 +3318,6 @@ def _pool_slot_why():   # root 12-13: a refill never takes the box's last device
             "the shared cache is not admitted: a standby would take an uncached device's memory" if b.get('device_ram_gb', DEVICE_RAM_GB) > DEVICE_RAM_GB else
             'the arbiter would leave this member or the box no device slot beside a standby' if st.get('free') is False or
             st.get('held', 0) + 2 > st.get('slots', 4096) or st.get('box_held', 0) + 2 > st.get('box_slots', 4096) else None)
-
-
-def _pool_default(size, idle):   # root 12-13: the warm pool with no policy: SIZE standbys on a personal box with the memory, else none, and why
-    gib, team = _mem_total_gb(), FC.team_box()
-    why = "a team box: each member keeps its own pool and another member's up cannot evict it" if team else (
-        'MemTotal %.1f GiB < %g GiB: a standby would take memory a device needs' % (gib, WARM_POOL_MIN_MEM_GB) if gib < WARM_POOL_MIN_MEM_GB else '')
-    return {'size': 0 if why else size, 'idle_min': idle, 'from': 'default (%s)' % (why or 'MemTotal %.1f GiB >= %g GiB' % (gib, WARM_POOL_MIN_MEM_GB))}
 
 
 def capacity_check(evict=True):
@@ -4391,15 +4382,15 @@ def _warm_cli():
         DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
         DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
-        _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_default=_pool_default, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
+        _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _learned_all=_learned_all, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
-        _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
-        _pool_refill_eligible=_pool_refill_eligible, _pool_request_path=_pool_request_path,
+        _pool_decision_why=_pool_decision_why, _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
+        _pool_request_path=_pool_request_path,
         _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
         _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
         _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
@@ -4414,7 +4405,7 @@ def _warm_cli():
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
         parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, release_dead_mounts=release_dead_mounts, stage_app=stage_app,
         stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
-        warm_pool_config=warm_pool_config, warm_pool_file_read=warm_pool_file_read, write_session=write_session,
+        write_session=write_session,
         read_session_raw=read_session_raw,
     ))
 
@@ -4427,20 +4418,20 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 # the warm-pool module's functions as this CLI calls them (_warm_call binds the CLI)
 (_claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
- _pool_epoch, _pool_evict_for_capacity, _pool_lock, _pool_memory, _pool_psi_some10, _pool_reclaim_path, _pool_refill,
- _pool_refill_decision, _pool_refill_eligible, _pool_request_path, _pool_request_refill, _pool_should_yield, _pool_staged_app,
+ _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_lock, _pool_memory, _pool_psi_some10, _pool_reclaim_path, _pool_refill,
+ _pool_refill_decision, _pool_request_path, _pool_should_yield, _pool_staged_app,
  _pool_standbys, _pool_up, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
  _standby_decisions, _standby_expire, _standby_idle_s, _standby_lock, _standby_profile_decisions, _standby_refusal,
  _standby_rules_key, _standby_stop, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
- _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest, warm_pool_config, warm_pool_file_read) = (_warm_partial(_warm_call, n) for n in (
+ _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest) = (_warm_partial(_warm_call, n) for n in (
     '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
-    '_pool_discard', '_pool_epoch', '_pool_evict_for_capacity', '_pool_lock', '_pool_memory', '_pool_psi_some10',
-    '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_refill_eligible', '_pool_request_path',
-    '_pool_request_refill', '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_standby',
+    '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_lock', '_pool_memory', '_pool_psi_some10',
+    '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_request_path',
+    '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_standby',
     '_pool_withdraw', '_proc_start_wall', '_process_age_s', '_session_bound_end', '_standby_decisions', '_standby_expire',
     '_standby_idle_s', '_standby_lock', '_standby_profile_decisions', '_standby_refusal', '_standby_rules_key',
     '_standby_stop', '_standby_variant_refused', '_supervise_standby', '_up_warm', '_warm_env_settings', '_warm_given',
-    '_warm_kit_id', '_warm_mismatch', '_warm_pool_args', '_warm_trust_digest', 'warm_pool_config', 'warm_pool_file_read'))
+    '_warm_kit_id', '_warm_mismatch', '_warm_pool_args', '_warm_trust_digest'))
 
 
 def _launch_up(a):
@@ -14772,7 +14763,7 @@ def cmd_record_capture(a):
 
 
 def cmd_pool_refill(a):
-    """the warm pool's refill: only the core runs it, after a down asked (frostline_guard.request_refill)"""
+    """the warm pool's refill: only the core runs it, after its stop tail asked (Go hostfacts requestRefill)"""
     _core_step_only('_pool-refill')
     log = os.open(STATE / 'pool-refill.log', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
     os.dup2(log, 1)   # the core keeps none of a refill's output: the device's log does

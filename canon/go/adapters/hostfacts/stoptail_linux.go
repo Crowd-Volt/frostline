@@ -26,6 +26,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
 	"frostline/internal/statelayout"
 	"frostline/internal/teambox"
@@ -41,14 +42,16 @@ const (
 	lsDevice = "bgls" // frostline_core.LS_DEVICE: the LaunchServices prep's reserved device
 	// deviceMax is frostline_core.DEVICE_MAX: the pool never holds more standbys than a host has devices.
 	deviceMax = 16
-	// warmPoolSizeDefault, warmPoolIdleDefault and warmPoolIdleMax are frostline_warm_pool.WARM_POOL_DEFAULT and
-	// WARM_POOL_IDLE_MAX_MIN; warmPoolMinMemGB is WARM_POOL_MIN_MEM_GB, the MemTotal below which the default is off.
+	// warmPoolSizeDefault standbys of warmPoolIdleDefault idle minutes is the pool with no policy, on a box with
+	// warmPoolMinMemGB of MemTotal (root 12-13: a standby takes 1.1 GB; an 8 GiB box, MemTotal ~7.7, fits 3 devices, where it is
+	// a third of one). warmPoolIdleMax keeps a refill's --minutes (idle + the 60 a claim serves) within up's 1440.
 	warmPoolSizeDefault = 1
 	warmPoolIdleDefault = 10.0
 	warmPoolMinMemGB    = 12.0
 	warmPoolIdleMax     = 1440 - 60
-	// WarmPoolFile is the box's pool policy (frostline_warm_pool.WARM_POOL_FILE).
-	WarmPoolFile     = "/etc/frostline/warm-pool"
+	// WarmPoolFile is root's pool policy, in the one folder the namespace service binds read-only into the core's namespace
+	// (frostline_nsd.POOL_DIR): the core reads it at each down, so a change needs no restart of the core.
+	WarmPoolFile     = "/etc/frostline/pool/warm-pool"
 	learnedStdoutMax = 16 << 20
 	// jobStartTimeout is the start's context (checked before the fork and exec, the only part the core's stop waits for).
 	jobStartTimeout = 5 * time.Second
@@ -351,29 +354,78 @@ func traceAbort(rec map[string]any) {
 	}
 }
 
-// poolConfig is frostline_warm_pool.warm_pool_config: the pool's size per host and an unclaimed standby's idle minutes, from
-// FROSTLINE_WARM_POOL in the stop's environment, else the box's policy file. A policy that is there but unusable turns the
-// pool off and says why; only a missing one is the default: one standby on a box with warmPoolMinMemGB of MemTotal that is not a
-// team box (root 12-13), else off, and `from` says which.
+// poolConfig is the warm pool's one decision, made at a down: the pool's size per host and an unclaimed standby's idle minutes,
+// and `from`, the source that won. The refill step is handed it in its request (requestRefill) and reads no policy of its own.
+//
+// The box's policy is the ceiling: root's WarmPoolFile, else the default (poolDefault: off on a team box or a small one). A policy
+// file that is there but unusable or untrusted turns the pool off and says why. The caller's FROSTLINE_WARM_POOL (verbs.json
+// env_keep: it reaches the core with each call) may only lower the ceiling for that caller's own refills: a smaller size, fewer
+// idle minutes, or 0 for off. A value above the ceiling is clamped to it and `from` says so, so one member of a team box cannot
+// pool standbys the box's administrator did not allow. An unusable caller value turns that caller's refills off. The core's own
+// service environment (systemctl --user set-environment) is never read: only the call's environment and root's file count.
 func (s *Stopper) poolConfig(env map[string]string) map[string]any {
-	raw, ok := env["FROSTLINE_WARM_POOL"]
-	src := "FROSTLINE_WARM_POOL"
-	off := func(from, why string) map[string]any {
-		return map[string]any{"size": 0, "idle_min": observe.PyFloat(warmPoolIdleDefault), "from": from, "error": why}
+	box := s.boxPool()
+	raw, asked := env["FROSTLINE_WARM_POOL"]
+	if !asked || box["error"] != nil {
+		return box
 	}
-	if !ok {
-		src = s.poolFile()
-		text, err := readPoolPolicy(src)
-		if err != "" {
-			return off(src, err+": the pool is off")
-		}
-		if text == nil {
-			return s.poolDefault()
-		}
-		raw = *text
+	const src = "FROSTLINE_WARM_POOL"
+	size, idle, given, why := parsePool(raw)
+	if why != "" {
+		return poolOff(src, why)
 	}
+	ceil, _ := box["size"].(int)
+	ceilIdle, _ := box["idle_min"].(observe.PyFloat)
+	if !given {
+		idle = float64(ceilIdle)
+	}
+	if size <= ceil && idle <= float64(ceilIdle) {
+		return map[string]any{"size": size, "idle_min": observe.PyFloat(idle), "from": src}
+	}
+	size, idle = min(size, ceil), min(idle, float64(ceilIdle))
+	return map[string]any{"size": size, "idle_min": observe.PyFloat(idle),
+		"from": fmt.Sprintf("%s %s, clamped to %d standby(s) of %s min by %s", src, observe.PyRepr(strings.TrimFunc(raw, pySpace)),
+			ceil, strconv.FormatFloat(float64(ceilIdle), 'g', -1, 64), box["from"])}
+}
+
+// PoolDecision is poolConfig for a caller's environment, as `doctor` shows it without a down.
+func (s *Stopper) PoolDecision(env map[string]string) lifecycle.PoolDecision {
+	cfg := s.poolConfig(env)
+	d := lifecycle.PoolDecision{}
+	d.Size, _ = cfg["size"].(int)
+	idle, _ := cfg["idle_min"].(observe.PyFloat)
+	d.IdleMin = float64(idle)
+	d.From, _ = cfg["from"].(string)
+	d.Error, _ = cfg["error"].(string)
+	return d
+}
+
+// boxPool is the box's own pool policy, the ceiling of every caller's: root's file, else the default.
+func (s *Stopper) boxPool() map[string]any {
+	src := s.poolFile()
+	text, err := readPoolPolicy(src)
+	if err != "" {
+		return poolOff(src, err+": the pool is off")
+	}
+	if text == nil {
+		return s.poolDefault()
+	}
+	size, idle, _, why := parsePool(*text)
+	if why != "" {
+		return poolOff(src, why)
+	}
+	return map[string]any{"size": size, "idle_min": observe.PyFloat(idle), "from": src}
+}
+
+func poolOff(from, why string) map[string]any {
+	return map[string]any{"size": 0, "idle_min": observe.PyFloat(warmPoolIdleDefault), "from": from, "error": why}
+}
+
+// parsePool reads a policy "N [IDLE_MIN]" (a comma is a space): the size (at most deviceMax), the idle minutes (the default when
+// none is given) and whether they were given, or why the text is unusable.
+func parsePool(raw string) (size int, idle float64, idleGiven bool, why string) {
 	bits := strings.FieldsFunc(strings.ReplaceAll(raw, ",", " "), pySpace)
-	size, idle, good := 0, warmPoolIdleDefault, len(bits) >= 1 && len(bits) <= 2
+	idle, good := warmPoolIdleDefault, len(bits) >= 1 && len(bits) <= 2
 	if good {
 		n, err := strconv.Atoi(bits[0])
 		size, good = n, err == nil && n >= 0
@@ -382,17 +434,18 @@ func (s *Stopper) poolConfig(env map[string]string) map[string]any {
 		f, err := strconv.ParseFloat(bits[1], 64)
 		good = policyIdleRE.MatchString(bits[1])
 		idle, good = f, good && err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) && f > 0 && f <= warmPoolIdleMax
+		idleGiven = true
 	}
 	if !good {
 		shown := []rune(strings.TrimFunc(raw, pySpace))
 		shown = shown[:min(len(shown), 40)]
-		return off(src, fmt.Sprintf(`unusable %s (want "N [IDLE_MIN]", N >= 0, 0 < IDLE_MIN <= %d): the pool is off`,
-			observe.PyRepr(string(shown)), warmPoolIdleMax))
+		return 0, 0, false, fmt.Sprintf(`unusable %s (want "N [IDLE_MIN]", N >= 0, 0 < IDLE_MIN <= %d): the pool is off`,
+			observe.PyRepr(string(shown)), warmPoolIdleMax)
 	}
-	return map[string]any{"size": min(size, deviceMax), "idle_min": observe.PyFloat(idle), "from": src}
+	return min(size, deviceMax), idle, idleGiven, ""
 }
 
-// poolDefault is warm_pool_config's default branch, on what s.PoolHost reads of the host.
+// poolDefault is the pool with no policy file, on what s.PoolHost reads of the host.
 func (s *Stopper) poolDefault() map[string]any {
 	host := s.PoolHost
 	if host == nil {
@@ -433,10 +486,29 @@ func (s *Stopper) poolFile() string {
 	return WarmPoolFile
 }
 
-// readPoolPolicy is frostline_warm_pool.warm_pool_file_read: the policy's text, nil when there is none, or why it cannot be
-// trusted or read (a regular file owned by root or this account, writable by no one else).
+// readPoolPolicy is the policy's text, nil when there is none, or why it cannot be trusted or read: a regular file owned by root
+// or this account, writable by no one else, in a folder that is the same (the bind shows the host's own owner and mode) and is
+// still linked (a folder replaced on the host is not the one bound).
 func readPoolPolicy(path string) (*string, string) {
 	var st syscall.Stat_t
+	dir := filepath.Dir(path)
+	if err := syscall.Lstat(dir, &st); err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil, ""
+		}
+		return nil, fmt.Sprintf("cannot read %s (%s)", dir, strerror(err))
+	}
+	switch {
+	case st.Mode&syscall.S_IFMT != syscall.S_IFDIR:
+		return nil, dir + " is not a folder"
+	case st.Nlink == 0: // a bind follows the inode: an admin's rm -r and mkdir left the namespace the deleted folder
+		return nil, dir + " was replaced after the core's namespace was made, which still shows the old, deleted one: " +
+			"restart the core (systemctl --user restart frostline-core.service)"
+	case st.Mode&0o022 != 0:
+		return nil, fmt.Sprintf("%s is writable by group or others (mode %03o)", dir, st.Mode&0o777)
+	case st.Uid != 0 && st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid
+		return nil, fmt.Sprintf("%s belongs to uid %d, not root or this service", dir, st.Uid)
+	}
 	if err := syscall.Lstat(path, &st); err != nil {
 		if errors.Is(err, syscall.ENOENT) {
 			return nil, ""
@@ -470,7 +542,7 @@ func strerror(err error) string {
 	return string(unicode.ToUpper(r)) + text[size:]
 }
 
-// refillApp is frostline_warm_pool._pool_refill_eligible: the staged app a down after which the device gets a standby boots (a
+// refillApp is the staged app a down after which the device gets a standby boots (a
 // named device's app session that reached its UI and was stopped cleanly), "" for any other.
 func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	if device == "" || device == bgDevice || device == lsDevice || !ok {
@@ -520,9 +592,9 @@ func (s *Stopper) stagedApp(path string) bool {
 	return info.Mode().IsRegular()
 }
 
-// requestRefill is frostline_warm_pool._pool_request_refill: after a down that ended an eligible session, a standby is asked
-// for on this device (the request written under the device's pool lock, unless an up began on it during the down), and the
-// refill the core runs as its own step reads it back. Advisory: nil when there is nothing to say.
+// requestRefill: after a down that ended an eligible session, a standby is asked for on this device (the request written under
+// the device's pool lock, unless an up began on it during the down), and the refill the core runs as its own step reads it back,
+// with this down's pool decision (poolConfig) in it as `pool`. Advisory: nil when there is nothing to say.
 func (s *Stopper) requestRefill(ctx context.Context, as ports.RunAs, rec map[string]any, ok bool, epoch *int) map[string]any {
 	cfg := s.poolConfig(as.Env)
 	if why, bad := cfg["error"]; bad {
@@ -568,6 +640,12 @@ func (s *Stopper) requestRefill(ctx context.Context, as ports.RunAs, rec map[str
 		}
 		req.WriteString(`, "boot_id": `)
 		observe.WritePyOptional(&req, s.bootID())
+		pool, perr := json.Marshal(cfg) // size, idle_min and from: what the refill boots (frostline_warm_pool._pool_refill)
+		if perr != nil {
+			return false, fmt.Errorf("the refill's pool decision: %w", perr)
+		}
+		req.WriteString(`, "pool": `)
+		req.Write(pool)
 		req.WriteString("}")
 		// written through a temporary file of its own, never through a link at a pid-named one
 		return true, replace(filepath.Join(dir, "pool-refill.json"), ".pool-refill.*", req.Bytes())

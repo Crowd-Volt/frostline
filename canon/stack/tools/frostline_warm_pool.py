@@ -17,8 +17,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import frostline_guard as GUARD
-
 Record = dict[str, Any]
 
 
@@ -41,7 +39,7 @@ class CLI(ModuleType):
 # started) and returns at state standby; the next `up APP` on that device claims it (lab 3 v197: no flag, see _pool_up): the runner
 # verifies APP, restores APP's own saved data and starts generation 1 with APP. A standby is fresh (no app ran in it, no data store,
 # no secrets), single-use (one claim, then an ordinary session) and ends with `down` like any session. lab 3 v197: the pool manager
-# (warm_pool_config, _pool_request_refill) boots one after an eligible `down`.
+# (the Go core's stop tail, then _pool_refill) boots one after an eligible `down`.
 STANDBY_REFUSED = (
     ("app_arg", "--app-arg"),
     ("secrets", "--secrets"),
@@ -770,24 +768,22 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
 # lab 3 v197: the warm pool manager. Every `up` on a named device takes that device's
 # standby when one is ready and the launch settings match, with no flag; otherwise it discards the standby and launches plain
 # (`up --no-warm` forces plain). After an eligible `down`, a short-lived refill (`frostline _pool-refill TOKEN`, which the
-# core runs as its own step once the `down` step that asked for it has ended) boots a new standby on the same device for the app that just ran, when the host's pool has room (N standbys per host,
-# /etc/frostline/warm-pool or FROSTLINE_WARM_POOL = "N [IDLE_MIN]", 0 = off) and memory to spare. A standby belongs to its
+# core runs as its own step once the `down` that asked for it has ended) boots a new standby on the same device for the app that just ran, when the host's pool has room and memory to spare.
+# The pool's size and idle minutes are decided once, by the Go core's stop tail (adapters/hostfacts poolConfig: root's
+# /etc/frostline/pool/warm-pool = "N [IDLE_MIN]", 0 = off, else the default; a caller's FROSTLINE_WARM_POOL may only lower it),
+# and handed to the refill in its request (`pool`): nothing here reads a policy. A standby belongs to its
 # device name (its trust roots, identifierForVendor seed and owner are fixed at boot), so it is never handed to another device
 # or another member. Each standby's supervisor stays its owner (lifecycle ruling): it expires it when idle or under memory
 # pressure; the pool manager only boots standbys through `up --standby` and stops them through the standby stop path.
-# standbys per host and idle minutes of an unclaimed pool standby with no policy (root 12-13: on a personal box with
-# frostline_core.WARM_POOL_MIN_MEM_GB of memory only; frostline_core._pool_default)
-WARM_POOL_DEFAULT = (1, 10.0)
 WARM_POOL_CLAIM_MINUTES = 60  # the longest --minutes a claim serves: a pool standby boots for its idle time plus this
+WARM_POOL_IDLE_MAX_MIN = (
+    1440 - WARM_POOL_CLAIM_MINUTES
+)  # Go hostfacts warmPoolIdleMax: idle + claim stays within up's 1440
 STANDBY_COST_GB = 1.1  # lab 3 v197 MEASURED: one idle standby's PSS with its runner and supervisor (FROM-lab3-v197.md)
 POOL_PSI_REFILL = 1.0  # PSI memory "some avg10" (%) from which no refill starts
 POOL_PSI_EXPIRE = 5.0  # ... from which an unclaimed standby ends itself (lab 2 t177: 8-13 % avg60 = first frame 19-56 s)
 POOL_LOCK_WAIT_S = 30.0
 POOL_REQUEST_TTL_S = 120.0  # lab 3 v198 (REVIEW-1266 P2-8): a refill request older than this (or from another boot) boots nothing
-WARM_POOL_FILE = Path("/etc/frostline/warm-pool")
-WARM_POOL_IDLE_MAX_MIN = (
-    1440 - WARM_POOL_CLAIM_MINUTES
-)  # a refill's --minutes (idle + claim) stays within up's 1440
 STANDBY_BOOTING = (
     "booting",
     "launching",
@@ -858,70 +854,6 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_LOCK_FD",
     "FROSTLINE_ADMIT_RESERVE",  # a team box's admission figure for one call (#2510), written into the core's environment
 )
-
-
-def warm_pool_file_read(fl: ModuleType) -> tuple[str | None, str | None]:
-    """(text, None), (None, None) when there is no policy file, or (None, why) when one is there but cannot be trusted or read
-    (lab 3 v198, REVIEW-1266 P2-11: a regular file owned by root or this service, writable by no one else)"""
-    import stat as st_
-
-    try:
-        st = os.lstat(WARM_POOL_FILE)
-    except FileNotFoundError:
-        return None, None
-    except OSError as error:
-        return None, f"cannot read {WARM_POOL_FILE} ({error.strerror})"
-    if not st_.S_ISREG(st.st_mode):
-        return None, f"{WARM_POOL_FILE} is not a regular file"
-    if st.st_mode & 0o022:
-        return (
-            None,
-            f"{WARM_POOL_FILE} is writable by group or others (mode {st.st_mode & 0o777:03o})",
-        )
-    if st.st_uid not in (0, os.geteuid()):
-        return (
-            None,
-            f"{WARM_POOL_FILE} belongs to uid {st.st_uid}, not root or this service",
-        )
-    try:
-        return WARM_POOL_FILE.read_text(), None
-    except OSError as error:
-        return None, f"cannot read {WARM_POOL_FILE} ({error.strerror})"
-
-
-def warm_pool_config(fl: ModuleType) -> Record:
-    """the pool size per host and an unclaimed pool standby's idle minutes. A policy that is there but unusable turns the pool off
-    and says why (error); only a missing one is the default."""
-    raw, src = os.environ.get("FROSTLINE_WARM_POOL"), "FROSTLINE_WARM_POOL"
-    off = {"size": 0, "idle_min": WARM_POOL_DEFAULT[1]}
-    if raw is None:
-        src = str(WARM_POOL_FILE)
-        raw, err = fl.warm_pool_file_read()
-        if err:
-            return dict(off, **{"from": src, "error": err + ": the pool is off"})
-        if raw is None:  # root 12-13: one standby where the box has the memory for it
-            return fl._pool_default(*WARM_POOL_DEFAULT)
-    bits = raw.replace(",", " ").split()
-    try:
-        if not 1 <= len(bits) <= 2:
-            raise ValueError(raw)
-        size = int(bits[0])
-        idle = float(bits[1]) if len(bits) > 1 else WARM_POOL_DEFAULT[1]
-        if (
-            size < 0
-            or not math.isfinite(idle)
-            or not 0 < idle <= WARM_POOL_IDLE_MAX_MIN
-        ):
-            raise ValueError(raw)
-    except (ValueError, IndexError):
-        return dict(
-            off,
-            **{
-                "from": src,
-                "error": f'unusable {raw.strip()[:40]!r} (want "N [IDLE_MIN]", N >= 0, 0 < IDLE_MIN <= {WARM_POOL_IDLE_MAX_MIN}): the pool is off',
-            },
-        )
-    return {"size": min(size, fl.DEVICE_MAX), "idle_min": idle, "from": src}
 
 
 def _warm_kit_id(fl: ModuleType) -> str:
@@ -1335,32 +1267,6 @@ def _pool_standbys(fl: ModuleType) -> list[tuple[str, Record]]:
     return out
 
 
-def _pool_refill_eligible(
-    fl: ModuleType, s: dict[str, Any], out: dict[str, Any]
-) -> str | None:
-    """a down after which this device gets a standby: a named device's app session that reached its UI and was stopped cleanly"""
-    if not fl.DEVICE or fl.DEVICE in (fl.BG_DEVICE, fl.LS_DEVICE) or not out.get("ok"):
-        return None
-    if s.get("standby") and not (s["standby"] or {}).get("claimed_at"):
-        return None  # a standby (stopped by its user, expiry, pressure or the pool) never refills itself
-    if (
-        not s.get("app")
-        or s.get("ui") is False
-        or s.get("runner_error")
-        or not s.get("ready_at")
-    ):
-        return None
-    if s.get("xct") or s.get("exec_host") or s.get("time_scale"):
-        return None
-    # lab 3 v198 (REVIEW-1266 P2-7): the session's staged copy (service-owned, content-addressed), not the caller's input path:
-    # a member's input is a per-invocation snapshot that is gone once their up returned
-    app = s.get("app") or {}
-    if not (app.get("dir") and app.get("app_name")):
-        return None
-    staged = Path(app["dir"]) / "expanded" / app["app_name"]
-    return str(staged) if fl._pool_staged_app(staged) else None
-
-
 def _pool_staged_app(fl: ModuleType, path: str | Path) -> bool:
     """PATH is an app staged by this host (under APPS, no link on the way) with its Info.plist"""
     try:
@@ -1374,49 +1280,6 @@ def _pool_staged_app(fl: ModuleType, path: str | Path) -> bool:
         and root in real.parents
         and (real / "Info.plist").is_file()
     )
-
-
-def _pool_request_refill(
-    fl: ModuleType, s: dict[str, Any], out: dict[str, Any], epoch: int | None
-) -> Record | None:
-    """`down` ended an eligible session: ask for a standby on this device (written under the device's pool lock, then the
-    refill the core runs after this step reads it back under the host pool lock). Advisory: never fails the down."""
-    cfg = fl.warm_pool_config()
-    if cfg.get(
-        "error"
-    ):  # lab 3 v198 (REVIEW-1266 P2-11): a policy that is there but unusable is said, never read as on
-        return {"skipped": "pool off", "error": cfg["error"]}
-    if cfg["size"] <= 0:
-        return {"skipped": "pool off ({})".format(cfg["from"])}
-    app = fl._pool_refill_eligible(s, out)
-    if not app:
-        return None
-    fd = fl._pool_lock(fl.STATE / "pool.lock", POOL_LOCK_WAIT_S)
-    if fd is None:
-        return {"skipped": "the device pool lock stayed held"}
-    try:
-        if epoch is None or fl._pool_epoch() != epoch:
-            return {"skipped": "an up began on this device during the down"}
-        token = f"{int(time.time() * 1000):x}-{os.urandom(4).hex()}"
-        req = {
-            "token": token,
-            "app": app,
-            "kit": fl._warm_kit_id(),
-            "t": time.time(),
-            "after_session": s.get("id"),
-            "boot_id": fl._boot_id(),
-        }  # lab 3 v198 (REVIEW-1266 P2-8)
-        tmp = fl.STATE / f".pool-refill.{os.getpid()}"
-        tmp.write_text(json.dumps(req))
-        os.replace(tmp, fl._pool_request_path())
-    finally:
-        os.close(fd)
-    # one way to start a supervisor: the core runs the refill as its own step once this down step has ended, so the
-    # standby's supervisor gets a control channel like any other (frostline_guard.request_refill, pyruntime refill)
-    if not GUARD.request_refill(fl.DEVICE, token):
-        fl._pool_withdraw(token)
-        return {"skipped": "no core runs this step, so none can run the refill"}
-    return {"requested": token, "pool": cfg}
 
 
 def _pool_withdraw(fl: ModuleType, token: str, wait: float | None = None) -> bool:
@@ -1481,7 +1344,7 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
                     fl._pool_cancel_request()  # a skip withdraws its own request: none outlives its refill (pool.py)
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
             fl._pool_cancel_request()
-            cfg = fl.warm_pool_config()
+            cfg = req["pool"]
             ns = fl.parser().parse_args(
                 [
                     "up",
@@ -1524,6 +1387,23 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
         os.close(host_fd)
 
 
+def _pool_decision_why(fl: ModuleType, cfg: object) -> str | None:
+    """why a request's `pool` (the core's decision, hostfacts poolConfig, in a file of the account's own state) boots nothing: exactly
+    {size, idle_min, from}, size an int in 1..DEVICE_MAX, idle_min a float in (0, WARM_POOL_IDLE_MAX_MIN], from a string"""
+    if not isinstance(cfg, dict) or set(cfg) != {"size", "idle_min", "from"}:
+        return "the request carries no pool decision (want exactly size, idle_min and from)"
+    size, idle = cfg["size"], cfg["idle_min"]
+    if type(size) is not int or not 0 < size <= fl.DEVICE_MAX:
+        return f"the request's pool size {size!r} is not 1..{fl.DEVICE_MAX}"
+    if type(idle) is not float or not (
+        math.isfinite(idle) and 0 < idle <= WARM_POOL_IDLE_MAX_MIN
+    ):
+        return f"the request's pool idle_min {idle!r} is not a number in (0, {WARM_POOL_IDLE_MAX_MIN}]"
+    if type(cfg["from"]) is not str:
+        return "the request's pool from is not a string"
+    return None
+
+
 def _pool_refill_decision(
     fl: ModuleType, token: str
 ) -> tuple[str | None, Record | None]:
@@ -1543,9 +1423,10 @@ def _pool_refill_decision(
     age = time.time() - float(req.get("t") or 0)
     if not -5 <= age <= POOL_REQUEST_TTL_S:
         return f"the request is too old ({age:.0f} s)", req
-    cfg = fl.warm_pool_config()
-    if cfg["size"] <= 0:
-        return "pool off (%s)" % (cfg.get("error") or cfg["from"]), req
+    cfg = req.get("pool")  # the core's one decision at the down (hostfacts poolConfig)
+    why = fl._pool_decision_why(cfg)
+    if why:
+        return why, req
     s = fl.read_session() or {}
     if s.get("state") not in (None, "ended", "failed") and fl.supervisor_alive(s):
         return "the device is in use ({})".format(s.get("state")), req

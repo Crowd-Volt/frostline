@@ -55,7 +55,10 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	AppSeen ports.AppSeen
 	// Paused says whether `device pause` stopped the device's processes, for its `status` and `device list` mark; nil: no
 	// pauser, so nothing is marked. An unreadable unit is not paused.
-	Paused     func(ctx context.Context, device string) bool
+	Paused func(ctx context.Context, device string) bool
+	// Pool is the warm pool's decision for a caller's environment (hostfacts Stopper.PoolDecision, what that caller's next down
+	// would use), as doctor shows it; nil: no row.
+	Pool       func(env map[string]string) lifecycle.PoolDecision
 	ServiceUID uint32
 }
 

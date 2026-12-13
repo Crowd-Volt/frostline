@@ -347,7 +347,7 @@ uninstall_account() {
   echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"
   [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
   echo "install.sh: these stay; INSTALL.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
-    "/etc/frostline, the kits ($PREFIX, ${PREFIX}-kits), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
+    "/etc/frostline (with the warm pool's policy folder pool/), the kits ($PREFIX, ${PREFIX}-kits), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
     "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, the resource usage files" \
     "(/etc/systemd/system/{user-.slice,user@.service,session-.scope}.d/90-frostline-private-usage.conf," \
     "/etc/dbus-1/system.d/frostline-private-usage.conf), lingering for $ACCOUNT and the account frostline-extract."
@@ -1972,6 +1972,9 @@ move_old_layout() {
 # The updater and the old tools find the kit by /etc/frostline/home (root's, the kit prefix). Nothing else lives in /etc/frostline
 # but the admin's switches (run, ksm, probe-origins) and the switch lock: the account, its state and its socket are not recorded there.
 doit "The kit prefix in /etc/frostline/home" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$PREFIX' > /etc/frostline/home && chmod 0644 /etc/frostline/home"
+# The warm pool's policy folder (/etc/frostline/pool/warm-pool, `N [IDLE_MIN]`, 0 = off): the namespace service binds it read-only into
+# each account's namespace, so a change takes effect at the next down. Made here so an admin finds it; one already there is left as it is.
+doit "The warm pool's policy folder /etc/frostline/pool" sh -c "[ -d /etc/frostline/pool ] || install -d -o root -g root -m 0755 /etc/frostline/pool"
 if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then doit "Move the service-user layout of $OLD_SVC to $ACCOUNT" move_old_layout; fi
 doit "State folders in $STATE" state_dirs "$STATE" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io" "$STATE/frostline-agent"
 WRAPPER="#!/bin/sh

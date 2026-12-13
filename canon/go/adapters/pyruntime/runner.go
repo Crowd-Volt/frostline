@@ -6,9 +6,7 @@
 package pyruntime
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +15,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -236,7 +233,7 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 						_ = syscall.Kill(-pgid, syscall.SIGKILL)
 					}
 					_ = cmd.Wait()
-					r.collect(ctx, returns, req)
+					r.collect(returns)
 				}()
 				return Result{Code: 137, Started: true}, errors.New("legacy process did not exit after SIGKILL")
 			}
@@ -248,7 +245,7 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 	err = cmd.Wait()
-	r.collect(ctx, returns, req)
+	r.collect(returns)
 	res := Result{Code: exitCode(cmd.ProcessState, err), Started: true}
 	var ee *exec.ExitError
 	if err != nil && !errors.As(err, &ee) {
@@ -283,26 +280,13 @@ func (rs *returnSocket) started() {
 	}
 }
 
-// collect binds every channel the process returned (it has exited), closes the core's end and starts the warm-pool refill
-// the process asked for, with the caller's environment: at most one, for the device the step itself served. A refill
-// outlives the call: ctx's end does not end it.
-func (r *Runner) collect(ctx context.Context, rs *returnSocket, req *Request) {
+// collect binds every channel the process returned (it has exited) and closes the core's end.
+func (r *Runner) collect(rs *returnSocket) {
 	if rs == nil {
 		return
 	}
-	var refill []string
-	r.Channels.ReadReturns(rs.core, func(body []byte) bool {
-		argv, ok := refillArgv(body)
-		if !ok || refill != nil || argv[1] != stepDevice(req.Argv) {
-			return false
-		}
-		refill = argv
-		return true
-	})
+	r.Channels.ReadReturns(rs.core)
 	_ = syscall.Close(rs.core)
-	if refill != nil {
-		r.StartRefill(ctx, refill[1], refill[3], req.Env)
-	}
 }
 
 // StartRefill starts device's warm-pool refill for token as the core's own step, with env; ctx's end does not end it.
@@ -310,40 +294,11 @@ func (r *Runner) StartRefill(ctx context.Context, device, token string, env map[
 	go r.refill(context.WithoutCancel(ctx), []string{"--device", device, "_pool-refill", token}, env)
 }
 
-// stepDevice is the device a step's words name (`--device NAME` before the verb), or "".
-func stepDevice(argv []string) string {
-	if i := slices.Index(argv, "--device"); i >= 0 && i+1 < len(argv) {
-		return argv[i+1]
-	}
-	return ""
-}
-
 // RefillTimeout bounds a warm-pool refill the core runs for a down.
 const RefillTimeout = 10 * time.Minute
 
-var (
-	refillToken  = regexp.MustCompile(`^[0-9a-f]{1,16}-[0-9a-f]{8}$`)
-	refillDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-)
-
-// refillArgv reads {"refill":TOKEN,"device":NAME}, exactly as frostline_guard.request_refill writes it, into the refill
-// step's words.
-func refillArgv(body []byte) ([]string, bool) {
-	var req struct {
-		Refill string `json:"refill"`
-		Device string `json:"device"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || dec.More() || !refillToken.MatchString(req.Refill) || !refillDevice.MatchString(req.Device) ||
-		req.Device == "auto" {
-		return nil, false
-	}
-	return []string{"--device", req.Device, "_pool-refill", req.Refill}, true
-}
-
-// refill runs a down's warm-pool refill as the core's own step, after the down has ended (the Python down's request, or the
-// core's own stop tail): like every process the core
+// refill runs a down's warm-pool refill as the core's own step, after the down has ended (the core's own stop tail asked for
+// it, hostfacts requestRefill): like every process the core
 // runs it gets a return socket, so the standby supervisor it starts returns its control channel to the core. The
 // refill decides under the pool locks itself and writes its own log (frostline_warm_pool._pool_refill).
 func (r *Runner) refill(ctx context.Context, argv []string, env map[string]string) {

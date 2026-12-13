@@ -36,23 +36,19 @@ T.NAMES.update(
         "_pool_request_live",
         "_pool_withdraw",
         "_pool_cgroup_headroom_gb",
-        "warm_pool_file_read",
         "_pool_should_yield",
         "_pool_reclaim_path",
     }
 )
-T.CONSTS.update({"POOL_REQUEST_TTL_S", "WARM_POOL_IDLE_MAX_MIN", "WARM_POOL_FILE"})
+T.CONSTS.update({"POOL_REQUEST_TTL_S"})
+# the pool decision the Go core's stop tail hands the refill in its request (hostfacts poolConfig)
+POOL = {"size": 1, "idle_min": 10.0, "from": "/etc/frostline/pool/warm-pool"}
 Fail = T.Fail
 
 
 def box_ns(
     test: unittest.TestCase, box: T.Box, _real_claim: bool = False, **over: object
 ) -> Record:
-    if (
-        "FROSTLINE_WARM_POOL" not in os.environ
-    ):  # these reviews run with an admin's "1" (the default depends on the box)
-        os.environ["FROSTLINE_WARM_POOL"] = "1"
-        test.addCleanup(os.environ.pop, "FROSTLINE_WARM_POOL", None)
     base: Record = dict(
         _boot_id=lambda: "boot-1",
         APPS=box.root / "apps",
@@ -413,24 +409,6 @@ class P1TrustAndTimeZone(unittest.TestCase):
         self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), self.s))
 
 
-class P1DownFencing(unittest.TestCase):
-    def test_a_second_down_fences_the_first_downs_refill(self) -> None:
-        box = T.Box(self)
-        ns = box_ns(self, box)
-        box.put({"id": "s1", "state": "ready"})
-        e1 = T.go_down_begin(ns, box.state)
-        T.go_down_begin(ns, box.state)  # a second named down
-        s = {
-            "id": "s1",
-            "app": {"source": str(box.app), "dir": str(box.root)},
-            "ready_at": 1,
-            "ui": True,
-        }
-        out = ns["_pool_request_refill"](s, {"ok": True}, e1)
-        self.assertFalse((box.state / "pool-refill.json").exists())
-        self.assertIn("skipped", out or {"skipped": 1})
-
-
 class P1SupervisorKeepsAnAcceptedStop(unittest.TestCase):
     def test_a_stop_written_before_the_supervisor_ran_is_honoured(self) -> None:
         box = T.Box(self)
@@ -611,28 +589,6 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
 
 
 class P2RefillKeepsTheVerifiedApp(unittest.TestCase):
-    def test_the_refill_names_the_staged_copy_once_the_member_snapshot_is_gone(
-        self,
-    ) -> None:
-        box = T.Box(self)
-        ns = box_ns(self, box, DEVICE="a-1")
-        staged = box.root / "apps" / "b-dig"
-        (staged / "expanded" / "IceCubes.app").mkdir(parents=True, exist_ok=True)
-        (staged / "expanded" / "IceCubes.app" / "Info.plist").write_bytes(b"x")
-        s = {
-            "id": "s",
-            "app": {
-                "source": str(box.root / "gone.app"),
-                "dir": str(staged),
-                "app_name": "IceCubes.app",
-                "receipt_sha256": "dig",
-            },
-            "ready_at": 1,
-            "ui": True,
-        }
-        got = ns["_pool_refill_eligible"](s, {"ok": True})
-        self.assertEqual(got, str(staged / "expanded" / "IceCubes.app"))
-
     def test_a_reference_outside_the_staged_apps_is_refused(self) -> None:
         box = T.Box(self)
         ns = box_ns(self, box)
@@ -645,6 +601,7 @@ class P2RefillKeepsTheVerifiedApp(unittest.TestCase):
             "kit": ns["_warm_kit_id"](),
             "t": time.time(),
             "boot_id": "boot-1",
+            "pool": POOL,
         }
         (box.state / "pool-refill.json").write_text(json.dumps(req))
         why, _ = ns["_pool_refill_decision"]("t")
@@ -665,6 +622,7 @@ class P2RequestsExpire(unittest.TestCase):
             "t": time.time(),
             "boot_id": "boot-1",
             "after_session": None,
+            "pool": POOL,
         }
 
     def put(self, **kw: object) -> None:
@@ -688,26 +646,6 @@ class P2RequestsExpire(unittest.TestCase):
         self.put(after_session="s-old")
         self.box.put({"id": "s-new", "state": "ended"}, alive=False)
         self.assertIsNotNone(self.ns["_pool_refill_decision"]("t")[0])
-
-    def test_a_spawn_failure_withdraws_the_request(self) -> None:
-        def boom(*a: object, **k: object) -> None:
-            raise OSError("no fork")
-
-        ns = box_ns(
-            self,
-            self.box,
-            subprocess=SimpleNamespace(Popen=boom, DEVNULL=-3, STDOUT=-2),
-        )
-        s = {
-            "id": "s1",
-            "app": {"source": str(self.box.app)},
-            "ready_at": 1,
-            "ui": True,
-        }
-        ns["_pool_refill_eligible"] = lambda s, out: self.req["app"]
-        out = ns["_pool_request_refill"](s, {"ok": True}, ns["_pool_epoch"]())
-        self.assertFalse((self.box.state / "pool-refill.json").exists())
-        self.assertIn("skipped", out)
 
     def test_a_host_lock_miss_withdraws_only_its_own_request(self) -> None:
         self.put()
@@ -779,8 +717,6 @@ class P2MemoryIsReserved(unittest.TestCase):
         ns = box_ns(self, self.box, _mem_available_gb=lambda: avail, _pool_memory=None)
         ns["_pool_psi_some10"] = lambda: 0.0
         ns["_pool_cgroup_headroom_gb"] = lambda: cgroup
-        os.environ["FROSTLINE_WARM_POOL"] = "3"
-        self.addCleanup(os.environ.pop, "FROSTLINE_WARM_POOL", None)
         for i in range(booting):
             pool_standby(self.box, f"b-{i}", f"boot-{i}", 5, state="booting")
         (self.box.state / "pool-refill.json").write_text(
@@ -791,6 +727,7 @@ class P2MemoryIsReserved(unittest.TestCase):
                     "kit": ns["_warm_kit_id"](),
                     "t": time.time(),
                     "boot_id": "boot-1",
+                    "pool": dict(POOL, size=3),
                 }
             )
         )
@@ -830,73 +767,6 @@ class P2MemoryIsReserved(unittest.TestCase):
         self.assertTrue(done, "pressure expiry waited for the claimant's lock")
 
 
-class P2Config(unittest.TestCase):
-    def read(
-        self,
-        body: str | None = None,
-        mode: int = 0o644,
-        kind: str = "file",
-        env: str | None = None,
-    ) -> Record:
-        box = T.Box(self)
-        f = box.root / "etc-warm-pool"
-        if kind == "file" and body is not None:
-            f.write_text(body)
-            os.chmod(f, mode)
-        elif kind == "dir":
-            f.mkdir()
-        ns = box_ns(self, box, WARM_POOL_FILE=f)
-        ns["WARM_POOL_FILE"] = f
-        os.environ.pop("FROSTLINE_WARM_POOL", None)
-        return ns["warm_pool_config"]()
-
-    def test_absent_is_the_default(self) -> None:
-        self.assertEqual(
-            self.read()["size"], 1
-        )  # root 12-13: one standby on a box with the memory (the fixture's 15.6 GiB)
-
-    def test_off(self) -> None:
-        c = self.read("0")
-        self.assertEqual((c["size"], c.get("error")), (0, None))
-
-    def test_invalid_present_policy_is_an_error_and_off(self) -> None:
-        for body in ("", "1 inf", "1 nan", "1 2000", "1 10 extra", "x", "-1"):
-            c = self.read(body)
-            self.assertEqual(c["size"], 0, body)
-            self.assertTrue(c.get("error"), body)
-
-    def test_a_member_writable_or_odd_file_is_refused(self) -> None:
-        self.assertTrue(self.read("1", mode=0o666).get("error"))
-        self.assertTrue(self.read(kind="dir").get("error"))
-
-    def test_an_unreadable_file_is_an_error_not_the_default(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("root reads any file")
-        c = self.read("1", mode=0o000)
-        self.assertEqual(c["size"], 0)
-        self.assertTrue(c.get("error"))
-
-    def test_down_with_an_invalid_policy_spawns_nothing(self) -> None:
-        box = T.Box(self)
-        f = box.root / "wp"
-        f.write_text("1 inf")
-        spawned = []
-        ns = box_ns(
-            self,
-            box,
-            WARM_POOL_FILE=f,
-            subprocess=SimpleNamespace(
-                Popen=lambda *a, **k: spawned.append(a), DEVNULL=-3, STDOUT=-2
-            ),
-        )
-        ns["WARM_POOL_FILE"] = f
-        os.environ.pop("FROSTLINE_WARM_POOL", None)  # the file is the policy here
-        s = {"id": "s1", "app": {"source": str(box.app)}, "ready_at": 1, "ui": True}
-        out = ns["_pool_request_refill"](s, {"ok": True}, ns["_pool_epoch"]())
-        self.assertEqual(spawned, [])
-        self.assertTrue((out or {}).get("error") or (out or {}).get("skipped"))
-
-
 class P3NoForeignMetadata(unittest.TestCase):
     def test_a_full_pool_reason_names_no_device(self) -> None:
         box = T.Box(self)
@@ -913,6 +783,7 @@ class P3NoForeignMetadata(unittest.TestCase):
                     "kit": ns["_warm_kit_id"](),
                     "t": time.time(),
                     "boot_id": "boot-1",
+                    "pool": POOL,
                 }
             )
         )

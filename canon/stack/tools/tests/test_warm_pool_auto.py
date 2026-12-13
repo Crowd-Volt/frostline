@@ -32,7 +32,6 @@ from warm_pool_fixture import load  # noqa: E402
 Record = dict[str, Any]
 
 NAMES = {
-    "warm_pool_config",
     "_warm_kit_id",
     "_warm_env_settings",
     "_warm_given",
@@ -48,9 +47,8 @@ NAMES = {
     "_pool_psi_some10",
     "_pool_memory",
     "_pool_standbys",
-    "_pool_refill_eligible",
-    "_pool_request_refill",
     "_pool_refill_decision",
+    "_pool_decision_why",
     "_pool_evict_for_capacity",
     "_session_bound_end",
     "_claim_bound_check",
@@ -64,13 +62,11 @@ NAMES = {
     "_visible_holders",
     "_device_trust_roots",
     "_warm_trust_digest",
-    "warm_pool_file_read",
     "_pool_cgroup_headroom_gb",
     "_claim_ui_deadline",
     "_pool_reclaim_path",
     "_pool_should_yield",
     "_proc_start_wall",
-    "_pool_default",  # root 12-13
     "_pool_slot_why",
     "_room_why",
     "_free_standby",  # root 12-13: a solo up beside free standbys
@@ -79,8 +75,6 @@ NAMES = {
 }
 CONSTS = {
     "STANDBY_BOOTING",
-    "WARM_POOL_DEFAULT",
-    "WARM_POOL_MIN_MEM_GB",
     "WARM_POOL_CLAIM_MINUTES",
     "STANDBY_COST_GB",
     "POOL_PSI_REFILL",
@@ -262,7 +256,6 @@ class Box:
             host_timezone=lambda: None,
             _device_trust_roots=lambda: None,
             _pool_cgroup_headroom_gb=lambda: None,
-            WARM_POOL_FILE=self.root / "no-warm-pool",
             GATED=False,
             H=SimpleNamespace(launch_settings=lambda app: {}),
             _capacity_why=lambda b, held: None,
@@ -449,7 +442,7 @@ class CgroupHeadroom(unittest.TestCase):
 
 class CoreBindings(unittest.TestCase):
     def test_every_warm_pool_name_in_core_calls_its_own_function(self) -> None:
-        # frostline_core binds 45 names to the module's functions in one assignment: a list out of order calls the wrong one
+        # frostline_core binds 42 names to the module's functions in one assignment: a list out of order calls the wrong one
         import functools
 
         os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent.parent))
@@ -461,7 +454,7 @@ class CoreBindings(unittest.TestCase):
             for k, v in vars(F).items()
             if isinstance(v, functools.partial) and v.func is F._warm_call
         }
-        self.assertGreaterEqual(len(bound), 45)
+        self.assertGreaterEqual(len(bound), 42)
         self.assertEqual(
             {k: v.args[0] for k, v in bound.items()}, {k: k for k in bound}
         )
@@ -712,82 +705,113 @@ class PoolUp(unittest.TestCase):
 
 class Refill(unittest.TestCase):
     def setUp(self) -> None:
-        # these tests run with an admin's "1" (the default depends on the box: test_config)
-        before = os.environ.get("FROSTLINE_WARM_POOL")
-        os.environ["FROSTLINE_WARM_POOL"] = "1"
-        self.addCleanup(
-            lambda: (
-                os.environ.pop("FROSTLINE_WARM_POOL", None)
-                if before is None
-                else os.environ.__setitem__("FROSTLINE_WARM_POOL", before)
-            )
-        )
         self.box = Box(self)
         self.ns = self.box.ns()
-        self.session: Record = {
-            "id": "app-1",
-            "state": "ended",
-            "ready_at": 1.0,
-            "app": {
-                "source": str(self.box.app),
-                "dir": str(self.box.app.parent.parent),
-                "app_name": self.box.app.name,
+        self.session: Record = {"id": "app-1", "state": "ended"}
+
+    def request(self, size: int = 1, idle: float = 10.0, **over: object) -> Record:
+        """the Go core's stop tail as the refill reads it (adapters/hostfacts requestRefill, stophost_test.go): the down's begin,
+        then the request with the pool's one decision in it (hostfacts poolConfig)"""
+        go_down_begin(self.ns, self.box.state)
+        token = f"{int(time.time() * 1000):x}-{os.urandom(4).hex()}"
+        req = {
+            "token": token,
+            "app": str(self.box.app),
+            "kit": self.ns["_warm_kit_id"](),
+            "t": time.time(),
+            "after_session": self.session["id"],
+            "boot_id": "boot-1",
+            "pool": {
+                "size": size,
+                "idle_min": idle,
+                "from": "/etc/frostline/pool/warm-pool",
             },
         }
+        req.update(over)
+        (self.box.state / "pool-refill.json").write_text(json.dumps(req))
+        return {"requested": token}
 
-    def request(
-        self, ns: Record | None = None, **kw: object
-    ) -> tuple[Record, list[Record]]:
-        """a down step's refill request, with a return socket: the requests the core got on it"""
-        import socket
+    def test_a_standing_request_is_refilled(self) -> None:
+        out = self.request()
+        self.assertIsNone(self.ns["_pool_refill_decision"](out["requested"])[0])
 
-        ns = ns or self.ns
-        guard = ns["GUARD"]
-        core, step = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        self.addCleanup(core.close)
-        self.addCleanup(guard._RETURN.clear)
-        guard._RETURN[:] = [step]
-        epoch = kw.pop("_epoch", None)
-        read_epoch = go_down_begin(ns, self.box.state)
-        out = ns["_pool_request_refill"](
-            dict(self.session, **kw),
-            {"ok": True},
-            read_epoch if epoch is None else epoch,
+    def test_the_refill_takes_the_cores_decision_and_reads_no_policy_of_its_own(
+        self,
+    ) -> None:
+        # one decider (root 12-13): the Go stop tail decides the pool at the down and hands it over in the request; a request
+        # without that decision boots nothing, whatever this step's environment or the box's file says
+        os.environ["FROSTLINE_WARM_POOL"] = "4"
+        self.addCleanup(os.environ.pop, "FROSTLINE_WARM_POOL", None)
+        for pool in (
+            None,
+            {"size": 0, "idle_min": 10.0},
+            {"size": "2", "idle_min": 10.0},
+            {"size": 1},
+        ):
+            out = self.request(pool=pool)
+            self.assertIn(
+                "no pool decision",
+                self.ns["_pool_refill_decision"](out["requested"])[0],
+                pool,
+            )
+        self.box.put(
+            {"id": "sb-9", "state": "standby", "t_up": 1, "standby": {"idle_s": 1}},
+            device="a-2",
         )
-        core.setblocking(False)
-        asked = []
-        while True:
-            try:
-                body, anc, _, _ = core.recvmsg(256, socket.CMSG_SPACE(4 * 4))
-            except BlockingIOError:
-                return out, asked
-            self.assertEqual(anc, [])
-            asked.append(json.loads(body))
+        out = self.request(size=1)
+        self.assertIn(
+            "pool is full (1 of 1)",
+            self.ns["_pool_refill_decision"](out["requested"])[0],
+        )
 
-    def test_down_writes_a_request_and_asks_the_core_for_the_refill(self) -> None:
-        # one way to start a supervisor: the refill runs as the core's own step (pyruntime refill_linux_test.go), never
-        # spawned by the down, so the standby it boots gets a control channel like any other
-        spawned: list[object] = []
-        self.ns["subprocess"] = SimpleNamespace(
-            Popen=lambda *a, **k: spawned.append(a), DEVNULL=-3, STDOUT=-2
+    def test_a_pool_decision_is_checked_on_read_and_a_bad_one_boots_nothing(
+        self,
+    ) -> None:
+        # root 12-13 F3: the request is a file of the account's own state; the refill checks the decision in it, never trusts it
+        good = {"size": 2, "idle_min": 10.0, "from": "/etc/frostline/pool/warm-pool"}
+        bad = {
+            "no from": (
+                {k: v for k, v in good.items() if k != "from"},
+                "no pool decision",
+            ),
+            "an unknown key": (dict(good, extra=1), "no pool decision"),
+            "a list": ([good], "no pool decision"),
+            "size a bool": (dict(good, size=True), "pool size True"),
+            "size a float": (dict(good, size=2.0), "pool size 2.0"),
+            "size a string": (dict(good, size="2"), "pool size '2'"),
+            "size 0": (dict(good, size=0), "pool size 0 is not 1..16"),
+            "size above the devices": (
+                dict(good, size=17),
+                "pool size 17 is not 1..16",
+            ),
+            "idle an int": (dict(good, idle_min=10), "idle_min 10 "),
+            "idle a bool": (dict(good, idle_min=True), "idle_min True"),
+            "idle 0": (dict(good, idle_min=0.0), "idle_min 0.0"),
+            "idle negative": (dict(good, idle_min=-1.0), "idle_min -1.0"),
+            "idle too long": (
+                dict(good, idle_min=1380.5),
+                "idle_min 1380.5 is not a number in (0, 1380]",
+            ),
+            "idle infinite": (dict(good, idle_min=float("inf")), "idle_min inf"),
+            "idle nan": (dict(good, idle_min=float("nan")), "idle_min nan"),
+            "from a number": (dict(good, **{"from": 1}), "from is not a string"),
+        }
+        booted: list[object] = []
+        ns = self.box.ns(
+            parser=None, launch_up=lambda a: booted.append(a) or {"ok": True}
         )
-        out, asked = self.request()
-        req = json.loads((self.box.state / "pool-refill.json").read_text())
-        self.assertEqual(
-            (out["requested"], req["app"]), (req["token"], str(self.box.app))
-        )
-        self.assertEqual(asked, [{"refill": req["token"], "device": "a-1"}])
-        self.assertEqual(spawned, [])
-        self.assertIsNone(self.ns["_pool_refill_decision"](req["token"])[0])
-
-    def test_a_step_with_no_return_socket_asks_for_no_refill(self) -> None:
-        self.ns["GUARD"]._RETURN.clear()
-        read_epoch = go_down_begin(self.ns, self.box.state)
-        out = self.ns["_pool_request_refill"](
-            dict(self.session), {"ok": True}, read_epoch
-        )
-        self.assertIn("no core", out["skipped"])
-        self.assertFalse((self.box.state / "pool-refill.json").exists())
+        for name, (pool, why) in bad.items():
+            out = self.request(pool=pool)
+            res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
+            self.assertEqual((res["refilled"], booted), (False, []), name)
+            self.assertIn(
+                why, res["why"], name
+            )  # the refill's record says why (the device's pool-refill.log)
+            self.assertFalse(
+                (self.box.state / "pool-refill.json").exists(), name
+            )  # and its request is withdrawn
+        out = self.request(pool=dict(good, idle_min=1380.0))
+        self.assertIsNone(self.ns["_pool_refill_decision"](out["requested"])[0])
 
     def test_only_the_core_runs_the_refill(self) -> None:
         import subprocess
@@ -822,103 +846,26 @@ class Refill(unittest.TestCase):
         self.assertIn("unknown command _pool-refill", p.stdout + p.stderr)
         self.assertEqual(list(self.box.root.rglob("pool-refill.log")), [])
 
-    def test_ineligible_downs_ask_for_nothing(self) -> None:
-        cases: tuple[Record, ...] = (
-            {"runner_error": "x"},
-            {"ui": False},
-            {"ready_at": None},
-            {"xct": True},
-            {"exec_host": {"idle_s": 1}},
-            {"time_scale": {"n": 4}},
-            {"standby": {"profile_app": "x"}},
-            {"app": None},
-        )
-        for kw in cases:
-            out, asked = self.request(**kw)
-            self.assertIsNone(out, kw)
-            self.assertEqual(asked, [])
-        out, _ = self.request(
-            standby={"claimed_at": 1.0}
-        )  # a claimed standby is an ordinary session
-        self.assertIn("requested", out)
-
-    def test_pool_off(self) -> None:
-        os.environ["FROSTLINE_WARM_POOL"] = "0"
-        try:
-            out, asked = self.request()
-        finally:
-            del os.environ["FROSTLINE_WARM_POOL"]
-        self.assertIn("pool off", out["skipped"])
-        self.assertEqual(asked, [])
-
-    def test_config(self) -> None:
-        cfg = self.ns["warm_pool_config"]
-        os.environ.pop("FROSTLINE_WARM_POOL", None)
-        self.assertEqual(  # root 12-13: one standby by default where the box has the memory for it
-            (cfg()["size"], cfg()["idle_min"], cfg()["from"]),
-            (1, 10.0, "default (MemTotal 15.6 GiB >= 12 GiB)"),
-        )
-        self.box.mem_total = (
-            7.7  # an 8 GiB box fits 3 devices: a standby there is a third of one
-        )
-        self.assertEqual((cfg()["size"], cfg().get("error")), (0, None))
-        self.assertIn("MemTotal 7.7 GiB < 12 GiB", cfg()["from"])
-        self.box.mem_total, self.box.team = (
-            15.6,
-            True,
-        )  # a team box: per-member pools, no cross-member eviction
-        self.assertEqual(cfg()["size"], 0)
-        self.assertIn("team box", cfg()["from"])
-        self.box.mem_total, self.box.team = 7.7, False
-        os.environ["FROSTLINE_WARM_POOL"] = (
-            "1"  # an explicit policy wins over the floor
-        )
-        self.assertEqual((cfg()["size"], cfg()["idle_min"]), (1, 10.0))
-        self.box.mem_total = 15.6
-        os.environ["FROSTLINE_WARM_POOL"] = "0"  # and 0 turns it off
-        self.assertEqual((cfg()["size"], cfg()["from"]), (0, "FROSTLINE_WARM_POOL"))
-        del os.environ["FROSTLINE_WARM_POOL"]
-        for raw, want in (
-            ("3 5", (3, 5.0)),
-            ("2", (2, 10.0)),
-            ("x", (0, 10.0)),
-            ("-1", (0, 10.0)),
-            ("99", (16, 10.0)),
-        ):
-            os.environ["FROSTLINE_WARM_POOL"] = raw
-            try:
-                self.assertEqual((cfg()["size"], cfg()["idle_min"]), want, raw)
-            finally:
-                del os.environ["FROSTLINE_WARM_POOL"]
-
     def test_a_later_up_or_down_withdraws_the_request(self) -> None:
-        out, _ = self.request()
+        out = self.request()
         go_down_begin(self.ns, self.box.state)  # down racing the refill
         self.assertIn(
             "withdrawn", self.ns["_pool_refill_decision"](out["requested"])[0]
         )
-        out, _ = self.request()
+        out = self.request()
         self.ns["_pool_up"](up_args())  # an up first
         self.assertIn(
             "withdrawn", self.ns["_pool_refill_decision"](out["requested"])[0]
         )
-        old, _ = self.request()
-        new, _ = self.request()
+        old = self.request()
+        new = self.request()
         self.assertIn("newer", self.ns["_pool_refill_decision"](old["requested"])[0])
         self.assertIsNone(self.ns["_pool_refill_decision"](new["requested"])[0])
-
-    def test_an_up_that_began_during_the_down_gets_no_refill(self) -> None:
-        # pool.py's race: the down read the device, an up found it empty, then the down asked for a standby that held the device
-        epoch = go_down_begin(self.ns, self.box.state)
-        self.ns["_pool_up"](up_args())
-        out = self.ns["_pool_request_refill"](self.session, {"ok": True}, epoch)
-        self.assertIn("an up began", out["skipped"])
-        self.assertFalse((self.box.state / "pool-refill.json").exists())
 
     def test_refill_boots_a_standby_with_the_pool_settings_or_withdraws_its_request(
         self,
     ) -> None:
-        out, _ = self.request()
+        out = self.request(idle=5.0)
         booted = []
 
         class Parser:
@@ -933,12 +880,13 @@ class Refill(unittest.TestCase):
         self.assertTrue(res["refilled"])
         argv = booted[0].argv
         self.assertEqual(argv[:4], ["up", "--standby", "--app", str(self.box.app)])
-        self.assertEqual(
-            argv[argv.index("--minutes") + 1], "70"
-        )  # idle 10 + the 60 a claim may ask for
+        self.assertEqual(  # the core's idle minutes, 5 + the 60 a claim may ask for
+            (argv[argv.index("--minutes") + 1], argv[argv.index("--standby-idle") + 1]),
+            ("65", "5.0"),
+        )
         self.assertEqual(booted[0]._pool["token"], out["requested"])
         self.assertFalse((self.box.state / "pool-refill.json").exists())
-        out, _ = self.request()
+        out = self.request()
         self.box.mem = (False, {"why": "memory: low"})
         res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
         self.assertEqual((res["refilled"], res["why"]), (False, "memory: low"))
@@ -947,7 +895,7 @@ class Refill(unittest.TestCase):
         )  # a skip withdraws its own request
 
     def test_device_in_use_pool_full_memory_kit(self) -> None:
-        out, _ = self.request()
+        out = self.request()
         tok = out["requested"]
         self.box.put({"id": "app-2", "state": "booting"})
         self.assertIn("in use", self.ns["_pool_refill_decision"](tok)[0])
@@ -959,42 +907,39 @@ class Refill(unittest.TestCase):
         other = {"id": "sb-9", "state": "standby", "t_up": 1, "standby": {"idle_s": 1}}
         self.box.put(other, device="a-2")
         self.assertIn("pool is full", self.ns["_pool_refill_decision"](tok)[0])
-        os.environ["FROSTLINE_WARM_POOL"] = "2"
-        try:
-            self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
-            self.box.mem = (False, {"why": "memory pressure: PSI some avg10 3.0 %"})
-            self.assertIn("pressure", self.ns["_pool_refill_decision"](tok)[0])
-            self.box.mem = (True, {})
-            self.box.holders = [{}] * 5
-            self.assertIn("devices", self.ns["_pool_refill_decision"](tok)[0])
-            self.box.holders = [
-                {}
-            ] * 4  # root 12-13: the last of 5 slots stays a real device's
-            self.assertIn("leaves one free", self.ns["_pool_refill_decision"](tok)[0])
-            self.box.holders = [{}] * 3
-            self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
-            self.box.holders = []
-            self.ns["device_budget"] = lambda: {
-                "max_devices": 5,
-                "device_ram_gb": 2.5,
-            }  # no shared cache yet
-            self.assertIn("shared cache", self.ns["_pool_refill_decision"](tok)[0])
-            self.ns["device_budget"] = lambda: {"max_devices": 5, "device_ram_gb": 1.5}
-            slots = {"free": True, "held": 1, "slots": 3, "box_held": 2, "box_slots": 8}
-            for over in (
-                {"slots": 2},
-                {"box_held": 7},
-                {"free": False},
-            ):  # a team box: the arbiter's slots, both levels
-                self.box.arbiter = dict(slots, **over)
-                self.assertIn("arbiter", self.ns["_pool_refill_decision"](tok)[0], over)
-            self.box.arbiter = slots
-            self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
-            self.box.arbiter = {}
-            (self.box.root / "kit" / "KIT-MANIFEST.sha256").write_text("m2")
-            self.assertIn("kit changed", self.ns["_pool_refill_decision"](tok)[0])
-        finally:
-            del os.environ["FROSTLINE_WARM_POOL"]
+        tok = self.request(size=2)["requested"]
+        self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
+        self.box.mem = (False, {"why": "memory pressure: PSI some avg10 3.0 %"})
+        self.assertIn("pressure", self.ns["_pool_refill_decision"](tok)[0])
+        self.box.mem = (True, {})
+        self.box.holders = [{}] * 5
+        self.assertIn("devices", self.ns["_pool_refill_decision"](tok)[0])
+        self.box.holders = [
+            {}
+        ] * 4  # root 12-13: the last of 5 slots stays a real device's
+        self.assertIn("leaves one free", self.ns["_pool_refill_decision"](tok)[0])
+        self.box.holders = [{}] * 3
+        self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
+        self.box.holders = []
+        self.ns["device_budget"] = lambda: {
+            "max_devices": 5,
+            "device_ram_gb": 2.5,
+        }  # no shared cache yet
+        self.assertIn("shared cache", self.ns["_pool_refill_decision"](tok)[0])
+        self.ns["device_budget"] = lambda: {"max_devices": 5, "device_ram_gb": 1.5}
+        slots = {"free": True, "held": 1, "slots": 3, "box_held": 2, "box_slots": 8}
+        for over in (
+            {"slots": 2},
+            {"box_held": 7},
+            {"free": False},
+        ):  # a team box: the arbiter's slots, both levels
+            self.box.arbiter = dict(slots, **over)
+            self.assertIn("arbiter", self.ns["_pool_refill_decision"](tok)[0], over)
+        self.box.arbiter = slots
+        self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
+        self.box.arbiter = {}
+        (self.box.root / "kit" / "KIT-MANIFEST.sha256").write_text("m2")
+        self.assertIn("kit changed", self.ns["_pool_refill_decision"](tok)[0])
 
     def test_memory_rule(self) -> None:
         box = Box(self)

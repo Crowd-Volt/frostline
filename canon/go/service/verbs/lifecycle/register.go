@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -119,6 +120,11 @@ func (d *Deps) Family() service.Family {
 		}
 	}
 	reads.State, reads.StatusHost = host.State, host.Status
+	if p, ok := down.Stopper.(interface { // the stop tail's own decider (hostfacts Stopper.PoolDecision), for doctor
+		PoolDecision(env map[string]string) lifecycle.PoolDecision
+	}); ok {
+		reads.Pool = p.PoolDecision
+	}
 	if down.Sessions != nil {
 		reads.Changed = down.Sessions.Changed
 	}

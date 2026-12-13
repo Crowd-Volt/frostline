@@ -164,3 +164,13 @@ func DownWhy(why string) string {
 	}
 	return text
 }
+
+// PoolDecision is the warm pool's decision for one caller (adapters/hostfacts poolConfig, the one decider): Size standbys per
+// host of IdleMin idle minutes; From is the source that won (root's policy file, the caller's FROSTLINE_WARM_POOL, or the
+// default) and Error why a policy that is there cannot be used ("" when it can).
+type PoolDecision struct {
+	From    string  `json:"from"`
+	Error   string  `json:"error,omitempty"`
+	IdleMin float64 `json:"idle_min"`
+	Size    int     `json:"size"`
+}

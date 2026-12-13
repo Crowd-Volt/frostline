@@ -100,7 +100,7 @@ func epochOf(e *int) int {
 }
 
 // The begin of a device's stop withdraws its refill and bumps its epoch under the pool lock, as the warm pool reads them
-// (frostline_warm_pool._pool_request_refill and _pool_refill_decision: tests/test_warm_pool_auto.go_down_begin is this side).
+// (frostline_warm_pool._pool_refill_decision: tests/test_warm_pool_auto.go_down_begin is this side).
 func TestBeginWithdrawsTheRefillAndBumpsTheEpoch(t *testing.T) {
 	b := newStopBox(t)
 	b.docs["d1"] = map[string]any{"id": "s1", "t_up": 100.0}

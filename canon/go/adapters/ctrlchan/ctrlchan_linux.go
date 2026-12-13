@@ -312,9 +312,8 @@ func sdNotify(addr, state string, fd int) error {
 }
 
 // ReadReturns reads every channel a step sent on the core's end of its return socket (non-blocking: the step has
-// exited) and binds each. A message with no descriptor is handed to request (nil takes none); one request refuses is
-// dropped, and so is a message that is not one JSON-free "pid ino" record with exactly one channel.
-func (r *Registry) ReadReturns(coreEnd int, request func(body []byte) bool) (bound int) {
+// exited) and binds each. A message that is not one JSON-free "pid ino" record with exactly one channel is dropped.
+func (r *Registry) ReadReturns(coreEnd int) (bound int) {
 	buf := make([]byte, 256)
 	oob := make([]byte, syscall.CmsgSpace(4*4))
 	for {
@@ -332,9 +331,6 @@ func (r *Registry) ReadReturns(coreEnd int, request func(body []byte) bool) (bou
 					fds = append(fds, got...)
 				}
 			}
-		}
-		if len(fds) == 0 && flags&(syscall.MSG_CTRUNC|syscall.MSG_TRUNC) == 0 && request != nil && request(buf[:n]) {
-			continue
 		}
 		id, ok := parseReturn(buf[:n])
 		if !ok || len(fds) != 1 || flags&(syscall.MSG_CTRUNC|syscall.MSG_TRUNC) != 0 {

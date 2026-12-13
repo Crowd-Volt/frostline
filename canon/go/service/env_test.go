@@ -26,6 +26,21 @@ func TestTheKitAllowlistLoadsAndKeepsTheNeverListOut(t *testing.T) {
 	}
 }
 
+// The caller's FROSTLINE_WARM_POOL reaches the core with each call: the stop tail lets it lower the box's pool for that caller's
+// refills (hostfacts poolConfig), so `FROSTLINE_WARM_POOL=0 frostline down` turns that refill off.
+func TestTheCallersWarmPoolBoundCrossesToTheCore(t *testing.T) {
+	k, err := EnvKeepFromSchema(catalog(t).EnvKeep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k.Allowed("FROSTLINE_WARM_POOL") {
+		t.Fatal("FROSTLINE_WARM_POOL is not on verbs.json env_keep")
+	}
+	if err := k.Check(map[string]string{"FROSTLINE_WARM_POOL": "0"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAnAllowlistThatNamesANeverVariableIsRefused(t *testing.T) {
 	for _, bad := range []string{`["PATH"]`, `["FROSTLINE_STEP_*"]`, `["FROSTLINE_*"]`, `["LD_*"]`, `["lower"]`, `["A","A_B*"]`, `{"a":1}`} {
 		if _, err := ParseEnvKeep([]byte(bad)); err == nil {
