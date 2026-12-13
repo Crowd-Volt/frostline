@@ -10285,7 +10285,9 @@ def _relaunch_stage_locked(s, a):
               ('view services', lambda L, d: L.app_links_webkit(d, (b'/SafariServices.framework/', b'/AuthenticationServices.framework/'))))
     try:
         L = _launch_module()
-        was = {w: fn(L, cur['dir']) for w, fn in checks} if cur.get('dir') and Path(cur['dir'], 'receipt.json').is_file() else None
+        # what the session STARTED with (kept from its first relaunch --app): the bridge and services run for the whole session
+        was = s.get('up_decisions') or ({w: fn(L, cur['dir']) for w, fn in checks}
+                                         if cur.get('dir') and Path(cur['dir'], 'receipt.json').is_file() else None)
     except Exception as e:   # the rules could not be read: say so, do not guess
         L, was = None, None
         check_note = 'skipped: %r' % e
@@ -10317,7 +10319,8 @@ def _relaunch_stage_locked(s, a):
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
     slot, digest, rc, stats = _stage_live(app)
     stats['decision_check'] = check_note
-    return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats}
+    return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats,
+            'up_decisions': was}
 
 
 def _relaunch_after(s, staged):
@@ -10334,7 +10337,8 @@ def _relaunch_after(s, staged):
     app.update(source=rc['app'], dir=staged['dir'], receipt_sha256=staged['receipt_sha256'], bundle_id=rc['bundle_id'],
                executable=rc['executable'], app_name=rc['app_name'], version=rc.get('version'), embedded_js_bundle=rc['embedded_js_bundle'])
     cur['app'] = app
-    write_session(cur, fields=('app', 'relaunch_app_decisions'))
+    cur.setdefault('up_decisions', staged.get('up_decisions'))   # the next relaunch --app checks against the session's start
+    write_session(cur, fields=('app', 'relaunch_app_decisions', 'up_decisions'))
     return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256')},
             'pruned': prune_staged(rc['bundle_id'], also_keep=(staged['dir'],))}
 
