@@ -572,6 +572,57 @@ class TestTransform(Fixture):
         self.assertEqual(code, 0, r['transform']['findings'])
         self.assertEqual((self.root / 'out/pub/demoapp-notes.txt').read_text(), 'ran on lab-7 for demoapp; repo acmeapp-public/frostline; open\n')
 
+    PATCH = ('From 1 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] D1: {head}\n\n---\n a.c | 1 +\n'
+             'diff --git a/a.c b/a.c\n--- a/a.c\n+++ b/a.c\n@@ -1 +1,2 @@\n+// {body}\n x\n')
+
+    SERIES = 'canon/darling/series/0001-x.patch'
+    WL = 'pub/\ncanon/darling/series/\n'
+
+    def test_a_patch_message_is_reworded_and_its_diff_kept(self):
+        self.write(self.SERIES, self.PATCH.format(head='seen on AcmeApp', body='a slot fix'))
+        self.commit('a patch with a customer name in its message')
+        code, r = self.run_export(self.WL, self.rules())
+        self.assertEqual(code, 0, r['transform']['findings'])
+        self.assertEqual((self.root / 'out' / self.SERIES).read_text(), self.PATCH.format(head='seen on demoapp', body='a slot fix'))
+
+    def test_a_rule_that_matches_a_series_patch_diff_is_refused(self):
+        self.write(self.SERIES, self.PATCH.format(head='a fix', body='seen on AcmeApp'))
+        self.commit('a patch with a customer name in an added line')
+        self.assertEqual(self.export(self.WL, ['--report', '--words', self.rules()]), 2)
+        self.assertFalse((self.root / 'out' / self.SERIES).exists())
+
+    def test_a_re_pin_that_reaches_a_series_patch_diff_is_refused(self):
+        notes = (self.repo / 'pub/AcmeApp-notes.txt').read_bytes()
+        self.write(self.SERIES, self.PATCH.format(head='a fix', body='pins ' + hashlib.sha256(notes).hexdigest()))
+        self.commit('a patch whose added line pins a file the export rewrites')
+        self.assertEqual(self.export(self.WL, ['--report', '--words', self.rules()]), 2)
+
+    def test_a_patch_outside_the_series_is_rewritten_as_before(self):
+        self.write('pub/other/0001-x.patch', self.PATCH.format(head='a fix', body='seen on AcmeApp'))
+        self.commit('a patch outside the Darling series')
+        code, r = self.run_export('pub/\n', self.rules())
+        self.assertEqual(code, 0, r['transform']['findings'])
+        self.assertEqual((self.root / 'out/pub/other/0001-x.patch').read_text(), self.PATCH.format(head='a fix', body='seen on demoapp'))
+
+    def test_a_pinned_diff_exception_allows_that_change_only(self):
+        p = 'canon/darling/series/0001-x.patch'
+        old, new = (self.PATCH.format(head='a fix', body=b).encode() for b in ('seen on AcmeApp', 'seen on demoapp'))
+        d = lambda data: data[data.index(b'---'):]
+        pin = {p: (hashlib.sha256(d(old)).hexdigest(), hashlib.sha256(d(new)).hexdigest())}
+        ex.patch_body_kept(p, old, new, pin)
+        with self.assertRaises(ex.Refuse):
+            ex.patch_body_kept(p, old, new.replace(b'demoapp', b'otherapp'), pin)
+        with self.assertRaises(ex.Refuse):
+            ex.patch_body_kept(p, old, new, {})
+
+    def test_each_diff_exception_names_the_series_file_as_it_is(self):
+        root = Path(__file__).resolve().parents[3]
+        for path, pin in ex.DIFF_EXCEPTIONS.items():   # the private bytes, or in the public tree the exported ones
+            data = (root / path).read_bytes()
+            m = ex._PATCH_BODY.search(data)
+            self.assertIn(hashlib.sha256(data[m.start():]).hexdigest(), pin,
+                             '%s changed: reword it so the export is an identity and drop its exception' % path)
+
     def test_a_stale_rule_fails_the_transform(self):
         rules = self.rules(drop=[{'glob': 'pub/customer/', 'category': 'customer-data'}, {'glob': 'pub/gone/', 'category': 'x'}])
         _, r = self.run_export('pub/\n', rules)

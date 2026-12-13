@@ -750,6 +750,38 @@ def _rewrite(spec: Spec, path: str, data: bytes, hits: collections.Counter, name
     return spec.unmask(data)
 
 
+KEPT_DIFFS = ('canon/darling/series/',)   # the Darling series core_public composes; Indium's patches are not held to it yet
+# The one diff the export may still change, pinned by (sha256 of the private diff, sha256 of the exported diff): a comment in
+# D62's added code. Rewording it in the private series changes a sealed patch, and until a release seals the new bytes every
+# Darling branch's lab core build must take the sealed series back out past D62, which does not come back cleanly. It goes
+# when the private patch is reworded at a release that seals it.
+DIFF_EXCEPTIONS = {
+    'canon/darling/series/0062-D62-mldr-rpc-socket-bitmap-never-hands-out-a-live-sl.patch':
+        ('2231af89582ed59ea8a32cb53a1ad6ec4108c36154ed1a5d69700388158af6c4',
+         '2e8625a31aabe8655b02a2cbed3b92e43db2e9a8403e81c3ca2845b53b39d8bc'),
+}
+
+
+def patch_body_kept(path: str, before: bytes, after: bytes, exceptions: dict | None = None) -> None:
+    """Refuse a series .patch (KEPT_DIFFS) whose diff (from its first `diff --git` or `---` line on) the rewrites or the re-pin
+    changed: the export may reword a patch's message, never what it changes, so the private and the public series compose
+    the same tree. EXCEPTIONS (default DIFF_EXCEPTIONS) allows exactly one pinned change per path, no other."""
+    if not (path.startswith(KEPT_DIFFS) and path.endswith('.patch')) or before == after:
+        return
+
+    def diff(data: bytes) -> bytes:
+        m = _PATCH_BODY.search(data)
+        return data[m.start():] if m else b''   # no diff line: all of it is message
+
+    old, new = diff(before), diff(after)
+    if old == new:
+        return
+    pin = (DIFF_EXCEPTIONS if exceptions is None else exceptions).get(path)
+    if pin != (hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()):
+        raise Refuse('%s: the export would change what the patch changes, not only its message; reword the private patch '
+                     'so no rule matches its diff' % path)
+
+
 def unpin_recipe(path, data, roots, tracked, kept):
     """(data without the pins of files that REF tracks and the export leaves out, the removed entries as 'folder/key')."""
     try:
@@ -830,6 +862,8 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
                 pin_subs[p] = n
     else:
         raise Refuse('the re-pin did not settle in 8 passes')
+    for p in sorted(cur):
+        patch_body_kept(srcpath[p], orig[p], cur[p])
     # write the result: unchanged files stay, renamed ones move, changed ones are rewritten
     for p in sorted(cur):
         src = srcpath[p]
