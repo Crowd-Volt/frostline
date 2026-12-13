@@ -370,9 +370,7 @@ func (t *Tokens) validate(req CreateRequest) (TokenInfo, error) {
 		if !deviceRe.MatchString(string(d)) {
 			return TokenInfo{}, fmt.Errorf("%w: device %q", ErrTokenRequest, d)
 		}
-		// auto and default name no device of their own: up --device auto makes a new one, and both keep the saved data of the
-		// device started without --device (the core's data key `default`), so a pin to either would reach that device's snapshots
-		if d == "auto" || d == "default" {
+		if unnamedDevice(d) {
 			return TokenInfo{}, fmt.Errorf("%w: a token is pinned to a named device, not %q (it names the device started without --device): pass --device NAME", ErrTokenRequest, d)
 		}
 	}
@@ -447,4 +445,12 @@ func privateInfo(path string, info fs.FileInfo, dir bool) error {
 		return fmt.Errorf("%w: %s is %v", ErrTokenFile, path, info.Mode())
 	}
 	return nil
+}
+
+// unnamedDevice reports a device word that names no device of its own, which a token is never pinned to: auto (up --device
+// auto makes a new device) and default keep the saved data of the device started without --device (the core's data key
+// `default`), and solo is that device itself (ports.SoloDevice: the session the core reads for "solo"), so a pin to any of
+// them would reach the person's own device and its snapshots.
+func unnamedDevice(d wire.DeviceID) bool {
+	return d == "auto" || d == "default" || d == ports.SoloDevice
 }

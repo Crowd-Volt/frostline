@@ -414,10 +414,11 @@ func TestTokenRevokeFromAnotherProcessIsSeenByValid(t *testing.T) {
 }
 
 // A token is pinned only to a named device: auto (a launch word that makes a new device) and default both keep the saved data of
-// the device started without --device, so a pin to either would reach that device's snapshots. A named device is pinned as before.
+// the device started without --device, and solo is that device, so a pin to any of them would reach it. A named device is pinned
+// as before.
 func TestTokenStoreRefusesAPinToTheUnnamedDevice(t *testing.T) {
 	store := testTokens(tokenDir(t), time.Now)
-	for _, device := range []wire.DeviceID{"auto", "default"} {
+	for _, device := range []wire.DeviceID{"auto", "default", "solo"} {
 		_, _, err := store.Create(context.Background(), CreateRequest{Name: https.TokenName("pinned-" + device), Scopes: []https.Scope{ScopeDrive}, Devices: []wire.DeviceID{"d1", device}})
 		if !errors.Is(err, ErrTokenRequest) {
 			t.Errorf("a token pinned to %s: %v", device, err)
