@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 14:20:55 +0000
+Subject: [PATCH] fix(darlingserver): a kqchan request acts only as its own
+ process (D353)
+
+A Mach-port kqchan read or modify names the thread to act as (header.tid), and darlingserver looked that id up
+among every thread it serves. It now takes the thread only when it belongs to the process that opened the channel;
+libkqueue always sends the calling thread's own id. Any other id gets an -ESRCH reply and one bounded stderr line
+(d353-kqchan-thread-refused), the same for an id no thread has. A request the channel cannot parse is dropped with a
+log line inside the channel's event callback.
+---
+ .../internal-include/darlingserver/kqchan.hpp |  15 +-
+ src/external/darlingserver/src/kqchan.cpp     | 170 +++++++++++++-----
+ 2 files changed, 140 insertions(+), 45 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+index df5127d..9a666e1 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+@@ -78,6 +78,15 @@ namespace DarlingServer {
+ 		// D325: the peer is gone: stop watching the socket and the retry timer
+ 		void _stopMonitoring(std::shared_ptr<Monitor> socketMonitor);
+ 
++		/* Darling D353: a message the channel cannot take (too short, an unknown number, or not sent by the process that
++		 * opened the channel) is dropped by itself, with a bounded log line; after protocolErrorLimit of them the channel
++		 * closes. Returns true when it closed: stop reading messages. Runs on the server loop only. */
++		static constexpr unsigned protocolErrorLimit = 16;
++		unsigned _protocolErrors = 0;
++		bool _protocolError(const char* what);
++		// Darling D353: the message came from the process that opened the channel (SO_PASSCRED on the channel's socket)
++		bool _fromOwner(const Message& msg) const;
++
+ 		/* lab 3 0220: a kqchan's client requests (Mach port modify/read) run one at a time, in arrival order; notifications
+ 		 * stay deferred until no request is outstanding. Guarded by _notificationMutex. */
+ 		std::deque<std::function<void()>> _requestQueue;
+@@ -106,8 +115,10 @@ namespace DarlingServer {
+ 		uint64_t _savedFilterFlags;
+ 		dtape_kqchan_mach_port_t* _dtapeKqchan = nullptr;
+ 
+-		void _modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t nstid);
+-		void _read(uint64_t defaultBuffer, uint64_t defaultBufferSize, pid_t nstid);
++		void _modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t sender, pid_t nstid);
++		void _read(uint64_t defaultBuffer, uint64_t defaultBufferSize, pid_t sender, pid_t nstid);
++		std::shared_ptr<Thread> _ownThread(pid_t sender, pid_t nstid) const;
++		void _refuse(int number);
+ 
+ 		void _notify();
+ 
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index 00c327b..d70ca90 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -3,6 +3,7 @@
+ #include <darlingserver/rpc-supplement.h>
+ #include <darlingserver/thread.hpp>
+ #include <darlingserver/logging.hpp>
++#include <darlingserver/identity.hpp>
+ 
+ #include <sys/socket.h>
+ #include <sys/timerfd.h>
+@@ -11,6 +12,8 @@
+ #include <atomic>
+ #include <algorithm>
+ #include <cstring>
++#include <cerrno>
++#include <cstdio>
+ 
+ static DarlingServer::Log kqchanLog("kqchan");
+ static DarlingServer::Log kqchanMachPortLog("kqchan:mach_port");
+@@ -69,6 +72,14 @@ int DarlingServer::Kqchan::setup() {
+ 
+ 	kqchanLog.debug() << *this << ": Keeping socket " << fds[0] << " and giving away " << fds[1] << kqchanLog.endLog;
+ 
++	// Darling D353: each message carries its sender's credentials, so a message is taken only from the process that opened
++	// the channel (_fromOwner), as on the main call socket
++	int passCred = 1;
++	if (setsockopt(_socket->fd(), SOL_SOCKET, SO_PASSCRED, &passCred, sizeof(passCred)) < 0) {
++		int ret = errno;
++		throw std::system_error(ret, std::generic_category());
++	}
++
+ 	// set O_NONBLOCK on our socket
+ 	int flags = fcntl(_socket->fd(), F_GETFL);
+ 	if (flags < 0) {
+@@ -246,6 +257,34 @@ void DarlingServer::Kqchan::_stopMonitoring(std::shared_ptr<Monitor> socketMonit
+ 	}
+ };
+ 
++bool DarlingServer::Kqchan::_protocolError(const char* what) {
++	static std::atomic_uint dropped = 0;
++	unsigned n = ++dropped;
++	if (n <= 8 || !(n & (n - 1))) {
++		auto process = _process.lock();
++		dprintf(2, "darlingserver: d353-kqchan-message-dropped pid=%d reason=%s n=%u\n", process ? static_cast<int>(process->nsid()) : -1,
++			what, n);
++	}
++	if (++_protocolErrors < protocolErrorLimit) {
++		return false;
++	}
++	// the channel keeps sending what no client sends: close it, as when the peer hangs up
++	auto monitor = _monitor;
++	if (monitor) {
++		_stopMonitoring(monitor);
++	}
++	if (auto process = _process.lock()) {
++		process->unregisterKqchan(sharedFromRoot());
++	}
++	return true;
++};
++
++bool DarlingServer::Kqchan::_fromOwner(const Message& msg) const {
++	auto owner = _process.lock();
++	pid_t sender = msg.pid();
++	return owner && sender > 0 && owner->id() == sender;
++};
++
+ void DarlingServer::Kqchan::_sendNotification() {
+ 	std::unique_lock lock(_notificationMutex);
+ 
+@@ -468,7 +507,10 @@ void DarlingServer::Kqchan::_requestFinished() {
+ void DarlingServer::Kqchan::MachPort::_processMessages() {
+ 	while (auto msg = _inbox.pop()) {
+ 		if (msg->data().size() < sizeof(dserver_kqchan_callhdr_t)) {
+-			throw std::invalid_argument("Message buffer was too small for kqchan call header");
++			if (_protocolError("short-header")) {
++				return;
++			}
++			continue;
+ 		}
+ 
+ 		auto callhdr = reinterpret_cast<dserver_kqchan_callhdr_t*>(msg->data().data());
+@@ -476,44 +518,91 @@ void DarlingServer::Kqchan::MachPort::_processMessages() {
+ 		switch (callhdr->number) {
+ 			case dserver_kqchan_msgnum_mach_port_modify: {
+ 				if (msg->data().size() < sizeof(dserver_kqchan_call_mach_port_modify_t)) {
+-					throw std::invalid_argument("Message buffer was too small for dserver_kqchan_msgnum_mach_port_modify");
++					if (_protocolError("short-modify")) {
++						return;
++					}
++					continue;
+ 				}
+ 
+ 				auto modify = reinterpret_cast<dserver_kqchan_call_mach_port_modify_t*>(callhdr);
+ 
+-				_modify(modify->receive_buffer, modify->receive_buffer_size, modify->saved_filter_flags, modify->header.tid);
++				_modify(modify->receive_buffer, modify->receive_buffer_size, modify->saved_filter_flags, msg->pid(), modify->header.tid);
+ 			} break;
+ 
+ 			case dserver_kqchan_msgnum_mach_port_read: {
+ 				if (msg->data().size() < sizeof(dserver_kqchan_call_mach_port_read_t)) {
+-					throw std::invalid_argument("Message buffer was too small for dserver_kqchan_call_mach_port_read");
++					if (_protocolError("short-read")) {
++						return;
++					}
++					continue;
+ 				}
+ 
+ 				auto read = reinterpret_cast<dserver_kqchan_call_mach_port_read_t*>(callhdr);
+ 
+-				_read(read->default_buffer, read->default_buffer_size, read->header.tid);
++				_read(read->default_buffer, read->default_buffer_size, msg->pid(), read->header.tid);
+ 			} break;
+ 
+ 			default:
+-				throw std::invalid_argument("Unknown/invalid kqchan msgnum");
++				if (_protocolError("unknown-number")) {
++					return;
++				}
++				break;
+ 		}
+ 	}
+ };
+ 
+-void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t nstid) {
++/* Darling D353: a request acts as the thread it names only when the process that opened the channel sent it (its kernel
++ * credentials), the kernel lists that thread in the sender (Identity::threadInProcess, as on the main call socket), and the
++ * thread's entry belongs to that process. libkqueue sends the calling thread's own id (THREAD_ID), so this refuses nothing
++ * an honest client sends. Any other case gets the same answer: an -ESRCH reply and one stderr line (the first 8, then
++ * powers of two). */
++std::shared_ptr<DarlingServer::Thread> DarlingServer::Kqchan::MachPort::_ownThread(pid_t sender, pid_t nstid) const {
++	auto owner = _process.lock();
++	if (owner && sender > 0 && owner->id() == sender && Identity::threadInProcess(sender, nstid)) {
++		auto maybeThread = threadRegistry().lookupEntryByNSID(nstid);
++		if (maybeThread) {
++			auto thread = *maybeThread;
++			if (thread->process() == owner) {
++				return thread;
++			}
++		}
++	}
++	static std::atomic_uint refused = 0;
++	unsigned n = ++refused;
++	if (n <= 8 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: d353-kqchan-thread-refused pid=%d tid=%d n=%u\n", owner ? static_cast<int>(owner->nsid()) : -1,
++			static_cast<int>(nstid), n);
++	}
++	return nullptr;
++};
++
++void DarlingServer::Kqchan::MachPort::_refuse(int number) {
++	auto self = shared_from_this();
++	_enqueueRequest([self, number]() {
++		// the read and modify replies differ in size; each starts with the same header
++		Message msg(number == dserver_kqchan_msgnum_mach_port_read ? sizeof(dserver_kqchan_reply_mach_port_read_t)
++			: sizeof(dserver_kqchan_reply_mach_port_modify_t), 0, self->_checkForEventsAsyncFactory());
++		std::memset(msg.data().data(), 0, msg.data().size());
++		auto header = reinterpret_cast<dserver_kqchan_replyhdr_t*>(msg.data().data());
++		header->number = static_cast<dserver_kqchan_msgnum_t>(number);
++		header->code = -ESRCH;
++		self->_outbox.push(std::move(msg));
++	}, number == dserver_kqchan_msgnum_mach_port_read);
++};
++
++void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t sender, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": Received modification request with {receiveBuffer=" << receiveBuffer << ",receiveBufferSize=" << receiveBufferSize << ",savedFilterFlags=" << savedFilterFlags << "}" << kqchanMachPortLog.endLog;
+ 
+     /* The client drains earlier readiness packets while waiting for this acknowledgement. New notifications stay behind the
+      * reply (deferred by _enqueueRequest), then the genuine queue is re-checked; no message is received by a modification. */
+ 
+-	auto maybeThread = threadRegistry().lookupEntryByNSID(nstid);
++	auto thread = _ownThread(sender, nstid);
+ 
+-	if (!maybeThread) {
+-		throw std::runtime_error("No thread for Mach port kqchan modification?");
++	if (!thread) {
++		_refuse(dserver_kqchan_msgnum_mach_port_modify);
++		return;
+ 	}
+ 
+-	auto thread = *maybeThread;
+-
+ 	auto self = shared_from_this();
+ 	_enqueueRequest([self, thread, receiveBuffer, receiveBufferSize, savedFilterFlags]() {
+ 		kqchanMachPortLog.debug() << *self << ": Handling modification request in microthread" << kqchanMachPortLog.endLog;
+@@ -535,20 +624,19 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
+ 	}, false);
+ };
+ 
+-void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t defaultBufferSize, pid_t nstid) {
++void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t defaultBufferSize, pid_t sender, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": received read request with {defaultBuffer=" << defaultBuffer << ",defaultBufferSize=" << defaultBufferSize << "}" << kqchanMachPortLog.endLog;
+ 
+ 	// our peer has acknowledged our notification by asking for the pending messages: notifications may be sent again, but
+ 	// they stay deferred until this read's reply (and any request queued behind it) has been sent; see _enqueueRequest.
+ 
+-	auto maybeThread = threadRegistry().lookupEntryByNSID(nstid);
++	auto thread = _ownThread(sender, nstid);
+ 
+-	if (!maybeThread) {
+-		throw std::runtime_error("No thread for Mach port kqchan read?");
++	if (!thread) {
++		_refuse(dserver_kqchan_msgnum_mach_port_read);
++		return;
+ 	}
+ 
+-	auto thread = *maybeThread;
+-
+ 	auto self = shared_from_this();
+ 	_enqueueRequest([self, thread, defaultBuffer, defaultBufferSize]() {
+ 		Message msg(sizeof(dserver_kqchan_reply_mach_port_read_t), 0, self->_checkForEventsAsyncFactory());
+@@ -659,35 +747,31 @@ int DarlingServer::Kqchan::Process::setup() {
+ 
+ void DarlingServer::Kqchan::Process::_processMessages() {
+ 	while (auto msg = _inbox.pop()) {
+-		if (msg->data().size() < sizeof(dserver_kqchan_callhdr_t)) {
+-			throw std::invalid_argument("Message buffer was too small for kqchan call header");
+-		}
+-
++		const char* refused = nullptr;
+ 		auto callhdr = reinterpret_cast<dserver_kqchan_callhdr_t*>(msg->data().data());
+ 
+-		switch (callhdr->number) {
+-			case dserver_kqchan_msgnum_proc_modify: {
+-				if (msg->data().size() < sizeof(dserver_kqchan_call_proc_modify_t)) {
+-					throw std::invalid_argument("Message buffer was too small for dserver_kqchan_call_proc_modify_");
+-				}
+-
+-				auto modify = reinterpret_cast<dserver_kqchan_call_proc_modify_t*>(callhdr);
+-
+-				_modify(modify->flags);
+-			} break;
+-
+-			case dserver_kqchan_msgnum_proc_read: {
+-				if (msg->data().size() < sizeof(dserver_kqchan_call_proc_read_t)) {
+-					throw std::invalid_argument("Message buffer was too small for dserver_kqchan_call_proc_read");
+-				}
+-
+-				auto read = reinterpret_cast<dserver_kqchan_call_proc_read_t*>(callhdr);
+-
++		if (msg->data().size() < sizeof(dserver_kqchan_callhdr_t)) {
++			refused = "short-header";
++		} else if (!_fromOwner(*msg)) {
++			refused = "not-the-owner";
++		} else if (callhdr->number == dserver_kqchan_msgnum_proc_modify) {
++			if (msg->data().size() < sizeof(dserver_kqchan_call_proc_modify_t)) {
++				refused = "short-modify";
++			} else {
++				_modify(reinterpret_cast<dserver_kqchan_call_proc_modify_t*>(callhdr)->flags);
++			}
++		} else if (callhdr->number == dserver_kqchan_msgnum_proc_read) {
++			if (msg->data().size() < sizeof(dserver_kqchan_call_proc_read_t)) {
++				refused = "short-read";
++			} else {
+ 				_read();
+-			} break;
++			}
++		} else {
++			refused = "unknown-number";
++		}
+ 
+-			default:
+-				throw std::invalid_argument("Unknown/invalid kqchan msgnum");
++		if (refused && _protocolError(refused)) {
++			return;
+ 		}
+ 	}
+ };
+-- 
+2.43.0
+
