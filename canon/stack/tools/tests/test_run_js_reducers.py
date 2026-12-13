@@ -473,7 +473,7 @@ console.log(JSON.stringify({
         )
         self.assertEqual(
             events[1],
-            ["swipe", "--no-settle", "201.0", "655.5", "201.0", "218.5", "300"],
+            ["swipe", "201.0", "655.5", "201.0", "218.5", "300"],
         )
         self.assertEqual(
             events[2],
@@ -502,7 +502,7 @@ console.log(JSON.stringify([match, visits]));
                 )
                 self.assertEqual(
                     events[1],
-                    ["swipe", "--no-settle", "655.5", "201.0", "218.5", "201.0", "300"],
+                    ["swipe", "655.5", "201.0", "218.5", "201.0", "300"],
                 )
         zero = "console.log(JSON.stringify(fl.scroll_until(() => false, {max_swipes: 0})));"
         self.assertEqual(

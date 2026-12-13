@@ -179,10 +179,10 @@ Three rules:
   or run `expect` after it.
 - **Read the reply:** `ok`, then `error`, `message` and `next` (the command to run next).
 
-**Inputs wait for the screen.** `tap`, `type`, `swipe` and `key` return once the screen is still. With `--no-settle`
-(scripts: `settle: false`) they return once the input is delivered (`settled: false`); the next call on that device waits
-until the screen is still, and its reply can carry the result as `previous_input`. Add an `--expect-*` check to learn in
-the call whether the input did anything.
+**The next call waits for the screen.** An action returns when it took effect; the next look or action waits for the
+screen to settle; `--settle` to wait inside the call (scripts: `settle: true`). The reply says `settled: false` and
+`first_effect_ms`, and the next call's reply can carry the result as `previous_input`. Add an `--expect-*` check to learn
+in the call whether the input did anything.
 
 **Durations are app time.** On a device started with `up --time-scale N` the app's clock runs N times slower, so
 animations render every frame. On the box, `frostline help time` has the rules.

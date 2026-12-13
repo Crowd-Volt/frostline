@@ -17,10 +17,11 @@ frostline record /tmp/take --seconds 5 --video                # every presented 
 frostline record /tmp/take3x --native --seconds 5 --video     # at the app's own scale (3x by default)
 frostline down; frostline up MyApp --time-scale 8 --json      # device clocks at 1/8; set at up only
 frostline record /tmp/anim1 --seconds 2 --background --slowmo 8   # refuses (with next) unless the session runs at 8
-frostline tap "Open" --no-settle                           # trigger the animation
+frostline tap "Open"                                      # trigger the animation
 frostline record --stop /tmp/anim1                            # frames/, strip.png, motion/, summary_line
 ```
 
+- An action returns when it took effect; the next look or action waits for the screen to settle; `--settle` to wait inside the call. Start the take before the input.
 - Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
 - `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.record({target, during})` for a region, `d.record({layers: true, analyze: {elements: ["Card"]}, during})` for its curve fits. Use `d.artifacts.list()` and `d.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true`. `--video` writes `video.mp4`, which opens in QuickTime, browsers and Slack.
 - `frostline record /tmp/take --seconds 5 --strip` also writes a contact sheet (`--strip-every`, `--strip-count`). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try.

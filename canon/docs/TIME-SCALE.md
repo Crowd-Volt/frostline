@@ -21,10 +21,10 @@ table on the box.
 
 A fixed sleep is wrong twice under a time scale: too short on a slow step, N times too long everywhere else.
 
-- Input verbs (`tap`, `swipe`, `type`, `key`) wait for the screen to settle on the CLI and report what happened in
-  `effect` (`screen_changed`, `tree_changed`). Pass `--no-settle` (the default in Code Mode scripts, where `{settle: true}`
-  waits in the call) to return as soon as the input is delivered (`settled: false`); the next call waits for settle and
-  carries the result as `previous_input`. On `tap` and `test flow`, `--strict` turns "nothing changed" into exit 18
+- Input verbs (`tap`, `swipe`, `type`, `key`): an action returns when it took effect; the next look or action waits for
+  the screen to settle; `--settle` to wait inside the call (`{settle: true}` in Code Mode) and report what happened in
+  `effect` (`screen_changed`, `tree_changed`). Without it the reply says `settled: false` and the next call carries the
+  result as `previous_input`. On `tap` and `test flow`, `--strict` turns "nothing changed" into exit 18
   (`no-effect`).
 - `frostline expect --visible LABEL | --gone LABEL | --pixel COND | --change | --navigated` stops a drive at the step
   that did not happen: exit 16 (`expectation`) with a screenshot and the tree. The same checks ride on an action:

@@ -13,12 +13,12 @@ func TestAnObjectSampleSendsWhatATupleSends(t *testing.T) {
 	tuples := `[[[0,100,300],[100,100,250],[300,100,200]],[[0,200,300],[300,200,200]]]`
 	mixed := `[[{"t":0,"x":100,"y":300},[100,100,250],{"y":200,"x":100,"t":300}],[[0,200,300],{"t":300,"x":200,"y":200}]]`
 	want := newBox(t)
-	has(t, want.run("t", "gesture", "multitouch", "--plan-json", tuples, "--no-settle"), `"ok":true,"fingers":2`)
+	has(t, want.run("t", "gesture", "multitouch", "--plan-json", tuples), `"ok":true,"fingers":2`)
 	arg, piped, file := newBox(t), newBox(t), gestureBox(t, mixed)
 	piped.piped = strings.NewReader(mixed)
-	has(t, arg.run("a", "gesture", "multitouch", "--plan-json", mixed, "--no-settle"), `"ok":true,"fingers":2`)
-	has(t, piped.run("s", "gesture", "multitouch", "-", "--no-settle"), `"ok":true,"fingers":2`)
-	has(t, file.run("f", "gesture", "multitouch", "/tmp/mixed.json", "--no-settle"), `"ok":true,"fingers":2`)
+	has(t, arg.run("a", "gesture", "multitouch", "--plan-json", mixed), `"ok":true,"fingers":2`)
+	has(t, piped.run("s", "gesture", "multitouch", "-"), `"ok":true,"fingers":2`)
+	has(t, file.run("f", "gesture", "multitouch", "/tmp/mixed.json"), `"ok":true,"fingers":2`)
 	for name, b := range map[string]*box{"--plan-json": arg, "stdin": piped, "file": file} {
 		if len(b.sent) != 1 || !bytes.Equal(b.sent[0], want.sent[0]) {
 			t.Errorf("%s: %d plans, or not the tuples' plan", name, len(b.sent))

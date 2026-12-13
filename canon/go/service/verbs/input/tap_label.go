@@ -24,8 +24,8 @@ import (
 // TapLabel serves `tap LABEL`: the visible node the label names, tapped once. Of the matches it takes the ones a touch
 // reaches (the app's hit test, and not under the keyboard), the exact label before a partial one, a hosted sheet or the system
 // alert before the app's own screen, a control before a plain view, and of those the last (the topmost). A match under the keyboard
-// is scrolled out from under it, twice at most. Unless --no-settle, the tap waits for the screen under the target to stop moving
-// and takes the node again from the settled screen: a sheet's tree frame is final while it still slides.
+// is scrolled out from under it, twice at most. The tap waits for the screen under the target to stop moving and takes the node
+// again from the settled screen: a sheet's tree frame is final while it still slides.
 type TapLabel struct{ verbs *Verbs }
 
 // TapLabel returns the tap-by-label handler.
@@ -91,7 +91,6 @@ type labelCall struct { //nolint:govet // read order
 	scroll   int64
 	hold     int64
 	contains bool
-	noSettle bool
 }
 
 func parseTapLabel(call *service.Request) (labelCall, error) {
@@ -103,11 +102,11 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	if !named {
 		return labelCall{}, refusal("frostline tap --help", "tap takes a LABEL")
 	}
-	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--no-settle", "--scroll", "--step"); err != nil {
+	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--step"); err != nil {
 		return labelCall{}, err
 	}
-	out := labelCall{label: label, wait: args.Wait, index: args.Index, contains: set(args.Contains), noSettle: set(args.NoSettle), hold: 80,
-		options: common{hard: args.Deadline, noSettle: set(args.NoSettle), strict: set(args.Strict),
+	out := labelCall{label: label, wait: args.Wait, index: args.Index, contains: set(args.Contains), hold: 80,
+		options: common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if args.Y != nil || args.Text != nil || args.Count != nil && *args.Count != 1 {
 		return out, refusal("frostline tap --help", "tap takes a LABEL, --text TEXT, X Y or REF: one of them")
@@ -384,7 +383,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 	out := &labelReply{}
 	age, told := r.obs.LastChangeAge(ctx)
 	still := told && age.Seconds() >= labelQuiet && !r.animationPending(ctx)
-	if !r.noSettle && !still {
+	if !still {
 		s := r.holdStill(ctx, w, node)
 		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
 		out.TargetAnimating = s.animating && s.stable != nil && !*s.stable

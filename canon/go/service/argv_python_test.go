@@ -61,7 +61,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"device", "list", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
 		{argv: []string{"state", "save", "--app=--device=evil", "--replace", "--", "login"}, device: "d1", wantKey: "app", want: "--device=evil"},
 		{argv: []string{"state", "clear", "--keep-keychain", "--", "Demo"}, device: "d1", wantKey: "keep_keychain", want: true},
-		{argv: []string{"gesture", "multitouch", "/gesture.json", "--no-settle"}, device: "d1", wantKey: "no_settle", want: true},
+		{argv: []string{"gesture", "multitouch", "/gesture.json", "--settle"}, device: "d1", wantKey: "settle", want: true},
 		{argv: []string{"gesture", "drag", "1", "2", "3", "4", "--hold-ms=5"}, device: "d1", wantKey: "hold_ms", want: 5.0},
 		{argv: []string{"tap", "--text=-x"}, wantKey: "text", want: "-x"},
 		{argv: []string{"tap", "@e2~s1"}, device: "d1", owner: true, wantKey: "x", want: "@e2~s1"},

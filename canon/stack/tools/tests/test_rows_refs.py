@@ -231,7 +231,7 @@ class ResolveAndVerbs(unittest.TestCase):
             diff.assert_not_called()
         self.assertFalse(F.rows_path(self.s).exists())
 
-    def test_gestures_settle_unless_no_settle(self):
+    def test_gestures_settle(self):
         parser = F.parser()
         gestures = (['gesture', 'pinch', '201', '310', '2'], ['gesture', 'multitouch', '-'])
         with mock.patch.object(F, 'live_session', return_value=self.s), \
@@ -240,7 +240,6 @@ class ResolveAndVerbs(unittest.TestCase):
             for argv in gestures:
                 with self.subTest(argv=argv):
                     self.assertIsNotNone(F.Settle.from_args(parser.parse_args(argv)))
-                    self.assertIsNone(F.Settle.from_args(parser.parse_args(argv + ['--no-settle'])))
 
     def test_action_only_filters_changes_and_saves_dense_refs_for_that_filter(self):
         w = {'settled': True, 'changed': True, 'changes': 1, 'app_ms': 300, 'wall_ms': 300, 'animating': None}

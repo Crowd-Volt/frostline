@@ -198,3 +198,78 @@ func TestAWatchThatFoundNothingCarriesNothing(t *testing.T) {
 		t.Fatalf("%+v %q", r.exit, r.out)
 	}
 }
+
+// inputBox is the pipeline with the four input verbs, each answering at once and leaving a settle watch that gate holds open: the
+// next input on the device must not reach its handler until that watch ends.
+func inputBox(t *testing.T) *settleBox {
+	t.Helper()
+	b := &settleBox{gate: make(chan struct{})}
+	input := func(_ context.Context, c *service.Request) (service.Reply, error) {
+		b.note(string(c.Verb) + " " + string(c.RequestID) + " answers")
+		c.Track(func(ctx context.Context) *service.Tail {
+			select {
+			case <-b.gate:
+			case <-ctx.Done():
+				return nil
+			}
+			b.note("settle ends")
+			return &service.Tail{JSON: json.RawMessage(`{"cmd":"` + string(c.Verb) + `","settled":true}`)}
+		})
+		_, _ = c.Stdout.Write([]byte(`{"ok":true,"settled":false}` + "\n"))
+		return service.Reply{Result: json.RawMessage(`{"ok":true,"settled":false}`)}, nil
+	}
+	var natives []service.Native
+	for _, verb := range []string{"tap", "type", "swipe", "key"} {
+		natives = append(natives, service.Native{Name: verb, Handle: input, Repeat: service.Journaled})
+	}
+	registered, err := service.NewNatives(natives...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.sock, _, _ = walkBox(t, registered)
+	return b
+}
+
+// An input answers at its first effect and the rest of its settle runs under the device's turn: the next input on the device, of
+// every kind, is not delivered until that settle ends, from the CLI (a text reply) and from Code Mode (a typed reply). So no input
+// lands on a screen that still moves from the one before it.
+func TestTheNextInputWaitsForTheLastInputsSettle(t *testing.T) {
+	t.Parallel()
+	next := map[string]struct{ verb, args string }{
+		"tap by label": {"tap", `{"x":"General"}`},
+		"tap by point": {"tap", `{"x":200,"y":400}`},
+		"type":         {"type", `{"text":"hi"}`},
+		"swipe":        {"swipe", swipeArgs},
+		"key":          {"key", `{"name":"return"}`},
+		"back":         {"key", `{"name":"back"}`},
+	}
+	for name, in := range next {
+		for _, mode := range []wire.ReplyMode{wire.ReplyText, wire.ReplyTyped} {
+			t.Run(name+"/"+string(mode), func(t *testing.T) {
+				t.Parallel()
+				b := inputBox(t)
+				first := call("swipe", "d1", swipeArgs, nil)
+				first.ID, first.Reply = "first", mode
+				if r := answered(t, b.sock, first); r.exit == nil || r.exit.Code != 0 {
+					t.Fatalf("first input: %+v %q", r.exit, r.out)
+				}
+				second := call(in.verb, "d1", in.args, nil)
+				second.ID, second.Reply = "second", mode
+				got := make(chan reply, 1)
+				go func() { got <- answered(t, b.sock, second) }()
+				select {
+				case r := <-got:
+					t.Fatalf("%s was delivered while the last input's settle ran: %q (%s)", name, r.out, b.seen())
+				case <-time.After(300 * time.Millisecond):
+				}
+				close(b.gate)
+				if r := <-got; r.exit == nil || r.exit.Code != 0 {
+					t.Fatalf("%s: %+v %q", name, r.exit, r.out)
+				}
+				if order, want := b.seen(), "swipe first answers,settle ends,"+in.verb+" second answers"; !strings.HasPrefix(order, want) {
+					t.Fatalf("order %s, want %s", order, want)
+				}
+			})
+		}
+	}
+}

@@ -53,7 +53,7 @@ func (h *Gesture) rotate(ctx context.Context, request Request, args *schema.Gest
 	if raw == "" {
 		raw = defaultRotateMS
 	}
-	options := common{hard: args.Deadline, noSettle: set(args.NoSettle),
+	options := common{hard: args.Deadline, settle: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()

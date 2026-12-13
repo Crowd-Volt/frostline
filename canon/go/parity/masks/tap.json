@@ -8,5 +8,10 @@
     "stream": "stdout",
     "pattern": "{scratch}",
     "reason": "Each call runs in a fresh temporary caller working directory."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "settled,first_effect_ms,settle_note",
+    "reason": "The recordings answered at delivery, under a flag since deleted; a tap now answers at its first effect and says so."
   }
 ]

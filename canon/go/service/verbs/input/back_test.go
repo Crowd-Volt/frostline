@@ -272,7 +272,7 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 		// the 3 s cap.
 		b.pace = time.Millisecond // back's own lengths
 		b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}, presents: tc.presents, changed: tc.changed}
-		if got := b.run("one", "key", "back", "--no-settle"); got.outcome.Code != 0 {
+		if got := b.run("one", "key", "back"); got.outcome.Code != 0 {
 			t.Fatalf("%s: %s", name, got.raw)
 		}
 		if name == "long still" {

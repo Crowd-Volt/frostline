@@ -9351,8 +9351,6 @@ class Settle:
     def wanted(a: argparse.Namespace) -> bool:
         """whether this verb waits for the screen to settle after its input (the caller then holds a pixel lease from before
         the input until the settle ends: the settle reads pixels while DisplayHost draws every frame)"""
-        if getattr(a, 'no_settle', False):
-            return False
         return a.cmd in SETTLE_ACTIONS or action_rows_requested(a)
 
     @classmethod
@@ -9595,7 +9593,7 @@ def add_settle_args(p, default, go=False, settle=False, verb=None):
     from frostline_look import ONLY_ROLES
     def own(text):
         return argparse.SUPPRESS if go else text
-    g = p.add_argument_group('settle', 'Returns once the screen has changed and is still (--no-settle: once delivered).')
+    g = p.add_argument_group('settle', 'An action returns when it took effect; the next look or action waits for the screen to settle; --settle to wait inside the call.')
     if verb != 'gesture':
         g.add_argument('--only', choices=tuple(ONLY_ROLES), help=own('return compact screen rows of the selected roles and what changed'))
     if verb not in NO_SETTLE_TIMEOUT:
@@ -14190,7 +14188,7 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         window = _ra().KeyboardWindow(prefix, roots)
         row['window_start'] = window.start()
         _, _, tap_rc, _ = _bg_launch(via_front(me, ['tap', str(round(point[0], 1)), str(round(point[1], 1))]), env, 60)
-        _, _, key_rc, _ = _bg_launch(via_front(me, ['key', 'a', '--no-settle']), env, 60)
+        _, _, key_rc, _ = _bg_launch(via_front(me, ['key', 'a']), env, 60)
         echo, until = None, time.monotonic() + KBD_ECHO_S
         while not tap_rc and not key_rc and echo is None and time.monotonic() < until:
             out, _, _, _ = _bg_launch(via_front(me, ['look', '--raw']), env, 30)

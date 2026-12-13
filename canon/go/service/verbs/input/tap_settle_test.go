@@ -106,6 +106,8 @@ type settleRun struct { //nolint:govet // read order
 	reply  service.Reply
 	stdout string
 	log    []string
+	// tails are the settle watches the call handed to the server (a run with track).
+	tails []func(context.Context) *service.Tail
 }
 
 // waitingRun is one `tap 200 500` against a scripted device. The screen is before until the input and after from then on;
@@ -118,6 +120,8 @@ type waitingRun struct { //nolint:govet // the order of a case
 	extra         []string
 	scale         model.TimeScale
 	text          bool
+	// track makes the call one the server follows up (service.Request.Track), as every device call is.
+	track bool
 }
 
 func (w *waitingRun) run(t *testing.T) *settleRun {
@@ -186,8 +190,12 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	if w.text {
 		output = wire.OutputHuman
 	}
-	run.reply, _ = handler(t.Context(), &service.Request{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
-		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])})
+	request := &service.Request{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
+		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
+	if w.track {
+		request.Track = func(tail func(context.Context) *service.Tail) { run.tails = append(run.tails, tail) }
+	}
+	run.reply, _ = handler(t.Context(), request)
 	run.stdout = stdout.String()
 	return run
 }
@@ -488,5 +496,31 @@ func TestATapUnderAFloatingWindowSaysItWasCovered(t *testing.T) {
 				t.Fatalf("effect %v", effect)
 			}
 		})
+	}
+}
+
+// A tap by point answers at its first effect and hands the rest of its settle to the server; one that shows no effect within the
+// first-change window has had its whole settle and answers as a tap that waited; --settle waits in the call.
+func TestATapAnswersAtItsFirstEffect(t *testing.T) {
+	screen := button(screenOf(map[string]float64{"Inbox": 100}), "Inbox", false)
+	moved := (&waitingRun{show: stillAfter(3), before: screen, after: screen, track: true}).run(t)
+	var reply struct {
+		FirstEffectMS *int64 `json:"first_effect_ms"`
+		waitedReply
+	}
+	if err := json.Unmarshal([]byte(moved.stdout), &reply); err != nil || len(moved.tails) != 1 || reply.Settled == nil ||
+		*reply.Settled || reply.FirstEffectMS == nil || reply.Effect != nil {
+		t.Fatalf("%v: %d tails: %s", err, len(moved.tails), moved.stdout)
+	}
+	for name, w := range map[string]*waitingRun{
+		"no effect": {show: stillAfter(0), before: screen, after: screen, track: true},
+		"--settle":  {show: stillAfter(3), before: screen, after: screen, track: true, extra: []string{"--settle"}},
+	} {
+		got := w.run(t)
+		reply.waitedReply, reply.FirstEffectMS = waitedReply{}, nil
+		if err := json.Unmarshal([]byte(got.stdout), &reply); err != nil || len(got.tails) != 0 || reply.Settled == nil ||
+			!*reply.Settled || reply.Effect == nil || reply.FirstEffectMS != nil {
+			t.Fatalf("%s: %v: %d tails: %s", name, err, len(got.tails), got.stdout)
+		}
 	}
 }

@@ -22,7 +22,7 @@ func TestOldNamesRewriteTheCallersCommand(t *testing.T) {
 		msg  string
 	}{
 		{[]string{"tap-label", "Sign in", "--wait", "5"}, `frostline tap "Sign in" --wait 5`, "tap-label is now tap"},
-		{[]string{"tap-label", "Go", "--index", "2", "--hold", "300", "--no-wait"}, "frostline tap Go --index 2 --hold-ms 300 --no-settle", ""},
+		{[]string{"tap-label", "Go", "--index", "2", "--hold", "300", "--no-wait"}, "frostline tap Go --index 2 --hold-ms 300", ""},
 		{[]string{"wait-stable", "500", "--timeout", "15"}, "frostline wait --still --ms 500 --timeout 15", "wait-stable is now wait"},
 		{[]string{"wait-stable"}, "frostline wait --still", ""},
 		{[]string{"wait-for", "Done", "--gone"}, "frostline wait Done --gone", ""},
@@ -33,7 +33,7 @@ func TestOldNamesRewriteTheCallersCommand(t *testing.T) {
 		{[]string{"screenshot", "x.png", "--native", "--alpha"}, "frostline look --help", ""}, // --alpha has no successor: next is the help, dropped names it
 		{[]string{"stats", "--seconds", "5"}, "frostline frame stats --seconds 5", ""},
 		{[]string{"back"}, "frostline key back", ""},
-		{[]string{"pinch", "200", "400", "2", "--no-wait"}, "frostline gesture pinch 200 400 2 --no-settle", ""},
+		{[]string{"pinch", "200", "400", "2", "--no-wait"}, "frostline gesture pinch 200 400 2", ""},
 		{[]string{"snapshot", "save", "w1", "Notes", "--force"}, "frostline state save w1 --app Notes --replace", "snapshot save is now state save"},
 		{[]string{"snapshot", "save", "w1", "Notes", "--limit-mib", "64"}, "frostline state save --help", "snapshot save is now state save"},
 		{[]string{"data", "clear", "Notes", "--keep-keychain", "--force"}, "frostline state clear --help", "data clear is now state clear"},

@@ -848,11 +848,11 @@ class SwipeArgs:
         help="2 or 3 fingers side by side, 50 points apart across the travel (default: one finger)",
         convert=int,
     )
-    no_settle: bool = flag(
+    settle: bool = flag(
         False,
-        "--no-settle",
+        "--settle",
         action="store_true",
-        help="answer once the swipe is delivered; the next call on the device waits for the screen to settle",
+        help="wait in the call for the screen to settle and answer with the effect; without it the call answers at the first effect and the next look or action on the device waits for the settle",
     )
 
 
@@ -908,11 +908,11 @@ class TypeArgs:
         action="store_true",
         help="select all in the field and delete it first, so the text replaces what was there (type otherwise follows it)",
     )
-    no_settle: bool = flag(
+    settle: bool = flag(
         False,
-        "--no-settle",
+        "--settle",
         action="store_true",
-        help="answer once the text is delivered; the next call on the device waits for the screen to settle",
+        help="wait in the call for the screen to settle and answer with the effect; without it the call answers at the first effect and the next look or action on the device waits for the settle",
     )
     check: bool = flag(
         True,
@@ -969,11 +969,11 @@ class KeyArgs:
         metavar="SPEC",
         help="KEY@START-END[,...] in ms or s, one schedule (overlapping holds)",
     )
-    no_settle: bool = flag(
+    settle: bool = flag(
         False,
-        "--no-settle",
+        "--settle",
         action="store_true",
-        help="answer once the key is delivered; the next call on the device waits for the screen to settle",
+        help="wait in the call for the screen to settle and answer with the effect; without it the call answers at the first effect and the next look or action on the device waits for the settle",
     )
     allow_occluded: bool = flag(
         False,
@@ -1040,11 +1040,11 @@ class GestureArgs:
         metavar="JSON",
         help='multitouch: the plan itself, {"fingers": [...], "frame_ms": N} or the list of fingers, at most 32 KiB (a larger plan: PATHS.json or -)',
     )
-    no_settle: bool = flag(
+    settle: bool = flag(
         False,
-        "--no-settle",
+        "--settle",
         action="store_true",
-        help="answer once the gesture is delivered; the next call on the device waits for the screen to settle",
+        help="wait in the call for the screen to settle and answer with the effect; without it the call answers at the first effect and the next look or action on the device waits for the settle",
     )
 
 

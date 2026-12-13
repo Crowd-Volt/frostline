@@ -566,11 +566,8 @@ class SettleBase(Base):
             self.assertIsInstance(st.tiles(), int)
 
     def test_settle_wanted_matches_what_from_args_does(self) -> None:
-        self.assertTrue(F.Settle.wanted(argparse.Namespace(cmd="tap", no_settle=False)))
-        self.assertFalse(F.Settle.wanted(argparse.Namespace(cmd="tap", no_settle=True)))
-        self.assertFalse(
-            F.Settle.wanted(argparse.Namespace(cmd="status", no_settle=False))
-        )
+        self.assertTrue(F.Settle.wanted(argparse.Namespace(cmd="tap")))
+        self.assertFalse(F.Settle.wanted(argparse.Namespace(cmd="status")))
 
     def test_no_lease_is_held_around_a_tap_any_more(self) -> None:
         text = (TOOLS / "frostline_core.py").read_text()

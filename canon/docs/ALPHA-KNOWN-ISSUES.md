@@ -104,11 +104,12 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 
 ## Behavior that can surprise you
 
-- **`--no-settle` returns before the screen is still.** `tap`, `type`, `swipe` and `key` wait for the screen by default.
-  With `--no-settle` they answer after delivery with `settled: false` and no `effect`. The next call on that device waits
-  for the screen to settle; its reply can carry `previous_input` (`effect.navigated`, `effect.screen_changed`,
-  `effect.covered`). An input that no later call reads never says whether it did anything. Leave `--no-settle` off or use
-  `--expect-*` to learn it in the call. A read right after `--no-settle` can show a moving screen. `key back` always waits.
+- **An action returns before the screen is still.** An action returns when it took effect; the next look or action
+  waits for the screen to settle; `--settle` to wait inside the call. `tap`, `type`, `swipe`, `key` and `gesture` answer
+  with `settled: false` and `first_effect_ms` and no `effect`; the next call's reply can carry `previous_input`
+  (`effect.navigated`, `effect.screen_changed`, `effect.covered`). An input that showed no effect within 0.7 s waited for
+  the whole settle and says so in `effect`. An input that no later call reads never says what it did: pass `--settle` or
+  `--expect-*` to learn it in the call. `key back` always waits.
 - **A covered element is not what you tap.** A sheet or a floating window (a dev-tools button, a debug overlay) takes the
   touch. `look` leaves covered elements out and `tap` names what is on top in `covered_by`.
 - **No session** is the error `no-session` (exit 3): run `frostline up APP` first. Another person's device is

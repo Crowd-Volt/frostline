@@ -242,8 +242,15 @@ def keep_copies():
     return ['--keep', 'all'] if cli_has('--keep', 'app add') else []
 
 
+INPUTS = ('tap', 'type', 'swipe', 'key', 'gesture')
+
+
 def fl(dev, args, timeout, stdin=None):
+    """one CLI call, its JSON reply. An input settles in the call (--settle, on a kit that has it): the board reads what it did
+    and times it as the Mac's XCTest step, which settles before it returns"""
     t = time.time()
+    if args and args[0] in INPUTS and cli_has('  --settle ', 'tap'):
+        args = [args[0], '--settle', *args[1:]]
     try:
         pre = [CLI['path']] if CLI['single'] else [CLI['path'], '--device', dev]
         p = subprocess.run(pre + [str(a) for a in args], capture_output=True, text=True, input=stdin,

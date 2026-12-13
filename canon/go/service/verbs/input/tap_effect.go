@@ -43,10 +43,13 @@ type tapEffect struct {
 
 // Watched is the part of a reply that a tap which waited for the screen adds.
 type Watched struct { //nolint:govet // wire key order
-	Effect       *tapEffect `json:"effect,omitempty"`
-	Settled      *bool      `json:"settled,omitempty"`
-	SettleMS     *int64     `json:"settle_ms,omitempty"`
-	SettleWallMS *int64     `json:"settle_wall_ms,omitempty"`
+	Effect  *tapEffect `json:"effect,omitempty"`
+	Settled *bool      `json:"settled,omitempty"`
+	// FirstEffectMS is how long after delivery the input's first effect showed, in app ms, for a call that answered then and
+	// left the rest of the settle to the next call on the device.
+	FirstEffectMS *int64 `json:"first_effect_ms,omitempty"`
+	SettleMS      *int64 `json:"settle_ms,omitempty"`
+	SettleWallMS  *int64 `json:"settle_wall_ms,omitempty"`
 	// Animating is the looping region, x, y, width and height in display points.
 	Animating  []int64 `json:"animating,omitempty"`
 	SettleNote string  `json:"settle_note,omitempty"`

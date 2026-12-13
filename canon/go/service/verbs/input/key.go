@@ -49,7 +49,7 @@ func parseKey(call *service.Request) (keyCall, error) {
 		return keyCall{}, err
 	}
 	out := keyCall{args: args, count: 1, down: set(args.Down), up: set(args.Up), options: common{
-		hard: args.Deadline, noSettle: set(args.NoSettle),
+		hard: args.Deadline, settle: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	if args.Name != nil {
 		out.name = *args.Name

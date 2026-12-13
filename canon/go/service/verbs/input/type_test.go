@@ -964,10 +964,10 @@ func TestAHostedFieldWithTwoDevicesUpEchoesEveryCharacter(t *testing.T) {
 
 func TestNoCheckAndNoVerifyOnlySendTheKeys(t *testing.T) {
 	f := field("")
-	got := typeBox(t, f).run("one", "type", "abc", "--no-check", "--no-verify", "--no-settle")
+	got := typeBox(t, f).run("one", "type", "abc", "--no-check", "--no-verify")
 	// into an empty field the first key goes alone, then the rest: two plans
 	has(t, got, `"text":"abc","via":"hid","plan":2,"injector":"done","ok":true,"lead_ms":`)
-	has(t, got, `"field_secure":false,"cmd":"type"`)
+	has(t, got, `"field_secure":false,`)
 	holds(t, f, "abc", 0)
 }
 

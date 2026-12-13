@@ -34,7 +34,7 @@ func TestNativeTapRegistersItsDecoder(t *testing.T) {
 	if decode == nil || handlersOf(natives.Verbs)["tap"] == nil {
 		t.Fatal("native tap is missing its handler or decoder")
 	}
-	if _, err := decode(json.RawMessage(`{"x":201,"y":800,"no_settle":true}`)); err != nil {
+	if _, err := decode(json.RawMessage(`{"x":201,"y":800,"settle":true}`)); err != nil {
 		t.Fatalf("decode native tap: %v", err)
 	}
 }

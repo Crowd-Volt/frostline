@@ -58,7 +58,7 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 	if err := supported("tap", request.Call.Args.Flags(), "--hold-ms", "--text", "--contains", "--index", "--count"); err != nil {
 		return Reply{}, err
 	}
-	options := common{hard: args.Deadline, noSettle: set(args.NoSettle), strict: set(args.Strict),
+	options := common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}
 	if args.Count != nil && *args.Count != 1 {
 		return Reply{}, refusal("", "a long press is one press: --count does not go with --hold-ms over %d", domaintap.ControlMaxHoldMS)

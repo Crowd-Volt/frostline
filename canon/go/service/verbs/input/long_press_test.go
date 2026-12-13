@@ -24,12 +24,13 @@ func TestOnlyAHoldTheControlSocketCannotPressIsALongPress(t *testing.T) {
 
 func TestALongPressIsOneFingerHeldAsAPlanAndRepliesAsATap(t *testing.T) {
 	b := newBox(t)
-	got := b.run("p", "tap", "200", "400", "--hold-ms", "20000", "--no-settle")
+	got := b.run("p", "tap", "200", "400", "--hold-ms", "20000")
 	want, _, err := gesture.FitFingers([][]gesture.Sample{{{TMS: 0, X: 200, Y: 400}, {TMS: 20000, X: 200, Y: 400}}}, 16, 402, 874)
 	if err != nil {
 		t.Fatal(err)
 	}
-	has(t, got, `"ok":true,"x":200.0,"y":400.0,"plan":7,"injector":"done","cmd":"tap"`)
+	has(t, got, `"ok":true,"x":200.0,"y":400.0,"plan":7,"injector":"done",`)
+	has(t, got, `"cmd":"tap"`)
 	if got.outcome.Code != 0 || !bytes.Equal(b.sent[0], gesture.Encode(want)) || gesture.Duration(want) != 20000 {
 		t.Fatalf("outcome %+v: the plan is not the held finger", got.outcome)
 	}
@@ -57,9 +58,9 @@ func TestALongPressOffTheScreenOrWithACountIsRefusedWithNothingSent(t *testing.T
 func TestALongPressOnATextOrARefGoesWhereTheTapWouldAndAMissIsNotFound(t *testing.T) {
 	b := newBox(t)
 	b.resolve = &model.Point{X: 120, Y: 330, Space: model.SpaceInterface}
-	got := b.run("a", "tap", "--text", "Row", "--hold-ms", "15000", "--no-settle")
+	got := b.run("a", "tap", "--text", "Row", "--hold-ms", "15000")
 	has(t, got, `"x":120.0,"y":330.0`)
-	got = b.run("b", "tap", "@e3~s1", "--hold-ms", "15000", "--no-settle")
+	got = b.run("b", "tap", "@e3~s1", "--hold-ms", "15000")
 	has(t, got, `"x":120.0,"y":330.0,"ref":"@e3~s1"`)
 	if len(b.sent) != 2 {
 		t.Fatalf("%d plans", len(b.sent))

@@ -1844,8 +1844,8 @@ class Broker:
                 route = VERBS.routes()[str(op).replace('_', '-')]
                 opts, tail = VERBS._flag_argv(str(op), route, option_flags, artifact_root(self.token_policy, state_dir()), self.token_policy)
                 argv = [*argv[:len(route['cli'])], *opts, *argv[len(route['cli']):], *tail]
-            if op in ('tap', 'type', 'swipe', 'key') and not args.get('settle'):
-                argv = [argv[0], '--no-settle', *argv[1:]]   # the CLI waits for the screen; a script's call answers once delivered, and the device's next call waits
+            if op in ('tap', 'type', 'swipe', 'key') and args.get('settle'):
+                argv = [argv[0], '--settle', *argv[1:]]   # a call answers at its first effect and the device's next call waits; settle: true waits in the call
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
                 argv, repeat = [*argv, '--count', '2'], 1
             action_argv = _with_expect(argv, expect_flags)

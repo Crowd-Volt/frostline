@@ -12,13 +12,13 @@ import (
 // An inline plan is the file's plan: the same bytes sent, from --plan-json and from stdin, with no file handed over.
 func TestAnInlinePlanSendsWhatTheFileSends(t *testing.T) {
 	file := gestureBox(t, pinch)
-	file.run("f", "gesture", "multitouch", "/tmp/pinch.json", "--no-settle")
+	file.run("f", "gesture", "multitouch", "/tmp/pinch.json")
 	arg := newBox(t)
-	got := arg.run("a", "gesture", "multitouch", "--plan-json", pinch, "--no-settle")
+	got := arg.run("a", "gesture", "multitouch", "--plan-json", pinch)
 	has(t, got, `"ok":true,"fingers":2,"duration_ms":360.0`)
 	piped := newBox(t)
 	piped.piped = strings.NewReader(pinch)
-	has(t, piped.run("s", "gesture", "multitouch", "-", "--no-settle"), `"ok":true,"fingers":2`)
+	has(t, piped.run("s", "gesture", "multitouch", "-"), `"ok":true,"fingers":2`)
 	for name, b := range map[string]*box{"--plan-json": arg, "stdin": piped} {
 		if len(b.sent) != 1 || !bytes.Equal(b.sent[0], file.sent[0]) {
 			t.Fatalf("%s: %d plans, or not the file's", name, len(b.sent))
@@ -105,7 +105,7 @@ func TestRotateAndMultiFingerSwipesRefuseAFingerOffTheScreen(t *testing.T) {
 
 func TestRotateSendsTwoFingersTurningClockwise(t *testing.T) {
 	b := newBox(t)
-	got := b.run("r", "gesture", "rotate", "200", "400", "90", "--distance", "100", "--ms", "320", "--no-settle")
+	got := b.run("r", "gesture", "rotate", "200", "400", "90", "--distance", "100", "--ms", "320")
 	has(t, got, `"ok":true,"center":[200.0,400.0],"degrees":90.0,"distance":100.0,"duration_ms":320`)
 	want, err := gesture.FitPaths(gesture.RotatePaths(200, 400, 90, 100, 320), 402, 874)
 	if err != nil || len(b.sent) != 1 || !bytes.Equal(b.sent[0], gesture.Encode(want)) {
@@ -115,7 +115,7 @@ func TestRotateSendsTwoFingersTurningClockwise(t *testing.T) {
 
 func TestAMultiFingerSwipePutsItsFingersDownTogether(t *testing.T) {
 	b := newBox(t)
-	got := b.run("r", "swipe", "200", "600", "200", "300", "--fingers", "3", "--no-settle")
+	got := b.run("r", "swipe", "200", "600", "200", "300", "--fingers", "3")
 	has(t, got, `"ok":true,"from":[200.0,600.0],"to":[200.0,300.0],"duration_ms":300,"ease":"linear","kick":null,"fingers":3`)
 	if len(b.sent) != 1 || len(b.sent[0]) < 4*gesture.StepSize {
 		t.Fatalf("%d plans", len(b.sent))

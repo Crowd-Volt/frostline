@@ -1,8 +1,8 @@
 package service
 
-// A tail is what an input call leaves running after its reply: the watch of the screen settling. A verb that returns right
-// after delivery (--no-settle on the input verbs; without it the wait stays inside the call) hands the rest of its settle to the
-// server with Request.Track. The server answers the call at once and runs the tail while the call still holds its device's turn
+// A tail is what an input call leaves running after its reply: the watch of the screen settling. An input verb answers at the
+// input's first effect (--settle keeps the whole wait inside the call) and hands the rest of its settle to the server with
+// Request.Track. The server answers the call at once and runs the tail while the call still holds its device's turn
 // (so the next input queues behind it); the device's actor (actor.go, domain/device) keeps what the tail found. The next call
 // on that device that looks at the screen first waits for the tail, bounded by the same deadline the settle had, and carries
 // the result as `previous_input`: nobody reads or taps a moving screen, and the settle overlaps with the caller's own time

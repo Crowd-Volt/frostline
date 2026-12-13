@@ -35,7 +35,7 @@ const (
 // A tap that names a LABEL is the Go tap-by-label (TapLabelled) whatever else it sets: it never reaches this table.
 func tapFields() map[string]tapSide {
 	return map[string]tapSide{
-		"Contains": tapGo, "HoldMs": tapGo, "Index": tapGo, "NoSettle": tapGo, "Scroll": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
+		"Contains": tapGo, "HoldMs": tapGo, "Index": tapGo, "Scroll": tapGo, "Settle": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
 		"ExpectChange": tapPython, "ExpectContains": tapPython, "ExpectTimeout": tapPython,
 		"ExpectGone": tapPython, "ExpectVisible": tapPython, "Strict": tapPython,
 		"SurpriseConfig": tapPython,

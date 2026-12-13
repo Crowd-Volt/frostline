@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"frostline/domain/locator"
+	"frostline/domain/observe"
 )
 
 func previous(t *testing.T, b *box) map[string]any {
@@ -27,18 +28,18 @@ func previous(t *testing.T, b *box) map[string]any {
 	return out
 }
 
-// An input that is --no-settle answers after delivery and says its settle goes on: settled false, no effect in the call, and the watch is the
-// server's tail, which ends with the effect the call would have carried.
-func TestAnInputAnswersAfterDeliveryAndTheSettleGoesOnInTheTail(t *testing.T) {
+// An input answers at its first effect and says its settle goes on: settled false, first_effect_ms, no effect in the call, and the
+// watch is the server's tail, which ends with the effect the call would have carried.
+func TestAnInputAnswersAtItsFirstEffectAndTheSettleGoesOnInTheTail(t *testing.T) {
 	for name, argv := range map[string][]string{
-		"swipe": {"swipe", "200", "700", "200", "300", "600", "--curve", "pan", "--no-settle"},
-		"key":   {"key", "return", "--no-settle"},
+		"swipe": {"swipe", "200", "700", "200", "300", "600", "--curve", "pan"},
+		"key":   {"key", "return"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
-			b.track = true
+			b.track, b.moves = true, true
 			got := b.run("d", argv...)
-			if got.reply["ok"] != true || got.reply["settled"] != false || got.reply["effect"] != nil {
+			if got.reply["ok"] != true || got.reply["settled"] != false || got.reply["effect"] != nil || got.reply["first_effect_ms"] == nil {
 				t.Fatalf("reply %s", got.raw)
 			}
 			has(t, got, "previous_input")
@@ -50,15 +51,17 @@ func TestAnInputAnswersAfterDeliveryAndTheSettleGoesOnInTheTail(t *testing.T) {
 	}
 }
 
-// By default, and with --expect-*, the wait is in the call. --no-settle leaves it to the server where it can carry it.
+// With --settle, and with --expect-*, the wait is in the call. An input that shows no effect in the first-change window has had
+// its whole settle in the call and answers as one that waited.
 func TestSettleAndACheckKeepTheWaitInTheCall(t *testing.T) {
 	for name, argv := range map[string][]string{
-		"settle": {"key", "return"},
-		"expect": {"key", "return", "--expect-visible", "Done"},
+		"settle":    {"key", "return", "--settle"},
+		"expect":    {"key", "return", "--expect-visible", "Done"},
+		"no effect": {"key", "return"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
-			b.track = true
+			b.track, b.moves = true, name != "no effect"
 			got := b.run("w", argv...)
 			if len(b.tails) != 0 {
 				t.Fatalf("%s handed its settle over", name)
@@ -69,16 +72,10 @@ func TestSettleAndACheckKeepTheWaitInTheCall(t *testing.T) {
 		})
 	}
 	b := newBox(t)
-	b.track = true
-	got := b.run("n", "key", "return", "--no-settle")
+	b.track, b.moves = true, true
+	got := b.run("n", "key", "return")
 	if len(b.tails) != 1 || got.reply["settled"] != false || got.reply["effect"] != nil {
-		t.Fatalf("--no-settle: %s, %d tails", got.raw, len(b.tails))
-	}
-	// --no-settle on a call the server cannot follow up watches nothing.
-	plain := newBox(t)
-	got = plain.run("p", "key", "return", "--no-settle")
-	if got.reply["settled"] != nil || got.reply["effect"] != nil {
-		t.Fatalf("--no-settle without a tail: %s", got.raw)
+		t.Fatalf("first effect: %s, %d tails", got.raw, len(b.tails))
 	}
 }
 
@@ -108,8 +105,8 @@ func TestWithoutATailTheSettleStaysInTheCall(t *testing.T) {
 func TestATypeKeepsItsRecordOfTheTextOnceTheScreenHasSettled(t *testing.T) {
 	f := field("")
 	b := typeBox(t, f)
-	b.track = true
-	got := b.run("t", "type", "hello", "--no-settle")
+	b.track, b.moves = true, true
+	got := b.run("t", "type", "hello")
 	has(t, got, `"ok":true`)
 	if len(b.records.kept) != 0 {
 		t.Fatalf("the record was written at delivery: %s", b.records.kept)
@@ -122,5 +119,44 @@ func TestATypeKeepsItsRecordOfTheTextOnceTheScreenHasSettled(t *testing.T) {
 	}
 	if len(b.records.kept) != 1 || !strings.Contains(string(b.records.kept[0]), `"kind": "type"`) {
 		t.Fatalf("the record after the settle: %s", b.records.kept)
+	}
+}
+
+// Each input verb hands what is left of its settle to the server once its first effect shows, so the server holds the device for
+// the next input until the screen is still (cmd/frostline-core settle_tail_test.go). `key back` is the exception: it waits in
+// the call (TestBackJudgesTheScreenInTheCall).
+func TestEveryInputHandsItsSettleToTheNextCall(t *testing.T) {
+	for name, run := range map[string]func(t *testing.T) (*box, *answer){
+		"tap by label": func(t *testing.T) (*box, *answer) {
+			b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200)})
+			b.track, b.moves = true, true
+			got := b.run("l", "tap", "General")
+			return b, got
+		},
+		"type": func(t *testing.T) (*box, *answer) {
+			b := typeBox(t, field(""))
+			b.track, b.moves = true, true
+			got := b.run("t", "type", "hi")
+			return b, got
+		},
+		"swipe": func(t *testing.T) (*box, *answer) {
+			b := newBox(t)
+			b.track, b.moves = true, true
+			got := b.run("s", "swipe", "200", "700", "200", "300")
+			return b, got
+		},
+		"key": func(t *testing.T) (*box, *answer) {
+			b := newBox(t)
+			b.track, b.moves = true, true
+			got := b.run("k", "key", "return")
+			return b, got
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, got := run(t)
+			if len(b.tails) != 1 || got.reply["settled"] != false || got.reply["first_effect_ms"] == nil || got.reply["effect"] != nil {
+				t.Fatalf("%d tails: %s", len(b.tails), got.raw)
+			}
+		})
 	}
 }

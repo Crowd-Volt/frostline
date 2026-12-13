@@ -154,11 +154,11 @@ class TapArgs:
         help=f"with a label: when no match is on screen, scroll up to N pages (at most {SCROLL_MAX_PAGES}) and look again after each. A default read lists only the visible part of a long list. The largest visible scroll view moves, the way its own content offset says; the search ends at the end of that view's content or when a page does not move it. The view stays where the search stops, found or not; the result's scroll says where (pages, stopped, offset). Default 0: look at the screen as it is",
         convert=int,
     )
-    no_settle: bool = flag(
+    settle: bool = flag(
         False,
-        "--no-settle",
+        "--settle",
         action="store_true",
-        help="answer once the tap is delivered, and with a label tap the first read (no wait for the screen to settle); the next call on the device waits for it",
+        help="wait in the call for the screen to settle and answer with the effect; without it the call answers at the first effect and the next look or action on the device waits for the settle",
     )
 
 

@@ -88,7 +88,7 @@ func (h *Gesture) drag(ctx context.Context, request Request, args *schema.Gestur
 		hold = *args.HoldMs
 	}
 	call := swipeCall{hold: &hold, raw: defaultSwipeMS, from: [2]float64{values[0], values[1]}, to: [2]float64{values[2], values[3]},
-		options: common{hard: args.Deadline, noSettle: set(args.NoSettle),
+		options: common{hard: args.Deadline, settle: set(args.Settle),
 			expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	if err := call.finish(""); err != nil {
 		return Reply{}, err

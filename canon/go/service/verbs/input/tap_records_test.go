@@ -93,7 +93,7 @@ func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail
 	})
 	var stdout, stderr bytes.Buffer
 	run.call = &service.Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
+		RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1]), Track: func(func(context.Context) *service.Tail) {}}
 	run.reply, _ = handler(t.Context(), run.call)
 	run.stdout = stdout.String()
 	return run
@@ -108,7 +108,7 @@ func namedScreen(names ...string) *tap.Screen {
 }
 
 func TestATapKeepsTheLastActionRecordWaitingOrNot(t *testing.T) {
-	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-settle"}} {
+	for name, tail := range map[string][]string{"first-effect": nil, "settle": {"--settle"}} {
 		t.Run(name, func(t *testing.T) {
 			records := &fakeTapRecords{}
 			run := recordedTap(t, records, namedScreen("Log In", "Sign Up", "Sign Up"), tail...)
@@ -128,12 +128,7 @@ func TestATapKeepsTheLastActionRecordWaitingOrNot(t *testing.T) {
 			for _, n := range kept.Before {
 				total += n
 			}
-			if name == "no-wait" {
-				// A tap that does not wait reads no tree, and the record says so: `wait --new` then asks for a look.
-				if !strings.HasPrefix(string(records.action), `{"before": null, "salt": "`) {
-					t.Fatalf("no-wait record: %s", records.action)
-				}
-			} else if len(kept.Before) != 2 || total != 3 {
+			if len(kept.Before) != 2 || total != 3 { // a tap that answers at its first effect reads the tree before it too
 				t.Fatalf("before: %v", kept.Before)
 			}
 			if len(kept.Salt) != 32 || kept.Target != [2]float64{200, 500} || kept.Kind != "tap" {
@@ -168,7 +163,7 @@ func TestATapThatFailsKeepsNoRecord(t *testing.T) {
 }
 
 func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
-	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-settle"}} {
+	for name, tail := range map[string][]string{"first-effect": nil, "settle": {"--settle"}} {
 		t.Run(name, func(t *testing.T) {
 			records := &fakeTapRecords{exit: &tap.AppExit{PID: 4242,
 				Record: json.RawMessage(`{"pid":4242,"observed_at":"2026-11-28T10:00:00Z","exit_status":3,"verified":true}`)}}
@@ -226,7 +221,7 @@ func TestAGoneAnswerNamesTheAbort(t *testing.T) {
 
 func TestAnExitWithoutTheSupervisorsRecordIsStillAnswered(t *testing.T) {
 	records := &fakeTapRecords{exit: &tap.AppExit{PID: 77}}
-	run := recordedTap(t, records, nil, "--no-settle")
+	run := recordedTap(t, records, nil)
 	var reply struct {
 		Message string `json:"message"`
 		AppExit struct {

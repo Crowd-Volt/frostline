@@ -336,24 +336,22 @@ type common struct {
 	hard *float64
 	// expect is the call's --expect-*, nil without a condition.
 	expect *service.Conditions
-	// noSettle is --no-settle: the call answers after delivery and the settle goes on in the background, where the server can
-	// carry it. Without it the call waits for the screen to settle and answers with the effect.
-	noSettle bool
-	strict   bool
+	// settle is --settle: the call waits for the screen to settle and answers with the effect. Without it the call answers at
+	// the input's first effect and the server runs the rest of the settle (deferred).
+	settle bool
+	strict bool
 	// immediate is an input the call sends on its own account (back's nudge, a scroll): it never watches the screen. No flag asks for it.
 	immediate bool
 }
 
-// skipsWatch says the call watches nothing after the input: an input the call sends on its own account, or --no-settle where
-// the server cannot carry the settle either.
-func (c common) skipsWatch(call *service.Request) bool {
-	return c.immediate || c.noSettle && !c.strict && c.expect == nil && call.Track == nil
-}
+// skipsWatch says the call watches nothing after the input: an input the call sends on its own account.
+func (c common) skipsWatch(*service.Request) bool { return c.immediate }
 
-// deferred says the call answers after delivery and leaves the screen's settle to the server: the call is --no-settle, nothing
-// asked to see the effect in this call (--expect-*, --strict), and the server can carry the settle (service.Request.Track).
+// deferred says the call answers at the input's first effect and leaves the rest of the screen's settle to the server: nothing
+// asked to see the effect in this call (--settle, --expect-*, --strict), and the server can carry the settle
+// (service.Request.Track). A call the server cannot follow up waits in the call.
 func (c common) deferred(call *service.Request) bool {
-	return c.noSettle && !c.immediate && !c.strict && c.expect == nil && call.Track != nil
+	return !c.settle && !c.immediate && !c.strict && c.expect == nil && call.Track != nil
 }
 
 // refused is what only the old Python verb did, each with the command that does it after the input. There is no second
@@ -375,7 +373,7 @@ func supported(verb string, flags []string, own ...string) error {
 	for _, flag := range flags {
 		flag, _, _ = strings.Cut(flag, "=")
 		if !strings.HasPrefix(flag, "--") || flag == "--" || slices.Contains(own, flag) || slices.Contains(expectFlags(), flag) ||
-			slices.Contains([]string{"--no-settle", "--strict", "--deadline", "--timeout"}, flag) {
+			slices.Contains([]string{"--settle", "--strict", "--deadline", "--timeout"}, flag) {
 			continue
 		}
 		next := refused(verb, flag)
@@ -537,9 +535,12 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	out.plan = info.InjectorPlan
 	_, out.queued = res.Receipt.(model.QueuedReceipt)
 	if later {
-		if out.watched = v.settleLater(o, res.Receipt, release); out.watched != nil {
-			handed = true
+		began := time.Now()
+		if out.watched, handed, err = v.settleLater(ctx, o, res.Receipt, release); err != nil {
+			return out, &delivery{err: err, started: true, device: out.deviceNS}
 		}
+		out.deviceNS += model.HostDurationNS(time.Since(began))
+		lap("effect")
 	}
 	if res.Settlement != 0 {
 		began := time.Now()

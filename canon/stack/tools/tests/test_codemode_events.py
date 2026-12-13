@@ -442,7 +442,7 @@ class Examples(unittest.TestCase):
             [
                 ["gesture", "pinch"],
                 ["gesture", "rotate"],
-                ["swipe", "--no-settle"],
+                ["swipe", "200.0"],
                 ["gesture", "multitouch"],
             ],
         )

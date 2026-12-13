@@ -5,7 +5,6 @@
     "--json",
     "tap-label",
     "Tapped",
-    "--no-settle",
     "--no-wait",
     "--wait",
     "1",

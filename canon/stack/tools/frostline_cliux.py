@@ -440,7 +440,7 @@ LOOP = [
      'note': 'the local client sends the flow and its dependencies to the selected device'},
     {'goal': 'act and check in the same call, no wait and no second look',
      'cli': 'frostline tap "Open" --expect-visible "Details"',
-     'note': 'with --expect-* the call waits and checks; exit 16 says what is on screen instead. Without it an input returns once delivered'},
+     'note': 'with --expect-* the call waits and checks; exit 16 says what is on screen instead. Without it an action returns when it took effect and the next look or action waits for the screen to settle'},
     {'goal': 'validate the flow from your repository', 'cli': 'frostline test flow open-dev.yaml --dry-run',
      'note': 'check it against the supported steps before driving the device'},
     {'goal': 'connect your running backend', 'cli': 'frostline net forward 8081',

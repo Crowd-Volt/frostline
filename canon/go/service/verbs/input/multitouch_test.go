@@ -32,7 +32,7 @@ const pinch = `{"fingers": [[[0,150,400],[30,150,400],[330,100,400],[360,100,400
 
 func TestMultitouchPlaysTheFingersOnceAndRepliesAsPythonDoes(t *testing.T) {
 	b := gestureBox(t, pinch)
-	got := b.run("m", "gesture", "multitouch", "/tmp/pinch.json", "--no-settle")
+	got := b.run("m", "gesture", "multitouch", "/tmp/pinch.json")
 	want, _, err := gesture.FitFingers([][]gesture.Sample{
 		{{TMS: 0, X: 150, Y: 400}, {TMS: 30, X: 150, Y: 400}, {TMS: 330, X: 100, Y: 400}, {TMS: 360, X: 100, Y: 400}},
 		{{TMS: 0, X: 250, Y: 400}, {TMS: 30, X: 250, Y: 400}, {TMS: 330, X: 300, Y: 400}, {TMS: 360, X: 300, Y: 400}}}, 16, 402, 874)
@@ -40,7 +40,8 @@ func TestMultitouchPlaysTheFingersOnceAndRepliesAsPythonDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	has(t, got, `"ok":true,"fingers":2,"duration_ms":360.0,"frames":`)
-	has(t, got, `"plan":7,"injector":"done","semantics":"frames","cmd":"gesture"`)
+	has(t, got, `"plan":7,"injector":"done","semantics":"frames",`)
+	has(t, got, `"cmd":"gesture"`)
 	if got.outcome.Code != 0 || len(b.sent) != 1 || !bytes.Equal(b.sent[0], gesture.Encode(want)) {
 		t.Fatalf("outcome %+v, %d plans, plan differs from the planner's", got.outcome, len(b.sent))
 	}
@@ -51,14 +52,14 @@ func TestMultitouchPlaysTheFingersOnceAndRepliesAsPythonDoes(t *testing.T) {
 
 func TestMultitouchFileSaysItsOwnSemanticsAndFramePeriod(t *testing.T) {
 	b := gestureBox(t, `{"fingers": [[[0,100,300],[100,100,300],[300,100,200]]], "semantics": "xctest", "frame_ms": 8}`)
-	got := b.run("m", "gesture", "multitouch", "/tmp/swipe.json", "--no-settle")
+	got := b.run("m", "gesture", "multitouch", "/tmp/swipe.json")
 	has(t, got, `"semantics":"xctest"`)
 	want, err := gesture.PlanXCTest([][]gesture.Sample{{{TMS: 0, X: 100, Y: 300}, {TMS: 100, X: 100, Y: 300}, {TMS: 300, X: 100, Y: 200}}}, 402, 874)
 	if err != nil || !bytes.Equal(b.sent[0], gesture.Encode(want)) {
 		t.Fatalf("the xctest plan differs: %v", err)
 	}
 	b3 := gestureBox(t, `{"fingers": [[[0,100,300],[300,100,200]]], "semantics": "tap"}`)
-	got = b3.run("m", "gesture", "multitouch", "/tmp/swipe.json", "--no-settle")
+	got = b3.run("m", "gesture", "multitouch", "/tmp/swipe.json")
 	has(t, got, `multitouch: semantics is frames (default) or xctest`)
 	if got.outcome.Code != 2 || len(b3.sent) != 0 {
 		t.Fatalf("outcome %+v", got.outcome)
@@ -67,7 +68,7 @@ func TestMultitouchFileSaysItsOwnSemanticsAndFramePeriod(t *testing.T) {
 
 func TestAGestureTooLongForItsFramePeriodIsResampledAndSaysSo(t *testing.T) {
 	b := gestureBox(t, `[[[0,100,100],[200000,300,700]]]`)
-	got := b.run("m", "gesture", "multitouch", "/tmp/long.json", "--no-settle")
+	got := b.run("m", "gesture", "multitouch", "/tmp/long.json")
 	has(t, got, `"frame_ms_used":49`)
 }
 
@@ -91,22 +92,25 @@ func TestAGestureThatIsNotOneIsRefusedWithItsShape(t *testing.T) {
 func TestALandscapeGestureIsPlayedInDisplayPoints(t *testing.T) {
 	b := gestureBox(t, `[[[0,700,200],[100,100,200]]]`)
 	b.screen.Orientation = model.LandscapeRight
-	has(t, b.run("m", "gesture", "multitouch", "/tmp/l.json", "--no-settle"), `"ok":true,"fingers":1`)
+	has(t, b.run("m", "gesture", "multitouch", "/tmp/l.json"), `"ok":true,"fingers":1`)
 	want, _, err := gesture.FitFingers([][]gesture.Sample{{{TMS: 0, X: 202, Y: 700}, {TMS: 100, X: 202, Y: 100}}}, 16, 402, 874)
 	if err != nil || !bytes.Equal(b.sent[0], gesture.Encode(want)) {
 		t.Fatalf("plan was not turned onto the display: %v", err)
 	}
 }
 
-func TestMultitouchWaitsForTheScreenUnlessNoSettle(t *testing.T) {
+func TestMultitouchWaitsForTheScreenOnlyWithSettle(t *testing.T) {
 	b := gestureBox(t, pinch)
-	got := b.run("m", "gesture", "multitouch", "/tmp/pinch.json")
+	b.track, b.moves = true, true
+	got := b.run("m", "gesture", "multitouch", "/tmp/pinch.json", "--settle")
 	if !strings.Contains(got.raw, `"effect"`) || got.outcome.Code != 0 {
 		t.Fatalf("%+v %s", got.outcome, got.raw)
 	}
 	b2 := gestureBox(t, pinch)
-	got = b2.run("m", "gesture", "multitouch", "/tmp/pinch.json", "--no-settle")
-	if strings.Contains(got.raw, `"effect"`) || strings.Contains(got.raw, `"settle_ms"`) || got.outcome.Code != 0 {
+	b2.track, b2.moves = true, true
+	got = b2.run("m", "gesture", "multitouch", "/tmp/pinch.json")
+	if strings.Contains(got.raw, `"effect"`) || strings.Contains(got.raw, `"settle_ms"`) || !strings.Contains(got.raw, `"first_effect_ms"`) ||
+		got.outcome.Code != 0 {
 		t.Fatalf("%+v %s", got.outcome, got.raw)
 	}
 }

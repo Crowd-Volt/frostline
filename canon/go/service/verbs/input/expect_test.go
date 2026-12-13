@@ -49,7 +49,7 @@ func TestAnExpectationRunsAroundTheInputWhichIsSentOnce(t *testing.T) {
 	for _, argv := range [][]string{
 		{"key", "return", "--expect-visible", "Results", "--expect-timeout", "3"},
 		{"swipe", "200", "700", "200", "300", "--hold-ms", "1000", "--expect-visible", "Spinner"},
-		{"swipe", "200", "700", "200", "300", "--expect-visible", "Results", "--no-settle"},
+		{"swipe", "200", "700", "200", "300", "--expect-visible", "Results"},
 		{"key", "--up", "all", "--expect-visible", "Results"}, // nothing held: no input, and the check still runs
 	} {
 		b := newBox(t)
@@ -72,7 +72,7 @@ func TestAnExpectationRunsAroundTheInputWhichIsSentOnce(t *testing.T) {
 			t.Fatalf("%v: result %s", argv, got.outcome.Result)
 		}
 		// What the judge needs for a failure's object: the input's own time echo and effect.
-		if waits := !strings.Contains(strings.Join(argv, " "), "--no-settle") && sends == 1; waits &&
+		if sends == 1 &&
 			(j.done[0].Effect == nil || j.done[0].Durations["settle_timeout"].AppMS == 0) {
 			t.Fatalf("%v: the check was not told what the input did: %+v", argv, j.done[0])
 		}

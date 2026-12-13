@@ -147,7 +147,7 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 	if err := onePlan(args); err != nil {
 		return Reply{}, err
 	}
-	options := common{hard: args.Deadline, noSettle: set(args.NoSettle),
+	options := common{hard: args.Deadline, settle: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()

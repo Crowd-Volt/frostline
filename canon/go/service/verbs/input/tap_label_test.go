@@ -211,11 +211,6 @@ func TestTapLabelWaitsForTheScreenToSettleAndTapsTheNodeWhereItWentToRest(t *tes
 	got := b.run("a", "tap", "Done")
 	has(t, got, `"tap":[100,560]`)
 	has(t, got, `"settle":{"stable":true,"waited_ms":`)
-	// --no-settle taps the first read
-	b2, l2 := labelBox(t)
-	l2.byRead = l.byRead
-	l2.still = -1
-	has(t, b2.run("b", "tap", "Done", "--no-settle"), `"tap":[100,600],"frame":[80,590,40,20],"candidates":1,"plan":7,"injector":"done","settle":{"stable":null,"waited_ms":0}`)
 	// a display that has been still for a quarter second is not waited for, but an animation that is pending is
 	b3, l3 := labelBox(t)
 	l3.byRead = l.byRead

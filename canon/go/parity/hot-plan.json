@@ -87,7 +87,6 @@
       "w1-corpus-absent",
       "tap-label",
       "CorpusMissingLabel",
-      "--no-settle",
       "--no-wait",
       "--wait",
       "1"
@@ -109,7 +108,6 @@
       "{device}",
       "tap-label",
       "Tapped",
-      "--no-settle",
       "--no-wait",
       "--wait",
       "1",
@@ -133,7 +131,6 @@
       "--json",
       "tap-label",
       "Tapped",
-      "--no-settle",
       "--no-wait",
       "--wait",
       "1",

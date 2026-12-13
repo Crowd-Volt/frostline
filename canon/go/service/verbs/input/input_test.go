@@ -46,10 +46,12 @@ func (r *records) KeepAction(_ context.Context, record []byte) error {
 	return nil
 }
 
-// still is a device whose screen never moves; each look takes a millisecond of the fake clock.
+// still is a device whose screen never moves; each look takes a millisecond of the fake clock. With moves, the first two samples
+// after an input show a change.
 type still struct {
 	*fake.Device
 	clock *fake.Clock
+	moves int
 }
 
 func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ model.Budget) (model.Observation, error) {
@@ -57,7 +59,12 @@ func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ mode
 		return nil, err
 	}
 	at := d.clock.Now()
-	return model.Presented{Evidence: []model.Evidence{domaintest.Still()}, PresentedAt: at,
+	evidence := model.Evidence(domaintest.Still())
+	if d.moves > 0 && scope.After != 0 {
+		d.moves--
+		evidence = domaintest.Moved(model.Rect{X: 0, Y: 300, Width: 402, Height: 200, Space: model.SpaceDisplay})
+	}
+	return model.Presented{Evidence: []model.Evidence{evidence}, PresentedAt: at,
 		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: at, Sequence: model.Sequence(at)}}, nil
 }
 
@@ -97,6 +104,9 @@ type box struct { //nolint:govet // read order
 	// and kept in tails, to be run by the test.
 	track bool
 	tails []func(context.Context) *service.Tail
+	// moves makes the screen change in the first samples after an input, so a call that answers at the first effect hands its
+	// settle over.
+	moves bool
 	// human asks for the text reply instead of JSON, and origin is where the call came from (the CLI when empty).
 	human  bool
 	origin wire.Origin
@@ -159,6 +169,9 @@ func (b *box) run(id string, argv ...string) *answer {
 	second.RequestID = model.RequestID(id + ".nudge")
 	nudged.Receipt, nudged.Err = model.QueuedReceipt(second), b.nudgeErr
 	still := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
+	if b.moves {
+		still.moves = 2
+	}
 	var device ports.Device = still
 	if b.labels != nil {
 		device = &anyRequest{still}
@@ -348,7 +361,8 @@ func TestUsageErrorsComeBeforeTheDevice(t *testing.T) {
 func TestASwipeAtATimeScaleCarriesAppTimeAndTheHostWaitsForAllOfIt(t *testing.T) {
 	b := newBox(t)
 	b.scale = 16
-	got := b.run("s", "swipe", "200", "600", "200", "300", "wall:64s", "--no-settle")
+	b.track, b.moves = true, true
+	got := b.run("s", "swipe", "200", "600", "200", "300", "wall:64s")
 	has(t, got, `"ok":true,"from":[200.0,600.0],"to":[200.0,300.0],"duration_ms":4000,"ease":"linear","kick":{"pt":16,"ms":100},"plan":7`)
 	has(t, got, `"swipe_duration":{"given":"wall:64s","app_ms":4000,"wall_ms":64000}`)
 	has(t, got, `"time_scale":16`)
@@ -370,7 +384,7 @@ func TestASwipeThatStartsOffTheScreenIsRefusedWithThePointsItProbablyMeant(t *te
 func TestALandscapeSwipeIsSentInDisplayPoints(t *testing.T) {
 	b := newBox(t)
 	b.screen.Orientation = model.LandscapeRight
-	got := b.run("s", "swipe", "700", "200", "100", "200", "--no-settle")
+	got := b.run("s", "swipe", "700", "200", "100", "200")
 	has(t, got, `"from":[700.0,200.0],"to":[100.0,200.0]`)
 	want := gesture.Encode(mustPlan(t, gesture.Swipe{X0: 202, Y0: 700, X1: 202, Y1: 100, MS: 300}))
 	if !bytes.Equal(b.sent[0], want) {
@@ -430,12 +444,12 @@ func TestAHeldClockQueuesTheKeysWithoutReadingTheScreen(t *testing.T) {
 
 func TestHeldKeysGoDownAndComeUpInOrder(t *testing.T) {
 	b := newBox(t)
-	has(t, b.run("1", "key", "--down", "ctrl+left", "--no-settle"), `"key":"ctrl+left","state":"down","held":["ctrl","left"]`)
+	has(t, b.run("1", "key", "--down", "ctrl+left"), `"key":"ctrl+left","state":"down","held":["ctrl","left"]`)
 	if string(b.keys.record) != `{"ctrl": 224, "left": 80}` {
 		t.Fatalf("record %s", b.keys.record)
 	}
-	has(t, b.run("2", "key", "a", "--hold-ms", "100", "--no-settle"), `"hold_ms":100,"plan":7,"injector":"done","held":["ctrl","left"]`)
-	has(t, b.run("3", "key", "--up", "all", "--no-settle"), `"key":"ctrl+left","state":"up","held":[]`)
+	has(t, b.run("2", "key", "a", "--hold-ms", "100"), `"hold_ms":100,"plan":7,"injector":"done","held":["ctrl","left"]`)
+	has(t, b.run("3", "key", "--up", "all"), `"key":"ctrl+left","state":"up","held":[]`)
 	if got := strings.Join(b.steps(2), " "); got != "6:80 6:224" || string(b.keys.record) != `{}` {
 		t.Fatalf("release %s, record %s", got, b.keys.record)
 	}
@@ -447,8 +461,8 @@ func TestHeldKeysGoDownAndComeUpInOrder(t *testing.T) {
 
 func TestATimelineAndAHeldDragReplyAsPythonDoes(t *testing.T) {
 	b := newBox(t)
-	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800", "--no-settle"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
-	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold-ms", "300", "--after", "1s", "--no-settle"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
+	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
+	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold-ms", "300", "--after", "1s"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
 }
 
 // tracker is the call's Track: nil unless the test asked for a call the server can follow up.

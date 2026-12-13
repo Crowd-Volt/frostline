@@ -443,7 +443,7 @@ func (v *Verbs) nudge(ctx context.Context, o *opened, width int64) (model.HostDu
 // handle sends one step back and answers when the app shows another screen. options are the `key back` call's; force is
 // --allow-occluded.
 func (h *Back) handle(ctx context.Context, request Request, options common, force bool) (Reply, error) {
-	options.noSettle = false // back judges the screen it lands on itself
+	options.settle = true // back judges the screen it lands on itself
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
 	o, early, err := h.verbs.open(ctx, request, options)

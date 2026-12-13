@@ -49,7 +49,7 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 	if err := supported("swipe", call.Args.Flags(), "--curve", "--hold-ms", "--after", "--fingers"); err != nil {
 		return swipeCall{}, err
 	}
-	out := swipeCall{hold: args.HoldMs, after: args.After, options: common{hard: args.Deadline, noSettle: set(args.NoSettle),
+	out := swipeCall{hold: args.HoldMs, after: args.After, options: common{hard: args.Deadline, settle: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	out.fingers = 1
 	if args.Fingers != nil {

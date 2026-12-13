@@ -68,7 +68,7 @@
      "--keep-target": null,
      "--expect-pixel": null,
      "--only": null,
-     "--no-wait": "--no-settle",
+     "--no-wait": "",
      "--timeout": null,
      "--gap": null,
      "--expect-gone": null,
@@ -516,41 +516,7 @@
    "use": "key",
    "rewrite": {
     "flags": {
-     "--no-wait": "--no-settle",
-     "--gap": null,
-     "--expect-gone": null,
-     "--expect-change": null,
-     "--expect-navigated": null,
-     "--expect-contains": null,
-     "--timeout": null
-    },
-    "valued": [
-     "--count",
-     "--deadline",
-     "--expect-gone",
-     "--expect-pixel",
-     "--expect-timeout",
-     "--expect-visible",
-     "--gap",
-     "--hold",
-     "--keep-target",
-     "--only",
-     "--settle-timeout",
-     "--step",
-     "--surprise-config",
-     "--surprise-key",
-     "--timeline",
-     "--timeout"
-    ]
-   }
-  },
-  "key --settle": {
-   "pr": 1952,
-   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
-   "use": "key",
-   "rewrite": {
-    "flags": {
-     "--settle": "",
+     "--no-wait": "",
      "--gap": null,
      "--expect-gone": null,
      "--expect-change": null,
@@ -898,7 +864,7 @@
      "--keep-target": null,
      "--expect-pixel": null,
      "--only": null,
-     "--no-wait": "--no-settle",
+     "--no-wait": "",
      "--semantics": null,
      "--expect-gone": null,
      "--expect-change": null,
@@ -958,7 +924,7 @@
      "--keep-target": null,
      "--expect-pixel": null,
      "--only": null,
-     "--no-wait": "--no-settle",
+     "--no-wait": "",
      "--duration": "--ms",
      "--distance": null,
      "--angle": null,
@@ -1482,42 +1448,7 @@
    "use": "swipe",
    "rewrite": {
     "flags": {
-     "--no-wait": "--no-settle",
-     "--expect-gone": null,
-     "--expect-change": null,
-     "--expect-navigated": null,
-     "--expect-contains": null,
-     "--timeout": null
-    },
-    "valued": [
-     "--after",
-     "--between",
-     "--curve",
-     "--deadline",
-     "--duration",
-     "--ease",
-     "--expect-gone",
-     "--expect-pixel",
-     "--expect-timeout",
-     "--expect-visible",
-     "--hold",
-     "--keep-target",
-     "--only",
-     "--settle-timeout",
-     "--step",
-     "--surprise-config",
-     "--surprise-key",
-     "--timeout"
-    ]
-   }
-  },
-  "swipe --settle": {
-   "pr": 1952,
-   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
-   "use": "swipe",
-   "rewrite": {
-    "flags": {
-     "--settle": "",
+     "--no-wait": "",
      "--expect-gone": null,
      "--expect-change": null,
      "--expect-navigated": null,
@@ -1591,7 +1522,7 @@
    "use": "tap",
    "rewrite": {
     "flags": {
-     "--no-wait": "--no-settle",
+     "--no-wait": "",
      "--gap": null,
      "--expect-navigated": null,
      "--timeout": null
@@ -1684,39 +1615,6 @@
     ]
    }
   },
-  "tap --settle": {
-   "pr": 1952,
-   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
-   "use": "tap",
-   "rewrite": {
-    "flags": {
-     "--settle": "",
-     "--gap": null,
-     "--expect-navigated": null,
-     "--timeout": null
-    },
-    "valued": [
-     "--count",
-     "--deadline",
-     "--expect-gone",
-     "--expect-pixel",
-     "--expect-timeout",
-     "--expect-visible",
-     "--gap",
-     "--hold",
-     "--keep-target",
-     "--nth",
-     "--only",
-     "--settle-timeout",
-     "--step",
-     "--surprise-config",
-     "--surprise-key",
-     "--text",
-     "--timeout",
-     "--wait"
-    ]
-   }
-  },
   "tap-label": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
@@ -1730,7 +1628,7 @@
      "--keep-target": null,
      "--expect-pixel": null,
      "--only": null,
-     "--no-wait": "--no-settle",
+     "--no-wait": "",
      "--hold": "--hold-ms",
      "--exact": null,
      "--unique": null,
@@ -1890,7 +1788,7 @@
    "use": "type",
    "rewrite": {
     "flags": {
-     "--no-wait": "--no-settle",
+     "--no-wait": "",
      "--index": null,
      "--expect-gone": null,
      "--expect-change": null,
@@ -1926,41 +1824,6 @@
    "rewrite": {
     "flags": {
      "--replace": "--clear",
-     "--index": null,
-     "--expect-gone": null,
-     "--expect-change": null,
-     "--expect-navigated": null,
-     "--expect-contains": null,
-     "--timeout": null
-    },
-    "valued": [
-     "--deadline",
-     "--expect-gone",
-     "--expect-pixel",
-     "--expect-timeout",
-     "--expect-visible",
-     "--index",
-     "--into",
-     "--into-wait",
-     "--keep-target",
-     "--only",
-     "--settle-timeout",
-     "--step",
-     "--submit",
-     "--surprise-config",
-     "--surprise-key",
-     "--timeout",
-     "--via"
-    ]
-   }
-  },
-  "type --settle": {
-   "pr": 1952,
-   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
-   "use": "type",
-   "rewrite": {
-    "flags": {
-     "--settle": "",
      "--index": null,
      "--expect-gone": null,
      "--expect-change": null,

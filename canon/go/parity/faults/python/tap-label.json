@@ -7,7 +7,6 @@
     "tap-label",
     "Tapped",
     "--contains",
-    "--no-settle",
     "--no-wait"
   ],
   "stdin": "",

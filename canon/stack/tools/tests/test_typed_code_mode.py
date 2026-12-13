@@ -707,14 +707,13 @@ class TypedBroker(unittest.TestCase):
             )["ok"]
         )
         first, second = [call.args[0][3:] for call in self.cli.call_args_list]
-        self.assertEqual(first, ["tap", "--no-settle", "--hold-ms", "500", "--", "Go"])
+        self.assertEqual(first, ["tap", "--hold-ms", "500", "--", "Go"])
         self.assertEqual(
             second,
             [
                 "tap",
                 "--expect-visible=Next",
                 "--expect-timeout=2s",
-                "--no-settle",
                 "--hold-ms",
                 "500",
                 "--",
@@ -730,7 +729,6 @@ class TypedBroker(unittest.TestCase):
             self.cli.call_args.args[0][3:],
             [
                 "type",
-                "--no-settle",
                 "--into=Name",
                 "--submit=return",
                 "--clear",
@@ -738,6 +736,10 @@ class TypedBroker(unittest.TestCase):
                 "hello",
             ],
         )
+        self.assertTrue(
+            self.call(broker, "key", name="return", settle=True)["ok"]
+        )  # settle: true waits in the call
+        self.assertEqual(self.cli.call_args.args[0][3:], ["key", "--settle", "return"])
         for gesture in (
             {"kind": "pinch", "center": {"x": 4, "y": 6}, "scale": 2},
             {

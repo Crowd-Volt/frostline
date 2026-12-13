@@ -4,7 +4,6 @@
     "w1-corpus-absent",
     "tap-label",
     "CorpusMissingLabel",
-    "--no-settle",
     "--no-wait",
     "--wait",
     "1"

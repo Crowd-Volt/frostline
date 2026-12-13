@@ -7,8 +7,7 @@
     "CorpusMissingLabel",
     "--exact",
     "--wait",
-    "0.1",
-    "--no-settle"
+    "0.1"
   ],
   "env": {
     "HOME": "{home}",

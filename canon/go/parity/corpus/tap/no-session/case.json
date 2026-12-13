@@ -4,8 +4,7 @@
     "w1-corpus-absent",
     "tap",
     "200",
-    "500",
-    "--no-settle"
+    "500"
   ],
   "env": {
     "HOME": "{home}",

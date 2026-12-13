@@ -32,7 +32,7 @@ func TestCoordinateTapCorpus(t *testing.T) {
 	}
 	var masks []parity.Mask
 	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "masks", "tap.json"), &masks)
-	for _, name := range []string{"default", "json", "hold", "missing-aim", "no-session", "invalid", "outside-screen", "hard-deadline", "legacy-wait", "only", "step"} {
+	for _, name := range []string{"default", "json", "hold", "missing-aim", "no-session", "invalid", "outside-screen", "hard-deadline", "legacy-wait", "step"} {
 		t.Run(name, func(t *testing.T) {
 			var recorded parity.Case
 			decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "corpus", "tap", name, "case.json"), &recorded)
@@ -108,20 +108,23 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 	receipt := domaintest.Receipt()
 	wantsInjection := false
 	switch input.Name {
-	case "default", "json", "hold", "hard-deadline", "legacy-wait", "only", "step":
+	case "default", "json", "hold", "hard-deadline", "legacy-wait", "step":
 		wantsInjection = true
 	}
 	if wantsInjection {
 		receipt.InjectorPlan = traceTapPlan(t, input.Trace)
 	}
-	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}})
+	receipt.At = 1_500_000 // after the baseline read, before the first settle sample
+	// The screen moves at once: the tap answers at its first effect, as the recordings answered at delivery.
+	device := &settleScript{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}}), clock: clock,
+		show: stillAfter(3), log: &[]string{}}
 	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(_ context.Context, call *service.Request) (tap.Call, error) {
 		if input.Name == "no-session" || input.Name == "invalid" {
 			return tap.Call{}, &TapNoSession{Device: model.DeviceID(call.Device)}
 		}
-		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: domaintest.Budget(),
+		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12},
 			Mode: model.ModeControl, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
-			Recheck: func(context.Context) error { return nil }}, nil
+			Recheck: func(context.Context) error { return nil }, Render: ports.NoRender}, nil
 	})
 	var stdout, stderr bytes.Buffer
 	output := wire.OutputHuman
@@ -129,7 +132,8 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 		output = wire.OutputJSON
 	}
 	reply, _ := handler(ctx, &service.Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
-		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(input.Argv[1])})
+		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(input.Argv[1]),
+		Track: func(func(context.Context) *service.Tail) {}})
 	injections := device.Injections()
 	if len(injections) > 1 || (len(injections) == 1) != wantsInjection {
 		t.Fatalf("got %d injections and %+v", len(injections), reply)
@@ -192,7 +196,7 @@ func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.
 }
 
 func TestTapReportsStages(t *testing.T) {
-	reply, stages, started, released := holdRun(t, []string{"200", "500", "--no-settle"}, nil, nil)
+	reply, stages, started, released := holdRun(t, []string{"200", "500"}, nil, nil)
 	if reply.Code != 0 {
 		t.Fatalf("tap failed: %+v", reply)
 	}
@@ -204,9 +208,9 @@ func TestTapReportsStages(t *testing.T) {
 			t.Fatalf("stage %q is negative: %d", stage, stages[stage])
 		}
 	}
-	// A tap that does not wait for the screen never holds the CPU.
-	if started != 0 || released != 0 {
-		t.Fatalf("a tap that does not wait held the CPU: started %d, released %d", started, released)
+	// A tap that waits for the screen holds the CPU once, and lets it go.
+	if started != 1 || released != 1 {
+		t.Fatalf("a tap that waits held the CPU: started %d, released %d", started, released)
 	}
 }
 

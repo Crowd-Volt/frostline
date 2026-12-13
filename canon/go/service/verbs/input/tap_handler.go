@@ -125,12 +125,10 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 				return writeTapFailure(call, start, err), nil
 			}
 		}
-		if set(args.NoSettle) && call.Track == nil {
-			input.Wait = model.WaitImmediate // no settle, and the server cannot carry one
-		}
-		// The settle the call does not wait for: it answers after delivery and the server runs the watch (tails.go).
+		// The settle the call does not wait for: without --settle it answers at the tap's first effect and the server runs the rest
+		// of the watch (deferred.go, tails.go). A call the server cannot follow up waits in the call.
 		watching := input.Wait == model.WaitSettle
-		later := watching && call.Track != nil && set(args.NoSettle)
+		later := watching && call.Track != nil && !set(args.Settle)
 		if later {
 			input.Wait = model.WaitImmediate
 		}
@@ -190,8 +188,14 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 		tapKeepAction(ctx, &device, &input, before) // the last-action record, which wait --new reads
 		var watched *Watched
 		if later && res.Receipt != nil {
-			watched = settleTapLater(runner, call, &device, &input, res.Receipt, before, release)
-			handed = watched != nil
+			probeStart := time.Now()
+			if watched, handed, err = settleTapLater(ctx, runner, call, &device, &input, res.Receipt, before, release); err != nil {
+				out := writeTapFailure(call, start, err)
+				out.Started = true
+				return out, nil
+			}
+			res.DeviceNS += model.HostDurationNS(time.Since(probeStart))
+			lap("effect")
 		}
 		if res.Settlement != 0 {
 			probeStart := time.Now()
@@ -204,7 +208,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			}
 		}
 		var timing *Times
-		if watching && !later {
+		if watching && !handed {
 			timing = settleTime(int64(device.Snapshot.TimeScale))
 		}
 		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready, timing)
@@ -222,7 +226,7 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 
 	// These options require the target or expectation evidence workflows.
 	if args.ExpectChange != nil && *args.ExpectChange ||
-		len(args.ExpectVisible)+len(args.ExpectGone) != 0 || args.Only != nil && !set(args.NoSettle) ||
+		len(args.ExpectVisible)+len(args.ExpectGone) != 0 || args.Only != nil ||
 		args.Strict != nil && *args.Strict || (len(args.SurpriseConfig) != 0 && string(args.SurpriseConfig) != "null") {
 		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap evidence options unavailable")
 	}

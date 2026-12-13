@@ -108,7 +108,7 @@ func parseType(call *service.Request) (typeCall, error) {
 	}
 	out := typeCall{wait: 5, secret: set(args.Secret), replace: set(args.Clear),
 		verify: args.Verify == nil || *args.Verify, check: args.Check == nil || *args.Check,
-		options: common{hard: args.Deadline, noSettle: set(args.NoSettle),
+		options: common{hard: args.Deadline, settle: set(args.Settle),
 			expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	value := func(p *string) string {
 		if p == nil {
@@ -438,9 +438,11 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 				t.keep(ctx, before, into)
 			}
 		}
-		if watched = t.v.handOver(call, device, &model.TapArgs{}, t.last, t.o.before, release, record); watched != nil {
-			handed = true
+		var err error
+		if watched, handed, err = t.v.handOver(ctx, call, device, &model.TapArgs{}, t.last, t.o.before, release, record); err != nil {
+			return Reply{}, &delivery{err: err, started: true, device: t.deviceNS}
 		}
+		lap("effect")
 	} else if waiting && t.last != nil {
 		settled, err := t.v.runner.SettleAfter(ctx, device, t.last)
 		if err != nil {

@@ -5,8 +5,7 @@
     "--json",
     "tap",
     "-1",
-    "-1",
-    "--no-settle"
+    "-1"
   ],
   "env": {
     "HOME": "{home}",
