@@ -176,6 +176,29 @@ func TestEnrollRevoke(t *testing.T) {
 	}
 }
 
+// A restricted origin (serve, a forced-command key, an MCP, Code Mode or extension child) never mints a code or withdraws a live
+// one: the code still redeems after it tried.
+func TestEnrollNeedsADirectShell(t *testing.T) {
+	store := testOwners(t)
+	member := func(string) (uint32, error) { return 1001, nil }
+	admin := principal.Principal{Account: "boss", UID: 1000}
+	alice := principal.Principal{Account: "alice", UID: 1001}
+	out := enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginCLI), "mint", "alice")
+	var minted struct{ Code, ID string }
+	must(t, json.Unmarshal(out.Result, &minted))
+	for _, o := range []wire.Origin{wire.OriginServe, wire.OriginCodeMode, wire.OriginSSHForced, wire.OriginMCP, wire.OriginExtension} {
+		for _, action := range []string{"revoke", "mint"} {
+			value := map[string]string{"revoke": minted.ID, "mint": "alice"}[action]
+			if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, o), action, value); out.Code == 0 || out.Err == nil || out.Err.Code != wire.CodeDenied {
+				t.Fatalf("origin %s %s: %+v %s", o, action, out, out.Result)
+			}
+		}
+	}
+	if out = enrollServe(t.Context(), store, member, nil, asCaller(alice, wire.OriginServe), "redeem", minted.Code); out.Code != 0 {
+		t.Fatalf("the code no longer redeems after a refused revoke: %+v", out)
+	}
+}
+
 // ownAccount accepts the core's own account and nobody else.
 func TestOwnAccountResolves(t *testing.T) {
 	uid, name := me(t)

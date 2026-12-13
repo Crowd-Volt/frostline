@@ -20,7 +20,8 @@ func serveApp(t *testing.T, env map[string]string, uid int) (*frontend, *bytes.B
 	var out, errs bytes.Buffer
 	var pythonArgs []string
 	home := t.TempDir()
-	app := &frontend{stdout: &out, stderr: &errs, uid: func() int { return uid }, getenv: func(k string) string { return env[k] }, home: func() (string, error) { return home, nil },
+	app := &frontend{stdout: &out, stderr: &errs, uid: func() int { return uid }, getenv: func(k string) string { return env[k] },
+		lookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, home: func() (string, error) { return home, nil },
 		exec: func(path string, argv, _ []string) int { pythonArgs = append([]string{path}, argv...); return 7 }}
 	app.client.Socket = "/run/test/core.sock"
 	app.admin = serve.Admin{TeamFile: filepath.Join(home, "no-team.json"), ListenFile: filepath.Join(home, "no-serve-listen")} // a personal box, unless a test writes a team.json

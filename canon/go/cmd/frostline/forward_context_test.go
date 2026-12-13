@@ -197,3 +197,19 @@ func TestForwardStartFailureTextHasNoEscapes(t *testing.T) {
 		t.Fatalf("%d %q", code, r.stderr.String())
 	}
 }
+
+// The daemon's launch strips every origin marker, so one here is a restricted caller (an MCP, serve, Code Mode, gated or journal
+// child, or a forced-command key) running `frostline _forward-daemon JSON` itself: it starts no forward that `net forward` refuses.
+func TestForwardDaemonNeedsADirectShell(t *testing.T) {
+	for _, marker := range []string{"FROSTLINE_MCP_CHILD", "FROSTLINE_SERVE_CHILD", "FROSTLINE_RUN_ID", "FROSTLINE_GATED", "SSH_ORIGINAL_COMMAND"} {
+		r := newRig(t, "")
+		argvLog := filepath.Join(t.TempDir(), "argv")
+		r.app.executable = fakeFront(t, "echo \"$@\" >> "+argvLog+"\nexit 1\n")
+		r.app.lookupEnv = func(k string) (string, bool) { return "1", k == marker }
+		payload, _ := json.Marshal(forwardDaemonSpec{Context: "one", Device: "d1", Config: r.conf, Spec: lforward.Spec{ID: "8081", Port: 8081, To: "localhost:8081"}})
+		code := r.run(t, forwardDaemonCommand, string(payload))
+		if _, err := os.Stat(argvLog); code != 2 || err == nil || !strings.Contains(r.stderr.String(), "direct shell") {
+			t.Errorf("%s: exit %d, box end started: %t, %s", marker, code, err == nil, r.stderr)
+		}
+	}
+}

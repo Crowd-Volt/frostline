@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"frostline/api/wire"
 	"frostline/cli/serve"
 )
 
@@ -46,7 +47,7 @@ func (userUnits) Start(ctx context.Context, units ...string) error {
 func coreEnroll(socket string) func(context.Context, string, string) (json.RawMessage, error) {
 	return func(ctx context.Context, action, value string) (json.RawMessage, error) {
 		var out, errs bytes.Buffer
-		if serve.RunEnroll(ctx, &out, &errs, socket, action, value) != 0 {
+		if serve.RunEnroll(ctx, &out, &errs, socket, wire.OriginCLI, action, value) != 0 {
 			return nil, errors.New(strings.TrimSpace(strings.TrimPrefix(errs.String(), "frostline:")))
 		}
 		return bytes.TrimSpace(out.Bytes()), nil

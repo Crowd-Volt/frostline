@@ -140,6 +140,10 @@ func launchForwardDaemon(executable, payload, confDir string) lforward.Launch {
 // forwardDaemon is the detached daemon: the laptop end of one forward, until the box ends it, `net forward --end` stops it (SIGTERM),
 // or the token is no longer accepted.
 func (app *frontend) forwardDaemon(ctx context.Context, payload string) int {
+	if restrictedOrigin(app.lookupEnv) { // its launch strips the markers: one here is a restricted caller's own run
+		_, _ = fmt.Fprintln(app.stderr, "frostline: forward changes require a direct shell as your Unix account")
+		return 2
+	}
 	var in forwardDaemonSpec
 	if err := json.Unmarshal([]byte(payload), &in); err != nil || in.Context == "" || in.Config == "" {
 		_, _ = fmt.Fprintln(app.stderr, "frostline: the forward daemon was not given a forward")

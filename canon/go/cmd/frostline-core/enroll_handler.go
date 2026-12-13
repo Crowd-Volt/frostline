@@ -85,19 +85,20 @@ func enrollManifest(sign manifestSigner) service.Reply {
 
 func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, caller *service.Caller, action, value string) service.Reply {
 	switch action {
-	case "mint":
-		// A code becomes a 90-day token on the member's serve, so minting is a direct-shell act like forward changes are: a
-		// forced-command key, an MCP or Code Mode child, a gated origin or serve itself never mints (REVIEW-1684b B1).
+	case "mint", "revoke":
+		// A code is a 90-day token on the member's serve: only a direct shell mints or withdraws one, never a forced-command
+		// key, an MCP or Code Mode child, a gated origin or serve (REVIEW-1684b B1).
 		if caller.Origin.Restricted() {
 			return enrollRefusal(wire.CodeDenied, errors.New("invites require a direct shell as your Unix account"))
+		}
+		if action == "revoke" {
+			return enrollRevoke(ctx, store, value)
 		}
 		return enrollMint(ctx, store, member, sign, value)
 	case "manifest":
 		// The core-signed client manifest (REVIEW-1690 B2): any caller the core admits may ask, from any origin; serve relays
 		// it to a laptop whose invite carried the fingerprint of the key that signs it.
 		return enrollManifest(sign)
-	case "revoke":
-		return enrollRevoke(ctx, store, value)
 	case "check", "redeem":
 		if !invitecode.Valid(value) {
 			return enrollRefusal(wire.CodeDenied, sqlite.ErrEnrollCode)

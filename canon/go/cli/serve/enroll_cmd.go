@@ -17,8 +17,9 @@ import (
 // RunEnroll is the hidden front verb `_team-enroll ACTION VALUE` (action mint or revoke), which `team.enroll` of the arbiter runs AS the
 // member in the member's own user manager: the member's own core mints (or withdraws) an invite for the member, which keeps its
 // own token store; root only carries the answer to the administrator's terminal. It prints the core's JSON answer and returns the
-// exit code.
-func RunEnroll(ctx context.Context, stdout, stderr io.Writer, socket, action, value string) int {
+// exit code. origin is the caller's, as the front reads it (the arbiter's run has no marker, so it is cli): the core refuses mint and
+// revoke to any other, so a forced-command key, an MCP, Code Mode or serve child gets no invite through this verb either.
+func RunEnroll(ctx context.Context, stdout, stderr io.Writer, socket string, origin wire.Origin, action, value string) int {
 	if action != "mint" && action != "revoke" {
 		_, _ = fmt.Fprintln(stderr, "frostline: _team-enroll takes mint or revoke")
 		return 2
@@ -29,7 +30,7 @@ func RunEnroll(ctx context.Context, stdout, stderr io.Writer, socket, action, va
 		return 1
 	}
 	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "_enroll", Args: args, Reply: wire.ReplyText,
-		Output: wire.OutputJSON, Origin: wire.OriginCLI, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}}
+		Output: wire.OutputJSON, Origin: origin, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}}
 	var out, errs bytes.Buffer
 	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

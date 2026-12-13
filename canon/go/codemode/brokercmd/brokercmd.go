@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"frostline/codemode"
 	"frostline/codemode/typecheck"
@@ -40,7 +41,9 @@ func Run(ctx context.Context, argv []string, in io.Reader, out, errs io.Writer, 
 			err = answerTypecheck(ctx, in, out, kit, typecheck.Pinned{Folder: CompilerFolder(kit), Self: self, Jail: JailCommand})
 		}
 	case len(argv) > 1 && argv[0] == JailCommand:
-		err = typecheck.Jail(argv[1:])
+		if err = jailArguments(argv[1:], kit, os.Getenv("XDG_RUNTIME_DIR")); err == nil {
+			err = typecheck.Jail(argv[1:])
+		}
 	default:
 		return 0, false
 	}
@@ -49,6 +52,22 @@ func Run(ctx context.Context, argv []string, in io.Reader, out, errs io.Writer, 
 		return 125, true
 	}
 	return 0, true
+}
+
+var errJailArguments = errors.New("the checker's jail runs only the kit's compiler, on descriptor 3, in a check folder")
+
+// jailArguments admits only the jail the type check starts (typecheck.Pinned.Run): the kit's compiler folder, a check folder
+// the check made in the account's runtime folder, and the verified compiler on descriptor 3. Anyone who may run the front could
+// otherwise name any program and any folder to read (a forced-command key whose gate admits `frostline ARGS` included).
+func jailArguments(args []string, kit, runtimeFolder string) error {
+	if runtimeFolder == "" {
+		runtimeFolder = os.TempDir() // where the check folder is made then (os.MkdirTemp)
+	}
+	if len(args) < 3 || args[0] != CompilerFolder(kit) || args[2] != "/proc/self/fd/3" ||
+		filepath.Dir(args[1]) != filepath.Clean(runtimeFolder) || !strings.HasPrefix(filepath.Base(args[1]), typecheck.CheckFolderPrefix) {
+		return errJailArguments
+	}
+	return nil
 }
 
 // answerSearch answers search() with the device names the broker holds the run to: the words after ARGS are none, or one

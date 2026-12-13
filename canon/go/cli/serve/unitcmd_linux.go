@@ -5,6 +5,8 @@ package serve
 import (
 	"context"
 	"io"
+
+	"frostline/api/wire"
 )
 
 // UnitHost is what the front gives the hidden commands of a member's user units and of the arbiter's root-side runs.
@@ -14,6 +16,7 @@ type UnitHost struct {
 	Socket   string       // the member's core socket
 	Kit      string
 	Home     string
+	Origin   wire.Origin // the caller's, from the front's markers: `_team-enroll` sends it to the core
 	UID      int
 }
 
@@ -22,7 +25,7 @@ type UnitHost struct {
 func RunUnitCommand(ctx context.Context, h *UnitHost, argv []string) (code int, ok bool) {
 	switch {
 	case len(argv) == 3 && argv[0] == "_team-enroll":
-		return RunEnroll(ctx, h.Out, h.Err, h.Socket, argv[1], argv[2]), true
+		return RunEnroll(ctx, h.Out, h.Err, h.Socket, h.Origin, argv[1], argv[2]), true
 	case len(argv) != 1:
 		return 0, false
 	case argv[0] == "_mcp-broker":

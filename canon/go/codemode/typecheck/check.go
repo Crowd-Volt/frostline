@@ -98,6 +98,9 @@ func Check(ctx context.Context, request *Request, surface *Surface, compiler Com
 	return report
 }
 
+// CheckFolderPrefix names the folder a check makes in the account's runtime folder; the jail admits no other (brokercmd).
+const CheckFolderPrefix = "frostline-tc-"
+
 var errStatus = errors.New("the checker's exit status does not match its output")
 
 func check(ctx context.Context, request *Request, surface *Surface, compiler Compiler) (report Report, err error) {
@@ -107,7 +110,7 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 		// the names d.on accepts: the run's device, the caller's devices, then those the script creates
 		devices = codemode.DeviceNames([]string{request.Device}, *request.Devices, createdNames(tokenize(request.Script)))
 	}
-	folder, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "frostline-tc-")
+	folder, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), CheckFolderPrefix+"*")
 	if err != nil {
 		return report, fmt.Errorf("make the check folder: %w", err)
 	}
