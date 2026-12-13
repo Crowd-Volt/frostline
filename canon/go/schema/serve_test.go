@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+
+	"frostline/domain/waitcond"
 )
 
 func TestEveryVerbDeclaresAServeScope(t *testing.T) {
@@ -191,5 +193,54 @@ func TestValueWordReadsAsTheVerbDoes(t *testing.T) {
 	}
 	if _, _, err := rule.ValueWord("timeout", json.RawMessage(`["x"]`)); err == nil {
 		t.Error("a member with no reader was read")
+	}
+}
+
+// Every condition wait knows is classified: refused by wait's serve_pinned rule (for a pinned token, or for every token but an
+// admin), or on the list below of conditions any token may wait for. A new condition fails here until it is put on one side.
+func TestEveryWaitConditionIsClassified(t *testing.T) {
+	// each reads only the call's own device, or whether the box's shared cache is ready: no other device's run, no box path
+	anyToken := []string{"first-ui", "ready", "device-gone", "cache-ready", "background-idle", "quiet"}
+	cat, err := Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := cat.ServePinned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := rules["wait"]
+	for _, cond := range waitcond.Conditions {
+		refused := slices.Contains(rule.Values["cond"], cond) || slices.Contains(rule.Unprivileged["cond"], cond)
+		if refused == slices.Contains(anyToken, cond) {
+			t.Errorf("wait --for %s: refused by the rule %v, on the any-token list %v: exactly one must hold", cond, refused, !refused)
+		}
+	}
+	for _, cond := range anyToken {
+		if !slices.Contains(waitcond.Conditions, cond) {
+			t.Errorf("the any-token list names %q, which wait does not know", cond)
+		}
+	}
+}
+
+// A serve_pinned key the reader does not know, or a manifest that does not decode, stops startup: a typo never drops a rule.
+func TestServePinnedRefusesAnUnknownKeyOrAnUnreadableManifest(t *testing.T) {
+	g := &Grammar{Arguments: []*Argument{{Name: "cond", Flags: []string{"--for"}}}}
+	for _, man := range []string{
+		`{"guard":{"serve_pinned":{"unprivileged_value":{"--for":["file"]}}}}`,
+		`{"guard":{"serve_pinned":{"refuse":true,"flag":["--for"]}}}`,
+		`{"guard":`,
+		`{"guard":{"serve_pinned":"refuse"}}`,
+	} {
+		cat := &Catalog{Verbs: map[string]Verb{"wait": {Name: "wait", Grammar: g, Manifest: json.RawMessage(man)}}}
+		if _, err := cat.ServePinned(); err == nil {
+			t.Errorf("%s: read without an error", man)
+		}
+	}
+	for _, man := range []string{``, `{}`, `{"guard":{}}`, `{"guard":{"serve_pinned":null}}`} {
+		cat := &Catalog{Verbs: map[string]Verb{"wait": {Name: "wait", Grammar: g, Manifest: json.RawMessage(man)}}}
+		if rules, err := cat.ServePinned(); err != nil || len(rules) != 0 {
+			t.Errorf("%q: %v %v, want no rule and no error", man, rules, err)
+		}
 	}
 }

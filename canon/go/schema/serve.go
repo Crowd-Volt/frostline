@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -130,7 +131,7 @@ func waitCondition(words []string) (string, bool) {
 // strings is an error: the verb's argument decoder refuses it too, and a reading is never guessed.
 func (r PinnedRule) ValueWord(member string, raw json.RawMessage) (word string, runs bool, err error) {
 	reader, ok := r.readers[member]
-	if !ok {
+	if !ok { // ServePinned gives every value rule a reader; a PinnedRule made another way (a zero value) refuses, never admits
 		return "", false, fmt.Errorf("no reader for the argument %q", member)
 	}
 	if t := strings.TrimSpace(string(raw)); t == "" || t == "null" {
@@ -144,6 +145,39 @@ func (r PinnedRule) ValueWord(member string, raw json.RawMessage) (word string, 
 	return word, runs, nil
 }
 
+// pinnedRule is a manifest's guard.serve_pinned as verbs.json writes it.
+type pinnedRule struct {
+	Values       map[string][]string `json:"values"`
+	Unprivileged map[string][]string `json:"unprivileged_values"`
+	Flags        []string            `json:"flags"`
+	Refuse       bool                `json:"refuse"`
+}
+
+// pinnedManifest reads a verb's serve_pinned rule (found false when it has none). A manifest that does not decode, or a rule with a key
+// this reader does not know (a typo such as "unprivileged_value"), is an error: a rule is never dropped or half read in silence.
+func pinnedManifest(name string, manifest json.RawMessage) (rule pinnedRule, found bool, err error) {
+	if len(bytes.TrimSpace(manifest)) == 0 {
+		return pinnedRule{}, false, nil
+	}
+	var man struct {
+		Guard struct {
+			Pinned json.RawMessage `json:"serve_pinned"`
+		} `json:"guard"`
+	}
+	if err := json.Unmarshal(manifest, &man); err != nil {
+		return pinnedRule{}, false, fmt.Errorf("schema: verb %q has a manifest that does not decode: %w", name, err)
+	}
+	if len(man.Guard.Pinned) == 0 || string(man.Guard.Pinned) == "null" {
+		return pinnedRule{}, false, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(man.Guard.Pinned))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rule); err != nil {
+		return pinnedRule{}, false, fmt.Errorf("schema: verb %q serve_pinned: %w", name, err)
+	}
+	return rule, true, nil
+}
+
 // ServePinned maps every verb name that has a serve_pinned rule to it. A flag the verb's grammar does not have is
 // an error at startup, so a rule cannot silently stop applying when a flag is renamed.
 func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
@@ -152,17 +186,11 @@ func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 		if strings.Contains(name, " ") && !v.PathVerb() {
 			continue
 		}
-		var man struct {
-			Guard struct {
-				Pinned *struct {
-					Values       map[string][]string `json:"values"`
-					Unprivileged map[string][]string `json:"unprivileged_values"`
-					Flags        []string            `json:"flags"`
-					Refuse       bool                `json:"refuse"`
-				} `json:"serve_pinned"`
-			} `json:"guard"`
+		p, found, err := pinnedManifest(name, v.Manifest)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(v.Manifest, &man); err != nil || man.Guard.Pinned == nil {
+		if !found {
 			continue
 		}
 		member := func(flag string) (string, error) {
@@ -175,7 +203,6 @@ func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 			}
 			return "", fmt.Errorf("schema: verb %q serve_pinned names the flag %q, which its grammar does not have", name, flag)
 		}
-		p := man.Guard.Pinned
 		rule := PinnedRule{Refuse: p.Refuse, Args: make(map[string]string, len(p.Flags)), Values: map[string][]string{}, Unprivileged: map[string][]string{}}
 		for _, flag := range p.Flags {
 			m, err := member(flag)
