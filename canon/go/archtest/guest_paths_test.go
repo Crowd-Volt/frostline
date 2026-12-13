@@ -56,11 +56,48 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/workspace/workspace.go:Staging":                        1, // Space.State: the configured state folder, resolved, for guest.DeviceFolder
 }
 
+// guestKeyTexts are the functions that read a guest folder's record key (app_run, frames, prefix) as text: a map index,
+// a getter's argument (str(s.doc, "prefix")) or a key list, outside model.NewGuestPath. Such a path escapes the GuestPath
+// typing of the record fields above, so each is pinned with its number of reads and why: "text:" it is no folder (a count,
+// an answer's member) or is only compared or printed, "host:" what it names is checked to be host-owned, "open:" it is
+// opened by path and is to move onto adapters/guest. A new read fails, and so does a pinned one that changed.
+var guestKeyTexts = map[string]struct { //nolint:gochecknoglobals // a fixed table
+	why string
+	n   int
+}{
+	"adapters/autopsy/engine_linux.go:Analyze":                      {"host: readStageReaps keeps the app run's checked base name and reads STATE/control/<name>", 1},
+	"adapters/autopsy/engine_linux.go:extraRoots":                   {"open: evidenceRoot stats and resolves the app run and frames by path, and the folder walker reads below them", 2},
+	"adapters/hostfacts/recording_linux.go:recovered":               {"host: the recording's own folder through its os.Root, and the summary's frame count", 2},
+	"adapters/hostfacts/stopfinish_linux.go:finish":                 {"text: waited on until no device process names it (waitPrefixGone), never opened", 2},
+	"adapters/hostfacts/teardown_inspect_linux.go:privateRoot":      {"host: refused unless it is STATE/dn-<hex8>/p, and only its namespace is kept", 1},
+	"adapters/hostfacts/teardown_inspect_linux.go:launchRecord":     {"text: whether the session has one, and the answer's member", 2},
+	"adapters/hostfacts/teardown_inspect_linux.go:nothingToRelease": {"text: whether the session has one", 1},
+	"adapters/hostfacts/teardown_inspect_linux.go:noView":           {"text: whether the session has one", 1},
+	"adapters/hostfacts/teardown_inspect_linux.go:receiptIdentity":  {"text: compared with the receipt's, never opened", 2},
+	"adapters/pyruntime/test.go:Tree":                               {"text: the answer's member, decoded straight into a model.GuestPath", 1},
+	"adapters/sqlite/runlaunch.go:recordLaunch":                     {"host: compared, and only its name below STATE/demoapp-launch/r is kept (childOf)", 3},
+	"domain/autopsy/analyze.go:Analyze":                             {"text: the UI summary's frames, no folder", 1},
+	"domain/autopsy/analyze.go:traceFromObj":                        {"text: a crash trace's stack frames", 1},
+	"domain/autopsy/human.go:RenderHuman":                           {"text: the UI summary's frames", 2},
+	"domain/autopsy/ips.go:parseIPS":                                {"text: a crash report's stack frames", 2},
+	"service/verbs/input/tap_label.go:clearOfKeyboard":              {"text: the refusal's frames member", 1},
+	"service/verbs/input/tap_label_reply.go:underBar":               {"text: the refusal's frames member", 1},
+	"service/verbs/lifecycle/devices.go:deviceRow":                  {"text: printed in the row", 1},
+	"service/verbs/lifecycle/down.go:rows":                          {"text: the row's launch prefix, matched against processes", 1},
+	"service/verbs/lifecycle/down.go:allEnd":                        {"text: compared with the rows' prefixes", 1},
+	"service/verbs/lifecycle/ps.go:table":                           {"text: matched against each process's recorded prefix", 1},
+	"service/verbs/lifecycle/push.go:live":                          {"open: the store's live prefix, as text in ports.PushHomes.Live, is written below by path", 2},
+	"service/verbs/lifecycle/stats.go:statsLines":                   {"text: a frame count", 1},
+	"service/verbs/lifecycle/wait.go:probe":                         {"text: whether the session has frames yet", 2},
+	"service/verbs/observe/media_frame.go:stepAnswer":               {"text: the frame answer's frames list", 1},
+}
+
 // guestPathTally gathers what checkGuestPaths sees across the tree; verify checks it whole, so a rule can use what other
 // files declare (a named text type in another file of the package).
 type guestPathTally struct {
 	unwraps map[string]int             // file:function -> UnsafeGuestPath calls outside the door
 	mints   map[string]int             // file:function -> NewHostPath calls outside domain/model
+	keys    map[string]int             // file:function -> guest record keys read as text (guestKeyTexts)
 	funcs   map[string]bool            // file:function of every declared function
 	texts   map[string]map[string]bool // package folder -> its named text types
 	files   []guestPathFile
@@ -74,7 +111,7 @@ type guestPathFile struct {
 }
 
 func newGuestPathTally() *guestPathTally {
-	return &guestPathTally{unwraps: map[string]int{}, mints: map[string]int{}, funcs: map[string]bool{},
+	return &guestPathTally{unwraps: map[string]int{}, mints: map[string]int{}, keys: map[string]int{}, funcs: map[string]bool{},
 		texts: map[string]map[string]bool{}}
 }
 
@@ -98,6 +135,20 @@ func (g *guestPathTally) verify(t *testing.T, files *token.FileSet) {
 	for k, n := range hostPathMints {
 		if g.mints[k] != n {
 			t.Errorf("%s makes %d host paths, pinned at %d: update hostPathMints", k, g.mints[k], n)
+		}
+	}
+	for k, n := range g.keys {
+		if guestKeyTexts[k].n != n {
+			t.Errorf("%s reads a guest folder's record key as text %d times, pinned at %d: wrap it in model.NewGuestPath and "+
+				"open it through adapters/guest, or pin it in guestKeyTexts with why", k, n, guestKeyTexts[k].n)
+		}
+	}
+	for k, e := range guestKeyTexts {
+		if g.keys[k] != e.n {
+			t.Errorf("%s reads a guest folder's record key as text %d times, pinned at %d: update guestKeyTexts", k, g.keys[k], e.n)
+		}
+		if !strings.HasPrefix(e.why, "text: ") && !strings.HasPrefix(e.why, "host: ") && !strings.HasPrefix(e.why, "open: ") {
+			t.Errorf("guestKeyTexts %s: the reason starts text:, host: or open:", k)
 		}
 	}
 	for _, k := range ruling36Open {
@@ -191,6 +242,9 @@ func checkGuestPaths(t *testing.T, files *token.FileSet, source string, f *ast.F
 		fn, isFunc := decl.(*ast.FuncDecl)
 		if isFunc {
 			tally.funcs[source+":"+fn.Name.Name] = true
+			if n := guestKeyReads(fn); n > 0 {
+				tally.keys[source+":"+fn.Name.Name] += n
+			}
 		}
 		ast.Inspect(decl, func(n ast.Node) bool {
 			sel, ok := n.(*ast.SelectorExpr)
@@ -218,6 +272,56 @@ func checkGuestPaths(t *testing.T, files *token.FileSet, source string, f *ast.F
 			return true
 		})
 	}
+}
+
+// guestKeyReads counts the guest folder record keys (guestRootFields' JSON names) a function reads as text: as a map
+// index, as a call's argument (not an answer builder's: set, Set, With, append, Join), or in a key list, and not inside
+// model.NewGuestPath.
+func guestKeyReads(fn *ast.FuncDecl) int {
+	reads := 0
+	var stack []ast.Node
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		defer func() { stack = append(stack, n) }()
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING || len(stack) == 0 {
+			return true
+		}
+		if key, err := strconv.Unquote(lit.Value); err != nil || !guestRootFields[key] || strings.ToLower(key) != key {
+			return true
+		}
+		for _, a := range stack {
+			if c, ok := a.(*ast.CallExpr); ok {
+				if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "NewGuestPath" {
+					return true
+				}
+			}
+		}
+		switch p := stack[len(stack)-1].(type) {
+		case *ast.IndexExpr:
+			if p.Index == lit {
+				reads++
+			}
+		case *ast.CallExpr:
+			name := ""
+			switch fun := p.Fun.(type) {
+			case *ast.Ident:
+				name = fun.Name
+			case *ast.SelectorExpr:
+				name = fun.Sel.Name
+			}
+			if !slices.Contains([]string{"set", "Set", "With", "append", "Join"}, name) {
+				reads++
+			}
+		case *ast.CompositeLit:
+			reads++
+		}
+		return true
+	})
+	return reads
 }
 
 // hostRecordFile says whether a file declares a host record's types (sessions, status): their folder fields are typed.

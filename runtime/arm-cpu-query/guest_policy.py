@@ -25,6 +25,20 @@ CREATE_RULESET, ADD_RULE, PATH_BENEATH = 444, 445, 1
 WRITE = (1 << 1) | sum(1 << bit for bit in range(4, 15))
 
 
+# The guest's write roots, one row per run.py --allow-output grant: (the grant as run.py spells it, the root, the names host
+# code reaches a path below it by). Below one the guest can put a link, a FIFO or a sparse file at any name, so host code
+# opens such a path as a guest file (frostline_runs.read_guest_file, run.py guest_read); a test holds run.py and readers to it.
+WRITE_ROOTS = (
+    ('str(run)', 'the app run R/demoapp-launch/r/<ID>', ('app_run', 'stderr.log', 'server-g', 'server.log', 'dserver.log',
+                                                           'view-record-lists.json')),
+    ('dns_namespace', 'the namespace R/dn-<hex8>, its prefix p and frames', ('dns_namespace', 'prefix', 'frames', 'frames.g',
+     'display.present', 'display.rgba', 'client-pid.txt', 'shader-counters.json', '.frostline-exec', 'shared-resources')),
+    ('indium_cache_grant(', 'the Indium shader cache R/tmp/<name>', ('indium_cache',)),
+    ("get('writable'", 'XCTest --same-path-rw folders', ('writable',)),
+    ('msl_requests', "flmslc's request folder STATE/flmsl/<receipt>/req", ('msl_requests',)),
+)
+
+
 def load_guard(path):
     spec = importlib.util.spec_from_file_location('display_source_guard', path)
     module = importlib.util.module_from_spec(spec)
