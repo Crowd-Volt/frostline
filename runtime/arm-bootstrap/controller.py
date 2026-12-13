@@ -112,6 +112,7 @@ def main():
     os.mkdir(args.out, 0o700)
     run_id = utc_now().replace(":", "").replace("-", "") + "-" + commit[:12]
     private = cfg["private"]
+    work = ["env", "ARM_BOOTSTRAP_PRIVATE=" + private]   # core_build.py has no default work folder
     replay = "%s/replay/%s" % (private, run_id)
     label = args.build_label if args.skip_build else "replay-" + run_id
     rem = Remote(cfg["arm_host"])
@@ -131,11 +132,11 @@ def main():
                                         "--out", replay + "/subset-verify.json",
                                         "--receipt-sha256", sub["receipt_sha256"]])
         if not args.skip_build:
-            for step, extra in (("nested", []), ("source", ["--label", label, "--patched"]),
+            for step, extra in (("nested", []), ("source", ["--label", label, "--patched", "--fork", cfg["fork"]]),
                                 ("configure", ["--label", label, "--source-label", label]),
                                 ("build", ["--label", label])):
-                rem.run(step, CPU + ["python3", "-I", boot + "/core_build.py", step] + extra)
-        rem.run("inspect", CPU + ["python3", "-I", boot + "/core_build.py", "inspect", "--label", label])
+                rem.run(step, CPU + work + ["python3", "-I", boot + "/core_build.py", step] + extra)
+        rem.run("inspect", CPU + work + ["python3", "-I", boot + "/core_build.py", "inspect", "--label", label])
         build = "%s/build/%s" % (private, label)
         hosts = []
         for rel in cfg["host_build_artifacts"]:

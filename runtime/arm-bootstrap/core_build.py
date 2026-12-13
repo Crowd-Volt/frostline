@@ -36,11 +36,21 @@ import macho  # noqa: E402
 
 with open(os.path.join(HERE, "inputs.lock.json")) as _f:
     LOCK = json.load(_f)
-PRIVATE = os.environ.get("ARM_BOOTSTRAP_PRIVATE", "/home/user/work/ios-linux-lab/arm-bootstrap")
+PRIVATE = os.environ.get("ARM_BOOTSTRAP_PRIVATE")
+FORK = "fork"   # the fork clone inside the work folder (canon/darling/base_replay.py fetch makes it there)
 CPUS = LOCK["limits"]["cpus"]
 AS_BYTES = LOCK["limits"]["address_space_bytes"]
 JOBS = LOCK["limits"]["jobs"]
 LIMIT = ["taskset", "-c", CPUS, "prlimit", "--as=%d" % AS_BYTES, "--", "nice", "-n", "10"]
+
+
+def work():
+    """The work folder the user named (ARM_BOOTSTRAP_PRIVATE); there is no default."""
+    if not PRIVATE:
+        raise SystemExit("set ARM_BOOTSTRAP_PRIVATE to the core build's work folder: a folder outside the repository that holds "
+                         "the fork clone (fork/), the nested mirrors, the toolchain, the host packages and the source and build "
+                         "trees. Everything in it is fetched by the pins in inputs.lock.json.")
+    return PRIVATE
 
 
 def utc_now():
@@ -71,7 +81,7 @@ def tool_identity():
 
 
 def rundir(label):
-    d = os.path.join(PRIVATE, "runs", label)
+    d = os.path.join(work(), "runs", label)
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -123,8 +133,8 @@ def cache_checkouts(cache):
 
 def step_source(args):
     pin = LOCK["darling"]
-    cache = pin["cache"]
-    dest = os.path.join(PRIVATE, "src", "darling-" + args.label)
+    cache = args.fork or os.path.join(work(), FORK)
+    dest = os.path.join(work(), "src", "darling-" + args.label)
     if os.path.exists(dest):
         raise SystemExit("source tree exists: %s" % dest)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -189,7 +199,7 @@ def step_source(args):
 
 
 def nested_mirror(pin):
-    return os.path.join(PRIVATE, "cache", "nested", "%s-%s.git" % (os.path.basename(pin["path"]), pin["commit"][:12]))
+    return os.path.join(work(), "cache", "nested", "%s-%s.git" % (os.path.basename(pin["path"]), pin["commit"][:12]))
 
 
 def populate_nested(dest, cache, parents):
@@ -263,7 +273,7 @@ def step_nested(args):
 # ---- toolchain ------------------------------------------------------------------
 def toolchain_dir():
     pin = LOCK["swift"]
-    return os.path.join(PRIVATE, "toolchain", "%s-%s" % (pin["directory"], pin["sha256"][:12]))
+    return os.path.join(work(), "toolchain", "%s-%s" % (pin["directory"], pin["sha256"][:12]))
 
 
 def step_toolchain(args):
@@ -273,7 +283,7 @@ def step_toolchain(args):
     if os.path.exists(receipt):
         print(json.dumps({"toolchain": dest, "reused": True}))
         return
-    cache = os.path.join(PRIVATE, "cache")
+    cache = os.path.join(work(), "cache")
     os.makedirs(cache, exist_ok=True)
     archive = os.path.join(cache, pin["sha256"] + ".tar.gz")
     if not os.path.exists(archive):
@@ -325,7 +335,7 @@ def launchpad_fetch(pkg, deb):
 
 
 def deps_root():
-    return os.path.join(PRIVATE, "deps", LOCK["deps"]["name"])
+    return os.path.join(work(), "deps", LOCK["deps"]["name"])
 
 
 def step_deps(args):
@@ -335,7 +345,7 @@ def step_deps(args):
     if os.path.exists(receipt):
         print(json.dumps({"deps": root, "reused": True}))
         return
-    debdir = os.path.join(PRIVATE, "deps", "debs")
+    debdir = os.path.join(work(), "deps", "debs")
     os.makedirs(debdir, exist_ok=True)
     staging = root + ".staging-%d" % os.getpid()
     os.makedirs(staging)
@@ -380,8 +390,8 @@ HOST_TOOLS = {"cmake": "cmake", "ninja": "ninja-build", "bison": "bison", "flex"
 
 
 def step_configure(args):
-    src = os.path.join(PRIVATE, "src", "darling-" + (args.source_label or args.label))
-    build = os.path.join(PRIVATE, "build", args.label)
+    src = os.path.join(work(), "src", "darling-" + (args.source_label or args.label))
+    build = os.path.join(work(), "build", args.label)
     if os.path.exists(build):
         raise SystemExit("build tree exists: %s" % build)
     tc = os.path.join(toolchain_dir(), "usr", "bin")
@@ -410,7 +420,7 @@ def step_configure(args):
 def step_build(args):
     """One build invocation per label: every requested target appends to this invocation's log, and a
     second build of the label is refused (a retry uses a fresh label and build tree)."""
-    build = os.path.join(PRIVATE, "build", args.label)
+    build = os.path.join(work(), "build", args.label)
     if not os.path.isfile(os.path.join(build, "build.ninja")):
         raise SystemExit("no configured build tree: %s" % build)
     targets = args.target or LOCK["core_targets"]
@@ -515,7 +525,7 @@ def describe(path):
 
 
 def step_inspect(args):
-    build = os.path.join(PRIVATE, "build", args.label)
+    build = os.path.join(work(), "build", args.label)
     found, missing = [], []
     for rel in LOCK["core_artifacts"]:
         p = os.path.join(build, rel)
@@ -538,6 +548,7 @@ def main():
     s = sub.add_parser("source")
     s.add_argument("--label", required=True)
     s.add_argument("--patched", action="store_true", help="apply the patch set from inputs.lock.json")
+    s.add_argument("--fork", help="the clone of the fork at its pin (default: the work folder's fork/)")
     sub.add_parser("nested")
     sub.add_parser("toolchain")
     sub.add_parser("deps")

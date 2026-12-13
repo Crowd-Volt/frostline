@@ -11,11 +11,11 @@
  "bootstrap": {
   "private": "/home/user/work/ios-linux-lab/arm-bootstrap",
   "files": {
-   "core_build.py": "01b1ce69db798ee3d81839fcbc9a8a81c17ded90efce96f667f6a74b5c5599a4",
-   "inputs.lock.json": "56c8dd078d0126745e1b68356fdf8394912af98ecfa71d8068eab9f29524ce0f",
+   "core_build.py": "290d994f8d199577c743e4fc8628be9f4d75191fe6fb67e7d4978a809fcd7d1f",
+   "inputs.lock.json": "7c9d5351d016126deccc8bc4b675e36852bd071f4c6c931394dcd77a07951e3a",
    "macho.py": "24d98979c6b812cd8521d5cce3808b0f3b63291f2dee8d285a1cb2318be2007e"
   },
-  "note": "the arm-bootstrap files as of the public fetch change (12-12; a5aa470 before it); core_build source --patched applies that component's patches 0001 and 0002 before the patches below"
+  "note": "the arm-bootstrap files as of the no-default work folder change (12-13; the public fetch change of 12-12 before it); core_build source --patched applies that component's patches 0001 and 0002 before the patches below"
  },
  "native_build": {
   "files": {

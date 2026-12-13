@@ -6,8 +6,9 @@
   base_replay.py replay --fork F --out D   # D/tree: the fork's src/startup and 5 submodules, the chain, the o2 delta
   base_replay.py gate --out D              # D/gate: the 3 canon subtrees as one tree; its id must equal base.json's
 
---fork names the clone of the fork in runtime/arm-bootstrap/inputs.lock.json ("darling"); the default is the lock's "cache"
-path. The fork's .gitmodules URLs are relative (../darling-xnu.git), so a plain `git submodule update` looks for every
+--fork names the clone of the fork in runtime/arm-bootstrap/inputs.lock.json ("darling"); the default is fork/ in the core
+build's work folder (ARM_BOOTSTRAP_PRIVATE). With neither, fetch and replay refuse: the lock pins what the fork is, never
+where a clone of it lives. The fork's .gitmodules URLs are relative (../darling-xnu.git), so a plain `git submodule update` looks for every
 submodule under the fork's owner, who hosts 31 of the 149: fetch takes each from the owner when the owner has the
 repository, else from darlinghq, and checks every one is at its gitlink (MEASURED 12-12: 31 from kkHAIKE, 118 from
 darlinghq, all at the pin). replay needs the 5 (xnu, darlingserver, libkqueue, libplatform, libpthread); the full core
@@ -197,19 +198,31 @@ def gate(out: Path) -> str:
     return git('write-tree', cwd=g).decode().strip()
 
 
+WORK_ENV = 'ARM_BOOTSTRAP_PRIVATE'   # the core build's work folder (runtime/arm-bootstrap/core_build.py); the fork clone is its fork/
+
+
+def fork_of(given: Path | None) -> Path:
+    """--fork, else the work folder's fork/; there is no default location."""
+    if given is not None:
+        return given.resolve()
+    work = os.environ.get(WORK_ENV)
+    if not work:
+        raise Refused(f'name the clone of the fork: --fork F, or set {WORK_ENV} to the core build\'s work folder (its fork/)')
+    return (Path(work) / 'fork').resolve()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('chain')
-    cache = Path(json.loads(LOCK.read_text())['darling']['cache'])
     p = sub.add_parser('fetch')
-    p.add_argument('--fork', type=Path, default=cache)
+    p.add_argument('--fork', type=Path)
     p.add_argument('--all', action='store_true', help='every submodule (the core build), not only the 5 the base needs')
     for name in ('replay', 'gate'):
         p = sub.add_parser(name)
         p.add_argument('--out', type=Path, required=True)
         if name == 'replay':
-            p.add_argument('--fork', type=Path, default=cache)
+            p.add_argument('--fork', type=Path)
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'chain':
@@ -217,14 +230,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(repo, patch.relative_to(REPO))
             return 0
         if a.cmd == 'fetch':
-            got = fetch(a.fork.resolve(), a.all)
+            got = fetch(fork_of(a.fork), a.all)
             for path, base in got:
                 print(path, base)
             print(f'{len(got)} submodules at their gitlinks: ' + ', '.join(f'{n} from {b}' for b, n in sorted(
                 {b: sum(1 for _, x in got if x == b) for _, b in got}.items())))
             return 0
         if a.cmd == 'replay':
-            print(replay(a.fork.resolve(), a.out.resolve()))
+            print(replay(fork_of(a.fork), a.out.resolve()))
             return 0
         want = json.loads(BASE.read_text())['canon_darling_base_tree']
         got = gate(a.out.resolve())

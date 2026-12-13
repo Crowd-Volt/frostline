@@ -60,25 +60,43 @@ class Env(unittest.TestCase):
 
 
 class Source(Env):
-    """The cache: a superproject with gitlinks ext/a and ext/b, each a checkout of its own beside it."""
+    """The fork clone: a superproject with gitlinks ext/a and ext/b, each a checkout of its own beside it, at the work
+    folder's fork/ (where base_replay.py fetch puts it)."""
 
     def setUp(self):
         super().setUp()
-        self.cache = os.path.join(self.tmp, "cache")
+        self.cache = os.path.join(cb.PRIVATE, cb.FORK)
         repo(self.cache, {"README": "super"})
         self.subs = {p: repo(os.path.join(self.cache, p), {"f": p}) for p in ("ext/a", "ext/b")}
         for p, sha in self.subs.items():
             run("git", "update-index", "--add", "--cacheinfo", "160000,%s,%s" % (sha, p), cwd=self.cache)
         run("git", "commit", "-q", "-m", "links", cwd=self.cache)
-        cb.LOCK["darling"].update(cache=self.cache, commit=run("git", "rev-parse", "HEAD", cwd=self.cache),
+        cb.LOCK["darling"].update(commit=run("git", "rev-parse", "HEAD", cwd=self.cache),
                                   tree=run("git", "rev-parse", "HEAD^{tree}", cwd=self.cache),
                                   submodules_required=["ext/a"])
         cb.LOCK["nested_submodules"] = []
 
-    def source(self, label):
-        cb.step_source(argparse.Namespace(label=label, patched=False))
+    def source(self, label, fork=None):
+        cb.step_source(argparse.Namespace(label=label, patched=False, fork=fork))
         with open(os.path.join(cb.rundir(label), "source.json")) as f:
             return json.load(f)
+
+    def test_the_lock_pins_what_the_fork_is_never_where_a_clone_lives(self):
+        self.assertNotIn("cache", self.saved[2]["darling"])
+        self.assertEqual(set(self.saved[2]["darling"]) & {"url", "commit", "tree"}, {"url", "commit", "tree"})
+
+    def test_no_work_folder_is_refused_and_says_what_it_is_for(self):
+        cb.PRIVATE = None
+        with self.assertRaisesRegex(SystemExit, r"set ARM_BOOTSTRAP_PRIVATE to the core build's work folder.*fetched by the pins"):
+            self.source("nowork")
+
+    def test_an_explicit_fork_is_cloned_from_where_it_is_named(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.rename(self.cache, elsewhere)
+        rec = self.source("named", fork=elsewhere)
+        self.assertEqual(rec["cache"], elsewhere)
+        with self.assertRaises(subprocess.CalledProcessError):   # the default fork/ is gone: nothing is guessed
+            self.source("default")
 
     def test_every_fetched_submodule_at_its_gitlink_is_accepted(self):
         # a submodule whose own HEAD moved on is still checked out at the gitlink; a checkout nested in one is its own
@@ -143,12 +161,12 @@ class BaseOnlyClone(Env):
         run("git", "commit", "-q", "-m", "links", cwd=cache)
         for p in BASE_FIVE:
             shutil.copytree(one, os.path.join(cache, p))
-        cb.LOCK["darling"].update(cache=cache, commit=run("git", "rev-parse", "HEAD", cwd=cache),
+        cb.LOCK["darling"].update(commit=run("git", "rev-parse", "HEAD", cwd=cache),
                                   tree=run("git", "rev-parse", "HEAD^{tree}", cwd=cache))
         cb.LOCK["nested_submodules"] = []
         with self.assertRaisesRegex(SystemExit, r"required submodules not fetched in the cache: .*src/external/dyld.*"
                                                 r"base_replay.py fetch --all"):
-            cb.step_source(argparse.Namespace(label="base-only", patched=False))
+            cb.step_source(argparse.Namespace(label="base-only", patched=False, fork=cache))
 
 
 DEB = b"!<arch>\nfixture package bytes\n"

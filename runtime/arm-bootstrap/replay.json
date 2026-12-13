@@ -3,6 +3,7 @@
  "note": "lab paths and pins for controller.py; receipts are pinned by hash, the extracted subset is re-verified against its receipt on every run",
  "arm_host": "rowan-ios-arm-box",
  "private": "/home/user/work/ios-linux-lab/arm-bootstrap",
+ "fork": "/home/user/work/ios-linux-lab/arm64-bootstrap/src/darling-arm64",
  "subset": {
   "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
   "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",

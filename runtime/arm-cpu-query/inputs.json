@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "baseline_hello_commit": "015d75f57f53dc386d877b53483ef89b89c21ffc",
-  "baseline_hello_lock_sha256": "15cecc3488a1e4623fb69b0315de8de723c99238a2cda77a6696ce2965231bcf",
-  "baseline_hello_lock_note": "baseline_hello_lock_sha256 pins the tree's runtime/arm-hello/hello.lock.json, re-pinned 12-12 when core_build.py learned the public fetch; baseline_hello_commit still names the frozen lab tool 015d75f57f53, whose hello.lock.json is b28a8672...",
+  "baseline_hello_lock_sha256": "4387d32fb3042f2251056057a0c2ea3c6ea3118efc0709b08a9db4e85c2c596d",
+  "baseline_hello_lock_note": "baseline_hello_lock_sha256 pins the tree's runtime/arm-hello/hello.lock.json, re-pinned 12-13 when core_build.py lost its default work folder and the lock its clone path; baseline_hello_commit still names the frozen lab tool 015d75f57f53, whose hello.lock.json is b28a8672...",
   "baseline_hello_build_sha256": "6b664fe298e753d7b23224ac88c243699f3594e2c4284c889f1327f09eef69e4",
   "patch": {
     "file": "patches/0001-match-linux-syscall-fixed-argument-abi.patch",

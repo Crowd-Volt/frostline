@@ -1,8 +1,7 @@
 {
  "schema": 1,
  "darling": {
-  "cache": "/home/user/work/ios-linux-lab/arm64-bootstrap/src/darling-arm64",
-  "url": "https://github.com/kkHAIKE/darling.git",
+   "url": "https://github.com/kkHAIKE/darling.git",
   "pr": "https://github.com/darlinghq/darling/pull/1753",
   "commit": "b91f0948c47a2020245b501b87b8954c7fd2e643",
   "tree": "149df6c3fa4fc2ad635464434a90c4d21eabd2a5",

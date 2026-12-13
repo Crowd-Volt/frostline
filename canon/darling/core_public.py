@@ -8,7 +8,7 @@
   core_public.py parity --out D --core K                 D/parity.json: each artifact against the sealed core's in K/artifacts,
                                                          refused unless K's kit was sealed from the series' commit
 
-Inputs are the fork clone (runtime/arm-bootstrap/inputs.lock.json "darling"; base_replay.py fetch --all makes one), this tree
+Inputs are the fork clone (runtime/arm-bootstrap/inputs.lock.json "darling"; base_replay.py fetch --all makes one; --fork or the work folder's fork/), this tree
 and the private toolchain and host packages core_build.py fetches (its toolchain and deps steps, ARM_BOOTSTRAP_PRIVATE).
 
 The series: canon/stack/core.json's darling_tree.series names the seed in the order it was applied (MEASURED 12-12: on the
@@ -495,10 +495,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('series')
     p.add_argument('--series-at', help='the commit whose series and core.json to read (default: SEALED.json main)')
-    lock = json.loads(base_replay.LOCK.read_text())['darling']
     p = sub.add_parser('compose')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--fork', type=Path, default=Path(lock['cache']))
+    p.add_argument('--fork', type=Path, help="the fork clone (default: the core build's work folder's fork/)")
     p.add_argument('--source', type=Path, required=True, help="core_build.py's source tree (PRIVATE/src/darling-L)")
     p.add_argument('--series-at', help='the commit whose series and core.json to read (default: SEALED.json main)')
     p = sub.add_parser('build')
@@ -520,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(n, 'seed' if n <= len(seed) else 'added', f.name)
             return 0
         if a.cmd == 'compose':
-            r = compose(a.out.resolve(), a.fork.resolve(), a.source.resolve(), ref)
+            r = compose(a.out.resolve(), base_replay.fork_of(a.fork), a.source.resolve(), ref)
             print(json.dumps({k: r[k] for k in ('replayed_base', 'series_at', 'seed', 'seed_tree', 'head_tree')}))
             return 0
         if a.cmd == 'build':

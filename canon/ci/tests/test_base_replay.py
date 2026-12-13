@@ -166,5 +166,26 @@ class Fetch(unittest.TestCase):
             self.assertFalse((fork / 'src/external/other/f.txt').exists())   # not one of the 5, and no --all
 
 
+
+class ForkLocation(unittest.TestCase):
+    """The lock pins what the fork is (URL, commit, tree), never where a clone of it lives: --fork or the work folder's fork/."""
+
+    def test_the_lock_names_no_clone_location(self) -> None:
+        darling = json.loads(br.LOCK.read_text())['darling']
+        self.assertNotIn('cache', darling)
+        self.assertTrue({'url', 'commit', 'tree'} <= set(darling))
+
+    def test_no_fork_and_no_work_folder_is_refused(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(br.WORK_ENV, None)
+            with self.assertRaisesRegex(br.Refused, r'--fork F, or set ARM_BOOTSTRAP_PRIVATE'):
+                br.fork_of(None)
+            self.assertEqual(br.main(['replay', '--out', '/nonexistent/out']), 2)
+
+    def test_the_work_folder_names_its_fork_and_an_explicit_fork_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {br.WORK_ENV: t}):
+            self.assertEqual(br.fork_of(None), (Path(t) / 'fork').resolve())
+            self.assertEqual(br.fork_of(Path(t) / 'mine'), (Path(t) / 'mine').resolve())
+
 if __name__ == '__main__':
     unittest.main()

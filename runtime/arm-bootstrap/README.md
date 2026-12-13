@@ -5,10 +5,13 @@ ARM box and checks the acquired iOS 26.5 arm64 runtime statically. It never
 executes an iOS or Darwin binary. A successful core build means the code
 compiled and linked; it says nothing about running Apple code.
 
-Private state lives in `/home/user/work/ios-linux-lab/arm-bootstrap/` on the
-ARM box (`src/`, `toolchain/`, `deps/`, `build/`, `runs/`). The pinned Darling
-cache in `arm64-bootstrap/src/darling-arm64` is only read, through
-`git clone --no-local`.
+Every step works in the folder `ARM_BOOTSTRAP_PRIVATE` names (`fork/`,
+`src/`, `cache/`, `toolchain/`, `deps/`, `build/`, `runs/`). There is no default:
+without it every step refuses. Everything in it is fetched by the pins in
+`inputs.lock.json`. The lock pins what the fork is (URL, commit, tree), never
+where a clone of it lives. `source` clones from `--fork`, or from the work
+folder's `fork/` (`canon/darling/base_replay.py fetch` puts it there), and
+reads it only through `git clone --no-local`.
 
 ## Core build
 
@@ -154,7 +157,8 @@ checkout's commit to the ARM box as a Git bundle (fresh `tool/<commit>`
 checkout), then over SSH with agent forwarding off it re-verifies the
 extracted subset against its pinned receipt, builds the core targets from a
 fresh source label, inspects them and runs the static gate with the fresh
-host libraries. `replay.json` holds the lab paths and receipt pins. The run
+host libraries. `replay.json` holds the lab paths (the work folder and the
+fork clone, passed to `core_build.py` explicitly) and receipt pins. The run
 record (every remote command, exit status, output tail) and the small JSON
 results are written to a new local directory.
 
