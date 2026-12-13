@@ -11,7 +11,7 @@
 from _scratch import scratch_dir
 import os, sys, tempfile, types
 from pathlib import Path
-sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
+sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda export=True: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_test as ft   # noqa: E402
 import frostline_exec as fx   # noqa: E402

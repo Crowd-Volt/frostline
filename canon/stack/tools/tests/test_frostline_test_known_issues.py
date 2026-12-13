@@ -17,7 +17,7 @@ from _scratch import scratch_dir
 
 if "frostline_config" not in sys.modules:
     config = types.ModuleType("frostline_config")
-    config.__dict__["resolve"] = lambda: types.SimpleNamespace(
+    config.__dict__["resolve"] = lambda export=True: types.SimpleNamespace(
         apps=Path(tempfile.gettempdir())
     )
     sys.modules["frostline_config"] = config

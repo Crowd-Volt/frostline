@@ -108,7 +108,7 @@ def _bb():   # frostline_bgbuild: a shared-cache build's box lease, memory kill 
     return frostline_bgbuild
 
 
-CFG = FC.resolve()
+CFG = FC.resolve(export=False)   # _enter_cli exports it
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
 RECIPE = CANON / 'core.json'
 STATE = R / 'frostline-agent'
@@ -194,12 +194,9 @@ SOLO = _take_solo(sys.argv)
 import frostline_names as NAMES   # noqa: E402
 import frostline_sessions as SS   # noqa: E402
 DEVICE_RE = NAMES.DEVICE_RE
-GATED = NAMES.GATE_ENV in os.environ
-os.environ[NAMES.GATE_ENV] = '-'
-if _DEV_ARG:
-    os.environ['FROSTLINE_DEVICE'] = _DEV_ARG   # children (supervisor, run.sh, the MCP's CLI calls) inherit it
-    if _DEV_ARG != 'auto':
-        set_device(_DEV_ARG)
+GATED = NAMES.GATE_ENV in os.environ   # main() sets it for this command's children
+if _DEV_ARG and _DEV_ARG != 'auto':
+    set_device(_DEV_ARG)
 import frostline_devices as DEV   # noqa: E402  (device-sizes step 1: profiles and per-run screen size)
 import frostline_demand as DEMAND   # noqa: E402  (active-density r7: render on demand, activity signal)
 SCREEN_W, SCREEN_H = 402, 874
@@ -248,8 +245,6 @@ T_START = time.time()
 # direction rule 8: THIS process writes the journal line of its own call (unless an MCP server or an outer CLI already counts it); the CLI children it starts
 # (flow, test, up spawning frostline) are told so, and write none: one line per call the caller made
 JOURNAL_MINE = bool(os.environ.get('FROSTLINE_JOURNAL')) and not os.environ.get('FROSTLINE_JOURNAL_VIA')
-if JOURNAL_MINE:
-    os.environ['FROSTLINE_JOURNAL_VIA'] = 'cli'
 CALL = {'argv': sys.argv[1:]}
 # devx DX-0004: TTY-aware output. JSON (the agent contract) when stdout is not a terminal or with --json; on a terminal
 # the same objects are rendered as a few plain lines by frostline_human.py. --json/-v/-q are accepted anywhere.
@@ -14944,8 +14939,12 @@ def await_settle(cmd, folder=None):
             os.close(fd)
 
 
+def _enter_cli():   # what this command's children (run.sh, launch.py, the supervisor, CLI children) inherit: set here, never by an import
+    FC.resolve()
+    os.environ.update({NAMES.GATE_ENV: '-'} | ({'FROSTLINE_DEVICE': _DEV_ARG} if _DEV_ARG else {}) | ({'FROSTLINE_JOURNAL_VIA': 'cli'} if JOURNAL_MINE else {}))
 def main(*, headless_tree=None):
     G.enter_process()   # frostline.py ran it before loading the CLI; this covers the in-process entries (frostline_tree headless)
+    _enter_cli()
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
     global CORE_STEP, GATED
     CORE_STEP = os.environ.pop('FROSTLINE_CORE_STEP', '') == '1'   # only the core sets it, on the steps it runs itself (adapters/pyruntime Capture)

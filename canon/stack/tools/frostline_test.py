@@ -30,7 +30,7 @@ def _xct_stop(app_run: Path) -> None:
     """app_run/xct-stop as a new empty file renamed over the name by the run folder's fd: a link or FIFO the app put there is replaced,
     never followed (Path.touch opened it through the link and updated the target)"""
     OA.write_beneath(app_run, Path(app_run) / 'xct-stop', b'')
-APPS_ROOT = FC.resolve().apps
+APPS_ROOT = FC.resolve(export=False).apps   # an import exports nothing: the CLI that imports it already did (frostline_core._enter_cli)
 STACK = Path(__file__).resolve().parent.parent
 HELPER_JSON = STACK / 'xct' / 'helper.json'
 DROP_ENV = {'OS_ACTIVITY_DT_MODE'}   # os_log to stderr; canon runs OS_ACTIVITY_MODE=disable
