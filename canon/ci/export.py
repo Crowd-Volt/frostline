@@ -74,6 +74,11 @@ FINDINGS_PATH = 'canon/ci/export/FINDINGS-REVIEWED'
 WAITING_PATH = 'canon/ci/export/WAITING'
 OWNERS = ('rename', 'recipe', 'headers', 'founder', 'release')
 SUITES_PATH = 'canon/ci/suites.json'   # the one GENERATED file of an export: the private file's `public` section only
+# The one exported file whose generator stays private (root 12-13): it is exported only when its bytes are what the
+# generator writes at REF from these inputs, so no other file can ride under its name.
+OWN_RECORD = 'canon/stack/capabilities/iphone-17.capabilities.plist'
+OWN_RECORD_INPUTS = ('canon/stack/capabilities/make_capabilities.py', 'canon/stack/capabilities/keys.json',
+                     'canon/stack/devices/iphone-17.json', 'runtime/demoapp-launch/device_profile.py')
 AUTHOR = ('Frostline contributors', 'contributors@frostline.invalid')   # placeholder until root names the public identity
 NEUTRAL = {'GIT_AUTHOR_NAME': AUTHOR[0], 'GIT_AUTHOR_EMAIL': AUTHOR[1], 'GIT_COMMITTER_NAME': AUTHOR[0],
            'GIT_COMMITTER_EMAIL': AUTHOR[1], 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
@@ -204,6 +209,19 @@ def generated_files(git, ref):
         raise Refuse('%s at %s has no usable public section (%s)' % (SUITES_PATH, ref, e))
     doc = 'The suites and lint roots canon/ci/pr_check.py runs in this tree. Written by canon/ci/export.py from the source tree\'s file: only the public section.'
     return {SUITES_PATH: (json.dumps({'_doc': doc, 'public': pub}, indent=1, sort_keys=True) + '\n').encode()}
+
+
+def own_record(git, ref):
+    """{OWN_RECORD: the bytes make_capabilities.py writes at REF}, None when REF lacks an input or the generator fails"""
+    with tempfile.TemporaryDirectory() as tmp:
+        for path in OWN_RECORD_INPUTS:
+            data = cat_file(git, ref, path)
+            if data is None:
+                return {OWN_RECORD: None}
+            (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(tmp) / path).write_bytes(data)
+        r = run([sys.executable, '-I', '-B', str(Path(tmp) / OWN_RECORD_INPUTS[0])])
+        return {OWN_RECORD: r.stdout if r.returncode == 0 else None}
 
 
 # ---------------------------------------------------------------------------------------------------------- whitelist
@@ -821,7 +839,7 @@ def result(name, status, summary, findings=None, extra=None):
 
 # 1 paths ------------------------------------------------------------------------------------------------------------
 
-def check_paths(out, selected, refused, unused, files, generated=None):
+def check_paths(out, selected, refused, unused, files, generated=None, derived=None):
     generated = generated or {}
     want = {p: (m, sha) for m, _, sha, p in selected}
     findings = []
@@ -836,6 +854,9 @@ def check_paths(out, selected, refused, unused, files, generated=None):
     for p, data in generated.items():
         if files.get(p) != data:
             findings.append({'path': p, 'what': 'a generated file is missing or differs from what the tool writes'})
+    for p, data in (derived or {}).items():
+        if p in files and files[p] != data:
+            findings.append({'path': p, 'what': 'is not what its generator writes at the ref'})
     for p, data in files.items():
         if p in want and data is not None:
             if blob_sha1(data) != want[p][1]:
@@ -1767,7 +1788,7 @@ def main(argv=None):
         write_generated(out, generated)
         files = walk(out)
         results.append(transformed)
-        results.append(check_paths(out, selected, refused, unused, files, generated))
+        results.append(check_paths(out, selected, refused, unused, files, generated, own_record(git, a.ref)))
         scan = with_gunzip(files)
         results.append(check_scrub(scan, a.words, spec))
         with tempfile.NamedTemporaryFile('w', suffix='.emails', delete=False) as tf:
