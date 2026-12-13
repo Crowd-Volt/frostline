@@ -9,8 +9,8 @@ Two routes reach the same sealed base layer:
      census, key binaries, only folders/files/links), then the runtime's fingerprint, the digest of its canonical base-layer
      inventory, against the one the runtime descriptor pins (inspect_import).
   download (the download kit only): frostline_fetch.py fetches Apple's anonymous MobileAsset, decrypts and unpacks it and checks
-     every entry against the pinned full manifest. The import-only kit (canon/stack/kit/kit_variant.py) carries neither that
-     module nor any manifest.
+     every entry against the pinned full manifest, or with no manifest in the kit the fingerprint (unpack_by_fingerprint). The
+     import-only kit (canon/stack/kit/kit_variant.py) carries neither that module nor any manifest.
 
   -> sealed as a frostline-runtime-base-layer (lab 2 P77 base_layer.py format: RuntimeRoot + inventory + receipt)
   -> atomic rename into the per-user cache; intermediates removed.
@@ -28,6 +28,7 @@ Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/fr
 """
 import argparse
 import collections
+from collections.abc import Callable
 import concurrent.futures
 import contextlib
 import errno
@@ -111,16 +112,28 @@ def data_only(key: str) -> bool:
     return key not in OFFERED
 
 
+def has_manifest(row: dict) -> bool:
+    """This kit carries the pinned full manifest (Apple's file hashes); a public kit's download is checked by the fingerprint."""
+    return bool(row.get('manifest')) and (SETUP_DATA / row['manifest']).is_file()
+
+
 def needs_manifest(row: dict, what: str) -> None:
     """The state and image routes rebuild the sealed layer from the download kit's pinned manifest (its mtimes and modes)."""
     if not row['download']:
         raise SetupError('%s works only with the download kit (it rebuilds the runtime from the pinned manifest); %s' % (what, IMPORT_ONLY))
+    if not has_manifest(row):
+        raise SetupError(f'{what} rebuilds the runtime from its pinned manifest, which this kit does not carry: run frostline setup')
 
 
 def available(row: dict) -> bool:
-    """This kit can set the runtime up: the download kit carries its pinned manifest; an import is checked by its pinned
-    fingerprint (the import-only kit has no manifest)."""
-    return (SETUP_DATA / row['manifest']).is_file() if row['download'] else bool(row.get('inventory_sha256'))
+    """This kit can check the runtime: by its pinned fingerprint (an import; a download with no manifest), or its manifest."""
+    return bool(row.get('inventory_sha256')) or has_manifest(row)
+
+
+def route_line(got: str, unpack: str, report: dict) -> str:
+    """The one line setup prints on which route ran (provenance 'route')."""
+    fp = report.get('check') == 'fingerprint'
+    return f"{got}, {unpack}, " + (f"verified by fingerprint {report['inventory_sha256'][:12]}" if fp else 'every file checked against the pinned manifest')
 
 
 def require_available(row: dict) -> None:
@@ -310,21 +323,56 @@ def _fetch(row: dict) -> ModuleType:
     return frostline_fetch
 
 
-# ------------------------------------------------------------------------------------------------------- resolve
-
-
-# ------------------------------------------------------------------------------------------------------ download
-
-
 # ------------------------------------------------------------------------------------------------------- decrypt
 
-def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int, ...] = ()):
+def written(pid: int) -> int:
+    """Bytes the process and its descendants passed to write() so far (/proc/<pid>/io wchar); 0 for what cannot be read."""
+    total, todo = 0, [pid]
+    while todo:
+        q = todo.pop()
+        with contextlib.suppress(OSError, ValueError):
+            total += next(int(x.split()[1]) for x in Path(f'/proc/{q}/io').read_text().splitlines() if x.startswith('wchar:'))
+            for t in os.listdir(f'/proc/{q}/task'):
+                todo += [int(c) for c in Path(f'/proc/{q}/task/{t}/children').read_text().split()]
+    return total
+
+
+def watch(p: subprocess.Popen, limit: tuple[float, int] | None) -> str | None:
+    """Wait for p; with LIMIT (seconds, bytes written) kill it once it runs longer or writes more. Returns why it was killed."""
+    if limit is None:
+        p.wait()
+        return None
+    deadline = time.monotonic() + limit[0]
+    while True:
+        try:
+            p.wait(timeout=1)
+            return None
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() > deadline:
+            why = f'ran longer than {limit[0]:.0f} s'
+        elif (n := written(p.pid)) > limit[1]:
+            why = f'wrote {n:,} bytes, more than the {limit[1]:,} its runtime allows'
+        else:
+            continue
+        p.kill()
+        p.wait()
+        return why
+
+
+def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int, ...] = (), limit: tuple[float, int] | None = None):
     """Run argv with stdout+stderr to a capped log. If the secret appears in the output it is redacted (and
-    reported as such); it is never in argv or env."""
+    reported as such); it is never in argv or env. LIMIT (seconds, bytes written) kills the run past either (watch)."""
     t0 = time.monotonic()
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     with tempfile.TemporaryFile() as out:
-        p = subprocess.run(argv, stdout=out, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
+        p = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
+        try:
+            stopped = watch(p, limit)
+        except BaseException:
+            p.kill()
+            p.wait()
+            raise
         out.seek(0)
         data = out.read(cap + 1)
     redacted = False
@@ -336,10 +384,8 @@ def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int
     Path(logpath).write_bytes(data)
     after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     return p.returncode, {'seconds': time.monotonic() - t0, 'exit': p.returncode,
-                          'child_maxrss_kb': max(after, before), 'secret_redacted_from_log': redacted}
-
-
-# -------------------------------------------------------------------------------- AppleArchive / PBZX streaming
+                          'child_maxrss_kb': max(after, before), 'secret_redacted_from_log': redacted,
+                          **({'stopped': stopped} if stopped else {})}
 
 
 # ------------------------------------------------------------------------------------------------------ extract
@@ -492,8 +538,15 @@ def take_tree(source: Path, out: Path, uid: int) -> dict[str, float]:
     return {**done, 'seconds': time.monotonic() - started}
 
 
+def extract_limit(row: dict) -> tuple[float, int]:
+    """7-Zip's bounds on a runtime's extract (seconds, bytes written), from its pinned size with wide headroom: a hostile image
+    is otherwise bounded only by the disk (MEASURED by the #2829 read: a 313 KB .7z wrote a 2 GiB file). MEASURED 286 s for the
+    16.9 GB runtime; these allow about 80 min and 26 GB for it."""
+    return 600 + row['runtime_bytes'] / 4e6, int(row['runtime_bytes'] * 1.5) + (1 << 30)
+
+
 def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: list[str], logpath: Path | str,
-              apart: Path | None = None) -> tuple[int, dict[str, object]]:
+              apart: Path | None = None, limit: tuple[float, int] | None = None) -> tuple[int, dict[str, object]]:
     """7-Zip's `x` of the patterns from the .dmg into out (absent or empty). APART is for a .dmg the caller names
     (--import-from, --runtime-tools-dmg): those bytes are anyone's, so root never parses them, and trusts nothing the program
     that did leaves behind. 7-Zip runs as the account EXTRACT_ACCOUNT with no group or capability, in PID and network namespaces
@@ -503,7 +556,7 @@ def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: li
         return [str(exe), 'x', str(src), '-o' + str(dst), '-y', '-bso0', '-bsp0', '-bse1', *patterns]
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
     if apart is None or os.geteuid() != 0:
-        return run_capped(argv(sevenz, dmg, out), logpath, env)
+        return run_capped(argv(sevenz, dmg, out), logpath, env, limit=limit)
     pw = extractor_account()
     fds, box = [], None
     try:
@@ -516,7 +569,7 @@ def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: li
         code, meta = run_capped(['/usr/bin/unshare', '--pid', '--net', '--fork', '--kill-child', '--', '/usr/bin/setpriv',
                                  f'--reuid={pw.pw_uid}', f'--regid={pw.pw_gid}', '--clear-groups', '--inh-caps=-all',
                                  '--no-new-privs', '--', *argv(f'/proc/self/fd/{fds[0]}', box / 'in.dmg', box / 'out')],
-                                logpath, env, pass_fds=tuple(fds))
+                                logpath, env, pass_fds=tuple(fds), limit=limit)
         meta['extractor_uid'] = pw.pw_uid
         if code in (0, 2):   # 2: finished, with links it refused; any other end publishes nothing
             try:
@@ -540,13 +593,16 @@ def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: li
             shutil.rmtree(box)
 
 
-def extract_root(sevenz, dmg, volume_dir, prefix, logpath, apart: Path | None = None):
-    """The runtime root from the .dmg, at volume_dir/prefix. A failure leaves no volume_dir."""
+def extract_root(sevenz, dmg, volume_dir, prefix, logpath, apart: Path | None = None, limit: tuple[float, int] | None = None):
+    """The runtime root from the .dmg, at volume_dir/prefix, 7-Zip bounded by LIMIT (extract_limit). A failure leaves no
+    volume_dir."""
     if Path(volume_dir).exists():
         force_rmtree(volume_dir)
     Path(volume_dir).mkdir(parents=True)
     try:
-        code, meta = seven_zip(sevenz, dmg, volume_dir, [prefix + '/*'], logpath, apart)
+        code, meta = seven_zip(sevenz, dmg, volume_dir, [prefix + '/*'], logpath, apart, limit)
+        if meta.get('stopped'):
+            raise SetupError(f"7-Zip was stopped: it {meta['stopped']} (log {logpath})")
         refused = []
         other = []
         for line in Path(logpath).read_bytes().decode(errors='replace').split('\n'):   # 7-Zip ends a line with \n only
@@ -686,6 +742,20 @@ def structure_ok(report: dict, row: dict) -> bool:
             and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in report['key_binaries'].values()))
 
 
+# what Linux itself may put on a new file (a default ACL of the folder, an SELinux label); 7-Zip and the import copy write none
+SYSTEM_XATTRS = ('system.posix_acl_access', 'system.posix_acl_default', 'security.selinux')
+
+
+def foreign_xattrs(path: str) -> list[str]:
+    """The extended attributes of PATH (its own, no link followed) other than SYSTEM_XATTRS."""
+    try:
+        return sorted(set(os.listxattr(path, follow_symlinks=False)) - set(SYSTEM_XATTRS))
+    except OSError as e:
+        if e.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return []
+        raise
+
+
 def inspect_import(root, row, jobs, module_path=None):
     """An imported runtime, checked with no manifest (the import route of every kit). The structure checks (structure_ok), then
     the runtime's fingerprint: the tree's canonical base-layer inventory (path, kind, exec bit, size, sha256, link text of every
@@ -702,6 +772,9 @@ def inspect_import(root, row, jobs, module_path=None):
             s = os.lstat(path)
             if s.st_uid != os.geteuid():   # every entry is the importer's own copy (REVIEW-2198 R1)
                 raise SetupError('the import copy holds %s, owned by uid %d, not by this account' % (os.path.relpath(path, root), s.st_uid))
+            if odd := foreign_xattrs(path):
+                raise SetupError('the runtime copy holds %s with the extended attributes %s, which a runtime does not have: nothing '
+                                 'was installed (copy it again without them)' % (os.path.relpath(path, root), ', '.join(odd)))
             if stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode):
                 walked[os.path.relpath(path, root)] = s
             else:
@@ -748,6 +821,55 @@ def inspect_import(root, row, jobs, module_path=None):
     return report, shas
 
 
+def make_readable(root: Path) -> int:
+    """Owner read on what 7-Zip wrote with Apple's modes: by path after lstat (no link followed), in a folder only we reach."""
+    changed = 0
+    for parent, dirs, files in os.walk(root):
+        for p, s in ((p, os.lstat(p)) for p in (os.path.join(parent, n) for n in dirs + files)):
+            bits = 0o700 if stat.S_ISDIR(s.st_mode) else 0o600 if stat.S_ISREG(s.st_mode) and not s.st_mode & 0o400 else 0
+            if s.st_mode & bits != bits:
+                os.chmod(p, s.st_mode | bits)
+                changed += 1
+    return changed
+
+
+def unpack_by_fingerprint(sevenz: Path, dmg: Path, row: dict, work: 'Work', staging: Path, jobs: int,
+                          module_path: str | None = None) -> tuple[dict, dict, dict]:
+    """A download with no manifest in the kit: 7-Zip extracts the DMG into a fresh 0700 folder, checked there as an import is
+    (inspect_import); only a match moves to staging/RuntimeRoot. The folder is beside staging in runtimes/, which no other account
+    can write (layer_root_private): the tree renamed is the tree checked, and the seal reuses its hashes. A killed run's folder is
+    removed by the next run (sweep_unverified). Returns (report, {path: sha256} for the seal, meta)."""
+    box = Path(tempfile.mkdtemp(prefix='.unverified-', dir=str(staging.parent)))
+    try:
+        vol, meta = extract_root(sevenz, dmg, box / 'volume', row['volume_runtime_root'], work.dir / 'extract.log',
+                                 limit=extract_limit(row))
+        meta['absolute_symlinks_unprefixed'] = fix_7z_absolute_links(vol, box / 'volume')
+        meta['made_readable'] = make_readable(vol)
+        report, shas = inspect_import(vol, row, jobs, module_path)
+        if not report['ok']:
+            atomic_write(work.dir / 'verification-failed.json', json.dumps(report, indent=1))
+            raise SetupError(f"the downloaded runtime's fingerprint check failed, nothing was installed: fingerprint {report['inventory_sha256'][:12]}, "
+                             f"pinned {(report['inventory_pin'] or 'none')[:12]}; it is {json.dumps(report['system_version'])}, {report['entries']:,} entries")
+        os.rename(vol, staging / 'RuntimeRoot')
+    except BaseException:
+        force_rmtree(staging)
+        raise
+    finally:
+        force_rmtree(box)
+    return report, shas, meta
+
+
+def sweep_unverified(rt: Path) -> int:
+    """Remove the .unverified-* folders of a killed run from runtimes/ (the cache lock is held, so no run owns one now)."""
+    swept = 0
+    for p in rt.glob('.unverified-*'):
+        s = os.lstat(p)
+        if stat.S_ISDIR(s.st_mode) and s.st_uid == os.geteuid():
+            force_rmtree(p)
+            swept += 1
+    return swept
+
+
 def layer_manifest_pin(m, build):
     """The full-manifest pin a base_layer.py module holds for a runtime build (older modules: 23F77 only)."""
     pins = getattr(m, 'MANIFESTS', None)
@@ -783,6 +905,12 @@ def seal(staging, row, shas, jobs, module_path=None, manifest=True):
 
 
 # ---------------------------------------------------------------------------------------------------- driver
+
+def sealed(digest: str, record: dict, src: str, src_sha: str) -> dict:
+    """The provenance fields of a sealed layer (every route)."""
+    keys = ('complete', 'entries', 'files', 'symlinks', 'directories', 'bytes', 'inventory_sha256', 'stat_digest')
+    return {'receipt_sha256': digest, 'base_layer_module': src, 'base_layer_module_sha256': src_sha, **{k: record[k] for k in keys}}
+
 
 class Work:
     def __init__(self, cache, key):
@@ -992,6 +1120,7 @@ def run_setup(a):
     rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
         layer_root_private(rt)
+        sweep_unverified(rt)   # a killed download's unchecked tree (unpack_by_fingerprint)
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         work = Work(cache, key)
@@ -1016,7 +1145,8 @@ def run_setup(a):
                     if src.suffix == '.dmg':   # the kit's own 7-Zip: an import asks the network for nothing
                         check_dmg_size(src, row)
                         sevenz = pinned_tool('7zip', load_tools_table()['tools']['7zip'], cache, a.tools_dir)
-                        vol, meta = extract_root(sevenz, src, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log', cache)
+                        vol, meta = extract_root(sevenz, src, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log', cache,
+                                                 extract_limit(row))
                         os.rename(vol, staging / 'RuntimeRoot')
                         force_rmtree(work.dir / 'volume')
                         timings['extract'] = meta
@@ -1046,14 +1176,16 @@ def run_setup(a):
                     raise discard_unpack(rt / (key + '.extract-failed.log'), staging, work, error) from error
                 timings['import_copy'] = {'seconds': time.monotonic() - t}
             else:
-                _fetch(row).download_tree(a, row, key, cache, rt, work, st, prov, timings, staging, jobs, min_free)
+                checked = _fetch(row).download_tree(a, row, key, cache, rt, work, st, prov, timings, staging, jobs, min_free)
             root = staging / 'RuntimeRoot'
             if prov['source'] == 'import':
                 if src.suffix == '.dmg':
                     prov['absolute_symlinks_unprefixed'] = fix_7z_absolute_links(root, work.dir / 'volume')
                 report, shas = inspect_import(root, row, jobs, a.base_layer_module)
+                prov['route'] = route_line(f'imported from {src.name}', 'extracted with 7-Zip' if src.suffix == '.dmg' else 'copied', report)
             else:
-                report, shas = _fetch(row).verify_download(root, row, work, prov, jobs)
+                report, shas = checked or _fetch(row).verify_download(root, row, work, prov, jobs, a.base_layer_module)
+                prov['route'] = route_line('downloaded', 'extracted with 7-Zip', report)
             timings['verify'] = {'seconds': report['seconds']}
             prov['verification'] = report
             if not report['ok']:
@@ -1062,12 +1194,9 @@ def run_setup(a):
                     force_rmtree(staging)
                 raise SetupError(report['failure'])
             t = time.monotonic()
-            digest, record, bl_src, bl_sha = seal(staging, row, shas, jobs, a.base_layer_module, manifest=prov['source'] != 'import')
+            digest, record, bl_src, bl_sha = seal(staging, row, shas, jobs, a.base_layer_module, manifest=report.get('check') != 'fingerprint')
             timings['seal'] = {'seconds': time.monotonic() - t}
-            prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
-                         'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
-                         'symlinks': record['symlinks'], 'directories': record['directories'], 'bytes': record['bytes'],
-                         'inventory_sha256': record['inventory_sha256'], 'stat_digest': record['stat_digest']})
+            prov.update(sealed(digest, record, bl_src, bl_sha))
             prov['disk'] = sampler.stop()
             sampler = None
             prov['timings'] = timings
@@ -1124,6 +1253,20 @@ def load_manifest_mtimes(row):
     if digest.hexdigest() != row['manifest_sha256']:
         raise SetupError('vendored manifest differs from its pin')
     return rows
+
+
+def manifest_later(row: dict) -> Callable[..., dict]:
+    """load_manifest_mtimes on a thread (5 s of xz + JSON, overlapped); the call returned waits for it (keep=True: call again)."""
+    box: dict = {}
+    t = threading.Thread(target=lambda: box.update(m=load_manifest_mtimes(row)), daemon=True)
+    t.start()
+
+    def wait(keep: bool = False) -> dict:
+        t.join()
+        if 'm' not in box:
+            raise SetupError('vendored manifest differs from its pin')
+        return box['m'] if keep else box.pop('m')
+    return wait
 
 
 def stat_digest_from(stats, manifest):
@@ -1866,9 +2009,7 @@ def run_import(a, ui):
         work = cache / 'work' / ('import-' + key)
         z = None
         try:
-            mbox = {}
-            mthread = threading.Thread(target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True)
-            mthread.start()
+            manifest_wait = manifest_later(row)
             if src == '-':
                 z = subprocess.Popen([zstd, '-q', '-d', '-c'], stdin=sys.stdin.buffer, stdout=subprocess.PIPE, bufsize=0)
             else:
@@ -1894,10 +2035,7 @@ def run_import(a, ui):
                                  % (header.get('key'), str(header.get('manifest_sha256'))[:12], row['manifest_sha256'][:12]))
             prov['imported'] = {k: header.get(k) for k in ('source_receipt_sha256', 'created_utc', 'kit_version', 'setup_version',
                                                            'compression')}
-            mthread.join()
-            if 'm' not in mbox:
-                raise SetupError('vendored manifest differs from its pin')
-            manifest = mbox.pop('m')
+            manifest = manifest_wait()
             if staging.exists():
                 with ui.stage('Clean up an interrupted unpack'):
                     force_rmtree(staging)
@@ -1935,10 +2073,7 @@ def run_import(a, ui):
                 digest, record, m, bl_src, bl_sha = seal_fast(staging, row, manifest, a.base_layer_module, stats=entry_stats)
                 del manifest
                 timings['seal'] = {'seconds': time.monotonic() - t}
-                prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
-                             'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
-                             'symlinks': record['symlinks'], 'directories': record['directories'], 'bytes': record['bytes'],
-                             'inventory_sha256': record['inventory_sha256'], 'stat_digest': record['stat_digest']})
+                prov.update(sealed(digest, record, bl_src, bl_sha))
                 stg.ok('receipt %s (this machine\'s)' % digest[:12])
             prov['disk'] = sampler.stop()
             sampler = None
@@ -2100,9 +2235,7 @@ def run_import_image(a, ui):
         prov = {'kind': 'frostline-setup', 'setup_version': VERSION, 'pipeline': 'image', 'key': key, 'build': row['build'],
                 'version': row['version'], 'arch': row['arch'], 'platform': row['platform'], 'source': 'frostline-image',
                 'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': os.uname().machine}
-        mbox = {}
-        mthread = threading.Thread(target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True)
-        mthread.start()
+        manifest_wait = manifest_later(row)
         if final.exists() or (rt / (key + '.setup.json')).exists():
             with ui.stage('Remove the runtime that is set up here'):
                 if (final / 'RuntimeRoot').is_dir() and is_mountpoint(final / 'RuntimeRoot'):
@@ -2156,19 +2289,13 @@ def run_import_image(a, ui):
                     raise SetupError('the runtime image did not mount at %s' % (final / 'RuntimeRoot'))
                 timings['mount'] = {'seconds': time.monotonic() - t}
                 stg.ok('read-only at %s' % (final / 'RuntimeRoot'))
-            mthread.join()
-            if 'm' not in mbox:
-                raise SetupError('vendored manifest differs from its pin')
-            manifest = mbox.pop('m')
+            manifest = manifest_wait()
             with ui.stage('Seal') as stg:
                 t = time.monotonic()
                 digest, record, m, bl_src, bl_sha = seal_fast(final, row, manifest, a.base_layer_module)
                 del manifest
                 timings['seal'] = {'seconds': time.monotonic() - t}
-                prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
-                             'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
-                             'symlinks': record['symlinks'], 'directories': record['directories'], 'bytes': record['bytes'],
-                             'inventory_sha256': record['inventory_sha256'], 'stat_digest': record['stat_digest']})
+                prov.update(sealed(digest, record, bl_src, bl_sha))
                 stg.ok('receipt %s (this machine\'s)' % digest[:12])
             layer_root_private(final)
             prov['runtime_tools'] = {'skipped': 'a runtime image carries no runtime tools: apps launch without the shared cache'}
@@ -2586,8 +2713,8 @@ def main(argv=None):
         if installed:
             image_layer(cache, key)   # canon4.26: an image-backed layer is mounted again (no frostline-image.service)
         if not installed and not a.import_from and not a.import_state and not a.import_image and row['download']:
-            ui.intro('Frostline needs Apple\'s iOS %s simulator runtime (%s). It comes straight from Apple, anonymously:\n'
-                     'no Apple ID, nothing uploaded. Every file is checked against a pinned manifest.' % (row['version'], _hb(row['archive_bytes'])))
+            ui.intro(f"Frostline needs Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
+                     f"no Apple ID, nothing uploaded. Every file is checked {'against a pinned manifest' if has_manifest(row) else 'by its pinned fingerprint'}.")
         if a.import_image:   # canon4.26: a kit-pinned runtime image (SETUP.md)
             prov = run_import_image(a, ui)
         elif a.import_state:   # canon4.24: a --export file from another machine
@@ -2606,7 +2733,7 @@ def main(argv=None):
                 with ui.stage('Set up the runtime (file path)'):
                     prov = run_setup(a)
         res = {k: prov.get(k) for k in ('key', 'path', 'receipt_sha256', 'entries', 'files', 'symlinks', 'complete', 'total_seconds',
-                                        'disk', 'source', 'pipeline', 'timings', 'already')}
+                                        'disk', 'source', 'pipeline', 'route', 'timings', 'already')}
         # canon4.15: lab 2's sealed-layer check (metadata walk + base_layer.verify, read-only) runs beside the derive (also
         # read-only on the layer); its stage reports when both are done
         start_lab2_check()   # canon4.23: normally already running since the publish (run_setup_stream)
@@ -2655,6 +2782,7 @@ def main(argv=None):
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
                      '  {:,} files from Apple, every one checked.'.format(prov.get('files') or 0)]
+            human += [f"  runtime: {prov['route']}"] if prov.get('route') else []
             if shot:
                 human.append('  First screen: %s' % shot)
             human += ['', '  Next:  frostline app add MyApp.app      %s' % ui.c('2', 'install your simulator build'),

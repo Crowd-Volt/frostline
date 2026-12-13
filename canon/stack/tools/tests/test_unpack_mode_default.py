@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import frostline_fetch as S
+import frostline_setup as setup
 
 
 class UnpackModeDefault(unittest.TestCase):
@@ -21,12 +22,15 @@ class UnpackModeDefault(unittest.TestCase):
             self.assertEqual(S.apfs_layout(row), (None, 'layout file differs from its pin'))
 
     def test_layout_and_pin_come_from_setup_data(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(S, 'SETUP_DATA', Path(folder)):
+        with tempfile.TemporaryDirectory() as folder, patch.object(S, 'SETUP_DATA', Path(folder)), \
+                patch.object(setup, 'SETUP_DATA', Path(folder)):
             pinned = Path(folder) / 'layout'
             alternate = Path(folder) / 'alternate'
             pinned.write_bytes(b'pinned layout')
             alternate.write_bytes(b'other layout')
-            row = {'apfs_layout': pinned.name, 'apfs_layout_sha256': hashlib.sha256(pinned.read_bytes()).hexdigest()}
+            (Path(folder) / 'manifest').write_bytes(b'manifest')   # the layout route checks every file against it
+            row = {'apfs_layout': pinned.name, 'apfs_layout_sha256': hashlib.sha256(pinned.read_bytes()).hexdigest(),
+                   'manifest': 'manifest'}
             with patch.dict(os.environ, {
                 'FROSTLINE_APFS_LAYOUT': str(alternate),
                 'FROSTLINE_APFS_LAYOUT_SHA256': hashlib.sha256(alternate.read_bytes()).hexdigest(),

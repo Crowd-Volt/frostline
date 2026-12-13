@@ -5,7 +5,9 @@ runtime base layer. It has two routes:
 
 - **download** (the download kit): it downloads the runtime from Apple anonymously, decrypts and extracts it, and verifies
   every file against the pinned manifest. No Mac, no Apple ID and no root are needed. The route lives in
-  `stack/tools/frostline_fetch.py`.
+  `stack/tools/frostline_fetch.py`. A kit that carries no manifest (the public kit: no list of Apple's file hashes, so no
+  APFS layout either) checks the download by the runtime's fingerprint instead
+  ([Download without a manifest](#download-without-a-manifest)).
 - **import** (every kit): `--import-from` takes the user's own copy, and it is checked against the runtime's pinned
   fingerprint ([Using an existing runtime](#using-an-existing-runtime---import-from)). The **import-only kit**
   (`canon/stack/kit/kit_variant.py`, DESIGN-import-only) has only this route. It carries no Apple-derived file list, no Apple
@@ -85,6 +87,34 @@ work/ios-26.5-23F77-arm64/                                                      
 Resume is per stage: `work/<key>/state.json` records `download → decrypt → unpack → extract → verify`, and rerunning
 `frostline setup` continues from the last completed stage. An already published runtime is re-verified and reused
 unless you pass `--force`.
+
+## Download without a manifest
+
+A kit without `stack/setup/manifests/` (its runtime descriptor still names the download) takes the DMG route: the archive
+is downloaded and must match its pinned sha256 before the DMG is renamed into `work/<key>/`. Then:
+
+1. 7-Zip extracts the RuntimeRoot from the DMG into a fresh folder of its own, `runtimes/.unverified-XXXX/volume/`
+   (`mkdtemp`: mode 0700, the account that runs setup), beside the staging folder. `runtimes/` has no group or other
+   write (setup strips it at the start of every run), so no other account can swap the tree between the check and the
+   rename, and the rename stays on one file system. 7-Zip runs as that account, with the same flags as every route, and
+   is stopped if it runs or writes far past the pinned runtime (about 80 minutes and 1.5 times the runtime's size plus
+   1 GiB; the measured extract is under 5 minutes).
+2. In that folder, the links 7-Zip refused are made from its log and its absolute links are given Apple's text back, as on
+   every 7-Zip route, and any entry 7-Zip left without owner read is given it.
+3. The fingerprint is checked there: `inspect_import`, the check of an import (every entry owned by the account that runs
+   setup, with no extended attribute beyond an ACL or an SELinux label, only folders, files and links, SystemVersion,
+   arm64 Mach-O, and the inventory digest equal to `pins.base_layer.inventory_sha256`).
+4. Only a match is renamed to `runtimes/.staging-<key>/RuntimeRoot` (mode 0700) and sealed. The seal walks the tree's
+   metadata and reuses the check's file hashes, so the runtime is read once; only a run resumed at the seal reads every
+   file again. The folder is removed either way, so a mismatch leaves no tree, and setup says
+   "the downloaded runtime's fingerprint check failed, nothing was installed". A folder left by a killed run is removed
+   at the start of the next one.
+
+The owner check stays: what 7-Zip writes is owned by the account that runs it, which is the account that runs setup, so
+the check holds for a genuine download and refuses an entry of any other owner. Setup prints which route ran, for
+example `runtime: downloaded, extracted with 7-Zip, verified by fingerprint 52e92045…`, or for a kit with a layout
+`runtime: downloaded, unpacked by the pinned APFS layout, every file checked against the pinned manifest`.
+`--export`/`--import` and `--import-image` need the manifest and refuse in such a kit.
 
 ## Using an existing runtime (`--import-from`)
 

@@ -77,11 +77,12 @@ def as_root(uid: int | None = None) -> Generator[list[str]]:
         logpath: Path,
         env: dict[str, str],
         pass_fds: tuple[int, ...] = (),
+        limit: tuple[float, int] | None = None,
     ) -> tuple[int, dict[str, object]]:
         seen.extend(argv)
         if argv[0] == "/usr/bin/unshare":
             argv = argv[len(argv) - argv[::-1].index("--") :]
-        return real(argv, logpath, env, pass_fds=pass_fds)
+        return real(argv, logpath, env, pass_fds=pass_fds, limit=limit)
 
     pw = account(os.getuid() if uid is None else uid, os.getgid())
     with (
@@ -186,7 +187,7 @@ class TheExtractor(unittest.TestCase):
     ) -> None:
         source = (TOOLS / "frostline_setup.py").read_text()
         for call in (
-            "work.dir / 'extract.log', cache)",
+            "work.dir / 'extract.log', cache,",
             "extract_runtime_tools(row, sevenz, src, work.dir, cache)",
             "a.runtime_tools_dmg, work, layer.parent)",
         ):

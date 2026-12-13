@@ -112,7 +112,7 @@ class SetupIpsw(unittest.TestCase):
             raise setup.SetupError('fixture reached decrypt')
 
         with patch.object(F, 'stream_available', return_value=(None, None)) as stream, \
-             patch.object(F, 'load_manifest', return_value={}), patch.object(F, 'need'), \
+             patch.object(F, 'load_manifest_mtimes', return_value={}), patch.object(F, 'need'), \
              patch.object(F, 'download'), patch.object(F, 'resolve', return_value=({}, 'apple', 'fixture-key')), \
              patch.object(F, 'decrypt', side_effect=decrypt) as called:
             self.assertIn('fixture reached decrypt', str(self.run_cli()))

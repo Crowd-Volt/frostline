@@ -756,8 +756,12 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
         if reader.offset != total:
             raise StreamError('archive length %d, pinned %d' % (reader.offset, total))
         digest = sha.hexdigest()
-        if digest != row['archive_sha256']:
-            raise StreamError('archive sha256 %s differs from the pin %s' % (digest, row['archive_sha256']))
+        if digest != row['archive_sha256']:   # nothing of it is kept: a resume would only meet the same bytes again
+            if sink is None:
+                os.unlink(dmg_path + '.part')
+            state.pop('stream', None)
+            save_state()
+            raise StreamError('archive sha256 %s differs from the pin %s (partial removed)' % (digest, row['archive_sha256']))
         if not found:
             raise StreamError('DMG member %s not in the archive' % member)
         if dmg_written != row['dmg_bytes']:

@@ -750,14 +750,16 @@ def pins_digest(table) -> str:
 
 def check_catalog(setup_dir=None) -> dict:
     """The kit builder's gate (#1255 review R3/R4): the catalog is usable, and every complete runtime's full manifest is
-    staged under ``setup_dir`` (a partial runtime may ship without it; setup then reports it unavailable before any
-    fetch). Returns {'files': [...], 'unstaged_partial': [...]}; raises DescriptorError."""
+    staged under ``setup_dir`` or its fingerprint is pinned (a kit with no manifest checks the download by it); a partial
+    runtime may have neither (setup then reports it unavailable before any fetch). Returns {'files', 'unstaged_partial'}."""
     cat = catalog()
     unstaged = []
     for k, d in cat['docs'].items():
-        if setup_dir is not None and download_route(d) and not (Path(setup_dir) / d['runtime']['manifest']['path']).is_file():
+        if setup_dir is not None and download_route(d) and not (Path(setup_dir) / d['runtime']['manifest']['path']).is_file() \
+                and not ((d.get('pins') or {}).get('base_layer') or {}).get('inventory_sha256'):
             if d.get('status') == 'complete':
-                raise DescriptorError('%s: complete runtime without its staged manifest %s' % (k, d['runtime']['manifest']['path']))
+                raise DescriptorError('%s: complete runtime with neither its staged manifest %s nor a pinned fingerprint'
+                                      % (k, d['runtime']['manifest']['path']))
             unstaged.append(k)
     return {'files': [p.name for p in _stems()] + ['runtime_descriptor.py'], 'unstaged_partial': unstaged}
 

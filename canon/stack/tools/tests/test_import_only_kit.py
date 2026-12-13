@@ -330,6 +330,7 @@ class TheCopyIsRootsOwn(unittest.TestCase):
             patterns: object,
             logpath: Path,
             apart: object = None,
+            limit: object = None,
         ) -> tuple[int, dict]:
             root = Path(out) / "X/RuntimeRoot"
             (root / "System/Library/CoreServices").mkdir(parents=True)
@@ -371,6 +372,7 @@ class TheCopyIsRootsOwn(unittest.TestCase):
                 patterns: object,
                 logpath: Path,
                 apart: object = None,
+                limit: object = None,
             ) -> tuple[int, dict]:
                 root = Path(out) / "X/RuntimeRoot"
                 (root / "System/Library/CoreServices").mkdir(parents=True)

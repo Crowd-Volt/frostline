@@ -12,6 +12,8 @@ APFS layouts). The import-only kit (canon/stack/kit/kit_variant.py) leaves all o
   file path (download_tree): resumable ranged download (.part, If-Range, SHA-256 == pinned == _Measurement) -> AEA decrypt
      (pinned ipsw `fw aea`, key in a 0600 config file deleted in finally; never argv, never logs) -> bounded-memory
      AppleArchive/PBZX stream to the DMG member -> 7-Zip's RuntimeRoot; frostline_setup.run_setup verifies and seals it.
+  no manifest (no list of Apple's file hashes, so no layout): either path's DMG -> 7-Zip into a throwaway folder -> the
+     runtime's fingerprint checked there -> renamed into place (unpack_by_fingerprint).
 """
 
 from __future__ import annotations
@@ -56,42 +58,53 @@ from frostline_setup import (  # shared machinery of every route
     _ht,
     _progress,
     atomic_write,
+    base_layer_module,
     cache_lock,
     cache_root,
     discard_unpack,
+    extract_limit,
     extract_root,
     extract_runtime_tools,
     fetch,
     fix_7z_absolute_links,
     force_rmtree,
+    has_manifest,
     inside,
+    inspect_import,
     lab2_verifier,
     layer_root_private,
     load_manifest_mtimes,
     load_tools_table,
     log,
     macho_kind,
+    make_readable,
+    manifest_later,
     need,
     pinned_tool,
     publish,
+    route_line,
     run_capped,
     runtime_tools,
     sanitize,
+    seal,
     seal_fast,
+    sealed,
     select,
     sha_file,
     start_lab2_check,
     structure_ok,
+    sweep_unverified,
     system_version,
     tools,
+    unpack_by_fingerprint,
 )
 
 if TYPE_CHECKING:
     from frostline_setup import Quiet
     from frostline_ui import UI
 
-# rel -> (kind, size, sha256, symlink target, executable)
-type ManifestRow = tuple[str, int | None, str | None, str | None, bool]
+# rel -> (kind, size, sha256, symlink target, executable, mtime_ns): frostline_setup.load_manifest_mtimes
+type ManifestRow = tuple[str, int | None, str | None, str | None, bool, int]
 
 GDMF = "https://gdmf.apple.com/v2/assets"
 
@@ -610,6 +623,11 @@ def apfs_layout(
     pinned = row.get("apfs_layout_sha256")
     if hashlib.sha256(blob).hexdigest() != pinned:
         return None, "layout file differs from its pin"
+    if not has_manifest(row):
+        return (
+            None,
+            "no manifest in this kit (the layout route checks every file against it)",
+        )
     sys.path.insert(0, str(HERE))
     try:
         import frostline_apfs as FA
@@ -620,6 +638,11 @@ def apfs_layout(
     except Exception as e:  # noqa: BLE001 - any trouble: the DMG path
         return None, f"layout unusable ({e})"
     return (FA, L), None
+
+
+def rate(row: dict, r: dict[str, Any]) -> str:
+    """'<archive size> in <time> (<speed>/s)' of a download."""
+    return f"{_hb(row['archive_bytes'])} in {_ht(r['seconds'])} ({_hb(r['bytes_transferred'] / max(r['seconds'], 1e-6))}/s)"
 
 
 def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
@@ -640,6 +663,7 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
     rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
         layer_root_private(rt)
+        sweep_unverified(rt)  # a killed run's unchecked tree (unpack_by_fingerprint)
         FS, lz = stream_available(cache, a.tools_dir, ui)
         if FS is None:
             raise Fallback("stream path unavailable here")
@@ -675,6 +699,7 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
         staging = rt / (".staging-" + key)
         dmg = work.dir / "runtime.dmg"
         entry_stats = None
+        shas = {}  # the fingerprint route's file hashes, reused by the seal
         tools_apfs = work.dir / "tools-apfs"
         if (
             st_.get("stage") == "stream-apfs"
@@ -702,11 +727,7 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                 "source": FS.LZFSE_SRC["url"],
                 "source_sha256": FS.LZFSE_SRC["sha256"],
             }
-            mbox = {}
-            mthread = threading.Thread(
-                target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True
-            )
-            mthread.start()  # 5 s of xz + JSON, overlapped with the download
+            mwait = manifest_later(row) if has_manifest(row) else lambda **_: None
             # ---- 1a. canon4.26 goal 4: Apple -> verified RuntimeRoot in one pass (no DMG on disk); any layout
             # disagreement discards the tree and falls through to the DMG path below (a second download)
             if st_["stage"] == "stream" and apfs is not None:
@@ -736,12 +757,6 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                         a_url_fn()
                     return base64.b64decode(abox.pop("k"))
 
-                def manifest_fn() -> object:
-                    mthread.join()
-                    if "m" not in mbox:
-                        raise SetupError("vendored manifest differs from its pin")
-                    return mbox["m"]
-
                 fell_back = None
                 with ui.stage(
                     "Download and unpack from Apple", row["archive_bytes"], "bytes"
@@ -750,7 +765,7 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                         layout,
                         staging / "RuntimeRoot",
                         tools_apfs,
-                        manifest_fn,
+                        lambda: mwait(keep=True),
                         lzfse=lz,
                         jobs=jobs,
                         writers=min(4, jobs),
@@ -799,15 +814,11 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                             "finish_seconds": r.get("apfs_finish_seconds"),
                         }
                         prov["unpack_mode"].update(ran="stream-apfs", why_dmg=None)
+                        prov["route"] = route_line(
+                            "downloaded", "unpacked by the pinned APFS layout", rep
+                        )
                         stg.ok(
-                            "%s in %s (%s/s) · {:,} files, all match Apple's manifest".format(
-                                rep["files_sha256_checked"]
-                            )
-                            % (
-                                _hb(row["archive_bytes"]),
-                                _ht(r["seconds"]),
-                                _hb(r["bytes_transferred"] / max(r["seconds"], 1e-6)),
-                            )
+                            f"{rate(row, r)} · {rep['files_sha256_checked']:,} files, all match Apple's manifest"
                         )
                 if fell_back is not None:
                     prov["stream_apfs"] = {"used": False, "fell_back": fell_back[:500]}
@@ -887,20 +898,10 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                         raise SetupError(str(e)) from e
                     box.clear()
                     timings["stream"] = r
-                    stg.ok(
-                        "{} in {} ({}/s){}".format(
-                            _hb(row["archive_bytes"]),
-                            _ht(r["seconds"]),
-                            _hb(r["bytes_transferred"] / max(r["seconds"], 1e-6)),
-                            ", resumed" if r["resumed_from"] else "",
-                        )
-                    )
+                    stg.ok(rate(row, r) + (", resumed" if r["resumed_from"] else ""))
                 st_["stage"] = "extract"
                 work.save()
-            mthread.join()
-            if "m" not in mbox:
-                raise SetupError("vendored manifest differs from its pin")
-            manifest = mbox.pop("m")
+            manifest = mwait()
             # ---- 2. DMG -> verified RuntimeRoot (in-flight verification against the manifest)
             if st_["stage"] == "extract":
                 sys.path.insert(0, str(HERE))
@@ -909,80 +910,90 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                 if staging.exists():
                     with ui.stage("Clean up an interrupted unpack"):
                         force_rmtree(staging)
-                staging.mkdir()
+                staging.mkdir(mode=0o700)
                 need(cache, row["runtime_bytes"] * 1.02, min_free, "unpack")
-                with ui.stage("Unpack and check", row["runtime_bytes"], "bytes") as stg:
-                    stg.note(
-                        "writing {:,} files and checking each against Apple's manifest: on most disks the slowest step".format(
-                            sum(1 for v in manifest.values() if v[0] == "f")
+                if (
+                    manifest is None
+                ):  # 7-Zip into a throwaway folder, the fingerprint there, then staging
+                    with ui.stage("Unpack with 7-Zip and check the fingerprint") as stg:
+                        rep, shas, timings["extract"] = unpack_by_fingerprint(
+                            tl["7zip"],
+                            dmg,
+                            row,
+                            work,
+                            staging,
+                            jobs,
+                            a.base_layer_module,
                         )
-                    )
-                    rep = FX.extract(
-                        tl["7zip"],
-                        dmg,
-                        row["volume_runtime_root"],
-                        staging / "RuntimeRoot",
-                        manifest,
-                        jobs=min(4, jobs),
-                        progress=lambda d, t, n: stg.progress(d, t, f"{n:,} files"),
-                        log=stg.note,
-                    )
-                    entry_stats = rep.pop("stats", None)
-                    prov["verification"] = rep
-                    timings["extract"] = {"seconds": rep["seconds"]}
-                    if not rep["ok"]:
-                        atomic_write(
-                            work.dir / "verification-failed.json",
-                            json.dumps(rep, indent=1),
+                        prov["verification"] = rep
+                        stg.ok(
+                            f"{rep['files']:,} files · fingerprint {rep['inventory_sha256'][:12]} matches the pin"
                         )
-                        raise SetupError(
-                            "verification failed: {}".format(
-                                json.dumps(
-                                    {
-                                        k: rep[k]
-                                        for k in (
-                                            "missing",
-                                            "extra",
-                                            "type_mismatch",
-                                            "size_mismatch",
-                                            "sha256_mismatch",
-                                            "symlink_target_mismatch",
-                                        )
-                                    }
-                                )
+                else:
+                    with ui.stage(
+                        "Unpack and check", row["runtime_bytes"], "bytes"
+                    ) as stg:
+                        stg.note(
+                            "writing {:,} files and checking each against Apple's manifest: on most disks the slowest step".format(
+                                sum(1 for v in manifest.values() if v[0] == "f")
                             )
                         )
-                    stg.ok(
-                        "{:,} files in {} · all match Apple's manifest".format(
-                            rep["files_sha256_checked"], _ht(rep["seconds"])
+                        rep = FX.extract(
+                            tl["7zip"],
+                            dmg,
+                            row["volume_runtime_root"],
+                            staging / "RuntimeRoot",
+                            manifest,
+                            jobs=min(4, jobs),
+                            progress=lambda d, t, n: stg.progress(d, t, f"{n:,} files"),
+                            log=stg.note,
                         )
-                    )
+                        entry_stats = rep.pop("stats", None)
+                        prov["verification"] = rep
+                        timings["extract"] = {"seconds": rep["seconds"]}
+                        if not rep["ok"]:
+                            atomic_write(
+                                work.dir / "verification-failed.json",
+                                json.dumps(rep, indent=1),
+                            )
+                            raise SetupError(mismatches(rep))
+                        stg.ok(
+                            f"{rep['files_sha256_checked']:,} files in {_ht(rep['seconds'])} · all match Apple's manifest"
+                        )
                 prov["created_empty_dirs"] = rep.get("created_empty_dirs", 0)
+                prov["route"] = route_line("downloaded", "extracted with 7-Zip", rep)
                 st_["stage"] = "seal"
                 work.save()
             # ---- 3. seal + publish; lab 2's verify runs beside derive
             with ui.stage("Seal") as stg:
                 t = time.monotonic()
-                digest, record, m, bl_src, bl_sha = seal_fast(
-                    staging, row, manifest, a.base_layer_module, stats=entry_stats
-                )
+                if (
+                    manifest is None
+                ):  # against the fingerprint: base_layer.make reuses the check's hashes (re-reads only on a resume)
+                    digest, record, bl_src, bl_sha = seal(
+                        staging, row, shas, jobs, a.base_layer_module, manifest=False
+                    )
+                    m, _ = base_layer_module(a.base_layer_module)
+                else:
+                    digest, record, m, bl_src, bl_sha = seal_fast(
+                        staging, row, manifest, a.base_layer_module, stats=entry_stats
+                    )
+                if (
+                    "route" not in prov
+                ):  # a run resumed at the seal: its route from the state and the seal
+                    prov["route"] = route_line(
+                        "downloaded",
+                        "unpacked by the pinned APFS layout"
+                        if st_.get("tools_apfs")
+                        else "extracted with 7-Zip",
+                        {
+                            "check": "fingerprint" if manifest is None else "manifest",
+                            "inventory_sha256": record["inventory_sha256"],
+                        },
+                    )
                 del manifest
                 timings["seal"] = {"seconds": time.monotonic() - t}
-                prov.update(
-                    {
-                        "receipt_sha256": digest,
-                        "base_layer_module": bl_src,
-                        "base_layer_module_sha256": bl_sha,
-                        "complete": record["complete"],
-                        "entries": record["entries"],
-                        "files": record["files"],
-                        "symlinks": record["symlinks"],
-                        "directories": record["directories"],
-                        "bytes": record["bytes"],
-                        "inventory_sha256": record["inventory_sha256"],
-                        "stat_digest": record["stat_digest"],
-                    }
-                )
+                prov.update(sealed(digest, record, bl_src, bl_sha))
                 stg.ok(f"receipt {digest[:12]}")
             prov["disk"] = sampler.stop()
             sampler = None
@@ -1056,9 +1067,10 @@ def download_tree(
     staging: Path,
     jobs: int,
     min_free: int,
-) -> None:
+) -> list | None:
     """run_setup's download route (the file path): Apple's anonymous MobileAsset -> AEA decrypt (ipsw) -> the DMG member
-    -> 7-Zip's RuntimeRoot at staging/RuntimeRoot, resumable by stage (work.state)."""
+    -> 7-Zip's RuntimeRoot at staging/RuntimeRoot, resumable by stage (work.state). With no manifest the fingerprint is
+    checked before the tree is moved into staging: returns [report, file hashes]; else None (run_setup checks staging)."""
     prov["source"] = "apple-mobileasset-anonymous"
     tl = download_tools(cache, a.tools_dir)
     prov["tools"] = {n: {"path": str(p), "sha256": sha_file(p)} for n, p in tl.items()}
@@ -1126,25 +1138,32 @@ def download_tree(
         st["stage"] = "extract"
         _progress("extract")
         work.save()
+    checked = None
     if st["stage"] == "extract":
         need(cache, row["runtime_bytes"] * 1.1, min_free, "extract")
         if staging.exists():
             force_rmtree(staging)
         staging.mkdir(mode=0o700)
         try:
-            vol, meta = extract_root(
-                tl["7zip"],
-                dmg,
-                work.dir / "volume",
-                row["volume_runtime_root"],
-                work.dir / "extract.log",
-            )
+            if has_manifest(row):
+                vol, meta = extract_root(
+                    tl["7zip"],
+                    dmg,
+                    work.dir / "volume",
+                    row["volume_runtime_root"],
+                    work.dir / "extract.log",
+                    limit=extract_limit(row),
+                )
+                os.rename(vol, staging / "RuntimeRoot")
+                force_rmtree(work.dir / "volume")
+            else:
+                *checked, meta = unpack_by_fingerprint(
+                    tl["7zip"], dmg, row, work, staging, jobs, a.base_layer_module
+                )
         except (SetupError, OSError) as error:
             raise discard_unpack(
                 rt / (key + ".extract-failed.log"), staging, work, error
             ) from error
-        os.rename(vol, staging / "RuntimeRoot")
-        force_rmtree(work.dir / "volume")
         timings["extract"] = meta
         try:  # lab 4 L4-0066: the runtime tools, taken from the DMG before it goes (published after the seal)
             extracted, tools_meta = extract_runtime_tools(
@@ -1158,35 +1177,7 @@ def download_tree(
         st["stage"] = "verify"
         _progress("verify")
         work.save()
-
-
-def load_manifest(row: dict) -> dict[str, ManifestRow]:
-    path = SETUP_DATA / row["manifest"]
-    digest = hashlib.sha256()
-    rows = {}
-    pre = row["manifest_prefix"]
-    with lzma.open(path, "rb") as f:
-        for line in f:
-            digest.update(line)
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            p = r.get("path", "")
-            if p.startswith(pre):
-                kind = {"file": "f", "hardlink": "f", "dir": "d", "symlink": "l"}.get(
-                    r.get("type"), "?"
-                )
-                rows[p[len(pre) :]] = (
-                    kind,
-                    r.get("size"),
-                    r.get("sha256"),
-                    r.get("target"),
-                    bool(r.get("mode", 0) & 0o111),
-                )
-    if digest.hexdigest() != row["manifest_sha256"]:
-        raise SetupError("vendored manifest differs from its pin")
-    return rows
+    return checked
 
 
 def restore_links(
@@ -1303,52 +1294,41 @@ def verify_tree(
         "mach_o_census": census,
         "key_binaries": key_bins,
     }
-    ok = (
-        report["missing"] == 0
-        and report["extra"] == 0
-        and report["type_mismatch"] == 0
-        and report["size_mismatch"] == 0
-        and report["sha256_mismatch"] == 0
-        and report["symlink_target_mismatch"] == 0
-        and structure_ok(report, row)
-    )
-    report["failure"] = "verification failed: {}".format(
-        json.dumps(
-            {
-                k: report[k]
-                for k in (
-                    "missing",
-                    "extra",
-                    "type_mismatch",
-                    "size_mismatch",
-                    "sha256_mismatch",
-                    "symlink_target_mismatch",
-                )
-            }
-        )
-    )
-    report["ok"] = ok
+    report["failure"] = mismatches(report)
+    report["ok"] = not any(report[k] for k in MISMATCHES) and structure_ok(report, row)
     return report, shas
 
 
+MISMATCHES = (
+    "missing",
+    "extra",
+    "type_mismatch",
+    "size_mismatch",
+    "sha256_mismatch",
+    "symlink_target_mismatch",
+)
+
+
+def mismatches(report: dict[str, Any]) -> str:
+    """A manifest check's failure: how many entries differ, by kind."""
+    return "verification failed: " + json.dumps({k: report[k] for k in MISMATCHES})
+
+
 def verify_download(
-    root: Path, row: dict, work: Work, prov: dict, jobs: int
+    root: Path,
+    row: dict,
+    work: Work,
+    prov: dict,
+    jobs: int,
+    module_path: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """The download route's check of staging/RuntimeRoot: readable modes, 7-Zip's link text repaired, links 7-Zip refused and
-    empty folders restored from the pinned manifest, then every entry against it (verify_tree)."""
-    manifest = load_manifest(row)
-    # Normalise ownership-independent permissions so every entry is readable for hashing (Apple's bytes, unpacked here by
-    # root's own 7-Zip: an import never takes this path).
-    for parent, dirs, files in os.walk(root):
-        for d in dirs:
-            p = os.path.join(parent, d)
-            if not os.path.islink(p):
-                os.chmod(p, os.lstat(p).st_mode | 0o700)
-        for fn in files:
-            p = os.path.join(parent, fn)
-            s = os.lstat(p)
-            if stat.S_ISREG(s.st_mode) and not s.st_mode & 0o400:
-                os.chmod(p, s.st_mode | 0o600)
+    empty folders restored from the pinned manifest, then every entry against it (verify_tree). With no manifest (a resumed
+    run: the tree was moved in after its fingerprint matched) the fingerprint is checked again."""
+    if not has_manifest(row):
+        return inspect_import(root, row, jobs, module_path)
+    manifest = load_manifest_mtimes(row)
+    make_readable(root)
     prov["absolute_symlinks_unprefixed"] = fix_7z_absolute_links(
         root, work.dir / "volume"
     )
@@ -1371,6 +1351,12 @@ HOSTS = (
 )  # what the download route reaches (frostline doctor checks them)
 
 ERRORS = (  # frostline_setup.explain: SetupError text -> (what, why, next command), the download route's own
+    (
+        "downloaded runtime's fingerprint check failed",
+        "The unpacked download isn't the runtime this kit was tested with.",
+        None,
+        "frostline setup --force",
+    ),
     (
         "gdmf.apple.com unreachable",
         "Couldn't reach Apple's asset server.",

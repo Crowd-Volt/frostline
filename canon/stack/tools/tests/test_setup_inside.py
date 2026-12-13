@@ -30,7 +30,7 @@ class InsideTest(unittest.TestCase):
 
 class RefusedLinksTest(unittest.TestCase):
     def extract(self, top: Path, lines: list[str]) -> tuple[Path, dict[str, object]]:
-        def seven_zip(sevenz, dmg, out, patterns, logpath, apart=None):  # noqa: ANN001, ANN202
+        def seven_zip(sevenz, dmg, out, patterns, logpath, apart=None, limit=None):  # noqa: ANN001, ANN202
             plist = Path(out) / PREFIX / PLIST
             plist.parent.mkdir(parents=True)
             plist.write_text("<plist/>")
