@@ -18,6 +18,7 @@ import (
 	"frostline/render"
 	"frostline/schema"
 	"frostline/service"
+	observeverbs "frostline/service/verbs/observe"
 	"frostline/service/webgl"
 )
 
@@ -170,16 +171,11 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 			return captureFailure(captureErr)
 		}
 	}
-	if args.Zoom != nil {
-		if zoomErr := addLookZoom(ctx, device, *args.Zoom, geometry.Orientation, &out); zoomErr != nil {
-			if errors.Is(zoomErr, errLookZoom) {
-				return observeError(wire.CodeUsage, zoomErr.Error())
-			}
-			return captureFailure(zoomErr)
+	if renderErr := addLookRender(ctx, device, args, geometry.Orientation, &out); renderErr != nil {
+		if errors.Is(renderErr, errLookZoom) {
+			return observeError(wire.CodeUsage, renderErr.Error())
 		}
-		if !lookFlag(args.BrokerFrame) {
-			out.Image, out.InlinePNG = out.InlinePNG, nil
-		}
+		return captureFailure(renderErr)
 	}
 	if commitErr := c.Commit(); commitErr != nil {
 		return observeError(wire.CodeDenied, "look authorization changed")
@@ -304,7 +300,8 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 	// A zoom takes the analysis above and its own crop, never the presented image.
 	sparse := !out.treeSkipped && lookVisibleCount(out) < 2
 	alert := out.LabelSummary != nil && out.SystemAlert != nil
-	if !lookFlag(args.InlinePng) && (broker || args.Zoom != nil || !lookFlag(args.Image) && !sparse && !alert && out.Verdict != "blank") {
+	if observeverbs.AsksNative(args) || // rendered later
+		!lookFlag(args.InlinePng) && (broker || args.Zoom != nil || !lookFlag(args.Image) && !sparse && !alert && out.Verdict != "blank") {
 		return nil
 	}
 	png, err := guest.EncodeUprightCapturePNG(ctx, &capture.Pixels, capture.Receipt.CapturedAt, false, orient)

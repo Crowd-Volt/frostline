@@ -40,7 +40,7 @@ const (
 	MaxJSON      = 64 << 10 // args, and each device's returned value
 	maxSource    = 64 << 10 // the callback's source, as the run's own script limit
 	maxStdout    = 4 << 10  // a device's other console lines kept on its fl.each row
-	maxChildRead = 8 << 20  // a child run's reply on stdout
+	maxChildRead = 24 << 20 // a child run's reply on stdout: three 3x pictures of 5 MiB each as base64, and its result
 	minTimeout   = 0.5      // frostline run's shortest --timeout
 	maxTimeout   = 600.0    // and its longest
 	// startSlack is held back from the parent's remaining time for a child to start and answer.

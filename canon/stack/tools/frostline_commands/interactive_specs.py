@@ -21,7 +21,7 @@ class LookArgs:
         False,
         "--image",
         action="store_true",
-        help="include the presented 1x image inline in JSON",
+        help="include the image inline in JSON (the presented 1x frame; --scale native: 3x)",
     )
     out: str | None = flag(
         None,
@@ -34,7 +34,7 @@ class LookArgs:
         None,
         "--scale",
         choices=("1", "native"),
-        help="the image's scale: 1 (the presented 402x874 frame, default) or native (the app's own, 3x)",
+        help="the image's scale: 1 (the presented 402x874 frame, default) or native (the app's own, 3x; with --image or --out)",
     )
     diff: bool = flag(
         False,

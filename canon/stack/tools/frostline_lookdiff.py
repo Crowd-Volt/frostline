@@ -12,7 +12,7 @@ CELL = 16                  # points: the grid regions are found on
 STEP = 2                   # every second pixel is compared
 MAX_REGIONS = 8
 MOVED_POINTS = 4.0
-MAX_PNG_BYTES = 8 << 20
+MAX_PNG_BYTES = 16 << 20      # a 3x phone frame that hardly compresses is 9.5 MB
 MAX_PIXELS = 4_500_000      # a phone at 3x is 3.2 million; a picture above this is refused, not decoded
 
 

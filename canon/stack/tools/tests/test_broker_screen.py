@@ -1,6 +1,7 @@
 """Account for the images Code Mode's look attaches, and never persist one."""
 
 import base64
+import random
 import sys
 import tempfile
 import unittest
@@ -83,3 +84,66 @@ class ScreenReadAccounting(unittest.TestCase):
         self.assertEqual(list(session.glob("**/*")), [])
         self.assertEqual(list(spool.glob("**/*")), [])
         self.assertEqual(list(state.glob("**/*")), [])
+
+    def test_scale_reaches_the_core_and_a_native_frame_is_attached_whole(self) -> None:
+        # 3.5 MiB: over the 512 KiB of a 1x picture, and over 4 MiB once it is base64 in the core's reply.
+        native = b"\x89PNG\r\n\x1a\n" + bytes(7 << 19)
+        commands: list[list[str]] = []
+
+        def cli(argv: list[str], _rid: str) -> dict[str, Any]:
+            commands.append(list(argv))
+            reply: dict[str, Any] = {
+                "ok": True,
+                "cmd": "look",
+                "verdict": "ok",
+                "labels": [{}, {}],
+                "labels_total": 2,
+            }
+            if "--inline-png" in argv:
+                reply.update(png_b64=base64.b64encode(native).decode(), image_scale=3)
+            return reply
+
+        def look(broker: run.Broker, **args: object) -> dict[str, Any]:
+            return broker.handle({"op": "look", "args": args})
+
+        broker = run.Broker(cli, run_id="r-native", journal=False, capture_images=True)
+        reply = look(broker, image=True, scale="native")
+        self.assertEqual(
+            (reply["ok"], reply["image_attached"], reply["image_scale"]),
+            (True, True, 3),
+        )
+        self.assertNotIn("png_b64", reply)
+        self.assertIn("--scale=native", commands[-1])
+        self.assertEqual(base64.b64decode(broker.images[0]["data"]), native)
+        self.assertEqual(broker.image_reasons, [])
+        self.assertTrue(look(broker, image=True, scale=1)["ok"])
+        self.assertIn("--scale=1", commands[-1])
+        # A frame over what an image API takes is shrunk, and the run says so: it is no longer at the scale asked for.
+        import frostline_mcpimg as pictures
+
+        native = pictures.REC.png(
+            random.Random(1).randbytes(1206 * 2622 * 4), 1206, 2622, 1
+        )
+        reply = look(
+            run.Broker(cli, run_id="r-big", journal=False, capture_images=True),
+            image=True,
+            scale="native",
+        )
+        self.assertTrue(reply["image_attached"])
+        big = run.Broker(cli, run_id="r-big2", journal=False, capture_images=True)
+        look(big, image=True, scale="native")
+        self.assertEqual(
+            big.image_reasons, [{"index": 1, "reason": "shrunk to 603x1311"}]
+        )
+        # With no picture asked for, the core gets the scale and answers as the CLI does.
+        look(broker, scale="native")
+        self.assertIn("--scale=native", commands[-1])
+        self.assertNotIn("--inline-png", commands[-1])
+        # A run that cannot receive images takes no native frame.
+        blind = run.Broker(cli, run_id="r-blind", journal=False)
+        reply = look(blind, image=True, scale="native")
+        self.assertEqual(
+            (reply["image_attached"], reply["image_reason"]),
+            (False, run.NO_IMAGE_CHANNEL),
+        )
+        self.assertNotIn("--scale=native", commands[-1])

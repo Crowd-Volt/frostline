@@ -39,6 +39,8 @@ func TestARowIsOnePythonShapedLine(t *testing.T) {
 			want: `{"t":1790000000.123,"argv":["look"],"result":{"ms":40.0,"app_ms":10.0,"time_scale":4}}`},
 		{name: "private members left out", argv: []string{"look", "--broker-frame"}, result: `{"_presented":"raw","ok":true,"ms":1}`,
 			want: `{"t":1790000000.123,"argv":["look","--broker-frame"],"result":{"ok":true,"ms":1}}`},
+		{name: "a 3x picture is left out, a small one kept", argv: []string{"look"}, result: `{"png_b64":"` + strings.Repeat("A", 1<<20) + `","image_b64":"QUJD","ms":1}`,
+			want: `{"t":1790000000.123,"argv":["look"],"result":{"image_b64":"QUJD","ms":1}}`},
 		{name: "a flow's command line", argv: []string{"test", "flow", "--env", "TOKEN=x"}, result: `{"ms":1}`,
 			want: `{"t":1790000000.123,"argv":["test","flow"],"result":{"ms":1}}`},
 		{name: "a URL", argv: []string{"device", "open-url", "app://login?token=x"}, result: `{"ms":1}`,

@@ -8,8 +8,11 @@ import (
 
 	"frostline/adapters/ctrl"
 	"frostline/adapters/guest"
+	"frostline/adapters/hostfacts"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/schema"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 var errLookZoom = observe.ErrZoom
@@ -27,8 +30,30 @@ type lookZoomSession interface {
 	MatchLabels(context.Context, string, bool) ([]observe.LabelMatch, error)
 }
 
+type lookRenderSession interface {
+	lookZoomSession
+	hostfacts.PNGCapturer
+}
+
+// addLookRender attaches what the app renders again: a zoom crop, or the whole screen.
+func addLookRender(ctx context.Context, session lookRenderSession, args *schema.LookArgs, orient model.Orientation, out *lookLabelReply) error {
+	var err error
+	switch {
+	case args.Zoom != nil:
+		err = addLookZoom(ctx, session, *args.Zoom, orient, out)
+	case observeverbs.AsksNative(args):
+		out.InlinePNG, out.ImageScale, err = hostfacts.NativeScreen(ctx, session, orient)
+	default:
+		return nil
+	}
+	if err == nil && !lookFlag(args.BrokerFrame) {
+		out.Image, out.InlinePNG = out.InlinePNG, nil
+	}
+	return err
+}
+
 func addLookZoom(ctx context.Context, session lookZoomSession, target string, orient model.Orientation, out *lookLabelReply) error {
-	crop, picked, err := lookZoomBox(ctx, session, target, int(out.Width), int(out.Height))
+	crop, picked, err := observeverbs.ZoomBox(ctx, session, target, int(out.Width), int(out.Height))
 	if err != nil {
 		return err
 	}
@@ -67,33 +92,4 @@ func addLookZoom(ctx context.Context, session lookZoomSession, target string, or
 	out.ImageScale = scale
 	out.ImageBounds = &lookBounds{X: crop.Min.X, Y: crop.Min.Y, W: crop.Dx(), H: crop.Dy()}
 	return nil
-}
-
-func lookZoomBox(ctx context.Context, session lookZoomSession, target string, w, h int) (image.Rectangle, uint8, error) {
-	if target == "" || len(target) > 256 {
-		return image.Rectangle{}, 0, errLookZoom
-	}
-	if region, ok := observe.ParseZoom(target); ok {
-		return observe.BoundedZoom(region, w, h)
-	}
-	hits, err := session.MatchLabels(ctx, target, false)
-	if err != nil {
-		return image.Rectangle{}, 0, err
-	}
-	var box [4]float64
-	found := false
-	for i := range hits {
-		if len(hits[i].Frame) != 4 || hits[i].Label == "<secure field>" {
-			continue
-		}
-		region := [4]float64(hits[i].Frame)
-		if found && region != box {
-			return image.Rectangle{}, 0, errLookZoom
-		}
-		box, found = region, true
-	}
-	if !found {
-		return image.Rectangle{}, 0, errLookZoom
-	}
-	return observe.BoundedZoom(box, w, h)
 }

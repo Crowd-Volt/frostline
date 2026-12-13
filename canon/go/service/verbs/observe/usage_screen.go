@@ -27,14 +27,20 @@ func LookUsage(a service.Args) *service.Failure {
 		return usage("look --out needs an absolute caller destination, or - for stdout")
 	case args.Out != nil && (args.Zoom != nil || args.Only != nil || flag(args.Raw) || flag(args.Diff)):
 		return usage("look --out saves the pixels and reads nothing else: leave out --zoom, --only, --raw and --diff")
-	case deref(args.Scale) == "native" && args.Out == nil:
-		return usage("--scale native renders a PNG at the app's own scale: save it with --out PATH")
+	case deref(args.Scale) == "native" && args.Out == nil && !flag(args.Image) && !flag(args.InlinePng):
+		return usage("--scale native renders a picture at the app's own scale: ask for one with --image (image: true in execute) " +
+			"or save it with --out PATH (--zoom is already native)")
 	case flag(args.Raw) && (flag(args.Image) || args.Zoom != nil || args.Only != nil):
 		return usage("--raw reads the accessibility tree itself: leave out --image, --zoom and --only")
 	case flag(args.Diff) && (flag(args.Image) || args.Zoom != nil):
 		return usage("choose one of --diff, --image and --zoom")
 	}
 	return nil
+}
+
+// AsksNative reports a look whose picture is the whole screen at the app's own scale.
+func AsksNative(a *schema.LookArgs) bool {
+	return deref(a.Scale) == "native" && (flag(a.Image) || flag(a.InlinePng))
 }
 
 // GiveUsage sets the usage check of the screen reads among verbs .

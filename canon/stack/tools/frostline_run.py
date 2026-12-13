@@ -63,9 +63,9 @@ SCOPE_CPU_QUOTA_PCT = 100
 GROUP_MAX = 16                 # members of one d.all group
 GROUP_SLOTS = 4                # member calls in flight across all of the account's groups, so groups never take every core call (REVIEW-2023 M2)
 MAX_CALL_S = 300               # wall budget of ONE inner call (the run deadline can cut it shorter)
-MAX_CALL_REPLY_BYTES = MAX_REPLY_BYTES   # size budget of ONE inner call's reply, enforced while reading it
+MAX_CALL_REPLY_BYTES = 4 * MAX_REPLY_BYTES   # size budget of ONE inner call's stdout: a 3x look carries its PNG and the presented frame
 MAX_RUN_IMAGES = 3
-MAX_RUN_IMAGE_BYTES = 512 * 1024
+MAX_RUN_IMAGE_BYTES, NATIVE_IMAGE_BYTES = 512 * 1024, 15 << 18   # a 3x screen keeps up to 5 MiB as base64 before it is shrunk
 RUN_LOG_LINES = 100
 RUN_LOG_BYTES = 16 * 1024
 RUN_LOG_SOURCES = ('js', 'native', 'app-stdout')
@@ -414,7 +414,7 @@ ARG_KEYS = {
     'type': 'into text submit clear via settle',
     'swipe': 'x1 y1 x2 y2 ms curve fingers hold_ms settle', 'key': 'name count hold_ms settle',
     'wait': 'label gone contains still ms timeout or_after',
-    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
+    'rows': 'only diff', 'tree': 'all compact', 'look': 'image scale labels only zoom diff allLabels raw',
     'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
     'up': 'app minutes appearance clearState requires queue', 'down': '', 'relaunch': 'clearState',
@@ -919,7 +919,7 @@ class Broker:
     def _image_room(self):
         return len(self.images) + int(self.active_take is not None) < MAX_RUN_IMAGES
 
-    def _capture_image(self, encoded, reason=None):
+    def _capture_image(self, encoded, reason=None, cap=MAX_RUN_IMAGE_BYTES):
         if not isinstance(encoded, str) or not self._image_room():
             return False
         try:
@@ -927,15 +927,15 @@ class Broker:
         except ValueError:
             return False
         import frostline_mcpimg as pictures
-        png, _ = pictures.fit_png(png, MAX_RUN_IMAGE_BYTES)
+        png, note = pictures.fit_png(png, cap)
         if png is None:
             return False
         with self._lock:   # a group's members answer at once: the room is checked and taken in one step
             if not self._image_room():
                 return False
             self.images.append(pictures.image_block(png))
-            if reason:
-                self.image_reasons.append({'index': len(self.images), 'reason': reason})
+            if reason or 'scaled_to' in note:   # a picture shrunk to fit says so: it is not at the scale that was asked for
+                self.image_reasons.append({'index': len(self.images), 'reason': reason or 'shrunk to {}x{}'.format(*note['scaled_to'])})
         return True
 
     def _look_reply(self, result, args):
@@ -959,7 +959,7 @@ class Broker:
             return 'execute may attach at most three images'
         if self.capture_images and (inline or png or args.get('image') or args.get('zoom') is not None):
             encoded = inline or (base64.b64encode(png).decode() if png else None)
-            result['image_attached'] = self._capture_image(encoded, result.get('image_reason'))
+            result['image_attached'] = self._capture_image(encoded, result.get('image_reason'), NATIVE_IMAGE_BYTES if args.get('scale') == 'native' else MAX_RUN_IMAGE_BYTES)
             if not result['image_attached']:
                 result['image_error'] = 'unavailable'
         result.pop('path', None)
@@ -1800,7 +1800,7 @@ class Broker:
                 with self._lock:
                     self.calls += int(reply.pop('calls', 0) or 0)
                 for image in reply.pop('images', None) or []:
-                    self._capture_image(image.get('data'), 'fl.each on %s' % image.get('device'))
+                    self._capture_image(image.get('data'), 'fl.each on %s' % image.get('device'), NATIVE_IMAGE_BYTES)   # its run already fitted it
                 return reply
             if op == 'device':
                 if not isinstance(args, dict) or set(args) != {'path', 'options'}:
@@ -1875,6 +1875,8 @@ class Broker:
                 argv.append('--remember-frame')
             if args.get('image') and self.capture_images:
                 argv.append('--inline-png')
+            if args.get('scale') is not None and (self.capture_images or not args.get('image')):   # the core refuses native with no picture
+                argv.append(f"--scale={args['scale']}")
         res: dict[str, Any] = {}
         for index in range(repeat):
             final = index == repeat - 1
@@ -1888,8 +1890,8 @@ class Broker:
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if not isinstance(res, dict):
             res = {'ok': False, 'error': 'protocol-error', 'message': 'inner call returned no result object'}
-        elif result_size(res) > MAX_CALL_REPLY_BYTES:   # a reply is bounded as it is read; this is the last line for a fake or a bug
-            res = {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % MAX_CALL_REPLY_BYTES}
+        elif result_size(res) > (limit := MAX_CALL_REPLY_BYTES if kind == 'look' else min(MAX_CALL_REPLY_BYTES, MAX_REPLY_BYTES)):   # only a look's pictures are stripped below
+            res = {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % limit}
         if res.get('ok') and op == 'autopsy':
             if res.get('redacted') is not True:
                 res = {'ok': False, 'error': 'protocol-error', 'message': 'autopsy reply is missing its redaction marker'}
@@ -1947,10 +1949,8 @@ class Broker:
                 jrow['error'] = res['error']
             append_journal(jrow)
 
-        if kind == 'look' and not args.get('image'):
-            res = {k: v for k, v in res.items() if k not in ('png_b64', 'path')}
-        else:
-            res = {k: v for k, v in res.items() if k != 'png_b64'}
+        dropped = ('png_b64', 'path') if kind == 'look' and not args.get('image') else ('png_b64',)
+        res = {k: v for k, v in res.items() if k not in dropped}
 
         if kind == 'rows' and ok:
             res.pop('labels', None)   # d.rows is the refs; the same entries without refs are not paid for twice

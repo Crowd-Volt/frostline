@@ -2234,7 +2234,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "include the presented 1x image inline in JSON",
+     "help": "include the image inline in JSON (the presented 1x frame; --scale native: 3x)",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -2263,7 +2263,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the image's scale: 1 (the presented 402x874 frame, default) or native (the app's own, 3x)",
+     "help": "the image's scale: 1 (the presented 402x874 frame, default) or native (the app's own, 3x; with --image or --out)",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -2516,10 +2516,11 @@
    "agent": {
     "path": "look",
     "fanout": true,
-    "doc": "Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated, over_limit) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. webgl_note, on one look of a session, says the app asked for WebGL while it was off: d.down() and d.up() it again to get it. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings.",
+    "doc": "Read the screen, attach an image or zoom, or inspect a change since the previous observation. Pictures: image: true attaches the presented 1x overview frame (402x874 on the default iPhone, one pixel is one point). zoom: a label or rect attaches a sharp native 3x crop of that element or region: the best way to read small text or UI. scale: \"native\" with image: true renders the whole screen at native 3x (1206x2622), for when all of it must be sharp; scale: 1 is the default. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated, over_limit) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. webgl_note, on one look of a session, says the app asked for WebGL while it was off: d.down() and d.up() it again to get it. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings.",
     "keywords": "screen read labels screenshot picture capture image ui tree elements frame position coordinates cell inspect see",
     "args": {
      "image?": "boolean",
+     "scale?": ["1", "\"native\""],
      "labels?": "integer",
      "allLabels?": "boolean",
      "raw?": "boolean",

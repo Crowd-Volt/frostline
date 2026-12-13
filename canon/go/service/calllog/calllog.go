@@ -119,6 +119,9 @@ func (r *Row) line(scale model.TimeScale) []byte {
 	return bytes.TrimRight(line.Bytes(), "\n")
 }
 
+// maxLoggedPicture is the longest inline picture, as JSON, a row keeps: a presented 1x frame is under it.
+const maxLoggedPicture = 1 << 20
+
 // result is the reply object as the log keeps it, its keys in order: the private members are left out, ms is added when
 // the reply has none, and a scaled device's reply also says its time on the app's clock, as Python's emit does.
 func (r *Row) result(scale model.TimeScale) json.RawMessage {
@@ -145,7 +148,8 @@ func (r *Row) result(scale model.TimeScale) json.RawMessage {
 		if err != nil || !ok || decoder.Decode(&value) != nil {
 			return nil
 		}
-		if strings.HasPrefix(key, "_") || slices.Contains(r.hidden, key) {
+		// A 3x picture is megabytes: it would rotate the run's earlier calls out of the log, which keeps the reply without it.
+		if strings.HasPrefix(key, "_") || slices.Contains(r.hidden, key) || (key == "png_b64" || key == "image_b64") && len(value) > maxLoggedPicture {
 			continue
 		}
 		seen[key] = value
