@@ -509,12 +509,12 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 93,
-    "digest": "e86a906c47c10c9d9b8858f66b3a61108ed8d6d3f3b095a6b88e5dd16f6d8c50"
+    "count": 86,
+    "digest": "d9571960739677e89f067c739b3c9eb7bc6e9575fde90ff0fe285d12b8a5624a"
    },
    "version": {
     "count": 5,
-    "digest": "48bab9d844ffbeb4ef743249d3f0865353c6d2b179841862acc66c79445b5dc6"
+    "digest": "33a3dd3b6b4342d3b7ddaf52a6ea6481c6dd150d64ca65129bfe9babbc51fbf4"
    }
   },
   "runtime/arm-genuine-ca/hid_init_oracle.py": {

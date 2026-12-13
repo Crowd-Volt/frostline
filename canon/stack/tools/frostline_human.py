@@ -370,10 +370,14 @@ RETIRED_TOKENS = frozenset({'admitfull', 'alertdeny', 'audio', 'audiowav', 'axsw
     'notls', 'notrustd', 'nouikitmark', 'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100',
     'period2000', 'photos', 'pwlsd', 'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial',
     'ukmarkonly'})
+# and a retired token form: scr<NN>, the scene corner radius in points (no caller since #2769; the radius is the device
+# profile's). Go's lifecycle.RetiredPattern is the same.
+RETIRED_PATTERN = re.compile(r'scr[0-9]+')
 
 
 def _diagnostic(token: str) -> bool:
-    return token in DIAGNOSTIC_TOKENS or token in RETIRED_TOKENS or token.startswith(DIAGNOSTIC_PREFIXES)
+    return (token in DIAGNOSTIC_TOKENS or token in RETIRED_TOKENS or RETIRED_PATTERN.fullmatch(token) is not None
+            or token.startswith(DIAGNOSTIC_PREFIXES))
 
 
 def _recipe_without_diagnostics(recipe: dict) -> dict:

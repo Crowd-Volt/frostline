@@ -3325,14 +3325,10 @@ int linux_display_start(const char *path) {
    }
 #endif
 #ifdef ARM_SYSTEM_ALERT
-   { /* lab 2 C75 (EXPERIMENT, iosurfremote): com.apple.IOSurface.Remote, the simulator host's IOSurface server (iosurface_remote.c) */
-    const char *isr=getenv("LINUX_DISPLAY_IOSURFACE_REMOTE");   /* linked only with --iosurface-remote */
-    int (*cv_iosurface_remote_start)(mach_port_t (*)(xpc_endpoint_t),mach_port_t *)=
-     isr&&!strcmp(isr,"1")?(int (*)(mach_port_t (*)(xpc_endpoint_t),mach_port_t *))dlsym(RTLD_DEFAULT,"cv_iosurface_remote_start"):NULL;
-    if(cv_iosurface_remote_start) {
-     mach_port_t isp=MACH_PORT_NULL; int isr_rc=cv_iosurface_remote_start(uis_copy_listener_port,&isp);
-     if(isr_rc||bootstrap_registry_add("com.apple.IOSurface.Remote",isp))fprintf(stderr,"linux-display iosurface-remote start-failed rc=%d\n",isr_rc);
-    }
+   { /* lab 2 C75: com.apple.IOSurface.Remote, the simulator host's IOSurface server (iosurface_remote.c, linked with this block) */
+    extern int cv_iosurface_remote_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *);
+    mach_port_t isp=MACH_PORT_NULL; int isr_rc=cv_iosurface_remote_start(uis_copy_listener_port,&isp);
+    if(isr_rc||bootstrap_registry_add("com.apple.IOSurface.Remote",isp))fprintf(stderr,"linux-display iosurface-remote start-failed rc=%d\n",isr_rc);
    }
 #endif
 #ifdef ARM_SYSTEM_ALERT

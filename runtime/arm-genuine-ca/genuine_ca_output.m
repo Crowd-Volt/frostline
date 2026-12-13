@@ -102,10 +102,10 @@ static void cvsw_swizzle(unsigned char *q,const unsigned char *p,NSUInteger n){
 }
 /* lab 4 L4-0081 (s15) damage history. QuartzCore's CA::Render::Update takes the seed of the update that last rendered the
  * consumer's target (CARenderer keeps one per destination buffer, -[CARenderer render] at 0x2a7548); the snapshot path
- * (render_display_layer_to_target) passes 0, so it has no history and forces a full union. FROSTLINE_DAMAGE=probe builds,
- * per rendered frame and before the render, a damage-only update with our retained seed over the host context (hosted
- * contexts allowed) and logs its bounds next to the exact pixel-difference box of the full render. Pinned 23F77 exports;
- * any mismatch leaves it off. Diagnostic: it changes no pixels. */
+ * (render_display_layer_to_target) passes 0, so it has no history and forces a full union. DisplayHost builds, per
+ * rendered frame and before the render, a damage-only update with our retained seed over the host context (hosted contexts
+ * allowed): its bounds are what the frame renders, over the presented pixels. Pinned 23F77 exports; any mismatch leaves it
+ * off (full renders). */
 typedef struct { double x,y,w,h; } cvdmg_rect;
 static struct {
     void *(*begin2)(void *,unsigned long,double,const void *,uint32_t,uint32_t,const cvdmg_rect *,uint32_t);
@@ -115,23 +115,18 @@ static struct {
     uint64_t animFull; int lastAnim,animTail;
     void (*allowHosted)(void *,bool); void (*lock)(void *),(*unlock)(void *);
     double (*mediaTime)(void);
-    int mode; uint32_t prev; unsigned lines; uint64_t frames,covered,missed,emptyDmg,pixArea,dmgArea;
-    /* verify/on: the snapshot update's forced full union (+0x239a5c) becomes our damage box */
+    int mode; uint32_t prev; uint64_t frames;   /* mode 1: installed; 0: refused (full renders) */
+    /* the snapshot update's forced full union (+0x239a5c) becomes our damage box */
     void (*unite)(void *,const void *); void (*invalidate)(void *,const int32_t *);
-    _Atomic int force,hooked; int32_t box[4]; int pad,flip,every,fallback,prevMode; uint64_t verified,mismatches,raced,skipped,clipped,full;
+    _Atomic int force,hooked; int32_t box[4]; int pad,flip,fallback,prevMode; uint64_t skipped,clipped,full;
     /* L4-0085: QuartzCore keeps a per-context dirty shape (Context+0x258 shape / +0x260 bounds; moved layers' old rects from
      * Updater::update_handle, detached layers, image-queue/provider and LayerHost invalidations). Update::add_context unions it
      * into the update and clears it (+0xea5e0..+0xea660), so the FIRST update to add the context after a change owns that
-     * damage. The snapshot and verifier renders are updates too: what they consume never reaches the next damage query.
+     * damage. The snapshot render is an update too: what it consumes never reaches the next damage query.
      * The island therefore reads each snapshot update's own pre-union shape (pre) before replacing the full union; a clipped
      * render keeps the union of that shape and our box (keep). Damage consumed by a query whose result is not rendered
-     * (the verifier's race check, a held no-op box) is carried into the next frame (carry). */
-    int32_t keepReq[4],keep[4],pre[4],carry[4],tw,th; int preValid,preAnim; uint64_t preWidened,carried,snapAnim;
-    /* L4-0085 verifier verdict: a content buffer drawn in place (CABackingStore, WebKit ShareableBitmap) can show up in a full
-     * render before the commit that damages it arrives. A difference outside every race region stays pending until a later
-     * verified clipped frame's composed pixels equal the full render inside it (late) or 30 frames and 1 s pass (mismatch).
-     * Differences of at most 3 levels per channel are noise (counted, see the verifier block). */
-    int pendOpen; int32_t pend[4],pendCover[4]; unsigned pendFrames; uint64_t pendNS,late,noise; char pendLine[400];
+     * (a held no-op box) is carried into the next frame (carry). */
+    int32_t keepReq[4],keep[4],carry[4],tw,th; int preValid,preAnim; uint64_t preWidened,carried,snapAnim;
     /* L4-0085 no-op box memo (replaces L4-0071's global hold in damage mode): a damage box whose clipped render reproduced the
      * presented pixels MEMO_STREAK times in a row is not rendered again for MEMO_PERIODS frame periods; its damage is carried,
      * any other damage renders at once, and a due carry makes the pacing clock render it */
@@ -142,16 +137,16 @@ static struct {
 #define CVDMG_MEMO 4
     int32_t memoBoxes[CVDMG_MEMO][4]; unsigned memoCounts[CVDMG_MEMO]; uint64_t memoNS[CVDMG_MEMO];
     /* L4-0085 glass (the DisplayHost glass path, arm-display/glass L4-0086): recent glass/blur element rects and the easing flag */
-    int (*glassRects)(int32_t *,int); void (*glassFreeze)(int); int glassAnim; uint64_t glassGrown;
+    int (*glassRects)(int32_t *,int); int glassAnim; uint64_t glassGrown;
     /* L4-0094: this frame's glass sample areas, for the island (the update's own damage can widen the clip into one) */
     int32_t glassR[64*5]; int glassN; uint64_t glassGrownPre;
     /* L4-0089: each render's region is announced to the glass path, which drops elements a render covered without drawing */
     void (*glassBegin)(const int32_t *,int32_t,int32_t);
-    /* L4-0089 animation shape (FROSTLINE_DAMAGE_ANIM=shape) and the verifier time lock: see cvdmg_post */
+    /* L4-0089 animation shape (FROSTLINE_DAMAGE_ANIM=shape): see cvdmg_post */
     /* L4-0089 settle refresh (diagnostic, default off; see the frame code) */
     int settleMs,settleFull,clippedSinceFull; uint64_t lastChangeNS,settles;
-    int boxTop,animShape,timeLock,postWanted,postValid,verifierRender,snapTimeValid; int32_t post[4]; double snapT50,snapT70;
-    uint64_t animClipped,timeLocked,postGrown; void (*dtor)(void *);
+    int boxTop,animShape,postWanted,postValid; int32_t post[4];
+    uint64_t animClipped,postGrown; void (*dtor)(void *);
 } cvdmg;
 static void cvdmg_rect_union(int32_t a[4],const int32_t b[4]) {   /* a |= b (x,y,w,h; empty = w or h <= 0) */
     if(b[2]<=0 || b[3]<=0)return;
@@ -171,19 +166,11 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]);
 static void cvdmg_union(void *slot,const void *fullShape) {
     /* L4-0085: the snapshot update's own damage, before the forced full union (top-down display pixels, like the query) */
     int32_t pb[4]={0};const void *sh=*(const void *const *)slot;if(sh)cvdmg.shapeBounds(sh,pb);
-    cvdmg_rect_clamp(pb,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.pre,pb,16);cvdmg.preValid=1;
+    cvdmg_rect_clamp(pb,0,cvdmg.tw,cvdmg.th);cvdmg.preValid=1;
     /* a server-side animation this update runs (e.g. one a commit added after our query) changes pixels outside every shape:
      * the whole frame is this render's damage, and the frames after it are whole-frame too (the query's animation tail) */
-    /* L4-0089 verifier time lock: the verifier's full render evaluates animations at the snapshot render's media time
-     * (Update+0x50 = CARenderUpdateGetTime, +0x70 its copy set by Update::Update +0xe8b10/+0xe8b1c), so animated layers are
-     * compared at the same instant instead of being excused as races */
-    {char *upd=(char *)slot-0x10;double *t50=(double *)(upd+0x50),*t70=(double *)(upd+0x70);
-     if(!cvdmg.verifierRender){cvdmg.snapT50=*t50;cvdmg.snapT70=*t70;cvdmg.snapTimeValid=cvdmg.snapT50==cvdmg.snapT70;}
-     else if(cvdmg.timeLock && cvdmg.snapTimeValid && *t50==*t70 && *t50>=cvdmg.snapT50){*t50=cvdmg.snapT50;*t70=cvdmg.snapT70;cvdmg.timeLocked++;}}
     double nt=cvdmg.nextTime((char *)slot-0x10);cvdmg.preAnim=nt==nt && nt<1e300;
-    if(cvdmg.preAnim){cvdmg.animTail=2;
-        /* the verifier's race region: whole-frame for a running animation, unless shape mode compares it time-locked */
-        if(!(cvdmg.animShape && (!cvdmg.verifierRender || cvdmg.timeLock))){int32_t f[4]={0,0,cvdmg.tw,cvdmg.th};memcpy(cvdmg.pre,f,16);}}
+    if(cvdmg.preAnim)cvdmg.animTail=2;
     if(atomic_load(&cvdmg.force)){cvdmg.unite(slot,fullShape);return;}
     if(cvdmg.preAnim && cvdmg.animShape){cvdmg.snapAnim++;cvdmg.animClipped++;cvdmg.postWanted=1;}   /* kept: CA's final shape */
     else if(cvdmg.preAnim){cvdmg.snapAnim++;int32_t f[4]={0,0,cvdmg.tw,cvdmg.th};memcpy(cvdmg.keep,f,16);memcpy(cvdmg.box,f,16);
@@ -220,8 +207,8 @@ static void cvdmg_union(void *slot,const void *fullShape) {
  * the update on its stack) after the render. In animation-shape mode (default; FROSTLINE_DAMAGE_ANIM=full restores the
  * whole-frame rule) a clipped snapshot that runs an animation keeps QuartzCore's final shape of that update (Update+0x10 after
  * the render: the requested box plus whatever the update's own preparation added for animated layers) instead of forcing the
- * whole frame, and the damage query no longer turns a running animation into whole-frame damage. MEASURED (verifier, time
- * locked): DemoApp home 1,932 and event page 1,877 clipped frames, 0 mismatches, 221 and 29 of them with a running
+ * whole frame, and the damage query no longer turns a running animation into whole-frame damage. MEASURED (the former
+ * full-render verifier, time locked): DemoApp home 1,932 and event page 1,877 clipped frames, 0 mismatches, 221 and 29 of them with a running
  * animation; the final shape widened the kept rows 15 times in each. */
 /* lab 4 L4-0094 animation clock. The pacing clock rendered on commits, on two settle ticks after a changed frame and on a 1 s
  * fallback, so a server-side animation that runs without commits (the blinking text caret, UIActivityIndicatorView,
@@ -248,15 +235,13 @@ static void cvPublishAnimationPending(void) {
 static void cvdmg_post(void *upd) {
     if(cvdmg.postWanted){cvdmg.postWanted=0;int32_t b[4]={0};const void *sh=*(const void *const *)((char *)upd+0x10);
         if(sh)cvdmg.shapeBounds(sh,b);cvdmg_rect_clamp(b,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.post,b,16);cvdmg.postValid=1;}
-    if(cvclk.on && !cvdmg.verifierRender){double nt=cvclk.nextTime(upd);cvclk.next=nt==nt && nt<1e300?nt:HUGE_VAL;cvclk.media=*(const double *)((const char *)upd+0x50);cvclk.hits++;}
+    if(cvclk.on){double nt=cvclk.nextTime(upd);cvclk.next=nt==nt && nt<1e300?nt:HUGE_VAL;cvclk.media=*(const double *)((const char *)upd+0x50);cvclk.hits++;}
     cvdmg.dtor(upd);
 }
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
 DH_CACHE_TEXT("damage.union-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 0x239a5c, 4);
 DH_CACHE_TEXT("damage.update-dtor-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 0x239c08, 4);
 DH_CACHE_TEXT("damage.shape-get-bounds", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x21835c, 0x21835c, 12);
-DH_CACHE_TEXT("damage.show-object", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xb91a8, 0xb91a8, 4);
-DH_CACHE_TEXT("damage.x-stream-get", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xa5f84, 0xa5f84, 4);
 DH_CACHE_ISLAND("damage.post-render", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 16, 0x239c08);   /* cvdmg_island */
 DH_CACHE_ISLAND("damage.union", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 16, 0x239a5c);   /* cvdmg_hook */
 /* active-density r7: render on demand, the default. QuartzCore prepares and destroys
@@ -439,7 +424,7 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     *(void **)&cvclk.nextTime=dlsym(image,"CARenderUpdateGetNextTime");
     if(!cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+0xeff58)return EPROTO;
     *(void **)&cvclk.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvclk.mediaTime)return EPROTO;
-    if(!(cvdmg.mode>=2 && cvdmg.animShape)){   /* damage history did not install the post-render island: install it here */
+    if(!(cvdmg.mode && cvdmg.animShape)){   /* damage history did not install the post-render island: install it here */
         cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);int h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)return h;}
     /* the two settle ticks after every changed frame existed only to catch commit-free animation steps; the clock now
      * schedules those exactly (MEASURED: a spinner stepping every 50 ms rendered 59 times/s with them, 20 without).
@@ -448,8 +433,6 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     cvclk.on=1;fprintf(stderr,"frostline-animclock installed damage=%d settle=%d\n",cvdmg.mode,cvclk.settle);return 0;
 }
 static int cvdmg_install(const void *base,void *image) {
-    const char *v=getenv("FROSTLINE_DAMAGE");int mode=!v?0:!strcmp(v,"probe")?1:!strcmp(v,"verify")?2:!strcmp(v,"on")?3:0;
-    if(!mode)return 0;
 #define DSYM(f,s,o) do{*(void **)&cvdmg.f=dlsym(image,s);if(!cvdmg.f || (uintptr_t)cvdmg.f!=(uintptr_t)base+(o))return EPROTO;}while(0)
     DSYM(begin2,"CARenderUpdateBegin2",0xef228);DSYM(addContext,"CARenderUpdateAddContext",0xef854);
     DSYM(bounds,"CARenderUpdateGetBounds",0xefee4);DSYM(seed,"CARenderUpdateGetSeed",0xeff40);
@@ -465,31 +448,13 @@ static int cvdmg_install(const void *base,void *image) {
     /* which update the history is relative to: own (our query's seed), snap (the snapshot render's seed, allocated right
      * after ours), global (QuartzCore's latest seed at query time = the previous frame's last update) */
     e=getenv("FROSTLINE_DAMAGE_PREV");cvdmg.prevMode=!e?0:!strcmp(e,"snap")?1:!strcmp(e,"global")?2:0;
-    e=getenv("FROSTLINE_DAMAGE_VERIFY_EVERY");cvdmg.every=e?(int)strtol(e,NULL,10):1;if(cvdmg.every<1)cvdmg.every=1;
     e=getenv("FROSTLINE_DAMAGE_SETTLE_MS");cvdmg.settleMs=e?(int)strtol(e,NULL,10):0;if(cvdmg.settleMs<0)cvdmg.settleMs=0;
     e=getenv("FROSTLINE_DAMAGE_TOP");cvdmg.boxTop=e && !strcmp(e,"box");
     e=getenv("FROSTLINE_DAMAGE_ANIM");cvdmg.animShape=!(e && !strcmp(e,"full"));   /* L4-0089: shape by default */
-    e=getenv("FROSTLINE_DAMAGE_TIMELOCK");cvdmg.timeLock=!(e && *e=='0');
-    if(mode>=2){int h=cvdmg_hook(base);if(h)return h;
-        if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}}
-    cvdmg.mode=mode;fprintf(stderr,"frostline-damage installed mode=%s pad=%d flip=%d verify_every=%d prev=%d anim=%s timelock=%d\n",v,cvdmg.pad,cvdmg.flip,cvdmg.every,cvdmg.prevMode,
-        cvdmg.animShape?"shape":"full",cvdmg.timeLock);return 0;
-}
-/* verifier diagnostics: QuartzCore's own render-tree printer (CA::Render::show_object +0xb91a8 into an x_stream that
- * _x_stream_get +0xa5f84 terminates) over a context's root layer; malloc'd text or NULL */
-static char *cvdmg_tree(const void *base,void *image,void *ctx) {
-    static void *(*root)(void *);if(!root)*(void **)&root=dlsym(image,"CARenderContextGetRootLayer");
-    const uint32_t *so=(const uint32_t *)((uintptr_t)base+0xb91a8),*sg=(const uint32_t *)((uintptr_t)base+0xa5f84);
-    if(!root || !ctx || so[0]!=0xa9be4ff4u || sg[0]!=0xa9be4ff4u)return NULL;
-    void (*show)(void *,const void *)=(void *)so;char *(*get)(void *)=(void *)sg;
-    cvdmg.lock(ctx);void *l=root(ctx);char *out=NULL;
-    if(l){void *st[3]={0};show(st,l);const char *t=get(st);out=t?strdup(t):NULL;free(st[0]);}
-    cvdmg.unlock(ctx);return out;
-}
-static void cvdmg_tree_print(const char *tag,const char *t) {
-    size_t len=t?strlen(t):0;fprintf(stderr,"frostline-damage-tree %s bytes=%zu\n",tag,len);
-    for(size_t o=0;o<len && o<600000;){const char *nl=memchr(t+o,'\n',len-o);size_t e=nl?(size_t)(nl-t):len;
-        fprintf(stderr,"frostline-damage-tree|%s| %.*s\n",tag,(int)(e-o>700?700:e-o),t+o);o=e+1;}
+    int h=cvdmg_hook(base);if(h)return h;
+    if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}
+    cvdmg.mode=1;fprintf(stderr,"frostline-damage installed pad=%d flip=%d prev=%d anim=%s\n",cvdmg.pad,cvdmg.flip,cvdmg.prevMode,
+        cvdmg.animShape?"shape":"full");return 0;
 }
 /* damage since our previous rendered frame, in display pixels (scale 1); returns 0 when unavailable */
 static int cvdmg_collect(void *ctx,uint32_t w,uint32_t h,int32_t box[4],uint32_t *seedOut) {
@@ -515,25 +480,6 @@ static int cvdmg_collect(void *ctx,uint32_t w,uint32_t h,int32_t box[4],uint32_t
     if(b[2]<=0 || b[3]<=0){box[0]=box[1]=box[2]=box[3]=0;return 1;}
     int64_t x0=b[0]<0?0:b[0],y0=b[1]<0?0:b[1],x1=(int64_t)b[0]+b[2]>w?w:(int64_t)b[0]+b[2],y1=(int64_t)b[1]+b[3]>h?h:(int64_t)b[1]+b[3];
     box[0]=(int32_t)x0;box[1]=(int32_t)y0;box[2]=x1>x0?(int32_t)(x1-x0):0;box[3]=y1>y0?(int32_t)(y1-y0):0;return 1;
-}
-/* exact box of differing BGRA pixels (rows top-down); 0 when equal */
-static int cvdmg_pixbox(const unsigned char *a,const unsigned char *b,uint32_t w,uint32_t h,int32_t box[4]) {
-    size_t rb=(size_t)w*4;int32_t y0=-1,y1=-1,x0=(int32_t)w,x1=-1;
-    for(uint32_t y=0;y<h;y++){const uint32_t *p=(const uint32_t *)(a+y*rb),*q=(const uint32_t *)(b+y*rb);
-        if(!memcmp(p,q,rb))continue;if(y0<0)y0=(int32_t)y;y1=(int32_t)y;
-        for(uint32_t x=0;x<w;x++)if(p[x]!=q[x]){if((int32_t)x<x0)x0=(int32_t)x;break;}
-        for(int32_t x=(int32_t)w-1;x>=0;x--)if(p[x]!=q[x]){if(x>x1)x1=x;break;}}
-    if(y0<0){box[0]=box[1]=box[2]=box[3]=0;return 0;}
-    box[0]=x0;box[1]=y0;box[2]=x1-x0+1;box[3]=y1-y0+1;return 1;
-}
-/* largest per-channel difference and the number of pixels differing by more than 2 levels, inside box */
-static unsigned cvdmg_delta(const unsigned char *a,const unsigned char *b,uint32_t w,const int32_t box[4],uint64_t *over2) {
-    unsigned maxd=0;uint64_t n=0;size_t rb=(size_t)w*4;
-    for(int32_t y=box[1];y<box[1]+box[3];y++){const unsigned char *p=a+y*rb+(size_t)box[0]*4,*q=b+y*rb+(size_t)box[0]*4;
-        if(!memcmp(p,q,(size_t)box[2]*4))continue;
-        for(int32_t x=0;x<box[2];x++){unsigned m=0;for(int k=0;k<4;k++){unsigned d=p[x*4+k]>q[x*4+k]?p[x*4+k]-q[x*4+k]:q[x*4+k]-p[x*4+k];if(d>m)m=d;}
-            if(m>maxd)maxd=m;if(m>2)n++;}}
-    *over2=n;return maxd;
 }
 static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
     return i[0]>=o[0] && i[1]>=o[1] && i[0]+i[2]<=o[0]+o[2] && i[1]+i[3]<=o[1]+o[3];
@@ -1401,7 +1347,6 @@ static int cvNativeRecording(void) {
     BOOL _pcRestEqual,_pcFullRender; uint64_t _pcRestBeats;   /* lab 3 v175: the last render proved the screen still; heartbeats not taken */
     uint64_t _pcTicks,_pcSkips,_pcRenders,_pcCopies,_pcCommits,_pcRenderNS,_pcMaxRenderNS;
     uint32_t _pcLastCommit[CVGCAOwnedPortraitMaxLayers+1],_pcLastId[CVGCAOwnedPortraitMaxLayers+1];
-    NSMutableData *_dmgComposed;   /* L4-0081 verifier scratch */
     BOOL _rearmed;   /* lab 4 L4-0141: reset for the provider's next app child; the owned context and buffer are kept */
     uint32_t _appScale;   /* lab 3 v126: the virtual display is _width*_appScale x _height*_appScale px; root/buffer stay 1x */
     CVRenderBuffer _nativeBuffer;   /* lab 3 v126: screenshot --native (one Nx render on request) */
@@ -2176,17 +2121,14 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int32_t dmgBox[4]={0};uint32_t dmgSeed=0;int dmgOk=0;
     if(cvdmg.mode && _pcReady){void *c=_pcById(_context.contextId);dmgOk=cvdmg_collect(c,_width,_height,dmgBox,&dmgSeed);if(c)_pcRelease(c);}
     cvdmg.tw=(int32_t)_width;cvdmg.th=(int32_t)_height;
-    static char *treePrev,*treeCur;static unsigned treeShown,restShown,noopRun;   /* verify diagnostics: host-context tree at each query */
-    if(cvdmg.mode==2 && ((cvdmg.frames<1500 && treeShown<3) || (noopRun>=40 && restShown<2))){void *c=_pcById(_context.contextId);free(treePrev);treePrev=treeCur;treeCur=cvdmg_tree(_base,_image,c);if(c)_pcRelease(c);}
 
-    /* L4-0085: damage an earlier query consumed without rendering it (verifier race check) belongs to this frame */
+    /* L4-0085: damage an earlier query consumed without rendering it (a held no-op box) belongs to this frame */
     if(dmgOk && cvdmg.carry[2]>0){cvdmg_rect_union(dmgBox,cvdmg.carry);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);cvdmg.carried++;}
     if(dmgOk)memset(cvdmg.carry,0,sizeof(cvdmg.carry));
     int32_t glass[64*5];int nglass=0;
-    if(cvdmg.mode>=2){static int looked;if(!looked){looked=1;*(void **)&cvdmg.glassRects=dlsym(RTLD_DEFAULT,"frostline_glass_rects");
-            *(void **)&cvdmg.glassFreeze=dlsym(RTLD_DEFAULT,"frostline_glass_freeze");
+    if(cvdmg.mode){static int looked;if(!looked){looked=1;*(void **)&cvdmg.glassRects=dlsym(RTLD_DEFAULT,"frostline_glass_rects");
             *(void **)&cvdmg.glassBegin=dlsym(RTLD_DEFAULT,"frostline_glass_render_begin");
-            fprintf(stderr,"frostline-damage glass interface rects=%d freeze=%d begin=%d\n",cvdmg.glassRects!=NULL,cvdmg.glassFreeze!=NULL,cvdmg.glassBegin!=NULL);}
+            fprintf(stderr,"frostline-damage glass interface rects=%d begin=%d\n",cvdmg.glassRects!=NULL,cvdmg.glassBegin!=NULL);}
         if(cvdmg.glassRects)nglass=cvdmg.glassRects(glass,64);
         /* a glass face still easing its luma changes pixels with no commit: its element is damage (and pacing keeps ticking) */
         cvdmg.glassAnim=0;
@@ -2198,23 +2140,20 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     /* L4-0094: the pacing clock woke for an animation with nothing else damaged: one row, so the snapshot update prepares
      * and its final shape (the animated layers) is kept */
     if(dmgOk && cvclk.due && (dmgBox[2]<=0 || dmgBox[3]<=0)){dmgBox[0]=0;dmgBox[1]=0;dmgBox[2]=(int32_t)_width;dmgBox[3]=1;cvclk.forced++;}
-    uint64_t dmgNS=nowNS();
-    /* L4-0081 verify/on: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline;
-     * after a verifier mismatch the next frames render in full (fallback). */
+    /* L4-0081: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline; after a
+     * fallback (a native shot, a render the island did not see) the next frame renders in full. */
     /* L4-0089 settle refresh (diagnostic, FROSTLINE_DAMAGE_SETTLE_MS, default 0 = off): once nothing has changed on screen
      * for that long after a clipped frame was presented, one frame is rendered in full. Clips that start at row 0 (the
      * island) made clipped renders exact, so this is off by default. */
     int settle=cvdmg.settleFull;cvdmg.settleFull=0;if(settle)cvdmg.settles++;
-    int clip=cvdmg.mode>=2 && dmgOk && _previous && _previous.length==(NSUInteger)_width*_height*4 && cvdmg.fallback<=0 && !settle && !suppress && !cvDemand.refresh;
+    int clip=cvdmg.mode && dmgOk && _previous && _previous.length==(NSUInteger)_width*_height*4 && cvdmg.fallback<=0 && !settle && !suppress && !cvDemand.refresh;
     _pcFullRender=!clip;   /* review 11-22: this render composes in full (a pending glass redraw ends when it composes) */
     if(cvdmg.fallback>0)cvdmg.fallback--;
     int32_t clipBox[4]={0};
     if(clip && dmgBox[2]>0){int32_t x0=dmgBox[0]-cvdmg.pad,y0=dmgBox[1]-cvdmg.pad,x1=dmgBox[0]+dmgBox[2]+cvdmg.pad,y1=dmgBox[1]+dmgBox[3]+cvdmg.pad;
         x0=x0<0?0:x0;y0=y0<0?0:y0;x1=x1>(int32_t)_width?(int32_t)_width:x1;y1=y1>(int32_t)_height?(int32_t)_height:y1;
         clipBox[0]=x0;clipBox[1]=y0;clipBox[2]=x1-x0;clipBox[3]=y1-y0;}
-    BOOL verifyFrame=cvdmg.mode==2 && clip && (cvdmg.frames%cvdmg.every)==0;
-    int32_t vBad[4]={0};int vDone=0;   /* this frame's verifier result: the box where composed != full (empty: equal) */
-    if(clip && !clipBox[2] && cvdmg.mode==3){   /* nothing changed since the presented frame: no render */
+    if(clip && !clipBox[2]){   /* nothing changed since the presented frame: no render */
         if(cvstep_rendering())cvStepEmpty=1;   /* lab 3 v180: a frame step that is exactly the previous frame */
         cvdmg.prev=dmgSeed;cvdmg.skipped++;cvdmg.frames++;
         _pcRestEqual=YES;   /* lab 3 v175: QuartzCore's own damage since the presented frame is empty */
@@ -2248,7 +2187,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(clip){memcpy(cvdmg.keepReq,clipBox,sizeof(clipBox));memcpy(cvdmg.keep,clipBox,sizeof(clipBox));cvdmg.preValid=0;
         int32_t rb[4];memcpy(rb,clipBox,sizeof(rb));cvdmg_rect_clamp(rb,2,(int32_t)_width,(int32_t)_height);
         memcpy(cvdmg.box,rb,sizeof(rb));atomic_store(&cvdmg.force,0);} else {cvdmg.preValid=0;atomic_store(&cvdmg.force,1);}
-    dmgRendered=cvdmg.mode>=2;
+    dmgRendered=cvdmg.mode;
     if(cvdmg.glassBegin && !suppress){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
     NSString *displayName=_display.name;
     /* lab 3 L3-0315 test hook (default off): FROSTLINE_TEST_FAIL_FIRST_RENDERS=N reports the first N renders before the first
@@ -2311,116 +2250,14 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             else {memcpy(dst+row*stride,src+row*stride,x*4);memcpy(dst+row*stride+right*4,src+row*stride+right*4,stride-right*4);}
         }
         cvdmg.clipped++;
-    } else if(cvdmg.mode>=2)cvdmg.full++;
-    if(verifyFrame){   /* verifier: a full render of the same tree state must equal the composed frame */
-        if(!_dmgComposed || _dmgComposed.length!=actual.length)_dmgComposed=[NSMutableData dataWithLength:actual.length];
-        memcpy(_dmgComposed.mutableBytes,actual.bytes,actual.length);
-        atomic_store(&cvdmg.force,1);
-        if(cvdmg.glassFreeze)cvdmg.glassFreeze(1);   /* the same frame: glass easing held */
-        cvdmg.verifierRender=1;   /* L4-0089: the island locks this render's media time to the snapshot's */
-        if(cvdmg.glassBegin){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(full,(int32_t)_width,(int32_t)_height);}
-        BOOL vok=_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,0,0,&CATransform3DIdentity,0.0,0);
-        if(cvdmg.glassFreeze)cvdmg.glassFreeze(0);
-        cvdmg.verifierRender=0;
-        if(!vok){fail(error,EIO,@"Verifier full render failed.");return nil;}
-        int32_t verifyPre[4]={0};if(cvdmg.preValid)memcpy(verifyPre,cvdmg.pre,sizeof(verifyPre));   /* L4-0085: changed between the two renders */
-        actual=[self packed:error];if(!actual)return nil;
-        cvdmg.verified++;
-        vDone=1;
-        if(!cvsw_equal(actual.bytes,_dmgComposed.bytes,actual.length)){
-            int32_t bad[4]={0};cvdmg_pixbox(actual.bytes,_dmgComposed.bytes,_width,_height,bad);memcpy(vBad,bad,16);
-            uint64_t over2=0;unsigned maxd=cvdmg_delta(actual.bytes,_dmgComposed.bytes,_width,bad,&over2);
-            /* L4-0085 (MEASURED, DemoApp event hero): a layer that the clip box only partly covers is resampled with up to 3 levels
-             * of difference in a few pixels. Differences of at most 3 levels per channel are counted as noise, not mismatches. */
-            if(maxd<=3){cvdmg.noise++;memset(vBad,0,16);
-                if(cvdmg.noise<=200)fprintf(stderr,"frostline-damage-noise n=%llu maxd=%u over2=%llu bad=%d,%d,%d,%d keep=%d,%d,%d,%d\n",(unsigned long long)cvdmg.noise,maxd,
-                    (unsigned long long)over2,bad[0],bad[1],bad[2],bad[3],keepBox[0],keepBox[1],keepBox[2],keepBox[3]);}
-            else {
-            int32_t chg[4]={0};cvdmg_pixbox(actual.bytes,_previous.bytes,_width,_height,chg);
-            /* commits or animation time between the clipped render and this full render legitimately differ: only pixels
-             * outside everything that changed since the clipped frame's damage seed are a verifier mismatch */
-            int32_t since[4]={0};uint32_t s2=0,keep=cvdmg.prev;cvdmg.prev=dmgSeed;
-            void *c2=_pcById(_context.contextId);int ok2=cvdmg_collect(c2,_width,_height,since,&s2);if(c2)_pcRelease(c2);cvdmg.prev=keep;
-            int32_t m=cvdmg.pad+2;   /* the clip's own padding and edge margin */
-            /* L4-0085: the full render's own update consumed the context dirty shapes of that gap: its pre-union shape is part
-             * of the race region; what the since query consumed was rendered by nobody and is carried to the next frame */
-            if(ok2)cvdmg_rect_union(cvdmg.carry,since);
-            int32_t gap[4];memcpy(gap,since,sizeof(gap));if(!ok2)memset(gap,0,sizeof(gap));cvdmg_rect_union(gap,verifyPre);
-            int32_t sinceRows[4]={gap[0]-m,(cvdmg.flip?(int32_t)_height-gap[1]-gap[3]:gap[1])-m,gap[2]+2*m,gap[3]+2*m};
-            /* L4-0085: a full render equal to the presented frame means nothing visible changed in the gap; a composed frame that
-             * differs from both is the clipped render's own error, never a race */
-            int raced=gap[2]>0 && chg[2]>0 && cvdmg_contains(sinceRows,bad);
-            if(raced)cvdmg.raced++;
-            else if(!cvdmg.pendOpen){cvdmg.pendOpen=1;memcpy(cvdmg.pend,bad,16);memset(cvdmg.pendCover,0,16);cvdmg.pendFrames=0;cvdmg.pendNS=nowNS();
-                snprintf(cvdmg.pendLine,sizeof(cvdmg.pendLine),"maxd=%u over2=%llu prev=%u seed=%u clip=%d,%d,%d,%d keep=%d,%d,%d,%d bad=%d,%d,%d,%d since=%d,%d,%d,%d vpre=%d,%d,%d,%d",
-                    maxd,(unsigned long long)over2,cvdmg.prev,dmgSeed,clipBox[0],clipBox[1],clipBox[2],clipBox[3],keepBox[0],keepBox[1],keepBox[2],keepBox[3],bad[0],bad[1],bad[2],bad[3],
-                    since[0],since[1],since[2],since[3],verifyPre[0],verifyPre[1],verifyPre[2],verifyPre[3]);}
-            else cvdmg_rect_union(cvdmg.pend,bad);
-            {static unsigned gl;if(gl++<6 || !cvdmg.pendFrames){char b[600];size_t o=0;for(int i=0;i<nglass && o<sizeof(b)-48;i++)o+=snprintf(b+o,sizeof(b)-o," %d,%d,%d,%d/%d",
-                glass[i*5],glass[i*5+1],glass[i*5+2],glass[i*5+3],glass[i*5+4]);fprintf(stderr,"frostline-damage-glass n=%d clip=%d,%d,%d,%d%s\n",nglass,clipBox[0],clipBox[1],clipBox[2],clipBox[3],b);}}
-            if(!raced && treeShown<3 && treePrev && treeCur){char tg[32];treeShown++;
-                snprintf(tg,sizeof(tg),"p%u-prev",treeShown);cvdmg_tree_print(tg,treePrev);snprintf(tg,sizeof(tg),"p%u-cur",treeShown);cvdmg_tree_print(tg,treeCur);}
-            /* verifier diagnostics: the first 8 mismatches' bad box, sampled on a grid of at most 48x48 points, as
-             * full/composed/presented BGRA words on stderr */
-            {static unsigned dumps;
-             if(!raced && dumps<8 && bad[2]>0){dumps++;int sx=(bad[2]+47)/48,sy=(bad[3]+47)/48;
-                const uint32_t *fb=actual.bytes,*cb=_dmgComposed.bytes,*pb=_previous.bytes;
-                for(int y=bad[1];y<bad[1]+bad[3];y+=sy){char line[48*30+64];size_t o=snprintf(line,sizeof(line),"frostline-damage-dump m=%u y=%d sx=%d:",dumps,y,sx);
-                    for(int x=bad[0];x<bad[0]+bad[2] && o<sizeof(line)-30;x+=sx){size_t q=(size_t)y*_width+x;
-                        o+=snprintf(line+o,sizeof(line)-o," %08x/%08x/%08x",fb[q],cb[q],pb[q]);}
-                    fprintf(stderr,"%s\n",line);}}}
-            if(cvdmg.lines++<60000 || !raced)
-            fprintf(stderr,"frostline-damage-%s n=%llu maxd=%u over2=%llu prev=%u seed=%u clip=%d,%d,%d,%d keep=%d,%d,%d,%d bad=%d,%d,%d,%d change=%d,%d,%d,%d since=%d,%d,%d,%d vpre=%d,%d,%d,%d%s\n",
-                raced?"raced":"pending",(unsigned long long)(raced?cvdmg.raced:cvdmg.mismatches+cvdmg.late+1),maxd,(unsigned long long)over2,cvdmg.prev,dmgSeed,clipBox[0],clipBox[1],clipBox[2],clipBox[3],
-                keepBox[0],keepBox[1],keepBox[2],keepBox[3],bad[0],bad[1],bad[2],bad[3],chg[0],chg[1],chg[2],chg[3],since[0],since[1],since[2],since[3],
-                verifyPre[0],verifyPre[1],verifyPre[2],verifyPre[3],"");
-        }}
-    }
-    if(cvdmg.mode>=2){static uint64_t lastStat;uint64_t t=nowNS();if(t-lastStat>=1000000000ull){lastStat=t;
-        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu verified=%llu mismatches=%llu raced=%llu widened=%llu carried=%llu late=%llu pending=%d noise=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu timelocked=%llu settles=%llu\n",
+    } else if(cvdmg.mode)cvdmg.full++;
+    if(cvdmg.mode){static uint64_t lastStat;uint64_t t=nowNS();if(t-lastStat>=1000000000ull){lastStat=t;
+        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu widened=%llu carried=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu settles=%llu\n",
             (unsigned long long)cvdmg.frames,(unsigned long long)cvdmg.clipped,(unsigned long long)cvdmg.full,(unsigned long long)cvdmg.skipped,
-            (unsigned long long)cvdmg.verified,(unsigned long long)cvdmg.mismatches,(unsigned long long)cvdmg.raced,
-            (unsigned long long)cvdmg.preWidened,(unsigned long long)cvdmg.carried,(unsigned long long)cvdmg.late,cvdmg.pendOpen,(unsigned long long)cvdmg.noise,(unsigned long long)cvdmg.memoSkips,(unsigned long long)cvdmg.glassGrown,(unsigned long long)cvdmg.glassGrownPre,
-            (unsigned long long)cvdmg.animClipped,(unsigned long long)cvdmg.postGrown,(unsigned long long)cvdmg.timeLocked,(unsigned long long)cvdmg.settles);
+            (unsigned long long)cvdmg.preWidened,(unsigned long long)cvdmg.carried,(unsigned long long)cvdmg.memoSkips,(unsigned long long)cvdmg.glassGrown,(unsigned long long)cvdmg.glassGrownPre,
+            (unsigned long long)cvdmg.animClipped,(unsigned long long)cvdmg.postGrown,(unsigned long long)cvdmg.settles);
         if(cvdmg.snapAnim)fprintf(stderr,"frostline-damage-snapanim n=%llu\n",(unsigned long long)cvdmg.snapAnim);}}
-    if(cvdmg.mode>=2 && dmgOk){cvdmg.prev=dmgSeed;cvdmg.frames++;}
-    if(cvdmg.mode==2 && cvdmg.pendOpen && cvdmg.pendFrames++>0){   /* L4-0085: settle a pending verifier difference */
-        /* resolved only by a later verified clipped frame whose composed pixels equal the full render inside the pending box
-         * (being re-rendered is not enough: a clipped render can be wrong the same way every frame) */
-        int ok=vDone && (vBad[2]<=0 || vBad[0]>=cvdmg.pend[0]+cvdmg.pend[2] || vBad[0]+vBad[2]<=cvdmg.pend[0] ||
-                         vBad[1]>=cvdmg.pend[1]+cvdmg.pend[3] || vBad[1]+vBad[3]<=cvdmg.pend[1]);
-        if(ok){cvdmg_rect_union(cvdmg.pendCover,cvdmg.pend);}
-        if(ok){cvdmg.pendOpen=0;cvdmg.late++;
-            fprintf(stderr,"frostline-damage-late n=%llu frames=%u ms=%.1f %s\n",(unsigned long long)cvdmg.late,cvdmg.pendFrames,(nowNS()-cvdmg.pendNS)/1e6,cvdmg.pendLine);}
-        else if(cvdmg.pendFrames>30 && nowNS()-cvdmg.pendNS>1000000000ull){cvdmg.pendOpen=0;cvdmg.mismatches++;cvdmg.fallback=120;
-            fprintf(stderr,"frostline-damage-mismatch n=%llu frames=%u cover=%d,%d,%d,%d %s fallback=120\n",(unsigned long long)cvdmg.mismatches,cvdmg.pendFrames,
-                cvdmg.pendCover[0],cvdmg.pendCover[1],cvdmg.pendCover[2],cvdmg.pendCover[3],cvdmg.pendLine);}
-    }
-    if(cvdmg.mode==1 && dmgOk){   /* L4-0081 probe: QuartzCore's damage since our last render vs the exact pixel change of this full render */
-        int32_t pix[4]={0};int moved=_previous && _previous.length==actual.length?cvdmg_pixbox(actual.bytes,_previous.bytes,_width,_height,pix):0;
-        int32_t flip[4]={dmgBox[0],(int32_t)_height-dmgBox[1]-dmgBox[3],dmgBox[2],dmgBox[3]};
-        int cov=!moved || (dmgBox[2] && cvdmg_contains(dmgBox,pix)),covf=!moved || (dmgBox[2] && cvdmg_contains(flip,pix));
-        /* a commit (or animation time) between the damage query and the render is not a miss: the next frame's damage covers it.
-         * since = damage from the pre-render seed to now; a frame is a real miss only if changed pixels lie outside both. */
-        int32_t since[4]={0};int raced=0;
-        if(moved && !cov){uint32_t s2=0,keep=cvdmg.prev;cvdmg.prev=dmgSeed;int pm=cvdmg.prevMode;cvdmg.prevMode=0;
-            void *c2=_pcById(_context.contextId);if(cvdmg_collect(c2,_width,_height,since,&s2))raced=since[2]>0 && cvdmg_contains(since,pix);
-            if(c2)_pcRelease(c2);cvdmg.prev=keep;cvdmg.prevMode=pm;}
-        if(moved && !cov && !raced){static unsigned tiles;if(tiles++<40){   /* real miss: which 32x32 tiles changed outside the damage, by how much */
-            char buf[1600];size_t o=0;unsigned maxd=0,ntile=0;const unsigned char *a=actual.bytes,*b=_previous.bytes;size_t rb=(size_t)_width*4;
-            for(uint32_t ty=0;ty<_height;ty+=32)for(uint32_t tx=0;tx<_width;tx+=32){unsigned td=0,np=0;
-                for(uint32_t y=ty;y<ty+32 && y<_height;y++)for(uint32_t x=tx;x<tx+32 && x<_width;x++){const unsigned char *pa=a+y*rb+x*4,*pb=b+y*rb+x*4;
-                    if(memcmp(pa,pb,4)){np++;for(int k=0;k<4;k++){unsigned d=pa[k]>pb[k]?pa[k]-pb[k]:pb[k]-pa[k];if(d>td)td=d;}}}
-                int inside=dmgBox[2] && tx>=(uint32_t)dmgBox[0] && ty>=(uint32_t)dmgBox[1] && tx+32<=(uint32_t)(dmgBox[0]+dmgBox[2]) && ty+32<=(uint32_t)(dmgBox[1]+dmgBox[3]);
-                if(np && !inside){ntile++;if(td>maxd)maxd=td;if(o<sizeof(buf)-40)o+=snprintf(buf+o,sizeof(buf)-o," %u,%u:%u/%u",tx,ty,np,td);}}
-            fprintf(stderr,"frostline-damage-misstiles n=%u tiles=%u maxdelta=%u%s\n",tiles,ntile,maxd,buf);}}
-        cvdmg.frames++;if(moved){if(cov)cvdmg.covered++;else cvdmg.missed++;}if(!dmgBox[2])cvdmg.emptyDmg++;
-        cvdmg.pixArea+=(uint64_t)pix[2]*pix[3];cvdmg.dmgArea+=(uint64_t)dmgBox[2]*dmgBox[3];
-        if(cvdmg.lines++<60000)fprintf(stderr,"frostline-damage t=%llu prev=%u seed=%u dmg=%d,%d,%d,%d pix=%d,%d,%d,%d moved=%d covered=%d covered_flipped=%d dmg_us=%llu raced=%d since=%d,%d,%d,%d anim=%d\n",
-            (unsigned long long)renderStartNS,cvdmg.prev,dmgSeed,dmgBox[0],dmgBox[1],dmgBox[2],dmgBox[3],pix[0],pix[1],pix[2],pix[3],moved,cov,covf,
-            (unsigned long long)((dmgNS-renderStartNS)/1000),raced,since[0],since[1],since[2],since[3],cvdmg.lastAnim);
-        cvdmg.prev=dmgSeed;
-    }
+    if(cvdmg.mode && dmgOk){cvdmg.prev=dmgSeed;cvdmg.frames++;}
     const unsigned char *p=actual.bytes;BOOL nonzero=NO;
     for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
     /* L4-0071: the whole-frame passes below run in chunks on the idle raster pool when it is on (identical bytes) */
@@ -2432,10 +2269,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         if(dmgSettled){if(e<0){e=old;memcpy(cvdmg.memoBoxes[e],memoKey,sizeof(memoKey));cvdmg.memoCounts[e]=0;}
             cvdmg.memoCounts[e]++;cvdmg.memoNS[e]=cvdmg.memoRenderNS=nowNS();}
         else if(e>=0)cvdmg.memoCounts[e]=0;}   /* a visible change resets that box's streak */
-    else if(cvdmg.mode>=2)memset(cvdmg.memoCounts,0,sizeof(cvdmg.memoCounts));
-    if(cvdmg.mode==2){if(dmgSettled && clip)noopRun++;else noopRun=0;
-        if(noopRun>=42 && restShown<2 && treePrev && treeCur){restShown=2;cvdmg_tree_print("rest-prev",treePrev);cvdmg_tree_print("rest-cur",treeCur);
-            fprintf(stderr,"frostline-damage-rest keep=%d,%d,%d,%d\n",keepBox[0],keepBox[1],keepBox[2],keepBox[3]);}}
+    else if(cvdmg.mode)memset(cvdmg.memoCounts,0,sizeof(cvdmg.memoCounts));
     /* lab 3 v175: the frame composed from this render (full, or QuartzCore's damage since the presented frame over the presented
      * pixels) equals the presented frame. MEASURED (kit K, still Settings): the heartbeat re-renders the same no-op damage box
      * (render_ms 7.5) every second, so a full-render-only proof never held. */
@@ -2495,7 +2329,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     _previous=_previousStore;_generation=r->generation;_child=child;
     if(cvNativeRecording()){struct cvpres *pr=cvpres_get((uint32_t)_width,(uint32_t)_height);
         [self recordNative:root count:pr?pr->count:0 presentNS:copyNS media:cvclk.media];}   /* lab 2 t130 */
-    if(cvdmg.mode>=2){cvdmg.lastChangeNS=nowNS();if(clip)cvdmg.clippedSinceFull=1;else cvdmg.clippedSinceFull=0;}   /* L4-0089 settle */
+    if(cvdmg.mode){cvdmg.lastChangeNS=nowNS();if(clip)cvdmg.clippedSinceFull=1;else cvdmg.clippedSinceFull=0;}   /* L4-0089 settle */
     /* L4-0094 diagnostic (FROSTLINE_CROP=x,y,w,h[,n], default off; L4-0159: wide rows, at most 4096 pixels): each presented frame's crop (BGRA hex) with its monotonic
      * time and the media time QuartzCore rendered it at, for frame strips and animation cadence; at most n frames (1200) */
     {static int cx=-1,cy,cw,ch,cn;static unsigned cdone;
@@ -2706,7 +2540,7 @@ static void *cvCommitProbe(void *unused){
     if(!glassLooked){glassLooked=1;glassServices=(int (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_glass_hint_services");}
     BOOL rest=restBeatMs>1000 && mode==2 && _pcRestEqual && !damage && cvRestInputsQuiet(glassServices!=NULL,glassServices?glassServices():0) && _pcSettle<=0 && now>=cvInputUntilNS &&
         !(cvBoostUntilNS && now<cvBoostUntilNS) && cvRestSignalsQuiet(cvclk.on,cvclk.next<1e300,cvGlassRedraw.pending) && !cvNativeWanted && !cvNRecOn &&
-        !(cvdmg.mode>=2 && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
+        !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
     uint64_t beatNS=rest?(uint64_t)restBeatMs*1000000ull:1000000000ull;
     cvPace.beatNS=beatNS;
     BOOL heartbeat=now-_pcLastRenderNS>=1000000000ull;
@@ -2721,16 +2555,16 @@ static void *cvCommitProbe(void *unused){
     static long noopStreak=-1,noopMs=-1;
     if(noopStreak<0){const char *v=getenv("FROSTLINE_PACING_NOOP_STREAK");noopStreak=v?strtol(v,NULL,10):4;if(noopStreak<0)noopStreak=0;
         v=getenv("FROSTLINE_PACING_NOOP_MS");noopMs=v?strtol(v,NULL,10):-1;}
-    /* L4-0085: with damage history (cvdmg.mode >= 2) the hold is replaced by the no-op box memo; it stays only as the fallback
+    /* L4-0085: with damage history (cvdmg.mode) the hold is replaced by the no-op box memo; it stays only as the fallback
      * when damage history is off or its pins were refused. A carried no-op box that has come due is rendered. */
-    if(cvdmg.mode>=2 && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
-    if(cvdmg.mode>=2 && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
+    if(cvdmg.mode && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
+    if(cvdmg.mode && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
     {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
-    if(cvdmg.mode>=2 && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
+    if(cvdmg.mode && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
         cvdmg.clippedSinceFull=0;cvdmg.settleFull=1;want=YES;}
     /* canon4.12 r14: L4-0071's hold is kept for the damage-off path (lab 4: without it dmgoff idles at 184-307 %). */
-    if(mode==2 && want && noopStreak && _pcNoop>=(unsigned)noopStreak && !_pcSettle && now>=cvInputUntilNS && cvdmg.mode<2) {
+    if(mode==2 && want && noopStreak && _pcNoop>=(unsigned)noopStreak && !_pcSettle && now>=cvInputUntilNS && !cvdmg.mode) {
         uint64_t hold=noopMs>=0?(uint64_t)noopMs*1000000ull:4*(cvPace.periodNS?cvPace.periodNS:16667000ull);
         if(now-_pcLastRenderNS<hold){want=NO;_pcNoopHolds++;cvPace.holdUntilNS=_pcLastRenderNS+hold;}
     }
@@ -2743,7 +2577,7 @@ static void *cvCommitProbe(void *unused){
     if(cvDemandPending())want=YES;   /* r7: a pixel request or lease beat the compositor has not answered */
     cvActNoSignal=mode==2 && want && !damage && !broke && !glassRedraw && _pcSettle<=0 && now>=cvInputUntilNS &&
         !(cvBoostUntilNS && now<cvBoostUntilNS) && !cvclk.due && !cvstep_rendering() && !cvNativeRequested() && !cvNRecOn &&
-        !(cvdmg.mode>=2 && (cvdmg.carry[2]>0 || cvdmg.glassAnim));
+        !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim));
     _pcPendingHash=h;
     if(mode==2) {
         if(!cvPace.periodNS){const char *us=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US");long u=us?strtol(us,NULL,10):16667;
@@ -2758,7 +2592,7 @@ static void *cvCommitProbe(void *unused){
         cvPace.calmGen=wakeGen;
         cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
-            !(cvdmg.mode>=2 && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
+            !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
         cvPace.active=1;
     }
     if(!want)_pcSkips++;

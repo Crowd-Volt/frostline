@@ -244,7 +244,9 @@ class Diagnostics(unittest.TestCase):
             and getattr(n.targets[0], "id", "") == "REMOVED"
         )
         self.assertEqual(H.RETIRED_TOKENS, set(removed))
-        for token in sorted(H.RETIRED_TOKENS):
+        for token in sorted(H.RETIRED_TOKENS) + [
+            "scr62"
+        ]:  # and the retired scr<NN> form
             with self.subTest(token=token):
                 self.assertNotIn(token, accepted)
                 SSF.put_app(
@@ -310,6 +312,9 @@ class Diagnostics(unittest.TestCase):
             self.assertEqual(
                 set(re.findall(r'"([a-z0-9.-]+)"', words.group(1))), want, name
             )
+        pattern = re.search(r"RetiredPattern += regexp\.MustCompile\(`([^`]*)`\)", go)
+        assert pattern, "RetiredPattern"
+        self.assertEqual(pattern.group(1), "^" + H.RETIRED_PATTERN.pattern + "$")
 
 
 # Runner tokens a recipe keeps: real settings and feature switches (reviewed 12-07, #2265). Not diagnostics.

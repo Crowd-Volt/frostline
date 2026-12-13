@@ -63,13 +63,12 @@ DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|predic
 
 def check_variant(variant):
     """{'accepted': 'a+b', 'dropped': [...]}: the tokens of VARIANT this canon accepts, in order; prefixed tokens (arg., logs.,
-    location., scrNN, ...) by their own syntax."""
+    location., ...) by their own syntax."""
     keep, drop = [], []
     for tok in [x for x in (variant or '').split('+') if x]:
         ok = (tok in ACCEPTED_TOKENS or tok in SERVICE_TOKENS or tok in ('uislight', 'uisdark', 'sb941')
               or STATUS_BAR_TIME.fullmatch(tok) is not None
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
-              or re.fullmatch(r'scr[0-9]{2}', tok) is not None
               or re.fullmatch(DEVICE_SETTING_TOKEN, tok) is not None   # lab 2 C188
               or re.fullmatch(r'logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
@@ -354,10 +353,6 @@ def main():
     # canon4.10 H12 (lab 2 H14): arg.<hex utf-8> = one more app argument each, in the order given (frostline up --app-arg)
     app_args = [bytes.fromhex(t[4:]).decode() for t in (args.variant.split('+') if args.variant else []) if t.startswith('arg.')]
     tokens -= {t for t in tokens if t.startswith('arg.')}
-    # canon4.10 H12 (lab 2 0016, P86): scrNN = --scene-corner-radius-pt NN (default 62 = the iPhone 17 simulator)
-    scr = [t for t in tokens if re.fullmatch(r'scr[0-9]{2}', t)]
-    assert len(scr) <= 1, args.variant
-    tokens -= set(scr)
     # canon4.10 H12 (lab 2 0024 P80 = canon P87): uislight/uisdark = the scene appearance (--user-interface-style); sb941 = the
     # Mac simulator's status-bar override (UIKit demo data + time 9:41, implies sbdemo)
     # lab 2 C50: location.<lat>_<lon> = the simulated location handed to the hosted locationd (default: none, as a fresh Mac
@@ -655,8 +650,7 @@ def main():
     # radius and runs the P43/P44 hosted frame period (50 ms since canon4.4). On the D28 core the 100 ms clock failed in 2 of 3
     # runs (c4.2-d2b render-watchdog SIGKILL, c4.2-x2 presentation frozen); the canon4.2 core adds D29/D30 (lab 3 verdict17
     # 0133/0134: native workloop pump under thread pressure, stable kern.boottime). The app CPU allowance stays taskset 4,5 (P35 APP_LIMITS) in every variant.
-    flags += (['--diagnosticd-stub'] if '--securityd-daemon' in flags else []) + ['--frame-timing'] + \
-             (['--scene-corner-radius-pt', scr[0][3:]] if scr else [])
+    flags += (['--diagnosticd-stub'] if '--securityd-daemon' in flags else []) + ['--frame-timing']
     # canon4.3 H05: P51 securityd init guard (with securityd), P57 CPU list. run.py always runs the P45-P50 NEON fills, the P49
     # nil-Metal map gate, P55 Liquid Glass with the FeatureFlags additions (additions-glass) and P56 the genuine UIKit status bar.
     # lab 4 L4-0099: a concurrent device's CPU budget (frostline up --cpus; FROSTLINE_CPU_LIST from the supervisor) is the

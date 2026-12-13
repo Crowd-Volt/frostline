@@ -541,7 +541,7 @@ class RunnerWiring(unittest.TestCase):
 class RealTable(unittest.TestCase):
     """the 23F77 table lists exactly what the DisplayHost sources declare, and the declarations are the code's pins"""
     TABLE = ROOT / 'runtime/ui-runtime-inputs/dh_cache_pins/23F77.json'
-    LITERAL = {'damage.shape-get-bounds', 'damage.show-object', 'damage.x-stream-get', 'sdf-memo.rect', 'sdf-memo.supercircle',
+    LITERAL = {'damage.shape-get-bounds', 'sdf-memo.rect', 'sdf-memo.supercircle',
                'hidden-skip.add-background-filters', 'secure-display.allowed-in-update'}
 
     def setUp(self):
@@ -553,7 +553,7 @@ class RealTable(unittest.TestCase):
 
     def test_the_table_is_exactly_the_declared_set(self):
         pins.coverage(self.req, pins.table_set(self.t))
-        self.assertEqual((len(self.req['text']), len(self.req['pointer']), len(self.req['scan']), len(self.req['code'])), (22, 11, 3, 13))
+        self.assertEqual((len(self.req['text']), len(self.req['pointer']), len(self.req['scan']), len(self.req['code'])), (20, 11, 3, 13))
         self.assertEqual(sorted(self.req['island']), ['/System/Library/Frameworks/QuartzCore.framework/QuartzCore',
                                                       '/usr/lib/system/libsystem_platform.dylib'])
 

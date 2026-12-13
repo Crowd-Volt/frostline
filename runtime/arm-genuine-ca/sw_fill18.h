@@ -70,17 +70,15 @@ static int cv18_refused(const char *name,uintptr_t want_at,uintptr_t at,const un
     return CV18_REFUSED;
 }
 static int cv18_install_fill(void){
-    const char *mode=getenv("FROSTLINE_SW_FILL");if(!mode)return 0;int m=atoi(mode);if(m<1 || m>2)return EINVAL;
-    struct {const char *name;uintptr_t offset;void *fn;unsigned char bytes[16];int group;} hooks[]={
-        {"_platform_memset",0xa7a8,cv18_fill,{0xff,0xc3,0x0,0xd1,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},1},
-        {"_platform_bzero",0xa7e8,cv18_zero,{0xff,0x83,0x0,0xd1,0xfd,0x7b,0x1,0xa9,0xfd,0x43,0x0,0x91,0xe2,0x3,0x1,0xaa},1},
-        {"_platform_memset_pattern4",0xaf48,cv18_pattern4,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},2},
-        {"_platform_memset_pattern8",0xafc4,cv18_pattern8,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},2},
-        {"_platform_memset_pattern16",0xb040,cv18_pattern16,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},2}
+    struct {const char *name;uintptr_t offset;void *fn;unsigned char bytes[16];} hooks[]={
+        {"_platform_memset",0xa7a8,cv18_fill,{0xff,0xc3,0x0,0xd1,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91}},
+        {"_platform_bzero",0xa7e8,cv18_zero,{0xff,0x83,0x0,0xd1,0xfd,0x7b,0x1,0xa9,0xfd,0x43,0x0,0x91,0xe2,0x3,0x1,0xaa}},
+        {"_platform_memset_pattern4",0xaf48,cv18_pattern4,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91}},
+        {"_platform_memset_pattern8",0xafc4,cv18_pattern8,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91}},
+        {"_platform_memset_pattern16",0xb040,cv18_pattern16,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91}}
     };
     const size_t count=sizeof(hooks)/sizeof(hooks[0]);void *entries[5]={0};uintptr_t base=0;
     for(unsigned i=0;i<count;i++){
-        if(hooks[i].group>m)continue;
         entries[i]=dlsym(RTLD_DEFAULT,hooks[i].name);Dl_info di={0};
         /* layer 3 12-12: the hook's own offset and 16 entry bytes are the pin (the bytes about to be patched are the bytes
          * expected); libsystem_platform is the kit's own build, so its whole-file hash is not one (a public core's has its
@@ -93,14 +91,13 @@ static int cv18_install_fill(void){
     /* lab 2 t176: one 16-byte island per hook; dh_island = the former mmap placement for an uncached libsystem_platform, the
      * nearest cache slack for a cached one (libsystem_platform has none: MEASURED 23F77, its neighbours do) */
     uint32_t code[5][4];memset(code,0,sizeof(code));uintptr_t lo=UINTPTR_MAX,hi=0;
-    for(unsigned i=0;i<count;i++)if(entries[i]){
+    for(unsigned i=0;i<count;i++){
         code[i][0]=0x58000050;code[i][1]=0xd61f0200;memcpy(&code[i][2],&hooks[i].fn,8);
         if((uintptr_t)entries[i]<lo)lo=(uintptr_t)entries[i];
         if((uintptr_t)entries[i]>hi)hi=(uintptr_t)entries[i];
     }
     char why[120];void *islands=dh_island((const void *)base,lo,hi,0,8,code,count*16,why,sizeof(why));
     if(!islands){fprintf(stderr,"cv18-sw-fill refused: %s\n",why);return ENOMEM;}
-    for(unsigned i=0;i<count;i++)if(entries[i] &&
-        !cv18_patch(entries[i],(unsigned char *)islands+i*16,hooks[i].bytes))return EPROTO;
-    fprintf(stderr,"MEASURED cv18-sw-fill installed mode=%d provider=%d\n",m,getpid());return 0;
+    for(unsigned i=0;i<count;i++)if(!cv18_patch(entries[i],(unsigned char *)islands+i*16,hooks[i].bytes))return EPROTO;
+    fprintf(stderr,"MEASURED cv18-sw-fill installed provider=%d\n",getpid());return 0;
 }

@@ -150,28 +150,6 @@
    "source": "arm-genuine-ca/genuine_ca_output.m"
   },
   {
-   "id": "damage.show-object",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0xb91a8",
-   "bytes": "f44fbea9",
-   "words": [
-    "a9be4ff4"
-   ],
-   "source": "arm-genuine-ca/genuine_ca_output.m"
-  },
-  {
-   "id": "damage.x-stream-get",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0xa5f84",
-   "bytes": "f44fbea9",
-   "words": [
-    "a9be4ff4"
-   ],
-   "source": "arm-genuine-ca/genuine_ca_output.m"
-  },
-  {
    "id": "sw-raster.dispatch-apply-call",
    "kind": "text",
    "image": "QuartzCore",

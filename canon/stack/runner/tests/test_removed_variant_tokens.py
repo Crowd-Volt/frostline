@@ -93,7 +93,7 @@ class RemovedTokens(unittest.TestCase):
                 self.assertEqual(str(self.run_main_to_the_token_check('dszc+' + tok)), 'dszc+' + tok)
 
     def test_the_prefixed_lab_forms_are_unknown(self):
-        for tok in ('core-d56', 'job.com.apple.geod'):
+        for tok in ('core-d56', 'job.com.apple.geod', 'scr62'):   # scr<NN>: the scene corner radius, no caller since #2769
             with self.subTest(tok=tok):
                 self.assertEqual(launch.check_variant(tok), {'accepted': '', 'dropped': [tok]})
                 self.assertEqual(str(self.run_main_to_the_token_check('dszc+' + tok)), 'dszc+' + tok)

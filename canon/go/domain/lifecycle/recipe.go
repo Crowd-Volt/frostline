@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -8,8 +9,10 @@ import (
 // DiagnosticWords and DiagnosticPrefixes are the variant words a recipe never keeps: probes, diagnostic modes, logs,
 // captures, A/B and experiment arms, and the prebuilt recording. A launch that asks for one gets it, but a diagnostic run
 // once is not replayed on every later up. RetiredWords are the words the runner no longer has (#2352): a launch that names
-// one is refused, but a recipe stored before they went may keep one, so it is dropped the same way.
-// frostline_human.DIAGNOSTIC_TOKENS, DIAGNOSTIC_PREFIXES and RETIRED_TOKENS are the same (test_dj_launch_recipe checks them).
+// one is refused, but a recipe stored before they went may keep one, so it is dropped the same way. RetiredPattern is a
+// retired word form: scr<NN>, the scene corner radius (no caller since #2769; the radius is the device profile's).
+// frostline_human.DIAGNOSTIC_TOKENS, DIAGNOSTIC_PREFIXES, RETIRED_TOKENS and RETIRED_PATTERN are the same
+// (test_dj_launch_recipe checks them).
 var (
 	DiagnosticWords = []string{
 		"cpu45", "cpuall", "diagverbs", "frameprobe", "fullrecord", "pacediag", "pbrec",
@@ -27,10 +30,12 @@ var (
 		"nouikitmark", "noverdict", "noviewsvc", "ntdiag", "pasteallow", "pastedlogs", "period100", "period2000", "photos",
 		"pwlsd", "pwsearchd", "scenelaunchactive", "skiaraster", "softmetal", "swserial", "ukmarkonly",
 	}
+	RetiredPattern = regexp.MustCompile(`^scr[0-9]+$`)
 )
 
 func diagnostic(w string) bool {
-	return slices.Contains(DiagnosticWords, w) || slices.Contains(RetiredWords, w) || slices.ContainsFunc(DiagnosticPrefixes, func(p string) bool { return strings.HasPrefix(w, p) })
+	return slices.Contains(DiagnosticWords, w) || slices.Contains(RetiredWords, w) || RetiredPattern.MatchString(w) ||
+		slices.ContainsFunc(DiagnosticPrefixes, func(p string) bool { return strings.HasPrefix(w, p) })
 }
 
 // WithoutDiagnostics is a stored recipe's variant as an up may replay it: without its diagnostic words. A variant with none

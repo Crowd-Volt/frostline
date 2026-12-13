@@ -269,7 +269,7 @@ static int fg_xray_on, fg_xray_seq; static unsigned fg_xray_done;
 /* lab 4 L4-0086: what DisplayHost's (opt-in) damage path must know about the glass drawn here. Glass and variable-blur output
  * depends on pixels outside the layer's own damage and the glass face eases its luma over 250 ms with no commit. Every element
  * drawn is recorded with its device rect and whether its face is still easing; frostline_glass_rects() hands the recent ones
- * (seen within 10 s) to the damage path; frostline_glass_freeze() holds the easing for a same-frame comparison render. */
+ * (seen within 10 s) to the damage path. */
 /* lab 4 L4-0089: each element is recorded with its SAMPLE area (the backdrop CA captured for it and every pixel the CPU path reads),
  * not its shape; entries are dropped when a render whose region contained them did not draw them (frostline_glass_render_begin). */
 typedef struct { float x, y, w, h; uint64_t seen; uint32_t gen; int anim; } fg_grect;
@@ -349,7 +349,6 @@ static void fg_area_note(const fg_area *a, int anim, uint64_t now) {
 }
 static void fg_area_fin(fg_area *a) { fg_area_note(a, a->anim, a->now); }
 #define fg_area_scope fg_area __attribute__((cleanup(fg_area_fin)))
-__attribute__((visibility("default"))) void frostline_glass_freeze(int on) { fg_cpu_freeze = on; }
 
 typedef struct { uint8_t *px; long st; int x0, y0, w, h; } fg_dst;
 /* Phase D (RE glass-composite-re.md, MEASURED: Context::push_surface 0x9b20c stores the pushed target at ctx+0x2b0):
