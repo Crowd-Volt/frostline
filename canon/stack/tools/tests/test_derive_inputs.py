@@ -299,7 +299,7 @@ class Fixture:
         return {"build": BUILD, "version": VERSION, "inventory_sha256": self.pin}
 
     def derive(self, out: Path | None = None, **kw: object) -> dict:
-        args = dict(
+        args: dict[str, object] = dict(
             runtime=self.runtime,
             out=out or self.top / "out",
             cache=self.cache,
