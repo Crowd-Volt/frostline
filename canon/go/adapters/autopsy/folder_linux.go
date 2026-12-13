@@ -26,6 +26,7 @@ const listMax = 8192
 type Folder struct {
 	label, resolved string
 	dev, ino        uint64
+	uid             uint32
 }
 
 var _ domain.Folder = (*Folder)(nil)
@@ -52,7 +53,7 @@ func OpenFolder(label, path string) (*Folder, *domain.RootError) {
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return nil, &domain.RootError{Class: "FileNotFoundError", Message: "not a directory: " + raw}
 	}
-	return &Folder{label: label, resolved: resolved, dev: uint64(st.Dev), ino: st.Ino}, nil //nolint:unconvert // Dev is not uint64 on every platform
+	return &Folder{label: label, resolved: resolved, dev: uint64(st.Dev), ino: st.Ino, uid: st.Uid}, nil //nolint:unconvert // Dev is not uint64 on every platform
 }
 
 func rootErr(path string, err error) *domain.RootError {
@@ -107,9 +108,10 @@ func mountID(fd int) (string, error) {
 	return "", errors.New("mount identity unavailable")
 }
 
-// refuse says whether an inode is one the folder does not read: on another filesystem, or a regular file with other names.
+// refuse says whether an inode is one the folder does not read: on another filesystem, or a regular file with other names or
+// another owner than the root's (as the guest door refuses one).
 func (f *Folder) refuse(st *unix.Stat_t) bool {
-	return uint64(st.Dev) != f.dev || st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink != 1 //nolint:unconvert // see OpenFolder
+	return uint64(st.Dev) != f.dev || st.Mode&unix.S_IFMT == unix.S_IFREG && (st.Nlink != 1 || st.Uid != f.uid) //nolint:unconvert // see OpenFolder
 }
 
 // walk opens rel (a directory when dir is set, else a regular file) beneath the root, one name at a time. fd is -1 when it could not

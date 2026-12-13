@@ -65,12 +65,13 @@ func (e *Engine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.
 	if rerr != nil {
 		return refusalOf(rerr), nil
 	}
-	var session *domain.Obj
+	var session, recorded *domain.Obj // recorded: the core's own record of the session, never the run folder's copy
 	switch {
 	case verified != nil:
-		session = verified
+		session, recorded = verified, verified
 	case inRuns && len(req.Saved) > 0:
 		session, _ = activeSession(req.Saved) // the core's copy; a run an older kit left has the file
+		recorded = session
 	case inRuns:
 		session = domain.ReadSession(run, opt)
 	}
@@ -91,15 +92,20 @@ func (e *Engine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.
 	}
 	switch {
 	case verified != nil:
-		src.Extra = extraRoots(verified, state)
+		src.Extra = extraRoots(verified, state, req.State)
 	case req.AppLog != nil:
 		// an ended run: its app's log, which the core pinned through the guest door from the launch record (a run that relaunched its
 		// app many times can have died in any launch, and only this log says which)
 		src.Opened = []domain.Folder{appLog(req.AppLog)}
 	}
-	if inRuns {
+	if ctl, ok := ownController(state, recorded); inRuns && ok {
 		src.ControllerParent = state + "/controller-runs"
-		src.OpenCtl = openController
+		src.OpenCtl = func(path string) (domain.Folder, domain.ControllerStep) {
+			if path != ctl { // run/launch.stdout, which the device can write, may name another run's controller
+				return nil, domain.ControllerSkip
+			}
+			return openController(path)
+		}
 	}
 	if inRuns && session != nil {
 		src.StageReaps = readStageReaps(state, strFrom(session, "app_run"))
@@ -167,32 +173,54 @@ func resolve(path string) string {
 
 // extraRoots are the folders a verified session names as evidence of its own run, the app's run folder and the frames: only ones that
 // are real folders inside the box's state folder. A saved run's session record can name none.
-func extraRoots(session *domain.Obj, state string) []domain.ExtraRoot {
+func extraRoots(session *domain.Obj, state, stateDir string) []domain.ExtraRoot {
 	var out []domain.ExtraRoot
 	for _, key := range []string{"app_run", "frames"} {
 		raw, ok := session.Get(key).(string)
 		if !ok || raw == "" {
 			continue
 		}
-		if root, ok := evidenceRoot(key, raw, state); ok {
+		if root, ok := evidenceRoot(key, raw, state, stateDir); ok {
 			out = append(out, root)
 		}
 	}
 	return out
 }
 
-// evidenceRoot is a folder named as evidence of a run, when it is a real folder (no link in its place) inside the state folder. The
-// folder is then read as every run folder is, a descriptor at a time without following a link (OpenFolder).
-func evidenceRoot(label, raw, state string) (domain.ExtraRoot, bool) {
-	clean := strings.TrimRight(raw, "/")
-	if info, err := os.Lstat(clean); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+// evidenceRoot is a folder named as evidence of a run, when it is a real folder inside the state folder with no link in its place or
+// in any folder between it and the state folder (the device can replace its own prefix folder with a link to another folder there).
+// STATE is the state folder's real path, STATEDIR the path the request named it by; RAW may be below either. The folder is then read
+// as every run folder is, a descriptor at a time without following a link (OpenFolder), which refuses it if it is replaced later.
+func evidenceRoot(label, raw, state, stateDir string) (domain.ExtraRoot, bool) {
+	clean := filepath.Clean(raw)
+	rel, err := filepath.Rel(state, clean)
+	if abs, aerr := filepath.Abs(stateDir); (err != nil || !filepath.IsLocal(rel)) && aerr == nil {
+		rel, err = filepath.Rel(abs, clean)
+	}
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
 		return domain.ExtraRoot{}, false
 	}
 	resolved, err := filepath.EvalSymlinks(clean)
-	if err != nil || !strings.HasPrefix(resolved, state+"/") {
+	if err != nil || resolved != filepath.Join(state, rel) {
+		return domain.ExtraRoot{}, false
+	}
+	if info, err := os.Lstat(resolved); err != nil || !info.IsDir() {
 		return domain.ExtraRoot{}, false
 	}
 	return domain.ExtraRoot{Label: label, Path: resolved}, true
+}
+
+// ownController is the controller folder of the session's own launch, derived from the launch unit the core recorded for it (as
+// frostline_launch.launch_controller derives it): STATE/controller-runs/app-h85-I-<the unit's suffix>. None without such a record.
+func ownController(state string, recorded *domain.Obj) (string, bool) {
+	if recorded == nil {
+		return "", false
+	}
+	unit := strings.TrimSuffix(strFrom(recorded, "unit"), ".service")
+	if !launchUnit.MatchString(unit) {
+		return "", false
+	}
+	return state + "/controller-runs/app-h85-I-" + strings.TrimPrefix(unit, "ios-linux-app-h85-I-"), true
 }
 
 // openController opens a controller folder the launch record names: only if it is its own real path.
@@ -213,6 +241,7 @@ func openController(path string) (domain.Folder, domain.ControllerStep) {
 
 var (
 	appRunName = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
+	launchUnit = regexp.MustCompile(`^ios-linux-app-h85-I-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
 	waitHex    = regexp.MustCompile(`^[0-9a-f]{1,8}$`)
 )
 

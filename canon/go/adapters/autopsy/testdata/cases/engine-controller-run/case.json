@@ -6,6 +6,11 @@
  "mtimes": {},
  "name": "engine-controller-run",
  "req": {
+  "active": {
+   "id": "s7",
+   "run": "@STATE@/runs/r7",
+   "unit": "ios-linux-app-h85-I-20261121T120000Z-00cafe"
+  },
   "device": "solo",
   "human": true,
   "runs": "@STATE@/runs",

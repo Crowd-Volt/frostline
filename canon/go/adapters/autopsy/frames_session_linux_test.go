@@ -69,3 +69,61 @@ func engineCase(t *testing.T, sameAsAppRun bool) {
 		}
 	}
 }
+
+// A device can replace its own prefix folder with a link to another device's prefix under the same state folder. The session record
+// still names its own frames path, so the path is inside the state folder after the link is followed: the engine must refuse it as
+// a root, while the same layout with no link is read.
+func TestEngineRefusesFramesBehindALinkedPrefix(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "linked-prefix"}[linked], func(t *testing.T) {
+			state := t.TempDir()
+			runs := filepath.Join(state, "runs")
+			run := filepath.Join(runs, "r1")
+			own := filepath.Join(state, "dn-0000000a", "p")
+			other := filepath.Join(state, "dn-0000000b", "p")
+			for path, body := range map[string]string{
+				filepath.Join(run, "stderr.log"):                 "app started\n",
+				filepath.Join(other, "frames", "lsd.stderr"):     "syscall 1005 ENOSYS otherdevice4725\n",
+				filepath.Join(own+".real", "frames", "x.stderr"): "syscall 1006 ENOSYS owndevice4726\n",
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := own + ".real"
+			if linked {
+				target = other
+			}
+			if err := os.Symlink(target, own); err != nil {
+				t.Fatal(err)
+			}
+			if !linked { // the plain layout: the device's own prefix is a folder
+				if err := os.Remove(own); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(target, own); err != nil {
+					t.Fatal(err)
+				}
+			}
+			active, err := json.Marshal(map[string]string{"id": "s1", "run": run, "frames": filepath.Join(own, "frames")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := &autopsy.Engine{Now: time.Now, Seconds: 30}
+			answer, err := e.Analyze(context.Background(), &ports.AutopsyRequest{RunDir: run, State: state, Runs: runs, Active: active})
+			if err != nil || answer.Error != "" {
+				t.Fatalf("autopsy: %v %s %s", err, answer.Error, answer.Message)
+			}
+			got := string(answer.Result)
+			if strings.Contains(got, "otherdevice4725") {
+				t.Fatalf("read another device's frames through the linked prefix: %.600s", got)
+			}
+			if !linked && !strings.Contains(got, "owndevice4726") {
+				t.Fatalf("the device's own frames folder was not read: %.600s", got)
+			}
+		})
+	}
+}
