@@ -269,6 +269,14 @@ def _dispatch(verb: str, args: dict[str, Any], store: str, what: str) -> dict[st
     )
 
 
+@contextlib.contextmanager
+def real_core_call() -> Generator[None, None, None]:
+    """frostline_corecall.core_call as it is, for the block: a test of the call itself (install() keeps the fake in front of it
+    for the life of the process, once any module of the run imported this one)"""
+    with mock.patch.object(U, "core_call", _core_call):
+        yield
+
+
 def install() -> None:
     global _installed
     if _installed:

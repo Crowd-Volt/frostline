@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_corecall as CC  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 def frames_of(env: dict[str, str]) -> dict:
@@ -46,6 +47,7 @@ def frames_of(env: dict[str, str]) -> dict:
         with (
             mock.patch.dict(os.environ, {**keep, **env}, clear=True),
             mock.patch.object(CC, "CORE_SOCKET", path),
+            SSF.real_core_call(),  # the call this module checks, not the fake store's
         ):
             CC.core_call(
                 "_session",
