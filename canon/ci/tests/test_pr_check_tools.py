@@ -110,26 +110,36 @@ class Tools(unittest.TestCase):
                 mock.patch.object(TOOLS, 'worker', return_value=Path('/goru')), \
                 mock.patch.object(TOOLS.shutil, 'which', return_value='/usr/bin/bwrap'), \
                 mock.patch.object(TOOLS.platform, 'system', return_value='Linux'), \
-                mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')):
+                mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')), \
+                mock.patch.object(TOOLS, 'indium_source', side_effect=lambda cache, env: built.append(('indium', cache)) or cache / 'indium.git'):
             return TOOLS.provide({'PATH': '/bin'}, suites), built
 
     def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
-        env, built = self.provided(['canon/stack/tools'])
-        self.assertEqual(built, [])
+        env, built = self.provided([TOOLS.CI_SUITE])
+        self.assertNotIn(Path('/cache'), built)
         self.assertNotIn('FL_METAL_IRTIME', env)
-        env, built = self.provided(['canon/stack/tools', TOOLS.MSL_SUITE])
-        self.assertEqual(built, [Path('/cache')])
+        env, built = self.provided([TOOLS.CI_SUITE, TOOLS.MSL_SUITE])
+        self.assertIn(Path('/cache'), built)
         self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FL_METAL_MSLRUN'], env['FLMSL_DIAG_MERGER']),
                          ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/mslrun', '/msl/merge-diagnostics'))
         self.assertEqual(env['VK_ICD_FILENAMES'], str(TOOLS.LAVAPIPE))
 
     def test_the_go_gates_nilaway_comes_with_a_run_of_the_canon_ci_suite_only(self):
-        env, built = self.provided(['canon/stack/tools'])
+        env, built = self.provided([TOOLS.MSL_SUITE])
         self.assertNotIn('FROSTLINE_TEST_NILAWAY', env)
-        self.assertEqual(built, [])
-        env, built = self.provided(['canon/stack/tools', TOOLS.CI_SUITE])
+        self.assertEqual(built, [Path('/cache')])
+        env, built = self.provided([TOOLS.MSL_SUITE, TOOLS.CI_SUITE])
         self.assertEqual(env['FROSTLINE_TEST_NILAWAY'], '/cache/nilaway-x/nilaway')
-        self.assertEqual(built, [('nilaway', Path('/cache'), 'linux-arm64', '/go/bin')])   # the gate's cache, its Go first on PATH
+        self.assertIn(('nilaway', Path('/cache'), 'linux-arm64', '/go/bin'), built)   # the gate's cache, its Go first on PATH
+
+    def test_upstream_indium_comes_with_a_run_of_the_stack_tools_suite_only(self):
+        """canon/stack/kit/ours_sources.py's check (in canon/stack/tools) applies the Indium patch series to it"""
+        env, built = self.provided([TOOLS.CI_SUITE, TOOLS.MSL_SUITE])
+        self.assertNotIn('FROSTLINE_TEST_INDIUM_GIT', env)
+        self.assertNotIn(('indium', Path('/cache')), built)
+        env, built = self.provided([TOOLS.STACK_SUITE])
+        self.assertEqual(env['FROSTLINE_TEST_INDIUM_GIT'], '/cache/indium.git')
+        self.assertEqual(built, [('indium', Path('/cache'))])
 
     def test_a_box_without_llvm_19_cannot_run_the_msl_suite_and_is_told_what_to_install(self):
         with tempfile.TemporaryDirectory() as cache, mock.patch.object(TOOLS.shutil, 'which', return_value=None), \

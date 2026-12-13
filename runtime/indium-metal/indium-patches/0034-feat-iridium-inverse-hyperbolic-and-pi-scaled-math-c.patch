@@ -4,7 +4,7 @@ Date: Thu, 12 Nov 2026 21:51:41 +0000
 Subject: [PATCH] feat(iridium): inverse hyperbolic and pi-scaled math calls
 
 air.asinh / air.acosh / air.atanh are GLSL.std.450 Asinh / Acosh / Atanh; air.sinpi / cospi / tanpi(x) are Sin / Cos /
-Tan of pi * x. The build stream's math-table audit (a private note) named these six as
+Tan of pi * x. The build stream's math-table audit named these six as
 calls a prelude declaration would emit with no runtime translation. Host checker: all 24 forms (f32, v2/v3/v4 f32)
 translate and pass spirv-val. Lab 3 v71 (L3-0375).
 

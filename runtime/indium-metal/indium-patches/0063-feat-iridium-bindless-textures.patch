@@ -189,7 +189,7 @@ index f0caf70..82ed105 100644
  
 +	// lab 3 v139 (Iridium 0063): bindless textures. A texture handle stored in a buffer (Metal 3: a struct holding a
 +	// texture2d<float> in device memory, written from -[MTLTexture gpuResourceID]) reaches AIR as an i64 load and an
-+	// `inttoptr` to the handle (MEASURED: DemoApp's mappins_fragment_instanced, textures[instances[i].artSlot].image).
++	// `inttoptr` to the handle (MEASURED: an app's mappins_fragment_instanced, textures[instances[i].artSlot].image).
 +	// Each such inttoptr whose every user is an AIR texture call (sample / read / size query) on it, all of one texture
 +	// kind, indexes a fixed array of Iridium::textureHeapSize sampled images (one binding per kind) with the handle,
 +	// clamped to the array; Indium writes the array from its texture registry (slot 0 = nil). Anything else is refused as

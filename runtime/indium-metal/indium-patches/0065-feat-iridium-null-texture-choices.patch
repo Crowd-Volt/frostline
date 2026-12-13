@@ -291,7 +291,7 @@ index 82ed105..7503835 100644
  	// sides are globals or pointers the function never compares (with null or otherwise) are rewritten; RealityKit's
 @@ -2902,9 +3140,12 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
  	// lab 3 v118 (Iridium 0052): and of a cube texture (SceneKit air.get_width_texture_cube(texture, i32 lod), Fox 2)
- 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (DemoApp's venue-pack look reads a 3D light volume's size)
+ 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (an app's venue-pack look reads a 3D light volume's size)
  	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array" || name == "air.get_width_texture_cube" ||
 -		name == "air.get_width_texture_3d";
 +		name == "air.get_width_texture_3d" ||

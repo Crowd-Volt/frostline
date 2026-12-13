@@ -31,6 +31,7 @@ PROVIDED = 'FROSTLINE_PR_CHECK_TOOLS'   # set once provided: a check that a test
 METAL = REPO / 'runtime/indium-metal'
 MSL_SUITE = 'runtime/indium-metal/msl'
 CI_SUITE = 'canon/ci'
+STACK_SUITE = 'canon/stack/tools'
 INDIUM_URL = 'https://github.com/darlinghq/indium'
 INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-metal/UPSTREAM.md
 LLVM = '19'
@@ -191,6 +192,9 @@ def provide(env, suites=()):
         node = node_bin(gate, cache)
         out = dict(env, PATH=os.pathsep.join([str(go), str(node), env.get('PATH', os.defpath)]), GOTOOLCHAIN='local')
         out[PROVIDED] = '1'
+        if STACK_SUITE in suites:   # canon/stack/kit/ours_sources.py's check applies the patch series to upstream Indium
+            what = 'upstream Indium'
+            out['FROSTLINE_TEST_INDIUM_GIT'] = str(indium_source(cache, env))
         if CI_SUITE in suites:   # the Go gate's own binary, for the test that plants a nil dereference in each module it checks
             what = 'nilaway'
             out['FROSTLINE_TEST_NILAWAY'] = str(gate.install_nilaway(cache, gate.host_name(), dict(

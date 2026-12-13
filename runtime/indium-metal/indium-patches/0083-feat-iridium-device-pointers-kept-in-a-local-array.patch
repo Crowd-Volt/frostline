@@ -390,7 +390,7 @@ index 0000000..68b174b
 --- /dev/null
 +++ b/test/local-device-pointers/shadersrc/local-device-pointers.ll
 @@ -0,0 +1,101 @@
-+; ModuleID = '/home/user/s/mb7/ldp/linked.ll'
++; ModuleID = 'linked.ll'
 +source_filename = "llvm-link"
 +target datalayout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1"
 +target triple = "spir64"

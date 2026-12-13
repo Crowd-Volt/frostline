@@ -27,7 +27,7 @@ index bd89a65..78cc30f 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
 @@ -3586,16 +3586,24 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
- 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (DemoApp's venue-pack look reads a 3D light volume's size)
+ 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (an app's venue-pack look reads a 3D light volume's size)
  	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array" || name == "air.get_width_texture_cube" ||
  		name == "air.get_width_texture_3d" || name == "air.get_width_texture_2d_ms" || name == "air.get_width_depth_2d_ms" ||
 +		name == "air.get_width_texture_2d_ms_array" ||

@@ -20,7 +20,7 @@ index 9783cc8..1d75a32 100644
 +	// llvm.ctlz (and a bit loop may become llvm.bitreverse); the Metal compiler emits air.popcount / air.ctz / air.clz. 32-bit
 +	// lanes (Vulkan's OpBitCount, FindLsb and FindUMsb are 32-bit; the prelude splits wider types). A zero input gives the
 +	// width in MSL and in LLVM without is_zero_poison; FindLsb and FindUMsb give -1 there, so ctz selects 32 and clz is
-+	// 31 - FindUMsb. (DemoApp's globe effect calls ctz(mask) in two passes: its whole library failed to build before.)
++	// 31 - FindUMsb. (an app's globe effect calls ctz(mask) in two passes: its whole library failed to build before.)
 +	if (parts.size() == 3 && ((parts[0] == "llvm" && (parts[1] == "ctpop" || parts[1] == "cttz" || parts[1] == "ctlz" || parts[1] == "bitreverse")) ||
 +	                          (parts[0] == "air" && (parts[1] == "popcount" || parts[1] == "ctz" || parts[1] == "clz")))) {
 +		auto typeInfo = builder.reverseLookupType(type);

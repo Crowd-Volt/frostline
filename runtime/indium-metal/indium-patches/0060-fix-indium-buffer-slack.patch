@@ -26,7 +26,7 @@ index fe8d40d..6de577c 100644
  
 +	// lab 3 v131 (Indium 0060): slack after every buffer. A GPU tolerates a shader that reads a little past a buffer's
 +	// length (allocations are padded, pages are large); lavapipe runs the shader on the CPU, and a buffer whose memory ends
-+	// at a page boundary faulted on the next byte (MEASURED: DemoApp's venue-pack renderer, SIGSEGV in llvmpipe code at a
++	// at a page boundary faulted on the next byte (MEASURED: an app's venue-pack renderer, SIGSEGV in llvmpipe code at a
 +	// page-aligned address right after the venue loaded). Device addresses (Iridium's Metal pointers) bypass robust buffer
 +	// access, so the slack is allocated. The buffer's length stays the requested one. FROSTLINE_INDIUM_BUFFER_PAD=bytes
 +	// (default 4096; 0 = off).

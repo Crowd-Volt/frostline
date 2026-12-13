@@ -30,7 +30,7 @@ index 1d75a32..5705661 100644
 +		if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) {
 +			// lab 3 v131 (Iridium 0058): the mirror case, a constant-length copy FROM a local object (an alloca, directly or
 +			// through a constant i8 GEP) to any pointer: each copied scalar leaf is loaded from the local and stored at its
-+			// byte offset from the destination (MEASURED: DemoApp's globe_tiles writes a local TileState of 25 float4s into
++			// byte offset from the destination (MEASURED: an app's globe_tiles writes a local TileState of 25 float4s into
 +			// a device buffer, `state[i] = tile`; the entry point was left out). Same leaf rules and kill switch as above.
 +			uint64_t sstart = 0;
 +			auto sbase = source;

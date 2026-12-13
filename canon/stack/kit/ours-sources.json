@@ -1,0 +1,22 @@
+{
+ "libFrostlineIndiumMetal.dylib": {
+  "pin": "53df3f82e6b07170d068b61d48a5b493c631f982649e062af0e7b6125650f968",
+  "sources": "4d1b4fa29a5d7fc458f8009ac8cb96cc749ef33ca4bb97d25d9b8e5a8feef984"
+ },
+ "libFrostlineNoMetalMap.dylib": {
+  "pin": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
+  "sources": "d781406d05090f71bee988e2a4713751f3838b47b3d5d98cd28b4ad0971d6bf5"
+ },
+ "libFrostlineSecuritydInitGuard.dylib": {
+  "pin": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
+  "sources": "25dd689c07d39df7d104ff9ff0ca0d010944926ac737bc6f330ffa51e0263eee"
+ },
+ "libFrostlineTLS19.dylib": {
+  "pin": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
+  "sources": "7bc662234569bbc877d54e5fe922cb17714c6e0dba9624302a32a05dd7cddd6a"
+ },
+ "libnetwork.dylib": {
+  "pin": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391",
+  "sources": "d9d827a0a0dae26dee7e42f6326eb46524459096888bff234b7afe27c623420c"
+ }
+}
