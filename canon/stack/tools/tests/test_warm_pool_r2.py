@@ -350,8 +350,8 @@ class Claim(unittest.TestCase):
         self.assertIsInstance(out["up_s"], float)
         self.assertLess(out["up_s"], 5.0)
         self.assertIsNone(
-            out.get("phases")
-        )  # no prepare/boot/install phases happened in a claim
+            out["phases"]
+        )  # no prepare/boot/install phases happened in a claim; the key is there, null
         self.assertEqual(box.session["t_up"], up)  # the standby's own up time is kept
 
     def test_a_standby_is_refused_to_an_app_that_asked_for_webgl(self) -> None:

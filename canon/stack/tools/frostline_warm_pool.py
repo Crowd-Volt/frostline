@@ -712,8 +712,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             session=sid,
             device=fl.DEVICE,
         )
-    boot = s.get("boot") or {}
-    off = t0 - (s.get("t_up") or t0)  # boot marks count from the standby's up
+    boot, off = s.get("boot") or {}, t0 - (s.get("t_up") or t0)  # from standby up
 
     def since_claim(v: object) -> float | None:  # a mark before the claim is null
         r = round(v - off, 2) if isinstance(v, float) else -1
@@ -738,6 +737,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "milestones_s": ms,
         },
         "boot": dict(cb, t0="frostline up (the claim)", milestones=ms),
+        "phases": None,  # a claim has no prepare, device boot, install or launch phase of its own (specs: unknown phases are null)
         "app": s.get("app"),
         "ready_by": s.get("ready_by"),
         "app_data": s.get("app_data"),
