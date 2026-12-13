@@ -70,13 +70,18 @@ def runtime_tree(root: Path) -> None:
     (root / "usr/bin/tool").chmod(0o755)
 
 
-def fake_deb(path: Path, member: str, data: bytes) -> None:
-    """a Debian package (ar) whose data.tar.xz holds MEMBER"""
+def fake_deb(path: Path, member: str, data: bytes, link: str = "") -> None:
+    """a Debian package (ar) whose data.tar.xz holds MEMBER, and LINK (in the same folder) a symlink to it, as dpkg-deb
+    writes them: every name under ./"""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:xz") as t:
         info = tarfile.TarInfo("./" + member)
         info.size = len(data)
         t.addfile(info, io.BytesIO(data))
+        if link:
+            sym = tarfile.TarInfo("./" + link)
+            sym.type, sym.linkname = tarfile.SYMTYPE, Path(member).name
+            t.addfile(sym)
     out = b"!<arch>\n"
     for name, body in ((b"debian-binary", b"2.0\n"), (b"data.tar.xz", buf.getvalue())):
         out += (
@@ -506,6 +511,27 @@ class TheCommittedSpec(unittest.TestCase):
                 self.assertEqual(
                     sha((DI.SPEC / src["spec"]).read_bytes()), src["sha256"], rel
                 )
+
+
+class ThePinnedPackages(unittest.TestCase):
+    def test_a_soname_link_is_read_as_the_file_it_names(self) -> None:
+        """libvulkan1's libvulkan.so.1 is a link to libvulkan.so.1.3.275, both under ./ (lab 3 12-13: the link's folder lost
+        its ./ and the file was not found)"""
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d)
+            (cache / "derive-inputs").mkdir()
+            deb = cache / "derive-inputs/lib.deb"
+            fake_deb(
+                deb,
+                "usr/lib/aarch64-linux-gnu/libx.so.1.3.275",
+                b"the library",
+                "usr/lib/aarch64-linux-gnu/libx.so.1",
+            )
+            pkg = {"file": "lib.deb", "sha256": sha(deb.read_bytes())}
+            self.assertEqual(
+                DI.deb_member(cache, pkg, "usr/lib/aarch64-linux-gnu/libx.so.1"),
+                b"the library",
+            )
 
 
 if __name__ == "__main__":

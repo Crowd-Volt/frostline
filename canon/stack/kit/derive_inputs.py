@@ -44,6 +44,7 @@ import json
 import lzma
 import os
 import plistlib
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -230,10 +231,11 @@ def deb_member(cache: Path, pkg: dict, member: str) -> bytes:
                 info = t.getmember(name)
             except KeyError:
                 continue
-            while (
-                info.issym()
-            ):  # a library's soname link: the file it names, in the same folder
-                info = t.getmember(str(Path(info.name).parent / info.linkname))
+            # a library's soname link: the file it names, in the same folder (joined as text: Path drops the ./ every name has)
+            while info.issym():
+                info = t.getmember(
+                    posixpath.join(posixpath.dirname(info.name), info.linkname)
+                )
             f = t.extractfile(info)
             if f is not None:
                 return f.read()
