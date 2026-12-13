@@ -21,6 +21,7 @@ import stat
 import sys
 import time
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 
 INTERNAL = ('prewarm-', 'bgcache-', 'prewarm-order-', 'lsprep-', 'cache-')   # the kit's own launches, not the caller's
@@ -1038,6 +1039,17 @@ def controller_cgroup(s=None):
 
 CGROUP_FS = '/sys/fs/cgroup'
 OOM_REASON = 'out of memory: the kernel ended the whole device at a memory ceiling (frostline limits shows yours)'
+ENDED_REASON = 'the launch ended before its bound: its unit stopped (run show says how)'
+
+
+def unit_ended(s: dict, update: Callable[..., None]) -> bool:
+    """the launch unit stopped (ExecStopPost wrote its record) while the session is ready, before its bound: run.sh would wait
+    on the bound with nothing to serve and the device would list as ready. True, with ENDED_REASON, ends the session now."""
+    if s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf')) or not ((rec := unit_record(s)) and os.path.lexists(rec)):
+        return False
+    if not s.get('app_exit'):   # a recorded app exit keeps _supervise_end's own reason, 'app exited'
+        update(reason=ENDED_REASON)
+    return True
 
 
 def unit_oom(s, update) -> bool:

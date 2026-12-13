@@ -532,6 +532,12 @@ func (s *supervisor) unitOOM() bool {
 	return rec.ServiceResult == "oom-kill" || oomKills(events) > 0
 }
 
+// unitEnded: the launch unit's stop record is there (it stopped for any reason). Python's frostline_runs.unit_ended ends a
+// ready session before its bound on it, so the device does not list as ready with nothing left to serve.
+func (s *supervisor) unitEnded() bool {
+	return s.unitRecord != "" && recordExists(s.unitRecord)
+}
+
 // cgroupFiles is frostline_cgroup.CGROUP_FILES: the counters a stop record keeps.
 var cgroupFiles = []string{"memory.events", "memory.peak", "memory.max", "pids.events", "pids.peak", "pids.max", "cpu.stat", "cpu.pressure"}
 
@@ -1171,6 +1177,9 @@ func (s *supervisor) iter() (int, bool) {
 	}
 	if s.unitOOM() {
 		return s.resumeEnd("unit-oom"), true
+	}
+	if s.unitEnded() {
+		return s.resumeEnd("unit-ended"), true
 	}
 	// the test of a panic with a step in flight names a file its step writes once it and its own child are running
 	if os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC") == "step" && s.cur != nil && lexists(os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC_AFTER")) {

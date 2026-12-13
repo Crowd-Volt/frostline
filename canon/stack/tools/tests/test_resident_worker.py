@@ -315,7 +315,7 @@ if '--resume-fd' in args:
             os.kill(k.pid, 9)
             k.wait()
     child = FR.AdoptedChild(int(open(os.path.join(T, 'runsh.pid')).read()))
-    if rec['event'] in ('stop', 'claim-bound', 'unit-oom') and child.poll() is None:
+    if rec['event'] in ('stop', 'claim-bound', 'unit-oom', 'unit-ended') and child.poll() is None:
         os.kill(child.pid, 15)
     log('runsh_exit=%s' % child.wait(10))
     sys.exit(0)
@@ -500,16 +500,19 @@ class ParkedSupervisor(unittest.TestCase):
         self.assertIn(f"resume unit-oom pid={p.pid} lock=True", self.events())
         self.assertIn('runsh_exit=-15', self.events())
 
-    def test_a_unit_that_ended_otherwise_keeps_the_session(self) -> None:
+    def test_a_unit_that_ended_otherwise_hands_back_as_ended_not_oom(self) -> None:
+        # Python's frostline_runs.unit_ended then ends a ready session before its bound (test_cgroup_limits)
         unit = self.controller_record()
-        unit.write_text(json.dumps({'service_result': 'success'}))
         p = self.start(T_UNIT_RECORD=str(unit))
         self.assertTrue(wait_for(lambda: comm(p.pid) == COMM), self.events())
         time.sleep(1)
-        self.assertNotIn('resume', self.events())
-        (self.t / 'state' / 'stop-sid1').write_text('1')
+        self.assertNotIn('resume', self.events())   # no record yet: the unit is running
+        unit.write_text(json.dumps({'service_result': 'success'}))
         self.assertEqual(p.wait(15), 0)
-        self.assertIn(f"resume stop pid={p.pid}", self.events())
+        self.assertIn(f"resume unit-ended pid={p.pid}", self.events())
+        self.assertEqual(self.events().count('resume '), 1)   # one hand-back: the worker never re-parks on the record
+        self.assertNotIn('unit-oom', self.events())
+        self.assertIn('runsh_exit=-15', self.events())
 
     def test_runsh_exit_returns_to_python(self):
         p = self.start()

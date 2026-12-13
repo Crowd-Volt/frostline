@@ -404,6 +404,26 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         self.assertEqual(len(checks), 2, 'the parking loop and the watching loop')
         self.assertTrue(all(ast.unparse(values[0]) == 'stop_file.exists()' for values in checks), 'a stop is read first and wins')
 
+    def test_a_stopped_unit_ends_a_ready_session_before_its_bound(self) -> None:
+        """the app exited and the runner ended: run.sh would wait on the bound and the device would list as ready"""
+        update, ready = mock.Mock(), dict(self.session, bound_end=time.time() + 300)
+        self.assertFalse(FRU.unit_ended(ready, update))   # a unit still running has no record
+        self.stop_record('success', oom_kill=0)
+        self.assertFalse(FRU.unit_ended(dict(ready, state='stopping'), update))   # a stop already under way
+        self.assertFalse(FRU.unit_ended(dict(ready, bound_end=time.time() - 1), update))   # run.sh ends the unit at its bound
+        self.assertFalse(FRU.unit_ended(dict(ready, unit=None), update))
+        update.assert_not_called()
+        self.assertTrue(FRU.unit_ended(dict(ready, app_exit={'pid': 7}), update))
+        update.assert_not_called()   # _supervise_end says 'app exited'
+        self.assertTrue(FRU.unit_ended(ready, update))
+        update.assert_called_once_with(reason=FRU.ENDED_REASON)
+
+    def test_both_loops_and_the_parked_return_end_on_a_stopped_unit(self) -> None:
+        checks = [ast.unparse(n.test) for n in ast.walk(self._core_fn('_supervise_tail')) if isinstance(n, ast.If)
+                  and 'FRU.unit_oom' in ast.unparse(n.test)]
+        self.assertEqual(checks, ['stop_file.exists() or FRU.unit_oom(s, update) or FRU.unit_ended(s, update)'] * 2)
+        self.assertIn("rec.get('event') == 'unit-ended' and FRU.unit_ended(s, update)", ast.unparse(self._core_fn('_supervise_resume')))
+
     def test_a_kernel_oom_kill_counts_when_systemd_says_signal(self) -> None:
         update = mock.Mock()
         self.stop_record('signal', oom_kill=1)   # REV-SEC-2513 F1: the group kill's SIGCHLD can reach systemd before its OOM event
@@ -544,6 +564,50 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         self.assertEqual(merged, [{'reason': FRU.OOM_REASON}, {'state': 'stopping'}])
         self.assertEqual(calls, ['stop_run', ('end', FRU.OOM_REASON, 'stopping')])   # not recorded as an app that exited
 
+
+    def _resume(self, event: str, session: dict[str, Any]) -> tuple[list[dict[str, Any]], list[Any]]:
+        """_supervise_resume back from the parked Go worker with EVENT; no park, supervise_tail or Python loop is reachable
+        from it (a call would raise NameError), so a hand-back the session does not take ends once and never loops"""
+        merged: list[dict[str, Any]] = []
+        calls: list[Any] = []
+
+        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any]) -> None:
+            merged.append(dict(kw))
+            s.update(kw)
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        fake_fr = types.SimpleNamespace(read_sealed=lambda *a: {'event': event, 'framelogs': None}, AdoptedChild=lambda pid: proc)
+        env: dict[str, Any] = {
+            'Path': Path, 'STATE': Path(self.tmp.name), 'SS': mock.Mock(), 'DEVICE': None, 'json': json, 'time': time,
+            'read_session': lambda: session, 'supervisor_merge': merge, '_framelogs_restore': lambda _: None,
+            '_PeriodicSave': lambda s, run: mock.Mock(), '_psave_adopt': lambda *a: None, '_claim_bound_check': mock.Mock(),
+            'stop_run': lambda s, p, **kw: calls.append('stop_run'), '_record_dead_app': lambda *a, **k: calls.append('dead-app'),
+            '_supervise_end': lambda s, *a: calls.append(('end', s.get('reason'), s.get('state'))) or 0,
+            'G': types.SimpleNamespace(adopt_channel=lambda value: None)}
+        with mock.patch.dict(sys.modules, {'frostline_resident': fake_fr, 'frostline_runs': FRU}):
+            exec(compile(ast.Module(body=[self._core_fn('_supervise_resume')], type_ignores=[]), 'frostline_core.py', 'exec'), env)
+            self.assertEqual(env['_supervise_resume']('sid1', 3, 'digest'), 0)
+        return merged, calls
+
+    def test_a_unit_ended_resume_ends_a_ready_session_once_and_otherwise_only_waits(self) -> None:
+        self.stop_record('success', oom_kill=0)
+        ready = dict(self.session, runsh_pid=455, bound_end=time.time() + 300)
+        self.assertEqual(self._resume('unit-ended', ready), (
+            [{'reason': FRU.ENDED_REASON}, {'state': 'stopping'}], ['stop_run', ('end', FRU.ENDED_REASON, 'stopping')]))
+        # past its bound (run.sh is stopping the unit itself): no stop, no reason, one end that waits for run.sh
+        self.assertEqual(self._resume('unit-ended', dict(self.session, runsh_pid=455, bound_end=time.time() - 1)),
+                         ([], [('end', None, 'ready')]))
+
+    def test_a_record_of_another_launch_never_ends_this_session(self) -> None:
+        """the record is found only under this launch's own controller folder: its unit is minted once per supervisor start
+        and launch.py makes that folder with an exclusive mkdir, so a folder (or record) already there refuses the launch"""
+        self.stop_record('success', oom_kill=0)   # LAUNCH_UNIT's record: an earlier launch, as seen by the next one
+        update, other = mock.Mock(), LAUNCH_UNIT[:-1] + ('0' if LAUNCH_UNIT[-1] != '0' else '1')
+        self.assertFalse(FRU.unit_ended(dict(self.session, unit=other, bound_end=time.time() + 300), update))
+        update.assert_not_called()
+        launch = ast.unparse(ast.parse((STACK / 'runner' / 'launch.py').read_text()))
+        self.assertIn('ctl.mkdir(mode=448)', launch)   # 0o700, no exist_ok
+        self.assertIn("env['FROSTLINE_LAUNCH_UNIT'] = unit = FUN.new_name()", ast.unparse(self._core_fn('cmd_supervise')))
 
 class KitShippedImports(unittest.TestCase):
     """P1: every tool imported or loaded by shipped kit tools must be in make_kit412.py's TOOLS list."""

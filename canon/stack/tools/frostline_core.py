@@ -5292,7 +5292,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
             _exec_idle_check(s, stop_file, update)   # canon4.25 goal 6
             _claim_bound_check(s, stop_file, update)   # lab 3 v197
             psave.tick()
-            if stop_file.exists() or FRU.unit_oom(s, update):
+            if stop_file.exists() or FRU.unit_oom(s, update) or FRU.unit_ended(s, update):
                 update(state='stopping')
                 psave.finish()
                 stop_run(s, proc)
@@ -5314,7 +5314,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         _exec_idle_check(s, stop_file, update)   # canon4.25 goal 6
         _claim_bound_check(s, stop_file, update)   # lab 3 v197
         psave.tick()
-        if stop_file.exists() or FRU.unit_oom(s, update):
+        if stop_file.exists() or FRU.unit_oom(s, update) or FRU.unit_ended(s, update):
             update(state='stopping')
             psave.finish()
             stop_run(s, proc)
@@ -5628,7 +5628,7 @@ def _supervise_resume(sid, fd, digest):
         _claim_bound_check(s, stop_file, update)
     if rec.get('event') == 'unit-oom':   # DESIGN-team-mem: the device's unit was killed whole at a memory ceiling
         update(reason=FRU.OOM_REASON)
-    if rec.get('event') in ('stop', 'claim-bound', 'unit-oom') and proc.poll() is None:
+    if (rec.get('event') in ('stop', 'claim-bound', 'unit-oom') or rec.get('event') == 'unit-ended' and FRU.unit_ended(s, update)) and proc.poll() is None:
         update(state='stopping')
         psave.finish()
         stop_run(s, proc, monitor_signalled=bool(rec.get('monitor_signalled')))

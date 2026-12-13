@@ -393,3 +393,22 @@ func TestUnitOOMReadsTheJournalWhenTheUnitIsGone(t *testing.T) {
 		}
 	})
 }
+
+// TestUnitEnded: any stop record of the launch unit hands the session back to Python, which ends a ready one before its bound.
+func TestUnitEnded(t *testing.T) {
+	dir := controllerDir(t)
+	record := filepath.Join(dir, "unit-cgroup.json")
+	s := &supervisor{unitRecord: record}
+	if s.unitEnded() || (&supervisor{}).unitEnded() {
+		t.Fatal("a unit still running (no record yet) or no record named counts as ended")
+	}
+	if err := os.WriteFile(record, []byte(`{"service_result": "success"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !s.unitEnded() {
+		t.Fatal("a clean stop record did not count as the unit's end")
+	}
+	if s.unitOOM() {
+		t.Fatal("a clean stop is not an out-of-memory end")
+	}
+}
