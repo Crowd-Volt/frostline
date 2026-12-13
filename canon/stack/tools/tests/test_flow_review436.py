@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -70,8 +71,9 @@ class DynamicIncludes(unittest.TestCase):
             saved = F.FLOW_MAX_STEPS
             F.FLOW_MAX_STEPS = 5
             self.addCleanup(setattr, F, 'FLOW_MAX_STEPS', saved)
-            F.flow_load.__globals__['read_session'] = lambda: {'app': {'bundle_id': 'x'}}
-            self.addCleanup(F.flow_load.__globals__.__setitem__, 'read_session', F.read_session)
+            patch = mock.patch.object(F, 'read_session', lambda: {'app': {'bundle_id': 'x'}})   # restores the real one
+            patch.start()
+            self.addCleanup(patch.stop)
             r = run(p)
             self.assertEqual([x['status'] for x in r.rows], ['passed'] * 5 + ['failed'])
             self.assertIn('more than 5 steps', r.rows[-1]['error'])
@@ -111,8 +113,9 @@ class Expressions(unittest.TestCase):
     def test_bad_expression_fails_its_step_only(self):
         with tempfile.TemporaryDirectory() as d:
             p = write(d, 'expr.yaml', 'appId: x\n---\n- assertTrue: ${"x".includes()}\n- assertTrue: true\n')
-            F.flow_load.__globals__['read_session'] = lambda: {'app': {'bundle_id': 'x'}}
-            self.addCleanup(F.flow_load.__globals__.__setitem__, 'read_session', F.read_session)
+            patch = mock.patch.object(F, 'read_session', lambda: {'app': {'bundle_id': 'x'}})   # restores the real one
+            patch.start()
+            self.addCleanup(patch.stop)
             r = run(p)
             self.assertEqual(r.rows[0]['status'], 'failed')
             self.assertIn('includes() needs 1 argument', r.rows[0]['error'])
