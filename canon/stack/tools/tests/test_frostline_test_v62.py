@@ -8,13 +8,14 @@
 3. st_seen() sees started and reported Swift Testing tests (relaunch progress);
 4. --same-path refuses a missing or unreadable directory (Wikipedia: silently dropped);
 5. the compiled-path scan never maps Apple test frameworks or a platform directory."""
-from _scratch import scratch_dir
+from _scratch import run_folder_tmp, scratch_dir
 import os, sys, tempfile, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda export=True: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_test as ft   # noqa: E402
 import frostline_exec as fx   # noqa: E402
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 fails = []
 

@@ -32,6 +32,9 @@ fl = importlib.util.module_from_spec(spec)
 sys.argv = ["frostline"]
 spec.loader.exec_module(fl)
 import frostline_framelogs as FL  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class Failure(Protocol):

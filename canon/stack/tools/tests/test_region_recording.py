@@ -17,8 +17,11 @@ import frostline_record as record
 import frostline_region_record as region
 import frostline_run as run
 import record_analyze_front
+from _scratch import run_folder_tmp
 from test_flow_maestro import F
 from test_goru_containment import _worker
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 def setUpModule() -> None:

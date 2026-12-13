@@ -27,7 +27,10 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="demand-tap-test-"))
 
 import frostline_core as F  # noqa: E402
 import frostline_demand as D  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
 from test_render_demand_review1261 import Frames  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 W, H = 402, 874
 

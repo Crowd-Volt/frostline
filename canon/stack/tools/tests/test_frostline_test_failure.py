@@ -19,6 +19,9 @@ os.environ.setdefault("FROSTLINE_STATE", _STATE.name)
 sys.argv = ["frostline"]
 import frostline_core as F
 import frostline_test as ft
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class TestFailureResult(unittest.TestCase):

@@ -40,7 +40,10 @@ S = P.S
 ANSWER_WAIT_S = 60.0
 
 
+from _scratch import run_folder_tmp  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class Frames:

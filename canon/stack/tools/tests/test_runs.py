@@ -25,6 +25,9 @@ import frostline_core as F  # noqa: E402
 import frostline_runs as FRU  # noqa: E402
 import frostline_scrub as FR  # noqa: E402
 from _names import STATE_RUN_DIR
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 SECRET = 'Fl-' + 'abcdefABCDEF' + '0123456789'   # joined at run time
 

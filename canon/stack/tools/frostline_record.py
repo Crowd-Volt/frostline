@@ -35,7 +35,6 @@ import fcntl
 import hashlib
 import json
 import math
-import mmap
 import os
 import queue
 import shutil
@@ -59,6 +58,9 @@ MAX_SECONDS = 1200
 MAX_FRAMES = MAX_SECONDS * 60
 RECENT = 4   # content_new: a frame equal to none of the last RECENT kept frames
 QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
+# the device names the frame size in its present record: one frame at most a 4096x4096 display, and the frames waiting for the
+# writers at most QUEUE_BYTES (all QUEUE_FRAMES of the default display)
+FRAME_MAX, QUEUE_BYTES = 64 << 20, 512 << 20
 # p-video-colour 12-08 (MEASURED, FROM-p-video-colour.md): frames are sRGB, like the Mac simulator's screenshots, so every PNG gets an sRGB chunk;
 # video is BT.709 limited range converted here and tagged so (untagged, ffmpeg used BT.601 and QuickTime/Chrome read BT.709: dull greens, orange reds)
 SRGB_CHUNK, PNG_SRGB_VF = b'\x00\x00\x00\x01sRGB\x00\xae\xce\x1c\xe9', 'setparams=color_primaries=bt709:color_trc=iec61966-2-1'
@@ -598,8 +600,9 @@ class Recorder(_LiveClock):
         self.display_w, self.display_h = self.w, self.h
         self.orientation = orientation_at(self.fr)
         n = self.w * self.h * 4
-        if self.byte_limit is not None and (self.w <= 0 or self.h <= 0 or n > 64 << 20):
+        if self.w <= 0 or self.h <= 0 or n > FRAME_MAX:
             raise ValueError('invalid recording frame dimensions')
+        self.q.maxsize = min(self.q.maxsize, max(4, QUEUE_BYTES // n))
         if self.orientation in (3, 4):
             self.w, self.h = self.h, self.w
         if self.region:
@@ -1097,6 +1100,7 @@ def complete_identity(out):
 # under the state tmp dir (DisplayHost's write boundary); the device's /frames is a ~3 GB tmpfs (240 frames at 3x).
 # MEASURED lab 2 t130 (4.37.2 r3 + #678, lab route, ts16): 414 frames at 1206x2622, 0 missed, render p50 0.41 ms, write p50 0.26 ms.
 NATIVE_SWITCH, NATIVE_RAW, NATIVE_IDX, NATIVE_DONE = 'frostline-native-record', 'native-rec.raw', 'native-rec.idx', 'native-rec.done'
+NATIVE_IDX_MAX = 128 * 2 * MAX_FRAMES   # the index: a line of under 128 bytes for each frame a 120 Hz display presents in a take
 
 
 class TakeDir:
@@ -1134,9 +1138,9 @@ class TakeDir:
 
     def osopen(self, name: str, flags: int) -> int:
         fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=self.fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        if why := FRU._why_fd(fd, os.fstat(self.fd).st_uid):   # a regular file of the folder's owner with one link
             os.close(fd)
-            raise OSError(errno.EINVAL, 'not a regular file', str(self.path / name))
+            raise OSError(errno.EINVAL, why, str(self.path / name))
         os.set_blocking(fd, True)
         return fd
 
@@ -1892,7 +1896,7 @@ class NativeRecorder(_LiveClock):
         lines = []
         if td.exists(NATIVE_IDX):
             with td.open(NATIVE_IDX) as f:
-                lines = f.read().decode(errors='replace').splitlines()
+                lines = f.read(min(NATIVE_IDX_MAX, os.fstat(f.fileno()).st_size)).decode(errors='replace').splitlines()
         rows = good = []
         sel, n_good_all = [], 0
         raw = NATIVE_RAW   # a name in the take folder (td), never a path: SEC-2525 A1
@@ -1909,6 +1913,8 @@ class NativeRecorder(_LiveClock):
         elif lines and lines[0].startswith('native-rec'):
             hdr = dict(kv.split('=', 1) for kv in lines[0].split()[2:] if '=' in kv)
             w, h, sc = int(hdr['w']), int(hdr['h']), int(hdr['scale'])
+            if w <= 0 or h <= 0 or w * h * 4 > FRAME_MAX:
+                raise NativeUnsupported(f'the native take names a {w}x{h} frame')
             rows = [l.split() for l in lines[1:] if l and not l.startswith('end') and len(l.split()) >= 6]
             good = [r for r in rows if len(r) >= 6 and r[5] == '1']
             size = td.size(raw) if td.exists(raw) else 0
@@ -2027,14 +2033,13 @@ class NativeRecorder(_LiveClock):
                 if rc:
                     raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % rc)
             else:
-                with td.open(raw) as f:
-                    m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+                with td.open(raw) as f:   # read, never mapped: the guest can cut the file meanwhile (a page past the end is SIGBUS)
                     for j in range(len(good)):
-                        src_j = sel[j] if capped else j
-                        px = bytearray(m[src_j * frame:(src_j + 1) * frame])
+                        px = bytearray(os.pread(f.fileno(), frame, (sel[j] if capped else j) * frame))
+                        if len(px) < frame:
+                            break
                         px[0::4], px[2::4] = px[2::4], px[0::4]   # BGRA -> RGBA
                         (out / 'frames' / ('%06d.png' % (k + j))).write_bytes(png(bytes(px), w, h))
-                    m.close()
         counts = [int(x[0]) for x in good]
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(frames, frames[1:])]
         moving_iv = iv[k:]

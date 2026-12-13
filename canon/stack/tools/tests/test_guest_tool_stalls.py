@@ -5,6 +5,7 @@ above it for a link, and hold a lock on any file it can name. Each case plants o
 back, that the call returns within a few seconds and that its memory stays bounded; the plain file still works.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_guest_tool_stalls"""
 
+import fcntl
 import json
 import os
 import struct
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from _scratch import scratch_dir
+from _scratch import GIVE_AWAY_SKIP, can_give_away, give_away, scratch_dir
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -36,6 +37,7 @@ SPARSE = (
 CANARY = "CANARY-HOST-ONLY"
 PRESENT = struct.pack("<IIQQ", 0x52504C46, 1, 2, 777)
 COMPOSED = struct.pack("<IIQQQ", 0x4F434C46, 1, 2, 555, 0)
+HOSTED_MAX = 8  # hosted processes one tree read asks at most
 STATS_LINE = b"FLIndiumMetal: framestats mode=linear frames=30 interval_ms p50=16.7 p90=17.0 mean=16.7 fps=60.0\n"
 
 
@@ -173,7 +175,12 @@ class HostedAnnouncement(DeviceRoot):
     def trees(self) -> tuple[bool, Any]:
         reply = {"status": "ok", "nodes": [{"i": 0, "l": "x"}]}
         with mock.patch.object(F, "hosted_cmd", lambda *a, **k: reply):
-            return finishes(lambda: F.hosted_trees({"frames": str(self.frames)}))
+            return finishes(lambda: F.hosted_trees(self.session))
+
+    @property
+    def session(self) -> dict[str, Any]:
+        """a session whose runner is this test's parent: the test process is in its launch"""
+        return {"frames": str(self.frames), "runsh_pid": os.getppid()}
 
     @property
     def ready(self) -> Path:
@@ -209,6 +216,40 @@ class HostedAnnouncement(DeviceRoot):
         done, out = self.trees()
         self.assertTrue(done)
         self.assertEqual([t["process"] for t in out], ["ShareSheet"])
+
+    def test_only_a_bounded_number_of_launch_processes_is_asked(self) -> None:
+        kids = [subprocess.Popen(["sleep", "30"]) for _ in range(HOSTED_MAX + 4)]
+        for kid in kids:
+            self.addCleanup(kid.wait)
+            self.addCleanup(kid.kill)
+        pid_max = int(Path("/proc/sys/kernel/pid_max").read_text())
+        dead = [pid_max + i for i in range(24)]
+        # live, but not in the launch (EPERM, or not below the runner)
+        foreign = [1, os.getppid()]
+        ours = [os.getpid()] + [kid.pid for kid in kids]
+        for pid in dead + foreign + ours:
+            ready = self.frames / f"frostline-hosted-{pid}.ready"
+            self.plant(ready, "plain", b"/x/Sheet%d\n" % pid)
+        asked: list[int] = []
+        lock = threading.Lock()
+
+        def reply(
+            _s: dict[str, Any], pid: int, *_a: object, **_k: object
+        ) -> dict[str, Any]:
+            with lock:
+                asked.append(pid)
+            time.sleep(0.5)  # a process that answers at the end of its wait
+            return {"status": "ok", "nodes": [{"i": 0, "l": "x"}]}
+
+        with mock.patch.object(F, "hosted_cmd", reply):
+            started = time.monotonic()
+            done, out = finishes(lambda: F.hosted_trees(self.session))
+            took = time.monotonic() - started
+        self.assertTrue(done)
+        self.assertLess(took, 1.5, "every announcement was asked in turn")
+        self.assertLessEqual(len(asked), HOSTED_MAX)
+        self.assertTrue(set(asked) <= set(ours), sorted(set(asked) - set(ours)))
+        self.assertEqual(len(out), len(asked))
 
 
 class PresentRecord(DeviceRoot):
@@ -338,9 +379,12 @@ class ExecLocks(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", HOLDER, str(lock)], stdout=subprocess.PIPE, text=True
         )
-        self.addCleanup(
-            lambda: (proc.kill(), proc.wait(), proc.stdout and proc.stdout.close())
+        self.release_holder = lambda: (
+            proc.kill(),
+            proc.wait(),
+            proc.stdout and proc.stdout.close(),
         )
+        self.addCleanup(self.release_holder)
         self.assertEqual(proc.stdout.readline().strip() if proc.stdout else "", "held")
 
     def refused(self, taking: "E.Maps | E.SamePaths", pattern: str) -> None:
@@ -378,6 +422,68 @@ class ExecLocks(unittest.TestCase):
         os.symlink(self.canary, self.lockdir / "maps.lock")
         self.refused(self.maps(), "ELOOP")
         self.assertEqual(self.canary.read_text(), CANARY)
+
+    def test_a_hard_link_at_the_mutex_is_refused(self) -> None:
+        other = self.prefix / "elsewhere"
+        other.write_text(CANARY)
+        os.link(other, self.lockdir / "maps.lock")
+        self.refused(self.maps(), "EINVAL")
+
+    @unittest.skipUnless(can_give_away(), GIVE_AWAY_SKIP)
+    def test_a_mutex_of_another_owner_is_refused(self) -> None:
+        lock = self.lockdir / "maps.lock"
+        # writable by this user, so the open succeeds and the owner is what refuses it
+        lock.touch()
+        lock.chmod(0o666)
+        give_away(lock)
+        self.refused(self.maps(), "EINVAL")
+
+    def swapping(self, times: int) -> Callable[..., None]:
+        """_flock that, the first TIMES calls, first moves the lock file aside and leaves a new file at its name"""
+        real, calls = E._flock, [0]
+
+        def swap(fd: int, op: int, path: Path | str) -> None:
+            if calls[0] < times:
+                calls[0] += 1
+                os.rename(path, f"{path}.old{calls[0]}")
+                Path(path).touch()
+            real(fd, op, path)
+
+        return swap
+
+    def test_a_mutex_swapped_while_locked_is_taken_again(self) -> None:
+        lock = self.lockdir / "maps.lock"
+        with mock.patch.object(E, "_flock", self.swapping(1)):
+            fd = E._lock_open(self.prefix, lock, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+        st, now = os.fstat(fd), os.stat(lock)
+        self.assertEqual((st.st_dev, st.st_ino), (now.st_dev, now.st_ino))
+
+    def test_a_mutex_swapped_every_time_is_refused(self) -> None:
+        with mock.patch.object(E, "_flock", self.swapping(100)):
+            self.refused(self.maps(), "replaced while it was locked")
+
+    def test_a_mutex_held_at_exit_keeps_the_result(self) -> None:
+        maps = self.maps()
+        link = self.prefix / maps.items[0][1][1:]
+        said: list[str] = []
+        with mock.patch.object(E, "say", lambda msg, *_a: said.append(msg)):
+            done, out = finishes(lambda: self.held_at_exit(maps))
+        self.assertTrue(done)
+        self.assertEqual(out, "the result")
+        self.assertRegex(" ".join(said), "left 1 link")
+        self.assertTrue(os.path.islink(link))
+        self.release_holder()
+        other = self.host.parent / "other-products"
+        other.mkdir()
+        with E.Maps(self.prefix, [other]) as later:
+            self.assertEqual(later.swept, [maps.items[0][1]])
+        self.assertFalse(os.path.lexists(link))
+
+    def held_at_exit(self, maps: "E.Maps") -> str:
+        with maps:
+            self.hold("maps.lock")
+            return "the result"
 
     def test_a_plain_map_is_taken_and_given_back(self) -> None:
         maps = self.maps()

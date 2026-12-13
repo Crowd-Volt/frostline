@@ -8,12 +8,13 @@
 3. a hung Swift test is stopped by the hang stop (v45: the iteration waited for the session bound) and counted as crashed,
    and the iteration is reported in swift_testing_incomplete;
 4. a hung XCTest case is still stopped."""
-from _scratch import scratch_dir
+from _scratch import run_folder_tmp, scratch_dir
 import sys, tempfile, threading, time, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda export=True: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_test as ft   # noqa: E402
+run_folder_tmp()   # the logs live in a device run folder, as the app run's do: they are opened beneath it
 
 XC = ("Test Suite 'Selected tests' started at 2026-11-10 10:00:00.000.\n"
       "Test Case '-[A.B testOne]' started.\nTest Case '-[A.B testOne]' passed (0.010 seconds).\n"

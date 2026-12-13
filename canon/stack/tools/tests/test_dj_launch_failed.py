@@ -17,6 +17,9 @@ sys.path.insert(0, str(HERE))
 import frostline_errors as ERR   # noqa: E402
 import frostline_runs as FRU   # noqa: E402
 import session_store_fake as SSF   # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 SSF.install()   # the run copy of a session record is the core's: a fake of its _session verb answers
 

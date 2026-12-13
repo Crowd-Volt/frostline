@@ -28,7 +28,10 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_record as REC  # noqa: E402
 from _recording import completed  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
 from test_record import FakeCompositor  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 def args(*argv):

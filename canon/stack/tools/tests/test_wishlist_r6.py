@@ -17,7 +17,10 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 import frostline_runs as R  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
 from frostline_commands import status as STATUS_STEP  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class UpApp(unittest.TestCase):

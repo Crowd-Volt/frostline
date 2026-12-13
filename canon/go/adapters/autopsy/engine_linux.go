@@ -223,7 +223,8 @@ func ownController(state string, recorded *domain.Obj) (string, bool) {
 	return state + "/controller-runs/app-h85-I-" + strings.TrimPrefix(unit, "ios-linux-app-h85-I-"), true
 }
 
-// openController opens a controller folder the launch record names: only if it is its own real path.
+// openController opens a controller folder the launch record names: only if it is its own real path, a folder of this user's that
+// nobody else can write, in a controller-runs folder of this user's that is 0700 (frostline_launch._open_controller's rule).
 func openController(path string) (domain.Folder, domain.ControllerStep) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -232,11 +233,20 @@ func openController(path string) (domain.Folder, domain.ControllerStep) {
 	if resolved != path {
 		return nil, domain.ControllerSkip
 	}
+	if !ownFolder(filepath.Dir(path), 0o7777, 0o700) || !ownFolder(path, 0o022, 0) {
+		return nil, domain.ControllerStop
+	}
 	f, rerr := OpenFolder("controller", path)
 	if rerr != nil {
 		return nil, domain.ControllerStop
 	}
 	return f, domain.ControllerFound
+}
+
+// ownFolder says whether path is a folder (no link) this user owns whose mode bits under mask are want.
+func ownFolder(path string, mask, want uint32) bool {
+	var st unix.Stat_t
+	return unix.Lstat(path, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR && int(st.Uid) == os.Getuid() && st.Mode&mask == want
 }
 
 var (

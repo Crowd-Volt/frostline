@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,5 +197,100 @@ func TestControllerComesFromTheSessionsOwnUnit(t *testing.T) {
 				t.Fatalf("the session's own controller was not read: %.600s", got)
 			}
 		})
+	}
+}
+
+// A file below a root that another user owns is not read, as the guest door refuses one: in the session's own controller folder and
+// in its frames; the session's other files still are. Making a file of another owner needs root, so the case is skipped without
+// passwordless sudo.
+func TestAFileOfAnotherOwnerIsNotRead(t *testing.T) {
+	if exec.CommandContext(t.Context(), "sudo", "-n", "true").Run() != nil {
+		t.Skip("needs passwordless sudo to give a file another owner")
+	}
+	for _, c := range []struct{ name, foreign, want string }{
+		{"controller", "controller", ownEvidence},
+		{"frames", "frames", "owncontroller4731"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newEvidenceLayout(t)
+			own := filepath.Join(l.state, "controller-runs", "app-h85-I-20261210T120000Z-00a1b1")
+			writeEvidence(t, filepath.Join(own, "app.stderr"), "syscall 1011 ENOSYS owncontroller4731\n")
+			writeEvidence(t, filepath.Join(l.own, "frames", "lsd.stderr"), "syscall 1014 ENOSYS ownframes4734\n")
+			writeEvidence(t, filepath.Join(l.run, "run", "launch.stdout"), `{"installed": true, "controller": "`+own+`"}`+"\n")
+			path, never := filepath.Join(own, "app.stderr"), "owncontroller4731"
+			if c.foreign == "frames" {
+				path, never = filepath.Join(l.own, "frames", "lsd.stderr"), "ownframes4734"
+			}
+			if err := os.Chmod(path, 0o644); err != nil { //nolint:gosec // readable by this user once it is another's
+				t.Fatal(err)
+			}
+			if out, err := exec.CommandContext(t.Context(), "sudo", "-n", "chown", "65534", path).CombinedOutput(); err != nil { //nolint:gosec // the test's own file
+				t.Fatalf("chown %s: %v %s", path, err, out)
+			}
+			got := analyzeSession(t, &l, l.state, map[string]string{
+				"unit": "ios-linux-app-h85-I-20261210T120000Z-00a1b1", "frames": filepath.Join(l.own, "frames"),
+			})
+			if strings.Contains(got, never) {
+				t.Fatalf("read a file of another owner: %.600s", got)
+			}
+			if !strings.Contains(got, c.want) {
+				t.Fatalf("the session's own file was not read (%s): %.600s", c.want, got)
+			}
+		})
+	}
+}
+
+// The controller folder is read only when it is this user's and nobody else can write it, in a controller-runs folder of this
+// user's that is 0700, as the core's own reader requires. The other-owner case needs passwordless sudo and is skipped without it.
+func TestControllerFolderMustBeOwnAndPrivate(t *testing.T) {
+	sudo := exec.CommandContext(t.Context(), "sudo", "-n", "true").Run() == nil
+	for _, c := range []struct {
+		set  func(t *testing.T, runs, ctl string)
+		name string
+		read bool
+		root bool
+	}{
+		{func(*testing.T, string, string) {}, "own", true, false},
+		{func(t *testing.T, runs, _ string) { chmod(t, runs, 0o750) }, "runs-not-private", false, false},
+		{func(t *testing.T, _, ctl string) { chmod(t, ctl, 0o770) }, "controller-group-writable", false, false},
+		{func(t *testing.T, _, ctl string) {
+			chmod(t, ctl, 0o755)
+			sudoChown(t, ctl, "65534") // the folder and its files: another user's folder, consistent inside
+			t.Cleanup(func() { sudoChown(t, ctl, strconv.Itoa(os.Getuid())) })
+		}, "controller-of-another-owner", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.root && !sudo {
+				t.Skip("needs passwordless sudo to give a folder another owner")
+			}
+			l := newEvidenceLayout(t)
+			runs := filepath.Join(l.state, "controller-runs")
+			ctl := filepath.Join(runs, "app-h85-I-20261210T120000Z-00a1b1")
+			writeEvidence(t, filepath.Join(ctl, "app.stderr"), "syscall 1011 ENOSYS owncontroller4731\n")
+			writeEvidence(t, filepath.Join(l.run, "run", "launch.stdout"), `{"installed": true, "controller": "`+ctl+`"}`+"\n")
+			chmod(t, filepath.Join(ctl, "app.stderr"), 0o644)
+			chmod(t, runs, 0o700)
+			chmod(t, ctl, 0o700)
+			c.set(t, runs, ctl)
+			got := analyzeSession(t, &l, l.state, map[string]string{"unit": "ios-linux-app-h85-I-20261210T120000Z-00a1b1"})
+			if read := strings.Contains(got, "owncontroller4731"); read != c.read {
+				t.Fatalf("controller read = %v, want %v: %.600s", read, c.read, got)
+			}
+		})
+	}
+}
+
+func chmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sudoChown gives path, and everything below it, the owner uid.
+func sudoChown(t *testing.T, path, uid string) {
+	t.Helper()
+	if out, err := exec.CommandContext(context.Background(), "sudo", "-n", "chown", "-R", uid, path).CombinedOutput(); err != nil { //nolint:gosec // the test's own folder
+		t.Fatalf("chown %s: %v %s", path, err, out)
 	}
 }

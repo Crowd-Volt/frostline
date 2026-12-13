@@ -83,21 +83,17 @@ def _open_guest(path, anchor, directory=False):
     """(fd, None) for an acceptable guest file (or folder), (None, None) when it is missing, (None, why) when refused"""
     import frostline_openat as FOA
     p = os.path.normpath(str(path))
-    base = _anchor_of(p, anchor)
+    if not (base := _anchor_of(p, anchor)):   # no folder of the host's to open it beneath: a swapped parent would be followed
+        return None, _refused(p, 'outside the state root and every run folder')
     parent, name = os.path.split(p)
-    try:
-        if base:   # every folder below the anchor without a link (openat2 RESOLVE_BENEATH|NO_SYMLINKS, else one O_NOFOLLOW each)
-            afd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
-            try:
-                dfd = FOA.open_beneath(afd, os.path.relpath(parent, base), os.O_PATH | os.O_DIRECTORY)
-            finally:
-                os.close(afd)
-        else:
-            dfd = os.open(parent or '.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:   # every folder below the anchor without a link (openat2 RESOLVE_BENEATH|NO_SYMLINKS, else one O_NOFOLLOW each)
+        afd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            dfd = FOA.open_beneath(afd, os.path.relpath(parent, base), os.O_PATH | os.O_DIRECTORY)
+        finally:
+            os.close(afd)
         try:
             uid = os.fstat(dfd).st_uid
-            if base is None and uid != os.geteuid():   # unanchored: a folder of ours only (frames -> /etc read hostname)
-                return None, _refused(p, 'in a folder owned by uid %d' % uid)
             fd = FOA.open_beneath(dfd, name, os.O_RDONLY | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
         finally:
             os.close(dfd)
@@ -152,7 +148,7 @@ def open_guest_file(path, *, anchor=None):
     None. Like the Go core's adapters/guest, through frostline_openat.open_beneath: below the anchor (the state root unless
     given; its own path may hold links) no component may be a link, so neither the file nor a parent folder the guest
     swapped (run/p/frames) is followed; O_NONBLOCK so a FIFO never blocks; then fstat on that fd: a regular file with one
-    link, owned by its folder's owner. Outside the anchor only the last component is checked. The caller pread/close it."""
+    link, owned by its folder's owner. A path below no anchor is refused. The caller pread/close it."""
     return _open_guest(path, anchor)[0]
 
 

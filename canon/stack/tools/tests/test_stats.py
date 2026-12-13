@@ -21,6 +21,9 @@ sys.dont_write_bytecode = True
 import frostline_cliux as CU  # noqa: E402
 import frostline_core as F  # noqa: E402
 import frostline_stats as ST  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 # the line FLIndiumMetal.mm writes (runtime/indium-metal, fl_stats_main), with the log prefix of an app's stderr
 LINE = ('2026-11-17 23:10:01.123 Game[77:1a] FLIndiumMetal: framestats mode=linear frames=%d interval_ms p50=%.1f p90=%.1f mean=%.1f '

@@ -387,20 +387,29 @@ def _symlink(prefix: Path | str, target: str, path: Path | str) -> None:
 
 def _lock_open(prefix: Path | str, path: Path | str, op: int = 0) -> int:
     """a lock file under the prefix's .frostline-exec, made when missing (the folder too), held with OP when given; a link,
-    FIFO or folder the device left at the name is refused"""
+    FIFO, folder, hard link or file of another owner the device left at the name is refused. A name the device swaps while
+    the lock is taken is opened again (a lock on a file no longer at the name excludes nobody)."""
     with _in(prefix, Path(path).parent) as (d, name), contextlib.suppress(FileExistsError):
         os.mkdir(name, 0o700, dir_fd=d)
-    with _in(prefix, path) as (d, name):
-        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=d)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, 'not a regular file', str(path))
-        if op:
-            _flock(fd, op, path)
-    except BaseException:
+    for _ in range(3):
+        with _in(prefix, path) as (d, name):
+            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=d)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.fstat(d).st_uid:
+                    raise OSError(errno.EINVAL, 'not a regular file of the folder\'s owner with one link', str(path))
+                if not op:
+                    return fd
+                _flock(fd, op, path)
+                with contextlib.suppress(FileNotFoundError):
+                    now = os.stat(name, dir_fd=d, follow_symlinks=False)
+                    if (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino):
+                        return fd
+            except BaseException:
+                os.close(fd)
+                raise
         os.close(fd)
-        raise
-    return fd
+    raise ExecError(EXIT_EXEC, f'{path}: replaced while it was locked; try again')
 
 
 LOCK_WAIT_S = 10.0   # every hold is a few file operations under the maps mutex
@@ -449,6 +458,19 @@ def _enter_all(owner: 'Maps | SamePaths', what: str, enter: Callable[[], None]) 
             raise _refused(what, error) from None
         raise
     return owner
+
+
+def _exit_mutex(owner: 'Maps | SamePaths') -> int | None:
+    """the maps mutex for OWNER's exit, or None when it cannot be had: then OWNER's locks are let go with a warning, the tool's
+    result stands, and a later exec takes the links away (the sweep, or a run with the same folder)"""
+    try:
+        return owner._mutex()
+    except (OSError, ExecError) as error:
+        for held in owner.held:
+            os.close(held[0])
+        say(f'left {len(owner.held)} link(s) in the device for a later exec to remove: {error}', 'exec')
+        owner.held = []
+        return None
 
 
 class Maps:
@@ -527,9 +549,8 @@ class Maps:
             os.close(m)
 
     def __exit__(self, *exc):
-        if not self.held:
+        if not self.held or (m := _exit_mutex(self)) is None:
             return False
-        m = self._mutex()
         try:
             for lk, link in self.held:
                 try:
@@ -652,9 +673,8 @@ class SamePaths:
         _flock(lk, fcntl.LOCK_SH, self.lockdir / (key + '.lock'))
 
     def __exit__(self, *exc):
-        if not self.held:
+        if not self.held or (m := _exit_mutex(self)) is None:
             return False
-        m = self._mutex()
         try:
             for lk, link, key in self.held:
                 try:
@@ -725,9 +745,9 @@ def _guest_program(prog: str, prefix: str | os.PathLike[str], path: str) -> bool
     return os.path.lexists(path)
 
 
-def resolve_program(prog, maps, prefix, env, same=None):
+def resolve_program(prog, maps, prefix, env, same=None, *, host: Iterable[str | os.PathLike[str]]):
     """PROGRAM as a host path for mldr: a mapped guest path, a runtime path (/usr/..., /System/...), a file of the device
-    prefix or a host file"""
+    prefix or a host file. HOST: the state root and the kit, whose paths are host locations never looked up in the prefix"""
     validate_program_path(prog)
     cands, guest = [], None
     if prog.startswith('/'):
@@ -738,7 +758,11 @@ def resolve_program(prog, maps, prefix, env, same=None):
             root = env.get('DYLD_ROOT_PATH', '')
             if root.startswith(SYSTEM_ROOT + '/'):
                 cands.append(root[len(SYSTEM_ROOT):] + prog)
-            if not os.path.lexists(prog):   # the guest writes the prefix: its copy never stands in for a host file PROGRAM names
+            # the guest writes the prefix: its copy never stands in for a host file PROGRAM names, nor for a path of the state
+            # root or the kit (a host location, also when its file is missing)
+            at_host = any(p.startswith(r.rstrip('/') + '/') for p in (prog, os.path.realpath(prog))
+                          for h in host for r in (os.path.normpath(h), os.path.realpath(h)))
+            if not at_host and not os.path.lexists(prog):
                 cands.append(guest := str(Path(prefix)) + prog)
             cands.append(prog)
     else:
@@ -923,7 +947,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     with maps, same:
         if getattr(maps, 'swept', None):
             rep['swept'] = maps.swept
-        host_prog = resolve_program(a.program, maps, prefix, env, same)
+        host_prog = resolve_program(a.program, maps, prefix, env, same, host=(fl.R, Path(__file__).resolve().parents[2]))
         runtime_root = env.get('DYLD_ROOT_PATH', '')
         if runtime_root.startswith(SYSTEM_ROOT + '/'):
             runtime_root = runtime_root[len(SYSTEM_ROOT):]

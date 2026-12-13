@@ -68,16 +68,16 @@ class DisplayPolicyHeld(unittest.TestCase):
         pid_file = self.dir / 'client-pid.txt'
         pid_file.write_text('%d\n' % app)
         deadline = time.monotonic() + 5
-        while not GP.app_below(pid_file, leader.pid) and time.monotonic() < deadline:
+        while not GP.app_below(self.dir, pid_file, leader.pid) and time.monotonic() < deadline:
             time.sleep(0.02)
         return leader, pid_file
 
     def test_kept_and_held_passes(self):
         leader, pid_file = self.generation('hold')
-        self.assertTrue(GP.app_below(pid_file, leader.pid))
+        self.assertTrue(GP.app_below(self.dir, pid_file, leader.pid))
         with self.log.open('ab') as f:
             f.write(b'linux-display guest-policy retained fd=%d mono_us=1\n' % self.fd)
-        got = GP.display_policy_held(self.log, self.offset, leader.pid)
+        got = GP.display_policy_held(self.dir, self.log, self.offset, leader.pid)
         self.assertTrue(got['ok'], got)
         self.assertEqual(got['holder'], int(GP.children(leader.pid)[0]))
 
@@ -88,7 +88,7 @@ class DisplayPolicyHeld(unittest.TestCase):
         with self.log.open('ab') as f:
             f.write(b'linux-display guest-policy retained fd=%d\n' % self.guest_fd)
         for depth in (0, 1):
-            got = GP.display_policy_held(self.log, self.offset, leader.pid, depth)
+            got = GP.display_policy_held(self.dir, self.log, self.offset, leader.pid, depth)
             self.assertEqual((got['ok'], got['holder']), (False, None), (depth, got))
 
     def test_the_line_must_name_the_held_descriptor(self):
@@ -96,7 +96,7 @@ class DisplayPolicyHeld(unittest.TestCase):
         leader, _ = self.generation('hold')
         with self.log.open('ab') as f:
             f.write(b'linux-display guest-policy retained fd=%d\n' % (self.fd + 7))
-        got = GP.display_policy_held(self.log, self.offset, leader.pid)
+        got = GP.display_policy_held(self.dir, self.log, self.offset, leader.pid)
         self.assertFalse(got['ok'], got)
         self.assertIn('at the logged descriptor', got['why'])
 
@@ -105,12 +105,12 @@ class DisplayPolicyHeld(unittest.TestCase):
         leader, _ = self.generation('hold')
         with self.log.open('ab') as f:
             f.write(b'linux-display guest-policy retained fd=%d\n' % self.fd)
-        self.assertFalse(GP.display_policy_held(self.log, self.offset, leader.pid, 0)['ok'])
+        self.assertFalse(GP.display_policy_held(self.dir, self.log, self.offset, leader.pid, 0)['ok'])
 
     def test_lost_keys_fail_the_launch(self):
         # both keys lost on the way: DisplayHost neither logs nor holds a ruleset (the legacy unconfined clone)
         leader, _ = self.generation('none')
-        got = GP.display_policy_held(self.log, self.offset, leader.pid)
+        got = GP.display_policy_held(self.dir, self.log, self.offset, leader.pid)
         self.assertEqual((got['ok'], got['logged'], got['holder']), (False, False, None))
         self.assertIn('did not log', got['why'])
 
@@ -119,7 +119,7 @@ class DisplayPolicyHeld(unittest.TestCase):
         leader, _ = self.generation('none')
         with self.log.open('ab') as f:
             f.write(b'linux-display guest-policy retained fd=9\n')
-        got = GP.display_policy_held(self.log, self.offset, leader.pid)
+        got = GP.display_policy_held(self.dir, self.log, self.offset, leader.pid)
         self.assertFalse(got['ok'])
         self.assertIn('does not hold a Landlock ruleset', got['why'])
 
@@ -127,7 +127,7 @@ class DisplayPolicyHeld(unittest.TestCase):
         leader, _ = self.generation('hold')
         log = self.dir / 'old.log'
         log.write_bytes(b'linux-display guest-policy retained fd=9\nfrostline-relaunch generation=2\n')
-        got = GP.display_policy_held(log, log.stat().st_size, leader.pid)
+        got = GP.display_policy_held(self.dir, log, log.stat().st_size, leader.pid)
         self.assertEqual((got['ok'], got['logged']), (False, False))
 
     def test_a_pid_file_naming_another_process_is_not_the_app(self):
@@ -135,9 +135,9 @@ class DisplayPolicyHeld(unittest.TestCase):
         other = subprocess.Popen(['sleep', '30'])
         self.addCleanup(lambda: (other.kill(), other.wait()))
         pid_file.write_text('%d\n' % other.pid)
-        self.assertFalse(GP.app_below(pid_file, leader.pid))
+        self.assertFalse(GP.app_below(self.dir, pid_file, leader.pid))
         pid_file.write_text('not a pid\n')
-        self.assertFalse(GP.app_below(pid_file, leader.pid))
+        self.assertFalse(GP.app_below(self.dir, pid_file, leader.pid))
 
 
 if __name__ == '__main__':

@@ -14,6 +14,9 @@ os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='app-cpus-'))
 sys.argv = ['frostline']
 import frostline_core as F
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class AppCpusStated(unittest.TestCase):

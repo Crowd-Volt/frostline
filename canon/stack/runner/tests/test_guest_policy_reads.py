@@ -101,10 +101,16 @@ class GuestPolicyReads(unittest.TestCase):
             f.truncate(SPARSE)
 
     def below(self) -> tuple[bool, Any]:
-        return finishes(lambda: GP.app_below(self.receipt, self.leader.pid))
+        return finishes(
+            lambda: GP.app_below(self.run_dir, self.receipt, self.leader.pid)
+        )
 
     def held(self) -> tuple[bool, Any]:
-        return finishes(lambda: GP.display_policy_held(self.log, 0, self.leader.pid, 0))
+        return finishes(
+            lambda: GP.display_policy_held(
+                self.run_dir, self.log, 0, self.leader.pid, 0
+            )
+        )
 
     def test_a_receipt_linked_to_a_host_file_is_not_read(self) -> None:
         os.symlink(self.canary("pid", b"%d\n" % self.app), self.receipt)
@@ -131,6 +137,21 @@ class GuestPolicyReads(unittest.TestCase):
         os.symlink(other, self.frames)
         self.assertEqual(self.below(), (True, False))
 
+    def test_a_swapped_frames_folder_is_not_followed(self) -> None:
+        other = self.host / "frames"
+        other.mkdir()
+        (other / "client-pid.txt").write_bytes(b"%d\n" % self.app)
+        os.rmdir(self.frames)
+        os.symlink(other, self.frames)
+        self.assertEqual(self.below(), (True, False))
+
+    def test_a_receipt_outside_the_write_root_is_not_read(self) -> None:
+        receipt = self.canary("client-pid.txt", b"%d\n" % self.app)
+        self.assertEqual(
+            finishes(lambda: GP.app_below(self.run_dir, receipt, self.leader.pid)),
+            (True, False),
+        )
+
     def test_a_plain_receipt_names_the_app(self) -> None:
         self.receipt.write_bytes(b"%d\n" % self.app)
         self.assertEqual(self.below(), (True, True))
@@ -154,6 +175,15 @@ class GuestPolicyReads(unittest.TestCase):
         self.assertTrue(out["logged"])
         self.assertLess(used, 32 << 20)  # the 16 MiB cap, never the 64 MiB file
 
+    def test_a_descriptor_past_nine_digits_is_not_logged(self) -> None:
+        self.log.write_bytes(
+            b"linux-display guest-policy retained fd=" + b"7" * 5000 + b"\n"
+        )
+        done, out = self.held()
+        self.assertTrue(done)
+        self.assertIsInstance(out, dict, out)
+        self.assertFalse(out["logged"])
+
     def test_a_plain_log_names_the_descriptor(self) -> None:
         self.log.write_bytes(b"frostline-relaunch generation=2\n" + RETAINED % 3)
         done, out = self.held()
@@ -161,7 +191,7 @@ class GuestPolicyReads(unittest.TestCase):
         self.assertTrue(out["logged"])
         self.assertFalse(
             GP.display_policy_held(
-                self.log, self.log.stat().st_size, self.leader.pid, 0
+                self.run_dir, self.log, self.log.stat().st_size, self.leader.pid, 0
             )["logged"]
         )
 

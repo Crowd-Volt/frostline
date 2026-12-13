@@ -15,6 +15,9 @@ from _scratch import scratch_dir  # noqa: E402
 
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="ctx-id-"))
 import frostline_core as F  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 SNAP = {
     "event": "owned-portrait-frame-refused",

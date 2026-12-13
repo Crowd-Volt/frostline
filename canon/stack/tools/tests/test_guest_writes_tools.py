@@ -10,15 +10,17 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
+import tracemalloc
 import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from _scratch import scratch_dir
+from _scratch import GIVE_AWAY_SKIP, can_give_away, give_away, scratch_dir
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -593,6 +595,124 @@ class NativeTake(GuestRoot):
         self.assertEqual((got["count"], got["bytes"]), (1, 5000))
         self.assertTrue(got["folders"][0]["removed"])
         self.assertFalse(orphan.exists())
+
+
+CUT_DURING_CONVERT = r"""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+os.environ["FROSTLINE_FFMPEG"] = "/nonexistent"  # the PNG route, which read the raw file mapped
+import frostline_record as REC
+take, out = Path(sys.argv[2]), Path(sys.argv[3])
+rec = REC.NativeRecorder(take.parent, take, out, 0.25)
+rec.started_ns, rec.ended_ns = 1_000_000_000, 1_250_000_000
+rec.first_note, rec.motion_wait_ms = "fixture", None
+encode = REC.png
+def cut_then_encode(data, w, h):
+    os.truncate(take / REC.NATIVE_RAW, 0)  # the guest cuts the raw file while the take converts
+    return encode(data, w, h)
+REC.png = cut_then_encode
+rec.convert()
+print(len(list((out / "frames").glob("*.png"))))
+"""
+
+
+class NativeTakeReads(GuestRoot):
+    """the native take's index and raw file are read as guest files: one link, the folder's owner, bounded, never mapped"""
+
+    W = H = 64
+
+    def take(self, frames: int = 4) -> "REC.TakeDir":
+        td = REC.TakeDir(self.rundir / "native-rec-1-2", create=True)
+        frame = self.W * self.H * 4
+        (td.path / REC.NATIVE_RAW).write_bytes(
+            b"".join(bytes([i]) * frame for i in range(frames))
+        )
+        (td.path / REC.NATIVE_IDX).write_text(
+            f"native-rec v1 w={self.W} h={self.H} scale=3\n"
+            + "".join(
+                f"{i + 8} {1_000_000_000 + i * 10_000_000} 0.0 0.4 0.3 1\n"
+                for i in range(frames)
+            )
+        )
+        return td
+
+    def recorder(self, out: Path) -> "REC.NativeRecorder":
+        rec = REC.NativeRecorder(self.frames, self.rundir / "native-rec-1-2", out, 0.25)
+        rec.started_ns, rec.ended_ns = 1_000_000_000, 1_250_000_000
+        rec.first_note, rec.motion_wait_ms = "fixture", None
+        return rec
+
+    def test_a_hard_linked_index_is_refused(self) -> None:
+        td = self.take()
+        os.unlink(td.path / REC.NATIVE_IDX)
+        elsewhere = self.rundir / "index"
+        elsewhere.write_bytes(b"native-rec v1 w=1 h=1 scale=1\n")
+        os.link(elsewhere, td.path / REC.NATIVE_IDX)
+        with self.assertRaisesRegex(OSError, "hard-linked"):
+            td.open(REC.NATIVE_IDX)
+
+    @unittest.skipUnless(can_give_away(), GIVE_AWAY_SKIP)
+    def test_an_index_of_another_owner_is_refused(self) -> None:
+        td = self.take()
+        give_away(td.path / REC.NATIVE_IDX)
+        with self.assertRaisesRegex(OSError, "owned by uid"):
+            td.open(REC.NATIVE_IDX)
+
+    def test_a_sparse_index_is_read_no_further_than_its_cap(self) -> None:
+        td = self.take()
+        os.truncate(td.path / REC.NATIVE_IDX, 256 << 20)
+        out = self.home / "out"
+        out.mkdir()
+        tracemalloc.start()
+        try:
+            summ = self.recorder(out).convert()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(summ["changed_frames"], 4)
+        self.assertLess(peak, 128 << 20)
+
+    def test_an_index_naming_an_oversized_frame_is_refused(self) -> None:
+        td = self.take()
+        w, h = 4097, 4096  # just past the 64 MiB frame bound
+        (td.path / REC.NATIVE_IDX).write_text(
+            f"native-rec v1 w={w} h={h} scale=3\n1 1000000000 0.0 0.4 0.3 1\n"
+        )
+        os.truncate(td.path / REC.NATIVE_RAW, w * h * 4)
+        out = self.home / "out"
+        out.mkdir()
+        tracemalloc.start()
+        try:
+            with (
+                mock.patch.dict(os.environ, {"FROSTLINE_FFMPEG": "/nonexistent"}),
+                self.assertRaises(REC.NativeUnsupported),
+            ):
+                self.recorder(out).convert()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 16 << 20)
+
+    def test_a_raw_file_cut_during_the_convert_does_not_kill_it(self) -> None:
+        td = self.take()
+        out = self.home / "out"
+        out.mkdir()
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                CUT_DURING_CONVERT,
+                str(HERE.parent),
+                str(td.path),
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr[-400:])
+        self.assertEqual(child.stdout.strip(), "1")  # the frame read before the cut
 
 
 class DemandPage(GuestRoot):

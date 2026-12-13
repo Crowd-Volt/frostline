@@ -19,7 +19,10 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-ready-hold-"))
 import frostline_core as core  # noqa: E402
 import frostline_markers as markers  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
 from frostline_commands import lifecycle, up_effects  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class DeferredReady(unittest.TestCase):

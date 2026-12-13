@@ -13,7 +13,10 @@ from unittest.mock import patch
 
 import frostline_record as R
 from _recording import completed  # noqa: E402
+from _scratch import run_folder_tmp
 from test_flow_maestro import F
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class Identity(unittest.TestCase):
@@ -246,15 +249,10 @@ while time.monotonic()<end:
                 core_record_words=[],
             )
             state = {"id": "original", "run": str(root / "run"), "frames": str(frames)}
-            code = """import sys,json,time
+            code = """import sys,json
 from types import SimpleNamespace
 sys.path.insert(0,sys.argv[1])
-import frostline_core as F,frostline_record as R
-mapping=R.mmap.mmap
-def delayed_mapping(*a,**kw):
- time.sleep(.15)
- return mapping(*a,**kw)
-R.mmap.mmap=delayed_mapping
+import frostline_core as F
 F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.argv[3]))
 """
             popen = subprocess.Popen

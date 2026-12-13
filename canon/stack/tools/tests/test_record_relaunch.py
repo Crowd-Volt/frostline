@@ -12,7 +12,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_record as REC  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
 from test_record import FakeCompositor  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class RelaunchTest(unittest.TestCase):

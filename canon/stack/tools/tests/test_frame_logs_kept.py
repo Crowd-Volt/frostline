@@ -21,6 +21,9 @@ TOOLS = Path(__file__).resolve().parents[1]
 SOURCE = TOOLS / 'frostline_core.py'
 sys.path.insert(0, str(TOOLS))
 import frostline_framelogs as FL  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 DROP = 'notifyd: knote_copyout failed filter=-8 errno=0\n'
 

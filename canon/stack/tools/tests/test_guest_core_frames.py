@@ -396,7 +396,10 @@ class ExecProgram(GuestFrames):
         mapped: dict[str, str] | None = None,
     ) -> tuple[bool, Any]:
         maps = SimpleNamespace(host_of=lambda p: (mapped or {}).get(p))
-        return finishes(lambda: FE.resolve_program(prog, maps, self.prefix, env or {}))
+        host = (STATE, self.root / "kit")
+        return finishes(
+            lambda: FE.resolve_program(prog, maps, self.prefix, env or {}, host=host)
+        )
 
     def program(self, path: Path, tag: bytes) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -407,6 +410,20 @@ class ExecProgram(GuestFrames):
         host = self.program(self.host / "Agents/xctest", b"HOSTPROG")
         self.program(Path(str(self.prefix) + str(host)), b"GUESTOWN")
         self.assertEqual(self.resolve(str(host)), (True, str(host)))
+
+    def test_a_missing_state_or_kit_program_is_not_looked_up_in_the_prefix(
+        self,
+    ) -> None:
+        for host in (
+            STATE / "resources/Developer/Library/Xcode/Agents/xctest",
+            self.root / "kit/libexec/tool",
+        ):
+            with self.subTest(host=str(host)):
+                self.program(Path(str(self.prefix) + str(host)), b"GUESTOWN")
+                done, result = self.resolve(str(host))
+                self.assertTrue(done)
+                self.assertIsInstance(result, FE.ExecError)
+                self.assertEqual(result.code, FE.EXIT_NOT_FOUND)
 
     def test_a_link_at_the_prefix_copy_is_refused(self) -> None:
         target = self.program(self.host / "other/tool", b"OUTSIDE!")

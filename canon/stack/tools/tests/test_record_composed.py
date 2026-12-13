@@ -7,6 +7,9 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_record as R
+from _scratch import run_folder_tmp
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 class Composed(unittest.TestCase):
     def test_extension_compatibility_and_odd_sequence(self):

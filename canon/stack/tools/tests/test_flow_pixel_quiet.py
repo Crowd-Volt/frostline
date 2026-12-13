@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from _scratch import scratch_dir
+from _scratch import run_folder_tmp, scratch_dir
 
+run_folder_tmp()   # fixtures in a device run folder: its frames files are opened beneath it, as in production
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='quiet-test-'))

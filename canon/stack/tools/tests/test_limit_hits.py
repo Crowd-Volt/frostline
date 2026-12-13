@@ -11,6 +11,9 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_runs as FRU   # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 def line(name, n=1, pid=41, proc='SampleApp', value=7, limit=6, action='dropped', lane='lab3', real='unbounded', t_us=1000):

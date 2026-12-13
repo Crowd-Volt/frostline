@@ -9,6 +9,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _scratch import run_folder_tmp
+
+run_folder_tmp()   # fixtures in a device run folder: the motion export is opened beneath it, as in production
 _kit = tempfile.TemporaryDirectory()   # frostline.py resolves a kit at import (as test_public_help does)
 os.environ.setdefault('FROSTLINE_HOME', _kit.name)
 os.environ.setdefault('FROSTLINE_STATE', _kit.name)

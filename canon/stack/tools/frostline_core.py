@@ -8542,6 +8542,9 @@ def system_alert(s):
 
 
 HOSTED_TREE_TIMEOUT_S = 4.0
+# hosted processes asked per tree read: all at once, so the read costs one reply timeout at most (a view service or two shows
+# at a time; the device can announce as many as it likes)
+HOSTED_TREE_MAX = 8
 
 
 def hosted_cmd(s, pid, verb, argument='', timeout=HOSTED_TREE_TIMEOUT_S, *, deadline: float | None = None):
@@ -8585,17 +8588,17 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
     for rd in sorted(frames(s).glob('frostline-hosted-*.ready')):
         try:
             pid = int(rd.name[len('frostline-hosted-'):-len('.ready')])
-            if only_pid is not None and pid != only_pid:
-                continue
-            os.kill(pid, 0)
-        except (ValueError, ProcessLookupError):
+        except ValueError:
             continue
-        except PermissionError:
-            pass
+        # the device writes the announcement: only a process the kernel places in this session's launch is asked
+        if (only_pid is not None and pid != only_pid) or not FRU.below_session(s, pid):
+            continue
         if not (raw := FRU.read_guest_file(rd, 4096)):   # its text is the process's path; refused or empty: skipped
             continue
         proc = Path(raw.decode('utf-8', 'replace').strip()).name or 'pid-%d' % pid
         jobs.append((pid, proc))
+        if len(jobs) == HOSTED_TREE_MAX:
+            break
     # lab 2 C99: every hosted process is asked at once (the read costs the slowest one, not the sum of all)
     arg = ('all' if all_nodes else '') + extra
     def read(job: tuple[int, str]) -> dict[str, Any] | None:
@@ -8604,7 +8607,7 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
 
     if len(jobs) > 1:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as ex:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
             answers = list(ex.map(read, jobs))
     else:
         answers = [read(job) for job in jobs]

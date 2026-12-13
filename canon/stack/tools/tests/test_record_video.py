@@ -19,6 +19,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.dont_write_bytecode = True
 import frostline_record as REC  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: the audio capture is opened beneath it, as in production
 
 W, H = 64, 48
 NO_FFMPEG = "no ffmpeg/ffprobe for the take's MP4"

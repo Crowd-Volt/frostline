@@ -1,6 +1,5 @@
 """canon4.25 goal 1: app data saved at the end of a launch (tools/appdata.py) and restored over the next launch's seed
 (the runner's app_data_restore, loaded from the provider's run.py source or the generated stack/runner/run.py)."""
-from _scratch import scratch_dir
 import ast
 import contextlib
 import errno
@@ -16,13 +15,18 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import appdata  # noqa: E402
 from _names import RUNNER_PY
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 def _runner_restore():

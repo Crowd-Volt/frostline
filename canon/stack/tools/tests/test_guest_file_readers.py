@@ -25,6 +25,9 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
 import frostline_runs as FRU  # noqa: E402
+from _scratch import SYSTEM_TMP, run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 def finishes(fn: Callable[[], Any], timeout: float = 3.0) -> tuple[bool, Any]:
@@ -1223,6 +1226,45 @@ class UnanchoredForeignFolder(unittest.TestCase):
             p for p in (Path("/etc/hostname"), Path("/etc/passwd")) if p.is_file()
         )
         self.assertEqual(FRU.read_guest_file(target, 64), b"")
+
+
+class NoAnchor(unittest.TestCase):
+    """a guest path below neither the state root nor a run folder has no host folder to be opened beneath: refused"""
+
+    def setUp(self) -> None:
+        self.d = Path(tempfile.mkdtemp(prefix="fl-noanchor-", dir=SYSTEM_TMP))
+        self.addCleanup(_rmtree, self.d)
+        saved = os.environ.pop("FROSTLINE_STATE", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "FROSTLINE_STATE", saved)
+        self.host = self.d / "hostdir"
+        self.host.mkdir()
+        (self.host / "client-pid.txt").write_text(SECRET + "\n")
+        self.prefix = self.d / "somewhere" / "p"
+        self.prefix.mkdir(parents=True)
+
+    def test_a_swapped_parent_folder_is_not_followed(self) -> None:
+        os.symlink(self.host, self.prefix / "frames")
+        path = self.prefix / "frames" / "client-pid.txt"
+        self.assertEqual(FRU.read_guest_file(path, 64), b"")
+        self.assertIsNone(FRU.open_guest_file(path))
+        self.assertIsNone(FRU.open_guest_dir(self.prefix / "frames"))
+
+    def test_a_plain_file_is_refused_with_its_reason(self) -> None:
+        (self.prefix / "frames").mkdir()
+        path = self.prefix / "frames" / "client-pid.txt"
+        path.write_text("77\n")
+        self.assertEqual(FRU.read_guest_file(path, 64), b"")
+        self.assertEqual(
+            FRU.guest_file_refusal(path), "outside the state root and every run folder"
+        )
+
+    def test_the_state_root_anchors_the_same_file(self) -> None:
+        (self.prefix / "frames").mkdir()
+        path = self.prefix / "frames" / "client-pid.txt"
+        path.write_text("77\n")
+        with mock.patch.dict(os.environ, {"FROSTLINE_STATE": str(self.d)}):
+            self.assertEqual(FRU.read_guest_file(path, 64), b"77\n")
 
 
 class RefusalLineName(_GuestRun):

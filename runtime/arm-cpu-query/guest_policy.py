@@ -144,25 +144,33 @@ def sweep_bootstrap_dirs(root, grace_s=60, now=None):
 LOG_MAX = 16 << 20   # the generation's stderr from its start: DisplayHost logs the retained line before any guest runs
 
 
-def guest_bytes(path: str | Path, limit: int, start: int = 0) -> bytes:
-    """at most LIMIT bytes from START of a file the device can replace, opened as the tools' guest-file reader opens one (the
-    runner cannot import them): no link, a FIFO never blocks, a regular file of ours with one link, never past its size at
-    open; b'' otherwise. Through a swapped folder above it comes only a PID or descriptor number, which the kernel checks."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
+def guest_bytes(anchor: str | Path, path: str | Path, limit: int, start: int = 0) -> bytes:
+    """at most LIMIT bytes from START of PATH, a file below the device write root ANCHOR that the device can replace, opened
+    as the tools' guest-file reader opens one (the runner cannot import them): no link at any component below ANCHOR, a FIFO
+    never blocks, a regular file of ours with one link, never past its size at open; b'' otherwise"""
+    anchor, path = Path(os.path.abspath(anchor)), Path(os.path.abspath(path))
+    if not path.is_relative_to(anchor) or path == anchor:
         return b''
+    *folders, name = path.relative_to(anchor).parts
+    d = fd = -1
     try:
+        d = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        for part in folders:
+            d, old = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d), d
+            os.close(old)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=d)
         st = os.fstat(fd)
         ok = stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
         return os.pread(fd, max(0, min(limit, st.st_size - start)), start) if ok else b''
     except OSError:
         return b''
     finally:
-        os.close(fd)
+        for f in (fd, d):
+            if f >= 0:
+                os.close(f)
 
 
-def display_policy_held(log, offset, leader, depth=1):
+def display_policy_held(anchor, log, offset, leader, depth=1):
     """lab 3 v161 (#1023 review A): for a launch marked guest_child_policy required, the generation's serving DisplayHost
     logged that it kept the nested ruleset (a `retained fd=N` line in the log since OFFSET) and that same image holds a
     Landlock ruleset at descriptor N (read from /proc by this runner, outside the device domain).
@@ -171,8 +179,9 @@ def display_policy_held(log, offset, leader, depth=1):
     runner started: DEPTH 0 is the leader itself (single image), 1 its direct children (stage two of the two-image
     bootstrap), 2 one level deeper (an own-ancestor GDB as leader). Guests run below the serving image, never at its
     level, so a guest that creates and holds its own ruleset cannot satisfy the check, and the log line (device-writable)
-    must name the descriptor the serving image really holds."""
-    fds = {int(m[1]) for m in re.finditer(rb'(?m)^linux-display guest-policy retained fd=(\d+)\b', guest_bytes(log, LOG_MAX, offset))}
+    must name the descriptor the serving image really holds. ANCHOR: the device write root that holds LOG (the run folder)."""
+    line = rb'(?m)^linux-display guest-policy retained fd=(\d{1,9})\b'   # longer is no descriptor (and no int() past its digit limit)
+    fds = {int(m[1]) for m in re.finditer(line, guest_bytes(anchor, log, LOG_MAX, offset))}
     level, holder = [leader], None
     for _ in range(depth):
         level = [int(c) for pid in level for c in children(pid)]
@@ -191,11 +200,11 @@ def display_policy_held(log, offset, leader, depth=1):
     return {'ok': why is None, 'logged': bool(fds), 'holder': holder, 'why': why}
 
 
-def app_below(pid_file, leader):
-    """whether the app named by the (device-written) PID file is a live process within three levels below this
-    generation's leader: the kernel decides, so a stale or forged file only delays the check"""
+def app_below(anchor, pid_file, leader):
+    """whether the app named by the (device-written) PID file below the device write root ANCHOR is a live process within
+    three levels below this generation's leader: the kernel decides, so a stale or forged file only delays the check"""
     try:
-        app = int(guest_bytes(pid_file, 32).strip())
+        app = int(guest_bytes(anchor, pid_file, 32).strip())
     except ValueError:
         return False
     level = [leader]

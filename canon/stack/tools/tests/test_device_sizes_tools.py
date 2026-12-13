@@ -50,7 +50,10 @@ def write_present(frames_dir, w, h, seq=2, count=1, present_ns=123456789):
     (Path(frames_dir) / 'display.present').write_bytes(hdr)
 
 
+from _scratch import run_folder_tmp  # noqa: E402
 from frostline_commands import tap  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class DeviceProfilesCatalog(unittest.TestCase):

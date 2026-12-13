@@ -13,9 +13,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 import session_store_fake as SSF  # noqa: E402
+from _scratch import run_folder_tmp
 from frostline_commands import host_reads as HR  # noqa: E402
 from frostline_commands import status as STATUS_STEP  # noqa: E402
 from test_wait import Clock, F
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 def words(argv: list[str], stdin: str | None = None) -> list[str]:

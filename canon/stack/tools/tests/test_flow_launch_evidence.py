@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from _scratch import scratch_dir
+from _scratch import run_folder_tmp, scratch_dir
 from test_flow_maestro import APP, F
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 FLOW = (
     "appId: dev.example.app\n---\n"

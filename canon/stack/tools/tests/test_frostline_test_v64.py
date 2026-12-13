@@ -6,12 +6,13 @@
 1. two `✔ Test daringFireball() passed` lines in one run -> two cases (`daringFireball()`, `daringFireball() #2`), 3 passed;
 2. a relaunch whose log repeats the same lines adds nothing;
 3. JUnit has one <testcase> per run."""
-from _scratch import scratch_dir
+from _scratch import run_folder_tmp, scratch_dir
 import sys, tempfile, types
 from pathlib import Path
 sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda export=True: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_test as ft   # noqa: E402
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 LOG = ("◇ Test run started.\n◇ Test daringFireball() started.\n✔ Test daringFireball() passed after 0.001 seconds.\n"
        "◇ Test daringFireball() started.\n✔ Test daringFireball() passed after 0.002 seconds.\n"

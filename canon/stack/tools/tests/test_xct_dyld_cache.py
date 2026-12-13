@@ -14,7 +14,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from _scratch import run_folder_tmp
 from test_wait import F
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 STACK = Path(__file__).resolve().parents[2]
 SRC = next(

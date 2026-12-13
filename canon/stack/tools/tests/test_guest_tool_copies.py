@@ -59,8 +59,8 @@ def wav(frames: int) -> bytes:
     )
 
 
-def present_header(count: int = 7) -> bytes:
-    head = REC.HDR.pack(REC.MAGIC, 1, 2, count, 123456789, 1.0, 1.0, W, H, 1, 0)
+def present_header(count: int = 7, w: int = W, h: int = H) -> bytes:
+    head = REC.HDR.pack(REC.MAGIC, 1, 2, count, 123456789, 1.0, 1.0, w, h, 1, 0)
     return head + bytes(64 - len(head)) + struct.pack("<IIQQQ", 0x4F434C46, 1, 2, 5, 99)
 
 
@@ -303,6 +303,33 @@ class RecorderFrames(GuestFrames):
         self.assertTrue(done)
         self.assertIsInstance(result, REC.NoFirstFrame)
         self.assert_no_canary()
+
+    def sized(self, w: int, h: int) -> None:
+        """a present record naming a WxH display, and a sparse framebuffer of that size"""
+        (self.frames / "display.present").write_bytes(present_header(w=w, h=h))
+        with (self.frames / "display.rgba").open("wb") as f:
+            f.truncate(w * h * 4)
+
+    def test_an_oversized_frame_in_the_present_record_is_refused(self) -> None:
+        for w, h in ((16384, 16384), (4097, 4096)):
+            with self.subTest(size=(w, h)):
+                self.sized(w, h)
+                tracemalloc.start()
+                try:
+                    done, result = finishes(self.take, 10)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertTrue(done)
+                self.assertIsInstance(result, ValueError)
+                self.assertLess(peak, 16 << 20)
+
+    def test_large_frames_wait_for_the_writers_in_bounded_memory(self) -> None:
+        self.sized(2048, 2048)  # 16 MiB a frame: a display bigger than any device's
+        rec = self.recorder()
+        rec.run()
+        self.assertLessEqual(rec.q.maxsize * (16 << 20), 512 << 20)
+        self.assertGreaterEqual(rec.q.maxsize, 4)
 
     def test_framebuffer_cut_during_a_take_does_not_kill_the_recorder(self) -> None:
         """the app owns display.rgba and can cut it while the recorder reads it (a mapped page past the end is SIGBUS)"""

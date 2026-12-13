@@ -23,6 +23,9 @@ if "frostline_config" not in sys.modules:
     sys.modules["frostline_config"] = config
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_test as ft  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 RUN = "◇ Test run started.\n%s✔ Test run with %d tests in 1 suite passed after 0.010 seconds.\n"
 

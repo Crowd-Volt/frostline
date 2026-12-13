@@ -4,7 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from _scratch import run_folder_tmp
 from tests.test_motion import M
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 
 class StripLimits(unittest.TestCase):

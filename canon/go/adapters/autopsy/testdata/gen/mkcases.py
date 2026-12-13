@@ -481,7 +481,7 @@ case("engine-controller-run", {"run/launch.stdout": json.dumps({"controller": "@
      run="runs/r7", via="engine", human=True, subst=["runs/r7/run/launch.stdout"],
      state_files={"controller-runs/app-h85-I-20261121T120000Z-00cafe/app.stderr": "frostline-server-died pid=7 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=False\n",
                   "controller-runs/app-h85-I-20261121T120000Z-00cafe/unit-cgroup.json": json.dumps({"cgroup": {"files": {"memory.events": "oom_kill 1\n"}}})},
-     req={**ENG})
+     modes={"controller-runs": 0o700}, req={**ENG})
 case("engine-extra-root-symlink-and-outside", {"stderr.log": "Unimplemented syscall (451)\n"}, run="runs/r8", via="engine",
      symlinks=[{"path": "linkdir", "target": "@STATE@/app_run"}], state_files={"app_run/stderr.log": "Fatal error: via link\n", "ok_frames/a.png": b"P"},
      mtimes={"state:ok_frames/a.png": T0},

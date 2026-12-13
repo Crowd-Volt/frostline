@@ -33,6 +33,9 @@ import frostline_errors as ERR  # noqa: E402
 import frostline_gc as GC  # noqa: E402
 import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 BITWARDEN = (
     "objc[77]: Class X is implemented in both a and b\n"

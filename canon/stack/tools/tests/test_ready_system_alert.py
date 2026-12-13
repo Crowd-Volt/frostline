@@ -19,6 +19,9 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ready-alert-'))
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 ALERT = (b'frostline-scene-deactivation sent reasons=0x0->0x1000 why=system-alert\n'
          b'frostline-system-alert show serial=1 pid=7 title="\xe2\x80\x9cNetNewsWire\xe2\x80\x9d Would Like to Send You Notifications" '

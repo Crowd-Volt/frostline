@@ -25,6 +25,9 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_cgroup as FC    # noqa: E402
 import frostline_runs as FRU     # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 # SEC-2632 F1: a launch's controller is STATE/controller-runs/app-h85-I-<suffix> of the unit its session recorded
 LAUNCH_UNIT = 'ios-linux-app-h85-I-20261210T120000Z-00a1b2'
