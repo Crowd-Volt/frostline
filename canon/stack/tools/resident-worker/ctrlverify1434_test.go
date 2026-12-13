@@ -100,7 +100,9 @@ func TestALinkedFrameFileIsRefused(t *testing.T) {
 	}
 }
 
-// F2 (VERIFY-1436): growth, shrinking or an in-place change during the copy is refused, whatever FLPR says.
+// F2 (VERIFY-1436): growth, shrinking or an in-place change during the copy is refused, whatever FLPR says. The capture is
+// held (the standing frame, no request): the copy is the same, and no wait on the fake DisplayHost's answer can time out
+// on a starved runner first.
 func TestAFrameThatChangesDuringTheCopyIsRefused(t *testing.T) {
 	cases := map[string]func(path string){
 		"grows": func(p string) {
@@ -123,7 +125,9 @@ func TestAFrameThatChangesDuringTheCopyIsRefused(t *testing.T) {
 			startDisplayHost(t, f.frames, 402*874*4)
 			defer func() { copyHook = nil }()
 			copyHook = func() { change(filepath.Join(f.frames, "display.rgba")) }
-			r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
+			p := capParams(t, f, 2000)
+			p["held"] = true
+			r, fd := captureCall(t, f, 2, p)
 			capErr(t, r, fd, "device-failed", "changed")
 		})
 	}
@@ -209,18 +213,18 @@ func TestACorruptedPageIsRepairedWhileWaiting(t *testing.T) {
 	f.start(t)
 	dh := startDisplayHost(t, f.frames, 402*874*4)
 	dh.silent.Store(true)
-	p := capParams(t, f, 2000)
+	p := capParams(t, f, 5000) // the protocol's longest: the answer ends the call, and a starved fake can take seconds to give it
 	corrupted := make(chan string, 1)
 	go func() {
 		// the guest corrupts the request once the capture has made it: a fixed sleep could land first, and the guest would then
 		// create the page itself (the capture's create then finds it there: an `unavailable` answer, not the repair under test)
 		path := filepath.Join(f.frames, demandPage)
-		for end := time.Now().Add(time.Second); ; time.Sleep(2 * time.Millisecond) {
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
 			if b, err := os.ReadFile(path); err == nil && len(b) >= 32 && binary.LittleEndian.Uint64(b[8:]) != 0 {
 				break
 			}
 			if time.Now().After(end) {
-				corrupted <- "the capture made no request within 1 s"
+				corrupted <- "the capture made no request within 5 s"
 				dh.silent.Store(false)
 				return
 			}
