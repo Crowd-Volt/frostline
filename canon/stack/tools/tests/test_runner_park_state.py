@@ -166,6 +166,103 @@ class ParkState(unittest.TestCase):
         self.assertTrue(hasattr(S['base_layer_cache'], 'rearm'))
         self.assertEqual(S['path'], Path('/x/y'))
 
+    def test_a_verdict_store_in_use_goes_over_as_data_and_reopens(self) -> None:
+        """PARK-PICKLE: every launch passes --verdict-cache, and since #1669 its content table held a lock and, after one lookup, a
+        sqlite3 connection, so every park was refused. The store crosses as data; a verdict from before the park is a hit after it."""
+        from unittest import mock
+        m = self.m
+        V = m.load('runtime_verdicts', REPO / 'runtime/ui-runtime-inputs/verdicts.py')
+        root = Path(scratch_dir(prefix='fl-park-verdicts-'))
+        (root / 'store').mkdir(mode=0o700)
+        (root / 'f').write_text('x' * 4096)
+        with mock.patch.object(V, 'RACY_S', -1.0):   # a file written now counts as settled
+            store = V.Store(root / 'store', [])
+            dev = (root / 'f').stat().st_dev
+            store._types[(os.major(dev), os.minor(dev))] = 'ext4'   # verdicts are kept on local file systems only (a test box's /tmp may be zfs)
+            digest = store.sha(root / 'f')
+            self.assertEqual(store.recorded, 1)
+            store.flush()
+            store.sha(root / 'f')   # a lookup: the table's connection is open
+            self.assertIsNotNone(store._files._db)
+            back = m._park_unpickle(handover(m, {'verdicts': store}))['verdicts']
+            self.assertEqual(type(back).__qualname__, 'Store')
+            self.assertEqual((back._new, back._files._db), ({}, None))   # flushed before: the hit below is the table's
+            self.assertEqual((back.sha(root / 'f'), back.hits), (digest, store.hits + 1))   # reopened on use, the verdict is there
+            self.assertIsNotNone(back._files._db)
+            fanout = self.blc._RevokeFanout(None)   # the same rule for the base layer's shared revoke (its own __getstate__)
+            self.assertEqual(m._park_unpickle(handover(m, {'f': fanout}))['f'].callbacks, [])
+
+    def test_the_handed_over_record_counts_its_parks(self) -> None:
+        # PARK-PICKLE 12-13 lab 5: the count was set after the state was pickled, so the runner execed back counted from 0 and
+        # every park said parks 1
+        m = self.m
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        counted = []
+
+        class Worker:
+            def inherited_fds(self) -> list[int]:
+                return []
+
+            def park(self, personality: str, rec: dict, *args: object, **kwargs: object) -> str:
+                counted.append(m._park_unpickle(Path(rec['state_file']).read_bytes())['S']['record']['runner_park']['parks'])
+                return 'stayed'
+
+        S = {'record': {}, 'run': tmp, 'control': tmp, 'prefix': tmp, 'args': argparse.Namespace(seconds=60), 'save': lambda: None}
+        L = {'device': SimpleNamespace(pid=1, channel=SimpleNamespace(fileno=lambda: r)), 'start': 0.0,
+             'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=['x'], exec_dir='/x', prefix='/p'),
+             'proc': SimpleNamespace(pid=3, ticks=0, gen=1)}
+        for _ in range(2):
+            self.assertEqual(m._runner_park(S, L, Worker(), [], grace=5.0), 'stayed')
+        self.assertEqual(counted, [1, 2])
+
+    def test_a_park_refusal_is_named_in_the_record_and_in_status(self) -> None:
+        """PARK-PICKLE: the refusal was one stderr line. It is in result.json and in the host-owned control folder, whose copy
+        `frostline status` shows; a link planted at its name is not followed."""
+        from frostline_commands import status as ST
+        control = Path(scratch_dir(prefix='fl-park-note-'))
+        S = {'record': {}, 'control': control}
+        self.m.runner_park_note(S, parked=False, stays="state: TypeError(\"cannot pickle 'sqlite3.Connection' object\")")
+        self.m.runner_park_note(S, parks=1, parked=True, stays=None)
+        self.m.runner_park_note(S, parked=False, resumed='generation', stays=None)
+        self.assertEqual({k: S['record']['runner_park'][k] for k in ('parks', 'parked', 'resumed')}, {'parks': 1, 'parked': False, 'resumed': 'generation'})
+        from frostline_commands.host import Host
+        host = Host({'control_dir': lambda run: (os.open(control, os.O_RDONLY | os.O_DIRECTORY), control)})
+        self.assertEqual(ST.runner_park(host, {'app_run': '/r/x'}), S['record']['runner_park'])
+        (control / 'runner-park.json').unlink()
+        (control / 'runner-park.json').symlink_to(control / 'elsewhere.json')
+        (control / 'elsewhere.json').write_text('{"parked": true}')
+        with self.assertRaises(OSError):   # status leaves the field out
+            ST.runner_park(host, {'app_run': '/r/x'})
+
+    def test_no_class_a_runner_can_hand_over_holds_process_resources(self) -> None:
+        """PARK-PICKLE guard, whatever variant built the state: an object of run.py's or a module it loads goes over by its
+        attributes, so a class that keeps a lock, a connection or a thread primitive defines its own data-only __getstate__ and
+        __setstate__. The page and the frame-step worker never cross: their lane refuses the park (live time page)."""
+        import ast
+        never_parked = {('run.py', 'TimePage'), ('run.py', 'FrameStep'),
+                        ('base_layer_cache.py', '_Pacer')}   # the last lives in a custody walk's forked workers only
+        held = ('Lock', 'RLock', 'Condition', 'Event', 'Semaphore', 'BoundedSemaphore', 'connect', 'socket', 'open')
+        missing = []
+        for path in [REPO / 'runtime/demoapp-launch/run.py', *sorted((REPO / 'runtime/ui-runtime-inputs').glob('*.py'))]:
+            if path.name.startswith('test_'):
+                continue
+            for cls in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(cls, ast.ClassDef) or (path.name, cls.name) in never_parked:
+                    continue
+                methods = {f.name for f in cls.body if isinstance(f, ast.FunctionDef)}
+                keeps = any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                            and getattr(n.value.func, 'attr', getattr(n.value.func, 'id', None)) in held
+                            and any(isinstance(t, ast.Attribute) and getattr(t.value, 'id', None) == 'self'
+                                    for t in ast.walk(ast.Tuple(elts=n.targets)))
+                            for f in cls.body if isinstance(f, ast.FunctionDef) and f.name == '__init__' for n in ast.walk(f))
+                if keeps and not {'__getstate__', '__setstate__'} <= methods:
+                    missing.append(f'{path.name} {cls.name}')
+        self.assertEqual(missing, [])
+
     def test_cache_hit_record_survives_the_handover_and_its_post_check(self):
         # #1212 review 1: a cache hit returns base_layer_cache._LazyEntries (a dict subclass whose entries load on first use);
         # the handover must keep its mapping and lazy entries, and the production after() must accept the record it brings back

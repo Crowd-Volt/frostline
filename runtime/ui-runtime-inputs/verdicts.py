@@ -76,6 +76,12 @@ class FileVerdicts:
         self._db = None
         self._lock = threading.Lock()
 
+    def __getstate__(self):   # PARK-PICKLE: a parked runner hands this over as data (the connection's descriptor is O_CLOEXEC)
+        return {k: v for k, v in vars(self).items() if k not in ('_db', '_lock')}
+
+    def __setstate__(self, state):   # the resumed runner reopens the table on its first lookup
+        vars(self).update(state, _db=None, _lock=threading.Lock())
+
     def _connect(self):
         if self._db is not None or self.error is not None:
             return self._db

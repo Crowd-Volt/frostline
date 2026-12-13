@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -93,6 +94,8 @@ def extras(host: Host) -> Result:
         # is the box's planning value (on an installed kit it can show the capped 2-5 while the app runs on 2-7).
         with contextlib.suppress(Exception):
             out["app_cpus"] = host.app_cpus_stated(s)
+    with contextlib.suppress(Exception):  # PARK-PICKLE: Go worker or Python
+        out["runner_park"] = runner_park(host, s)
     if s.get("ready_at") and s.get("exec_host"):  # canon4.25 goal 6
         left = host.exec_idle_left(s)
         out["exec_host"] = dict(
@@ -129,3 +132,14 @@ def extras(host: Host) -> Result:
     except Exception:  # noqa: BLE001 - advisory
         pass
     return out
+
+
+def runner_park(host: Host, s: dict) -> dict:
+    """run.py runner_park_note's host-owned copy (the run folder is the device's)"""
+    fd, _ = host.control_dir(s["app_run"])
+    try:
+        f = os.open("runner-park.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(f, "rb") as r:
+            return json.loads(r.read(4096))
+    finally:
+        os.close(fd)
