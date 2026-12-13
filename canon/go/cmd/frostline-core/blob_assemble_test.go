@@ -1226,12 +1226,13 @@ func TestManifestNodeBombStaysSmall(t *testing.T) {
 }
 
 // REVIEW-1552-r3 B4: the admission's mutex is box-wide, so an assembly pins its inputs outside it, and a manifest of 50,000
-// inputs costs the mutex no more than one of a few. Every pin is made with the mutex free (a regression that pins under it fails
-// at once, whatever the host's load), and only the present input is touched. Another admission's wait is wall time and holds its
-// own scheduling too: at a 10 % CPU quota a waiter measured 90 ms while the admission held the mutex under 1 ms, and a loaded
-// check runner saw 160 ms (#2625). So the assembly runs three times and the least of their longest waits is bounded: work per
-// manifest entry under the mutex (an Lstat each: 780 ms cold and 315 ms warm under -race) is in every run, a scheduling stall is not.
-func TestBlobAssemblyKeepsTheAdmissionLockShort(t *testing.T) {
+// inputs costs the mutex no more than one of a few. Both are counted, not timed, so a loaded host cannot fail them: a
+// runner that deschedules a goroutine holding the mutex stretches every wait, never the work done under it (#2625, and a
+// full check pool on 12-13). Nothing else in this test takes the mutex, so a TryLock that fails in a pin means the assembly
+// holds it, and the same probe inside the admission must see it held. The work the admission does is counted in heap
+// objects from the last pin to the admission's create: per manifest entry it would be at least 50,000 (an Lstat each), while
+// the store-bounded work (the volume probe, the eviction plan over this store's two blobs, the space check) is a few hundred.
+func TestBlobAssemblyPinsOutsideTheAdmissionLockAndDoesNoPerInputWorkUnderIt(t *testing.T) {
 	s, budget := testBlobStore(t, 1<<34)
 	present := []byte("the one present input")
 	putBlob(t, s, 1000, present)
@@ -1240,50 +1241,53 @@ func TestBlobAssemblyKeepsTheAdmissionLockShort(t *testing.T) {
 		rows = append(rows, fmt.Sprintf(`{"path":"f%05d","mode":420,"size":1,"sha256":%q}`, i, digestOf([]byte(fmt.Sprint(i))).String()))
 	}
 	md := putBlob(t, s, 1000, []byte(`{"v":1,"entries":[`+strings.Join(rows, ",")+`]}`))
-	var touches, underMutex atomic.Int32
-	touchBlob = func(path string, at time.Time) error {
-		touches.Add(1)
-		if !budget.mu.TryLock() { // nothing else in this test takes it: held means held by the assembly
-			underMutex.Add(1)
-		} else {
+	held := func() bool {
+		if budget.mu.TryLock() {
 			budget.mu.Unlock()
+			return false
 		}
+		return true
+	}
+	mallocs := func() uint64 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.Mallocs
+	}
+	var touches, pinsUnderMutex, admissions, pinsBeforeAdmission int
+	var heldInAdmission bool
+	var afterPins, admitted uint64
+	touchBlob = func(path string, at time.Time) error {
+		touches++
+		if held() {
+			pinsUnderMutex++
+		}
+		afterPins = mallocs()
 		return os.Chtimes(path, at, at)
 	}
-	t.Cleanup(func() { touchBlob = func(path string, at time.Time) error { return os.Chtimes(path, at, at) } })
-	least := time.Hour
-	for run := int32(1); run <= 3; run++ {
-		done := make(chan struct{})
-		worst := make(chan time.Duration, 1)
-		go func() {
-			var longest time.Duration
-			for {
-				select {
-				case <-done:
-					worst <- longest
-					return
-				default:
-				}
-				start := time.Now()
-				budget.mu.Lock()
-				longest = max(longest, time.Since(start))
-				budget.mu.Unlock()
-				time.Sleep(time.Millisecond)
-			}
-		}()
-		_, _, err := s.assemble(t.Context(), "alice", 1000, md)
-		close(done)
-		if err == nil {
-			t.Fatal("an assembly with absent inputs succeeded")
-		}
-		if touches.Load() != run || underMutex.Load() != 0 {
-			t.Fatalf("run %d: %d inputs touched (want %d, the present one each run), %d of them under the admission mutex (want none)",
-				run, touches.Load(), run, underMutex.Load())
-		}
-		least = min(least, <-worst)
+	afterAssemblyCreateHook = func(string) {
+		admitted = mallocs()
+		admissions++
+		pinsBeforeAdmission = touches
+		heldInAdmission = held()
 	}
-	if least > 200*time.Millisecond {
-		t.Fatalf("another admission waited at least %v for the mutex in each of 3 assemblies", least)
+	t.Cleanup(func() {
+		touchBlob = func(path string, at time.Time) error { return os.Chtimes(path, at, at) }
+		afterAssemblyCreateHook = nil
+	})
+	if _, _, err := s.assemble(t.Context(), "alice", 1000, md); err == nil {
+		t.Fatal("an assembly with absent inputs succeeded")
+	}
+	if touches != 1 || pinsUnderMutex != 0 {
+		t.Fatalf("%d inputs touched (want 1, the present one), %d of them under the admission mutex (want none)", touches, pinsUnderMutex)
+	}
+	if admissions != 1 || pinsBeforeAdmission != 1 || !heldInAdmission {
+		t.Fatalf("admissions %d (want 1), pins before it %d (want 1), mutex held in it %v (want true)",
+			admissions, pinsBeforeAdmission, heldInAdmission)
+	}
+	work := admitted - afterPins
+	t.Logf("heap objects from the last pin to the admission's create: %d", work)
+	if work > 10_000 {
+		t.Fatalf("the admission allocated %d heap objects for a 50,000-input manifest; its work under the mutex grows with the manifest", work)
 	}
 }
 
