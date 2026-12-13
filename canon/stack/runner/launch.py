@@ -488,7 +488,7 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # lab 2 C172 (with C171): Spotlight's searchd. The document browser's and picker's Recents and Favorites are
                       # Spotlight queries (DocumentManager's FPSpotlightCollector); unserved, they ended CSSearchQueryErrorDomain -2001
                       # and the tab showed "Content Unavailable" where a Mac shows "No Recents" (G2 ShapeScript, U13 Readium).
-                      'com.apple.searchd',
+                      'com.apple.searchd', 'com.apple.assetsd', 'com.apple.contactsd',  # Photos, Contacts: PHPhotos 3301 / CNError 1 unhosted
                       # lab 2 C183 (t155): ActivityKit's daemons, the runtime's own LaunchAgents. Unhosted, Activity.request failed with
                       # "Could not connect to daemon" where the Mac simulator returns the activity (MEASURED lab 2 t155: SwiftPizza's
                       # "Error requesting pizza ad Live Activity / Could not connect to daemon" became "Requested a pizza ad Live Activity

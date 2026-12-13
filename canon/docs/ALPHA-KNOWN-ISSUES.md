@@ -17,9 +17,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 `frostline up APP --requires keychain,maps` refuses to launch, with the same reasons, when its launch lacks one (a
 `--variant` such as `noliveact` switches its capability off, also one the app's saved recipe replays). The names:
 
-- supported: audio, background-transfers, deep-links, files, files-recents, keyboard, keyboard-extensions, keychain,
+- supported: audio, background-transfers, contacts, deep-links, files, files-recents, keyboard, keyboard-extensions, keychain,
   live-activities, local-notifications, location, maps, metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box),
-  pasteboard, privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
+  pasteboard, photo-library, privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
 - partial: metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload; no silent push yet), webgl
 - unsupported: background-tasks, biometrics, camera, contacts-seeding, photo-seeding, storekit, universal-links
 

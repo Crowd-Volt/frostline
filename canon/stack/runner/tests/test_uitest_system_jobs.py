@@ -56,6 +56,8 @@ class UITestSystemJobs(unittest.TestCase):
         self.assertIn('nouisysd', launch.ACCEPTED_TOKENS)
         self.assertIn('com.apple.geod', launch.SYSTEM_DEMAND_JOBS)
         self.assertIn('com.apple.medialibraryd', launch.SYSTEM_DEMAND_JOBS)  # Settings > About on the services route
+        self.assertIn('com.apple.assetsd', launch.SYSTEM_DEMAND_JOBS)  # PhotoKit: PHPhotosErrorDomain 3301 without it
+        self.assertIn('com.apple.contactsd', launch.SYSTEM_DEMAND_JOBS)  # Contacts: CNErrorDomain 1 without it
 
 
 if __name__ == '__main__':
