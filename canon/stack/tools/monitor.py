@@ -359,6 +359,7 @@ reason = 'bound'
 SCAN_S, IDLE_SCAN_S, FULL_FRAME_S, PRESENT_FALLBACK_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = (
     1.0, 5.0, 1.0, 2.0, 5.0, 60.0, 5.0, 1.0)
 PRESENT = PREFIX / 'frames/display.present'
+MAX_FRAME_BYTES = 2000 * 3000 * 4   # the largest size frostline_devices accepts
 FRESH_EVERY_S = 0.5   # active-density r7: before the first UI frame, at most this often one render of the current tree is asked for
 last_fresh = 0.0
 # active density r2: after the first UI frame, one loop pass per LOOP_MIN_S at most. Every write to the run's stderr.log wakes
@@ -411,6 +412,13 @@ def rgba_sig(fp):
         return None
 
 
+def read_frame(fp: Path) -> bytes:
+    """the frame file's bytes, or b'' when it is missing, not a plain file or larger than any frame (never cut short)"""
+    import frostline_runs as FRU
+    raw = FRU.read_guest_file(fp, MAX_FRAME_BYTES + 1)   # beneath the state root: the guest can replace the prefix itself
+    return b'' if len(raw) > MAX_FRAME_BYTES else raw
+
+
 def present_key():
     """(seq, count) of the present record, or None (no record: older kits, the record not written yet)"""
     global _present_fd, _present_ino
@@ -418,7 +426,10 @@ def present_key():
         st = os.stat(PRESENT)
         if _present_fd is None or st.st_ino != _present_ino:
             _close_present()
-            _present_fd = os.open(PRESENT, os.O_RDONLY | os.O_CLOEXEC)
+            import frostline_runs as FRU
+            _present_fd = FRU.open_guest_file(PRESENT)   # frames/ is the app's: the guest-file rules, as for the frame
+            if _present_fd is None:
+                raise OSError('not a plain guest file')
             _present_ino = os.fstat(_present_fd).st_ino
         b = os.pread(_present_fd, 24, 0)
     except OSError:
@@ -611,7 +622,7 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
             except (ImportError, OSError):
                 pass
         try:
-            raw = fp.read_bytes()
+            raw = read_frame(fp)
         except OSError:
             raw = b''
     if raw and len(raw) != FRAME_BYTES:
