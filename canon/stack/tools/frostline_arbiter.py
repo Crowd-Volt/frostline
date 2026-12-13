@@ -664,6 +664,15 @@ def take_slot(
                         "slots",
                     )
             else:
+                # a figure past all the members' memory is never met: no device's end lifts it, so it is refused, never queued (a
+                # ticket that can never be granted would only hold free slots against the others' launches)
+                cap = members_cap(memory_total())
+                if reserve is not None and reserve > cap:
+                    raise refused(
+                        f"{found[0]}'s device needs {reserve / GIB:.1f} GiB, more than all the members' memory on this box"
+                        f" ({cap / GIB:.1f} GiB): no device's end makes room for it. The figure counts the account's own devices"
+                        " still starting: retry once they have started (frostline limits)"
+                    )
                 try:
                     line_ahead(team, peer.uid, dirpath, qdir, queued=queue is not None)
                     borrowed = check_room(

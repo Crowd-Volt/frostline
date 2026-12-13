@@ -965,7 +965,6 @@ def publish(args: argparse.Namespace) -> int:
 # account cannot touch it (root's, mounted read-only) and its own prune never sees it. A published cache goes when no kit on this
 # machine admitted it (kit-generations.json, which dyld_cache.note_kit keeps in the account's state) and no process leases or
 # maps it. The account writes that record, and it only ever decides about the account's own published caches.
-PRUNE_LOCK_WAIT_S = 30
 KITS_FILE = "kit-generations.json"
 MANIFEST_MAX = 16 << 20  # a KIT-MANIFEST.sha256 is far smaller
 MAPPED_KEY = re.compile(r"/protected/dyld/([0-9a-f]{64})/")
@@ -1126,10 +1125,20 @@ def prune_account(
         report: dict[str, object] = {"uid": uid, "removed": removed, "kept": kept}
         try:
             kfd = open_chain(state / "protected/dyld", uid)
-            # the account's own namespace lock: no admission or publication of a generation while one is judged and removed
-            lock_bounded(kfd, PRUNE_LOCK_WAIT_S, "the account's shared-cache folder")
         except Unsafe as error:
             kept.update(dict.fromkeys(names, f"the account's state: {error}"))
+            return dict(report, bytes=0)
+        try:
+            # the account's own namespace lock: no admission or publication of a generation while one is judged and removed. Tried
+            # once, never waited on: the caller holds the store's lock, and the account decides how long it holds its own
+            fcntl.flock(kfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            kept.update(
+                dict.fromkeys(
+                    names,
+                    "the account's shared-cache folder is locked (a build, admission or publication of its own): kept for a later prune",
+                )
+            )
             return dict(report, bytes=0)
         records = admissions(kfd)
         if records is None or not kits:

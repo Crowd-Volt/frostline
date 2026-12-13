@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tracemalloc
 import types
 import unittest
@@ -415,6 +416,22 @@ class Prune(unittest.TestCase):
         out = self.prune()
         self.assertEqual(out["removed"], [SPARE])
         self.assertEqual(out["kept"][OLD], "leased by a running device")
+
+    def test_a_held_account_lock_keeps_its_caches_without_waiting(self) -> None:
+        # the caller holds the store's lock for every account: the account's own lock is never waited on under it
+        self.record({self.kid: {"key": ADMITTED}})
+        held = os.open(self.mounts, S.DIRFLAGS)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        started = time.monotonic()
+        out = self.prune()
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(out["removed"], [])
+        self.assertEqual(sorted(out["kept"]), [ADMITTED, OLD, SPARE])
+        self.assertIn("locked", out["kept"][OLD])
+        self.assertEqual(self.left(), [ADMITTED, OLD, SPARE])
+        fcntl.flock(held, fcntl.LOCK_UN)
+        self.assertEqual(self.prune()["removed"], [OLD, SPARE])
 
     def test_a_mapped_generation_stays(self) -> None:
         self.record({self.kid: {"key": ADMITTED}})

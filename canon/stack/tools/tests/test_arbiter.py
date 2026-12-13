@@ -507,6 +507,29 @@ class Queue(unittest.TestCase):
             path, _ = ARB.take_slot(peer(), "a1")
             self.assertTrue(os.path.exists(path))
 
+    def test_a_figure_past_the_members_memory_is_refused_and_never_queued(self) -> None:
+        """a launch whose own memory figure no box state can meet files no ticket: it would never be granted, and while it waited
+        the line would hold free slots against the other members' launches"""
+        with (
+            box(two(box_slots=2)) as d,
+            mock.patch.object(ARB, "memory_total", return_value=16 << 30),
+        ):
+            running(d, ME + 7, "blocker")
+            looks: list[dict[str, Any]] = []
+
+            def waiting(progress: dict[str, Any]) -> bool:
+                looks.append(progress)
+                return False
+
+            with self.assertRaises(N.Refused) as e:
+                ARB.take_slot(peer(), "a1", reserve=1 << 39, queue=60, waiting=waiting)
+            self.assertEqual(looks, [], "a ticket was filed and waited on")
+            self.assertNotIn(e.exception.code, ("slots", "gone"))
+            self.assertIn("more than all the members' memory", str(e.exception))
+            self.assertFalse(os.path.exists(os.path.join(d, "queue")))
+            path, _ = ARB.take_slot(peer(BOB), "b1")  # the free slot is bob's at once
+            self.assertTrue(os.path.exists(path))
+
     def test_an_unqueued_launch_cannot_jump_the_line(self) -> None:
         """a free slot belongs to the line first: while a ticket waits, a launch without --queue is refused full"""
         with box(two(box_slots=2)) as d:
