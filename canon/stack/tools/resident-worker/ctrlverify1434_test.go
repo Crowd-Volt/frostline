@@ -45,7 +45,7 @@ func TestATornActivityBaselineNeverYieldsAnOlderFrame(t *testing.T) {
 	dh.publish(50) // and now its record reads as mid-update, every time
 	_ = os.Remove(filepath.Join(f.frames, demandPage))
 	dh.silent.Store(false)
-	r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
+	r, fd := captureCall(t, f, 2, capParams(t, f, 600))
 	capErr(t, r, fd, "unavailable", "")
 	if _, err := os.Stat(filepath.Join(f.frames, demandPage)); err == nil {
 		t.Fatal("a frame was requested from an unknown served")

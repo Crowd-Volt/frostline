@@ -32,7 +32,8 @@ const (
 )
 
 // Timings (variables for tests): the wake-up rewrite period, and how long a missing activity record is waited for before
-// the request is called unanswerable.
+// the request is called unanswerable. A record that is there but torn (DisplayHost mid-update, which a starved host can
+// stretch past any fixed bound) is waited for until the capture's own time is up instead: frostline_demand's rule (#2835).
 var (
 	capturePoke     = 200 * time.Millisecond
 	captureNoRecord = 250 * time.Millisecond
@@ -113,10 +114,9 @@ func presentSeq(fr string) (uint64, bool) {
 	return binary.LittleEndian.Uint64(raw[8:16]), true
 }
 
-// evenPresentSeq waits (2 ms steps, at most captureNoRecord) for FLPR's seq to be even: no copy into display.rgba in
-// progress. ok false: no present record, or a copy that never ended in that time.
-func evenPresentSeq(fr string, cancelled func() bool) (uint64, bool) {
-	end := time.Now().Add(captureNoRecord)
+// evenPresentSeq waits (2 ms steps, until the capture's own time is up) for FLPR's seq to be even: no copy into
+// display.rgba in progress. ok false: no present record, or a copy that never ended in that time.
+func evenPresentSeq(fr string, until time.Time, cancelled func() bool) (uint64, bool) {
 	for {
 		seq, ok := presentSeq(fr)
 		if !ok {
@@ -125,7 +125,7 @@ func evenPresentSeq(fr string, cancelled func() bool) (uint64, bool) {
 		if seq&1 == 0 {
 			return seq, true
 		}
-		if cancelled() || !time.Now().Before(end) {
+		if cancelled() || !time.Now().Before(until) {
 			return 0, false
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -263,32 +263,13 @@ func pokePage(fr string, want uint64) {
 }
 
 // awaitFrame requests one fresh frame and waits for an answer to that request: it returns R and the served value seen.
-func awaitFrame(fr string, wait time.Duration, deadline time.Time, cancelled func() bool) (uint64, uint64, error) {
+func awaitFrame(fr string, until time.Time, cancelled func() bool) (uint64, uint64, error) {
 	t0 := time.Now()
-	// A coherent baseline first (VERIFY-1434 F1): a torn read is read again; no record, or one never coherent, ends
-	// here. A request is never made from an unknown served: a guest could hide an older answer that would then count.
-	var seen uint64
-	for {
-		s, rec, torn := servedOf(fr)
-		if rec {
-			seen = s
-			break
-		}
-		if cancelled() {
-			return 0, 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
-		}
-		if time.Since(t0) >= captureNoRecord {
-			if torn {
-				return 0, 0, unavailable("DisplayHost's activity record never read coherently; no frame was requested")
-			}
-			return 0, 0, cfail("not-found", "DisplayHost has published no activity record (nothing drawn yet)",
-				map[string]any{"why": "no-activity-record"})
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	until := t0.Add(wait)
-	if deadline.Before(until) {
-		until = deadline
+	// A coherent baseline first (VERIFY-1434 F1): a request is never made from an unknown served, since a guest could
+	// hide an older answer that would then count.
+	seen, err := coherentServed(fr, t0, until, cancelled, "no frame was requested")
+	if err != nil {
+		return 0, 0, err
 	}
 	mine, ok := bumpWant(fr, seen, time.Until(until))
 	if !ok {
@@ -397,21 +378,27 @@ type attachedFD struct{ fd int }
 // standingFrame is awaitFrame for a device whose clock the host holds still (frame freeze, a paused take): DisplayHost
 // renders at a step only, so a request would wait for a step that nobody is sending. The frame on screen is the screen,
 // and nothing is requested: R is the served value of a coherent activity record.
-func standingFrame(fr string, cancelled func() bool) (uint64, uint64, error) {
-	t0 := time.Now()
+func standingFrame(fr string, until time.Time, cancelled func() bool) (uint64, uint64, error) {
+	s, err := coherentServed(fr, time.Now(), until, cancelled, "no frame was taken")
+	return s, s, err
+}
+
+// coherentServed reads the activity record's served until one read is coherent. A torn read is read again until until (a
+// record there but mid-update counts as present); no record at all ends captureNoRecord after t0. what ends the refusal.
+func coherentServed(fr string, t0, until time.Time, cancelled func() bool, what string) (uint64, error) {
 	for {
 		s, rec, torn := servedOf(fr)
 		if rec {
-			return s, s, nil
+			return s, nil
 		}
-		if cancelled() {
-			return 0, 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
-		}
-		if time.Since(t0) >= captureNoRecord {
-			if torn {
-				return 0, 0, unavailable("DisplayHost's activity record never read coherently; no frame was taken")
-			}
-			return 0, 0, cfail("not-found", "DisplayHost has published no activity record (nothing drawn yet)",
+		now := time.Now()
+		switch {
+		case cancelled():
+			return 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
+		case torn && !now.Before(until):
+			return 0, unavailable("DisplayHost's activity record never read coherently; " + what)
+		case !torn && now.Sub(t0) >= captureNoRecord:
+			return 0, cfail("not-found", "DisplayHost has published no activity record (nothing drawn yet)",
 				map[string]any{"why": "no-activity-record"})
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -426,13 +413,17 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 	if w <= 0 || h <= 0 || size > captureMaxBytes {
 		return nil, cfail("device-failed", "the display size is out of bounds", map[string]any{"why": "display-size"})
 	}
+	until := time.Now().Add(wait)
+	if deadline.Before(until) {
+		until = deadline
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		var req, served uint64
 		var err error
 		if held {
-			req, served, err = standingFrame(fr, cancelled)
+			req, served, err = standingFrame(fr, until, cancelled)
 		} else {
-			req, served, err = awaitFrame(fr, wait, deadline, cancelled)
+			req, served, err = awaitFrame(fr, until, cancelled)
 		}
 		if err != nil {
 			return nil, err
@@ -440,7 +431,7 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 		// The bracket is DisplayHost's framebuffer seqlock (FLPR, display.present + 0, VERIFY-1434 F2): every copy into
 		// display.rgba, by a request, a lease or a free-running raster, makes it odd and then even again. An even seq
 		// before the copy and the very same seq after it mean no copy into display.rgba overlapped ours.
-		p0, ok := evenPresentSeq(fr, cancelled)
+		p0, ok := evenPresentSeq(fr, until, cancelled)
 		if !ok {
 			return nil, cfail("device-failed", "DisplayHost publishes no present record to bracket the copy with",
 				map[string]any{"why": "no-present-record"})
