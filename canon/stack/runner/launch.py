@@ -833,7 +833,7 @@ def main():
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
     flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
     flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
-    # canon4.10 H13 (P99): variant pbrec = record every toolchain step into the prebuilt store the kit ships (lab only)
+    # canon4.10 H13 (P99): variant pbrec = record every toolchain step into the prebuilt store the kit ships (a build lab only)
     flags += ['--prebuilt-record', str(Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or FL_TMP / 'frostline-prebuilt-record')),
               '--prebuilt-label', xct_label(xct, '+'.join(sorted(t for t in args.variant.split('+') if t and t != 'pbrec' and not t.startswith('arg.'))) or 'default')] if 'pbrec' in tokens else []
     # canon4.6 H08: P70 native relaunch generations (variant norelaunch = canon4.5: the launch ends with the app) and 4 compile
@@ -1792,7 +1792,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--dns-sd-serve', serve['path'], '--dns-sd-serve-sha256', serve['sha256'],
              '--icu-input', d['icu']['path'], '--icu-receipt', d['icu']['receipt_sha256'],
              '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
-             '--prebuilt-store', str(FL_HOME / 'prebuilt')]
+             *([] if '--prebuilt-record' in flags else ['--prebuilt-store', str(FL_HOME / 'prebuilt')])]   # pbrec runs every tool step (kit/toolchain.py)
     unit, name = launch_names()
     # Controller files are host records. The native run below demoapp-launch is guest-writable.
     controllers = FL_STATE / 'controller-runs'

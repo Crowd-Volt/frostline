@@ -22,9 +22,11 @@ V10 = Path(os.environ.get('FROSTLINE_INFRA_ROOT') or LABR / 'tool/fastloop-app5-
 LAB_WORK = Path(os.path.expanduser('~')) / 'work/ios-linux-lab'
 HELLO = LAB_WORK / 'arm-hello'
 TOOLRT = HELLO / 'tool/015d75f57f53/runtime'
+TOOLCHAIN = '/opt/frostline-toolchain'   # the build lab's compiler lane, as a device namespace sees it (toolchain.py)
 TRANSFER = LAB_WORK / 'arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872'
 COMBINED = LAB_WORK / 'runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined'
-RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostline-prebuilt-record-c412b')
+# the account's record folder: an installed record launch (variant pbrec) keeps its tool steps there (launch.py FL_TMP)
+RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or Path.home() / '.local/state/frostline/tmp/frostline-prebuilt-record')
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument('stage', type=Path)
 parser.add_argument('--canon', type=Path, default=C, help='composed kit source tree')
@@ -577,9 +579,14 @@ i = sub(i, [("    commit = subprocess.check_output(['git', '-C', str(HERE), 'rev
              "    commit = os.environ.get('FROSTLINE_PROVIDER_HEAD') or subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()   # canon4.10 kit\n")], 'inputs')
 i = tree_kit_inputs(i, bool(os.environ.get('FROSTLINE_INFRA_ROOT')))
 put('infra/runtime-verdict10/ui-runtime-inputs/inputs.py', text=i)
-for rel in ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
-            'arm-bootstrap/closure.py'):
+for rel in ('arm-hello/hello.py', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json', 'arm-bootstrap/closure.py'):
     put('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/' + rel, TOOLRT / rel)
+# the compiler lane a record launch (variant pbrec) runs: the build lab's copy at TOOLCHAIN (kit/toolchain.py), which a device
+# namespace sees (it hides the build account's home). Its paths are part of every prebuilt key, recorded and replayed alike.
+h, n = re.subn(r'"root": "/home/[^/"]+/work/ios-linux-lab/native-build"', '"root": "%s"' % TOOLCHAIN,
+               (TOOLRT / 'arm-hello/hello.lock.json').read_text())
+assert n == 1, ('hello.lock.json', 'compiler root', n)
+put('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.lock.json', text=h)
 _formal = 'exec/20261029T183832Z-07be2e/result.json'
 put('infra/ios-linux-lab/arm-hello/' + _formal, text=launch_runtime_receipt(HELLO / _formal))
 for name in ('receipt.json', 'manifest.jsonl.xz'):
