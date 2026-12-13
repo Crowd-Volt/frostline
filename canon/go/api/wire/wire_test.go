@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func sampleCall() Call {
@@ -576,7 +578,6 @@ func TestServerConnNeedsAnAdmissionDeadline(t *testing.T) {
 
 func TestPartialFrameEndsAtTheDeadlineWithItsIdentityAndClosesDescriptors(t *testing.T) {
 	client, server := pair(t)
-	check(t, server.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
 	c := sampleCall()
 	c.FDs = []FDSpec{{Name: "input", Kind: FDInFile}}
 	buf, err := AppendFrame([]byte{}, c)
@@ -589,13 +590,35 @@ func TestPartialFrameEndsAtTheDeadlineWithItsIdentityAndClosesDescriptors(t *tes
 	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
 	before := openFDs(t)
 	rawSend(t, client, buf[:10], r) // header and part of the body, then nothing
-	_, got, err := server.Recv()
-	if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.Is(err, ErrProtocol) || got != nil {
-		t.Fatalf("got %v", err)
+	type received struct {
+		err   error
+		files []*os.File
+	}
+	done := make(chan received, 1)
+	go func() { _, files, err := server.Recv(); done <- received{err, files} }()
+	// The deadline passes only once Recv has taken the 10 bytes: one that passed first would end the read at a frame boundary.
+	for unread(t, server) != 0 {
+		time.Sleep(time.Millisecond) // pair's admission deadline (5 s) bounds the wait
+	}
+	check(t, server.SetReadDeadline(time.Now()))
+	got := <-done
+	if !errors.Is(got.err, os.ErrDeadlineExceeded) || !errors.Is(got.err, ErrProtocol) || got.files != nil {
+		t.Fatalf("got %v", got.err)
 	}
 	if openFDs(t) > before {
 		t.Fatal("a descriptor of the partial frame leaked")
 	}
+}
+
+// unread is how many bytes wait in the connection's receive queue.
+func unread(t *testing.T, c *Conn) int {
+	t.Helper()
+	raw, err := c.Unix().SyscallConn()
+	check(t, err)
+	n, ierr := 0, error(nil)
+	check(t, raw.Control(func(fd uintptr) { n, ierr = unix.IoctlGetInt(int(fd), unix.SIOCINQ) }))
+	check(t, ierr)
+	return n
 }
 
 type timeoutReader struct{ b []byte }
