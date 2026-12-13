@@ -26,9 +26,24 @@ class MotionError(Exception):
 
 
 # ---------------------------------------------------------------------------------------------------------------- loading
+SEGMENTS = ('frostline-motion.1.jsonl', 'frostline-motion.jsonl')   # the ring, older first
+READ_MAX = 1 << 30   # above the observer's largest ring (text_input.m motion_into: bytes= at most 512 MiB)
+LINE_MAX = 4 << 20   # above a tick's F record (at most 8000 layers of ~100 bytes)
+
+
 def segment_files(frames_dir):
-    fr = Path(frames_dir)
-    return [p for p in (fr / 'frostline-motion.1.jsonl', fr / 'frostline-motion.jsonl') if p.is_file()]
+    return [p for p in (Path(frames_dir) / name for name in SEGMENTS) if p.is_file()]
+
+
+def _lines(fd, size):
+    """the lines of FD's first SIZE bytes, in 1 MiB reads; a line over LINE_MAX is dropped"""
+    at, carry = 0, b''
+    while at < size and (block := os.pread(fd, min(size - at, 1 << 20), at)):
+        at += len(block)
+        *lines, carry = (carry + block).split(b'\n')
+        yield from lines
+        carry = carry if len(carry) <= LINE_MAX else b''
+    yield carry
 
 
 class Motion:
@@ -36,18 +51,25 @@ class Motion:
 
     def __init__(self, src):
         src = Path(src)
-        files = [src] if src.is_file() else ([src / 'motion.jsonl'] if (src / 'motion.jsonl').is_file() else segment_files(src))
-        if not files:
+        export = src if src.is_file() else src / 'motion.jsonl'
+        if export.is_file():   # the export record --layers wrote
+            fds = [os.open(export, os.O_RDONLY | os.O_CLOEXEC)]
+        else:   # a live frames folder: the app's ring, as guest files (no link, nor a swapped folder; a FIFO never blocks)
+            import frostline_runs as FRU
+            fds = [fd for name in SEGMENTS if (fd := FRU.open_guest_file(src / name)) is not None]
+        if not fds:
             raise MotionError('no motion export in %s (frostline record DIR --layers)' % src)
         self.dir = src if src.is_dir() else src.parent
         self.meta, self.layers, self.frames, self.end = None, {}, [], None
         self.changes = {}     # id -> [(frame index, values tuple or None for gone)]
-        last_n = -1
-        for f in files:
-            with open(f, errors='replace') as fh:
-                for line in fh:
+        last_n, budget = -1, READ_MAX
+        try:
+            for fd in fds:   # never past the size at open, READ_MAX in all
+                size = min(os.fstat(fd).st_size, budget)
+                budget -= size
+                for line in _lines(fd, size):
                     try:
-                        r = json.loads(line)
+                        r = json.loads(line.decode('utf-8', 'replace'))
                     except ValueError:
                         continue   # a torn last line of a live segment
                     k = r.get('k')
@@ -67,6 +89,9 @@ class Motion:
                             self.changes.setdefault(int(g), []).append((i, None))
                     elif k == 'end':
                         self.end = r
+        finally:
+            for fd in fds:
+                os.close(fd)
         if not self.frames:
             raise MotionError('the export in %s has no frames yet' % src)
         self.t0 = self.frames[0][1]

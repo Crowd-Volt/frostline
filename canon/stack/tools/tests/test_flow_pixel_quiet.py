@@ -285,8 +285,8 @@ assert len(os.listdir('/proc/self/fd'))==before
         for continuous in (True, False):
             self.header()
             writes = []
-            def read(path, limit):
-                data = original(path, limit)
+            def read(path, limit, **kw: bool):
+                data = original(path, limit, **kw)
                 if path.name == 'display.rgba' and (continuous or not writes):
                     writes.append(1)
                     self.header(seq=2+2*len(writes))

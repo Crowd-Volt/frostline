@@ -713,10 +713,23 @@ def validate_program_path(program):
         raise ExecError(EXIT_EXEC, 'PROGRAM must not contain .. components')
 
 
+def _guest_program(prog: str, prefix: str | os.PathLike[str], path: str) -> bool:
+    """whether the device prefix holds a copy of PROG at PATH: a guest file (frostline_runs: no link below the write root,
+    no FIFO, one link, the folder's owner) inside the prefix; anything else there is refused"""
+    import frostline_runs as FRU
+    why = FRU.guest_file_refusal(path)
+    if not why and not os.path.realpath(path).startswith(os.path.realpath(prefix).rstrip('/') + '/'):
+        why = 'outside the device prefix'
+    if why:
+        raise ExecError(EXIT_EXEC, f'{prog}: the device prefix copy is refused: it is {why}')
+    return os.path.lexists(path)
+
+
 def resolve_program(prog, maps, prefix, env, same=None):
-    """PROGRAM as a host path for mldr: a mapped guest path, a runtime path (/usr/..., /System/...) or a host file"""
+    """PROGRAM as a host path for mldr: a mapped guest path, a runtime path (/usr/..., /System/...), a file of the device
+    prefix or a host file"""
     validate_program_path(prog)
-    cands = []
+    cands, guest = [], None
     if prog.startswith('/'):
         mapped = maps.host_of(prog) or (same.host_of(prog) if same is not None else None)
         if mapped:
@@ -725,10 +738,12 @@ def resolve_program(prog, maps, prefix, env, same=None):
             root = env.get('DYLD_ROOT_PATH', '')
             if root.startswith(SYSTEM_ROOT + '/'):
                 cands.append(root[len(SYSTEM_ROOT):] + prog)
-            cands += [str(Path(prefix)) + prog, prog]
+            if not os.path.lexists(prog):   # the guest writes the prefix: its copy never stands in for a host file PROGRAM names
+                cands.append(guest := str(Path(prefix)) + prog)
+            cands.append(prog)
     else:
         cands.append(str(Path(prog).resolve()))
-    path = next((c for c in cands if os.path.isfile(c)), None)
+    path = next((c for c in cands if (_guest_program(prog, prefix, c) if c == guest else os.path.isfile(c))), None)
     if path is None:
         for c in cands:   # there but out of reach is not "not found"
             try:
@@ -738,9 +753,12 @@ def resolve_program(prog, maps, prefix, env, same=None):
             except OSError:
                 pass
         raise ExecError(EXIT_NOT_FOUND, '%s: not found (looked at %s)' % (prog, ', '.join(cands)))
-    try:
-        with open(path, 'rb') as f:
-            head = f.read(8)
+    try:   # the candidate below the prefix is the guest's: a FIFO swapped in after isfile never blocks, and is no program
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            head = os.pread(fd, 8, 0) if stat.S_ISREG(os.fstat(fd).st_mode) else b''
+        finally:
+            os.close(fd)
     except PermissionError:
         raise ExecError(EXIT_EXEC, '%s: %s' % (prog, unreadable_why(path)))
     if head[:4] == b'\xcf\xfa\xed\xfe':

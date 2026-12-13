@@ -64,13 +64,10 @@ def context_id(
     frames: Path, *, read_receipt: Callable[[Path, int], dict] | None = None
 ) -> int | None:
     """Find the app context, preferring snapshots over scene-layer-set receipts."""
-    paths = frames.glob('uis-initialization-*.json')
-    if read_receipt is not None:
-        paths = islice(paths, 512)
     rows = []
-    for path in paths:
+    for path in islice(frames.glob('uis-initialization-*.json'), 512):   # the app can make any number of names
         try:
-            mtime = (path.lstat() if read_receipt is not None else path.stat()).st_mtime
+            mtime = path.lstat().st_mtime
         except OSError:
             continue
         rows.append((mtime, path))

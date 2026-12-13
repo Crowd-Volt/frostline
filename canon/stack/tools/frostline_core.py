@@ -6433,12 +6433,13 @@ def native_frame(s, scale=0, timeout=30.0):
             raise Fail('timeout', 'DisplayHost did not answer the native screenshot in %.0f s (a kit before lab 3 v126 has no '
                        'native screenshots)' % timeout)
         time.sleep(0.05)
-    info = json.loads(js.read_text())
+    import frostline_runs as FRU  # frames/ is the guest's: no link (nor a swapped frames/), no FIFO, bounded
+    info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
     try:
         if not info.get('ok'):
             raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline look --out PATH without --native')
-        raw = data.read_bytes()
         w, h = int(info['w']), int(info['h'])
+        raw = FRU.read_guest_file(data, min(w * h * 4, 6000 * 9000 * 4) + 1)   # the largest screen (2000x3000) at 3x
         if len(raw) != w * h * 4:
             raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline look --out PATH without --native, then frostline autopsy')
         rgba = bytearray(raw)
@@ -6860,6 +6861,7 @@ def cmd_appearance(a):
     s = live_session()
     fr = frames(s)
     readback = fr / 'scene-appearance'
+    import frostline_runs as FRU  # frames/ is the guest's: no link, no FIFO, bounded
     try:
         OA.unlink_beneath(guest_root(fr), readback)
     except OSError:
@@ -6870,11 +6872,13 @@ def cmd_appearance(a):
     deadline = time.time() + dur(a.wait, '--wait', 's', n=ts) * ts
     got = None
     while r.get('status') == 'done' and time.time() < deadline:
-        try:
-            got = dict(kv.split('=', 1) for kv in readback.read_text().split())
+        try:   # empty until the host has written it
+            got = dict(kv.split('=', 1) for kv in FRU.read_guest_file(readback, 4096).decode('ascii', 'replace').split()) or None
+        except ValueError:
+            got = None
+        if got:
             break
-        except (OSError, ValueError):
-            time.sleep(0.05)
+        time.sleep(0.05)
     counts = {k: int(got.get(k, 0)) for k in ('scenes', 'sent', 'same', 'pending', 'refused', 'completed', 'failed', 'timeout')} if got else None
     # lab 2 t137 (#744 defect 1): a sent diff counts once the app answered it (the host waits up to 2 s for each completion);
     # a host without the completion fields (older DisplayHost) keeps the sent count.
@@ -10463,7 +10467,7 @@ def _flow_docs(path):
         if FLOW_CORE_TREE is not None:
             if not path.is_relative_to(FLOW_CORE_TREE):
                 raise FlowSpecError('a flow reads only the files of its own folder')
-            data, _ = _flow_read_file(path, (4 << 20) + 1, nofollow=True)
+            data, _ = _flow_read_file(path, (4 << 20) + 1)
             if len(data) > 4 << 20:
                 raise FlowSpecError('a flow file exceeds 4 MiB')
             text = data.decode('utf-8', 'replace')
@@ -11267,12 +11271,15 @@ def flow_launch_evidence(s: dict, mark: dict, failed: dict, secrets: list) -> di
 _FLOW_PRESENT = struct.Struct('<IIQQQddIIII')
 
 
-def _flow_read_file(path, limit, *, nofollow=False):
+def _flow_read_file(path, limit, *, guest=False):
     import stat
+
+    import frostline_runs as FRU  # GUEST: a frames file, the app's: no link (nor a swapped frames/), no FIFO
     # Validate the opened object, not a path checked before a possible swap.
     # NONBLOCK prevents FIFO open from waiting before fstat can reject it.
-    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
-    fd = os.open(path, flags | (os.O_NOFOLLOW if nofollow else 0))
+    fd = FRU.open_guest_file(path) if guest else os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+    if fd is None:
+        raise OSError('%s is missing or refused' % path.name)
     try:
         identity = os.fstat(fd)
         if not stat.S_ISREG(identity.st_mode):
@@ -11288,7 +11295,7 @@ def _flow_read_file(path, limit, *, nofollow=False):
             data = bytes(buf)
     finally:
         os.close(fd)
-    current = path.lstat() if nofollow else path.stat()
+    current = path.lstat()
     key = [identity.st_dev, identity.st_ino]
     if key != [current.st_dev, current.st_ino]:
         raise OSError('source replaced during read')
@@ -11312,7 +11319,7 @@ def flow_frame(s):
     for attempt in range(3):
         meta['attempts'] = attempt + 1
         try:
-            before, hi = _flow_read_file(fr / 'display.present', _FLOW_PRESENT.size)
+            before, hi = _flow_read_file(fr / 'display.present', _FLOW_PRESENT.size, guest=True)
             if len(before) != _FLOW_PRESENT.size:
                 return None, dict(meta, quality='metadata-unavailable')
             h = _FLOW_PRESENT.unpack(before)
@@ -11325,8 +11332,8 @@ def flow_frame(s):
                 meta['quality'] = 'torn'
                 meta['torn_attempts'] += 1
                 continue
-            raw, fi = _flow_read_file(fr / 'display.rgba', fb + 1)
-            after, hj = _flow_read_file(fr / 'display.present', _FLOW_PRESENT.size)
+            raw, fi = _flow_read_file(fr / 'display.rgba', fb + 1, guest=True)
+            after, hj = _flow_read_file(fr / 'display.present', _FLOW_PRESENT.size, guest=True)
             meta.update(source={'present': hi, 'rgba': fi}, seq_after=(
                 _FLOW_PRESENT.unpack(after)[2] if len(after) == _FLOW_PRESENT.size else None))
             current_fb = (fr / 'display.rgba').stat()
