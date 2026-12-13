@@ -12,7 +12,7 @@ RUN_PY = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
 
 
 def block():
-    m = re.search(r"        if args\.host_system_cf:  # lab 3 0180\n(.*?)\n        # The simulator service", RUN_PY, re.S)
+    m = re.search(r"        if args\.host_system_cf:  # lab 3 0180\n(.*?)\n        if args\.trust_roots:", RUN_PY, re.S)
     assert m, 'run.py has no host_system_cf block'
     return m.group(1)
 

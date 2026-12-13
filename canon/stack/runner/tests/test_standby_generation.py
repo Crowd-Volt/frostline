@@ -258,7 +258,7 @@ with open(sys.argv[1], 'rb'):
     def test_held_home_swaps_after_job_exits(self):
         parent = self.holder('securityd')
         original_inode = self.users.stat().st_ino
-        jobs, _, installed = runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'})
+        jobs, _, installed = runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'}, anchor=self.users.parent)
         self.assertFalse(installed)
         self.assertEqual(list(jobs.values()), ['securityd'])
         self.assertEqual(self.db.read_bytes(), b'saved')
@@ -269,7 +269,7 @@ with open(sys.argv[1], 'rb'):
     def test_unknown_holder_leaves_home_intact_and_resumes_tree(self):
         parent = self.holder('unknown')
         with self.assertRaisesRegex(RuntimeError, 'cannot be restarted'):
-            runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'})
+            runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'}, anchor=self.users.parent)
         self.assertEqual(self.db.read_bytes(), b'standby')
         self.assertEqual((self.staged / self.db.name).read_bytes(), b'saved')
         self.assertTrue(all(not runner.standby_threads_stopped(pid) for pid in self.identity.tree(parent.pid)))
@@ -332,7 +332,7 @@ with open(sys.argv[1], 'rb'):
         lsdb.symlink_to(outside)
         with self.assertRaises(OSError):
             runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd', 'lsd'}, lsd_store=pairs,
-                                         lsd_anchor=self.users.parent)
+                                         anchor=self.users.parent)
         self.assertEqual({p.name: p.read_bytes() for p in outside.iterdir()}, before)
 
     def test_kept_lsd_store_goes_in_without_a_home_exchange(self):
@@ -340,7 +340,7 @@ with open(sys.argv[1], 'rb'):
         parent = self.holder('securityd')
         lsdb, pairs = self.lsd_store()
         jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd', 'lsd'}, lsd_store=pairs,
-                                                           lsd_anchor=self.users.parent)
+                                                           anchor=self.users.parent)
         self.assertTrue(installed)
         self.assertEqual(jobs, {})
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system + app'})
@@ -353,7 +353,7 @@ with open(sys.argv[1], 'rb'):
         parent = self.holder('lsd')
         lsdb, pairs = self.lsd_store()
         jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'lsd'}, lsd_store=pairs,
-                                                           lsd_anchor=self.users.parent)
+                                                           anchor=self.users.parent)
         self.assertTrue(installed)
         self.assertEqual(list(jobs.values()), ['lsd'])
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system + app'})
@@ -363,7 +363,7 @@ with open(sys.argv[1], 'rb'):
         parent = self.holder('lsd')
         lsdb, pairs = self.lsd_store()
         jobs, _, installed = runner.standby_exchange_home(self.users, None, parent, self.identity, {'securityd'}, lsd_store=pairs,
-                                                           lsd_anchor=self.users.parent)
+                                                           anchor=self.users.parent)
         self.assertFalse(installed)
         self.assertEqual(jobs, {})
         self.assertEqual({live.read_bytes() for _tmp, live in pairs}, {b'system only'})
@@ -392,6 +392,35 @@ with open(sys.argv[1], 'rb'):
         self.assertEqual(runner.standby_lsd_kept(args, seeded, app, source), [], 'a launch that seeds the system store registers')
         two = dict(record, lsd_register_app={'bundles': ['a', 'b']})
         self.assertEqual(runner.standby_lsd_kept(args, two, app, source), [], 'a UI test runner bundle is registered too')
+
+    def test_prepare_home_makes_no_folder_through_a_link(self):
+        outside = self.users.parent / 'outside'
+        (outside / 'Caches').mkdir(parents=True)
+        (self.users / 'Library').symlink_to(outside, target_is_directory=True)
+        refused = runner.standby_prepare_home(self.users.parent, self.users, 'org.example.profile', 'org.example.app')
+        self.assertEqual(sorted(os.listdir(outside)), ['Caches'])
+        self.assertEqual(os.listdir(outside / 'Caches'), [])
+        self.assertEqual([r['path'] for r in refused], ['Library/Caches/org.example.app',
+                                                         'Library/Application Support/org.example.app/RCTAsyncLocalStorage_V1'])
+        self.assertEqual(runner.standby_prepare_home(self.users.parent, self.staged, 'org.example.profile', 'org.example.app'), [])
+        self.assertTrue((self.staged / 'Library/Application Support/org.example.app/RCTAsyncLocalStorage_V1').is_dir())
+
+    def test_exchange_renames_by_folder_fd_and_never_through_a_link(self):
+        base = self.users.parent / 'w'
+        outside = self.users.parent / 'outside/Users'
+        for home, data in (('runner', b'outside home'), ('.staged', b'outside staged')):
+            (outside / home).mkdir(parents=True)
+            (outside / home / 'database.sqlite').write_bytes(data)
+        (base / 'p').mkdir(parents=True)
+        (base / 'p/Users').symlink_to(outside, target_is_directory=True)
+        device = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)
+        self.addCleanup(device.wait, 3)
+        self.addCleanup(device.kill)
+        with self.assertRaises(OSError):
+            runner.standby_exchange_home(base / 'p/Users/runner', base / 'p/Users/.staged', device, self.identity, set(), anchor=base)
+        self.assertEqual((outside / 'runner/database.sqlite').read_bytes(), b'outside home')
+        self.assertEqual((outside / '.staged/database.sqlite').read_bytes(), b'outside staged')
+        self.assertIsNone(device.poll())
 
     def test_saved_alias_restores_without_rewriting_live_inode(self):
         prefix = self.users.parent

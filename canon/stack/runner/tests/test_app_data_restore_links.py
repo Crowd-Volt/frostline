@@ -214,6 +214,7 @@ class Restore(unittest.TestCase):
                         "Documents/note.txt",
                         "Documents/sub",
                         "Documents/sub/deep.txt",
+                        "alias",  # its target is behind that link
                     ],
                 )
                 self.assertEqual(
@@ -236,8 +237,50 @@ class Restore(unittest.TestCase):
                 out = self.restore()
                 self.assert_contained()
                 self.assertEqual(out["restore"], "restored")
-                self.assertEqual(out["refused_paths"], ["Documents/note.txt"])
+                self.assertEqual(
+                    out["refused_paths"], ["Documents/note.txt", "alias"]
+                )  # alias: its target is that link
                 self.assertEqual(os.readlink(note), str(target))
+
+    def test_a_saved_link_is_made_again_only_when_its_target_stays_in_the_home(
+        self,
+    ) -> None:
+        saved = self.store / "home"
+        (saved / "Library/Caches").mkdir(parents=True)
+        out_of_home = {
+            "Library/abs": str(self.host / "dir"),
+            "Library/up": "../../../../host/dir",
+            "Library/L": "../var/db/lsd",
+            "Library/middle": "Caches/../../..",
+        }
+        for rel, target in out_of_home.items():
+            os.symlink(target, saved / rel)
+        os.symlink("../Documents/note.txt", saved / "Library/note")
+        os.symlink("Preferences/app.plist", saved / "Library/prefs")
+        out = self.restore()
+        self.assert_contained()
+        self.assertEqual(out["restore"], "restored")
+        self.assertEqual(sorted(out["refused_paths"]), sorted(out_of_home))
+        self.assertEqual(out["refused"], len(out_of_home))
+        for rel in out_of_home:
+            self.assertFalse(os.path.lexists(self.users / rel), rel)
+        self.assertEqual(
+            os.readlink(self.users / "Library/note"), "../Documents/note.txt"
+        )
+        self.assertEqual((self.users / "Library/prefs").read_bytes(), b"app prefs")
+        self.assertEqual(os.readlink(self.users / "var"), "../../shared-resources/var")
+
+    def test_a_saved_link_with_dot_dot_after_a_name_is_refused(self) -> None:
+        """`a` is checked before `z` exists, so `z/..` reads as `Library` then; once `z -> ..` is made, the kernel resolves
+        `a` from the home's parent: only a leading run of `..` is allowed"""
+        saved = self.store / "home/Library"
+        os.symlink("z/../../x", saved / "a")
+        os.symlink("..", saved / "z")
+        out = self.restore()
+        self.assert_contained()
+        self.assertEqual(out["refused_paths"], ["Library/a"])
+        self.assertFalse(os.path.lexists(self.users / "Library/a"))
+        self.assertEqual(os.readlink(self.users / "Library/z"), "..")
 
     def test_a_fifo_or_hard_link_at_a_file_name_is_replaced(self) -> None:
         for what in ("fifo", "hard link"):

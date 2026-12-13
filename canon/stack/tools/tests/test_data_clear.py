@@ -5,6 +5,7 @@ data in <state>/appdata/<device>/<bundle id>/home (its /Users/runner home), so t
 import ast
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,7 +20,8 @@ def _load(names):
     fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     consts = [n for n in tree.body if isinstance(n, ast.Assign)
               and any(isinstance(t, ast.Name) and t.id in ('KEYCHAIN_REL', 'SYSTEM_GROUP_CONTAINER') for t in n.targets)]
-    ns = {'os': os, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path}
+    ns = {'os': os, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path, 'stat': stat,
+          'OA': __import__('frostline_openat')}   # on the path _scratch puts the tools on
     exec(compile(ast.Module(body=fns + consts, type_ignores=[]), 'frostline.py', 'exec'), ns)
     return ns
 
@@ -50,7 +52,7 @@ def _seed_home(store, groups=(), keychain=True):
 class DataClearTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(scratch_dir(self.addCleanup))
-        self.ns = _load({'app_data_clear', '_home_group_ids', '_shared_group_ids'})
+        self.ns = _load({'app_data_clear', '_home_group_ids', '_shared_group_ids', '_store_dir'})
 
     def tearDown(self):
         shutil.rmtree(self.d)
@@ -120,6 +122,33 @@ class DataClearTest(unittest.TestCase):
         self.assertTrue(out['cleared'], out)
         self.assertNotIn('shared', out)
         self.assertFalse((a / 'home/Library/Group Containers/group.com.example.own').exists())
+
+    def test_a_saved_link_to_another_folder_is_not_moved_through(self) -> None:
+        """the saved home keeps the app's links as links: one at Library, Keychains or a group container is not followed, so
+        the folder it names (another app's store, a host folder) keeps its files"""
+        for what in ('Library, absolute', 'Library, up and out', 'Keychains', 'group'):
+            with self.subTest(what=what):
+                self.d = Path(scratch_dir(self.addCleanup))
+                a = self.d / 'appdata/default/com.example.a'
+                b = self.d / 'appdata/default/com.example.b'
+                home = _seed_home(a, groups=['group.com.example.shared'], keychain=False)
+                _seed_home(b, groups=['group.com.example.shared'])
+                other = b / 'home/Library'
+                if what.startswith('Library'):
+                    shutil.rmtree(home / 'Library')
+                    os.symlink(other if what.endswith('absolute') else os.path.relpath(other, home), home / 'Library')
+                elif what == 'Keychains':
+                    os.symlink(other / 'Keychains', home / 'Library/Keychains')
+                else:
+                    shutil.rmtree(home / 'Library/Group Containers/group.com.example.shared')
+                    os.symlink(other / 'Group Containers/group.com.example.shared', home / 'Library/Group Containers/group.com.example.shared')
+                before = sorted(str(p.relative_to(b)) for p in b.rglob('*'))
+                out = self.ns['app_data_clear'](a, keychain=False)
+                self.assertTrue(out['cleared'], out)
+                self.assertEqual(sorted(str(p.relative_to(b)) for p in b.rglob('*')), before)
+                self.assertEqual((other / 'Keychains/keychain-2-debug.db').read_text(), 'kdb')
+                self.assertNotIn('Library/Keychains', out.get('kept', []))
+                self.assertFalse(os.path.lexists(home / 'Library/Keychains'))
 
 
 if __name__ == '__main__':

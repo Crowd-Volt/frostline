@@ -102,7 +102,7 @@ class RunPyFiles(unittest.TestCase):
     def files(self, prefix, zone):
         src = RUNPY.read_text()
         start = src.index('        if args.device_timezone:\n')
-        end = src.index('        # lab 4 t92 (board v2 cause 4)')
+        end = src.index('\n        # lab 2 C88 (TRIAGE #30/#34)', start) + 1   # the block ends where the key-repeat preference starts
         ns = {'Path': Path, 'os': os, 're': re, 'shutil': shutil, 'time': time}
         exec('def f(args, prefix, record):\n' + src[start:end], ns)
         rec = {}

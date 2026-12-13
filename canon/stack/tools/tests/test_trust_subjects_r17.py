@@ -8,10 +8,15 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
+sys.path.insert(0, HERE)
 import trust_roots as TR   # noqa: E402
+from _scratch import run_folder_tmp  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
 CASES = os.path.join(HERE, 'trust_subjects', 'cases.json')
 
@@ -36,6 +41,14 @@ class NormalizedSubject(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.exists(CASES), 'tests/trust_subjects/cases.json is not in this copy')
+def seed(home: str, roots: str) -> None:
+    """the runner's trust store write, in a test folder"""
+    data, _record = TR.seed_store(roots)
+    store = Path(home) / TR.STORE_REL
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_bytes(data)
+
+
 class Filed(unittest.TestCase):
     def test_per_device_root_cap_allows_replacing_an_existing_root(self) -> None:
         rows = json.loads(Path(CASES).read_text())
@@ -58,7 +71,7 @@ class Filed(unittest.TestCase):
         roots, home = os.path.join(d, 'roots'), os.path.join(d, 'home')
         TR.add(roots, rows['mkcert-root'])
         self.assertEqual(TR.filed(home, rows['mkcert-root']), 'no')
-        TR.seed(home, roots)
+        seed(home, roots)
         self.assertEqual(TR.filed(home, rows['mkcert-root']), 'yes')
         self.assertEqual(TR.filed(home, rows['corporate-root']), 'no')
         db = sqlite3.connect(os.path.join(home, TR.STORE_REL))
@@ -66,6 +79,34 @@ class Filed(unittest.TestCase):
         db.commit()
         db.close()
         self.assertEqual(TR.filed(home, rows['mkcert-root']), 'stale')
+
+    def test_a_link_fifo_or_swapped_folder_at_the_store_is_not_read(self) -> None:
+        import sqlite3
+        import threading
+        rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}
+        for what in ('link to a filed store', 'fifo', 'swapped folder'):
+            with self.subTest(what=what):
+                d = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+                roots, home, host = (os.path.join(d, n) for n in ('roots', 'demoapp-launch/r/20261213T000000Z-abcd/p/Users/runner', 'host'))
+                TR.add(roots, rows['mkcert-root'])
+                seed(host, roots)   # a filed store outside the device home
+                store = os.path.join(home, TR.STORE_REL)
+                os.makedirs(os.path.dirname(store))
+                if what == 'fifo':
+                    os.mkfifo(store)
+                elif what == 'swapped folder':   # trustd's folder made a link after the check
+                    os.rmdir(os.path.dirname(store))
+                    os.symlink(os.path.dirname(os.path.join(host, TR.STORE_REL)), os.path.dirname(store))
+                else:
+                    os.symlink(os.path.join(host, TR.STORE_REL), store)
+                sqlite3.connect(os.path.join(host, TR.STORE_REL)).close()
+                with unittest.mock.patch.object(TR, 'device_store', lambda h: Path(os.path.abspath(h)) / TR.STORE_REL):
+                    box: list[str | None] = []
+                    t = threading.Thread(target=lambda box=box, home=home: box.append(TR.filed(home, rows['mkcert-root'])), daemon=True)
+                    t.start()
+                    t.join(10)
+                self.assertEqual(box, [None], 'a refused store is unreadable, never the host file and never a wait')
 
     def test_unmeasured_string_types_are_named(self):
         rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}

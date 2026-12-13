@@ -145,6 +145,9 @@ def device_roots(state, device=None):
     return roots
 
 
+TRUST_STORE_MAX = 64 << 20   # the device's user trust store and its log, each (a few roots: kilobytes)
+
+
 def device_store(home):
     home = Path(os.path.abspath(home))
     store = home / STORE_REL
@@ -158,17 +161,26 @@ def filed(home, der):
     looks up), 'stale' (the row is there under another subject: written by a kit before lab 5 r17), 'no' (the device
     started before the root was added), None when the store cannot be read. This reads the file the device reads; it is
     not the device's own answer."""
+    import frostline_runs as FR
     store = device_store(home)
-    if not store.exists():
+    if not os.path.lexists(store):
         return 'no'
-    try:
-        db = sqlite3.connect(store.as_uri() + '?mode=ro', uri=True)
+    # the device rewrites its store: the database and its log are read as guest files (no link, a FIFO never waits, bounded)
+    # into a folder of ours, and sqlite opens that copy
+    with tempfile.TemporaryDirectory(prefix='.frostline-trust-') as copy:
+        for suffix in ('', '-wal'):
+            data = FR.read_guest_file(str(store) + suffix, TRUST_STORE_MAX + 1)
+            if len(data) > TRUST_STORE_MAX or not data and not suffix:
+                return None
+            Path(copy, store.name + suffix).write_bytes(data)
         try:
-            rows = db.execute('SELECT subj FROM tsettings WHERE sha256=?', (hashlib.sha256(der).digest(),)).fetchall()
-        finally:
-            db.close()
-    except sqlite3.Error:
-        return None
+            db = sqlite3.connect(Path(copy, store.name))
+            try:
+                rows = db.execute('SELECT subj FROM tsettings WHERE sha256=?', (hashlib.sha256(der).digest(),)).fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return None
     if not rows:
         return 'no'
     return 'yes' if all(bytes(r[0]) == subject_content(der) for r in rows) else 'stale'
@@ -236,28 +248,26 @@ def user_uuid(uid):
     return bytes.fromhex('FFFFEEEEDDDDCCCCBBBBAAAA') + int(uid).to_bytes(4, 'big')
 
 
-def seed(home, roots_dir):
-    """write the user trust store under the device home from every root in roots_dir; returns the record (or None)"""
+def seed_store(roots_dir):
+    """(the bytes of the user trust store holding every root in roots_dir, the record), or None with no root. Built in a folder
+    of ours: the runner writes the bytes into the device home (STORE_REL) by folder fd, as every write to the home goes."""
     roots = [r for r in listing(roots_dir) if 'error' not in r]
     if not roots:
         return None
-    store = device_store(home)
-    store.parent.mkdir(parents=True, exist_ok=True)
-    if store.exists():
-        store.unlink()
-    db = sqlite3.connect(str(store))
-    try:
-        db.execute("CREATE TABLE tsettings(sha256 BLOB NOT NULL DEFAULT '',subj BLOB NOT NULL DEFAULT '',tset BLOB,data BLOB,"
-                   "uuid BLOB NOT NULL DEFAULT '',UNIQUE(sha256,uuid))")
-        db.execute('CREATE INDEX isubj ON tsettings(subj)')
-        tset = plistlib.dumps([], fmt=plistlib.FMT_XML)
-        for r in roots:
-            der = Path(r['path']).read_bytes()
-            for uid in USER_UIDS:
-                db.execute('INSERT INTO tsettings(sha256,subj,tset,data,uuid) VALUES(?,?,?,?,?)',
-                           (hashlib.sha256(der).digest(), subject_content(der), tset, der, user_uuid(uid)))
-        db.commit()
-    finally:
-        db.close()
-    os.chmod(store, 0o600)
-    return {'store': '/Users/runner/' + STORE_REL, 'roots': [{'sha256': r['sha256'][:16], 'subject_cn': r['subject_cn']} for r in roots]}
+    with tempfile.TemporaryDirectory(prefix='.frostline-trust-') as build:
+        db = sqlite3.connect(os.path.join(build, 'TrustStore.sqlite3'))
+        try:
+            db.execute("CREATE TABLE tsettings(sha256 BLOB NOT NULL DEFAULT '',subj BLOB NOT NULL DEFAULT '',tset BLOB,data BLOB,"
+                       "uuid BLOB NOT NULL DEFAULT '',UNIQUE(sha256,uuid))")
+            db.execute('CREATE INDEX isubj ON tsettings(subj)')
+            tset = plistlib.dumps([], fmt=plistlib.FMT_XML)
+            for r in roots:
+                der = Path(r['path']).read_bytes()
+                for uid in USER_UIDS:
+                    db.execute('INSERT INTO tsettings(sha256,subj,tset,data,uuid) VALUES(?,?,?,?,?)',
+                               (hashlib.sha256(der).digest(), subject_content(der), tset, der, user_uuid(uid)))
+            db.commit()
+        finally:
+            db.close()
+        data = Path(build, 'TrustStore.sqlite3').read_bytes()
+    return data, {'store': '/Users/runner/' + STORE_REL, 'roots': [{'sha256': r['sha256'][:16], 'subject_cn': r['subject_cn']} for r in roots]}

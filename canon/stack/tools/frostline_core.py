@@ -3915,24 +3915,37 @@ KEYCHAIN_REL = Path('Library/Keychains')   # canon4.33 L4-0184: the simulator ke
 SYSTEM_GROUP_CONTAINER = 'group.com.apple.FileProvider.LocalStorage'   # the system File Provider, recreated fresh every launch
 
 
-def _home_group_ids(home):
-    """The app's own application-groups identifiers, from its home's group-container directory (the app's real group
-    containers; the system File Provider container and any class-directory symlink are not app-group state)."""
+def _store_dir(store, rel):
+    """True when REL is a real folder in STORE's saved home, opened below STORE with no component a link: the saved home keeps
+    the app's links as links, so one is never followed (out of the store) by a clear"""
     try:
-        gc = home / 'Library/Group Containers'
-        if not gc.is_dir():
-            return set()
-        return {g.name for g in gc.iterdir() if g.name.startswith('group.') and g.name != SYSTEM_GROUP_CONTAINER and g.is_dir() and not g.is_symlink()}
+        os.close(OA.dir_beneath(store, store / 'home' / rel))
+        return True
+    except OSError:
+        return False
+
+
+def _home_group_ids(store):
+    """The app's own application-groups identifiers, from its saved home's group-container directory (the app's real group
+    containers; the system File Provider container and any class-directory symlink are not app-group state), listed by fd"""
+    try:
+        fd = OA.dir_beneath(store, store / 'home/Library/Group Containers')
     except OSError:
         return set()
+    try:
+        return {n for n in os.listdir(fd) if n.startswith('group.') and n != SYSTEM_GROUP_CONTAINER
+                and stat.S_ISDIR(os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode)}
+    except OSError:
+        return set()
+    finally:
+        os.close(fd)
 
 
 def _shared_group_ids(store):
     """Group ids this app's saved home uses that another app on the same device also stored: deleting them would touch
     another installed app's shared container. Frostline keeps each app's group containers under its own home, so this only
     matches when two apps on the device declare the same application-groups id (canon4.33 L4-0184)."""
-    home = store / 'home'
-    mine = _home_group_ids(home)
+    mine = _home_group_ids(store)
     if not mine:
         return set()
     device = store.parent
@@ -3944,7 +3957,7 @@ def _shared_group_ids(store):
     except OSError:
         others = []
     for other in others:
-        shared |= mine & _home_group_ids(other / 'home')
+        shared |= mine & _home_group_ids(other)
     return shared
 
 
@@ -3964,17 +3977,16 @@ def app_data_clear(store, keychain=True, force=False):
     store = Path(store)
     if not store.exists():
         return {'cleared': False, 'why': 'no saved data', 'store': str(store)}
-    home = store / 'home'
     out = {'cleared': True, 'store': str(store), 'keychain': 'removed' if keychain else 'kept'}
     shared = _shared_group_ids(store)
     keep = []   # relative Path entries moved out of the aside home and back into a fresh home (they survive the clear)
-    if not keychain and (home / KEYCHAIN_REL).is_dir():
+    if not keychain and _store_dir(store, KEYCHAIN_REL):
         keep.append(KEYCHAIN_REL)
     if shared:
         if not force:
             for gid in sorted(shared):
                 rel = Path('Library/Group Containers') / gid
-                if (home / rel).exists():
+                if _store_dir(store, rel):
                     keep.append(rel)
             out['shared'] = {'kept': sorted(str(rel) for rel in keep if str(rel).startswith('Library/Group Containers')),
                              'groups': sorted(shared),
@@ -3988,12 +4000,15 @@ def app_data_clear(store, keychain=True, force=False):
         try:
             if keep:   # canon4.33 L4-0184: a fresh home, then the kept entries moved back (the keychain and any shared group container)
                 store.mkdir(mode=0o700)
-                for rel in keep:
-                    src = aside / 'home' / rel
-                    if os.path.lexists(src):
-                        dst = store / 'home' / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(src), str(dst))
+                for rel in keep:   # SEC-H2: renamed by folder fd below the aside store, no saved link followed
+                    if _store_dir(aside, rel):
+                        (store / 'home' / rel.parent).mkdir(parents=True, exist_ok=True)   # the new store: this clear's own
+                        src, dst = OA.dir_beneath(aside, aside / 'home' / rel.parent), OA.dir_beneath(store, store / 'home' / rel.parent)
+                        try:
+                            os.rename(rel.name, rel.name, src_dir_fd=src, dst_dir_fd=dst)
+                        finally:
+                            os.close(src)
+                            os.close(dst)
                 out['kept'] = sorted(str(rel) for rel in keep)
             shutil.rmtree(aside, ignore_errors=True)
         except OSError:

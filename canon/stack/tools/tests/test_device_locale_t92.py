@@ -2,14 +2,21 @@
 frostline up/test --language/--locale become launch.py tokens lang.<L>/locale.<R>; run.py seeds the device global domain.
 Run: python3 -m unittest canon/stack/tools/tests/test_device_locale_t92.py"""
 import argparse
+import ast
+import contextlib
+import errno
+import hashlib
 import os
 import plistlib
 import re
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from _scratch import scratch_dir
 
@@ -71,17 +78,18 @@ class LaunchTokens(unittest.TestCase):
 
 
 class RunPySeed(unittest.TestCase):
-    """the run.py seed block, run on its own"""
+    """run.py's seed_home_preferences (with the guest_* helpers it writes through), from run.py's source"""
     def seed(self, prefix, language, locale, force, store=None):
-        src = RUNPY.read_text()
-        start = src.index('        if args.device_language is not None:\n')
-        end = src.index("        kb_prefs = Path(prefix)")
-        code = 'def f(args, prefix, record):\n' + src[start:end]
-        ns = {'Path': Path, 'plistlib': plistlib}
-        exec(code, ns)
+        names = {'seed_home_preferences', 'seed_plist_start', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write',
+                 'guest_open', 'guest_read', 'guest_lstat', '_GDIR', 'DICTATION_PLIST', 'DICTATION_SEED'}
+        body = [n for n in ast.parse(RUNPY.read_text()).body if getattr(n, 'name', None) in names
+                or any(getattr(t, 'id', None) in names for t in getattr(n, 'targets', ()))]
+        ns: dict[str, Any] = {'Path': Path, 'plistlib': plistlib, 'os': os, 'errno': errno, 'stat': stat, 'secrets': secrets, 'hashlib': hashlib,
+              'contextlib': contextlib, 'contextmanager': contextlib.contextmanager, 'fl_switch': lambda name, default='': '0'}
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(RUNPY), 'exec'), ns)
         rec = {}
-        ns['f'](argparse.Namespace(device_language=language, device_locale=locale, device_locale_force=force,
-                                   app_data_store=store), prefix, rec)
+        ns['seed_home_preferences'](Path(prefix), Path(prefix) / 'Users/runner', argparse.Namespace(
+            device_language=language, device_locale=locale, device_locale_force=force, app_data_store=store), rec)
         return rec['device_locale_seed']
 
     def test_new_device_then_kept_then_forced(self):

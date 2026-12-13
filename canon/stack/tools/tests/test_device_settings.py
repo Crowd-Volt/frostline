@@ -3,9 +3,14 @@
 seeds one preference key each (DEVICE_SETTINGS) in the device user's and the managed preference file, kept for later launches.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_device_settings"""
 import ast
+import contextlib
+import errno
+import hashlib
 import os
 import plistlib
 import re
+import secrets
+import stat
 import sys
 import tempfile
 import unittest
@@ -30,8 +35,12 @@ def _run_py_defs():
     """DEVICE_SETTINGS and seed_device_preferences from run.py's source (run.py itself needs the lab runtime to import)."""
     tree = ast.parse(RUN_PY.read_text())
     keep = [n for n in tree.body if (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'DEVICE_SETTINGS' for t in n.targets))
-            or (isinstance(n, ast.FunctionDef) and n.name in ('seed_device_preferences', 'accessibility_seed'))]
-    ns = {'Path': Path, 'plistlib': plistlib}
+            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == '_GDIR' for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name in ('seed_device_preferences', 'accessibility_seed', 'guest_root', 'guest_dir',
+                                                               'guest_parent', '_guest_temp', 'guest_write', 'guest_open', 'guest_read',
+                                                               'guest_lstat'))]   # SEC-H2: the seed writes by folder fd
+    ns = {'Path': Path, 'plistlib': plistlib, 'os': os, 'errno': errno, 'stat': stat, 'secrets': secrets, 'hashlib': hashlib,
+          'contextlib': contextlib, 'contextmanager': contextlib.contextmanager}
     exec(compile(ast.Module(body=keep, type_ignores=[]), str(RUN_PY), 'exec'), ns)
     return ns
 

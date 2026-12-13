@@ -63,8 +63,8 @@ class TempOrdering(unittest.TestCase):
         generations = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == '_generations')
         self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'device_host_start'
                             for n in ast.walk(generations)), 'the device host no longer starts in _generations')
-        home = [n for n in calls if isinstance(n.func, ast.Attribute) and n.func.attr == 'mkdir'
-                and 'Users/runner' in ast.unparse(n.func.value)]
+        home = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == 'guest_mkdir'
+                and 'Users/runner' in ast.unparse(n)]   # SEC-H2: made by folder fd below the guest write root
         self.assertTrue(home, 'main() no longer makes the device home')
         self.assertLess(BLOCK.end_lineno, min(n.lineno for n in home))
 
