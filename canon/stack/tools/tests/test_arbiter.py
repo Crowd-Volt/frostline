@@ -30,6 +30,18 @@ ME = os.getuid()
 MYNAME = pwd.getpwuid(ME).pw_name
 
 
+def write_registry(doc: dict) -> None:
+    """Replace the registry the way save_team does (a new file, then rename): a waiter that reads it meanwhile sees the old
+    document or the new one, never an empty file."""
+    tmp = ARB.REGISTRY + ".test-new"
+    with open(tmp, "w") as f:
+        os.fchmod(
+            f.fileno(), os.stat(ARB.REGISTRY).st_mode & 0o7777
+        )  # the check refuses a group-writable registry
+        json.dump(doc, f)
+    os.replace(tmp, ARB.REGISTRY)
+
+
 def doc(
     members: dict[str, dict[str, Any]] | None = None, box: int = 8
 ) -> dict[str, Any]:
@@ -601,8 +613,7 @@ class Queue(unittest.TestCase):
                 team["members"][MYNAME]["uid"] = (
                     ME + 9
                 )  # an administrator gave the name to another account
-                with open(ARB.REGISTRY, "w") as f:
-                    json.dump(team, f)
+                write_registry(team)
                 os.unlink(
                     os.path.join(d, "slots", str(ME + 7), "blocker")
                 )  # and a slot frees
@@ -778,8 +789,7 @@ class Queue(unittest.TestCase):
             with open(ARB.REGISTRY) as f:
                 doc = json.load(f)
             doc["members"][MYNAME]["slots"] = 0
-            with open(ARB.REGISTRY, "w") as f:
-                json.dump(doc, f)
+            write_registry(doc)
             t0 = time.monotonic()
             said = os.fdopen(out_r).readline()
             self.assertLess(time.monotonic() - t0, 5)
@@ -2207,8 +2217,7 @@ class Add(unittest.TestCase):
             if (
                 "MemoryMin=268435456" in argv
             ):  # the remove lands now: the registry no longer names the account
-                with open(ARB.REGISTRY, "w") as f:
-                    json.dump(doc({}), f)
+                write_registry(doc({}))
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         with (
