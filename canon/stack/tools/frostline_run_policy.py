@@ -76,7 +76,7 @@ VERBS = {
             "--dev": "F",
             "--no-wait": "F",
             "--app": "PI",
-            "--app-arg": "T+",
+            "--app-arg": "L+",
         },
     ),
     # (review 2 N7: --secrets/--secret-env/--secret-arg set any environment variable of the app, DYLD_* included: admin only)

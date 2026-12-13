@@ -23,7 +23,7 @@ class RunTypes(unittest.TestCase):
         for call in (
             "openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl",
             'probe(options: { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string }): FrostlineProbe',
-            'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean; all?: boolean; since?: number }): FrostlineLogs',
+            'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs',
             "autopsy(): FrostlineAutopsy",
             "assert_clean(options?: { check_logs?: boolean; timeout?: number })",
         ):

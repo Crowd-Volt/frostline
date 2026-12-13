@@ -21,7 +21,7 @@ const dark = d.device.appearance("dark", {wait: 2});
 d.device.appearance("light", {wait: 2});
 d.key("shift", {down: true});
 const released = d.key("shift", {up: true});
-const logs = d.logs({source: "native", all: true, tail: 5});
+const logs = d.logs({source: "native", tail: 5});
 let strict = null;
 try {
     d.tap({x: 1, y: 1}, {strict: true});   // the status bar's corner: nothing changes, so a strict tap fails

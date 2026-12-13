@@ -165,8 +165,8 @@ interface FrostlineDevice {
   wait(options: { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] }): FrostlineWait;
   /** Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, "X,Y=RRGGBB" or "X,Y,W,H=RRGGBB@P" (~T tolerance, != for is not). */
   expect(options: { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] }): FrostlineAction;
-  /** Read a bounded, redacted window of device logs. all: with native, the runtime's own lines too; since: js lines of the last N seconds. */
-  logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean; all?: boolean; since?: number }): FrostlineLogs;
+  /** Read a bounded, redacted window of device logs. sinceLast reads only the lines after this script's last read. */
+  logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs;
   /** Summarize the last device failure with redacted diagnostics. */
   autopsy(): FrostlineAutopsy;
   /** Check the Frostline machine: the kit, the device service, CPUs, disk and leftover processes. Each check has status (ok, warn or fail), what it saw and the fix; a failed check is in the answer, not an error. requires checks iOS capabilities instead, comma-separated: d.doctor({requires: "push,keychain"}) answers supported, partial or unsupported for each, with why, and throws FrostlineError code unsupported when one is unsupported. */
@@ -332,7 +332,7 @@ interface FrostlineGroup {
   wait(label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number; new?: boolean }): FrostlineGroupResult<FrostlineWait>;
   wait(options: { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] }): FrostlineGroupResult<FrostlineWait>;
   expect(options: { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] }): FrostlineGroupResult<FrostlineAction>;
-  logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean; all?: boolean; since?: number }): FrostlineGroupResult<FrostlineLogs>;
+  logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineGroupResult<FrostlineLogs>;
   autopsy(): FrostlineGroupResult<FrostlineAutopsy>;
   readonly frame: FrostlineFrameGroup;
   readonly net: FrostlineNetGroup;

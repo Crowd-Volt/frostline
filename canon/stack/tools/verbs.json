@@ -1419,7 +1419,7 @@
       "--minutes": "N",
       "--timeout": "N",
       "--time-scale": "N",
-      "--ui-timeout": "N",
+      "--ui-timeout": "N:300",
       "--appearance": "W",
       "--language": "W",
       "--locale": "W",
@@ -1668,8 +1668,8 @@
     }
    },
    "routes": {
-    "down": {"cli": ["down"], "scope": "drive", "pos": [], "flags": {"--timeout": "N", "--wait": "F"}},
-    "down-all": {"cli": ["down", "--all", "--wait"], "scope": "admin", "pos": [], "flags": {"--timeout": "N"}}
+    "down": {"cli": ["down"], "scope": "drive", "pos": [], "flags": {"--timeout": "N:300", "--wait": "F"}},
+    "down-all": {"cli": ["down", "--all", "--wait"], "scope": "admin", "pos": [], "flags": {"--timeout": "N:300"}}
    },
    "guesses": [
     {"words": ["kill", "shutdown", "quit"], "cli": "frostline down"},
@@ -2017,7 +2017,7 @@
      "cli": ["relaunch"],
      "scope": "drive",
      "pos": [],
-     "flags": {"--timeout": "N", "--clear-state": "F", "--app": "PI", "--until": "W"},
+     "flags": {"--timeout": "N:300", "--clear-state": "F", "--app": "PI", "--until": "W"},
      "writes": true
     }
    },
@@ -3375,7 +3375,7 @@
       "--submit": "W",
       "--clear": "F",
       "--into": "T",
-      "--into-wait": "N"
+      "--into-wait": "N:300"
      },
      "min_pos": 1
     }
@@ -5211,19 +5211,21 @@
    "agent": {
     "path": "logs",
     "fanout": true,
-    "doc": "Read a bounded, redacted window of device logs. all: with native, the runtime's own lines too; since: js lines of the last N seconds.",
+    "doc": "Read a bounded, redacted window of device logs. sinceLast reads only the lines after this script's last read.",
     "keywords": "console log output crash error stdout javascript native",
-    "args": {"source?": ["\"js\"", "\"native\"", "\"app-stdout\""], "tail?": "integer", "grep?": "string", "sinceLast?": "boolean", "all?": "boolean", "since?": "number"},
+    "args": {"source?": ["\"js\"", "\"native\"", "\"app-stdout\""], "tail?": "integer", "grep?": "string", "sinceLast?": "boolean"},
     "reply": "FrostlineLogs",
     "optional": true,
     "custom": "logs",
-    "options": {"source": ["js", "native", "app-stdout"], "tail": "tail", "grep": "grep", "all": "all", "since": "since"},
+    "options": {"source": ["js", "native", "app-stdout"], "tail": "tail", "grep": "grep"},
     "cli_only_flags": {
      "--run": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
      "--service": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
      "--launcher": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
      "--head": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
-     "--cursor": "sinceLast is the one way: the broker keeps the cursor of the script's last read"
+     "--cursor": "sinceLast is the one way: the broker keeps the cursor of the script's last read",
+     "--since": "sinceLast is the one way: the core refuses a time window under a script's bounded read",
+     "--all": "a script's bounded read always hides the runtime's own lines, and serve refuses it to a device-pinned token"
     }
    },
    "routes": {

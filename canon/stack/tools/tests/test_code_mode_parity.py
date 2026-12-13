@@ -7,6 +7,7 @@ The same holds for flags: each public flag of a d.* operation is reached by one 
 a list of flags where one argument chooses among several) or is listed in the agent block's `cli_only_flags` with its reason.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -218,6 +219,190 @@ class FlagsReachTheCli(unittest.TestCase):
                         argv,
                     )
                     F.parser().parse_args(argv)
+
+
+# flags a script must never pass, whatever a later change makes an option: secrets, host paths and host resources, another
+# session's device, run or record. Each is in its method's cli_only_flags and in none of its options.
+MUST_STAY_CLI_ONLY = {
+    "up": "--secrets --secret-env --secret-arg --cpus --slots --take-over-data --app --dev --variant",
+    "relaunch": "--app",
+    "down": "--all --session",
+    "logs": "--all --run --service --launcher --cursor --since --head",
+    "autopsy": "--run",
+    "type": "--secret",
+    "wait": "--for",
+    "state.clear": "--all",
+    "test.xctest": "--cpus --slots --variant --same-path --same-path-rw",
+    "test.flow": "--secrets --env --env-file --devices --config",
+    "report": "--run --redact --out",
+}
+# the arguments each door needs before the flag under test
+DOOR_NEEDS = {
+    "up": {"app": "demo"},
+    "tap": {"target": "OK"},
+    "type": {"text": "hi"},
+    "key": {"name": "home"},
+    "swipe": {"x1": 1, "y1": 1, "x2": 2, "y2": 2},
+    "wait": {"label": "OK"},
+    "net.probe": {"url": "https://e.test"},
+    "test.flow": {"file": "f.yaml"},
+    "state.clear": {"app": "demo"},
+    "test.xctest": {"project": "p"},
+    "app.remove": {"name": "demo"},
+}
+PINNED = {
+    "scopes": ["drive", "install"],
+    "devices": ["d2"],
+    "name": "fx",
+    "hash": "f" * 64,
+}
+
+
+def camel(flag: str) -> str:
+    head, *rest = flag.removeprefix("--").split("-")
+    return head + "".join(word.capitalize() for word in rest)
+
+
+class CliOnlyFlagsNeverReachTheCli(unittest.TestCase):
+    """the refusals themselves, not only the bookkeeping: a CLI-only flag reaches no command line through any door"""
+
+    def setUp(self) -> None:
+        self.root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="fl-doors-"))
+        )
+        self.enterContext(
+            mock.patch.object(run, "artifact_root", return_value=self.root)
+        )
+        self.enterContext(
+            mock.patch.object(
+                run.AUTH, "room", side_effect=lambda *_, **__: contextlib.nullcontext()
+            )
+        )
+        reply = {"ok": True, "state": "ready", "devices": [{"device": "d2"}]}
+        self.cli = mock.Mock(return_value=reply | {"lines": [], "redacted": True})
+
+    def test_the_flags_that_must_stay_cli_only_are_no_option(self) -> None:
+        agents = {
+            (operation.get("agent") or {}).get("path"): operation.get("agent")
+            for operation in OPERATIONS.values()
+        }
+        for path, flags in MUST_STAY_CLI_ONLY.items():
+            agent = agents.get(path)
+            if (
+                agent is None
+            ):  # fail, never skip: a renamed method must not leave its flags unguarded
+                self.fail(f"no method d.{path}: update MUST_STAY_CLI_ONLY")
+            for flag in flags.split():
+                with self.subTest(path=path, flag=flag):
+                    self.assertIn(flag, agent.get("cli_only_flags", {}))
+                    self.assertNotIn(flag, reached(agent))
+
+    def test_no_door_puts_a_cli_only_flag_on_the_command_line(self) -> None:
+        for operation in OPERATIONS.values():
+            agent = operation.get("agent") or {}
+            for flag in agent.get("cli_only_flags") or {}:
+                path, word = agent["path"], flag.removeprefix("--")
+                base = DOOR_NEEDS.get(path, {})
+                doors: list[dict] = []
+                for key in {camel(flag), word.replace("-", "_"), word, flag}:
+                    for value in ("x", True):
+                        doors.append(
+                            {
+                                "op": "device",
+                                "args": {"path": path, "options": base | {key: value}},
+                            }
+                        )
+                for holder in ("flags", "options", "opts"):
+                    doors.append(
+                        {
+                            "op": "device",
+                            "args": {
+                                "path": path,
+                                "options": base | {holder: {word: "x"}},
+                            },
+                        }
+                    )
+                if (
+                    raw := agent.get("direct")
+                    or agent.get("custom")
+                    or agent.get("route")
+                ):
+                    doors.append({"op": raw, "args": base | {camel(flag): "x"}})
+                    doors.append({"op": raw, "args": base | {"flags": {word: "x"}}})
+                if agent.get("fanout"):
+                    group = {
+                        "path": path,
+                        "options": base | {camel(flag): True},
+                        "devices": ["d2"],
+                    }
+                    doors.append({"op": "group", "args": group})
+                for policy in (None, PINNED):
+                    for door in doors:
+                        with self.subTest(
+                            path=path,
+                            flag=flag,
+                            policy=bool(policy),
+                            door=json.dumps(door),
+                        ):
+                            self.cli.reset_mock()
+                            broker = run.Broker(
+                                self.cli,
+                                run_id="doors",
+                                device="d2",
+                                journal=False,
+                                token_policy=policy,
+                            )
+                            broker.handle(json.loads(json.dumps(door)))
+                            argv = [
+                                word
+                                for call in self.cli.call_args_list
+                                for word in call.args[0]
+                            ]
+                            self.assertFalse(
+                                [
+                                    w
+                                    for w in argv
+                                    if w == flag or w.startswith(flag + "=")
+                                ],
+                                argv,
+                            )
+
+    def test_a_text_option_never_takes_a_flag(self) -> None:
+        """a word or text option on the catalog's generic path refuses a value that starts with --, before any call (kinds W
+        and T; the hand-translated ones attach their value with =)"""
+        for operation in OPERATIONS.values():
+            agent = operation.get("agent") or {}
+            hand = run.ARG_KEYS.get(
+                agent.get("direct") or agent.get("custom") or "", ""
+            )
+            kinds = {
+                flag: kind
+                for name in operation.get("routes", {})
+                for flag, kind in ROUTES[name]["flags"].items()
+            }
+            for key, flag in (agent.get("options") or {}).items():
+                if not isinstance(flag, str) or key in hand.split():
+                    continue
+                kind = kinds.get("--" + flag, "")
+                if kind.startswith(
+                    "L"
+                ):  # free text that may start with --: only the app's own arguments, bound with =
+                    self.assertEqual((agent["path"], key), ("up", "appArgs"))
+                if kind not in ("W", "T"):
+                    continue
+                with self.subTest(path=agent["path"], option=key):
+                    self.cli.reset_mock()
+                    broker = run.Broker(
+                        self.cli, run_id="doors", device="d2", journal=False
+                    )
+                    needs = DOOR_NEEDS.get(agent["path"], {})
+                    options = needs | {key: "--x"}
+                    door = {
+                        "op": "device",
+                        "args": {"path": agent["path"], "options": options},
+                    }
+                    self.assertFalse(broker.handle(door).get("ok"))
+                    self.cli.assert_not_called()
 
 
 class CodeModeParity(unittest.TestCase):
