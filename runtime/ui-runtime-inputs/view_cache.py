@@ -318,8 +318,14 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
         if read_only:
             raise FileNotFoundError('no existing generation for the overlay launch')
         namespace = prefix.parent.parent
-        build_ns = namespace / ('dn-' + secrets.token_hex(4))
-        build_ns.mkdir(mode=0o700)
+        spare = os.environ.get('FROSTLINE_VIEW_BUILD_NS', '')   # a device tree's: its own build folder the host showed it
+        spare = Path(spare) if spare and Path(spare).parent == namespace else None
+        build_ns = spare or namespace / ('dn-' + secrets.token_hex(4))
+        # the same folder on the views' own mount (protected/views/.ns-*), where the build moves from: a rename stays on one mount
+        same = os.environ.get('FROSTLINE_VIEW_BUILD_HOME', '') if spare else ''
+        moves = Path(same) if same and Path(same).parent == views and Path(same).name.startswith('.ns-') else None
+        if spare is None:
+            build_ns.mkdir(mode=0o700)
         try:
             build_prefix = build_ns / 'p'
             build_prefix.mkdir(mode=0o700)
@@ -359,7 +365,10 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
             assert identity is not None, 'view tree identity unavailable'
             staging = views / ('.build-%s-%s' % (view_key[:16], secrets.token_hex(4)))
             staging.mkdir(mode=0o700)
-            os.rename(build_prefix / 'runtime-resources', staging / 'runtime-resources')
+            built_at = build_prefix
+            if moves is not None and os.path.samestat(os.stat(moves / 'p'), os.stat(build_prefix)):
+                built_at = moves / 'p'
+            os.rename(built_at / 'runtime-resources', staging / 'runtime-resources')
             moved, _ = tree_identity(staging / 'runtime-resources')
             built = time.time()
             (staging / 'record.json').write_text(json.dumps({'build_prefix': str(build_prefix), 'record': r, 'key': key_doc,
@@ -376,7 +385,7 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
                 shutil.rmtree(staging, ignore_errors=True)
                 info['state'] = 'built-concurrently'
         finally:
-            shutil.rmtree(build_ns, ignore_errors=True)
+            shutil.rmtree(build_ns / 'p' if spare else build_ns, ignore_errors=True)
         info['build_s'] = round(time.monotonic() - t0, 3)
     stored = json.loads((home / 'record.json').read_text())
     if not read_only:

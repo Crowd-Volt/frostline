@@ -60,3 +60,43 @@ class Remove(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpareViewFolders(unittest.TestCase):
+    """a launch's spare view build folder (protected/views/.ns-<hex>, launch.py tree_grant) goes with its namespace: `own` takes
+    both, `stale` takes a spare whose namespace is gone and keeps one whose namespace is still there"""
+
+    def setUp(self) -> None:
+        self.R = Path(scratch_dir(self.addCleanup))
+        self.views = self.R / "protected/views"
+        self.views.mkdir(parents=True)
+        for patch in (
+            mock.patch.object(nsprune, "R", str(self.R)),
+            mock.patch.object(nsprune, "mounts", return_value=[]),
+            mock.patch.object(nsprune, "users", return_value=(set(), set())),
+            mock.patch.object(nsprune, "busy", return_value=None),
+            mock.patch.object(nsprune, "age", return_value=1e9),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_prune(self, *argv: str) -> None:
+        with mock.patch("builtins.print"):
+            self.assertEqual(nsprune.main(list(argv)), 0)
+
+    def test_own_takes_the_namespace_and_its_spare(self) -> None:
+        (self.R / "dn-0123abcd/p").mkdir(parents=True)
+        (self.views / ".ns-0123abcd/p").mkdir(parents=True)
+        (self.views / ".ns-89abcdef").mkdir()
+        self.run_prune("own", str(self.R / "dn-0123abcd"))
+        self.assertFalse((self.R / "dn-0123abcd").exists())
+        self.assertEqual(sorted(os.listdir(self.views)), [".ns-89abcdef"])
+
+    def test_stale_takes_only_the_spares_whose_namespace_is_gone(self) -> None:
+        (self.R / "dn-89abcdef").mkdir()
+        for name in (".ns-0123abcd", ".ns-89abcdef", ".ns-zz", "f0a3"):
+            (self.views / name).mkdir()
+        self.run_prune("stale", str(self.R / "dn-89abcdef"))
+        self.assertEqual(
+            sorted(os.listdir(self.views)), [".ns-89abcdef", ".ns-zz", "f0a3"]
+        )

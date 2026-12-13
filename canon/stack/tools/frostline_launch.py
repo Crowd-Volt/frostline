@@ -143,7 +143,7 @@ def mount_request(
 
 def mount_client(argv: list[str]) -> int:
     """frostline_mount.py's entry inside the account's namespace (no sudo there): the same three verbs, asked of the service."""
-    if argv[:1] not in (["mount"], ["tmpfs"], ["umount"]):
+    if argv[:1] not in (["mount"], ["tmpfs"], ["umount"], ["show"]):
         print(
             f"frostline_mount: refused: unsupported arguments {argv!r}", file=sys.stderr
         )
@@ -474,7 +474,7 @@ def op_core(args: list[str]) -> int:
 
 def op_supervise(args: list[str]) -> int:
     opts, rest = parse_opts(
-        args, ("cwd", "stdout", "stderr", "device", "reserve", "queue")
+        args, ("cwd", "stdout", "stderr", "device", "reserve", "queue", "grant")
     )
     cwd = abs_opt(opts, "cwd")
     # the core's memory figure for the device, BYTES or BYTES:uncached (a team box's check_room: arbiter inside_room)
@@ -496,6 +496,9 @@ def op_supervise(args: list[str]) -> int:
             ),  # a label for the team box's slot listing (the service checks it is a plain name)
             reserve=int(reserve) if reserve.isdigit() and len(reserve) <= 15 else None,
             uncached=True if cache == "uncached" else None,
+            grant=opts.get(
+                "grant"
+            ),  # the device's own entries its tree's state folder shows (the service checks each)
         )
     except ServiceRefused as e:
         if cwd:

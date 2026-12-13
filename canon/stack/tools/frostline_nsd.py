@@ -685,13 +685,165 @@ def supervisor_file(uid: int, pid: int) -> str:
     return os.path.join(account_dir(uid), "supervisors", str(pid))
 
 
-def is_supervisor(uid: int, pid: int) -> bool:
-    """`pid` is a supervisor this service started for the account (same start time): the one parent a tree's stand-in may have."""
+def supervisor_record(uid: int, pid: int) -> dict[str, Any] | None:
+    """The record of `pid`, a supervisor this service started for the account (same start time): the one parent a tree's stand-in
+    may have. {"start": N, "grant": [...]}, or None."""
     try:
         with open(supervisor_file(uid, pid)) as f:
-            return int(f.read()) == start_time(pid)
+            rec = json.loads(f.read())
     except (OSError, ValueError):
-        return False
+        return None
+    if (
+        type(rec) is not dict
+        or type(rec.get("start")) is not int
+        or rec["start"] != start_time(pid)
+    ):
+        return None
+    return rec
+
+
+def is_supervisor(uid: int, pid: int) -> bool:
+    return supervisor_record(uid, pid) is not None
+
+
+PROTECTED_PER_DEVICE = (
+    ("protected", "time-pages"),
+    ("protected", "device-identifiers", "devices"),
+)
+# A device tree's state folder (STATE_TARGET) shows only these, its supervisor's grant (launch.py: the device's own entries) and
+# the core's mask: shared content every device reads the same way (frostline_nsguard.confine_state). An absent one stays absent.
+SHARED_STATE = (
+    ("dir", ("cache", "runtimes")),
+    ("dir", ("derived",)),
+    ("file", ("machine.json",)),
+    ("dir", ("core",)),
+    ("dir", ("flmsl",)),
+    # whole, so renames and links between its caches stay on one mount; its per-run and per-device folders are covered, the
+    # device's own entries bound into the covers from the grant
+    ("dir", ("protected",)),
+    ("cover", PROTECTED_PER_DEVICE[0]),
+    ("cover", PROTECTED_PER_DEVICE[1]),
+)
+# never granted: the core's and the account's private folders (hidden from every tree)
+UNGRANTED_STATE = frozenset(
+    (
+        "core-io",
+        "view",
+        "control-socket",
+        "dispatch",
+        "secrets",
+        "appdata",
+        "controller-runs",
+        "control",
+        "demoapp-launch",
+        "frostline-apps",
+        "device-io",
+        "protected",
+        "frostline-agent",
+        "arm-dnssd",
+    )
+)
+GRANT_MAX = 32
+# never part of a grant at any depth: the core's private folders
+NEVER_GRANTED = frozenset(("core-io", "view", "control-socket", "dispatch"))
+DEVICE_FOLDER = re.compile(r"dn-[0-9a-f]{8}")
+
+
+def grant_parts(path: object) -> tuple[str, ...]:
+    parts = tuple(path.split("/")) if isinstance(path, str) else ()
+    if not 0 < len(parts) <= 6 or any(
+        not p or p in (".", "..") or "\0" in p or len(p) > 128 for p in parts
+    ):
+        raise Refused(f"bad grant path {path!r}")
+    return parts
+
+
+def parse_grant(raw: object) -> list[tuple]:
+    """A supervise request's `grant` (JSON text: [{"kind": "dir"|"file", "path": "a/b"[, "from": "c/d"]} or {"kind": "link",
+    "path": "a", "to": "c/d"}]): the device's own entries under the state, each a relative path of plain names, shown at `path`
+    from `from` (the device's own folder) or as a link to the state's `to`. A container that holds other devices' entries is never
+    granted whole from itself."""
+    if raw is None:
+        return []
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or len(items) > GRANT_MAX:
+        raise Refused(f"a grant is a list of at most {GRANT_MAX} entries")
+    out: list[tuple] = []
+    # the device's own folder: the one plain entry named dn-<8 hex>; whatever is shown from elsewhere comes from it alone
+    own = [
+        item.get("path")
+        for item in items
+        if isinstance(item, dict)
+        and item.get("kind") == "dir"
+        and "from" not in item
+        and isinstance(item.get("path"), str)
+        and DEVICE_FOLDER.fullmatch(item["path"])
+    ]
+    if len(own) > 1:
+        raise Refused("a grant names one device folder")
+    for item in items:
+        if not isinstance(item, dict) or item.get("kind") not in (
+            "dir",
+            "file",
+            "link",
+        ):
+            raise Refused(f"bad grant entry {item!r}")
+        kind, parts = item["kind"], grant_parts(item.get("path"))
+        for key in ("path", "from", "to"):
+            if key in item and NEVER_GRANTED & set(grant_parts(item[key])):
+                raise Refused(f"bad grant entry {item!r}")
+        # the device's own build folder, shown at a fresh namespace name: the one entry that names another dn-*
+        spare = (
+            kind == "dir"
+            and len(parts) == 1
+            and bool(own)
+            and item.get("from") == f"protected/views/.ns-{own[0][3:]}"
+        )
+        for key in ("path", "to"):
+            first = grant_parts(item[key])[0] if key in item else ""
+            if (
+                DEVICE_FOLDER.fullmatch(first)
+                and first != (own[0] if own else None)
+                and not (key == "path" and spare)
+            ):
+                raise Refused(f"a grant names only the device's own folder: {item!r}")
+        if kind == "link":
+            out.append(
+                (
+                    kind,
+                    parts,
+                    STATE_TARGET + "/" + "/".join(grant_parts(item.get("to"))),
+                )
+            )
+        elif "from" in item:
+            source = grant_parts(item["from"])
+            if not spare and (not own or source[0] != own[0]):
+                raise Refused(
+                    f"a grant shows only the device's own folder elsewhere: {item!r}"
+                )
+            out.append((kind, parts, source))
+        elif len(parts) == 1 and parts[0] in UNGRANTED_STATE:
+            raise Refused(f"bad grant entry {item!r}")
+        else:
+            out.append((kind, parts))
+    return out
+
+
+def tree_state_entries(grant: list[tuple] | None) -> list[tuple]:
+    """What a tree's state folder shows (frostline_nsguard.confine_state): the shared content (where present) and the grant (each
+    required: a launch whose own entry is missing does not start)."""
+    out: list[tuple] = [
+        (kind, parts, False) if kind != "cover" else (kind, parts)
+        for kind, parts in SHARED_STATE
+    ]
+    for kind, parts, *more in grant or ():
+        out.append(
+            (kind, parts, *more) if kind == "link" else (kind, parts, True, *more)
+        )
+    return out
 
 
 def register_standin(uid: int, pid: int, start: int | None) -> str | None:
@@ -1555,14 +1707,19 @@ def mask(path: str, flags: int = MS_RDONLY) -> None:
     )
 
 
-def hide_state_and_home(home: str, real_state: str) -> None:
+def hide_state_and_home(home: str, real_state: str, tree: bool = False) -> None:
     """The core's private staging is masked at both paths of the state, and the home folder is hidden. When the state lives under the
     home folder its second path is made INSIDE the hidden home (a tmpfs the masks are mounted on), so every mount covering it is
-    part of the mask's own chain; the core's check of a device process reads exactly that."""
-    mask(os.path.join(STATE_TARGET, "core-io"))
+    part of the mask's own chain; the core's check of a device process reads exactly that. A tree (`tree`): its state folder gets
+    its mask in prepare_tree, on the folder's own cover, and the second path shows nothing but the mask."""
+    if not tree:
+        mask(os.path.join(STATE_TARGET, "core-io"))
     if not (real_state + "/").startswith(home.rstrip("/") + "/"):
-        for name in ("core-io", "dispatch", "view", "control-socket"):
-            mask(os.path.join(real_state, name))
+        if tree:
+            ng.confine_state(ng.libc(), real_state, os.getuid(), [], masks=("core-io",))
+        else:
+            for name in ("core-io", "dispatch", "view", "control-socket"):
+                mask(os.path.join(real_state, name))
     if home and home != "/" and os.path.isdir(home):
         mount(
             "frostline-nsguard",
@@ -1631,8 +1788,11 @@ def mount_private_ptys() -> None:
         mount("/dev/pts/ptmx", "/dev/ptmx", None, MS_BIND)
 
 
-def prepare_tree(uid: int, home: str) -> list[str]:
-    """In the tree's own mount namespace, as the account with CAP_SYS_ADMIN: hide what a device must not see, scope the domain.
+def prepare_tree(
+    uid: int, home: str, grant: list[tuple[str, tuple[str, ...]]] | None = None
+) -> list[str]:
+    """In the tree's own mount namespace, as the account with CAP_SYS_ADMIN: hide what a device must not see, show the state folder
+    as only the shared content and the device's own entries (`grant`, its supervisor's), scope the domain.
     -> the hidden paths (the tree's environment names them). The caller clears the capabilities and sets no_new_privs after."""
     lc = ng.libc()
     abi = ng.landlock_abi(lc)
@@ -1641,6 +1801,10 @@ def prepare_tree(uid: int, home: str) -> list[str]:
             f"Landlock ABI {abi} cannot scope signals and abstract sockets: a device needs Linux 6.12 or newer",
             "kernel",
         )
+    for parts in (
+        PROTECTED_PER_DEVICE
+    ):  # covered in every tree: made now, so one made later is never shown whole
+        os.makedirs(os.path.join(STATE_TARGET, *parts), mode=0o700, exist_ok=True)
     for (
         name
     ) in ng.MANDATORY_STATE_HIDES:  # made now so a tree never starts without them
@@ -1656,8 +1820,13 @@ def prepare_tree(uid: int, home: str) -> list[str]:
     # finds darlingserver, which runs outside the guard's domain, by a pidfd (D314), not by /proc. Not the host's mount: on a
     # team box that one carries the core's group (gid=frostline-proc), which nothing in a device holds. Before the hides below.
     mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, TREE_PROC_OPTIONS)
-    hidden = ng.hide(lc, uid, home, STATE_TARGET)
-    hidden = hidden + hide_group_access(ng)
+    hidden = ng.hide(
+        lc, uid, home, ""
+    )  # the state folder: confined below, nothing of it is hidden one by one
+    ng.confine_state(
+        lc, STATE_TARGET, uid, tree_state_entries(grant), masks=("core-io",)
+    )
+    hidden = hidden + [STATE_TARGET] + hide_group_access(ng)
     mount_private_ptys()
     for private in (
         "/tmp",
@@ -1673,12 +1842,7 @@ def prepare_tree(uid: int, home: str) -> list[str]:
                 "size=64m,mode=1777",
             )
     homed = home == "/" or any(point == home for point, _, _, _ in mountinfo_rows())
-    required = {
-        f"/run/user/{uid}",
-        STATE_TARGET + "/view",
-        STATE_TARGET + "/control-socket",
-        proto.RUN_DIR,
-    }
+    required = {f"/run/user/{uid}", STATE_TARGET, proto.RUN_DIR}
     if required - set(hidden) or not homed:
         raise Refused(
             f"the tree's hides are incomplete: {sorted(required - set(hidden))} home hidden: {homed}"
@@ -1765,12 +1929,17 @@ def place_fds(fds: list[int], errfd: int) -> None:
 class Spawn:
     """One validated `spawn` request, the process it will start and what that process gets."""
 
+    grant: list[
+        tuple
+    ] = []  # a supervisor's own state entries (parse_grant), a tree's from its supervisor
+
     def __init__(
         self, kind: str, req: dict[str, Any], fds: list[int], peer: Peer
     ) -> None:
         self.kind, self.peer, self.fds = kind, peer, fds
         self.grouplist: list[int] = []
         self.tree_env: dict[str, str] = {}
+        self.grant = parse_grant(req.get("grant")) if kind == "supervise" else []
         argv, env = req.get("argv"), req.get("env") or {}
         if not isinstance(argv, list) or not all(
             isinstance(a, str) and "\0" not in a for a in argv
@@ -1870,9 +2039,11 @@ class Spawn:
             )  # the launch's mounts reach this namespace; nothing made here goes back
             become(uid, gid, name, groups=False, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
             real_state = str(rec["real_state"])
-            hide_state_and_home(os.path.realpath(home), real_state)
+            hide_state_and_home(
+                os.path.realpath(home), real_state, tree=self.kind == "tree"
+            )
             if self.kind == "tree":
-                hidden = prepare_tree(uid, os.path.realpath(home))
+                hidden = prepare_tree(uid, os.path.realpath(home), self.grant)
                 extra.update(
                     FROSTLINE_NSGUARD="1", FROSTLINE_NSGUARD_HIDDEN=":".join(hidden)
                 )
@@ -2081,7 +2252,7 @@ def op_mount(
     if (
         not isinstance(argv, list)
         or not argv
-        or argv[0] not in ("mount", "tmpfs", "umount")
+        or argv[0] not in ("mount", "tmpfs", "umount", "show")
         or len(argv) > 8
         or not all(isinstance(a, str) and "\0" not in a for a in argv)
     ):
@@ -2200,9 +2371,17 @@ def op_spawn(
     # the core may be told this stand-in is ours, so it does not look for masks in it: a unit's first process (supervise), an
     # ExecStopPost (enter), and the child of a supervisor this service started (tree). Not an app that asks for a sandbox.
     ppid = parent_pid(peer.pid)
-    vouch = kind in ("supervise", "enter") or (
-        kind == "tree" and ppid is not None and is_supervisor(uid, ppid)
+    parent = (
+        supervisor_record(uid, ppid) if kind == "tree" and ppid is not None else None
     )
+    if (
+        parent is not None
+    ):  # the tree's own entries are its supervisor's, never the tree request's
+        spawn.grant = [
+            (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
+            for k, p, *more in parent.get("grant") or ()
+        ]
+    vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
     )
@@ -2241,7 +2420,7 @@ def op_spawn(
         )
         sup = supervisor_file(uid, pid)
         with open(sup, "w") as f:
-            f.write(str(start_time(pid)))
+            f.write(json.dumps({"start": start_time(pid), "grant": spawn.grant}))
     why = os.read(errr, 1024)  # EOF when the child execs
     os.close(errr)
     try:

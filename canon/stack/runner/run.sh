@@ -77,6 +77,10 @@ cleanup_launch_storage(){
       > "$RUN/appdata-save.json" 2>&1 || true
   fi
   if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi
+  # what the host showed the device's tree of frostline-apps and appdata (launch.py tree_grant, a claim): before the prune
+  for shown in "$R/$NS"/v/apps/* "$R/$NS"/v/appdata/*; do
+    if mountpoint -q -- "$shown" 2>/dev/null; then do_umount "$shown"; fi
+  done
   # lab 4 L4-0095 (canon4.12 r18; replaces r16's block, same order): remove this launch's namespace and DNS-SD build output.
   # nsprune.py refuses while anything is mounted below them, a process names them in argv or has its cwd/root inside;
   # frostline up prunes those later (stale, 30 min).

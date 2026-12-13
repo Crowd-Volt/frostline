@@ -165,6 +165,180 @@ def hide(lc, uid, home, state):
     return hidden
 
 
+MS_REMOUNT = 32
+STATE_FS = b'frostline-state'
+
+
+def open_entry(base: str, parts: tuple[str, ...], kind: str, owner: int) -> int | None:
+    """An O_PATH descriptor of base/parts, no component followed, the last one a `dir` or a `file` owned by owner; None when an
+    entry is absent."""
+    fd = None
+    try:
+        fd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        for i, p in enumerate(parts):
+            if p in ('', '.', '..') or '/' in p or '\0' in p:
+                raise Refused('bad component %r' % p)
+            last = i == len(parts) - 1
+            flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if (not last or kind == 'dir') else 0)
+            nfd = os.open(p, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        st = os.fstat(fd)
+        shaped = stat.S_ISDIR(st.st_mode) if kind == 'dir' else stat.S_ISREG(st.st_mode)
+        if not shaped or st.st_uid != owner:
+            raise Refused('%s is not the account\'s own %s' % (os.path.join(base, *parts), kind))
+        result, fd = fd, None
+        return result
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise Refused('cannot open %s: %s' % (os.path.join(base, *parts), os.strerror(error.errno or 0))) from error
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def confine_state(lc, state: str, owner: int, entries, masks=()) -> list[str]:
+    """Show at `state` only the listed entries: a read-only tmpfs over it, and each entry bound back from the state below, its own
+    mounts with it (later mounts under a bound entry still arrive: a bind of a slave mount is a slave). A name made at the state
+    after this, a sibling device's or a run's, is under the tmpfs and never seen. Entries, in order:
+      (dir|file, parts, required[, source parts])  bind state/source (default: parts) at parts
+      (cover, parts)                               an empty tmpfs over a folder of a bound entry (its own entries bound into it after)
+      (link, parts, target)                        a symbolic link to target
+    A placeholder is only ever made on this tmpfs or a cover, never in a bound folder. Each of `masks` (a name at the state) gets the
+    empty read-only frostline-nsguard tmpfs the core looks for. Every tmpfs made here is read-only at the end. -> the entries bound."""
+    pinned = []
+    try:
+        for kind, parts, *rest in entries:
+            if kind not in ('dir', 'file'):
+                pinned.append((kind, parts, rest, None))
+                continue
+            required, source = rest[0], tuple(rest[1]) if len(rest) > 1 else parts
+            fd = open_entry(state, source, kind, owner)
+            if fd is None:
+                if required:
+                    raise Refused('%s is missing' % os.path.join(state, *source))
+                continue
+            pinned.append((kind, parts, rest, fd))
+        ours = [state]   # the tmpfs mounts made here, each made read-only at the end
+
+        group = os.stat(state).st_gid
+        # the account's own, as the state folder is (0700): the runner refuses a state root that is not
+        tmpfs_opts = f'nr_inodes=4096,mode=0700,uid={owner},gid={group}'
+
+        def mount_tmpfs(place, size) -> None:
+            check_errno(lc.mount(STATE_FS, place.encode(), b'tmpfs', MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                                 f'size={size},{tmpfs_opts}'.encode()), 'cover ' + place)
+            ours.append(place)
+
+        bound = []
+
+        def on_ours(place) -> bool:
+            """the nearest mount made here that holds `place` is one of our tmpfs mounts (not a bound folder)"""
+            holders = [top for top in ours + bound if place.startswith(top + '/')]
+            return bool(holders) and max(holders, key=len) in ours
+
+        def pin(parts, kind, create) -> int:
+            """an O_PATH fd on state/parts, walked one name at a time without following a link (a link planted in a shared
+            folder never moves where an entry lands); with `create`, an absent folder or the entry itself is made, only on a tmpfs
+            of ours, else it must be of the entry's kind"""
+            d = os.open(state, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                for i, name in enumerate(parts[:-1]):
+                    here = os.path.join(state, *parts[:i + 1])
+                    try:
+                        nd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d)
+                    except FileNotFoundError:
+                        if not create or not on_ours(here):
+                            raise Refused(f'{here} would be made in a bound folder')
+                        os.mkdir(name, 0o700, dir_fd=d)
+                        os.chown(name, owner, group, dir_fd=d, follow_symlinks=False)
+                        nd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d)
+                    except OSError:
+                        raise Refused(f'{here} is not a plain folder') from None
+                    os.close(d)
+                    d = nd
+                place = os.path.join(state, *parts)
+                try:
+                    os.stat(parts[-1], dir_fd=d, follow_symlinks=False)
+                except FileNotFoundError:
+                    if not create or not on_ours(place):
+                        raise Refused(f'{place} would be made in a bound folder')
+                    if kind == 'dir':
+                        os.mkdir(parts[-1], 0o700, dir_fd=d)
+                    else:
+                        os.close(os.open(parts[-1], os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                                         dir_fd=d))
+                    os.chown(parts[-1], owner, group, dir_fd=d, follow_symlinks=False)
+                fd = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d)
+            finally:
+                os.close(d)
+            st = os.fstat(fd)
+            if not (stat.S_ISDIR(st.st_mode) if kind == 'dir' else stat.S_ISREG(st.st_mode)):
+                os.close(fd)
+                raise Refused(f'{os.path.join(state, *parts)} is in the way')
+            return fd
+
+        def at(fd) -> bytes:
+            return f'/proc/self/fd/{fd}'.encode()
+
+        mount_tmpfs(state, '64k')
+        covers = []
+        for kind, parts, rest, fd in pinned:
+            place = os.path.join(state, *parts)
+            if kind == 'cover':
+                if on_ours(place):   # nothing is made in it: it is covered
+                    raise Refused(f'{place} is not a folder of a bound entry')
+                try:
+                    target = pin(parts, 'dir', False)
+                except Refused:
+                    raise Refused(f'{place} is not a folder of a bound entry') from None
+                try:
+                    check_errno(lc.mount(STATE_FS, at(target), b'tmpfs', MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                                         f'size=16k,{tmpfs_opts}'.encode()), 'cover ' + place)
+                finally:
+                    os.close(target)
+                ours.append(place)
+                covers.append(parts)
+            elif kind == 'link':
+                if not on_ours(place):
+                    raise Refused(f'{place} cannot be a link here')
+                parent = pin(parts[:-1], 'dir', True) if len(parts) > 1 else os.open(state, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+                try:
+                    os.symlink(rest[0], parts[-1], dir_fd=parent)
+                    os.chown(parts[-1], owner, group, dir_fd=parent, follow_symlinks=False)
+                except FileExistsError:
+                    raise Refused(f'{place} cannot be a link here') from None
+                finally:
+                    os.close(parent)
+            else:
+                target = pin(parts, kind, True)
+                try:
+                    check_errno(lc.mount(at(fd), at(target), None, MS_BIND | MS_REC, None), 'bind ' + place)
+                finally:
+                    os.close(target)
+                bound.append(place)
+        for name in masks:
+            place = os.path.join(state, name)
+            os.mkdir(place, 0o755)
+            check_errno(lc.mount(b'frostline-nsguard', place.encode(), b'tmpfs', MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                                 b'size=4k,nr_inodes=2,mode=0555'), 'mask ' + place)
+        check_errno(lc.mount(STATE_FS, state.encode(), None, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, None),
+                    f'make {state} read-only')
+        for parts in covers:   # walked again: the cover is the mount on top there now
+            target = pin(parts, 'dir', False)
+            try:
+                check_errno(lc.mount(STATE_FS, at(target), None, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, None),
+                            f'make {os.path.join(state, *parts)} read-only')
+            finally:
+                os.close(target)
+        return bound
+    finally:
+        for *_, fd in pinned:
+            if fd is not None:
+                os.close(fd)
+
+
 def inside(uid):
     """True when /run/user/<uid> is this helper's empty tmpfs (the caller is already in a guarded namespace)."""
     p = '/run/user/%d' % uid

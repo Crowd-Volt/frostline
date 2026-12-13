@@ -178,15 +178,16 @@ def sub1(text, a, b, what):
 RUN_NAME = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{4}')
 
 
-def private_dir(path, what):
-    """PATH as a real directory of this user with mode 0700, made when missing; anything else is refused"""
+def private_dir(path, what, mode=True):
+    """PATH as a real directory of this user with mode 0700, made when missing; anything else is refused. mode=False: a folder
+    the core made keeps the account's mode (0775 under umask 002), only its kind and owner are checked"""
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
     st = os.lstat(path)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
-        raise SystemExit('frostline: the %s %s must be a directory of this user with mode 0700' % (what, path))
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (mode and stat.S_IMODE(st.st_mode) != 0o700):
+        raise SystemExit('frostline: the %s %s must be a directory of this user%s' % (what, path, ' with mode 0700' if mode else ''))
     return Path(path)
 
 
@@ -266,6 +267,83 @@ def device_data_dir(env):
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():   # its mode is the account's (a 0775 one from umask 002 is kept)
             raise SystemExit('frostline: %s must be a directory of this user' % folder)
     return d
+
+
+def flag_value(argv, name):
+    """the value after NAME in the runner's argv, or None"""
+    return argv[argv.index(name) + 1] if name in argv[:-1] else None
+
+
+def show_entry(kind, name, ns):
+    """the host shows STATE/<frostline-apps|appdata>/NAME to the device's tree under its own STATE/<ns>/v/<kind>/NAME (the mount
+    helper's `show`, asked of the namespace service): the tree shows that folder as the container"""
+    import frostline_launch
+    rc, err = frostline_launch.mount_request(['show', kind, name, ns])
+    if rc:
+        raise SystemExit('frostline: cannot show %s %s to the device: %s' % (kind, name, err.strip()[-400:]))
+
+
+def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
+    """-> (grant, env): what the device's tree shows of the state besides the shared content (frostline_nsd SHARED_STATE), made
+    and shown here on the host before the tree starts: its own namespace folder, controller, run folders and time page, DNS-SD
+    build, identifiers, launch secrets (their own folder), a solo launch's trust roots, stable simulator root, MSL request folder, a spare build namespace for a view-cache miss,
+    and the staged app and saved data through its own view of frostline-apps and appdata (dn-*/v; a claim shows more later).
+    The namespace service checks each entry and takes the grant from this launch's supervise only."""
+    import secrets
+    state, ns = Path(state), Path(prefix).parent
+    rel = lambda p: str(Path(p).relative_to(state))   # noqa: E731
+    grant = [{'kind': 'dir', 'path': ns.name}, {'kind': 'dir', 'path': rel(ctl)}]
+    run = flag_value(argv, '--run-name')
+    grant += [{'kind': 'dir', 'path': '%s/%s' % (c, run)} for c in ('demoapp-launch/r', 'control', 'arm-dnssd/runs')]
+    grant += [{'kind': 'file', 'path': 'protected/time-pages/%s%s' % (run, ext)} for ext in ('.page', '.page.step')]
+    if (state / 'arm-dnssd' / ('task7-' + ns.name)).is_dir():
+        grant.append({'kind': 'dir', 'path': 'arm-dnssd/task7-' + ns.name})
+    ids = flag_value(argv, '--device-identifiers')
+    if ids and Path(ids).parent == state / 'protected/device-identifiers/devices':
+        grant.append({'kind': 'dir', 'path': rel(ids)})
+    agent = state / 'frostline-agent/devices' / os.environ.get('FROSTLINE_DEVICE', '')
+    if os.environ.get('FROSTLINE_DEVICE') and agent.is_dir():
+        grant.append({'kind': 'dir', 'path': rel(agent)})
+    secrets_file = flag_value(argv, '--launch-secrets')
+    if secrets_file and Path(secrets_file).parent.parent == state / 'secrets':   # its own folder: the runner deletes the file
+        grant.append({'kind': 'dir', 'path': rel(Path(secrets_file).parent)})
+    elif secrets_file:
+        grant.append({'kind': 'file', 'path': rel(secrets_file)})
+    roots = flag_value(argv, '--trust-roots')   # trust_roots.device_roots: a named device's are in its agent folder (above)
+    if roots and Path(roots) == state / 'trust' / 'roots':
+        grant.append({'kind': 'dir', 'path': rel(roots)})
+    for kind, container in (('apps', 'frostline-apps'), ('appdata', 'appdata')):
+        private_dir(ns / 'v', 'device view folder')
+        private_dir(ns / 'v' / kind, 'device view folder')
+        grant.append({'kind': 'dir', 'path': container, 'from': '%s/v/%s' % (ns.name, kind)})
+    app = flag_value(argv, '--app-directory')
+    if app and Path(app).parent == state / 'frostline-apps':
+        show_entry('apps', Path(app).name, ns.name)
+    for path in (flag_value(argv, '--device-data'), flag_value(argv, '--app-data-store'), flag_value(argv, '--geo-cache-dir')):
+        parts = Path(path).relative_to(state).parts if path and Path(path).is_relative_to(state / 'appdata') else ()
+        if len(parts) >= 2:
+            private_dir(state / 'appdata' / parts[1], 'device data folder', mode=False)   # core-made: the account's mode
+            show_entry('appdata', parts[1], ns.name)
+    if msl_cache:
+        private_dir(ns / 'msl-req', 'MSL request folder')
+        grant.append({'kind': 'dir', 'path': rel(Path(msl_cache) / 'req'), 'from': ns.name + '/msl-req'})
+    if stable_key and stable_key != '-':   # run.py --stable-simulator-root: the shared root, its mount lock and its live lock
+        root = state / ('sr-' + stable_key[:8])
+        for d in (root, root / 'p', root / 'p' / 'runtime-resources'):
+            d.mkdir(mode=0o700, exist_ok=True)
+        for lock in ('.sr-lock-', '.sr-live-'):
+            os.close(os.open(state / (lock + stable_key[:8]), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+            grant.append({'kind': 'file', 'path': lock + stable_key[:8]})
+        grant.append({'kind': 'dir', 'path': root.name})
+    spare = 'dn-' + secrets.token_hex(4)   # view_cache.install builds a missing generation here, on the views' own mount
+    (state / 'protected').mkdir(mode=0o700, exist_ok=True)
+    private_dir(state / 'protected/views', 'views folder')
+    private_dir(state / 'protected/views' / ('.ns-' + ns.name[3:]), 'view build folder')
+    # the spare is its own view build folder bound at a namespace name (a view record's paths keep their length); view_cache moves
+    # the build into views through the protected path, one mount with them
+    home = 'protected/views/.ns-' + ns.name[3:]
+    grant.append({'kind': 'dir', 'path': spare, 'from': home})
+    return grant, {'FROSTLINE_VIEW_BUILD_NS': str(state / spare), 'FROSTLINE_VIEW_BUILD_HOME': str(state / home)}
 
 
 def prepare_run(state):
@@ -1970,6 +2048,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         worker_args = [str(FL_HOME)]
     if FLMSL:
         plan['flmsl'] = FLMSL   # lab 3 v46 L3-0268: the worker starts and stops the MSL compile service
+    grant, grant_env = tree_grant(FL_STATE, argv, prefix, ctl, stable_view_key, FLMSL and FLMSL['cache'])
+    env.update(grant_env)
     if resident_worker_path(plan):
         plan['resident_worker'] = resident_worker_path(plan)
     (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
@@ -2007,7 +2087,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
                   '--stderr', str(ctl / 'worker.stderr'), *label,   # a team box: the core's memory figure (frostline_launch supervise)
                   *(['--reserve', os.environ['FROSTLINE_ADMIT_RESERVE']] if os.environ.get('FROSTLINE_ADMIT_RESERVE') else []),
-                  *(['--queue', str(queue)] if queue else []), '--']
+                  *(['--queue', str(queue)] if queue else []),
+                  '--grant', json.dumps(grant, separators=(',', ':')).replace('$', '$$'), '--']
     # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its
     # arguments and its environment
     unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]

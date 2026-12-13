@@ -577,6 +577,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     )
                 )
         stage("app_data")
+        fl.show_to_tree(s, fl.claim_shown(d, store))
+        stage("show")
         info = fl.H.app_info(app) or {}
         stage("app_info")
         cur = fl.read_session() or {}

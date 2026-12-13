@@ -1683,12 +1683,7 @@ class TreeProc(unittest.TestCase):
     def test_the_tree_mounts_its_own_proc_first(self) -> None:
         order: list[str] = []
         uid, home = 1000, "/home/someone"
-        required = [
-            f"/run/user/{uid}",
-            N.STATE_TARGET + "/view",
-            N.STATE_TARGET + "/control-socket",
-            N.proto.RUN_DIR,
-        ]
+        required = [f"/run/user/{uid}", N.proto.RUN_DIR]
         ng = mock.Mock()
         ng.landlock_abi.return_value = N.LANDLOCK_SCOPES_ABI
         ng.MANDATORY_STATE_HIDES = ()
@@ -1711,10 +1706,210 @@ class TreeProc(unittest.TestCase):
             mock.patch.object(N, "set_ro_recursive"),
             mock.patch.object(N, "mountinfo_rows", return_value=[(home, "", "", "")]),
             mock.patch.object(N.os, "unshare"),
+            mock.patch.object(N.os, "makedirs") as made,
             mock.patch.object(N.os.path, "isdir", return_value=False),
         ):
-            N.prepare_tree(uid, home)
+            N.prepare_tree(uid, home, [("dir", ("dn-abcdefgh",))])
+        self.assertEqual(
+            [c.args[0] for c in made.call_args_list],
+            [os.path.join(N.STATE_TARGET, *p) for p in N.PROTECTED_PER_DEVICE],
+        )
         self.assertEqual(order[:2], ["mount proc /proc hidepid=invisible", "hide"])
+        # the state folder is confined after the hides, to the shared content and the supervisor's grant, with the core's mask
+        self.assertEqual(ng.hide.call_args.args[3], "")
+        lc, state, owner, entries = ng.confine_state.call_args.args
+        self.assertEqual(
+            (state, owner, ng.confine_state.call_args.kwargs),
+            (N.STATE_TARGET, uid, {"masks": ("core-io",)}),
+        )
+        self.assertEqual(entries, N.tree_state_entries([("dir", ("dn-abcdefgh",))]))
+        self.assertEqual(entries[-1], ("dir", ("dn-abcdefgh",), True))
+        self.assertIn(("cover", ("protected", "time-pages")), entries)
+
+
+class TreeState(unittest.TestCase):
+    """A tree's state folder shows the shared content and its own entries only: the grant its supervisor's supervise carried"""
+
+    def test_a_grant_names_own_entries_never_a_whole_container(self) -> None:
+        ok = json.dumps(
+            [
+                {"kind": "dir", "path": "dn-abcdefgh"},
+                {"kind": "dir", "path": "appdata/d1"},
+                {"kind": "file", "path": "secrets/s1.json"},
+                {"kind": "file", "path": ".sr-lock-k"},
+            ]
+        )
+        self.assertEqual(N.parse_grant(ok)[1], ("dir", ("appdata", "d1")))
+        self.assertEqual(N.parse_grant(None), [])
+        shown = json.dumps(
+            [
+                {"kind": "dir", "path": "dn-abcdef01"},
+                {"kind": "dir", "path": "appdata", "from": "dn-abcdef01/v/appdata"},
+                {
+                    "kind": "dir",
+                    "path": "dn-01234567",
+                    "from": "protected/views/.ns-abcdef01",
+                },
+                {"kind": "link", "path": "lnk", "to": "protected/views/.ns-abcdef01"},
+            ]
+        )
+        self.assertEqual(
+            N.parse_grant(shown),
+            [
+                ("dir", ("dn-abcdef01",)),
+                ("dir", ("appdata",), ("dn-abcdef01", "v", "appdata")),
+                ("dir", ("dn-01234567",), ("protected", "views", ".ns-abcdef01")),
+                (
+                    "link",
+                    ("lnk",),
+                    N.STATE_TARGET + "/protected/views/.ns-abcdef01",
+                ),
+            ],
+        )
+        for bad in (
+            {"kind": "dir", "path": "appdata", "from": "appdata"},
+            {"kind": "dir", "path": "appdata", "from": "dn-x/v"},
+            {"kind": "link", "path": "dn-01234567", "to": "../etc"},
+            {"kind": "link", "path": "x"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(N.Refused):
+                N.parse_grant(json.dumps([bad]))
+        # each entry is the device's own: shown only from its own folder, one device folder per grant, and the core's private
+        # folders at no depth
+        own = {"kind": "dir", "path": "dn-abcdef01"}
+        for bad in (
+            [own, {"kind": "dir", "path": "appdata", "from": "dn-12345678/v/appdata"}],
+            [{"kind": "dir", "path": "appdata", "from": "dn-abcdef01/v/appdata"}],
+            [own, {"kind": "dir", "path": "dn-12345678"}],
+            [own, {"kind": "dir", "path": "a/core-io"}],
+            [own, {"kind": "file", "path": "protected/view/x"}],
+            [own, {"kind": "dir", "path": "x", "from": "dn-abcdef01/dispatch"}],
+            [own, {"kind": "link", "path": "dn-01234567", "to": "control-socket/x"}],
+            # nothing below another device's folder, and the one spare is the device's own build folder
+            [own, {"kind": "dir", "path": "dn-12345678/p"}],
+            [own, {"kind": "file", "path": "dn-12345678/p/.darlingserver.sock"}],
+            [own, {"kind": "link", "path": "lnk", "to": "dn-12345678/p"}],
+            [own, {"kind": "link", "path": "dn-12345678", "to": "protected/x"}],
+            [
+                own,
+                {
+                    "kind": "dir",
+                    "path": "dn-12345678",
+                    "from": "protected/views/.ns-12345678",
+                },
+            ],
+            [
+                own,
+                {
+                    "kind": "dir",
+                    "path": "dn-1234/x",
+                    "from": "protected/views/.ns-abcdef01",
+                },
+            ],
+            [
+                {
+                    "kind": "dir",
+                    "path": "dn-12345678",
+                    "from": "protected/views/.ns-abcdef01",
+                }
+            ],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(N.Refused):
+                N.parse_grant(json.dumps(bad))
+        for bad in (
+            "appdata",
+            "control",
+            "demoapp-launch",
+            "controller-runs",
+            "secrets",
+            "core-io",
+            "view",
+            "dispatch",
+            "control-socket",
+            "device-io",
+            "frostline-apps",
+            "protected",
+            "frostline-agent",
+            "arm-dnssd",
+            "a/../b",
+            "/abs",
+            "a//b",
+            "",
+            "a/./b",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(N.Refused):
+                N.parse_grant(json.dumps([{"kind": "dir", "path": bad}]))
+        for raw in (
+            "{}",
+            "[1]",
+            "nope",
+            json.dumps([{"kind": "link", "path": "dn-a"}]),
+            json.dumps(
+                [{"kind": "dir", "path": f"dn-{i}"} for i in range(N.GRANT_MAX + 1)]
+            ),
+        ):
+            with self.subTest(raw=raw), self.assertRaises(N.Refused):
+                N.parse_grant(raw)
+
+    def test_only_a_supervise_takes_a_grant_from_its_request(self) -> None:
+        req = {
+            "argv": [],
+            "nfds": 0,
+            "grant": json.dumps([{"kind": "dir", "path": "dn-abcdefgh"}]),
+        }
+        me = N.Peer(os.getpid(), os.getuid(), os.getgid(), os.pidfd_open(os.getpid()))
+        self.addCleanup(os.close, me.pidfd)
+        with (
+            mock.patch.object(N, "tree_argv", return_value=["w"]),
+            mock.patch.object(N, "tree_environment", return_value={}),
+        ):
+            self.assertEqual(N.Spawn("tree", req, [0, 1, 2], me).grant, [])
+            self.assertEqual(
+                N.Spawn("supervise", req, [0, 1, 2], me).grant,
+                [("dir", ("dn-abcdefgh",))],
+            )
+
+    def test_the_supervisor_record_is_read_only_for_the_live_supervisor(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(N, "account_dir", return_value=tmp),
+        ):
+            os.mkdir(os.path.join(tmp, "supervisors"))
+            path = N.supervisor_file(1000, os.getpid())
+            start = N.start_time(os.getpid())
+            assert start is not None
+            for body, want in (
+                (json.dumps({"start": start, "grant": [["dir", ["dn-a"]]]}), True),
+                (json.dumps({"start": start + 1, "grant": []}), False),
+                (str(start), False),
+                ("[]", False),
+            ):
+                with self.subTest(body=body):
+                    Path(path).write_text(body)
+                    rec = N.supervisor_record(1000, os.getpid())
+                    self.assertEqual(rec is not None, want)
+                    self.assertEqual(N.is_supervisor(1000, os.getpid()), want)
+            os.unlink(path)
+            self.assertIsNone(N.supervisor_record(1000, os.getpid()))
+
+    def test_a_tree_masks_its_state_on_the_cover_and_shows_nothing_at_the_second_path(
+        self,
+    ) -> None:
+        masks: list[str] = []
+        ng = mock.Mock()
+        with (
+            mock.patch.object(N, "mask", masks.append),
+            mock.patch.object(N, "ng", ng),
+            mock.patch.object(N.os.path, "isdir", return_value=False),
+        ):
+            N.hide_state_and_home("/home/someone", "/srv/state", tree=True)
+            self.assertEqual(masks, [])
+            self.assertEqual(
+                ng.confine_state.call_args.args[1:], ("/srv/state", os.getuid(), [])
+            )
+            self.assertEqual(ng.confine_state.call_args.kwargs, {"masks": ("core-io",)})
+            N.hide_state_and_home("/home/someone", "/srv/state")
+            self.assertEqual(masks[0], N.STATE_TARGET + "/core-io")
 
 
 class Facts(unittest.TestCase):

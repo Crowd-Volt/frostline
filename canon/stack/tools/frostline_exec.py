@@ -1438,7 +1438,11 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
         return e.code
     rep = {'ok': False, 'cmd': 'test', 'mode': 'headless', 'target': name, 'bundle': str(bundle)}
     t_start = time.time()
-    out = Path(tempfile.mkdtemp(prefix='headless-', dir=str(Path(fl.R) / 'tmp')))
+    # in a launch tree the device's own scratch (its tree shows no shared R/tmp); a run that starts its own device, R/tmp
+    if tree is not None and session is not None:
+        out = exec_scratch(fl.R, session['prefix'], 'headless')
+    else:
+        out = Path(tempfile.mkdtemp(prefix='headless-', dir=str(Path(fl.R) / 'tmp')))
     os.chmod(out, 0o755)
     skip = out / 'skip.txt'
     skip.write_text('')

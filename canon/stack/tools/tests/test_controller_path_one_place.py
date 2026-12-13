@@ -13,6 +13,7 @@ ALLOWED = {
     "tools/frostline_launch.py",  # derives it for every reader (launch_controller, _controller_fd)
     "runner/launch.py",  # makes the installed route's folder
     "tools/frostline_overlay.py",  # checks a snapshot path it was handed against it
+    "tools/frostline_nsd.py",  # refuses a tree grant of the whole folder (UNGRANTED_STATE); derives no controller
 }
 
 

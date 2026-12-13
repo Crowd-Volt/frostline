@@ -28,6 +28,7 @@ import json, os, re, stat, sys, time
 R = os.environ.get('FROSTLINE_STATE', '/run/ios-linux-lab-1000').rstrip('/')   # canon4.12 r18: installed boxes (lab 4 hard-coded the main lab)
 NS = re.compile(r'dn-[0-9a-f]{8}')
 TASK7 = re.compile(r'task7-(dn-[0-9a-f]{8})')
+SPARE = re.compile(r'\.ns-[0-9a-f]{8}')   # protected/views/.ns-<hex>: the view build folder of R/dn-<hex>
 
 
 def mounts():
@@ -146,6 +147,9 @@ def main(argv):
         ns = argv[1].rstrip('/')
         assert os.path.dirname(ns) == R and NS.fullmatch(os.path.basename(ns)), 'own: not a launch namespace'
         take(ns)
+        spare = os.path.join(R, 'protected/views', '.ns-' + os.path.basename(ns)[3:])   # its view build folder (launch.py tree_grant)
+        if os.path.lexists(spare):
+            take(spare)
         if len(argv) == 3:
             b = argv[2].rstrip('/')
             assert os.path.dirname(b) == R + '/arm-dnssd' and TASK7.fullmatch(os.path.basename(b)) \
@@ -166,6 +170,10 @@ def main(argv):
                 out['kept']['session'] = out['kept'].get('session', 0) + 1
                 continue
             take(p, min_age)
+        views = os.path.join(R, 'protected/views')
+        for n in sorted(os.listdir(views) if os.path.isdir(views) else []):   # view build folders of namespaces gone
+            if SPARE.fullmatch(n) and not os.path.lexists(os.path.join(R, 'dn-' + n[4:])) and time.monotonic() <= budget:
+                take(os.path.join(views, n), min_age)
         d = os.path.join(R, 'arm-dnssd')
         builds = sorted(n for n in (os.listdir(d) if os.path.isdir(d) else []) if TASK7.fullmatch(n))
         out['builds_before'] = len(builds)

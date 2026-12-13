@@ -81,5 +81,69 @@ class PollVerdict(unittest.TestCase):
         self.assertEqual(v({'id': 's', 'state': 'launching'}, 's', True), 'wait')
 
 
+class ClaimShowsItsOwnEntries(unittest.TestCase):
+    """a claim shows the standby's tree the staged app and the saved data's device folder, under its own dn-*/v, before the
+    claim is written (frostline_core claim_shown + show_to_tree, asked of the namespace service); a refused show fails it"""
+
+    def setUp(self) -> None:
+        root = Path("/st")
+        self.ns = load(
+            Path(__file__).resolve().parent.parent / "frostline_core.py",
+            {"claim_shown", "show_to_tree"},
+            set(),
+            {
+                "APPS": root / "frostline-apps",
+                "APP_DATA": root / "appdata",
+                "Fail": Fail,
+                "Path": Path,
+            },
+        )
+
+    def show(self, s: dict, shown: list, rc: int = 0) -> list:
+        from unittest import mock
+
+        import frostline_launch
+
+        calls = []
+
+        def ask(argv: list) -> tuple:
+            calls.append(argv)
+            return rc, "refused: test"
+
+        with mock.patch.object(frostline_launch, "mount_request", ask):
+            self.ns["show_to_tree"](s, shown)
+        return calls
+
+    def test_the_app_and_the_saved_datas_device_are_shown_to_the_standbys_own_namespace(
+        self,
+    ) -> None:
+        shown = self.ns["claim_shown"](
+            Path("/st/frostline-apps/a1b2"), Path("/st/appdata/default/com.example.app")
+        )
+        self.assertEqual(shown, [("apps", "a1b2"), ("appdata", "default")])
+        self.assertEqual(
+            self.show({"prefix": "/st/dn-0123abcd/p"}, shown),
+            [
+                ["show", "apps", "a1b2", "dn-0123abcd"],
+                ["show", "appdata", "default", "dn-0123abcd"],
+            ],
+        )
+
+    def test_nothing_outside_the_two_containers_is_shown(self) -> None:
+        self.assertEqual(
+            self.ns["claim_shown"](
+                Path("/elsewhere/a1b2"), Path("/st/other/default/com.x")
+            ),
+            [],
+        )
+        self.assertEqual(self.show({}, [("apps", "a1b2")]), [])
+
+    def test_a_refused_show_fails_the_claim(self) -> None:
+        with self.assertRaises(Fail) as got:
+            self.show({"prefix": "/st/dn-0123abcd/p"}, [("apps", "a1b2")], rc=32)
+        self.assertEqual(got.exception.kind, "launch-failed")
+
+
 if __name__ == '__main__':
     unittest.main()
+

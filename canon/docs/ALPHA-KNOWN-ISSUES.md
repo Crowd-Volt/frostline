@@ -137,6 +137,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).
 - A device that stays up for many hours slowly uses more memory. Stop it and start it again now and then.
+- **Saved data is per data name, not per device.** Devices that run at once under the same saved-data name share that
+  folder, so each sees the others' saved app data: a launch without `--device` and every `--device auto` launch use the
+  name `default`. Give each device that runs at the same time its own name (`--device NAME`) to keep their data apart.
 - If the simulator's server process dies, the session keeps its device until `frostline down`. `status` and `run show`
   say `ended` with the reason `server-died`.
 - On a team box, only accounts added with `sudo frostline team add NAME` can run devices.

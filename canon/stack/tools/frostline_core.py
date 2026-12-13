@@ -4068,7 +4068,8 @@ class _OrderedArg(argparse.Action):
 
 
 LOADER_ENV_PREFIX = '__mldr_'   # frostline_exec.RESERVED_LAUNCH_ENV: mldr's names, case-sensitive like its strncmp
-SECRETS_DIR = R / 'secrets'   # canon4.26 goal 2: one 0600 file per launch, read once and deleted by the runner
+SECRETS_DIR = R / 'secrets'   # canon4.26 goal 2: one 0600 file per launch, read once and deleted by the runner; each in its own
+                              # 0700 folder SECRETS_DIR/<sid>/, the one a device's tree is shown, so the runner can delete it there
 
 
 def _launch_secrets(a, sid):
@@ -4122,7 +4123,11 @@ def _launch_secrets(a, sid):
     SECRETS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SECRETS_DIR, 0o700)
     _sweep_launch_secrets()
-    path = SECRETS_DIR / ('%s.json' % sid)
+    folder = SECRETS_DIR / str(sid)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise Fail('launch-failed', 'the launch secrets folder is not a directory')
+    path = folder / 'launch.json'
     pending = _PendingSecrets.create(path)
     try:
         with os.fdopen(os.dup(pending.fd), 'w') as f:
@@ -4140,10 +4145,14 @@ def _sweep_launch_secrets() -> None:
     """a payload whose launch never reached its runner (the runner deletes it on read; down drops its own): gone after 10 min.
     Every up and down sweeps, so a killed launch's file does not wait for the next launch that uses secrets (REVIEW-1561 P1)."""
     with contextlib.suppress(OSError):
-        for old in SECRETS_DIR.glob('*.json'):
+        for old in [*SECRETS_DIR.glob('*.json'), *SECRETS_DIR.glob('*/launch.json')]:
             with contextlib.suppress(OSError):
                 if time.time() - old.lstat().st_mtime > LAUNCH_SECRETS_MAX_AGE_S:
                     old.unlink()
+        for folder in SECRETS_DIR.iterdir():   # a launch's own folder: empty once the runner read its file
+            with contextlib.suppress(OSError):
+                if not folder.is_symlink() and folder.is_dir() and time.time() - folder.lstat().st_mtime > LAUNCH_SECRETS_MAX_AGE_S:
+                    folder.rmdir()   # refused while it still holds a file
 
 
 def _publish_launch_secrets(pending: object) -> None:
@@ -4200,6 +4209,9 @@ class _PendingSecrets:
             with contextlib.suppress(OSError):
                 self.path.unlink()
             self.named = False
+        if self.path.parent.parent == SECRETS_DIR:   # its own folder, empty now
+            with contextlib.suppress(OSError):
+                self.path.parent.rmdir()
 
 
 def _run_up_preparation(argv, deadline, limit=None, **kwargs):
@@ -4399,7 +4411,8 @@ def _warm_cli():
         _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
-        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder,
+        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, claim_shown=claim_shown,
+        show_to_tree=show_to_tree,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
@@ -10318,9 +10331,35 @@ def _relaunch_stage_locked(s, a):
                    'device started without it; the switch would leave the app with its own no-Metal alert',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
     slot, digest, rc, stats = _stage_live(app)
+    show_to_tree(s, [('apps', slot.name)] if slot.parent == APPS else [])
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats,
             'up_decisions': was}
+
+
+def claim_shown(app_dir, store) -> list[tuple[str, str]]:
+    """what a standby's tree is shown for a claim, as launch.tree_grant shows it for a plain up: the staged app (in APPS) and the
+    device folder holding its saved data (in APP_DATA)"""
+    shown = []
+    if app_dir is not None and Path(app_dir).parent == APPS:
+        shown.append(('apps', Path(app_dir).name))
+    if store is not None and Path(store).parent.parent == APP_DATA:
+        shown.append(('appdata', Path(store).parent.name))
+    return shown
+
+
+def show_to_tree(s, shown) -> None:
+    """Show each (kind, name) of SHOWN to the session's tree under its own dn-*/v (frostline_mount show, asked of the namespace
+    service; a show over an older bind of the same name replaces it). The tree sees only its own state: a claim, and the live
+    slot a relaunch --app swapped by rename, are shown before the runner uses them."""
+    prefix = s.get('prefix')
+    if not prefix or not shown:
+        return
+    import frostline_launch
+    for kind, name in shown:
+        rc, err = frostline_launch.mount_request(['show', kind, name, Path(prefix).parent.name])
+        if rc:
+            raise Fail('launch-failed', 'cannot show %s %s to the device: %s' % (kind, name, err.strip()[-300:]))
 
 
 def _relaunch_after(s, staged):

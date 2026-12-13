@@ -48,6 +48,16 @@ class ReleaseDeadMountsTests(unittest.TestCase):
         )
         self.assertEqual(self.release([view]), [["helper", "umount", str(view)]])
 
+    def test_what_the_host_showed_the_device_goes_with_its_prefix(self) -> None:
+        ns = self.prefix.parent
+        apps, data = ns / "v/apps/com.example-1a2b", ns / "v/appdata/default"
+        other = self.state / "dn-89abcdef/v/apps/com.example-1a2b"
+        self.assertEqual(
+            self.release([self.prefix, apps, data, other, ns / "v/apps"]),
+            [["helper", "umount", str(m)] for m in (self.prefix, data, apps)],
+        )
+        self.assertEqual(self.release([data]), [["helper", "umount", str(data)]])
+
     def test_only_what_is_mounted_is_unmounted(self) -> None:
         self.assertEqual(self.release([]), [])
         self.assertEqual(

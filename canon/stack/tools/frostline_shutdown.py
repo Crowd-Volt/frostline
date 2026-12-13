@@ -118,15 +118,21 @@ def private_root(state: str | Path, session: dict) -> Path:
     return ns
 
 
+def session_mounts(ns: Path, mounted: set[str]) -> list[Path]:
+    """The mounts a session's launch made in its namespace folder, outermost first: the prefix (its view below it is detached with
+    it), else the view alone, and what the host showed the device's tree under v/ (frostline_mount show)."""
+    prefix = ns / 'p'
+    out = [prefix] if str(prefix) in mounted else [prefix / 'runtime-resources'] if str(prefix / 'runtime-resources') in mounted else []
+    return out + sorted(Path(m) for m in mounted if Path(m).parent.parent == ns / 'v')
+
+
 def has_mounts(state: str | Path, session: dict) -> bool:
     """Whether one of the two mounts of this session is still there. False also when that cannot be told: the callers only
     use it to decide whether there is anything to release."""
     try:
-        prefix = private_root(state, session) / 'p'
-        mounted = {row['target'] for row in mount_census()}
+        return bool(session_mounts(private_root(state, session), {row['target'] for row in mount_census()}))
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    return str(prefix) in mounted or str(prefix / 'runtime-resources') in mounted
 
 
 def release_dead_mounts(
@@ -143,15 +149,12 @@ def release_dead_mounts(
     than the last periodic save too (as a reboot would lose it). A failure is not raised: inspect() then still says that mounts
     remain."""
     try:
-        prefix = private_root(state, session) / 'p'
-        mounted = {row['target'] for row in mount_census()}
+        targets = session_mounts(private_root(state, session), {row['target'] for row in mount_census()})
     except (OSError, ValueError, KeyError, TypeError):
         return
-    for target in (prefix, prefix / 'runtime-resources'):
-        if str(target) in mounted:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                run([*unmount, str(target)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
-            return
+    for target in targets:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            run([*unmount, str(target)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
 
 
 def reached_ready(session: dict) -> bool:

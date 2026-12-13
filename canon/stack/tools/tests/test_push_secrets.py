@@ -94,7 +94,9 @@ class Secrets(unittest.TestCase):
         # REVIEW-1561 P1: a launch killed or failed before its supervisor starts leaves no payload file behind
         a = self.parse(['--secrets', str(self.sec), '--secret-arg', 'pin'])
         pending, _ = fl._launch_secrets(a, 'sid5')
-        self.assertEqual(list((self.d / 'secrets').iterdir()), [])
+        # staged: the launch's own folder, nothing in it yet
+        self.assertEqual([p.name for p in (self.d / 'secrets').iterdir()], ['sid5'])
+        self.assertEqual(list((self.d / 'secrets' / 'sid5').iterdir()), [])
         pending.unlink()
         self.assertEqual(list((self.d / 'secrets').iterdir()), [])
         pending, _ = fl._launch_secrets(a, 'sid6')
@@ -145,6 +147,23 @@ class Secrets(unittest.TestCase):
         os.utime(stale, (time.time() - 700, time.time() - 700))
         fl._sweep_launch_secrets()
         self.assertEqual(sorted(p.name for p in secrets.iterdir()), ['new.json'])
+
+    def test_the_runner_can_delete_its_payload_in_its_own_folder(self) -> None:
+        # a device's tree is shown only secrets/<sid>/, the payload's own folder, writable, so the runner's delete on read leaves
+        # nothing on disk; the empty folder goes with the sweep
+        a = self.parse(['--secrets', str(self.sec), '--secret-arg', 'pin'])
+        pending, _ = fl._launch_secrets(a, 'sid9')
+        pending.publish()
+        payload = self.d / 'secrets' / 'sid9' / 'launch.json'
+        self.assertEqual(Path(str(pending)), payload)
+        self.assertEqual(oct(payload.stat().st_mode & 0o777), '0o600')
+        self.assertEqual(oct((self.d / 'secrets' / 'sid9').stat().st_mode & 0o777), '0o700')
+        payload.unlink()   # what the runner does once it read it
+        self.assertEqual(list((self.d / 'secrets' / 'sid9').iterdir()), [])
+        old = time.time() - fl.LAUNCH_SECRETS_MAX_AGE_S - 5
+        os.utime(self.d / 'secrets' / 'sid9', (old, old))
+        fl._sweep_launch_secrets()
+        self.assertEqual(list((self.d / 'secrets').iterdir()), [])
 
     def test_short_secret_arguments_are_recorded_by_name(self) -> None:
         # REVIEW-1561 P2: a value under 4 characters is not text-replaced, so the runner records the argument by position

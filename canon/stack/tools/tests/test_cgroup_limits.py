@@ -738,7 +738,7 @@ class LaunchExecStopPost(unittest.TestCase):
         from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names'}
+        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'flag_value', 'private_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -768,6 +768,7 @@ class LaunchExecStopPost(unittest.TestCase):
         import hashlib
         build_record = fl_state / 'build.json'
         build_record.write_text(json.dumps({'prefix': str(fl_state / 'dn-12345678/p')}))
+        (fl_state / 'dn-12345678/p').mkdir(parents=True, mode=0o700, exist_ok=True)   # run.sh makes the launch's namespace before launch.py runs
         args = types.SimpleNamespace(app_directory='/app', app_seconds=60, xct=None, build_record=str(build_record),
                                      build_sha256=hashlib.sha256(build_record.read_bytes()).hexdigest())
         derived = {k: {'path': '/d/' + k, 'receipt_sha256': '2' * 64}
@@ -791,6 +792,68 @@ class LaunchExecStopPost(unittest.TestCase):
         sd_cmds = [c for c in captured if c and c[0] == 'systemd-run']
         self.assertEqual(len(sd_cmds), 1, captured)
         return sd_cmds[0], ns
+
+    def test_the_supervise_carries_the_trees_own_entries_and_the_service_takes_them(self) -> None:
+        """each device tree shows only shared content and these (frostline_nsd parse_grant reads the grant exactly as written)"""
+        import frostline_nsd as N
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            cmd, ns = self._run_installed_launch(root / 'kit', state, stable=True)
+            raw = cmd[cmd.index('--grant') + 1].replace('$$', '$')
+            grant = N.parse_grant(raw)
+            paths = {('/'.join(e[1]), e[0]) for e in grant}
+            self.assertIn(('dn-12345678', 'dir'), paths)
+            self.assertIn(('frostline-apps', 'dir'), paths)
+            self.assertIn(('appdata', 'dir'), paths)
+            self.assertIn(('dir', ('frostline-apps',), ('dn-12345678', 'v', 'apps')), grant)
+            self.assertIn(('dir', ('appdata',), ('dn-12345678', 'v', 'appdata')), grant)
+            self.assertTrue(any(e[0] == 'dir' and e[1][0] == 'controller-runs' for e in grant))
+            self.assertTrue(any(e[0] == 'dir' and e[1][0].startswith('sr-') for e in grant))
+            self.assertTrue(any(e[1][0].startswith('.sr-lock-') for e in grant))
+            # the spare build folder: the device's own protected/views/.ns-<hex>, bound at a fresh namespace name
+            link = [e for e in grant if len(e) == 3 and e[2] == ('protected', 'views', '.ns-12345678')]
+            self.assertEqual(len(link), 1)
+            self.assertFalse([e for e in grant if e[0] == 'link'])
+            self.assertTrue((state / 'protected/views/.ns-12345678').is_dir())
+            self.assertTrue((state / 'dn-12345678/v/apps').is_dir())
+            spare = [a for a in cmd if a.startswith('FROSTLINE_VIEW_BUILD_')]
+            self.assertEqual(sorted(spare), [f'FROSTLINE_VIEW_BUILD_HOME={state}/protected/views/.ns-12345678',
+                                             f'FROSTLINE_VIEW_BUILD_NS={state}/{link[0][1][0]}'])
+            # nothing that holds other devices' entries is granted from itself
+            self.assertFalse({p for p, _ in paths} & {'appdata/x', 'control', 'demoapp-launch', 'secrets', 'controller-runs'})
+
+    def test_a_tree_is_shown_its_secrets_folder_and_a_solo_launchs_trust_roots(self) -> None:
+        """the launch secrets come in their own folder (the runner deletes the file on read there, nothing stays on disk) and a
+        solo launch's trust roots are shown (a named device's are in its agent folder)"""
+        import frostline_nsd as N
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            state.mkdir()
+            ns = self._launch_ns(root / 'kit', state, lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, '', ''))
+            prefix = state / 'dn-12345678/p'
+            prefix.mkdir(parents=True)
+            ctl = state / 'controller-runs/c1'
+            argv = ['--run-name', 'r1', '--launch-secrets', str(state / 'secrets/sid1/launch.json'),
+                    '--trust-roots', str(state / 'trust/roots')]
+            grant, _ = ns['tree_grant'](state, argv, prefix, ctl, None, None)
+            parsed = N.parse_grant(json.dumps(grant))
+            self.assertIn(('dir', ('secrets', 'sid1')), parsed)
+            self.assertIn(('dir', ('trust', 'roots')), parsed)
+            self.assertFalse([e for e in parsed if e[1][0] == 'secrets' and e[0] == 'file'])
+            # a device data folder the core made under umask 002 (0775) is the account's own: shown, not refused
+            (state / 'appdata/d3').mkdir(parents=True)
+            os.chmod(state / 'appdata/d3', 0o775)
+            shown = []
+            ns['show_entry'] = lambda kind, name, dn: shown.append((kind, name, dn))
+            ns['tree_grant'](state, ['--run-name', 'r1', '--device-data', str(state / 'appdata/d3')], prefix, ctl, None, None)
+            self.assertEqual(shown, [('appdata', 'd3', 'dn-12345678')])
+            named = ['--run-name', 'r1', '--trust-roots', str(state / 'frostline-agent/devices/d1/trust/roots')]
+            grant, _ = ns['tree_grant'](state, named, prefix, ctl, None, None)
+            self.assertFalse([e for e in grant if e['path'].startswith('trust')])
 
     def test_installed_launch_pins_view_targets_in_supervisor_argv(self) -> None:
         import hashlib
