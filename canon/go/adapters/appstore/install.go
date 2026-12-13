@@ -344,13 +344,21 @@ func isDir(p string) bool {
 	return st.IsDir()
 }
 
-// lock takes the registry's install lock exclusively (frostline_human.app_install_lock): one file under the registry, the
-// service's own, never group- or world-writable.
+// installLock is the registry's install lock file (frostline_human.app_install_lock): under the state's control-socket
+// folder, which every device tree hides (frostline_nsguard MANDATORY_STATE_HIDES), never under apps/, which a device sees.
+func (s Store) installLock() string {
+	return filepath.Join(s.State, "control-socket", "app-install.lock")
+}
+
+// lock makes the registry folder (0700) and takes the install lock exclusively: one file, the service's own, never group- or
+// world-writable.
 func (s Store) lock() (func(), error) {
-	if err := os.MkdirAll(s.apps(), 0o700); err != nil {
-		return nil, fmt.Errorf("make the registry: %w", err)
+	for _, dir := range []string{s.apps(), filepath.Dir(s.installLock())} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("make %s: %w", dir, err)
+		}
 	}
-	fd, err := unix.Open(filepath.Join(s.apps(), ".app-install.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	fd, err := unix.Open(s.installLock(), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the install lock: %w", err)
 	}
@@ -363,6 +371,7 @@ func (s Store) lock() (func(), error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("take the install lock: %w", err)
 	}
+	_ = os.Remove(filepath.Join(s.apps(), ".app-install.lock")) // the lock before 4.38.37, which nothing takes now: gone once
 	return func() { _ = unix.Close(fd) }, nil
 }
 

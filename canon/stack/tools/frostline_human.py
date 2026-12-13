@@ -510,9 +510,9 @@ def is_registry_path(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
 def app_install_lock(cfg: Config | SimpleNamespace, *, shared: bool = False) -> Generator[None]:
     import fcntl
 
-    directory = apps_dir(cfg)
+    directory = cfg.state / 'control-socket'   # not under apps/: every device tree hides this folder (nsguard)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(directory / '.app-install.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    fd = os.open(directory / 'app-install.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:

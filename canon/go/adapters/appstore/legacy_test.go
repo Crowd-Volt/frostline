@@ -84,7 +84,7 @@ func TestLegacySidecarsThatAreNotRecordsAreDroppedNotTaken(t *testing.T) {
 			t.Errorf("%s took %+v from a file that is no record", entry, rec)
 		}
 	}
-	if left := names(t, filepath.Join(s.State, "apps")); len(left) != 3 { // the lock and the two app folders
+	if left := names(t, filepath.Join(s.State, "apps")); len(left) != 2 { // the two app folders
 		t.Fatalf("the registry holds %v", left)
 	}
 	if got, _ := os.ReadFile(outside); string(got) != `{"by": "mallory"}` { //nolint:gosec // the test's own file
