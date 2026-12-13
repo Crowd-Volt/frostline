@@ -55,7 +55,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'photo
                       'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'noskiaraster', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
-                      'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
+                      'pace30', 'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
                       'daemoncache',
                       'dhcache', 'nodhcache',   # lab 2 t176: DisplayHost on the shared cache (self-checked) / not
                       'ksm', 'noksm',   # lab 5 r33: device processes join KSM (kernel same-page merging); see ksm_plan()
@@ -1176,10 +1176,10 @@ def main():
         flags += ['--map-host-render', str(mh), '--map-host-render-receipt', sha(mh / 'receipt.json')]
     # canon4.11 (lab 4 L4-0027/0028, P120): damage-driven hosted frame pacing at the display refresh, default 60 Hz for every
     # launch: a tick renders only when a hosted/host CA context has a new changed seed, an unbound scene change is pending, the
-    # last frame changed, or 1 s passed. pace120 = 120 Hz; pacediag = the canon clock + stats; nopace = the canon4.10 clock.
-    assert len(tokens & {'pace60', 'pace120', 'pacediag', 'nopace'}) <= 1, args.variant
+    # last frame changed, or 1 s passed. pace120 = 120 Hz; pace30 = 30 Hz, a density setting: half the renders, animations at half rate; pacediag = the canon clock + stats; nopace = the canon4.10 clock.
+    assert len(tokens & {'pace30', 'pace60', 'pace120', 'pacediag', 'nopace'}) <= 1, args.variant
     flags += [] if 'nopace' in tokens else ['--frame-pacing', 'diag'] if 'pacediag' in tokens else \
-             ['--frame-pacing', 'damage', '--frame-pacing-hz', '120' if 'pace120' in tokens or (time_scale > 1 and 'pace60' not in tokens) else '60']
+             ['--frame-pacing', 'damage', '--frame-pacing-hz', '30' if 'pace30' in tokens else '120' if 'pace120' in tokens or (time_scale > 1 and 'pace60' not in tokens) else '60']
     # lab 3 v61 L3-0331: under --time-scale the display clock samples at 120 Hz of app time (30 Hz wall at N = 4): a 60 Hz app's
     # every commit is shown (MEASURED TimeProbe N = 4: pace120 600/600 and 600/600 shown; pace60 600, 600, 591 -- the 60 Hz grid
     # beats against the app's commits); the scale pays for the extra renders. pace60 keeps 60 Hz.

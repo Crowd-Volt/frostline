@@ -7024,9 +7024,9 @@ def record_interval_ms(a):
 def native_pacing_rate(s):
     """Configured app-clock display cadence, matching runner/launch.py's frame-pacing selection."""
     tokens = set(((s or {}).get('variant') or '').split('+'))
-    if tokens & {'pace60', 'pacediag', 'nopace'}:
-        return 60
-    return 120 if 'pace120' in tokens or session_time_scale(s or {}) > 1 else 60
+    if 'pace30' in tokens:
+        return 30  # beats a time scale's 120, as pace60 does
+    return 60 if tokens & {'pace60', 'pacediag', 'nopace'} else 120 if 'pace120' in tokens or session_time_scale(s or {}) > 1 else 60
 
 
 def native_seconds_fit(max_mb, frame_mb, start_on_motion=False, *, rate=60):

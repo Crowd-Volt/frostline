@@ -321,7 +321,7 @@ RECIPE_SETTINGS = frozenset(
     nojobs nokbhost noksm nol3v25 nol3v27 nolc noliveact nolsappstore nomcdef nonetstate nopace noprefixdev
     noprewarmui nopwkbd nopwloc nopwnet norbstub norelaunch nortbase nosecd noshadercache noskiaraster nostatusbar
     nosysd notccd notccprompt notestmanagerd notestparity notifyd notls notrustd nouisysd nowebgl nowebkit pace120
-    pace60 pasted period100 period2000 photos pwkbd pwloc pwpicker pwsearchd pwsharingd rtbase sbdemo sdfmemo
+    pace30 pace60 pasted period100 period2000 photos pwkbd pwloc pwpicker pwsearchd pwsharingd rtbase sbdemo sdfmemo
     sharesheet sharingd softmetal speechxpc standby swkbd swpool tccdjob testparity timescalelive viewsvc webgl
     webkit""".split()
 )

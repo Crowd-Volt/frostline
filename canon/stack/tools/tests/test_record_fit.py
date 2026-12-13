@@ -251,10 +251,10 @@ class Fit(unittest.TestCase):
     def test_native_fit_uses_the_configured_device_pacing(self):
         a = args('--native', '--scale', '3', '--seconds', '0.1', '--max-mb', '100', '--fps', '5')
         for variant, n, rate in (('', 1, 60), ('pace120', 1, 120), ('', 6, 120), ('pace60', 6, 60),
-                                 ('pacediag', 6, 60), ('nopace', 6, 60)):
+                                 ('pacediag', 6, 60), ('nopace', 6, 60), ('pace30', 1, 30), ('pace30', 6, 30)):
             with self.subTest(variant=variant, time_scale=n):
                 session = {'variant': variant, 'time_scale': {'n': n}}
-                if rate == 60:
+                if rate <= 60:
                     fit = F.record_fit(a, session, n, frames_dir(1), None)
                 else:
                     with self.assertRaises(F.Fail) as refused:

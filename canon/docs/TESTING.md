@@ -143,6 +143,17 @@ App-hosted test runs take the same Metal rule as `frostline up APP`: the softwar
 embeds Flutter or calls `MTLCreateSystemDefaultDevice`; `--variant indiummetal` forces it and `noindiummetal` turns it
 off. Logic bundles (the `xctest` agent) have no Metal device.
 
+## Display rate: `pace30` (opt-in, never the default)
+
+Launches show the display at 60 Hz (`pace60`; `pace120` for 120 Hz). `--variant pace30` shows it at 30 Hz, a density
+setting for running more devices on one box. MEASURED (kit 4.38.36, 8 vCPU lab, 1 device looping a 9-step flow, 2+2
+runs): box CPU 0.747-0.750 -> 0.651-0.675 cores (-11 %), DisplayHost 0.30 -> 0.24 cores, darlingserver 0.08 -> 0.065,
+app unchanged, step times unchanged, 52/52 flows passed.
+
+It trades smoothness for CPU: animations are shown at half rate, and recordings and frame captures are at 30 fps, so
+they are not frame-accurate for a 60 Hz app. Parity boards and goldens run at the default 60 Hz and must not use it.
+It cannot be combined with `pace60`, `pace120`, `pacediag` or `nopace`.
+
 ## Swift Testing
 
 Swift Testing results are read from its console lines, including tests with a display name (`@Test("Title ...")`,
