@@ -31,10 +31,9 @@ const (
 	mfdCloexecSealing = mfdCloexec | mfdSealing // F_ADD_SEALS, sealAll: handoff.go
 )
 
-// Timings (variables for tests): the page lock wait, the wake-up rewrite period, and how long a missing activity record
-// is waited for before the request is called unanswerable.
+// Timings (variables for tests): the wake-up rewrite period, and how long a missing activity record is waited for before
+// the request is called unanswerable.
 var (
-	captureLockWait = 250 * time.Millisecond
 	capturePoke     = 200 * time.Millisecond
 	captureNoRecord = 250 * time.Millisecond
 	captureHook     func(attempt int) // tests: runs after the copy's first bracket read, before the copy
@@ -152,8 +151,7 @@ func preadFull(fd int, b []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// lockPage takes the page's flock without ever blocking past captureLockWait (any process that can open the page can
-// hold its lock).
+// lockPage takes the page's flock without ever blocking past wait (any process that can open the page can hold its lock).
 func lockPage(fd int, wait time.Duration) bool {
 	end := time.Now().Add(wait)
 	for {
@@ -173,8 +171,9 @@ func lockPage(fd int, wait time.Duration) bool {
 // without one). A page found short, torn or foreign is rewritten from served; a missing page is created. A page another
 // writer makes between our look and our create is opened with openRegular's rules and bumped (#2623), and a page we create
 // is bumped under its lock like any other, so a writer that opened it first is never written over. ok false: the page
-// cannot be written, so no request was made.
-func bumpWant(fr string, served uint64) (uint64, bool) {
+// cannot be written within wait (the capture's own time left: another capture's hold of the lock is a few syscalls, and on a
+// starved host those can take longer than any fixed bound shorter than the caller's), so no request was made.
+func bumpWant(fr string, served uint64, wait time.Duration) (uint64, bool) {
 	path := fr + "/" + demandPage
 	for range 3 { // a page made and removed again between each look and create gives up
 		fd, err := openRegular(path, syscall.O_RDWR)
@@ -192,18 +191,18 @@ func bumpWant(fr string, served uint64) (uint64, bool) {
 		if err != nil {
 			return 0, false
 		}
-		return bumpPage(fd, served, created)
+		return bumpPage(fd, served, created, wait)
 	}
 	return 0, false
 }
 
 // bumpPage is bumpWant on an open page, which it closes. A page we created is written whole (demandPageSize bytes).
-func bumpPage(fd int, served uint64, created bool) (uint64, bool) {
+func bumpPage(fd int, served uint64, created bool, wait time.Duration) (uint64, bool) {
 	defer func() { _ = syscall.Close(fd) }()
 	if created && demandHook != nil {
 		demandHook("lock")
 	}
-	if !lockPage(fd, captureLockWait) {
+	if !lockPage(fd, wait) {
 		return 0, false
 	}
 	raw := make([]byte, 32)
@@ -233,16 +232,19 @@ func bumpPage(fd int, served uint64, created bool) (uint64, bool) {
 // after our create and before the page's lock.
 var demandHook func(at string)
 
+// pokeLockWait bounds a wake-up's wait for the page lock: a missed wake-up is tried again capturePoke later.
+const pokeLockWait = 50 * time.Millisecond
+
 // pokePage writes the request again (one more wake for DisplayHost). A page that is gone is recreated; one a guest
 // corrupted (wrong magic or check word, or a want before ours) is rewritten with our request.
 func pokePage(fr string, want uint64) {
 	fd, err := openRegular(fr+"/"+demandPage, syscall.O_RDWR)
 	if err != nil {
-		bumpWant(fr, want-1) // gone or replaced: write the same request again
+		bumpWant(fr, want-1, pokeLockWait) // gone or replaced: write the same request again
 		return
 	}
 	defer func() { _ = syscall.Close(fd) }()
-	if !lockPage(fd, 50*time.Millisecond) {
+	if !lockPage(fd, pokeLockWait) {
 		return
 	}
 	raw := make([]byte, 32)
@@ -284,13 +286,13 @@ func awaitFrame(fr string, wait time.Duration, deadline time.Time, cancelled fun
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	mine, ok := bumpWant(fr, seen)
-	if !ok {
-		return 0, 0, unavailable("the device's frame request page cannot be written")
-	}
 	until := t0.Add(wait)
 	if deadline.Before(until) {
 		until = deadline
+	}
+	mine, ok := bumpWant(fr, seen, time.Until(until))
+	if !ok {
+		return 0, 0, unavailable("the device's frame request page cannot be written")
 	}
 	poke := t0.Add(capturePoke)
 	for {

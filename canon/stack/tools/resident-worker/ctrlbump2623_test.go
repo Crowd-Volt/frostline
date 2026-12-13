@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func demandWant(t *testing.T, fr string) (uint64, int) {
@@ -25,6 +26,9 @@ func demandWant(t *testing.T, fr string) (uint64, int) {
 	}
 	return want, len(b)
 }
+
+// bumpWait is the lock wait a capture gives bumpWant: its own time left, here frame.capture's 2 s.
+const bumpWait = 2 * time.Second
 
 func setDemandHook(t *testing.T, hook func(at string)) {
 	t.Helper()
@@ -42,7 +46,7 @@ func TestABumpRacingAPageCreateBumpsThatPage(t *testing.T) {
 			}
 		}
 	})
-	got, ok := bumpWant(fr, 10)
+	got, ok := bumpWant(fr, 10, bumpWait)
 	if !ok || got != 42 {
 		t.Fatalf("bumpWant = %d, %v; want 42 (the page made first, bumped)", got, ok)
 	}
@@ -79,7 +83,7 @@ func TestAnUnsafePageMadeInTheCreateWindowIsRefused(t *testing.T) {
 					tc.make(t, filepath.Join(fr, demandPage), outside)
 				}
 			})
-			if got, ok := bumpWant(fr, 10); ok {
+			if got, ok := bumpWant(fr, 10, bumpWait); ok {
 				t.Fatalf("bumpWant through a %s answered %d", tc.name, got)
 			}
 			if after, err := os.ReadFile(outside); err != nil || !bytes.Equal(after, before) {
@@ -104,7 +108,7 @@ func TestAPageWeCreateIsBumpedUnderItsLock(t *testing.T) {
 			}
 		}
 	})
-	got, ok := bumpWant(fr, 10)
+	got, ok := bumpWant(fr, 10, bumpWait)
 	if !ok || got != 51 {
 		t.Fatalf("bumpWant = %d, %v; want 51 (after the other capture's 50)", got, ok)
 	}
@@ -124,7 +128,7 @@ func TestCapturesRacingToMakeThePageAllRequest(t *testing.T) {
 		for i := range racers {
 			wg.Go(func() {
 				<-start
-				w, ok := bumpWant(fr, 10)
+				w, ok := bumpWant(fr, 10, bumpWait)
 				if !ok {
 					w = 0
 				}
