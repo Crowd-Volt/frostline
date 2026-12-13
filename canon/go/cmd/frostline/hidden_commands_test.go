@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -53,7 +54,11 @@ var earlyHelpers = map[string]string{
 	"callerTokens":                    "the words without the front's output flags",
 	"frontdocs.JSONAsked":             "whether --json is on the line",
 	"callerio.SoloServedByFront":      "names the front-served route --solo is refused for",
-	"app.getenv":                      "reads the caller's environment",
+	`app.getenv("FROSTLINE_DEVICE")`:  "the default device",
+	`app.getenv("COLUMNS")`:           "the terminal width",
+	`app.getenv("FROSTLINE_SESSION")`: "the caller's session record",
+	`app.getenv("FROSTLINE_CONTEXT")`: "the contexts refusal for root and the service user",
+	`app.getenv("NO_COLOR")`:          "colour",
 	"strconv.Atoi":                    "COLUMNS",
 	"strings.Cut":                     "the --dev-overlay refusal",
 	"slices.Equal":                    "`help team`",
@@ -74,22 +79,96 @@ var earlyHelpers = map[string]string{
 	"app.answered":                    "prints frontdocs.HelpTeam's result",
 }
 
-// earlyArgvTakers are the calls the early span may hand argv (or an element or tail of it) to.
+// earlyWords are argv and the words the early span takes from it. os.Args is argv too, in every function this test reads.
+var earlyWords = []string{"argv", "raw", "tokens", "command", "key", "os.Args"}
+
+// earlyArgvTakers are the calls the early span may hand argv (or an element or tail of it) or a word taken from it to.
 var earlyArgvTakers = []string{
 	"session.Command", "app.forwardDaemon", "app.unitCommand", "brokercmd.Run", "each.Front", "argparse.AnswerVersion", "app.legacy",
-	"argparse.TakeSolo", "takeContext", "callerio.TakeDevice", "callerTokens", "frontdocs.JSONAsked",
+	"argparse.TakeSolo", "takeContext", "callerio.TakeDevice", "callerTokens", "frontdocs.JSONAsked", "callerio.SoloServedByFront",
+	"writeCommandError", "deviceProblem", "frontdocs.HelpRefusal", "slices.Equal", "app.routeContextInfo", "app.routeContexts",
+	"app.routeUpdate", "team.StrangerHelp", "frontdocs.Help", "refusal.Command", "renamed.Write", "exposesAppURL", "strings.Cut",
 }
 
 // dispatchers are the functions the early routes hand argv to, by file, and the handlers each may hand argv or a part of it to.
+// main is read too: it hands os.Args to frontend.run. A dispatcher's variant in another file of its package (another GOOS) is
+// listed as well.
 var dispatchers = map[string]struct {
 	fn     string
 	takers []string
 }{
+	"cmd/frostline/main.go":            {"main", []string{"app.run"}},
 	"cmd/frostline/mcpbroker_linux.go": {"unitCommand", []string{"serve.RunUnitCommand"}},
+	"cmd/frostline/mcpbroker_other.go": {"unitCommand", nil},
 	"session/commands.go":              {"Command", []string{"runKeeper"}},
 	"cli/serve/unitcmd_linux.go":       {"RunUnitCommand", []string{"RunEnroll"}},
 	"codemode/brokercmd/brokercmd.go":  {"Run", []string{"answerSearch", "jailArguments", "typecheck.Jail"}},
 	"cli/each/front.go":                {"Front", []string{"takeDevices"}},
+}
+
+// dispatcherCalls are the calls the dispatchers' bodies make, as "FILE CALL": a call no row names fails, as in the early span.
+var dispatcherCalls = map[string]string{
+	"cmd/frostline/main.go terminal":                               "whether stdout and stderr are terminals",
+	"cmd/frostline/main.go local.DefaultClient":                    "the core socket's path",
+	"cmd/frostline/main.go os.Exit":                                "exits with frontend.run's status",
+	"cmd/frostline/main.go app.run":                                "frontend.run, with os.Args[1:]",
+	"cmd/frostline/main.go context.Background":                     "frontend.run's context",
+	"cmd/frostline/mcpbroker_linux.go app.serveHome":               "the member's serve dirs, for `_serve-identity`",
+	"cmd/frostline/mcpbroker_linux.go configuredKit":               "the kit path from the executable",
+	"cmd/frostline/mcpbroker_linux.go callOrigin":                  "the caller's origin, for `_team-enroll`",
+	"cmd/frostline/mcpbroker_linux.go app.euid":                    "the caller's uid, for `_serve-identity`",
+	"cmd/frostline/mcpbroker_linux.go serve.RunUnitCommand":        "the unit commands' dispatcher",
+	"session/commands.go runKeeper":                                "KeeperCommand's row",
+	"session/commands.go runExpire":                                "ExpireCommand's row",
+	"cli/serve/unitcmd_linux.go RunEnroll":                         "`_team-enroll`'s row",
+	"cli/serve/unitcmd_linux.go RunMCPBroker":                      "`_mcp-broker`'s row",
+	"cli/serve/unitcmd_linux.go RunForwardBroker":                  "`_forward-broker`'s row",
+	"cli/serve/unitcmd_linux.go RunIdentity":                       "`_serve-identity`'s row",
+	"codemode/brokercmd/brokercmd.go answerSearch":                 "codemode.SearchCommand's row",
+	"codemode/brokercmd/brokercmd.go os.Executable":                "TypecheckCommand's row: the front's own path, for the jail",
+	"codemode/brokercmd/brokercmd.go answerTypecheck":              "TypecheckCommand's row",
+	"codemode/brokercmd/brokercmd.go CompilerFolder":               "TypecheckCommand's row: the kit's pinned compiler",
+	"codemode/brokercmd/brokercmd.go jailArguments":                "JailCommand's row: refuses folders the check does not own",
+	`codemode/brokercmd/brokercmd.go os.Getenv("XDG_RUNTIME_DIR")`: "JailCommand's row: where the check's folders are",
+	"codemode/brokercmd/brokercmd.go typecheck.Jail":               "JailCommand's row",
+	"cli/each/front.go os.Getppid":                                 "each.Front's row: Command watches the front that started it",
+	"cli/each/front.go events.ExitChan":                            "each.Front's row: Command watches the front that started it",
+	"cli/each/front.go whileParent":                                "each.Front's row: Command watches the front that started it",
+	"cli/each/front.go stop":                                       "each.Front's row: ends a watch",
+	"cli/each/front.go cancel":                                     "each.Front's row: ends a watch",
+	"cli/each/front.go request":                                    "each.Front's row: Command reads its request from stdin",
+	"cli/each/front.go answer":                                     "each.Front's row: prints the JSON answer",
+	"cli/each/front.go takeDevices":                                "takes the --device flags from the words",
+	"cli/each/front.go words":                                      "the words without the output flags",
+	"cli/each/front.go argparse.JSONOutput":                        "whether the answer is JSON",
+	`cli/each/front.go getenv("FROSTLINE_OUTPUT")`:                 "the caller's output choice",
+	"cli/each/front.go refuse":                                     "each.Front's row: prints a refusal",
+	"cli/each/front.go distinct":                                   "each.Front's row: a device named twice is refused",
+	"cli/each/front.go os.Executable":                              "each.Front's row: the front the children run",
+	"cli/each/front.go signal.NotifyContext":                       "each.Front's row: the children end with the front",
+	"cli/each/front.go Fan":                                        "each.Front's row: runs the children",
+	"cli/each/front.go Exec":                                       "each.Front's row: each child is the front with the caller's environment",
+	"cli/each/front.go os.Environ":                                 "each.Front's row: each child is the front with the caller's environment",
+	"cli/each/front.go exitCode":                                   "each.Front's row",
+}
+
+// textCalls only measure, print or shape text: a dispatcher may call them with no row.
+var textCalls = []string{"len", "fmt.Fprintln", "fmt.Fprintf", "fmt.Sprintf", "strings.TrimRight", "strings.TrimSpace", "strings.ReplaceAll", "err.Error"}
+
+// initCalls are the calls a package-level var of package main may make: they run before main, which reads no words yet.
+var initCalls = map[string]string{
+	"regexp.MustCompile": "a fixed pattern (refusals.go, remote.go)",
+	"errors.New":         "a fixed error (routes.go)",
+}
+
+// refusingRoutes are early routes that refuse a restricted origin first: before the `if` that calls restrictedOrigin they may
+// call only these, so no answer comes before the refusal.
+var refusingRoutes = map[string]struct {
+	file   string
+	before []string
+}{
+	"routeContexts": {"cmd/frostline/remote.go", []string{"len", "helpRequested", "writeCommandError", "app.contextsAllowed", "fail"}},
+	"routeUpdate":   {"cmd/frostline/update.go", []string{"len", "writeCommandError"}},
 }
 
 // caseCalls are the calls a switch case condition may make in the early span and the dispatchers.
@@ -147,18 +226,38 @@ func TestEveryCommandBeforeTheOriginHasARule(t *testing.T) {
 			}
 		}
 	}
+	for route := range earlyRoutes {
+		if n := len(slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c != route })); n > 1 {
+			t.Errorf("frontend.run calls %s from %d places before the origin: its row describes one way in", route, n)
+		}
+	}
 	var names []string
 	for _, stmt := range early {
-		names = append(names, g.uses("cmd/frostline/main.go", stmt, []string{"argv", "raw"}, earlyArgvTakers)...)
+		names = append(names, g.uses("cmd/frostline/main.go", stmt, earlyWords, earlyArgvTakers)...)
 	}
+	var bodyCalls []string
 	for file, d := range dispatchers {
 		fn := findFunc(g.parse(file), d.fn)
 		if fn == nil {
 			t.Errorf("%s: no func %s, the dispatcher it names", file, d.fn)
 			continue
 		}
-		names = append(names, g.uses(file, fn.Body, []string{"argv"}, d.takers)...)
+		g.variants(file, fn)
+		names = append(names, g.uses(file, fn.Body, append(listParams(fn), "os.Args"), d.takers)...)
+		for _, call := range slices.DeleteFunc(callsIn(fn.Body), func(c string) bool { return slices.Contains(textCalls, c) }) {
+			bodyCalls = append(bodyCalls, file+" "+call)
+			if dispatcherCalls[file+" "+call] == "" {
+				t.Errorf("%s: %s calls %s, and dispatcherCalls has no row for it", file, d.fn, call)
+			}
+		}
 	}
+	for call := range dispatcherCalls {
+		if !slices.Contains(bodyCalls, call) {
+			t.Errorf("dispatcherCalls names %s, which no dispatcher calls now: remove its row", call)
+		}
+	}
+	g.refusalsFirst()
+	g.nothingBeforeMain()
 	for _, name := range names {
 		if hiddenCommands[name] == "" {
 			t.Errorf("%s is answered before the caller's origin is known and has no rule in hiddenCommands", name)
@@ -245,19 +344,153 @@ func (g *guard) shape(stmt ast.Stmt) {
 	}
 }
 
-// calls are the functions NODE calls, as their source spells them; a switch case condition may call only caseCalls.
+// calls are the functions NODE calls, as callsIn names them; a switch case condition may call only caseCalls.
 func (g *guard) calls(node ast.Node) []string {
-	var calls []string
 	ast.Inspect(node, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			calls = append(calls, exprText(call.Fun))
-		}
 		if clause, ok := n.(*ast.CaseClause); ok {
 			g.caseConditions(clause)
 		}
 		return true
 	})
+	return callsIn(node)
+}
+
+// callsIn are the functions NODE calls, as their source spells them, with the name a getenv call reads: app.getenv("NAME").
+func callsIn(node ast.Node) []string {
+	var calls []string
+	ast.Inspect(node, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			name := exprText(call.Fun)
+			if lit, ok := onlyArg(call).(*ast.BasicLit); ok && slices.Contains([]string{"app.getenv", "os.Getenv", "getenv"}, name) {
+				name += "(" + lit.Value + ")"
+			}
+			calls = append(calls, name)
+		}
+		return true
+	})
 	return calls
+}
+
+func onlyArg(call *ast.CallExpr) ast.Expr {
+	if len(call.Args) != 1 {
+		return nil
+	}
+	return call.Args[0]
+}
+
+// variants refuses a func of FN's name and receiver in another file of FILE's package (a build-tag variant) that dispatchers
+// does not list: it answers the same words on another system.
+func (g *guard) variants(file string, fn *ast.FuncDecl) {
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Join("..", "..", file)), "*.go"))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	for _, path := range paths {
+		other := filepath.ToSlash(filepath.Join(filepath.Dir(file), filepath.Base(path)))
+		if strings.HasSuffix(path, "_test.go") || other == file {
+			continue
+		}
+		if variant := findFunc(g.parse(other), fn.Name.Name); variant != nil && recvText(variant) == recvText(fn) {
+			if d, ok := dispatchers[other]; !ok || d.fn != fn.Name.Name {
+				g.t.Errorf("%s: %s is a variant of the dispatcher in %s: list it in dispatchers", other, fn.Name.Name, file)
+			}
+		}
+	}
+}
+
+func recvText(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return ""
+	}
+	if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
+		return "*" + exprText(star.X)
+	}
+	return exprText(fn.Recv.List[0].Type)
+}
+
+// listParams are FN's []string parameters: the words it is handed.
+func listParams(fn *ast.FuncDecl) []string {
+	var names []string
+	for _, field := range fn.Type.Params.List {
+		if array, ok := field.Type.(*ast.ArrayType); ok && array.Len == nil && exprText(array.Elt) == "string" {
+			for _, name := range field.Names {
+				names = append(names, name.Name)
+			}
+		}
+	}
+	return names
+}
+
+// refusalsFirst holds each of refusingRoutes to its list: before its restrictedOrigin `if` it calls only what the row names.
+func (g *guard) refusalsFirst() {
+	for name, r := range refusingRoutes {
+		fn := findFunc(g.parse(r.file), name)
+		if fn == nil {
+			g.t.Errorf("%s: no func %s, the route refusingRoutes names", r.file, name)
+			continue
+		}
+		refused := false
+		for _, stmt := range fn.Body.List {
+			if s, ok := stmt.(*ast.IfStmt); ok && slices.Contains(callsIn(s.Cond), "restrictedOrigin") {
+				refused = true
+				break
+			}
+			for _, call := range callsIn(stmt) {
+				if !slices.Contains(r.before, call) {
+					g.t.Errorf("%s: %s calls %s before it refuses a restricted origin, and refusingRoutes does not list it", g.at(stmt), name, call)
+				}
+			}
+		}
+		if !refused {
+			g.t.Errorf("%s: %s has no `if` that calls restrictedOrigin among its statements", r.file, name)
+		}
+	}
+}
+
+// nothingBeforeMain refuses what runs before main in package main: an init func, or a package-level var whose value calls
+// something initCalls does not list or reads os.Args. Neither is read by the rest of this test.
+func (g *guard) nothingBeforeMain() {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		for _, decl := range g.parse("cmd/frostline/" + path).Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {
+				g.t.Errorf("%s: package main has an init func, which runs before frontend.run and its rules", g.at(fn))
+			}
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			ast.Inspect(gen, func(n ast.Node) bool {
+				switch v := n.(type) {
+				case *ast.FuncLit:
+					return false // runs only when called; a call of it is read below
+				case *ast.CallExpr:
+					if name := exprText(v.Fun); initCalls[name] == "" {
+						g.t.Errorf("%s: a package-level var calls %s before main runs, and initCalls does not list it", g.at(v), name)
+					} else {
+						seen[name] = true
+					}
+				case *ast.SelectorExpr:
+					if exprText(v) == "os.Args" {
+						g.t.Errorf("%s: a package-level var reads os.Args before main runs", g.at(v))
+					}
+				}
+				return true
+			})
+		}
+	}
+	for name := range initCalls {
+		if !seen[name] {
+			g.t.Errorf("initCalls lists %s, which no package-level var calls now: remove it", name)
+		}
+	}
 }
 
 func (g *guard) caseConditions(clause *ast.CaseClause) {
@@ -275,9 +508,11 @@ func (g *guard) caseConditions(clause *ast.CaseClause) {
 	}
 }
 
-// uses reads every use of the IDENTS (argv and its aliases) under NODE and returns the names compared with a word, as
-// hiddenCommands keys. A use is refused unless it is `argv[N] == NAME` or `!=`, `len(argv)` compared with a number, argv, an
-// element or a tail handed whole to one of TAKERS, `argv = argv[N:]`, an alias (`raw := argv`) or argv rebound to a taker's result.
+// uses reads every use of the IDENTS (argv, its aliases and the words taken from it; os.Args too) under NODE and returns the
+// names compared with a word, as hiddenCommands keys. A use is refused unless it is `argv[N] == NAME` or `!=` (`command ==
+// NAME` for a word), `len(argv)` compared with a number, argv, an element, a tail or a word (or a literal + the word) handed
+// whole to one of TAKERS, `argv = argv[N:]`, an alias (`raw := argv`), a word set to a literal or an element, or argv rebound
+// to a taker's result. A word (command, key) is a string: it is never indexed or sliced.
 func (g *guard) uses(file string, node ast.Node, idents, takers []string) []string {
 	var names []string
 	var stack []ast.Node
@@ -291,16 +526,26 @@ func (g *guard) uses(file string, node ast.Node, idents, takers []string) []stri
 		}
 		if binary, ok := n.(*ast.BinaryExpr); ok && (binary.Op == token.EQL || binary.Op == token.NEQ) {
 			for _, pair := range [][2]ast.Expr{{binary.X, binary.Y}, {binary.Y, binary.X}} {
-				if word := wordText(pair[0]); word == "argv[0]" {
+				if word := wordText(pair[0], idents); word == "argv[0]" {
 					names = append(names, file+" "+exprText(pair[1]))
 				} else if word != "" {
 					names = append(names, file+" "+word+" "+exprText(pair[1]))
 				}
 			}
 		}
+		var word ast.Expr
 		if id, ok := n.(*ast.Ident); ok && slices.Contains(idents, id.Name) {
-			if why := g.argvUse(id, stack, idents, takers); why != "" {
-				g.t.Errorf("%s: %s %s: argv may only be compared, measured or handed to a declared handler before the origin", g.at(id), id.Name, why)
+			word = id
+		} else if sel, ok := n.(*ast.SelectorExpr); ok && slices.Contains(idents, exprText(sel)) {
+			word = sel // os.Args: its parts are not read again
+		}
+		if word != nil {
+			if why := g.argvUse(word, stack, idents, takers); why != "" {
+				g.t.Errorf("%s: %s %s: argv may only be compared, measured or handed to a declared handler before the origin", g.at(word),
+					exprText(word), why)
+			}
+			if _, ok := word.(*ast.SelectorExpr); ok {
+				return false
 			}
 		}
 		stack = append(stack, n)
@@ -309,8 +554,13 @@ func (g *guard) uses(file string, node ast.Node, idents, takers []string) []stri
 	return names
 }
 
+// stringWords are the words that hold one word of argv, not a list.
+var stringWords = []string{"command", "key"}
+
 // argvUse says what is wrong with this use of argv, or "" for an allowed one.
-func (g *guard) argvUse(id *ast.Ident, stack []ast.Node, idents, takers []string) string {
+func (g *guard) argvUse(id ast.Expr, stack []ast.Node, idents, takers []string) string {
+	name := exprText(id)
+	word := slices.Contains(stringWords, name)
 	parent := func(i int) ast.Node {
 		if len(stack) < i {
 			return nil
@@ -322,30 +572,50 @@ func (g *guard) argvUse(id *ast.Ident, stack []ast.Node, idents, takers []string
 		if !ok || !slices.Contains(c.Args, arg) {
 			return "is used in a way no rule reads"
 		}
-		name := exprText(c.Fun)
-		if !slices.Contains(takers, name) {
-			return "is handed to " + name + ", which takes no argv by any rule"
+		taker := exprText(c.Fun)
+		if !slices.Contains(takers, taker) {
+			return "is handed to " + taker + ", which takes no argv by any rule"
 		}
-		g.seen = append(g.seen, name)
+		g.seen = append(g.seen, taker)
 		return ""
+	}
+	tracked := func(exprs []ast.Expr) bool {
+		return !slices.ContainsFunc(exprs, func(e ast.Expr) bool { return !slices.Contains(idents, exprText(e)) })
 	}
 	switch p := parent(1).(type) {
 	case *ast.IndexExpr:
+		if word || p.X != id {
+			return "is cut into bytes or used as an index, which no rule reads"
+		}
 		if lit, ok := p.Index.(*ast.BasicLit); !ok || lit.Kind != token.INT {
 			return "is indexed by a value that is not a number"
 		}
 		if b, ok := parent(2).(*ast.BinaryExpr); ok && b.X == p && (b.Op == token.EQL || b.Op == token.NEQ) && exprText(b.Y) != "?" {
 			return ""
 		}
+		if a, ok := parent(2).(*ast.AssignStmt); ok && slices.Equal(a.Rhs, []ast.Expr{p}) && tracked(a.Lhs) {
+			return "" // a word set from an element: `command` from `tokens[0]`
+		}
 		return handed(parent(2), p)
 	case *ast.SliceExpr:
+		if word {
+			return "is cut into a part, which no rule reads"
+		}
 		if lit, ok := p.Low.(*ast.BasicLit); !ok || lit.Kind != token.INT || p.High != nil || p.Slice3 {
 			return "is sliced other than argv[N:]"
 		}
-		if a, ok := parent(2).(*ast.AssignStmt); ok && len(a.Lhs) == 1 && exprText(a.Lhs[0]) == id.Name {
+		if a, ok := parent(2).(*ast.AssignStmt); ok && len(a.Lhs) == 1 && exprText(a.Lhs[0]) == name {
 			return ""
 		}
 		return handed(parent(2), p)
+	case *ast.BinaryExpr:
+		if word && p.X == id && (p.Op == token.EQL || p.Op == token.NEQ) && exprText(p.Y) != "?" {
+			return ""
+		}
+		if lit, ok := p.X.(*ast.BasicLit); word && ok && lit.Kind == token.STRING && p.Op == token.ADD && p.Y == id {
+			return handed(parent(2), p) // "frostline help "+command
+		}
+		return "is compared or joined in a way no rule reads"
 	case *ast.CallExpr:
 		if exprText(p.Fun) == "len" {
 			if b, ok := parent(2).(*ast.BinaryExpr); ok && b.X == p && b.Op != token.LAND && b.Op != token.LOR {
@@ -357,7 +627,7 @@ func (g *guard) argvUse(id *ast.Ident, stack []ast.Node, idents, takers []string
 		}
 		return handed(p, id)
 	case *ast.AssignStmt:
-		if slices.Contains(p.Rhs, ast.Expr(id)) {
+		if slices.Contains(p.Rhs, id) {
 			for _, lhs := range p.Lhs {
 				if !slices.Contains(idents, exprText(lhs)) {
 					return "is copied to " + exprText(lhs) + ", which this test does not follow"
@@ -366,11 +636,23 @@ func (g *guard) argvUse(id *ast.Ident, stack []ast.Node, idents, takers []string
 			return ""
 		}
 		if len(p.Rhs) == 1 {
-			if call, ok := p.Rhs[0].(*ast.CallExpr); ok && slices.Contains(takers, exprText(call.Fun)) {
-				return ""
-			}
-			if slice, ok := p.Rhs[0].(*ast.SliceExpr); ok && exprText(slice.X) == id.Name {
-				return ""
+			switch rhs := p.Rhs[0].(type) {
+			case *ast.CallExpr:
+				if slices.Contains(takers, exprText(rhs.Fun)) {
+					return ""
+				}
+			case *ast.SliceExpr:
+				if exprText(rhs.X) == name {
+					return ""
+				}
+			case *ast.IndexExpr:
+				if word && slices.Contains(idents, exprText(rhs.X)) {
+					return "" // a word set from an element: `command` from `tokens[0]`: the element is read where it is taken
+				}
+			case *ast.BasicLit:
+				if word && rhs.Kind == token.STRING {
+					return "" // command := ""
+				}
 			}
 			if slices.Contains(idents, exprText(p.Rhs[0])) {
 				return "" // the alias itself
@@ -381,9 +663,10 @@ func (g *guard) argvUse(id *ast.Ident, stack []ast.Node, idents, takers []string
 	return "is used in a way no rule reads"
 }
 
-// wordText names a word compared with a name: argv[N] or tokens[N] for a number N, or the command word itself.
-func wordText(e ast.Expr) string {
-	if id, ok := e.(*ast.Ident); ok && (id.Name == "command" || id.Name == "key") {
+// wordText names a word compared with a name: X[N] for a number N and X argv, tokens or another of IDENTS, or a string word
+// itself (command, key).
+func wordText(e ast.Expr, idents []string) string {
+	if id, ok := e.(*ast.Ident); ok && slices.Contains(stringWords, id.Name) {
 		return id.Name
 	}
 	index, ok := e.(*ast.IndexExpr)
@@ -391,7 +674,7 @@ func wordText(e ast.Expr) string {
 		return ""
 	}
 	lit, ok := index.Index.(*ast.BasicLit)
-	if name := exprText(index.X); !ok || lit.Kind != token.INT || name != "argv" && name != "tokens" {
+	if name := exprText(index.X); !ok || lit.Kind != token.INT || !slices.Contains(append([]string{"argv", "tokens"}, idents...), name) {
 		return ""
 	}
 	return exprText(index.X) + "[" + lit.Value + "]"

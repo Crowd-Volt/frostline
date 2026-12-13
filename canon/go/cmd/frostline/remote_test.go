@@ -7,7 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -802,26 +806,191 @@ func TestARefusedParkedOutputKeepsTheCallsExitCode(t *testing.T) {
 }
 
 // A caller that is not a direct shell (a forced-command key, an MCP, serve, Code Mode, gated or journal child) cannot change
-// where the person's next calls go: no login, no `context use` or `rm`, no self-update. `context ls` stays readable: names,
+// where the person's next calls go: no login in any form, no `context use` or `rm`, no self-update, and the store is left as
+// it was. The rows cover every sub-verb routeContexts and contextVerb tell apart and every form login does, and each context
+// row changes the store from a direct shell, so a refusal taken out fails at the store. `context ls` stays readable: names,
 // addresses and public pins, no token.
 func TestContextChangesNeedADirectShell(t *testing.T) {
-	for _, marker := range []string{"SSH_ORIGINAL_COMMAND", "FROSTLINE_MCP_CHILD", "FROSTLINE_SERVE_CHILD", "FROSTLINE_RUN_ID", "FROSTLINE_GATED", "FROSTLINE_JOURNAL_VIA"} {
-		r := newRig(t, "")
-		r.save(t, "one", "")
-		r.save(t, "two", "")
-		if code := r.run(t, "context", "use", "one"); code != 0 {
-			t.Fatalf("use from a direct shell: %d %s", code, r.stderr)
-		}
-		r.app.lookupEnv = func(k string) (string, bool) { return "1", k == marker }
-		for _, argv := range [][]string{{"context", "use", "two"}, {"context", "rm", "one"}, {"login", "https://evil.example:7401", "--pin", https.Pin{9}.String()}, {"update"}} {
-			if code := r.run(t, argv...); code != 2 || !strings.Contains(r.stderr.String()+r.stdout.String(), "direct shell") {
-				t.Errorf("%s %v: %d %s%s", marker, argv, code, r.stdout, r.stderr)
-			}
-		}
-		if code := r.run(t, "context", "ls", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"current":"one"`) || !strings.Contains(r.stdout.String(), `"two"`) {
-			t.Errorf("%s: ls %d %s %s", marker, code, r.stdout, r.stderr)
+	url, pin := aBoxWith(t, oneInvite{})
+	host, port, _ := net.SplitHostPort(strings.TrimPrefix(url, "https://"))
+	p, err := https.ParsePin(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := "flinv4:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:K7Q29XPM"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err = os.WriteFile(tokenFile, []byte(loginToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct {
+		form, stdin string // form: the context sub-verb, or the login form (URL, an invite, the invite on stdin)
+		argv        []string
+	}{
+		{"use", "", []string{"context", "use", "two"}},
+		{"rm", "", []string{"context", "rm", "one"}},
+		{"URL", "", []string{"login", url, "--pin", pin, "--token-file", tokenFile, "--name", "three"}},
+		{"flinv", "", []string{"login", invite, "--name", "three"}},
+		{"-", invite + "\n", []string{"login", "-", "--name", "three"}},
+		{"update", "", []string{"update"}},
+	}
+	verbs, contextForms, loginForms := []string{"update"}, []string{"ls"}, []string{"URL"}
+	for _, row := range rows {
+		verbs = append(verbs, row.argv[0])
+		switch row.argv[0] {
+		case "context":
+			contextForms = append(contextForms, row.form)
+		case "login":
+			loginForms = append(loginForms, row.form)
 		}
 	}
+	for _, want := range []struct {
+		what      string
+		code, got []string
+	}{
+		{"routeContexts' verbs (tokens[0])", append(comparedWords(t, "routeContexts", "tokens[0]"), "update"), verbs},
+		{"the context sub-verbs routeContexts (tokens[1]) and contextVerb (args[0]) tell apart",
+			slices.Concat(comparedWords(t, "routeContexts", "tokens[1]"), comparedWords(t, "contextVerb", "args[0]")), contextForms},
+		{"login's forms (args[0])", append(comparedWords(t, "login", "args[0]"), "URL"), loginForms},
+	} {
+		code, got := slices.Compact(slices.Sorted(slices.Values(want.code))), slices.Compact(slices.Sorted(slices.Values(want.got)))
+		if !slices.Equal(code, got) {
+			t.Errorf("%s are %q, and this test's rows run %q: give each one a row", want.what, code, got)
+		}
+	}
+	saved := func(stdin string) *rig {
+		r := newRig(t, stdin)
+		r.save(t, "one", "")
+		r.save(t, "two", "")
+		store, err := remote.OpenStore(r.conf, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if err = store.Use("one"); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, m := range originMarkers {
+		lookup := func(k string) (string, bool) { return "1", k == m.key }
+		if !restrictedOrigin(lookup) {
+			continue
+		}
+		for _, row := range rows {
+			r := saved(row.stdin) // one rig a row: no row's change hides another's
+			r.app.lookupEnv = lookup
+			before := r.storeFiles(t)
+			if code := r.run(t, row.argv...); code != 2 || !strings.Contains(r.stderr.String()+r.stdout.String(), "direct shell") {
+				t.Errorf("%s %v: %d %s%s", m.key, row.argv, code, r.stdout, r.stderr)
+			}
+			if diff := changedFiles(before, r.storeFiles(t)); len(diff) > 0 {
+				t.Errorf("%s %v changed the store: %q", m.key, row.argv, diff)
+			}
+		}
+		r := saved("")
+		r.app.lookupEnv = lookup
+		before := r.storeFiles(t)
+		if code := r.run(t, "context", "ls", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"current":"one"`) || !strings.Contains(r.stdout.String(), `"two"`) {
+			t.Errorf("%s: ls %d %s %s", m.key, code, r.stdout, r.stderr)
+		}
+		if diff := changedFiles(before, r.storeFiles(t)); len(diff) > 0 {
+			t.Errorf("%s: ls changed the store: %q", m.key, diff)
+		}
+	}
+	for _, row := range rows {
+		if row.form == "update" {
+			continue // TestBoxUpdateNeedsADirectShell runs it from a direct shell
+		}
+		r := saved(row.stdin)
+		before := r.storeFiles(t)
+		if code := r.run(t, row.argv...); code != 0 || len(changedFiles(before, r.storeFiles(t))) == 0 {
+			t.Errorf("direct shell %v: %d, and the store must change, or the row proves nothing: %s%s", row.argv, code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// storeFiles are the files under the rig's config directory, by path in it, with their bytes.
+func (r *rig) storeFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(r.conf, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path) // #nosec G304 -- the test's own config folder
+		files[strings.TrimPrefix(path, r.conf+"/")] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// changedFiles names the files that differ between two storeFiles.
+func changedFiles(before, after map[string]string) []string {
+	var names []string
+	for name, data := range before {
+		if got, ok := after[name]; !ok || got != data {
+			names = append(names, name)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// comparedWords are the literals FN in remote.go compares WORD with (==, !=, a switch on it, strings.HasPrefix), sorted.
+func comparedWords(t *testing.T, fn, word string) []string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "remote.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decl := findFunc(file, fn)
+	if decl == nil {
+		t.Fatalf("remote.go: no func %s", fn)
+	}
+	var words []string
+	lit := func(e ast.Expr) {
+		if l, ok := e.(*ast.BasicLit); ok && l.Kind == token.STRING {
+			s, _ := strconv.Unquote(l.Value)
+			words = append(words, s)
+		}
+	}
+	is := func(e ast.Expr) bool {
+		i, ok := e.(*ast.IndexExpr)
+		return ok && exprText(i.X)+"["+exprText(i.Index)+"]" == word
+	}
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.BinaryExpr:
+			if (v.Op == token.EQL || v.Op == token.NEQ) && is(v.X) {
+				lit(v.Y)
+			}
+		case *ast.SwitchStmt:
+			if v.Tag != nil && is(v.Tag) {
+				for _, clause := range v.Body.List {
+					if cc, ok := clause.(*ast.CaseClause); ok {
+						for _, e := range cc.List {
+							lit(e)
+						}
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if exprText(v.Fun) == "strings.HasPrefix" && len(v.Args) == 2 && is(v.Args[0]) {
+				lit(v.Args[1])
+			}
+		}
+		return true
+	})
+	slices.Sort(words)
+	return slices.Compact(words)
 }
 
 // On a box (the kit's updater is there) a call naming no context goes to that updater past the origin line; it switches the
