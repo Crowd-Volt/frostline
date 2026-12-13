@@ -175,7 +175,7 @@ def cache_root(arg):
     if os.environ.get('FROSTLINE_HOME'):   # canon4.10: an installed box keeps the runtime with its state (one location)
         return (Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline')) / 'cache').resolve()
     base = os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache')
-    return Path(base).resolve() / 'frostline'
+    return (Path(base) / 'frostline').resolve()   # a link at frostline itself is followed here, so cache_safe sees the real folder
 
 
 def sha_file(path, bufsize=1 << 22):
@@ -924,10 +924,44 @@ class Work:
         atomic_write(self.state_path, json.dumps(self.state, indent=1, sort_keys=True))
 
 
+CACHE_FOLDERS = ('runtimes', 'work', 'tools')   # the folders above the layers, the unpacked download and the fetched tools
+
+
+def cache_safe(cache: Path) -> None:
+    """Refuse a cache another account could change (SEC-2829: before this, no route checked it, and a writer of the cache could
+    swap runtimes/ on every route). The cache root is this account's real folder (not a link, its own real path), and neither it,
+    a folder above it, its runtimes/, work/ and tools/, nor anything directly in those three (each layer's and work folder's top,
+    .staging-*, each tool's folder: one lstat each, no tree walk) can be written by an account other than root and this one
+    (frostline_update.others_can_write, install.sh's rule: a sticky parent and a user's own group count as no one); the three
+    are real folders. A team member's runtimes/ is the store's read-only idmapped mount, which shows as the member's own
+    (frostline_nsd.store_view), so the rule is the same. A refused cache is not repaired: what another account could write may
+    have been changed already, and the receipts it would be checked against are in the same folders."""
+    from frostline_update import others_can_write
+    uid, s = os.geteuid(), os.lstat(cache)
+    why = ''
+    if stat.S_ISLNK(s.st_mode) or os.path.realpath(cache) != str(cache):
+        why = f'{cache} is a link or below one (its real path is {os.path.realpath(cache)})'
+    elif s.st_uid != uid:
+        why = f'{cache} belongs to uid {s.st_uid}, not to this account'
+    for p in (cache / n for n in CACHE_FOLDERS):
+        if why:
+            break
+        if os.path.islink(p) or (os.path.lexists(p) and not p.is_dir()):
+            why = f'{p} is not a folder'
+        elif os.path.lexists(p):
+            why = others_can_write(str(p), uid) or next(filter(None, (others_can_write(str(q), uid) for q in p.iterdir())), '')
+    why = why or others_can_write(str(cache), uid)
+    if why:
+        raise SetupError(f'setup does not trust the cache {cache}: {why}. Another account could have changed what is in it, so it '
+                         f'cannot be repaired in place: remove it (rm -rf {cache}) and run setup again, or pass --cache-dir with '
+                         'a new folder that only you can write')
+
+
 @contextlib.contextmanager
 def cache_lock(cache):
     cache.mkdir(parents=True, exist_ok=True)
-    f = open(cache / '.lock', 'w')
+    cache_safe(cache)
+    f = os.fdopen(os.open(cache / '.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'w')
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -1117,8 +1151,8 @@ def run_setup(a):
     min_free = int(a.min_free_gb * 1e9)
     jobs = a.jobs or max(1, min(6, os.cpu_count() or 1))
     rt = cache / 'runtimes'
-    rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
+        rt.mkdir(exist_ok=True)   # after cache_safe: nothing is made in a cache it refuses
         layer_root_private(rt)
         sweep_unverified(rt)   # a killed download's unchecked tree (unpack_by_fingerprint)
         t_start = time.monotonic()
@@ -1989,12 +2023,12 @@ def run_import(a, ui):
     min_free = int(a.min_free_gb * 1e9)
     jobs = a.jobs or max(2, min(8, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 2)))
     rt = cache / 'runtimes'
-    rt.mkdir(parents=True, exist_ok=True)
     zstd = _zstd()
     sys.path.insert(0, str(HERE))
     import frostline_extract as FX
     src = a.import_state
     with cache_lock(cache):
+        rt.mkdir(exist_ok=True)   # after cache_safe: nothing is made in a cache it refuses
         layer_root_private(rt)
         if (rt / key).exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
@@ -2219,12 +2253,12 @@ def run_import_image(a, ui):
     min_free = int(a.min_free_gb * 1e9)
     pin = image_pin(key)
     rt = cache / 'runtimes'
-    rt.mkdir(parents=True, exist_ok=True)
     final = rt / key
     if cache.resolve() != (state_dir() / 'cache').resolve():
         raise SetupError('a runtime image is mounted only under $FROSTLINE_STATE/cache, not %s' % cache)
     src = a.import_image
     with cache_lock(cache):
+        rt.mkdir(exist_ok=True)   # after cache_safe: nothing is made in a cache it refuses
         layer_root_private(rt)
         if final.exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the image: frostline setup --import-image %s --force'
@@ -2438,6 +2472,8 @@ def status(a):
 
 
 ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voice; every error names the next command.
+    ('does not trust the cache', 'Setup does not trust this cache: another account can change it.', None,
+     'rm -rf {cache}   (then frostline setup), or frostline setup --cache-dir DIR with a new folder only you can write'),
     # canon4.24: --import refusals (before 'sha256' and 'needs ': the export's own words)
     ('the export', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
     ('export file', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
@@ -2569,6 +2605,7 @@ def refresh_base_layer_custody():
 
 
 def main(argv=None):
+    os.umask(os.umask(0o022) | 0o022)   # nothing setup makes is writable by group or others (cache_safe refuses that)
     ap = argparse.ArgumentParser(
         prog='frostline setup', formatter_class=argparse.RawDescriptionHelpFormatter,
         description='Get the iOS 26.5 simulator runtime from Apple, check every file, and prepare this machine to run apps.',
@@ -2669,18 +2706,20 @@ def main(argv=None):
             layer = Path(a.runtime_layer) if a.runtime_layer else cache / 'runtimes' / key
             if not a.runtime_tools_dmg:
                 raise SetupError('--runtime-tools needs --runtime-tools-dmg (a fresh setup keeps the tools itself)')
-            receipt_sha = sha_file(layer / 'receipt.json')
-            work = Path(tempfile.mkdtemp(prefix='.frostline-tools-', dir=str(layer.parent)))
-            try:
-                extracted, meta = extract_runtime_tools(row, tools(cache, a.tools_dir)['7zip'], a.runtime_tools_dmg, work, layer.parent)
-                res = runtime_tools(row, extracted, meta, layer, receipt_sha)
-            finally:
-                force_rmtree(work)
+            with cache_lock(cache):   # 7-Zip from cache/tools, the tools into runtimes/ (SEC-2838 R2)
+                receipt_sha = sha_file(layer / 'receipt.json')
+                work = Path(tempfile.mkdtemp(prefix='.frostline-tools-', dir=str(layer.parent)))
+                try:
+                    extracted, meta = extract_runtime_tools(row, tools(cache, a.tools_dir)['7zip'], a.runtime_tools_dmg, work, layer.parent)
+                    res = runtime_tools(row, extracted, meta, layer, receipt_sha)
+                finally:
+                    force_rmtree(work)
             ui.result(res, '%s Runtime tools ready: %s' % (ui.mark('ok'), res.get('path')))
             return 0
         if a.fetch_tools:
             row = BUILDS[DEFAULT_KEY]
-            res = {n: str(p) for n, p in (_fetch(row).download_tools if row['download'] else tools)(cache, a.tools_dir).items()}
+            with cache_lock(cache):   # downloads into cache/tools (SEC-2838 R2)
+                res = {n: str(p) for n, p in (_fetch(row).download_tools if row['download'] else tools)(cache, a.tools_dir).items()}
             ui.result(res, ['%s  %s' % (n, p) for n, p in res.items()])
             return 0
         if a.export_state:   # canon4.24

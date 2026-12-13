@@ -88,6 +88,30 @@ Resume is per stage: `work/<key>/state.json` records `download → decrypt → u
 `frostline setup` continues from the last completed stage. An already published runtime is re-verified and reused
 unless you pass `--force`.
 
+**A cache another account can change is refused.** Before every route that writes the cache, setup checks these, with
+one `lstat` each and no tree walk:
+- the cache root;
+- every folder above it;
+- `runtimes/`, `work/` and `tools/`;
+- each entry directly in those three (a layer's top folder, a work or staging folder, a tool's folder).
+
+Each must be yours or root's and writable by no other account. A sticky parent such as `/tmp` and your own private group
+count as no other account. The root must be a real folder, not a link. `runtimes/`, `work/` and `tools/` must be
+folders.
+
+Setup does not repair a refused cache. What another account could write may already have been changed, and the receipts
+that would show it are in the same folders. Remove it (`rm -rf` the folder named) or pass `--cache-dir` with a new
+folder only you can write. `--force` is not enough: it starts the layer again but reuses a download in `work/` that the
+state file there says was verified.
+
+Setup itself never makes a folder the check would refuse: its umask has no group or other write.
+
+The check has two limits:
+- **Group members:** a group's members are read with `getpwall` and `/etc/group`, so a member known only to a directory
+  service (LDAP, SSSD) that does not list it is not seen.
+- **File systems without extended attributes:** on a file system where `listxattr` fails, the folder cannot be checked
+  for an access list, and setup refuses it.
+
 ## Download without a manifest
 
 A kit without `stack/setup/manifests/` (its runtime descriptor still names the download) takes the DMG route: the archive

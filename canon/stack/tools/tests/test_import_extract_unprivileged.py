@@ -85,7 +85,16 @@ def as_root(uid: int | None = None) -> Generator[list[str]]:
         return real(argv, logpath, env, pass_fds=pass_fds, limit=limit)
 
     pw = account(os.getuid() if uid is None else uid, os.getgid())
+    me, real_safe = os.geteuid(), S.cache_safe
+
+    def safe(
+        cache: Path,
+    ) -> None:  # the test's cache is the test account's: checked as that account's
+        with mock.patch.object(S.os, "geteuid", return_value=me):
+            real_safe(cache)
+
     with (
+        mock.patch.object(S, "cache_safe", safe),
         mock.patch.object(S.os, "geteuid", return_value=0),
         mock.patch.object(S.os, "chown"),
         mock.patch.object(S, "extractor_account", return_value=pw),

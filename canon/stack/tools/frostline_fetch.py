@@ -660,8 +660,8 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
         ),
     )
     rt = cache / "runtimes"
-    rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
+        rt.mkdir(exist_ok=True)  # after cache_safe
         layer_root_private(rt)
         sweep_unverified(rt)  # a killed run's unchecked tree (unpack_by_fingerprint)
         FS, lz = stream_available(cache, a.tools_dir, ui)
