@@ -3,6 +3,8 @@ package ports
 import (
 	"archive/tar"
 	"context"
+
+	"frostline/domain/model"
 )
 
 // ScratchKind is what a private scratch folder holds. The adapter names a folder for its kind, so the sweep of a stopped core's
@@ -17,9 +19,9 @@ const (
 	ScratchPush ScratchKind = "push"
 	// ScratchReport is swept only: an older core made such folders for the doctor a report ran, and none is made now.
 	ScratchReport ScratchKind = "report"
-	// ScratchDevice holds what a test run stages for the guarded worker and the device to read where it is (the products and the
-	// --same-path folders; a headless run's whole stage), so unlike every other kind it is made outside the private root the
-	// namespace guard hides (STATE/device-io).
+	// ScratchDevice holds what a test run stages for the devices it starts to read where it is (the products and the --same-path
+	// folders), so unlike every other kind it is made outside the private root the namespace guard hides (STATE/device-io). A call
+	// that runs in an up device's launch tree stages in that device's own folder instead (Workspace.Staging).
 	ScratchDevice ScratchKind = "device"
 	// ScratchTest holds what a `test` call keeps from the device: the runner's evidence on its way back to the caller.
 	ScratchTest ScratchKind = "test"
@@ -40,6 +42,10 @@ type Workspace interface {
 	// Scratch makes a private folder for one call's staging of kind. The caller removes it when the call ends; a core that stopped
 	// first is swept at the next start.
 	Scratch(kind ScratchKind) (dir string, err error)
+	// Staging makes the folder one call stages for the launch tree of the up device whose prefix is prefix (STATE/dn-XXXXXXXX/p):
+	// below io/ in the device's own folder, beside the prefix, where the tree sees it. The caller removes it when the call ends;
+	// the device's teardown removes the folder that holds it, and a core that stopped first is swept at the next start.
+	Staging(prefix model.GuestPath) (dir string, err error)
 	// Root is the private root every scratch folder is made in, for the stores that keep their own folders beside them (parked blobs,
 	// recordings). It is checked to be the core's own: a directory only it can reach.
 	Root() (string, error)

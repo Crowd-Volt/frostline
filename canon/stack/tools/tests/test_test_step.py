@@ -116,6 +116,73 @@ class TheDeviceStageIsVisibleToTheGuardedTree(unittest.TestCase):
         self.assertNotIn(
             named[0], hidden | {"core-io"}
         )  # core-io is masked by the unit's supervisor
+        # a call run in an up device's tree is staged in that device's own folder, which the tree sees
+        own = re.findall(
+            r"ownFolderRE = regexp\.MustCompile\(`([^`]+)`\)", main.read_text()
+        )
+        self.assertEqual(len(own), 1, own)
+        self.assertFalse(
+            [name for name in hidden if re.fullmatch(own[0], name)], hidden
+        )
+
+
+class TheTreeIsTheDeviceTheCallRunsOn(unittest.TestCase):
+    """`--tree` first in a headless or spawn step's words: the device the call's route picks (and, for a headless test's
+    --up, starts), named by its prefix, before the call; with none, what the route says and its exit"""
+
+    def tree(
+        self, phase: str, words: list[str], session: object
+    ) -> tuple[dict[str, object], list[object]]:
+        import frostline_exec
+        import frostline_scrub
+
+        asked: list[object] = []
+
+        def device_session(fl: object, up: object) -> object:
+            asked.append(up)
+            if isinstance(session, Exception):
+                raise session
+            return session
+
+        with (
+            mock.patch.object(frostline_exec, "device_session", device_session),
+            mock.patch.object(
+                frostline_scrub, "gather_secrets", return_value=["hunter2"]
+            ),
+        ):
+            got = lifecycle.test_step(
+                Namespace(phase=phase, argv=json.dumps(["--tree", *words])), mock.Mock()
+            )
+        return got, asked
+
+    def test_a_headless_test_names_its_device_and_its_up_starts_one(self) -> None:
+        got, asked = self.tree(
+            "headless",
+            ["--headless", "--up=settings", "/p/Demo.xctest"],
+            {"prefix": "/s/dn-0123abcd/p"},
+        )
+        self.assertEqual((got, asked), ({"prefix": "/s/dn-0123abcd/p"}, ["settings"]))
+        got, asked = self.tree("spawn", [], {"prefix": "/s/dn-0123abcd/p"})
+        self.assertEqual((got, asked), ({"prefix": "/s/dn-0123abcd/p"}, [None]))
+
+    def test_with_no_device_the_answer_is_what_the_route_says(self) -> None:
+        import frostline_exec
+
+        gone = frostline_exec.ExecError(
+            frostline_exec.EXIT_EXEC, "no device is up (device hunter2)"
+        )
+        got, _ = self.tree("headless", ["--headless", "/p/Demo.xctest"], gone)
+        self.assertEqual(
+            got,
+            {
+                "exit": frostline_exec.EXIT_EXEC,
+                "said": "frostline test: no device is up (device <redacted>)\n",
+            },
+        )
+        got, _ = self.tree("spawn", [], gone)
+        self.assertTrue(
+            str(got["said"]).startswith("frostline device spawn: no device is up"), got
+        )
 
 
 class TheHeadlessStepCatchesWhatTheWorkerPrints(unittest.TestCase):

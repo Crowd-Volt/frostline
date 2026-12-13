@@ -186,3 +186,17 @@ func TestKeyboardRemoveRefusesAnIDThatIsNotEnabled(t *testing.T) {
 		t.Fatalf("reply %+v, device ran %v", reply, dev.argvs)
 	}
 }
+
+// With no device to run the tools on, the keyboard call is the device tool's failure, as when the first tool found none.
+func TestKeyboardWithNoDeviceIsTheFirstToolsFailure(t *testing.T) {
+	t.Parallel()
+	dev := &keyboardDevice{plugins: []string{typelabKeyboard}}
+	s := keyboardStage(t, dev)
+	s.runner.tree = func(ports.RunAs, *ports.TestIn) (ports.Tree, error) {
+		return ports.Tree{Said: "none\n", Exit: 125}, nil
+	}
+	reply, res := keyboardCall(t, s, `{"change":"list"}`)
+	if reply.Code == 0 || res["error"] != "device-failed" || res["message"] != "the device's pluginkit exited 125" || len(s.runner.words) != 1 {
+		t.Fatalf("reply %+v %v, asked %v", reply, res, s.runner.words)
+	}
+}

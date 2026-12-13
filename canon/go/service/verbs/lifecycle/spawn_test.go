@@ -99,14 +99,14 @@ func TestSpawnHandsTheToolItsOwnWordsAndTheCallersFoldersAsCopies(t *testing.T) 
 	for _, w := range own {
 		if spec, ok := strings.CutPrefix(w, "--same-path="); ok {
 			copyDir, guest, _ := strings.Cut(spec, "=")
-			if !strings.HasPrefix(copyDir, s.device) {
+			if !strings.HasPrefix(copyDir, s.tree+"/") {
 				t.Errorf("the device is shown %s, not a copy in the folder it reads", copyDir)
 			}
 			guests = append(guests, guest)
 		}
 	}
 	if !slices.Equal(guests, []string{"/home/a/tools", "/work"}) || !slices.Contains(own, "--timeout=60") || !slices.Contains(own, "--env=A=1") ||
-		slices.Contains(own, "--same-path-rw") || strings.HasPrefix(flagValue(own, "--said-dir"), s.device) {
+		slices.Contains(own, "--same-path-rw") || !strings.HasPrefix(flagValue(own, "--said-dir"), s.root+"/") {
 		t.Fatalf("the core's words %v", own)
 	}
 }
@@ -158,5 +158,31 @@ func TestSpawnChecksTheDeviceWithoutAProgramOrAFolder(t *testing.T) {
 	words := s.runner.words[len(s.runner.words)-1]
 	if err != nil || reply.Code != 0 || !strings.Contains(errOut.String(), "ready") || len(words) != 2 || words[1] != "--check" {
 		t.Fatalf("reply %+v, %v, %v", reply, err, words)
+	}
+}
+
+// A tool runs on the up device the runner names for a spawn (no words: spawn starts none), with nothing staged and the tool not
+// run when there is none: what the runner said and its exit status are the answer.
+func TestSpawnWithNoDeviceAnswersWhatTheRunnerSaid(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	said := "frostline device spawn: no device is up: run `frostline up APP` (any app, e.g. settings) first, or pass --up\n"
+	s.runner.tree = func(_ ports.RunAs, in *ports.TestIn) (ports.Tree, error) {
+		if len(in.Argv) != 0 {
+			t.Errorf("a spawn asked for its device with %v", in.Argv)
+		}
+		return ports.Tree{Said: said, Exit: 125}, nil
+	}
+	s.runner.spawn = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
+		t.Error("the tool ran with no device")
+		return ports.StopAnswer{}, nil
+	}
+	c, out, errOut := spawnCall(t, s, `{"program":"/usr/bin/t","same_path":["/home/a/in"]}`, 1, nil)
+	reply, err := (Spawn{s.handle}).Handle(t.Context(), c)
+	if err != nil || reply.Code != 125 || !reply.Own || errOut.String() != said || out.String() != "" {
+		t.Fatalf("reply %+v, %v, %q %q", reply, err, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Dir(s.tree)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged with no device: %v", err)
 	}
 }

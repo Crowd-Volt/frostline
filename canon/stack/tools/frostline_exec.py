@@ -921,12 +921,13 @@ def in_runtime(host_prog, roots):
     return any(resolved.startswith(os.path.realpath(root).rstrip('/') + '/') for root in roots if root and os.path.realpath(root) != '/')
 
 
-def only_staged(writable: Iterable[Path], fl: ModuleType | SimpleNamespace) -> None:
-    """REVIEW-2137 F1: whoever asked the launch tree, a caller's folder is writable only as the core's own copy of it"""
-    stage = (Path(fl.R) / 'device-io').resolve()
-    for folder in writable:
-        if not folder.is_relative_to(stage):
-            raise ExecError(EXIT_EXEC, '%s: only the folders the core staged for this call are writable' % folder)
+def only_staged(writable: list[Path], prefix: str | Path) -> None:
+    """REVIEW-2137 F1: whoever asked the launch tree, a caller's folder is writable only as the core's own copy of it, in one
+    call's folder: the core stages each in io/ beside this device's PREFIX (workspace.Space.Staging)"""
+    stage = (Path(prefix).parent / 'io').resolve()
+    calls = {f.relative_to(stage).parts[0] if f.is_relative_to(stage) and f != stage else None for f in writable}
+    if None in calls or len(calls) > 1:
+        raise ExecError(EXIT_EXEC, f'{" ".join(map(str, writable))}: only the folders the core staged for this call are writable')
 
 
 def exec_scratch(state: str | Path, prefix: str | Path, tag: str) -> Path:
@@ -1002,7 +1003,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
                          | {str(hp) for hp, _ in maps.items}
                          | ({str(hp) for hp, _ in same.items} if a.same_path_rw else set()))
         if a._test_tree is not None:
-            only_staged([hp for hp, _ in maps.items + (same.items if a.same_path_rw else [])], fl)
+            only_staged([hp for hp, _ in maps.items + (same.items if a.same_path_rw else [])], prefix)
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
         rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs, timeout_s=a.timeout)

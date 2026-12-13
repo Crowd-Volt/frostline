@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
@@ -28,8 +29,11 @@ import (
 // runnerStub is the host's XCTest runner: it records what each phase was asked and answers what the test set.
 type runnerStub struct {
 	check, list, run, headless, spawn func(t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error)
-	targets                           []ports.RunAs
-	words                             [][]string
+	// tree answers Tree when set; else the device is up, its prefix prefix
+	tree    func(t ports.RunAs, in *ports.TestIn) (ports.Tree, error)
+	prefix  model.GuestPath
+	targets []ports.RunAs
+	words   [][]string
 }
 
 func (r *runnerStub) note(t ports.RunAs, in *ports.TestIn) {
@@ -44,6 +48,19 @@ func (r *runnerStub) Check(_ context.Context, t ports.RunAs, in *ports.TestIn) e
 	}
 	_, err := r.check(t, in)
 	return err
+}
+
+func (r *runnerStub) Tree(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.Tree, error) {
+	r.note(t, in)
+	if r.check != nil {
+		if _, err := r.check(t, in); err != nil {
+			return ports.Tree{}, err
+		}
+	}
+	if r.tree != nil {
+		return r.tree(t, in)
+	}
+	return ports.Tree{Prefix: r.prefix}, nil
 }
 
 func (r *runnerStub) List(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
@@ -99,17 +116,19 @@ type testStage struct {
 	handle *Test
 	runner *runnerStub
 	root   string
-	device string
+	device string // where a run stages what the devices it starts read
+	tree   string // where a call run in the up device's launch tree stages what it reads: io/ beside the device's prefix
 }
 
 func newTestStage(t *testing.T) *testStage {
 	t.Helper()
 	root := t.TempDir()
-	r := &runnerStub{}
-	device := filepath.Join(t.TempDir(), "device-io")
-	h := &Test{Runner: r, Extract: laidOut(t), Work: &fake.Workspace{Dir: root, Device: device}, Sessions: emptySessions{}}
+	state := t.TempDir()
+	r := &runnerStub{prefix: model.NewGuestPath(filepath.Join(state, "dn-0123abcd", "p"))}
+	device, tree := filepath.Join(state, "device-io"), filepath.Join(state, "dn-0123abcd", "io")
+	h := &Test{Runner: r, Extract: laidOut(t), Work: &fake.Workspace{Dir: root, Device: device, Tree: tree}, Sessions: emptySessions{}}
 	h.Judge = func() service.Judge { return service.Judge{} }
-	return &testStage{root: root, device: device, handle: h, runner: r}
+	return &testStage{root: root, device: device, tree: tree, handle: h, runner: r}
 }
 
 func testArgs(t *testing.T, raw string) service.Args {
@@ -689,7 +708,7 @@ func saidInStage(t *testing.T, s *testStage, in *ports.TestIn, stdout, stderr st
 		paths = append(paths, junit)
 	}
 	for _, p := range paths {
-		if !strings.HasPrefix(p, s.device+"/") || strings.Contains(strings.Join(in.Argv, " "), s.root+"/") {
+		if !strings.HasPrefix(p, s.tree+"/") || strings.Contains(strings.Join(in.Argv, " "), s.root+"/") {
 			t.Errorf("a headless path outside the visible stage root: %q in %v", p, in.Argv)
 		}
 	}
@@ -935,7 +954,7 @@ func TestWhatATestWroteInItsSamePathsComesBackWithTheEvidence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newTestStage(t)
-			work := &fake.Workspace{Dir: s.root, Device: s.device, LeftOut: []string{`"0/big": over`}}
+			work := &fake.Workspace{Dir: s.root, Device: s.device, Tree: s.tree, LeftOut: []string{`"0/big": over`}}
 			s.handle.Work = work
 			s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 				if !slices.Contains(in.Argv, "--same-path-rw") {
@@ -981,7 +1000,7 @@ func TestWhatATestWroteInItsSamePathsComesBackWithTheEvidence(t *testing.T) {
 func TestWithoutSamePathRwNothingOfASamePathComesBack(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	work := &fake.Workspace{Dir: s.root, Device: s.device, Wrote: map[string]string{"0/new": "x"}}
+	work := &fake.Workspace{Dir: s.root, Device: s.device, Tree: s.tree, Wrote: map[string]string{"0/new": "x"}}
 	s.handle.Work = work
 	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
@@ -1003,7 +1022,7 @@ func TestWithoutSamePathRwNothingOfASamePathComesBack(t *testing.T) {
 func TestWrittenFilesThatCannotBeReadDoNotLoseTheEvidence(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, AddFails: io.ErrUnexpectedEOF}
+	s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, Tree: s.tree, AddFails: io.ErrUnexpectedEOF}
 	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
 		return ports.StopAnswer{}, nil
@@ -1097,5 +1116,59 @@ func TestTwoTestsOfOneAccountHoldTheirOwnRoomAtOnce(t *testing.T) {
 	}
 	if len(live) != 0 || peak != 2 {
 		t.Fatalf("holds left %d, peak %d", len(live), peak)
+	}
+}
+
+// A headless run asks which up device it runs on with its own words (its --up) and stages everything in io/ beside that
+// device's prefix, where the device's launch tree sees it; the folder goes when the call ends.
+func TestAHeadlessRunStagesBesideTheDevicesPrefix(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	var staged string
+	s.runner.headless = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+		staged = flagValue(in.Argv, "--staged")
+		saidInStage(t, s, in, "", "")
+		return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
+	}
+	c, _, _ := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","up":"settings"}`, newArtifacts())
+	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	asked := s.runner.words[0]
+	if !slices.Equal(asked, c.Args.Argv()) || !slices.Contains(asked, "--up=settings") {
+		t.Fatalf("the device was asked for with %v, not the call's words %v", asked, c.Args.Argv())
+	}
+	if call, ok := within(s.tree, staged); !ok || strings.Count(call, "/") != 1 {
+		t.Fatalf("staged %q, not in one call's folder below %s", staged, s.tree)
+	}
+	if left, err := os.ReadDir(s.tree); err != nil || len(left) != 0 {
+		t.Fatalf("left behind in %s: %v %v", s.tree, left, err)
+	}
+	if staged := s.handle.Work.(*fake.Workspace).Staged; !slices.Equal(staged, []model.GuestPath{s.runner.prefix}) { //nolint:forcetypeassert // the stage's own fake
+		t.Fatalf("staged beside %d prefixes, not the device's", len(staged))
+	}
+	if _, err := os.Stat(s.device); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a headless run staged in the run's root: %v", err)
+	}
+}
+
+// With no device to run on, a headless run answers what the runner said and its exit status, as it did when the runner itself
+// found no device: nothing is staged and the run is not asked for.
+func TestAHeadlessRunWithNoDeviceAnswersWhatTheRunnerSaid(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	said := "frostline test: no device is up: run `frostline up APP` (any app, e.g. settings) first, or pass --up\n"
+	s.runner.tree = func(ports.RunAs, *ports.TestIn) (ports.Tree, error) { return ports.Tree{Said: said, Exit: 125}, nil }
+	s.runner.headless = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
+		t.Error("the run was asked for with no device")
+		return ports.StopAnswer{}, nil
+	}
+	c, out, errOut := s.request(t, `{"headless":true,"target":"/p/Demo.xctest"}`, newArtifacts())
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 125 || !reply.Started || errOut.String() != said || out.String() != "" {
+		t.Fatalf("reply %+v, %v, %q %q", reply, err, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Dir(s.tree)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged with no device: %v", err)
 	}
 }

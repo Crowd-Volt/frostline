@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/model"
 	"frostline/ports"
 )
 
@@ -59,4 +60,24 @@ func asFailure(err error, target **ports.StopFailure) bool {
 		*target = f
 	}
 	return ok
+}
+
+// Tree is the call's own step asked with --tree and the call's words (headless with a headless test's, spawn with none): it
+// answers the device's prefix, or, with no device, what the step said and its exit; an answer that is neither is an error.
+func TestTheTreeIsTheCallsStepAskedForTheDevice(t *testing.T) {
+	asked := wrapper(t, `case "$*" in *'_test-step headless --argv ["--tree","--headless","--up=settings"]') echo '{"ok":true,"prefix":"/s/dn-0123abcd/p"}';; *) echo "$*" >&2; exit 3;; esac`)
+	tree, err := (Tester{CLI: asked}).Tree(t.Context(), ports.RunAs{Device: "d1"}, &ports.TestIn{Argv: []string{"--headless", "--up=settings"}})
+	if err != nil || tree != (ports.Tree{Prefix: model.NewGuestPath("/s/dn-0123abcd/p")}) {
+		t.Fatalf("tree %+v, %v", tree, err)
+	}
+	none := wrapper(t, `case "$*" in *'_test-step spawn --argv ["--tree"]') printf '%s\n' '{"ok":true,"exit":125,"said":"frostline device spawn: no device is up\n"}';; esac`)
+	tree, err = (Tester{CLI: none}).Tree(t.Context(), ports.RunAs{}, &ports.TestIn{})
+	if err != nil || tree != (ports.Tree{Exit: 125, Said: "frostline device spawn: no device is up\n"}) {
+		t.Fatalf("tree %+v, %v", tree, err)
+	}
+	for _, body := range []string{`echo '{"ok":true}'`, `echo '{"ok":true,"prefix":""}'`, `echo '{"ok":true,"exit":0,"said":""}'`} {
+		if tree, err = (Tester{CLI: wrapper(t, body)}).Tree(t.Context(), ports.RunAs{}, &ports.TestIn{}); err == nil {
+			t.Errorf("%s: tree %+v", body, tree)
+		}
+	}
 }

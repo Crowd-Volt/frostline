@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -63,10 +64,14 @@ func (h Keyboard) Handle(ctx context.Context, c *service.Request) (service.Reply
 	case change != "list" && !keyboardID(id):
 		return usage("device keyboard " + change + " takes the keyboard extension's bundle id (letters, digits, '.', '-' and '_')")
 	}
-	if err := h.Runner.Check(ctx, launchTarget(c), &ports.TestIn{}); err != nil {
+	tree, err := h.Runner.Tree(ctx, launchTarget(c), &ports.TestIn{})
+	if err != nil {
 		return h.refusedKeyboard(c, started, failureOf(err)), nil
 	}
-	text, code, failed := h.deviceTool(ctx, c, devicePluginkit, "-m", "-p", keyboardPoint)
+	if tree.Prefix.IsZero() { // no device to run the tools on: the first one's exit status, as the device tool answers it
+		return h.refusedKeyboard(c, started, cliFail("device-failed", "the device's pluginkit exited "+strconv.Itoa(tree.Exit), nil)), nil
+	}
+	text, code, failed := h.deviceTool(ctx, c, tree.Prefix, devicePluginkit, "-m", "-p", keyboardPoint)
 	if failed == nil && code != 0 {
 		failed = cliFail("device-failed", "the device's pluginkit exited "+strconv.Itoa(code), nil)
 	}
@@ -77,7 +82,7 @@ func (h Keyboard) Handle(ctx context.Context, c *service.Request) (service.Reply
 	if change == "add" && !slices.Contains(available, id) {
 		return usage(notAvailable(id, available))
 	}
-	text, code, failed = h.deviceTool(ctx, c, deviceDefaults, "read", "-g", "AppleKeyboards")
+	text, code, failed = h.deviceTool(ctx, c, tree.Prefix, deviceDefaults, "read", "-g", "AppleKeyboards")
 	if failed != nil {
 		return h.refusedKeyboard(c, started, failed), nil
 	}
@@ -97,7 +102,7 @@ func (h Keyboard) Handle(ctx context.Context, c *service.Request) (service.Reply
 		{deviceDefaults, "write", "-g", "AppleKeyboardsExpanded", "-bool", "YES"},
 		{deviceNotify, "-p", keyboardsChanged},
 	} {
-		if _, code, failed := h.deviceTool(ctx, c, argv[0], argv[1:]...); failed != nil || code != 0 {
+		if _, code, failed := h.deviceTool(ctx, c, tree.Prefix, argv[0], argv[1:]...); failed != nil || code != 0 {
 			if failed == nil {
 				failed = cliFail("device-failed", "the device's "+argv[0]+" "+argv[1]+" exited "+strconv.Itoa(code), nil)
 			}
@@ -121,10 +126,10 @@ func notAvailable(id string, available []string) string {
 const otherApp = "For another app's keyboard, in a session started with up --dev: frostline relaunch --app THAT_APP, " +
 	"device keyboard add ID, then relaunch --app back to the app under test"
 
-// deviceTool runs one of the device's own tools (argv[0] and its words) in the up device's launch tree, as `device spawn` does,
-// and answers what it printed and its exit status.
-func (h Keyboard) deviceTool(ctx context.Context, c *service.Request, tool string, words ...string) (string, int, *service.Failure) {
-	st, err := h.newStage(ports.ScratchTest)
+// deviceTool runs one of the device's own tools (argv[0] and its words) in the launch tree of the up device whose prefix is tree,
+// as `device spawn` does, and answers what it printed and its exit status.
+func (h Keyboard) deviceTool(ctx context.Context, c *service.Request, tree model.GuestPath, tool string, words ...string) (string, int, *service.Failure) {
+	st, err := h.newStage(ports.ScratchTest, tree)
 	if err != nil {
 		return "", 0, stageFailure(err, "could not stage the device tool")
 	}

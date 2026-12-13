@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -108,26 +109,38 @@ func stageFailure(err error, what string) *service.Failure {
 	return f
 }
 
-func (h *Test) newStage(kind ports.ScratchKind) (*stage, error) {
-	root, err := h.Work.Scratch(kind)
+// newStage makes a call's folders: the one of kind, and the one the device reads. tree is the prefix of the up device whose launch
+// tree the call runs in (Runner.Tree), beside which that folder is staged; the zero value for a call whose devices start after it is staged
+// (a run's launches), which stage it in the root those launches read. A headless run (ScratchDevice) stages everything there.
+func (h *Test) newStage(kind ports.ScratchKind, tree model.GuestPath) (*stage, error) {
+	seen, err := h.seenFolder(tree)
 	if err != nil {
-		return nil, fmt.Errorf("make the call's folder: %w", err)
+		return nil, fmt.Errorf("make the folder the device reads: %w", err)
 	}
-	s := &stage{root: root, seen: root, evidence: filepath.Join(root, "evidence")}
+	root := seen
 	if kind != ports.ScratchDevice {
 		// The launch tree's namespace guard hides the private root, so what the device reads cannot be staged in it: the
 		// products at their own paths and every --same-path folder would be empty inside the device.
-		if s.seen, err = h.Work.Scratch(ports.ScratchDevice); err != nil {
-			_ = os.RemoveAll(root)
-			return nil, fmt.Errorf("make the folder the device reads: %w", err)
+		if root, err = h.Work.Scratch(kind); err != nil {
+			_ = os.RemoveAll(seen)
+			return nil, fmt.Errorf("make the call's folder: %w", err)
 		}
 	}
+	s := &stage{root: root, seen: seen, evidence: filepath.Join(root, "evidence")}
 	s.products = filepath.Join(s.seen, "products")
 	if err := os.Mkdir(s.evidence, 0o700); err != nil {
 		s.remove()
 		return nil, fmt.Errorf("make the evidence folder: %w", err)
 	}
 	return s, nil
+}
+
+// seenFolder makes the folder the device reads: beside tree, the up device's prefix, else in the root a run's launches read.
+func (h *Test) seenFolder(tree model.GuestPath) (string, error) {
+	if !tree.IsZero() {
+		return h.Work.Staging(tree) //nolint:wrapcheck // newStage says what it was for
+	}
+	return h.Work.Scratch(ports.ScratchDevice) //nolint:wrapcheck // newStage says what it was for
 }
 
 // view names the stage's own folders in text by the caller's folders they are copies of: the caller never sees the service's.
@@ -490,7 +503,7 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage(ports.ScratchTest)
+	st, err := h.newStage(ports.ScratchTest, model.GuestPath{})
 	if err != nil {
 		return service.Reply{}, stageFailure(err, "could not stage the test products")
 	}
@@ -886,10 +899,17 @@ func privateTree(err error) error {
 // the runner (--up). What the runner said on stderr is the answer, and its exit is the verb's.
 func (h *Test) headless(ctx context.Context, c *service.Request, started time.Time, args *schema.TestXctestHeadlessArgs) (service.Reply, error) {
 	tgt := launchTarget(c)
-	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
+	tree, err := h.Runner.Tree(ctx, tgt, &ports.TestIn{Argv: c.Args.Argv()})
+	if err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage(ports.ScratchDevice)
+	if tree.Prefix.IsZero() { // no device to run on: what the runner said, and its exit status
+		if _, sayErr := io.WriteString(c.Stderr, tree.Said); sayErr != nil {
+			return h.refuse(c, started, lostOutput(sayErr))
+		}
+		return service.Reply{Code: tree.Exit, Started: true}, nil
+	}
+	st, err := h.newStage(ports.ScratchDevice, tree.Prefix)
 	if err != nil {
 		return service.Reply{}, stageFailure(err, "could not stage the test products")
 	}

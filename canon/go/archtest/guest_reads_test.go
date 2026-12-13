@@ -118,8 +118,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/namespace_linux.go:vouchedStandIn",           // host: the namespace service's vouch file of the account's own stand-in
 		"adapters/workspace/written.go:Stamp",                            // host: lists a --same-path copy the core staged, before any device sees it
 		"adapters/workspace/written.go:Add",                              // host: a staged copy the device wrote (test --same-path-rw), through os.Root: no link leads out, plain one-name files
-		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root to remove what a stopped core left
+		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root, or a device's io/ the core made, to remove what a stopped core left
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
+		"adapters/workspace/workspace.go:sweepStaging",                   // host: lists the state folder for the devices' own folders (names only); each io/ is checked the core's own (0700, no link) before sweepFolders lists it
 		"adapters/workspace/take_sizing.go:ReadTakeSizing",               // host: a take's own sizing note in the core-owned private folder
 		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself

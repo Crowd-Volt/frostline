@@ -20,7 +20,7 @@ func TestHandBackFailuresNameNoPrivateFolder(t *testing.T) {
 	t.Parallel()
 	private := func(t *testing.T, s *testStage, said string) {
 		t.Helper()
-		for _, dir := range []string{s.root, s.device} {
+		for _, dir := range []string{s.root, s.device, s.tree} {
 			if strings.Contains(said, dir) {
 				t.Fatalf("the answer names the private folder %s: %s", dir, said)
 			}
@@ -29,7 +29,7 @@ func TestHandBackFailuresNameNoPrivateFolder(t *testing.T) {
 	t.Run("device spawn", func(t *testing.T) {
 		t.Parallel()
 		s := newTestStage(t)
-		s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, AddFails: errors.New("read " + s.device + "/test-1/same-path/0/out.nib: input/output error")}
+		s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, Tree: s.tree, AddFails: errors.New("read " + s.device + "/test-1/same-path/0/out.nib: input/output error")}
 		s.runner.spawn = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 			spawnSaid(t, in, "", "")
 			return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
@@ -63,7 +63,7 @@ func TestHandBackFailuresNameNoPrivateFolder(t *testing.T) {
 	t.Run("test's written files", func(t *testing.T) {
 		t.Parallel()
 		s := newTestStage(t)
-		s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, AddFails: errors.New("read " + s.device + "/test-1/same-path/0/a.txt: input/output error")}
+		s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, Tree: s.tree, AddFails: errors.New("read " + s.device + "/test-1/same-path/0/a.txt: input/output error")}
 		s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 			summaryOf(t, in, passing())
 			return ports.StopAnswer{}, nil

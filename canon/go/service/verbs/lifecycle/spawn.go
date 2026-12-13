@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"archive/tar"
 	"context"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -45,10 +46,17 @@ func (h Spawn) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.refused(c, started, cliFail("usage", "--timeout is in seconds, 1 to "+strconv.Itoa(maxSpawnSeconds), nil)), nil
 	}
 	tgt := launchTarget(c)
-	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
+	tree, err := h.Runner.Tree(ctx, tgt, &ports.TestIn{})
+	if err != nil {
 		return h.refused(c, started, failureOf(err)), nil
 	}
-	st, err := h.newStage(ports.ScratchTest)
+	if tree.Prefix.IsZero() { // no device to run on: what the runner said, and its exit status
+		if _, sayErr := io.WriteString(c.Stderr, tree.Said); sayErr != nil {
+			return h.refused(c, started, lostOutput(sayErr)), nil
+		}
+		return service.Reply{Code: tree.Exit, Started: true, Own: true}, nil
+	}
+	st, err := h.newStage(ports.ScratchTest, tree.Prefix)
 	if err != nil {
 		return service.Reply{}, stageFailure(err, "could not stage the folders")
 	}

@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
+	"frostline/adapters/guest"
+	"frostline/domain/model"
 	"frostline/internal/sampler"
 	"frostline/ports"
 )
@@ -53,15 +56,25 @@ func (s *Space) Root() (string, error) {
 	if mkdirErr := os.Mkdir(root, 0o700); mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
 		return "", fmt.Errorf("create private output root: %w", mkdirErr)
 	}
-	st, err := os.Lstat(root)
-	if err != nil {
-		return "", fmt.Errorf("inspect private output root: %w", err)
-	}
-	owner, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || !st.IsDir() || st.Mode() != os.ModeDir|0o700 || int(owner.Uid) != os.Getuid() {
-		return "", ErrPrivate
+	if err := ownFolder(root, true); err != nil {
+		return "", err
 	}
 	return root, nil
+}
+
+// ownFolder checks that path is a directory, not a link, of the core's own user that no other user can write; private: that only
+// that user can reach it (mode 0700).
+func ownFolder(path string, private bool) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect private output root: %w", err)
+	}
+	owner, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || !st.IsDir() || int(owner.Uid) != os.Getuid() || st.Mode().Perm()&0o022 != 0 ||
+		private && st.Mode() != os.ModeDir|0o700 {
+		return ErrPrivate
+	}
+	return nil
 }
 
 // Check is the private root, once no other process sees the state through a namespace the core's mask does not cover.
@@ -81,9 +94,15 @@ func (s *Space) Check() (string, error) {
 	return root, nil
 }
 
-// deviceRoot is where a test run stages what the guarded worker and the device read, outside the private root: the namespace
-// guard must not hide it.
+// deviceRoot is where a test run stages what the devices it starts read, outside the private root: the namespace guard must not
+// hide it.
 func (s *Space) deviceRoot() string { return filepath.Join(s.State, "device-io") }
+
+// ownFolderRE is the name of a device's own folder in the state directory, the one that holds its prefix p (runner/run.sh).
+var ownFolderRE = regexp.MustCompile(`^dn-[0-9a-f]{8}$`)
+
+// stagingFolder is the folder beside a device's prefix that holds the stages of the calls run in its launch tree.
+const stagingFolder = "io"
 
 // Scratch makes a private folder of kind, once the private root is checked (Check). A device folder is the exception: it is made
 // in a root of its own that only the core can write.
@@ -100,6 +119,31 @@ func (s *Space) Scratch(kind ports.ScratchKind) (string, error) {
 		return "", err
 	}
 	return Stage(root, kind)
+}
+
+// Staging makes a call's folder below io/ in the own folder of the device whose prefix is prefix: a folder of the state directory
+// named as run.sh names it, the core's own, as io/ is. adapters/guest says which folder of the state directory holds the prefix.
+func (s *Space) Staging(prefix model.GuestPath) (string, error) {
+	state, err := filepath.EvalSymlinks(s.State)
+	if err != nil {
+		return "", fmt.Errorf("resolve state directory: %w", err)
+	}
+	name, err := guest.DeviceFolder(model.NewHostPath(state), prefix)
+	if err != nil || !ownFolderRE.MatchString(name) {
+		return "", fmt.Errorf("%w: the call's device prefix is not one of the state directory's devices", ErrPrivate)
+	}
+	own := filepath.Join(state, name)
+	if ownErr := ownFolder(own, false); ownErr != nil {
+		return "", ownErr
+	}
+	root := filepath.Join(own, stagingFolder)
+	if mkdirErr := os.Mkdir(root, 0o700); mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
+		return "", fmt.Errorf("make the device's staging folder: %w", mkdirErr)
+	}
+	if ownErr := ownFolder(root, true); ownErr != nil {
+		return "", ownErr
+	}
+	return Stage(root, ports.ScratchDevice)
 }
 
 // Stage makes a folder of kind in root, a private root the caller has already made and checked (Root).
@@ -132,7 +176,36 @@ func (s *Space) Sweep() error {
 			break
 		}
 	}
-	return sweepFolders(s.deviceRoot(), prefix(ports.ScratchDevice))
+	if sweepErr := sweepFolders(s.deviceRoot(), prefix(ports.ScratchDevice)); sweepErr != nil {
+		return sweepErr
+	}
+	return s.sweepStaging()
+}
+
+// sweepStaging removes the call folders a stopped core left below io/ in the devices' own folders. A device's teardown removes
+// its own folder, io/ with it: these are the stages of the calls on devices that are still up.
+func (s *Space) sweepStaging() error {
+	state, err := filepath.EvalSymlinks(s.State)
+	if err != nil {
+		return fmt.Errorf("resolve state directory: %w", err)
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil {
+		return fmt.Errorf("list the devices' folders: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !ownFolderRE.MatchString(entry.Name()) {
+			continue
+		}
+		root := filepath.Join(state, entry.Name(), stagingFolder)
+		if ownFolder(root, true) != nil { // none, or not one the core made: nothing of the core's is in it
+			continue
+		}
+		if sweepErr := sweepFolders(root, prefix(ports.ScratchDevice)); sweepErr != nil {
+			return sweepErr
+		}
+	}
+	return nil
 }
 
 // sweepFolders removes the folders under root whose names start with prefix. A root that is not there has none.

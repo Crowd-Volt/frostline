@@ -53,6 +53,7 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/logs_linux.go:LaunchAlias":                   1, // the same, to read the public name of the runner's app runs
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
+	"adapters/workspace/workspace.go:Staging":                        1, // Space.State: the configured state folder, resolved, for guest.DeviceFolder
 }
 
 // guestPathTally gathers what checkGuestPaths sees across the tree; verify checks it whole, so a rule can use what other

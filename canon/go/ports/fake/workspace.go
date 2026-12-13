@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"frostline/domain/model"
 	"frostline/ports"
 )
 
@@ -24,6 +25,10 @@ type Workspace struct {
 	Dir   string
 	// Device is where ScratchDevice folders are made (Dir when empty): the root the namespace guard does not hide.
 	Device string
+	// Tree is where Staging makes its folders: io/ beside the device's prefix.
+	Tree string
+	// Staged is the prefix of each Staging.
+	Staged []model.GuestPath
 	// Made is every folder Scratch made, in order.
 	Made []string
 	// Stamped is the folders of each Stamp.
@@ -47,6 +52,26 @@ func (w *Workspace) Scratch(kind ports.ScratchKind) (string, error) {
 		}
 	}
 	dir, err := os.MkdirTemp(root, string(kind)+"-")
+	if err == nil {
+		w.Made = append(w.Made, dir)
+	}
+	return dir, err
+}
+
+// Staging records prefix (Staged) and makes a folder below Tree, the io/ a test names beside the device's prefix: a fake cannot
+// open a guest path. Its name starts as Scratch's of ScratchDevice does.
+func (w *Workspace) Staging(prefix model.GuestPath) (string, error) {
+	if w.ScratchFails != nil {
+		return "", w.ScratchFails
+	}
+	if w.Tree == "" || prefix.IsZero() {
+		return "", errors.New("fake workspace: no staging folder for that prefix")
+	}
+	w.Staged = append(w.Staged, prefix)
+	if err := os.MkdirAll(w.Tree, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(w.Tree, string(ports.ScratchDevice)+"-")
 	if err == nil {
 		w.Made = append(w.Made, dir)
 	}

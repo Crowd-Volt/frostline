@@ -301,12 +301,24 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
 
     def test_a_launch_tree_makes_only_the_cores_copies_writable(self) -> None:
         with tempfile.TemporaryDirectory() as state:
-            fl = SimpleNamespace(R=state)
-            staged = Path(state).resolve() / "device-io/test-1/same-0"
-            frostline_exec.only_staged([staged], fl)
-            for other in (Path(state).resolve(), Path("/var/tmp"), staged / "../../.."):
+            own = Path(state).resolve() / "dn-0123abcd"
+            prefix = own / "p"
+            staged = own / "io/test-1/same-0"
+            frostline_exec.only_staged([staged, own / "io/test-1/products"], prefix)
+            for other in (
+                Path(state).resolve(),
+                Path("/var/tmp"),
+                staged / "../../..",
+                own / "io",
+                prefix,
+                Path(state).resolve() / "device-io/test-1/same-0",
+                Path(state).resolve() / "dn-00000001/io/test-1/same-0",
+            ):
                 with self.assertRaises(frostline_exec.ExecError, msg=str(other)):
-                    frostline_exec.only_staged([other.resolve()], fl)
+                    frostline_exec.only_staged([other.resolve()], prefix)
+            # one call's folder: never another call's beside it
+            with self.assertRaises(frostline_exec.ExecError):
+                frostline_exec.only_staged([staged, own / "io/test-2/same-0"], prefix)
 
     def test_the_tools_flags_stay_the_tools(self) -> None:
         a = frostline_exec.spawn_args(
@@ -720,9 +732,9 @@ class WhatASpawnMayDo(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.state = self.root / "state"
-        self.staged = self.state / "device-io/test-1/same-0"
-        self.runtime = self.root / "runtime"
         self.prefix = self.state / "dn-0123abcd/p"
+        self.staged = self.state / "dn-0123abcd/io/test-1/same-0"
+        self.runtime = self.root / "runtime"
         for folder in (
             self.staged,
             self.runtime / "usr/bin",
@@ -846,6 +858,16 @@ class WhatASpawnMayDo(unittest.TestCase):
             frostline_exec.ExecError, "only the folders the core staged"
         ):
             self.run_tool("/usr/bin/tool", same_path=(other,), same_path_rw=True)
+        # a copy is the call's own only beside this device's prefix
+        for elsewhere in ("dn-00000001/io/test-1/same-0", "device-io/test-1/same-0"):
+            folder = self.state / elsewhere
+            folder.mkdir(parents=True)
+            with self.assertRaisesRegex(
+                frostline_exec.ExecError, "only the folders the core staged"
+            ):
+                self.run_tool(
+                    "/usr/bin/tool", same_path=(f"{folder}=/work",), same_path_rw=True
+                )
 
     def test_a_link_a_killed_run_left_is_replaced_and_a_held_one_is_not(self) -> None:
         old, new = self.staged, self.root / "else"

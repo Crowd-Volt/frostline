@@ -904,6 +904,8 @@ def test_step(a: argparse.Namespace, host: Host) -> Result:
     if a.phase in ("headless", "spawn"):
         import frostline_exec as FX
 
+        if argv[:1] == ["--tree"]:
+            return _tree_step(argv[1:], host, a.phase)
         run_it = FX.test_dispatch if a.phase == "headless" else FX.spawn_dispatch
         return _headless_step(argv, host, run_it, whole=a.phase == "spawn")
     ta = host.parser().parse_args(["test", *argv])  # argv starts at `xctest`
@@ -915,6 +917,29 @@ def test_step(a: argparse.Namespace, host: Host) -> Result:
     host.RUNS.mkdir(parents=True, exist_ok=True)
     with host.path_lock(out):
         return _cmd_test(host, ta, out, ft, FX)
+
+
+def _tree_step(words: list[str], host: Host, phase: str) -> Result:
+    """`--tree` first in a headless or spawn step's words: the up device the call runs on, picked (for a headless test's --up,
+    started) as the call itself picks it, by its prefix; with none, what the call would have said and its exit."""
+    import frostline_exec as FX
+    from frostline_scrub import gather_secrets, scrub_bytes
+
+    found, said = {}, io.StringIO()
+
+    def pick() -> int:
+        up = FX.test_args(words).up if phase == "headless" else None
+        found["prefix"] = str(FX.device_session(host, up)["prefix"])
+        return 0
+
+    with contextlib.redirect_stderr(said):
+        code = FX.dispatched("test" if phase == "headless" else "device spawn", pick)
+    if found:
+        return found
+    # scrubbed as _headless_step scrubs what the call itself says
+    secrets = gather_secrets(host.CFG, None)
+    text = scrub_bytes(said.getvalue().encode(), secrets, redact_ip_email=False)
+    return {"exit": code or FX.EXIT_EXEC, "said": text.decode(errors="replace")}
 
 
 # the most of each stream of a headless run the caller gets back: its end

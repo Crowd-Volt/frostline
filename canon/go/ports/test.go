@@ -3,6 +3,8 @@ package ports
 import (
 	"context"
 	"io"
+
+	"frostline/domain/model"
 )
 
 // TestIn is one `test` as the host steps are asked for it: the call's words as the canonical command line the Python grammar
@@ -11,12 +13,23 @@ type TestIn struct {
 	Argv []string
 }
 
+// Tree is the device a call run in an up device's launch tree runs on: its prefix, or, when there is no device to run on, what
+// the call says (Said, on its stderr) and its exit status, as the call itself would have answered.
+type Tree struct {
+	Prefix model.GuestPath
+	Said   string
+	Exit   int
+}
+
 // TestRunner is the host's part of `frostline test`: the XCTest runner of the device runtime. The verb decides what is asked,
 // stages the caller's products, chooses the device and answers; each call is one step, run as the caller. A step that fails
 // answers *StopFailure.
 type TestRunner interface {
 	// Check is the device gate the CLI makes before any command: nothing has changed when it refuses.
 	Check(ctx context.Context, t RunAs, in *TestIn) error
+	// Tree is the device a call run in an up device's launch tree runs on, behind the same gate as Check: in is a headless test's
+	// words, whose --up starts the device first when none is up; none for device spawn. Its prefix is where the call is staged.
+	Tree(ctx context.Context, t RunAs, in *TestIn) (Tree, error)
 	// List is the static test list of one products copy: no device.
 	List(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
 	// Run is the iterations of one products copy on the device: the run folder, the launches, the watch, the aggregate.
