@@ -23,6 +23,7 @@ trampolines image is the new runtime's own usr/lib/libobjc-trampolines.dylib, an
 origin) are carried byte for byte, except a stub that stood in for a file the new runtime ships itself.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -154,10 +155,25 @@ def install(directory, digest, prefix, prefix_files):
                       'that the resource view installs as authenticated read-only copies.')
 
 
-def after(record):
+def installed_digest(path, limit):
+    """sha256 of the installed copy PATH in the device prefix (the guest's to write): opened O_NOFOLLOW|O_NONBLOCK (no link at
+    the name followed, no FIFO waited on), hashed only as a regular file with one link of at most LIMIT bytes; else OSError"""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
+            raise OSError(errno.EINVAL, 'not a regular file with one link of at most %d bytes' % limit, str(path))
+        return hashlib.sha256(os.pread(fd, st.st_size, 0)).hexdigest()
+    finally:
+        os.close(fd)
+
+
+def after(record, installed_sha=None):
+    """the additions tree and the installed copy unchanged since install. INSTALLED_SHA: the installed copy's digest as the caller
+    read it (the launch reads the guest-writable prefix by folder fd); without it the copy is read here through installed_digest()"""
     verified = verify(record['directory'], record['receipt_sha256'])
     assert verified['resources'] == record['resources'], 'additive resources changed'
-    assert sha(record['installed']) == verified['sha256']
+    assert (installed_digest(record['installed'], verified['bytes']) if installed_sha is None else installed_sha) == verified['sha256']
     return dict(record, source_and_installed_unchanged_after=True)
 
 

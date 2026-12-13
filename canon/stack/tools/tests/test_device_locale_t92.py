@@ -81,7 +81,7 @@ class RunPySeed(unittest.TestCase):
     """run.py's seed_home_preferences (with the guest_* helpers it writes through), from run.py's source"""
     def seed(self, prefix, language, locale, force, store=None):
         names = {'seed_home_preferences', 'seed_plist_start', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write',
-                 'guest_open', 'guest_read', 'guest_lstat', '_GDIR', 'DICTATION_PLIST', 'DICTATION_SEED'}
+                 'guest_open', 'guest_read', 'guest_lstat', '_GDIR', 'DICTATION_PLIST', 'DICTATION_SEED', 'seed_plist_read', 'SEED_PLIST_MAX'}
         body = [n for n in ast.parse(RUNPY.read_text()).body if getattr(n, 'name', None) in names
                 or any(getattr(t, 'id', None) in names for t in getattr(n, 'targets', ()))]
         ns: dict[str, Any] = {'Path': Path, 'plistlib': plistlib, 'os': os, 'errno': errno, 'stat': stat, 'secrets': secrets, 'hashlib': hashlib,

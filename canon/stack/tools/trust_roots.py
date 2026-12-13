@@ -21,7 +21,7 @@ MissingIntermediate` until both were right):
   found; uid 0 was. A row for this process's uid is written too, for a runtime that reports the real uid.
 - tset: an empty trust-settings array (an unconstrained root); sha256: of the certificate; data: the certificate (DER).
 """
-import base64, fcntl, hashlib, os, plistlib, re, sqlite3, tempfile
+import base64, fcntl, hashlib, os, plistlib, re, sqlite3, tempfile, time
 from pathlib import Path
 
 STORE_REL = 'private/var/protected/trustd/private/TrustStore.sqlite3'   # under the device home (/Users/runner)
@@ -146,6 +146,7 @@ def device_roots(state, device=None):
 
 
 TRUST_STORE_MAX = 64 << 20   # the device's user trust store and its log, each (a few roots: kilobytes)
+TRUST_QUERY_S = 2.0   # the longest the store's query may run (a few rows: milliseconds)
 
 
 def device_store(home):
@@ -173,9 +174,14 @@ def filed(home, der):
             if len(data) > TRUST_STORE_MAX or not data and not suffix:
                 return None
             Path(copy, store.name + suffix).write_bytes(data)
-        try:
-            db = sqlite3.connect(Path(copy, store.name))
+        try:   # read-only; only a plain tsettings table (no view or trigger the device defined runs); at most TRUST_QUERY_S
+            db = sqlite3.connect(Path(copy, store.name).as_uri() + '?mode=ro', uri=True)
             try:
+                deadline = time.monotonic() + TRUST_QUERY_S
+                db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
+                kinds = db.execute('SELECT type, name FROM sqlite_master').fetchall()
+                if ('table', 'tsettings') not in kinds or any(kind in ('view', 'trigger') for kind, _ in kinds):
+                    return None
                 rows = db.execute('SELECT subj FROM tsettings WHERE sha256=?', (hashlib.sha256(der).digest(),)).fetchall()
             finally:
                 db.close()
@@ -183,7 +189,7 @@ def filed(home, der):
             return None
     if not rows:
         return 'no'
-    return 'yes' if all(bytes(r[0]) == subject_content(der) for r in rows) else 'stale'
+    return 'yes' if all(isinstance(r[0], bytes) and r[0] == subject_content(der) for r in rows) else 'stale'   # a subj of another type: stale
 
 
 def describe(der):

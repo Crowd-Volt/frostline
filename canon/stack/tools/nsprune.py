@@ -72,18 +72,22 @@ def busy(root, mnt, tokens, places):
 
 
 def remove(root):
-    """rmtree that never leaves root's file system and never follows symlinks; returns entries it could not remove"""
+    """rmtree that never leaves root's file system and never follows symlinks; returns entries it could not remove. Walked and
+    removed by folder fd (os.fwalk): a folder below root that becomes a link while the walk runs is removed as a link, and the
+    names in the folder it names are never touched"""
     dev = os.lstat(root).st_dev
     failed = 0
-    for dp, dns, fns in os.walk(root, topdown=False):
+    for _dp, dns, fns, dfd in os.fwalk(root, topdown=False, follow_symlinks=False):
         for n in fns + dns:
-            q = os.path.join(dp, n)
             try:
-                st = os.lstat(q)
+                st = os.lstat(n, dir_fd=dfd)
                 if st.st_dev != dev:
                     failed += 1
                     continue
-                (os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink)(q)
+                if stat.S_ISDIR(st.st_mode):
+                    os.rmdir(n, dir_fd=dfd)
+                else:
+                    os.unlink(n, dir_fd=dfd)
             except FileNotFoundError:   # removed meanwhile (another prune)
                 pass
             except OSError:

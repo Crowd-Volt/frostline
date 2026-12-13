@@ -150,6 +150,21 @@ class DataClearTest(unittest.TestCase):
                 self.assertNotIn('Library/Keychains', out.get('kept', []))
                 self.assertFalse(os.path.lexists(home / 'Library/Keychains'))
 
+    def test_a_kept_entry_is_moved_back_by_folder_fd(self) -> None:
+        """the kept keychain is moved back below the aside store's own folders: a Library that is a link when the move runs
+        (here every saved-folder check passes) is not followed, so the folder it names keeps its files"""
+        self.ns['_store_dir'] = lambda store, rel: True
+        a = self.d / 'appdata/default/com.example.a'
+        b = self.d / 'appdata/default/com.example.b'
+        home = _seed_home(a, keychain=False)
+        _seed_home(b)
+        shutil.rmtree(home / 'Library')
+        os.symlink(b / 'home/Library', home / 'Library')
+        before = sorted(str(p.relative_to(b)) for p in b.rglob('*'))
+        self.ns['app_data_clear'](a, keychain=False)
+        self.assertEqual(sorted(str(p.relative_to(b)) for p in b.rglob('*')), before)
+        self.assertEqual((b / 'home/Library/Keychains/keychain-2-debug.db').read_text(), 'kdb')
+
 
 if __name__ == '__main__':
     unittest.main()

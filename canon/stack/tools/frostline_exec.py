@@ -733,16 +733,24 @@ def validate_program_path(program):
         raise ExecError(EXIT_EXEC, 'PROGRAM must not contain .. components')
 
 
-def _guest_program(prog: str, prefix: str | os.PathLike[str], path: str) -> bool:
-    """whether the device prefix holds a copy of PROG at PATH: a guest file (frostline_runs: no link below the write root,
-    no FIFO, one link, the folder's owner) inside the prefix; anything else there is refused"""
+def _guest_program(prog: str, prefix: str | os.PathLike[str], path: str) -> bytes | None:
+    """the first 8 bytes of the device prefix's copy of PROG at PATH, read from the one fd the guest file door opened
+    (frostline_runs: no link below the write root, no FIFO, one link, the folder's owner), or None when there is none; a
+    copy outside the prefix or anything else there is refused"""
     import frostline_runs as FRU
-    why = FRU.guest_file_refusal(path)
-    if not why and not os.path.realpath(path).startswith(os.path.realpath(prefix).rstrip('/') + '/'):
-        why = 'outside the device prefix'
+    inside = os.path.realpath(path).startswith(os.path.realpath(prefix).rstrip('/') + '/')
+    fd = FRU.open_guest_file(path)
+    why = FRU.guest_file_refusal(path) if fd is None else None if inside else 'outside the device prefix'
     if why:
+        if fd is not None:
+            os.close(fd)
         raise ExecError(EXIT_EXEC, f'{prog}: the device prefix copy is refused: it is {why}')
-    return os.path.lexists(path)
+    if fd is None:
+        return None
+    try:
+        return os.pread(fd, 8, 0)
+    finally:
+        os.close(fd)
 
 
 def resolve_program(prog, maps, prefix, env, same=None, *, host: Iterable[str | os.PathLike[str]]):
@@ -767,7 +775,17 @@ def resolve_program(prog, maps, prefix, env, same=None, *, host: Iterable[str | 
             cands.append(prog)
     else:
         cands.append(str(Path(prog).resolve()))
-    path = next((c for c in cands if (_guest_program(prog, prefix, c) if c == guest else os.path.isfile(c))), None)
+    head = b''
+
+    def found(c: str) -> bool:
+        nonlocal head
+        if c != guest:
+            return os.path.isfile(c)
+        got = _guest_program(prog, prefix, c)
+        head = got or b''
+        return got is not None
+
+    path = next((c for c in cands if found(c)), None)
     if path is None:
         for c in cands:   # there but out of reach is not "not found"
             try:
@@ -777,14 +795,15 @@ def resolve_program(prog, maps, prefix, env, same=None, *, host: Iterable[str | 
             except OSError:
                 pass
         raise ExecError(EXIT_NOT_FOUND, '%s: not found (looked at %s)' % (prog, ', '.join(cands)))
-    try:   # the candidate below the prefix is the guest's: a FIFO swapped in after isfile never blocks, and is no program
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    if path != guest:   # a host file (the prefix copy's head came from the door's fd): a FIFO swapped in after isfile never blocks
         try:
-            head = os.pread(fd, 8, 0) if stat.S_ISREG(os.fstat(fd).st_mode) else b''
-        finally:
-            os.close(fd)
-    except PermissionError:
-        raise ExecError(EXIT_EXEC, '%s: %s' % (prog, unreadable_why(path)))
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                head = os.pread(fd, 8, 0) if stat.S_ISREG(os.fstat(fd).st_mode) else b''
+            finally:
+                os.close(fd)
+        except PermissionError:
+            raise ExecError(EXIT_EXEC, '%s: %s' % (prog, unreadable_why(path)))
     if head[:4] == b'\xcf\xfa\xed\xfe':
         if head[4:8] != b'\x0c\x00\x00\x01':
             raise ExecError(EXIT_NOT_RUNNABLE, '%s: a Mach-O, but not arm64' % prog)

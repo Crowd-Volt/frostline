@@ -222,6 +222,117 @@ class SeedHome(unittest.TestCase):
         )
         self.assertEqual(now, {"KeyRepeatEnabled": False})
 
+    def test_a_large_saved_copy_is_used_up_to_the_cap_and_named_past_it(self) -> None:
+        store = self.prefix.parents[3] / "state/appdata/dev" / BID
+        saved = store / "home" / PREFS
+        saved.mkdir(parents=True)
+        self.folders()
+        for size, used in ((2 << 20, True), (runner.SEED_PLIST_MAX + 1, False)):
+            with self.subTest(size=size):
+                for name in (
+                    ".GlobalPreferences.plist",
+                    "com.apple.Accessibility.plist",
+                ):
+                    (self.home / PREFS / name).unlink(
+                        missing_ok=True
+                    )  # the device's own file from the case before
+                blob = {"AppleLanguages": ["fr-FR"], "Blob": b"x" * size}
+                (saved / ".GlobalPreferences.plist").write_bytes(
+                    plistlib.dumps(blob, fmt=plistlib.FMT_BINARY)
+                )
+                (saved / "com.apple.Accessibility.plist").write_bytes(
+                    plistlib.dumps(
+                        {"Kept": True, "Blob": b"x" * size}, fmt=plistlib.FMT_BINARY
+                    )
+                )
+                record: dict[str, Any] = {}
+                args = self.args()
+                args.app_data_store = store
+                runner.seed_home_preferences(self.anchor, self.home, args, record)
+                refused: list[dict[str, str]] = []
+                _paths, now = runner.seed_device_preferences(
+                    self.prefix,
+                    "com.apple.Accessibility",
+                    {"KeyRepeatEnabled": False},
+                    store,
+                    refused=refused,
+                )
+                self.assertEqual(record["device_locale_seed"]["from_saved"], used)
+                self.assertEqual(now.get("Kept"), True if used else None)
+                named = [
+                    r["path"]
+                    for r in record.get("saved_preferences_refused", []) + refused
+                ]
+                self.assertEqual(
+                    sorted(set(named)),
+                    []
+                    if used
+                    else sorted(
+                        {
+                            str(saved / ".GlobalPreferences.plist"),
+                            str(saved / "com.apple.Accessibility.plist"),
+                        }
+                    ),
+                )
+
+    def test_the_keychain_folder_is_made_by_folder_fd(self) -> None:
+        self.folders()
+        runner.seed_keychain_folder(self.anchor, self.home)
+        self.assertTrue((self.home / "Library/Keychains").is_dir())
+        self.setUp()
+        os.symlink(self.outside, self.home / "Library")
+        with self.assertRaises(OSError):
+            runner.seed_keychain_folder(self.anchor, self.home)
+        self.assert_outside_untouched()
+
+    def trust_module(self) -> Path:
+        module = self.outside.parent / "trust_module.py"
+        module.write_text(
+            "STORE_REL = 'private/var/protected/trustd/private/TrustStore.sqlite3'\n"
+            "def seed_store(roots_dir):\n"
+            "    return (b'store', {'roots': roots_dir})\n"
+        )
+        return module
+
+    def test_the_trust_store_is_written_by_folder_fd(self) -> None:
+        got = runner.seed_trust_store(
+            self.anchor, self.home, "roots", self.trust_module()
+        )
+        self.assertEqual(got, {"roots": "roots"})
+        store = self.home / "private/var/protected/trustd/private/TrustStore.sqlite3"
+        self.assertEqual(store.read_bytes(), b"store")
+        self.assertEqual(store.stat().st_mode & 0o777, 0o600)
+        for name in ("private", "private/var/protected/trustd/private"):
+            with self.subTest(link=name):
+                self.setUp()
+                module = self.trust_module()
+                (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(self.outside, self.home / name)
+                with self.assertRaises(OSError):
+                    runner.seed_trust_store(self.anchor, self.home, "roots", module)
+                self.assert_outside_untouched()
+
+    def test_the_users_seed_copy_is_made_by_folder_fd(self) -> None:
+        run = self.anchor
+        seed = [
+            (Path("Library"), None),
+            (Path("Library/a.plist"), b"a"),
+            (Path("Library/l"), "elsewhere"),
+        ]
+        runner.copy_users_seed(run, seed)
+        self.assertEqual(
+            tree(run / "users-seed"), {"Library": None, "Library/a.plist": b"a"}
+        )
+        for name in ("users-seed", "users-seed/Library"):
+            with self.subTest(link=name):
+                self.setUp()
+                run = self.anchor
+                (run / name).parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(self.outside, run / name)
+                with self.assertRaises(OSError):
+                    runner.copy_users_seed(run, seed)
+                self.assert_outside_untouched()
+
     def test_the_seed_snapshot_lists_links_and_never_waits_on_a_fifo(self) -> None:
         self.folders()
         (self.home / PREFS / "seed.plist").write_bytes(b"seed")

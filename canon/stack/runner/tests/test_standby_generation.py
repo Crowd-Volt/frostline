@@ -258,7 +258,8 @@ with open(sys.argv[1], 'rb'):
     def test_held_home_swaps_after_job_exits(self):
         parent = self.holder('securityd')
         original_inode = self.users.stat().st_ino
-        jobs, _, installed = runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'}, anchor=self.users.parent)
+        jobs, _, installed = runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'}, anchor=self.users.parent,
+                                         staged_id=self.staged_id())
         self.assertFalse(installed)
         self.assertEqual(list(jobs.values()), ['securityd'])
         self.assertEqual(self.db.read_bytes(), b'saved')
@@ -269,7 +270,8 @@ with open(sys.argv[1], 'rb'):
     def test_unknown_holder_leaves_home_intact_and_resumes_tree(self):
         parent = self.holder('unknown')
         with self.assertRaisesRegex(RuntimeError, 'cannot be restarted'):
-            runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'}, anchor=self.users.parent)
+            runner.standby_exchange_home(self.users, self.staged, parent, self.identity, {'securityd'}, anchor=self.users.parent,
+                                         staged_id=self.staged_id())
         self.assertEqual(self.db.read_bytes(), b'standby')
         self.assertEqual((self.staged / self.db.name).read_bytes(), b'saved')
         self.assertTrue(all(not runner.standby_threads_stopped(pid) for pid in self.identity.tree(parent.pid)))
@@ -421,6 +423,53 @@ with open(sys.argv[1], 'rb'):
         self.assertEqual((outside / 'runner/database.sqlite').read_bytes(), b'outside home')
         self.assertEqual((outside / '.staged/database.sqlite').read_bytes(), b'outside staged')
         self.assertIsNone(device.poll())
+
+    def staged_id(self):
+        st = os.lstat(self.staged)
+        return st.st_dev, st.st_ino
+
+    def test_the_exchange_takes_only_the_folder_the_claim_staged(self):
+        outside = self.users.parent / 'outside'
+        outside.mkdir()
+        (outside / self.db.name).write_bytes(b'outside')
+        noted = self.staged_id()
+        for what in ('a link', 'another folder'):
+            with self.subTest(what=what):
+                aside = self.users.parent / ('.staged.' + what.replace(' ', '-'))
+                os.rename(self.staged, aside)
+                if what == 'a link':
+                    self.staged.symlink_to(outside, target_is_directory=True)
+                else:
+                    self.staged.mkdir()
+                device = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)
+                self.addCleanup(device.wait, 3)
+                self.addCleanup(device.kill)
+                with self.assertRaises(OSError):
+                    runner.standby_exchange_home(self.users, self.staged, device, self.identity, set(), anchor=self.users.parent,
+                                                 staged_id=noted)
+                self.assertFalse(self.users.is_symlink())
+                self.assertEqual(self.db.read_bytes(), b'standby')
+                self.assertIsNone(device.poll())
+                if what == 'a link':
+                    self.staged.unlink()
+                else:
+                    self.staged.rmdir()
+                os.rename(aside, self.staged)
+
+    def test_the_claim_copy_is_made_by_folder_fd(self):
+        base = self.users.parent / 'w'
+        outside = self.users.parent / 'outside/Users'
+        (outside / 'runner').mkdir(parents=True)
+        (outside / 'runner/database.sqlite').write_bytes(b'outside home')
+        (base / 'p').mkdir(parents=True)
+        (base / 'p/Users').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(OSError):
+            runner.stage_claim_home(base, base / 'p/Users/runner')
+        self.assertEqual(os.listdir(outside), ['runner'])
+        staged, ident = runner.stage_claim_home(self.users.parent, self.users)
+        self.assertEqual((staged / self.db.name).read_bytes(), b'standby')
+        self.assertEqual(ident, (os.lstat(staged).st_dev, os.lstat(staged).st_ino))
+        self.assertTrue(staged.name.startswith('.claim-home-'))
 
     def test_saved_alias_restores_without_rewriting_live_inode(self):
         prefix = self.users.parent

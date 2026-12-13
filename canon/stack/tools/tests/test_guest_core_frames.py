@@ -34,6 +34,7 @@ import frostline_core as F  # noqa: E402
 import frostline_exec as FE  # noqa: E402
 import frostline_framelogs as FL  # noqa: E402
 import frostline_motion as FM  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
 
 CANARY = b"HOST-CANARY-"
 W, H = 4, 3
@@ -466,6 +467,26 @@ class ExecProgram(GuestFrames):
         tool.parent.mkdir(parents=True)
         tool.write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + bytes(24))
         self.assertEqual(self.resolve(), (True, str(tool)))
+
+    def test_the_program_head_is_read_from_the_file_the_check_opened(self) -> None:
+        tool = self.program(self.prefix / "usr/bin/tool", b"GUESTOWN")
+        script = self.host / "script"
+        script.write_bytes(b"#!/bin/sh\n")
+        opened = FRU._open_guest
+
+        def swap_after_open(
+            path: str, anchor: str | None
+        ) -> tuple[int | None, str | None]:
+            got = opened(path, anchor)
+            if path == str(tool) and not tool.is_symlink():
+                tool.rename(tool.with_name("tool.old"))
+                tool.symlink_to(script)
+            return got
+
+        with mock.patch.object(FRU, "_open_guest", swap_after_open):
+            done, result = self.resolve()
+        self.assertTrue(done)
+        self.assertEqual(result, str(tool))
 
     def test_fifo_swapped_in_after_the_check_does_not_block(self) -> None:
         tool = self.prefix / "usr/bin/tool"

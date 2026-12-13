@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -902,6 +903,50 @@ class UnemulatedFault(unittest.TestCase):
             f.seek(0x10)
             f.write(b"\1")
         self.assertFalse(self.judge()[1]["in_pinned_image"])
+
+
+class TailLines(unittest.TestCase):
+    """the server-death tails read the prefix's log by folder fd below the prefix"""
+
+    def setUp(self):
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        self.prefix = os.path.join(base, "p")
+        self.logs = os.path.join(self.prefix, "private/var/log")
+        os.makedirs(self.logs)
+        self.outside = os.path.join(base, "outside")
+        os.makedirs(os.path.join(self.outside, "private/var/log"))
+        with open(os.path.join(self.outside, "private/var/log/dserver.log"), "w") as f:
+            f.write("outside\n")
+
+    def tail(self):
+        box = []
+        t = threading.Thread(target=lambda: box.append(hello._tail_lines(self.prefix, "private/var/log/dserver.log")), daemon=True)
+        t.start()
+        t.join(10)
+        self.assertTrue(box, "the tail waited")
+        return box[0]
+
+    def test_a_plain_log_gives_its_last_lines(self):
+        with open(os.path.join(self.logs, "dserver.log"), "w") as f:
+            f.write("".join("line %d\n" % i for i in range(100)))
+        self.assertEqual(self.tail(), ["line %d" % i for i in range(60, 100)])
+
+    def test_a_link_at_the_log_or_a_folder_above_it_is_not_read(self):
+        for name in ("private/var/log/dserver.log", "private/var/log", "private"):
+            with self.subTest(link=name):
+                self.setUp()
+                shutil.rmtree(os.path.join(self.prefix, "private"))
+                os.makedirs(os.path.dirname(os.path.join(self.prefix, name)), exist_ok=True)
+                os.symlink(os.path.join(self.outside, name), os.path.join(self.prefix, name))
+                self.assertIsNone(self.tail())
+
+    def test_a_fifo_or_a_hard_link_is_not_read(self):
+        os.mkfifo(os.path.join(self.logs, "dserver.log"))
+        self.assertIsNone(self.tail())
+        os.unlink(os.path.join(self.logs, "dserver.log"))
+        os.link(os.path.join(self.outside, "private/var/log/dserver.log"), os.path.join(self.logs, "dserver.log"))
+        self.assertIsNone(self.tail())
 
 
 if __name__ == "__main__":

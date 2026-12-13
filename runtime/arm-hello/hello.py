@@ -97,6 +97,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -608,22 +609,34 @@ class Server:
                     self.record["exit_signal"] = signal.Signals(-died).name
                 except ValueError:
                     self.record["exit_signal"] = str(-died)
-            self.record["log_tail"] = _tail_lines(os.path.join(self.exec_dir, "server.log"))
-            self.record["dserver_log_tail"] = _tail_lines(os.path.join(self.prefix, "private/var/log/dserver.log"))
+            self.record["log_tail"] = _tail_lines(self.exec_dir, "server.log")
+            self.record["dserver_log_tail"] = _tail_lines(self.prefix, "private/var/log/dserver.log")
             sys.stderr.write("frostline-server-died pid=%d status=%s signal=%s\n" % (self.proc.pid, died, self.record.get("exit_signal", "-")))
         return False
 
 
-def _tail_lines(path, lines=40, cap=16384):
-    """the last `lines` lines of a file, at most `cap` bytes read from its end; None when it cannot be read"""
+def _tail_lines(anchor, relative, lines=40, cap=16384):
+    """the last `lines` lines of the file RELATIVE below the folder ANCHOR (the prefix is the guest's to write), at most `cap`
+    bytes read from its end, no further than its size at open. Opened by folder fd: no folder below ANCHOR and not the file
+    itself may be a link (O_NOFOLLOW at each part), O_NONBLOCK so a FIFO is not waited on, and only a regular file with one
+    link owned by its folder's owner is read; None otherwise or when it cannot be read"""
+    parts = relative.split("/")
+    fds = []
     try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - cap))
-            return f.read().decode("utf-8", "replace").splitlines()[-lines:]
+        fds.append(os.open(anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))
+        for part in parts[:-1]:
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[-1]))
+        fds.append(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fds[-1]))
+        st = os.fstat(fds[-1])
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.fstat(fds[-2]).st_uid:
+            return None
+        n = min(cap, st.st_size)
+        return os.pread(fds[-1], n, st.st_size - n).decode("utf-8", "replace").splitlines()[-lines:]
     except OSError:
         return None
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def snapshot_tasks(pid):

@@ -244,6 +244,24 @@ class Publish(unittest.TestCase):
                     )
                 )
 
+    def test_at_most_the_cap_of_app_groups_is_published(self) -> None:
+        groups = self.users / "Library/Group Containers"
+        names = [
+            f"group.org.example.g{i:04d}"
+            for i in range(runner.GROUP_CONTAINERS_MAX + 40)
+        ]
+        for n in names:
+            (groups / n).mkdir(parents=True)
+        out = self.publish()
+        apps = [p["id"] for p in out["published"] if "real" not in p]
+        self.assertEqual(apps, names[: runner.GROUP_CONTAINERS_MAX])
+        self.assertEqual(len(out["refused"]), 1)
+        self.assertEqual(out["refused"][0]["count"], 40)
+        self.assertEqual(
+            out["refused"][0]["names"], names[runner.GROUP_CONTAINERS_MAX :][:64]
+        )
+        self.assertFalse((groups / names[-1] / META).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

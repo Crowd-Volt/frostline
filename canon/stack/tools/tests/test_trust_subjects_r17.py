@@ -1,6 +1,7 @@
 """lab 5 r17: `frostline trust add-root` files a root under the subject the device's trustd looks up. The expected bytes in
 tests/trust_subjects/cases.json were printed by the simulator runtime's own Security framework (NormProbe, run in a device)."""
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -107,6 +108,80 @@ class Filed(unittest.TestCase):
                     t.start()
                     t.join(10)
                 self.assertEqual(box, [None], 'a refused store is unreadable, never the host file and never a wait')
+
+    def test_a_store_the_device_made_into_a_view_is_refused_within_the_deadline(self) -> None:
+        import sqlite3
+        import threading
+        import time
+        rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}
+        stores = {
+            'endless view': "CREATE VIEW tsettings AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) "
+                            "SELECT x AS sha256, x AS subj FROM c",
+            'trigger': "CREATE TABLE tsettings(sha256 BLOB, subj BLOB); CREATE TABLE log(x); "
+                       "CREATE TRIGGER t AFTER INSERT ON log BEGIN SELECT 1; END",
+        }
+        for what, sql in stores.items():
+            with self.subTest(what=what):
+                d = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+                home = os.path.join(d, 'demoapp-launch/r/20261213T000000Z-abcd/p/Users/runner')
+                store = os.path.join(home, TR.STORE_REL)
+                os.makedirs(os.path.dirname(store))
+                db = sqlite3.connect(store)
+                db.executescript(sql)
+                db.close()
+                box: list[str | None] = []
+                t0 = time.monotonic()
+                t = threading.Thread(target=lambda box=box, home=home: box.append(TR.filed(home, rows['mkcert-root'])), daemon=True)
+                t.start()
+                t.join(TR.TRUST_QUERY_S + 3)
+                self.assertEqual(box, [None], 'the device-made store ran past the deadline or was answered')
+                self.assertLess(time.monotonic() - t0, TR.TRUST_QUERY_S + 3)
+
+    def store_home(self) -> tuple[str, dict[str, bytes]]:
+        rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        roots, home = os.path.join(d, 'roots'), os.path.join(d, 'demoapp-launch/r/20261213T000000Z-abcd/p/Users/runner')
+        TR.add(roots, rows['mkcert-root'])
+        seed(home, roots)
+        return home, rows
+
+    def test_a_subject_of_another_type_is_stale(self) -> None:
+        import sqlite3
+        home, rows = self.store_home()
+        store = os.path.join(home, TR.STORE_REL)
+        for subj in (None, 'text', 7, 1 << 40):
+            with self.subTest(subj=subj):
+                os.unlink(store)
+                db = sqlite3.connect(store)   # the device's own schema: subj of any type
+                try:
+                    db.execute('CREATE TABLE tsettings(sha256 BLOB, subj)')
+                    db.execute('INSERT INTO tsettings VALUES (?, ?)', (hashlib.sha256(rows['mkcert-root']).digest(), subj))
+                    db.commit()
+                finally:
+                    db.close()
+                self.assertEqual(TR.filed(home, rows['mkcert-root']), 'stale')
+
+    def test_a_root_only_in_the_live_write_ahead_log_is_filed(self) -> None:
+        """the device's trustd keeps its store in WAL mode: a root it filed after the last checkpoint is only in -wal"""
+        import sqlite3
+        home, rows = self.store_home()
+        store = os.path.join(home, TR.STORE_REL)
+        db = sqlite3.connect(store)
+        (subj,) = db.execute('SELECT subj FROM tsettings').fetchone()
+        self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+        db.execute('UPDATE tsettings SET subj=?', (b'filed by an older kit',))
+        db.commit()
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        db.execute('UPDATE tsettings SET subj=?', (subj,))
+        db.commit()   # the writer stays open: no checkpoint, the main file still has the old row
+        try:
+            self.assertGreater(os.path.getsize(store + '-wal'), 0)
+            self.assertEqual(TR.filed(home, rows['mkcert-root']), 'yes')
+        finally:
+            db.close()
 
     def test_unmeasured_string_types_are_named(self):
         rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}
