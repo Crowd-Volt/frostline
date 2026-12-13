@@ -470,6 +470,19 @@
      "end": {"type": "boolean", "description": "forward: end the forward of port"},
      "device": {"type": "string", "description": "A device you own. Defaults to this session’s device."}
     }
+   },
+   "app": {
+    "description": "Add a simulator build from THIS machine (the machine you run the agent on, not the box): app({action: \"add\", path: \"build/MyApp.app\", name: \"MyApp\"}) uploads it and installs it as your app; then d.up(\"MyApp\") in a script launches it. path is a .app folder, or a .zip or .tar.gz holding one, inside the folder the agent was started in or a build folder the person named once at install (frostline mcp install --build-root DIR, for example Xcode's DerivedData). Credential and version-control folders (.ssh, .git, .config and the like) are refused, and so is a bundle with a link that leaves it or a special or hard-linked file. At most 4 adds per session; the token needs the install scope. Call this tool directly: scripts have no d.app.add, only d.app.list and d.app.remove.",
+    "keywords": "add build upload install app simulator bundle xcode deriveddata derived data zip tar new version",
+    "actions": ["add"],
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "add: the build on this machine, relative to the folder the agent was started in or absolute (a .app folder, .zip or .tar.gz)",
+      "maxLength": 4096
+     },
+     "name": {"type": "string", "description": "add: the name to launch it by (default: the .app name)", "maxLength": 128}
+    }
    }
   }
  },
@@ -1397,8 +1410,8 @@
      "appArgs": "app-arg"
     },
     "cli_only_flags": {
-     "--app": "takes a .app build path on the host; a script ups an added app by its name (frostline app add)",
-     "--dev": "the edit loop swaps in host builds with relaunch --app, a host path; a script relaunches the build it has",
+     "--app": "takes a .app build path on the host: add the build with the app tool, then d.up(NAME)",
+     "--dev": "the edit loop swaps in host builds with relaunch --app, a host path: add each new build with the app tool, then d.up(NAME)",
      "--secrets": "secret values must never pass through agent-written code or its run journal",
      "--secret-env": "secret values must never pass through agent-written code or its run journal",
      "--secret-arg": "secret values must never pass through agent-written code or its run journal",
@@ -2010,7 +2023,7 @@
     "direct": "relaunch",
     "overloads": ["options?: { clearState?: boolean; until?: \"first-ui\" | \"ready\"; timeout?: number }"],
     "options": {"clearState": "clear-state", "until": "until", "timeout": "timeout"},
-    "cli_only_flags": {"--app": "takes a .app build path on the host (with up --dev); a script relaunches the build it has"}
+    "cli_only_flags": {"--app": "takes a .app build path on the host (with up --dev): add the new build with the app tool, then d.up(NAME)"}
    },
    "routes": {
     "relaunch": {
@@ -9592,7 +9605,7 @@
    "policy": ["app add", "plan"],
    "skill": true,
    "path_verb": true,
-   "cli_only": "not yet in Code Mode: a script may only name builds staged in its own files area (codemode-parity PR B)",
+   "cli_only": "a build is on your machine, not in the script's sandbox: call the app tool (app({action: \"add\", path})), then d.up(NAME)",
    "core_route": "public",
    "examples": [
     "frostline app add MyApp.app",

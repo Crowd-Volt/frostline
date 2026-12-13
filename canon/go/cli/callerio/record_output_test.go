@@ -49,7 +49,7 @@ func TestRecordingPipeValidatesBeforePublication(t *testing.T) {
 		{file, nil, "valid", size, size},
 		{file, errArtifactSize, "short stream", size - 1, size},
 		{file, errArtifactSize, "extra stream byte", size, size - 1},
-		{file, errArtifactSize, "oversize declaration", size, maxTreeBytes + 1},
+		{file, errArtifactSize, "oversize declaration", size, MaxTreeBytes + 1},
 		{file, errTarFraming, "short tar termination", size - tarBlock, size - tarBlock},
 		{link, errTarFraming, "symlink entry", linkSize, linkSize},
 	} {

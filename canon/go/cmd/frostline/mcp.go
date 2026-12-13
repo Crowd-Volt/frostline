@@ -29,54 +29,6 @@ const (
 	maxInvokeStdout   = 64 << 20
 )
 
-// mcpOptions are the words `frostline mcp` takes.
-type mcpOptions struct {
-	sessionID  string
-	grace      string
-	keep       bool
-	clientFile bool
-	graceGiven bool
-}
-
-// parseMCP returns the options `frostline mcp` takes, or an argparse-style error.
-func parseMCP(words []string) (mcpOptions, string) {
-	var o mcpOptions
-	var named, sessionGiven string
-	for k := 0; k < len(words); k++ {
-		word := words[k]
-		flag, value, eq := strings.Cut(word, "=")
-		switch {
-		case flag == "--session" || flag == "--name" || flag == "--grace":
-			if !eq {
-				k++
-				value = ""
-				if k < len(words) {
-					value = words[k]
-				}
-			}
-			switch flag {
-			case "--session":
-				sessionGiven = value
-			case "--name":
-				named = value
-			default:
-				o.grace, o.graceGiven = value, true
-			}
-		case word == "--keep":
-			o.keep = true
-		case word == "--client-files":
-			o.clientFile = true
-		default:
-			return o, "unrecognized arguments: " + strings.Join(words[k:], " ")
-		}
-	}
-	o.sessionID = sessionGiven
-	if o.sessionID == "" {
-		o.sessionID = named
-	}
-	return o, ""
-}
-
 // routeMCP serves `frostline mcp` and its subcommands in the front.
 func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.DeviceID, kit string, jsonMode bool) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "mcp" {
@@ -95,7 +47,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	case len(words) > 0 && words[0] == "skill":
 		return app.mcpSkill(words[1:], "", jsonMode), true
 	}
-	options, problem := parseMCP(words)
+	options, problem := mcpinstall.ParseLocal(words)
 	if problem != "" {
 		_, _ = fmt.Fprintf(app.stderr, "usage: frostline mcp [-h] [--device DEVICE] [--client-files]\nfrostline mcp: error: %s\n", problem)
 		return 2, true
@@ -105,7 +57,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	if err != nil {
 		return writeFailure(app.stderr, err), true
 	}
-	return app.serveMCP(ctx, surface, options, device, kit), true
+	return app.serveMCP(ctx, surface, &options, device, kit), true
 }
 
 // contextMCP is `frostline mcp` through a context: `install` writes this machine's agent configs; the rest pipes to the box.
@@ -213,7 +165,7 @@ func replaceEnvAll(env []string, values map[string]string) []string {
 }
 
 // serveMCP is mcp_staged: one connection is one agent session with its own device.
-func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, options mcpOptions, device wire.DeviceID, kit string) int {
+func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, options *mcpinstall.Serve, device wire.DeviceID, kit string) int {
 	var report func(session.ToolReport)
 	if app.getenv(session.PipeEnv) != "" {
 		var closeReport func()
@@ -229,16 +181,16 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	if explicit == "" {
 		explicit = app.getenv("FROSTLINE_DEVICE")
 	}
-	start := session.StartOptions{Kind: session.KindMCP, Keep: options.keep, PID: os.Getpid(), Named: explicit}
-	if options.graceGiven && options.grace != "" {
-		seconds, convErr := strconv.Atoi(strings.TrimSpace(options.grace))
+	start := session.StartOptions{Kind: session.KindMCP, Keep: options.Keep, PID: os.Getpid(), Named: explicit}
+	if options.GraceGiven && options.Grace != "" {
+		seconds, convErr := strconv.Atoi(strings.TrimSpace(options.Grace))
 		if convErr != nil {
-			_, _ = fmt.Fprintf(app.stderr, "frostline mcp: invalid literal for int() with base 10: %s\n", pythonRepr(options.grace))
+			_, _ = fmt.Fprintf(app.stderr, "frostline mcp: invalid literal for int() with base 10: %s\n", pythonRepr(options.Grace))
 			return 2
 		}
 		start.Grace = &seconds
 	}
-	id := options.sessionID
+	id := options.SessionID
 	if id == "" {
 		id = app.getenv(session.Env)
 	}
@@ -268,7 +220,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	server := &mcp.Server{
 		Report: report, Custody: store.ForeignTo(record.ID),
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
-		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.clientFile,
+		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.ClientFiles,
 		Delegated: app.getenv("FROSTLINE_MCP_RUN_AUTH"), BeforeRun: connection.BeforeRun,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}

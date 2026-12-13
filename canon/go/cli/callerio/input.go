@@ -14,10 +14,11 @@ import (
 	"syscall"
 )
 
+// The limits of a tree the caller hands over: its bytes, its entries and its depth (a folder sent, an archive scanned).
 const (
-	maxTreeBytes   = 4 << 30
-	maxTreeEntries = 50_000
-	maxTreeDepth   = 32
+	MaxTreeBytes   = 4 << 30
+	MaxTreeEntries = 50_000
+	MaxTreeDepth   = 32
 )
 
 var (
@@ -90,7 +91,7 @@ func Snapshot(ctx context.Context, path, home string, strict bool) (*os.File, er
 		_ = reader.Close()
 		return nil, errors.Join(errInputType, statErr)
 	}
-	writer := tar.NewWriter(&budgetWriter{target: tmp, remaining: maxTreeBytes})
+	writer := tar.NewWriter(&budgetWriter{target: tmp, remaining: MaxTreeBytes})
 	walkErr := archiveTree(ctx, root, writer, strict)
 	closeErr := errors.Join(writer.Close(), tmp.Close())
 	if err := errors.Join(walkErr, closeErr); err != nil {
@@ -154,7 +155,7 @@ func archiveTree(ctx context.Context, root *os.Root, writer *tar.Writer, strict 
 			return nil
 		}
 		count++
-		if count > maxTreeEntries || strings.Count(name, "/")+1 > maxTreeDepth {
+		if count > MaxTreeEntries || strings.Count(name, "/")+1 > MaxTreeDepth {
 			return errInputLimit
 		}
 		if entry.Type()&os.ModeSymlink != 0 {

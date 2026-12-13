@@ -13,7 +13,7 @@ import (
 var errRecordingPipe = errors.New("recording artifact requires a read-only pipe")
 
 func writeRecording(ctx context.Context, path string, source *os.File, size int64) error {
-	if size < 0 || size > maxTreeBytes {
+	if size < 0 || size > MaxTreeBytes {
 		return errArtifactSize
 	}
 	reader, err := recordingReader(source)

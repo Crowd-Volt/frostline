@@ -1,6 +1,6 @@
-// Package machine runs the two things an agent cannot do from a script on the box: carry its Metro and its backends to the
-// device (`rn up`, `forward`). They act on the machine the agent runs on, so the front the agent started runs them, as the
-// CLI does, from the MCP tools rn and forward. Every argument is checked here before a command line is built; the command is
+// Package machine runs what an agent cannot do from a script on the box: carry its Metro and its backends to the device (`rn
+// up`, `forward`), and add a build from its own folders (`app add`, app.go). They act on the machine the agent runs on, so the
+// front the agent started runs them, as the CLI does, from the MCP tools rn, net and app. Every argument is checked here before a command line is built; the command is
 // this front's own (the same words a person types), run with the context's configuration and nothing of the caller's
 // FROSTLINE_* environment.
 package machine
@@ -49,14 +49,16 @@ type Runner struct {
 	started    map[string]*started
 	claimed    map[string]bool // the session devices the box has recorded as the person's
 	stop       context.CancelFunc
-	Executable string // this front
-	Context    string // the context the MCP session runs in
-	ConfigDir  string // its configuration folder
+	roots      *BuildRoots // the folders the app tool reads builds from (nil: none)
+	Executable string      // this front
+	Context    string      // the context the MCP session runs in
+	ConfigDir  string      // its configuration folder
 	device     string
 	session    string
 	Environ    []string // the caller's environment (nil: os.Environ)
 	calls      sync.WaitGroup
 	mu         sync.Mutex
+	adds       int // app adds this session ran (maxAdds)
 	ending     bool
 }
 
@@ -72,13 +74,14 @@ type started struct {
 type ownForward struct{ port, pid, since string }
 
 // New is the runner of a session in a context: this front's own executable (the running one when executable is empty), its
-// context and configuration folder. device is the session's device when the session was given one ("" until Learn).
-func New(executable string, rc *remote.Resolved, configDir func() (string, error), device string) *Runner {
+// context and configuration folder. device is the session's device when the session was given one ("" until Learn); roots are
+// the folders the app tool may add builds from (nil: none, so every add is refused).
+func New(executable string, rc *remote.Resolved, configDir func() (string, error), device string, roots *BuildRoots) *Runner {
 	if executable == "" {
 		executable, _ = os.Executable()
 	}
 	dir, _ := configDir()
-	return &Runner{Executable: executable, Context: rc.Name, ConfigDir: dir, device: device}
+	return &Runner{Executable: executable, Context: rc.Name, ConfigDir: dir, device: device, roots: roots}
 }
 
 // Learn takes the session and the device the box named in its first answer. A device the session was given stays.
@@ -132,6 +135,9 @@ func (r *Runner) Call(ctx context.Context, name string, raw json.RawMessage) *co
 	decoder.UseNumber()
 	if err := decoder.Decode(&args); err != nil || args == nil {
 		return failure("usage", name+" takes an object of arguments", "search")
+	}
+	if name == codemode.ToolApp {
+		return r.callApp(ctx, args) // no device: an add is the person's registry, not a device's
 	}
 	argv, device, refusal := argvOf(name, args)
 	if refusal != nil {
@@ -207,11 +213,19 @@ func (r *Runner) lifeLocked() context.Context {
 	return r.life
 }
 
-// run runs this front with the context and device words first and none of the caller's FROSTLINE_* variables.
+// run runs this front with the context and device words first (no device word for a call that acts on no device: an app add)
+// and none of the caller's FROSTLINE_* variables.
 func (r *Runner) run(ctx context.Context, device string, argv []string) *codemode.Record {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	timeout := callTimeout
+	if len(argv) > 1 && argv[0] == "app" && argv[1] == "add" {
+		timeout = addTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	front := []string{"--context", r.Context, "--device", device}
+	front := []string{"--context", r.Context}
+	if device != "" {
+		front = append(front, "--device", device)
+	}
 	cmd := exec.CommandContext(ctx, r.Executable, append(front, argv...)...) // #nosec G204 -- this front, with words Argv checked
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // as a person's Ctrl-C: rn up ends what it started
 	environ := r.Environ
@@ -238,7 +252,7 @@ func (r *Runner) run(ctx context.Context, device string, argv []string) *codemod
 		return record
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return failure("timeout", argv[0]+" did not finish in "+callTimeout.String(), "frostline "+strings.Join(argv, " ")+"   (run it yourself to watch it)")
+		return failure("timeout", argv[0]+" did not finish in "+timeout.String(), "frostline "+strings.Join(argv, " ")+"   (run it yourself to watch it)")
 	}
 	if ctx.Err() != nil {
 		return failure("cli", "the session ended before "+argv[0]+" finished", "")

@@ -64,7 +64,7 @@ func negotiated(requested string) string {
 // resultVersions is each tool's result record version. One moves when a key a client may read in that tool's record changes meaning
 // or goes away; a new key does not move it.
 var resultVersions = map[string]int{ //nolint:gochecknoglobals // a constant table
-	codemode.ToolExecute: 1, codemode.ToolSearch: 1, "rn": 1, "net": 1,
+	codemode.ToolExecute: 1, codemode.ToolSearch: 1, "rn": 1, "net": 1, codemode.ToolApp: 1,
 }
 
 // resultSchema names the contract of a tool's result record, written into the record as "schema" (the idea is x86sim's

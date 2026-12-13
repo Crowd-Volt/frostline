@@ -20,7 +20,7 @@ func WriteFile(ctx context.Context, path string, source *os.File, size int64, mo
 	if err != nil {
 		return fmt.Errorf("stat artifact: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Size() != size || size > maxTreeBytes {
+	if !info.Mode().IsRegular() || info.Size() != size || size > MaxTreeBytes {
 		return errArtifactSize
 	}
 	root, err := openOutputRoot(filepath.Dir(path), false)
@@ -65,7 +65,7 @@ func writeDir(ctx context.Context, path string, source *os.File, size int64, all
 	if err != nil {
 		return fmt.Errorf("stat directory artifact: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Size() != size || size > maxTreeBytes {
+	if !info.Mode().IsRegular() || info.Size() != size || size > MaxTreeBytes {
 		return errArtifactSize
 	}
 	if framingErr := checkTarFraming(ctx, source, size); framingErr != nil {
@@ -111,7 +111,7 @@ func writeDir(ctx context.Context, path string, source *os.File, size int64, all
 var errArtifactPath = errors.New("invalid artifact path")
 
 func checkRelative(name string) error {
-	if !validArchiveName(name) || !filepath.IsLocal(name) || name == "." || filepath.Clean(name) != name || strings.Count(name, "/")+1 > maxTreeDepth {
+	if !validArchiveName(name) || !filepath.IsLocal(name) || name == "." || filepath.Clean(name) != name || strings.Count(name, "/")+1 > MaxTreeDepth {
 		return fmt.Errorf("%w: %q", errArtifactPath, name)
 	}
 	for component := range strings.SplitSeq(name, "/") {

@@ -71,7 +71,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 	}
 	b := &Bundle{root: root}
 	manifest := manifestJSON{V: 1, Entries: []manifestEntryJSON{}}
-	remaining := int64(maxTreeBytes)
+	remaining := int64(MaxTreeBytes)
 	count := 0
 	walkErr := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -84,7 +84,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 			return nil
 		}
 		count++
-		if count > maxTreeEntries || strings.Count(name, "/")+1 > maxTreeDepth {
+		if count > MaxTreeEntries || strings.Count(name, "/")+1 > MaxTreeDepth {
 			return errInputLimit
 		}
 		switch {

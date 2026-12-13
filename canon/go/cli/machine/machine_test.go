@@ -186,7 +186,7 @@ func upCall() json.RawMessage { return raw(map[string]any{"action": "up", "app":
 func TestACallThatNamesNoDeviceRunsOnTheSessionsDevice(t *testing.T) {
 	front, log := recordingFront(t)
 	t.Setenv("FROSTLINE_DEVICE", "persons-own")
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box", Device: "persons-own"}}, func() (string, error) { return t.TempDir(), nil }, "rowan-2")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box", Device: "persons-own"}}, func() (string, error) { return t.TempDir(), nil }, "rowan-2", nil)
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
@@ -210,7 +210,7 @@ func TestACallThatNamesNoDeviceRunsOnTheSessionsDevice(t *testing.T) {
 // and the front does not run; the box's answer to initialize (and nothing else it sends) names it.
 func TestAnAnonymousSessionLearnsItsDeviceFromTheBox(t *testing.T) {
 	front, log := recordingFront(t)
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "", nil)
 	refused := session.Call(t.Context(), codemode.ToolRN, upCall())
 	if refused.IsTrue("ok") || refused.Text("error") != "usage" || !strings.Contains(refused.Text("message"), "has not named yet") || len(lines(t, log)) != 0 {
 		t.Fatalf("a call with no device ran or was not refused clearly: %s %q", refused.JSON(codemode.JSONStyle{Compact: true}), lines(t, log))
@@ -241,7 +241,7 @@ func TestAnAnonymousSessionLearnsItsDeviceFromTheBox(t *testing.T) {
 // Each is ended only after the front says it is still the one the agent started (REVIEW-1822b N2).
 func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 	front, log := recordingFront(t)
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1", nil)
 	call := func(tool string, args map[string]any) {
 		t.Helper()
 		if got := session.Call(t.Context(), tool, raw(args)); !got.IsTrue("ok") {
@@ -275,7 +275,7 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 	if again := lines(t, log); len(again) != before+len(want) {
 		t.Fatalf("a second end ran more: %q", again[before+len(want):])
 	}
-	session = New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+	session = New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1", nil)
 	call(codemode.ToolRN, map[string]any{"action": "up", "app": "RnShell"})
 	call(codemode.ToolRN, map[string]any{"action": "down"})
 	n := len(lines(t, log))
@@ -288,7 +288,7 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho '{\"ok\":false}'\nexit 1\n"), 0o700); err != nil { //nolint:gosec // a test script
 		t.Fatal(err)
 	}
-	broken := New(failing, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s2")
+	broken := New(failing, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s2", nil)
 	broken.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "forward", "port": number("8081")}))
 	if len(broken.started) != 0 {
 		t.Fatalf("a forward that did not start is ended later: %v", broken.started)
@@ -299,7 +299,7 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 // person's: the end of the agent's session leaves it, and still ends the agent's own next to it.
 func TestTheEndLeavesWhatThePersonPutInThePlaceOfTheAgents(t *testing.T) {
 	front, log := recordingFront(t)
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1", nil)
 	call := func(tool string, args map[string]any) {
 		t.Helper()
 		if got := session.Call(t.Context(), tool, raw(args)); !got.IsTrue("ok") {
@@ -341,7 +341,7 @@ func TestTheEndWaitsForACallStillRunning(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, c.mark), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+			session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1", nil)
 			answered := make(chan *codemode.Record, 1)
 			go func() { answered <- session.Call(t.Context(), codemode.ToolRN, upCall()) }()
 			// The call says when its TERM handling is in place: after a fixed 200 ms a loaded box had not reached the `trap` yet and
@@ -389,7 +389,7 @@ func TestACallThatStartedNothingLeavesNothingToEnd(t *testing.T) {
 	if err := os.WriteFile(front, []byte(body), 0o700); err != nil { //nolint:gosec // a test script
 		t.Fatal(err)
 	}
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1", nil)
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
@@ -403,7 +403,7 @@ func TestACallThatStartedNothingLeavesNothingToEnd(t *testing.T) {
 // device's owner, and a session's device is owned after its first up, which an agent's first rn up cannot wait for.
 func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
 	front, log := recordingFront(t)
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "", nil)
 	session.Learn("s1", "a-s1")
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
@@ -425,10 +425,10 @@ func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
 // that arm nothing (status, an ended forward) never run `claim`.
 func TestOnlyTheSessionsOwnDeviceIsClaimed(t *testing.T) {
 	front, log := recordingFront(t)
-	given := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "rowan-2")
+	given := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "rowan-2", nil)
 	given.Learn("s1", "a-s1") // the box named a-s1, but the session was given rowan-2, which stays
 	given.Call(t.Context(), codemode.ToolRN, upCall())
-	own := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	own := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "", nil)
 	own.Learn("s1", "a-s1")
 	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "up", "app": "RnShell", "device": "a-s2"}))
 	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "up", "app": "RnShell", "device": "a-s1x"}))
@@ -449,7 +449,7 @@ func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
 	if err := os.WriteFile(refuse, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "", nil)
 	session.Learn("s1", "a-s1")
 	got := session.Call(t.Context(), codemode.ToolRN, upCall())
 	if got.IsTrue("ok") || got.Text("error") != "permission" || !strings.Contains(got.Text("message"), "another account") || got.Text("next") == "" {

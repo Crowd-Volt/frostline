@@ -22,7 +22,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. A keyboard extension: `frostline device keyboard add ID`, the globe `Next keyboard`; another app's: `relaunch --app` it first (`up --dev`).
 - **Recording:** `d.record({target?, layers?, analyze?, keep?, during})` returns `presented`, `missed`, `moved`, fits (5 elements, 2 s), `artifact` if keep; CLI `record DIR --layers`, `record analyze DIR`.
 - **Namespaces:** `d.frame` (freeze, step, stats; animations need no freeze), `d.net` (probe, status), `d.state` (app data), `d.device` (rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts`, `d.app` (list, remove), `d.run`, `d.report()`.
-- **CLI only:** `frostline app add`, `artifacts save`. **MCP tools on a laptop login, run there:** `rn`, `net`.
+- **CLI only:** `artifacts save`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
 To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar`, `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two carry more than their name (the CLI waits for the screen itself; `--no-settle` skips that):
@@ -37,7 +37,7 @@ Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cub
 
 ## The loop
 
-1. Build where you like, upload with `frostline app add PATH`, and launch with `frostline up APP`.
+1. Build where you like, upload with `frostline app add PATH` (MCP: `app`), and launch with `frostline up APP`.
 2. Reach the target screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML in your checkout, ending in an assertion (`frostline help loop` has an example).
 3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
 4. Inspect what changed with `d.look({diff: true})`, or read the current screen with `frostline look`. Repeat from the screen you now see.

@@ -64,7 +64,7 @@ func checkTarFraming(ctx context.Context, source *os.File, size int64) error {
 		default:
 			extensions = 0
 			members++
-			if members > maxTreeEntries {
+			if members > MaxTreeEntries {
 				return errTarFraming
 			}
 		}
@@ -175,7 +175,7 @@ func planArchive(ctx context.Context, source *os.File, size, limit int64, allowL
 				break
 			}
 			prefixes[folded] = prefix
-			if len(prefixes) > maxTreeEntries {
+			if len(prefixes) > MaxTreeEntries {
 				return nil, nil, errArtifactPath
 			}
 		}

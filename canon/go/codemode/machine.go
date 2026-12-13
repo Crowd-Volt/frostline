@@ -14,6 +14,7 @@ import (
 const (
 	ToolRN  = "rn"
 	ToolNet = "net"
+	ToolApp = "app" // add a simulator build from this machine's folders (cli/machine/app.go)
 )
 
 // The rn tool is the extension's (RULING-rn-extension-1123 keeps React Native out of the box's kit and its catalog): the front that

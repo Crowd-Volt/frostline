@@ -570,3 +570,72 @@ func stageAndCommit(to file, old content, data []byte) error {
 	defer s.discard()
 	return s.commit()
 }
+
+// A build root the person names once here is written into the entry's own arguments, absolute, so the agent's app tool reads
+// builds from it too and no tool call can name another. A folder that is no fit root (home, a parent of it, one on the deny-list,
+// one that is not there) writes nothing.
+func TestABuildRootIsTheEntrysOwnArgument(t *testing.T) {
+	l := newLaptop(t)
+	derived := filepath.Join(l.home, "Library", "Developer", "Xcode", "DerivedData")
+	if err := os.MkdirAll(filepath.Join(l.home, ".ssh", "builds"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(derived, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{l.home, filepath.Dir(l.home), filepath.Join(l.home, ".ssh", "builds"), filepath.Join(l.home, "gone")} {
+		var refusal *frontdocs.Refusal
+		if _, err := l.run(t, "--client", "claude", "--build-root", root); !errors.As(err, &refusal) || !strings.Contains(refusal.Message, "--build-root") {
+			t.Errorf("%s: %v", root, err)
+		}
+	}
+	l.missing(t, ".claude.json")
+	l.ok(t, "--client", "claude", "--build-root="+derived)
+	want := append(slices.Clone(wantArgs), "--build-root", derived)
+	if got := server(t, l.get(t, ".claude.json")); !slices.Equal(got.Args, want) {
+		t.Fatalf("args %v, want %v", got.Args, want)
+	}
+}
+
+// The app tool's build roots are the entry's own words (`mcp install --build-root` writes them), each kept in order, in either
+// spelling; nothing else in the session can add one.
+func TestTheMCPEntryNamesItsBuildRoots(t *testing.T) {
+	o, problem := ParseServe([]string{"--build-root", "/b/one", "--keep", "--build-root=/b/two"})
+	if problem != "" || !slices.Equal(o.BuildRoots, []string{"/b/one", "/b/two"}) || !o.Keep {
+		t.Fatalf("%+v %q", o, problem)
+	}
+	if _, problem := ParseServe([]string{"--build-roots", "/b"}); problem == "" {
+		t.Fatal("a misspelled flag passed")
+	}
+	// a root that is no fit root now (DerivedData wiped) stops no server: the app tool names it (cli/machine tests)
+	if roots := (&Serve{BuildRoots: []string{"relative/build", "/gone"}}).Roots(func(string) string { return t.TempDir() }); roots == nil {
+		t.Fatal("no roots")
+	}
+	// on the box itself there is no app tool: --build-root is refused, not taken and ignored
+	for _, words := range [][]string{{"--build-root", "/b"}, {"--keep", "--build-root=/b"}} {
+		if _, problem := ParseLocal(words); !strings.Contains(problem, "--build-root is for frostline mcp through a context") {
+			t.Fatalf("%v: %q", words, problem)
+		}
+	}
+	if o, problem := ParseLocal([]string{"--keep", "--client-files"}); problem != "" || !o.Keep || !o.ClientFiles {
+		t.Fatalf("%+v %q", o, problem)
+	}
+}
+
+// A root named through a link is written as the folder it leads to, so changing the link later moves no root.
+func TestABuildRootIsWrittenResolved(t *testing.T) {
+	l := newLaptop(t)
+	derived := filepath.Join(l.home, "Library", "DerivedData")
+	if err := os.MkdirAll(derived, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "dd")
+	if err := os.Symlink(derived, link); err != nil {
+		t.Fatal(err)
+	}
+	l.ok(t, "--client", "claude", "--build-root", link)
+	want := append(slices.Clone(wantArgs), "--build-root", derived)
+	if got := server(t, l.get(t, ".claude.json")); !slices.Equal(got.Args, want) {
+		t.Fatalf("args %v, want %v", got.Args, want)
+	}
+}

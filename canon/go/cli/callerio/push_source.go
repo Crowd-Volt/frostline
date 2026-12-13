@@ -148,7 +148,7 @@ func pushSnapshot(ctx context.Context, path string) (*os.File, error) {
 				}
 				return nil
 			}
-			if strings.Count(name, "/")+1 > maxTreeDepth {
+			if strings.Count(name, "/")+1 > MaxTreeDepth {
 				return errInputLimit
 			}
 			switch {

@@ -3,13 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 
 	"frostline/api/mcp"
@@ -17,6 +14,7 @@ import (
 	"frostline/cli/callerio"
 	"frostline/cli/local"
 	"frostline/cli/machine"
+	"frostline/cli/mcpinstall"
 	"frostline/codemode"
 	"frostline/render"
 	"frostline/session"
@@ -28,29 +26,14 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 		return writeFailure(app.stderr, errInternalUsage)
 	}
 	words := tokens[1:]
-	options, problem := parseMCP(words)
+	options, problem := mcpinstall.ParseServe(words)
 	if problem != "" {
 		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage,
-			"through a context, frostline mcp takes --device, --session, --name, --keep and --grace ("+problem+")", "frostline mcp --help", 2)
+			"through a context, frostline mcp takes --device, --session, --name, --keep, --grace and --build-root ("+problem+")", "frostline mcp --help", 2)
 	}
-	args := struct {
-		Grace   *int   `json:"grace,omitempty"`
-		Session string `json:"session,omitempty"`
-		Keep    bool   `json:"keep,omitempty"`
-	}{Session: options.sessionID, Keep: options.keep}
-	if args.Session == "" {
-		args.Session = app.getenv(session.Env)
-	}
-	if options.graceGiven {
-		seconds, err := strconv.Atoi(strings.TrimSpace(options.grace))
-		if err != nil {
-			return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage, "--grace takes seconds", "frostline mcp --help", 2)
-		}
-		args.Grace = &seconds
-	}
-	encoded, err := json.Marshal(args)
-	if err != nil {
-		return writeFailure(app.stderr, err)
+	encoded, problem := options.RemoteArgs(app.getenv(session.Env))
+	if problem != "" {
+		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage, problem, "frostline mcp --help", 2)
 	}
 	surface, err := codemode.Load(nil)
 	if err != nil {
@@ -59,7 +42,7 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }() // ends the pump when the call ends first
 	// The machine tools act on the session's device; what the agent starts with them ends with the session.
-	runner := machine.New(app.executable, app.remoteContext, app.configDir, string(device))
+	runner := machine.New(app.executable, app.remoteContext, app.configDir, string(device), options.Roots(app.getenv))
 	defer func() { runner.End(context.WithoutCancel(ctx)) }()
 	output := &mcp.AgentOutput{W: app.stdout, Observe: runner.Observe}
 	defer output.Flush()

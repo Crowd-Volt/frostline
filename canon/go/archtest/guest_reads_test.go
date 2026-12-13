@@ -194,6 +194,8 @@ func hostReadHelper(file, function string) bool {
 		"cli/mcpinstall/confine.go:write",                                // host: stages the new text beside one of them under that os.Root, O_EXCL
 		"cli/mcpinstall/refresh.go:skillCopies",                          // host: lists the caller's own ~/.claude-NAME agent config folders (a glob, no read)
 		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
+		"cli/machine/app.go:checkBundle",                                 // host: the caller's own .app build inside a build root, walked below an os.Root, no link followed
+		"cli/machine/app.go:missingInside",                               // host: the link names on a build path that does not resolve, to say missing only inside a root
 		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only

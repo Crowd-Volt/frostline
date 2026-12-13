@@ -19,13 +19,14 @@ import (
 	"syscall"
 
 	"frostline/cli/frontdocs"
+	"frostline/cli/machine"
 	"frostline/render"
 	"frostline/schema"
 )
 
 const (
 	// Usage is the usage line of `frostline mcp install`.
-	Usage      = "frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run] [--diff]"
+	Usage      = "frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--build-root DIR]... [--dry-run] [--diff]"
 	serverName = "frostline"
 	configEnv  = "FROSTLINE_CONFIG"
 	hidden     = "(hidden)"
@@ -165,8 +166,11 @@ func usage(message string) error {
 
 type options struct {
 	clients []string
-	dryRun  bool
-	diff    bool // the terminal report also shows each entry's old and new lines
+	// buildRoots are the folders besides the agent's working folder its app tool may add builds from (Xcode's DerivedData, say),
+	// as the person named them here: written into the entry's own arguments, so no tool call or agent can name another
+	buildRoots []string
+	dryRun     bool
+	diff       bool // the terminal report also shows each entry's old and new lines
 }
 
 func parse(args []string) (options, error) {
@@ -187,8 +191,14 @@ func parse(args []string) (options, error) {
 				return o, usage("--client is claude, codex or cursor, not " + fmt.Sprintf("%q", value))
 			}
 			o.clients = append(o.clients, value)
+		case flag == "--build-root" && (inline || i+1 < len(args)):
+			if !inline {
+				i++
+				value = args[i]
+			}
+			o.buildRoots = append(o.buildRoots, value)
 		default:
-			return o, usage("mcp install takes --client, --device, --dry-run and --diff, not " + args[i])
+			return o, usage("mcp install takes --client, --device, --build-root, --dry-run and --diff, not " + args[i])
 		}
 	}
 	return o, nil
@@ -210,10 +220,13 @@ func choose(all []agent, named []string) ([]agent, error) {
 	return chosen, nil
 }
 
-func (m *Machine) entry() *entry {
+func (m *Machine) entry(buildRoots []string) *entry {
 	want := &entry{command: m.Executable, args: []string{"--context", m.Context, "mcp"}}
 	if m.Device != "" {
 		want.args = append(want.args, "--device", m.Device)
+	}
+	for _, root := range buildRoots {
+		want.args = append(want.args, "--build-root", root)
 	}
 	// An agent starts the server with its own environment. Contexts kept anywhere but the default are named in the entry.
 	if m.ContextDir != filepath.Join(m.Getenv("HOME"), ".config", "frostline") {
@@ -252,6 +265,20 @@ func (m *Machine) Install(args []string) error {
 	if !filepath.IsAbs(m.Executable) || !filepath.IsAbs(m.ContextDir) {
 		return &frontdocs.Refusal{Kind: render.ClientPublication, Message: "could not resolve where this frostline and its contexts are", Next: "run frostline by its full path"}
 	}
+	for i, root := range o.buildRoots {
+		absolute, absErr := filepath.Abs(root)
+		if absErr == nil {
+			absErr = machine.CheckBuildRoot(absolute, machine.Home(m.Getenv))
+		}
+		resolved := absolute
+		if absErr == nil {
+			resolved, absErr = filepath.EvalSymlinks(absolute) // written resolved: a link changed later moves no root
+		}
+		if absErr != nil {
+			return usage("--build-root " + root + ": " + absErr.Error())
+		}
+		o.buildRoots[i] = resolved
+	}
 	all, err := agents(m.Getenv)
 	if err != nil {
 		return usage(err.Error())
@@ -274,7 +301,7 @@ func (m *Machine) Install(args []string) error {
 			return refuseSudo(err)
 		}
 	}
-	results, writes, err := plan(chosen, m.entry())
+	results, writes, err := plan(chosen, m.entry(o.buildRoots))
 	if err != nil {
 		return err
 	}
