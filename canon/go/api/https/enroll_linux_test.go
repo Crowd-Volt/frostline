@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,33 @@ func TestEnrollSourceKey(t *testing.T) {
 	}
 	if sourceKey("10.0.0.1:1") == sourceKey("10.0.0.2:1") || sourceKey("[::ffff:10.0.0.1]:1") != sourceKey("10.0.0.1:2") {
 		t.Fatal("v4 keys")
+	}
+}
+
+// Remote peers that fill the source table keep out other remote newcomers, but not a laptop that comes in on loopback (an
+// ssh tunnel): its first try still reaches the Enroller.
+func TestEnrollTableFullOfRemoteSourcesStillAdmitsLoopback(t *testing.T) {
+	e := &fakeEnroller{}
+	h := newHarness(t, &harnessOpts{enroller: e})
+	now := time.Now()
+	h.srv.now = func() time.Time { return now }
+	for i := range enrollTracked {
+		if !h.srv.enrollReserve(netip.AddrFrom4([4]byte{100, 64, byte(i >> 8), byte(i)}), now) {
+			t.Fatalf("remote source %d was refused before the table was full", i)
+		}
+	}
+	if h.srv.enrollReserve(netip.MustParseAddr("100.65.0.1"), now) {
+		t.Fatal("a full table took another remote source")
+	}
+	if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusOK || e.calls != 1 {
+		t.Fatalf("a loopback invitee behind a full table: %d, enroller asked %d times", code, e.calls)
+	}
+}
+
+// Loopback has a place in the table whatever fills it, so it must stay a bounded set: one source per family.
+func TestEnrollLoopbackIsOneSourcePerFamily(t *testing.T) {
+	if enrollSource("127.0.0.7:1") != enrollSource("127.0.0.1:2") || enrollSource("[::1]:1") != netip.IPv6Loopback() ||
+		enrollSource("10.0.0.1:1") != sourceKey("10.0.0.1:1") {
+		t.Fatal("loopback is not one source per family")
 	}
 }

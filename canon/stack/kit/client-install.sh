@@ -21,7 +21,8 @@
 # manifest-signing key; `frostline login` checks the box's signed manifest against it before it redeems the code, and
 # remembers this box as the one this front came from. It carries the digest of the set of builds that core signed (PINSET):
 # the digests fetched below must hash to it before a byte of a binary is downloaded, and the one digest the download is
-# checked against is the one in that set. The code goes to curl through a 0600 config file, never to curl's command line.
+# checked against is the one in that set. The code goes to curl through a 0600 config file and to `frostline login` on its
+# stdin (printf is the shell's own), never onto a command line.
 # The whole body is one function called on the last line: a paste or a download that stops early runs nothing.
 set -eu
 umask 077
@@ -103,7 +104,7 @@ if [ -f "$dest/frostline" ] && head -c 400 "$dest/frostline" 2>/dev/null | grep 
 fi
 mv -f "$new" "$dest/frostline" || { rm -f "$new"; die "cannot write $dest/frostline"; }
 unused=""   # login redeems the code; it says so when it used the invite and still failed
-"$dest/frostline" login "$inv" --set-origin ||
+printf '%s\n' "$inv" | "$dest/frostline" login - --set-origin ||
 	die "installed $dest/frostline, but login failed (the invite is still unused unless the message above says it is used: then ask your admin for a new one; otherwise run the same command again)"
 fl=frostline
 case ":$PATH:" in *":$dest:"*) ;; *) fl=$dest/frostline; case $fl in *' '*) fl="'$fl'" ;; esac ;; esac

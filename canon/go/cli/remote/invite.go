@@ -1,11 +1,13 @@
 package remote
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -18,7 +20,7 @@ import (
 // box's TLS key (the transport pin), CORE is the 64 hex digits of the sha256 of the box core's manifest-signing key (the
 // anchor for updates, REVIEW-1690 B2), SEQ is the sequence number of the core's signed manifest and CODE is the one-time code
 // of the install line (invitecode: 8 Crockford symbols). A person never handles one: the box writes it into the installer it
-// answers GET /i/CODE with, and the installer hands it to `frostline login`. HOST may be an IPv6 literal; only letters,
+// answers GET /i/CODE with, and the installer hands it to `frostline login -` on stdin, so the code is never in argv. HOST may be an IPv6 literal; only letters,
 // digits and . : _ - are taken, so an invite is always safe inside single quotes. An older invite (flinv1 to flinv3) is
 // refused.
 const InvitePrefix = "flinv4:"
@@ -59,6 +61,20 @@ func (i Invite) URL() string { //nolint:gocritic // hugeParam: a value type, use
 // PinString is the pin in the curl spelling a context stores.
 func (i Invite) PinString() string { //nolint:gocritic // hugeParam: a value type, used by value everywhere
 	return "sha256//" + base64.StdEncoding.EncodeToString(i.Pin[:])
+}
+
+// ReadInvite is the invite `frostline login -` takes from in: its first line, at most 1 KiB, so that the code never shows
+// in a process list. ParseInvite then reads it.
+func ReadInvite(in io.Reader) (string, error) {
+	refused := fmt.Errorf("%w: `frostline login -` reads the invite from stdin, one line", ErrContext)
+	if in == nil {
+		return "", refused
+	}
+	line, err := bufio.NewReader(io.LimitReader(in, 1<<10)).ReadString('\n')
+	if text := strings.TrimSpace(line); (err == nil || errors.Is(err, io.EOF)) && strings.HasPrefix(text, "flinv") {
+		return text, nil
+	}
+	return "", refused
 }
 
 // ParseInvite reads an invite. It reads from the right so a host with colons (IPv6) is kept whole.

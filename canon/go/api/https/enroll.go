@@ -60,8 +60,10 @@ const (
 	// send per enrollWindow before /v2/enroll, /i/CODE and the invite downloads stop answering them (one gate for the
 	// three). This limit IS what protects a code: it is 40 bits (invitecode), so the budget matters. One source gets ~720
 	// tries a day; many sources together, through each source's free first try and the enrollTracked table, at most
-	// ~(40+512) per window, ~79k a day per serve: with 8 live codes in 2^40, about 6e-7 a day. Raising any of these
-	// numbers weakens every invite; TestEnrollGateNumbers holds them.
+	// ~(40+512+2) per window, ~80k a day per serve: with 8 live codes in 2^40, about 6e-7 a day. Raising any of these
+	// numbers weakens every invite; TestEnrollGateNumbers holds them. Loopback is two sources at most (enrollSource) and
+	// never waits for a place in the table, so remote peers that fill it cannot keep out invitees who come in through an
+	// ssh tunnel.
 	enrollIPFailures    = 5
 	enrollTotalFailures = 40
 	enrollWindow        = 10 * time.Minute
@@ -73,6 +75,18 @@ type enrollGate struct {
 	byIP  map[netip.Addr][]time.Time
 	total []time.Time
 	busy  int
+}
+
+// enrollSource is the address the gate counts an attempt from: sourceKey, except that every loopback address is one of two
+// sources, 127.0.0.1 and ::1 (the rest of 127/8 would otherwise be ~16M first tries for anyone on the box).
+func enrollSource(remote string) netip.Addr {
+	if ap, err := netip.ParseAddrPort(remote); err == nil && ap.Addr().Unmap().IsLoopback() {
+		if ap.Addr().Unmap().Is4() {
+			return netip.AddrFrom4([4]byte{127, 0, 0, 1})
+		}
+		return netip.IPv6Loopback()
+	}
+	return sourceKey(remote)
 }
 
 func prune(ts []time.Time, now time.Time) []time.Time {
@@ -107,7 +121,8 @@ func (g *enrollGate) blockedLocked(ip netip.Addr, now time.Time) bool {
 }
 
 // enrollReserve checks the limits and counts one attempt for ip in the same critical section, so a burst of parallel
-// requests cannot all pass the check before any is counted (REVIEW-1684b B2). A source the table cannot track is refused.
+// requests cannot all pass the check before any is counted (REVIEW-1684b B2). A remote source the table cannot track is
+// refused; loopback always has a place (enrollSource bounds it to two).
 // enrollRefund gives an attempt back when it was not the caller's failure (a code that redeemed, or the box's own fault).
 func (s *Server) enrollReserve(ip netip.Addr, now time.Time) bool {
 	s.mu.Lock()
@@ -119,7 +134,7 @@ func (s *Server) enrollReserve(ip netip.Addr, now time.Time) bool {
 	if g.byIP == nil {
 		g.byIP = make(map[netip.Addr][]time.Time)
 	}
-	if _, known := g.byIP[ip]; !known && len(g.byIP) >= enrollTracked {
+	if _, known := g.byIP[ip]; !known && !ip.IsLoopback() && len(g.byIP) >= enrollTracked {
 		for k, ts := range g.byIP { // forget one quiet address
 			if len(prune(ts, now)) == 0 {
 				delete(g.byIP, k)
@@ -185,7 +200,7 @@ func (s *Server) enrollRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.enrollSlotDone()
-	ip, now := sourceKey(r.RemoteAddr), s.now()
+	ip, now := enrollSource(r.RemoteAddr), s.now()
 	if !s.enrollReserve(ip, now) {
 		s.noteRefusal(r, "", KindLimit)
 		refuse(w, KindLimit, "too many refused invites; try again later")
@@ -279,7 +294,7 @@ func (s *Server) checkInvite(r *http.Request, code string) (InviteAnchors, Kind,
 		return anchors, KindLimit, "enrollment is busy; try again in a moment"
 	}
 	defer s.enrollSlotDone()
-	ip := sourceKey(r.RemoteAddr)
+	ip := enrollSource(r.RemoteAddr)
 	if !s.enrollReserve(ip, s.now()) {
 		return anchors, KindLimit, "too many refused invites; try again later"
 	}

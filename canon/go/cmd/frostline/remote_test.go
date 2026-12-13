@@ -274,6 +274,34 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	}
 }
 
+// `login -` takes the invite from stdin (the installer's way, so the code is never in argv) and logs in as the argument
+// would; stdin without an invite is refused.
+func TestLoginByInviteOnStdin(t *testing.T) {
+	url, pin := aBoxWith(t, oneInvite{})
+	host, port, _ := net.SplitHostPort(strings.TrimPrefix(url, "https://"))
+	p, err := https.ParsePin(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := "flinv4:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:K7Q29XPM"
+	r := newRig(t, "not an invite\n")
+	if code := r.run(t, "login", "-", "--name", "box"); code == 0 || !strings.Contains(r.stderr.String(), "reads the invite from stdin") {
+		t.Fatalf("stdin without an invite: %d %s %s", code, r.stdout, r.stderr)
+	}
+	r = newRig(t, invite+"\n")
+	if code := r.run(t, "login", "-", "--name", "box"); code != 0 {
+		t.Fatalf("login -: %d %s %s", code, r.stdout, r.stderr)
+	}
+	store, err := remote.OpenStore(r.conf, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if rc, _, rerr := store.Resolve(""); rerr != nil || rc.Name != "box" || rc.Token != loginToken || rc.Pin != pin {
+		t.Fatalf("saved: %+v, %v", rc, rerr)
+	}
+}
+
 // --address says where this machine reaches the box when the invite's own address does not work from here (an ssh tunnel).
 // It moves the connection only: a server with another key is refused before the code is sent, and the invite stays good.
 func TestLoginByInviteAtAnotherAddress(t *testing.T) {

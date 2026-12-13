@@ -19,10 +19,11 @@ var (
 		Body: "Saves the box as a context on this machine, so that frostline commands here run on its devices. " +
 			"An admin makes the invite with frostline team invite NAME.",
 		Usage: []string{
-			"frostline login INVITE [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]",
+			"frostline login INVITE|- [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]",
 			"frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]",
 		},
 		Sections: []argparse.Section{{Title: "Flags", Rows: []argparse.Row{
+			{Label: "-", Text: "read the invite from stdin, so it is not in the process list (the installer does this)"},
 			{Label: "--address HOST:PORT", Text: "where this machine reaches the box, when the invite's address does not work here"},
 			{Label: "--name NAME", Text: "the context's name (default: from the box)"},
 			{Label: "--default-device DEVICE", Text: "the device commands use when they name none"},

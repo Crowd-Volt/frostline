@@ -32,7 +32,7 @@ type remoteCaller interface {
 const contextsRefused = "contexts are for your own account: root never uses them"
 
 const (
-	loginUsage   = "frostline login INVITE [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
+	loginUsage   = "frostline login INVITE|- [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
 	contextUsage = "frostline context ls | use NAME | rm NAME"
 	maxTokenRead = 4097
 )
@@ -162,6 +162,13 @@ func parseLogin(args []string) (loginOptions, string) {
 }
 
 func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
+	if len(args) > 0 && args[0] == "-" { // the installer's: the invite on stdin, never in argv
+		text, err := remote.ReadInvite(app.stdin)
+		if err != nil {
+			return fail(render.ClientUsage, err.Error(), loginUsage)
+		}
+		args = append([]string{text}, args[1:]...)
+	}
 	// every version goes to the invite parser, which tells an older one from a damaged one
 	if len(args) > 0 && strings.HasPrefix(args[0], "flinv") {
 		return app.loginInvite(ctx, args, jsonMode, fail)
@@ -202,14 +209,11 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	}{"login", c.Name, c.URL, current, true}, remote.LoginLine(c, current)), true
 }
 
-// loginInvite is `frostline login flinv4:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE`: the invite carries the box's key pin and a one-time code, so
-// there is no token to paste. --pin, --token-file and a second address are refused (the invite is the whole credential).
-// --address HOST:PORT says where this machine reaches that box when it is not the invite's address (an ssh tunnel, another
-// route). It changes where the front connects and nothing about whom it trusts: only the invite's pinned key is accepted,
-// before the code is sent.
-// --set-origin is the installer's: this front came from this box, so only this box may update it on its own; the sequence
-// number of the manifest the invite's core key verified is remembered, and no older build set is ever accepted from it
-// (REVIEW-1690 B1, S1).
+// loginInvite is `frostline login flinv4:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE` (the installer's `login -` reads it from
+// stdin): it carries the key pin and a one-time code, so --pin and --token-file are refused. --address HOST:PORT moves the
+// connection only (an ssh tunnel): just the invite's pinned key is accepted, before the code is sent. --set-origin is the
+// installer's: only this box may update this front on its own, never to a manifest older than the one the invite's core
+// key verified (REVIEW-1690 B1, S1).
 func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
 	inv, err := remote.ParseInvite(args[0])
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/api/invitecode"
 	"frostline/cli/remote"
 )
 
@@ -149,6 +150,27 @@ func unameShim(t *testing.T, system, machine string) string {
 	return dir
 }
 
+// loginRecorder is a front that writes its arguments to $HOME/login.args and, for login, then what it read on stdin: the
+// installer must hand it `login - --set-origin` with the invite on stdin, never the invite as an argument.
+var loginRecorder = []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n[ \"$1\" != login ] || cat >> \"$HOME/login.args\"\n")
+
+// curlShim is a PATH folder whose curl refuses to run when the invite code is on its command line (in either spelling),
+// except for the install line's own fetch of /i/CODE, which a person pastes; any other curl is the real one.
+func curlShim(t *testing.T, code string) string {
+	t.Helper()
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed")
+	}
+	dir := t.TempDir()
+	body := "#!/bin/sh\ncase \"$*\" in */i/*) ;; *" + code + "* | *" + invitecode.Display(code) + "*)\n" +
+		"\techo \"the invite code is on curl's command line: $*\" >&2; exit 97 ;;\nesac\nexec " + curl + " \"$@\"\n"
+	if err = writeExec(filepath.Join(dir, "curl"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // install runs the install line an admin is given for inv (remote.Invite.InstallLine: curl pinned to the serve's key, piped
 // to shell) as a laptop that uname says is system/machine; it returns the laptop's home and what the line printed. The
 // installer that runs is the one the serve answers GET /i/CODE with, from its kit.
@@ -180,7 +202,8 @@ func installAs(t *testing.T, loginShell, home, shell string, inv *remote.Invite,
 		line += " -s -- " + strings.Join(more, " ")
 	}
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", line) // #nosec G204 -- the test runs the install line
-	cmd.Env = []string{"HOME=" + home, "SHELL=" + loginShell, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
+	cmd.Env = []string{"HOME=" + home, "SHELL=" + loginShell, "PATH=" + unameShim(t, system, machine) + ":" + curlShim(t, inv.Code) + ":" + os.Getenv("PATH"),
+		"TMPDIR=" + home}
 	out, err := cmd.CombinedOutput()
 	return home, string(out), err
 }
@@ -294,7 +317,7 @@ func relayTo(t *testing.T, addr string) string {
 // saves it. The installer takes no arguments (the --address of the old line is gone with it): any is refused, the invite unused.
 func TestInstallThroughATunnel(t *testing.T) {
 	script := installerScript(t)
-	front := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n")
+	front := loginRecorder
 	kit, digest := kitWith(t, front, front, script)
 	r := startRunKit(t, kit, digest)
 	tunnel := netip.MustParseAddrPort(relayTo(t, r.addr.String()))
@@ -305,7 +328,7 @@ func TestInstallThroughATunnel(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	args, rerr := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
-	if rerr != nil || !strings.HasPrefix(string(args), "login\nflinv4:"+tunnel.Addr().String()+":"+strconv.Itoa(int(tunnel.Port()))+":") || !strings.HasSuffix(string(args), "\n--set-origin\n") {
+	if rerr != nil || !strings.HasPrefix(string(args), "login\n-\n--set-origin\nflinv4:"+tunnel.Addr().String()+":"+strconv.Itoa(int(tunnel.Port()))+":") {
 		t.Fatalf("login got %q: %v", args, rerr)
 	}
 	for _, bad := range [][]string{{"--address", tunnel.String()}, {"extra"}} {
@@ -389,7 +412,7 @@ func TestInstallRefused(t *testing.T) {
 // printed or on a command line). A box whose kit file is not its pin installs nothing.
 func TestInstallScript(t *testing.T) {
 	script := installerScript(t)
-	front := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n")
+	front := loginRecorder
 	run := func(t *testing.T, shell, kit string, digest https.Digest) (string, string, error) {
 		t.Helper()
 		r := startRunKit(t, kit, digest)
@@ -435,7 +458,7 @@ func TestInstallScript(t *testing.T) {
 			t.Fatalf("installed %q: %v", got, err)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
-		if !strings.HasPrefix(string(args), "login\nflinv4:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n--set-origin\n") || strings.Contains(out, "flt_") {
+		if !strings.HasPrefix(string(args), "login\n-\n--set-origin\nflinv4:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n") || strings.Contains(out, "flt_") {
 			t.Fatalf("login args %q, output %q", args, out)
 		}
 		if entries, _ := os.ReadDir(home); len(entries) != 2 { // .local and login.args: the work directory is gone
