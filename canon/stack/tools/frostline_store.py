@@ -21,8 +21,9 @@ folder, at the paths the seals and cache keys were made for.
              systemd unit per account (frostline-store@UID.service) makes it at boot, before the account's manager starts.
   detach     the reverse (an account removed from the box).
   check      what is in the store, and whether anything under it is writable by anyone but root.
-  prune      remove the published shared caches that no installed kit admitted and no running device uses (install.sh, around an
-             update; `frostline gc` asks the namespace service for the caller's own).
+  prune      remove the published shared caches that no installed kit admitted and no running device uses, and the published views
+             no installed kit can use (install.sh, around an update; `frostline gc` asks the namespace service for the
+             caller's own).
 
 A kit update runs `build` again (derive makes what the new kit needs; what is unchanged stays) and `publish` for the account.
 Nothing here is ever copied: a copy of a built layer has other inodes and its seal no longer matches (REPORT-tenancy-p0 §9.5).
@@ -1001,16 +1002,21 @@ def manifest_bytes(home: Path) -> bytes | None:
     return data if len(data) <= MANIFEST_MAX else None
 
 
-def installed_kits(prefix: Path, kits: Path) -> set[str]:
-    """The ids (dyld_cache.kit_id) of every kit on this machine that can still launch: the active one, its rollback targets, and
-    every folder of KITS (a retired kit stays there while a process uses it). None of these is a folder an account writes."""
+def kit_homes(prefix: Path, kits: Path) -> list[Path]:
+    """Every kit on this machine that can still launch: the active one, its rollback targets, and every folder of KITS (a retired
+    kit stays there while a process uses it). None of these is a folder an account writes."""
     homes = [kit_dir(), prefix, Path(f"{prefix}.prev")]
     try:
         homes += list(kits.iterdir())
     except OSError:
         pass  # an unversioned install
+    return homes
+
+
+def installed_kits(prefix: Path, kits: Path) -> set[str]:
+    """The ids (dyld_cache.kit_id) of every kit in kit_homes."""
     ids = set()
-    for home in homes:
+    for home in kit_homes(prefix, kits):
         manifest = manifest_bytes(home)
         if manifest is not None:
             ids.add("manifest:" + hashlib.sha256(manifest).hexdigest())
@@ -1184,6 +1190,120 @@ def prune_account(
                 os.close(fd)
 
 
+USE_MOUNT = re.compile(r"/views/([0-9a-f]{64})/runtime-resources(?:/|$)")
+VIEW_SOURCE = "frostline/runtime/ui-runtime-inputs/resource_view.py"  # a kit's launches key their views by its digest
+
+
+def read_bounded(dfd: int, name: str, limit: int = 1 << 20) -> bytes | None:
+    """A regular file below dfd (no link followed at its name), or None: a pipe or a device cannot block or fill memory."""
+    try:
+        fd = os.open(name, FILEFLAGS, dir_fd=dfd)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(limit + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    except OSError:
+        data = b""
+    finally:
+        os.close(fd)
+    return data if 0 < len(data) <= limit else None
+
+
+def kit_view_sources(prefix: Path, kits: Path) -> set[str]:
+    """The view_source digest (runtime view_cache.key) of every kit on this machine that can still launch: a view keyed by another
+    one is never reused, since no installed kit computes its key."""
+    out = set()
+    for home in kit_homes(prefix, kits):
+        try:
+            hfd = os.open(home, DIRFLAGS)
+        except OSError:
+            continue
+        try:
+            data = read_bounded(hfd, VIEW_SOURCE)
+        finally:
+            os.close(hfd)
+        if data is not None:
+            out.add(hashlib.sha256(data).hexdigest())
+    return out
+
+
+def prune_views(
+    store: Path, uid: int, state: Path, sources: set[str], stagefd: int, dry_run: bool
+) -> dict[str, object] | None:
+    """One account's published resource views that no installed kit can use (`sources`: kit_view_sources, against the key in the
+    view's donor.json: its record.json is tens of MB) and no launch mounts.
+    They are root's, mounted read-only into the account's namespace, so its own views gc cannot remove them. Every view of a
+    runtime shares one generation (the runtime manifest), so frostline_views.plan's kit rule never told them apart. The caller
+    holds the store's lock. None: it has none."""
+    try:
+        dfd = open_chain(own_dir(store, uid) / "protected/views", OWNER[0])
+    except Unsafe:
+        return None
+    kfd = -1
+    removed: list[str] = []
+    kept: dict[str, str] = {}
+    trees: list[list[os.stat_result]] = []
+    try:
+        names = sorted(n for n in os.listdir(dfd) if HEX64.fullmatch(n))
+        if not names:
+            return None
+        report: dict[str, object] = {"uid": uid, "removed": removed, "kept": kept}
+        try:
+            kfd = open_chain(
+                state / "protected/views", uid
+            )  # the account's mount points: removing one detaches the mount
+        except Unsafe as error:
+            kept.update(dict.fromkeys(names, f"the account's state: {error}"))
+            return dict(report, bytes=0)
+        # a launch's own mount of a view (a device, a stable simulator root); the publish mount of the key itself is no use
+        used = {
+            m.group(1)
+            for _, root, _ in namespace_mounts(uid)
+            if (m := USE_MOUNT.search(root))
+        }
+        for name in names:
+            try:
+                source = json.loads(read_bounded(dfd, f"{name}/donor.json") or b"null")[
+                    "key"
+                ]["view_source"]
+            except (ValueError, TypeError, KeyError):
+                source = None
+            if not sources or source is None:
+                kept[name] = (
+                    "no installed kit was found"
+                    if not sources
+                    else "its donor.json is unreadable"
+                )
+            elif source in sources:
+                kept[name] = "an installed kit uses it"
+            elif name in used:
+                kept[name] = "mounted by a launch"
+            if name in kept:
+                continue
+            stage = f"prune.{uid}.view.{name}"
+            try:
+                files = tree_files(dfd, name)
+                if not dry_run:
+                    os.rename(name, stage, src_dir_fd=dfd, dst_dir_fd=stagefd)
+                    with contextlib.suppress(OSError):
+                        os.rmdir(name, dir_fd=kfd)
+                    if not remove_tree(stagefd, stage):
+                        kept[name] = (
+                            "could not be removed (left in the store's staging folder)"
+                        )
+                        continue
+                removed.append(name)
+                trees.append(files)
+            except OSError as error:
+                kept[name] = f"{type(error).__name__}: {error}"
+        return dict(report, bytes=freed_bytes(trees))
+    finally:
+        for fd in (kfd, dfd):
+            if fd >= 0:
+                os.close(fd)
+
+
 def account_home_state(uid: int) -> Path | None:
     """Where the account's state is: what its namespace was made for, else the default place under its home."""
     import frostline_nsd
@@ -1205,7 +1325,8 @@ def prune_published(
     kits: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, object]:
-    """Every account's published dyld caches (or `only` one's) that no installed kit and no running device uses."""
+    """Every account's published dyld caches (or `only` one's) that no installed kit and no running device uses, and its published
+    views that no installed kit can use and no launch mounts (`views` in its report; count and gb are both together)."""
     top = Path(f"{store}.a")
     accounts: list[dict[str, object]] = []
     if top.is_dir():
@@ -1229,26 +1350,36 @@ def prune_published(
                     if state is None:
                         continue  # an account that is gone: its folder is the administrator's to delete
                     report = prune_account(
-                        store,
-                        uid,
-                        state,
-                        installed_kits(*layout),
-                        stagefd,
-                        dry_run,
+                        store, uid, state, installed_kits(*layout), stagefd, dry_run
                     )
+                    views = prune_views(
+                        store, uid, state, kit_view_sources(*layout), stagefd, dry_run
+                    )
+                    if views:
+                        report = dict(
+                            report
+                            or {"uid": uid, "removed": [], "kept": {}, "bytes": 0},
+                            views=views,
+                        )
                     if report:
                         accounts.append(report)
-                        if report["removed"] and not dry_run:
+                        if (
+                            report["removed"] or (views or {}).get("removed")
+                        ) and not dry_run:
                             refresh_namespace(uid)
             finally:
                 os.close(stagefd)
         finally:
             os.close(lock)
+    parts = [
+        *accounts,
+        *(cast("dict[str, object]", a["views"]) for a in accounts if "views" in a),
+    ]
     return {
         "ok": True,
         "dry_run": dry_run,
-        "count": sum(len(cast("list[str]", a["removed"])) for a in accounts),
-        "gb": round(sum(int(str(a["bytes"])) for a in accounts) / 1e9, 2),
+        "count": sum(len(cast("list[str]", b["removed"])) for b in parts),
+        "gb": round(sum(int(str(b["bytes"])) for b in parts) / 1e9, 2),
         "accounts": accounts,
     }
 

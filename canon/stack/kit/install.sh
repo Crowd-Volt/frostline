@@ -969,8 +969,9 @@ prune_retired_kits() {   # prune_retired_kits KEEP_PREV [KEEP_ID]: removes the r
   done < <(printf '%s\n' "$answer" | python3 -I -c "$KIT_SWITCH_PY" held)
 }
 
-# A kit change leaves the replaced kit's published shared cache (about 3 GB) in the store. What no installed kit and no running device
-# uses is removed (frostline_store.py prune) by the INCOMING kit's tool: the installed one may predate it. Never fails the install.
+# A kit change leaves the replaced kit's published shared cache (about 3 GB) and resource views in the store. What no installed kit and
+# no running device uses is removed (frostline_store.py prune) by the INCOMING kit's tool: the installed one may predate it. Never
+# fails the install.
 prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR   (STATE, PREFIX, KITS, ACCOUNT from the installer)
   local t="" tool="$1/stack/tools/frostline_store.py" answer store
   store=$(cat -- /etc/frostline/store 2>/dev/null) || store=/var/lib/frostline-store

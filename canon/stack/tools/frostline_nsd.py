@@ -1943,7 +1943,7 @@ def op_refresh(
 def op_store_prune(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
 ) -> Reply:
-    """The account's published shared caches that no installed kit and no running device uses (frostline_store.prune_published):
+    """The account's published shared caches and views that nothing uses (frostline_store.prune_published):
     listed, and removed only with `dry_run: false`. Root's files, so the account asks; root names the uid."""
     uid = peer.uid
     if peer.uid == 0:

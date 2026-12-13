@@ -513,6 +513,130 @@ class Prune(unittest.TestCase):
         )
 
 
+class PruneViews(unittest.TestCase):
+    """the published resource views of kits that are gone: root's, so the account's own views gc never removed them"""
+
+    def setUp(self) -> None:
+        self.d = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.uid = os.getuid()
+        self.store = self.d / "store"
+        self.own = self.d / f"store.a/{self.uid}/protected/views"
+        self.stage = self.d / "store.a/.stage"
+        self.state = self.d / "state"
+        self.points = self.state / "protected/views"
+        for folder in (self.own, self.stage, self.points):
+            folder.mkdir(parents=True)
+        self.kits = self.d / "frostline-kits"
+        self.source = {}
+        for kit in ("new", "prev"):  # the two installed kits; "gone" was replaced
+            view_source = self.kits / kit / S.VIEW_SOURCE
+            view_source.parent.mkdir(parents=True)
+            view_source.write_text(f"resource view of {kit}\n")
+        for kit in ("new", "prev", "gone"):
+            self.source[kit] = hashlib.sha256(
+                f"resource view of {kit}\n".encode()
+            ).hexdigest()
+        self.key = {}
+        for kit in ("new", "prev", "gone", "gone2"):
+            self.key[kit] = hashlib.sha256(kit.encode()).hexdigest()
+            view = self.own / self.key[kit]
+            (view / "runtime-resources").mkdir(parents=True)
+            (view / "runtime-resources/file").write_bytes(b"x" * 8192)
+            source = self.source.get(kit, self.source["gone"])
+            (view / "donor.json").write_text(
+                json.dumps({"key": {"view_source": source}})
+            )
+            (self.points / self.key[kit]).mkdir()
+        self.mounts: list[tuple[str, str, str]] = []
+        for patch in (
+            mock.patch.object(S, "OWNER", (self.uid, os.getgid())),
+            mock.patch.object(S, "namespace_mounts", lambda uid: self.mounts),
+            mock.patch.object(S, "kit_dir", lambda: self.d / "nowhere/stack"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def prune(self, dry_run: bool = False) -> dict[str, Any]:
+        fd = os.open(self.stage, S.DIRFLAGS)
+        try:
+            sources = S.kit_view_sources(self.d / "frostline", self.kits)
+            out = S.prune_views(self.store, self.uid, self.state, sources, fd, dry_run)
+            assert out is not None
+            return out
+        finally:
+            os.close(fd)
+
+    def keys(self, *kits: str) -> list[str]:
+        return sorted(self.key[kit] for kit in kits)
+
+    def test_the_installed_kits_views_stay_the_rest_go_with_their_mount_points(
+        self,
+    ) -> None:
+        out = self.prune()
+        self.assertEqual(out["removed"], self.keys("gone", "gone2"))
+        self.assertEqual(
+            sorted(p.name for p in self.own.iterdir()), self.keys("new", "prev")
+        )
+        self.assertEqual(
+            sorted(p.name for p in self.points.iterdir()), self.keys("new", "prev")
+        )
+        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertEqual(out["kept"][self.key["prev"]], "an installed kit uses it")
+        self.assertGreater(out["bytes"], 0)
+
+    def test_a_view_a_launch_mounted_stays_but_the_publish_mount_keeps_nothing(
+        self,
+    ) -> None:
+        own = str(self.own)
+        self.mounts = [
+            (
+                "/var/lib/frostline/sr-12345678/p/runtime-resources",
+                f"{own}/{self.key['gone']}/runtime-resources",
+                "8:1",
+            ),
+            (
+                f"/var/lib/frostline/protected/views/{self.key['gone2']}",
+                f"{own}/{self.key['gone2']}",
+                "8:1",
+            ),
+        ]
+        out = self.prune()
+        self.assertEqual(out["removed"], [self.key["gone2"]])
+        self.assertEqual(out["kept"][self.key["gone"]], "mounted by a launch")
+
+    def test_a_dry_run_lists_and_changes_nothing(self) -> None:
+        self.assertEqual(
+            self.prune(dry_run=True)["removed"], self.keys("gone", "gone2")
+        )
+        self.assertEqual(len(list(self.own.iterdir())), 4)
+
+    def test_no_installed_kit_or_no_key_keeps_the_view(self) -> None:
+        (self.own / self.key["gone"] / "donor.json").unlink()
+        (self.own / self.key["gone"] / "donor.json").symlink_to(
+            self.own / self.key["gone2"] / "donor.json"
+        )
+        self.assertEqual(self.prune(dry_run=True)["removed"], [self.key["gone2"]])
+        shutil.rmtree(self.kits)
+        out = self.prune()
+        self.assertEqual((out["removed"], len(list(self.own.iterdir()))), ([], 4))
+
+    def test_the_whole_prune_counts_views_with_the_caches(self) -> None:
+        out = S.prune_published(
+            self.store,
+            only=self.uid,
+            states={self.uid: self.state},
+            prefix=str(self.d / "frostline"),
+            kits=str(self.kits),
+            dry_run=True,
+        )
+        self.assertEqual(out["count"], 2)
+        self.assertEqual(
+            out["accounts"][0]["views"]["removed"], self.keys("gone", "gone2")
+        )
+        self.assertEqual(out["accounts"][0]["removed"], [])
+
+
 class LinkedKeys(unittest.TestCase):
     """A shared cache carried forward (dyld_cache.carry) is hard links to its donor's files. The update refused the donor
     ("libsystem_kernel.dylib: not one plain file of this tree (links: 2)"), removed it and failed the install."""
