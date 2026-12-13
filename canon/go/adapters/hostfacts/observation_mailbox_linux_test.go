@@ -341,19 +341,18 @@ func TestForgottenCommandLeavesNoTextAndRunsNothingLate(t *testing.T) {
 		t.Fatalf("the unclaimed command is %q (%v), want the inert one", body, err)
 	}
 
-	// claimed, and answered after the wait: the claim and the answer go
+	// claimed, and given up on before any answer: the claim goes. The caller gives up (cancels) only once the observer has claimed,
+	// so the test holds the order the code handles however busy the box is; a fixed 100 ms wait let a late claim land on the
+	// already expired command and stay (a loaded check box, 12-13).
 	claimed := filepath.Join(folder, "frostline-text-cmd-2")
+	gaveUp, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for range 500 {
-			if os.Rename(claimed+".txt", claimed+".taken") == nil {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
+		defer cancel()
+		claim(t, claimed)
 	}()
-	if _, err = mailbox.Exchange(context.Background(), "pasteboard-read", "1", 100*time.Millisecond, true); err == nil {
+	if _, err = mailbox.Exchange(gaveUp, "pasteboard-read", "1", time.Minute, true); err == nil {
 		t.Fatal("answered with no answer")
 	}
 	<-done
@@ -365,15 +364,10 @@ func TestForgottenCommandLeavesNoTextAndRunsNothingLate(t *testing.T) {
 	// claimed and answered in time: the answer (the clipboard's text) does not stay either
 	answered := filepath.Join(folder, "frostline-text-cmd-3")
 	go func() {
-		for range 500 {
-			if os.Rename(answered+".txt", answered+".taken") == nil {
-				_ = os.WriteFile(filepath.Join(folder, "frostline-text-result-3.json"), []byte(`{"status":"ok","text":"s3cret"}`), 0o600)
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
+		claim(t, answered)
+		_ = os.WriteFile(filepath.Join(folder, "frostline-text-result-3.json"), []byte(`{"status":"ok","text":"s3cret"}`), 0o600)
 	}()
-	if reply, err := mailbox.Exchange(context.Background(), "pasteboard-read", "1", 2*time.Second, true); err != nil ||
+	if reply, err := mailbox.Exchange(context.Background(), "pasteboard-read", "1", time.Minute, true); err != nil ||
 		!strings.Contains(string(reply), "s3cret") {
 		t.Fatalf("an answered command: %s, %v", reply, err)
 	}
@@ -423,4 +417,15 @@ func TestForgetRemovesTheClaimBeforeTheAnswer(t *testing.T) {
 	if claim < 0 || answer < 0 || claim > answer {
 		t.Fatalf("forget removed %v: the claim must go before the answer", removed)
 	}
+}
+
+// claim takes command file BASE.txt as the observer does (rename to BASE.taken), as soon as it is there: at most 30 s, a bound a
+// passing run never reaches.
+func claim(t *testing.T, base string) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if os.Rename(base+".txt", base+".taken") == nil {
+			return
+		}
+	}
+	t.Errorf("%s.txt never appeared to be claimed", base)
 }

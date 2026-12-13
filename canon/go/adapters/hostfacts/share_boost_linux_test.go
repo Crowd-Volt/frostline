@@ -172,7 +172,7 @@ func newBoostFixture(t *testing.T) *boostFixture {
 		t.Fatal(err)
 	}
 	f.notes = filepath.Join(t.TempDir(), "share-boost")
-	f.boost = &ShareBoost{book: f.book, uid: f.uid, lease: f.leases.lease, roots: f.roots, limit: 3 * time.Second, tick: 10 * time.Millisecond,
+	f.boost = &ShareBoost{book: f.book, uid: f.uid, lease: f.leases.lease, roots: f.roots, limit: 2 * time.Minute, tick: 10 * time.Millisecond, // the cap is TestShareBoostEndsAtItsCap's own; here it must never race the test
 		done: func(o BoostOutcome) { f.ended <- o }, notes: f.notes}
 	return f
 }
@@ -182,7 +182,7 @@ func (f *boostFixture) outcome(t *testing.T) BoostOutcome {
 	select {
 	case o := <-f.ended:
 		return o
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the boost did not end")
 	}
 	return BoostOutcome{}
@@ -197,10 +197,11 @@ func (f *boostFixture) weightNow(t *testing.T) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// until waits for cond, for at most 5 s.
+// until waits for cond, for at most 30 s: a bound for a state the boost reaches at once, never a time the test measures (a loaded
+// check box took over 5 s, while the old 3 s cap ended the boost first).
 func until(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !cond(); {
+	for deadline := time.Now().Add(30 * time.Second); !cond(); {
 		if time.Now().After(deadline) {
 			t.Fatalf("never: %s", what)
 		}
