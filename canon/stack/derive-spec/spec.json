@@ -7,16 +7,17 @@
   "additions-xct/files/receipt.json",
   "additions-xct/layout.json",
   "additions/files/receipt.json",
-  "additions/layout.json"
+  "additions/layout.json",
+  "runtime/receipt.template.json"
  ],
  "files": {
-  "additions-car/files/receipt.json": "460cad95655aac230fccb147aa58c408a1a6a83b24ad50ef4a005bdb8f8e4dc3",
+  "additions-car/files/receipt.json": "b35039013f0cd531b9bf95ebde7e4ef1cde73bcd03d1b85eb2712597eeb339a7",
   "additions-car/layout.json": "c36026fc493346cfb616adc71cb9ab2dfceec69b3a04b35637d1cb152816eeba",
-  "additions-glass/files/receipt.json": "76b8a8d8cc7876e297a0700b98b13f1eec1b7ea68b765992582d63cc6aebbffa",
+  "additions-glass/files/receipt.json": "80e420ec888f2e5ec20feb59dd4ebfdd069a196217e25657ba524b559fa4ae52",
   "additions-glass/layout.json": "00c514248264373cecc7dda5a5c3c2b7490cc525896055d7e558b5b64cbbbf58",
-  "additions-xct/files/receipt.json": "c77af8d44690a9add71053f4114808f950b0f2f7ea1fc289b1f5d571b50f8ef4",
+  "additions-xct/files/receipt.json": "527dcc798d2d1b185ea20c145c645fbec9ef907ca0a54dea740807374f2c7ce2",
   "additions-xct/layout.json": "1ec8aa72b2c58499c5eebb7b16c1749dd2ecb2d39c2e7ae233e9707e8fb61aee",
-  "additions/files/receipt.json": "8eaade6bd99a943bf1c2edff2ddd5f24c881456976b2b15555a819cc8b3c38ea",
+  "additions/files/receipt.json": "bfb2c4675d358c1123d519f5517919127b440ae1941d223b76cafb049555fed3",
   "additions/layout.json": "9452a27bfa72344fe00ab9bc2aa393b7aca1b1273da4ece24ae02cc73b64ad8d",
   "coreglyphs/files/receipt.json": "ec54b153abcb88f853559b28d716d829b255044bcdef9d9aee2e64c752dd00c0",
   "coreglyphs/layout.json": "6d5717ee8c76f9275a03080ef76bb16c0453a9503c3d6059c25f4c5df63cdaae",
@@ -35,7 +36,7 @@
   "runtime-transfer/manifest.jsonl": "9885ef4ae92aee24e52b01cb9accc628c67ee8b942243f1570ef977b2c5d93e1",
   "runtime-transfer/receipt.json": "1aeb7459ee6744d12393c9a0c04d9361c0091324e4f29130ce0ada174931c7c9",
   "runtime/layout.json": "c5bf8a2c706ae69a75ca40e123c682cdf725ee7cab39c5aaee5a7462a6e89ca7",
-  "runtime/receipt.template.json": "68aee93df2d73e59e6697e798b5dca3daececadf837d796305b68e8d834e8ff8",
+  "runtime/receipt.template.json": "59a15caacc2dbba3bbe1f9e7efb3b489c367ddc91679ad3993fe24fe28462ecf",
   "textinputui/files/receipt.json": "85c214c6035d097690d95b5d38ee2472a20c09ba29ab6024f656cbe39961b766",
   "textinputui/layout.json": "76ddcdf5aaec1c8d7d81fe02251bd49ac1a378e0a3968ba1446a658541f618ef"
  },

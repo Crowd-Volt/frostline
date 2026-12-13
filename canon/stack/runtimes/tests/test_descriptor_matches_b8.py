@@ -52,7 +52,7 @@ ROW_24B8117 = {    # draft #1232 (lab 3 v190) frostline_setup.py BUILDS['ios-27.
 B8_FULL_MANIFEST = '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
 B8_FULL_RECEIPT = 'a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231'
 B8_TRAMPOLINES = ('a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92', 68256)
-B8_TRAMPOLINES_RECEIPT = '094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b'
+B8_TRAMPOLINES_RECEIPT = 'b91e067fa43cf491c3b13a2524e0675d7a3fb52d4820a910bc7db065e4cbee4d'
 PINS_24B8117 = {   # draft #1220 (lab 3 v189) additions.RUNTIME_PINS['24B8117']
     'runtime_version': '27.2', 'source_full_receipt_sha256': None,
     'source_full_manifest_sha256': '5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee',

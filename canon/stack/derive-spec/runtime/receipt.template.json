@@ -4,8 +4,8 @@
  "base": {
   "manifest_sha256": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",
   "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",
-  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
-  "tree": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z/simruntime"
+  "transfer": "arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+  "tree": "arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z/simruntime"
  },
  "base_core_unchanged": {
   "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim": "@L725896@",
@@ -21,8 +21,8 @@
  "delta": {
   "manifest_sha256": "1a88d465df0c5e87bdf001c638b2015a7811c8130c2243939fd14e83f0bf9e0a",
   "receipt_sha256": "a23169f88c23615bfecfa6768049b72effcc23b4557b7b6c13db6478df74d40c",
-  "transfer": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/input/delta",
-  "tree": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/delta-extracted/simruntime"
+  "transfer": "runtime-memory-20261031T033747Z-cda818/input/delta",
+  "tree": "runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/delta-extracted/simruntime"
  },
  "execution": "none: copies, hashes, static metadata only",
  "file_bytes": 2755563414,
@@ -35,7 +35,7 @@
  "plan_sha256": "189b34d4ba50f24f2361f887fc70887bf12ba1f665b7d62c913d11df6feef84b",
  "qualification": "NEW diagnostic input root; no prior runtime qualification or execution is asserted.",
  "resources": "Framework Info.plists only; runtime-open/font/assets/dlopen coverage unmeasured.",
- "runtime_root": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined/simruntime/Contents/Resources/RuntimeRoot",
+ "runtime_root": "runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined/simruntime/Contents/Resources/RuntimeRoot",
  "schema": 1,
  "shared_base_file_inodes": 0,
  "source": {
@@ -149,7 +149,7 @@
    "runtime/ui-runtime-inputs/inputs.py": "ac5d940e671bffc48cb9e3317ea2fc0739ddc6b2743e7e44a2104dfb8ee27fe9"
   }
  },
- "tree": "/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined/simruntime",
+ "tree": "runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined/simruntime",
  "verification_files_sha256": {
   "base": "37f6665692185f503dd71c385405f2adfe09ec1cd58a9ae0de37c039b5938ab5",
   "combined": "fdeed3e91899e5ae82b0847912aa1c7eada64a221393b5230421f7b27c889271",

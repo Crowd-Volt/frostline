@@ -17,5 +17,5 @@
   },
   "source": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/usr/lib/libobjc-trampolines.dylib",
   "source_file_unchanged": true,
-  "reason": "Actual UIKit and Demoapp dlopen failure after UIView construction; this is a genuine runtime image, never a replacement implementation."
+  "reason": "Actual UIKit dlopen failure after UIView construction; this is a genuine runtime image, never a replacement implementation."
 }

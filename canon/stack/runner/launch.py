@@ -1250,7 +1250,7 @@ def main():
     assert sha(Path(additions_dir) / 'receipt.json') == additions_sha, 'canon3 additions receipt differs'
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         old_dir = '/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/input/addons/trampolines'
-        old_receipt = '094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b'
+        old_receipt = 'b91e067fa43cf491c3b13a2524e0675d7a3fb52d4820a910bc7db065e4cbee4d'
         swap = (" i=app.index('--runtime-additions');assert app[i+1]=='" + old_dir + "' and "
                 "app[i+2]=='--runtime-additions-receipt' and app[i+3]=='" + old_receipt + "'\n"
                 " app[i+1]='" + additions_dir + "';app[i+3]='" + additions_sha + "'\n")

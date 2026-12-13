@@ -311,7 +311,7 @@
   },
   "addition": {
     "directory": "/run/user/1000/ios-linux-lab-1000/ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca",
-    "receipt_sha256": "094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b",
+    "receipt_sha256": "b91e067fa43cf491c3b13a2524e0675d7a3fb52d4820a910bc7db065e4cbee4d",
     "file": "/run/user/1000/ios-linux-lab-1000/ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca/libobjc-trampolines.dylib",
     "sha256": "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92",
     "bytes": 68256,

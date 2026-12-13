@@ -46,7 +46,7 @@ def main():
   command('link',[ld,'-arch','arm64','-platform_version','ios-simulator','15.1','26.5','-syslibroot',sdk,'-undefined','error','-twolevel_namespace',r/'display.c.o',r/'linux_child.c.o',r/'xpc_sync.c.o',r/'workloop_sync.c.o',r/'probe.m.o','-o',r/'probe','-lSystem','-lobjc','-framework','Foundation','-framework','UIKit','-framework','CoreGraphics'])
   rec['native']=h.describe_fixture(str(r/'probe'));h.require_runnable(rec['native'])
   prefix,files=h.make_prefix(str(r),build,str(r/'probe'));(Path(prefix)/'frames').mkdir();(Path(prefix)/'shared-resources').mkdir();(Path(prefix)/'Users/runner').mkdir(parents=True)
-  add=load('addition',HERE.parent/'ui-runtime-inputs/additions.py');rec['addition']=add.install(w/'ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca','094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b',prefix,files)
+  add=load('addition',HERE.parent/'ui-runtime-inputs/additions.py');rec['addition']=add.install(w/'ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca','b91e067fa43cf491c3b13a2524e0675d7a3fb52d4820a910bc7db065e4cbee4d',prefix,files)
   env=h.base_env(prefix,runtime,{h.PROFILE_VARIABLE:'experimental-darwin23',h.EMULATION_VARIABLE:h.EMULATION});env.update(SIMULATOR_ROOT=env['DYLD_ROOT_PATH'],SIMULATOR_SHARED_RESOURCES_DIRECTORY='/shared-resources',XPC_SIMULATOR_LAUNCHD_NAME='com.rowan.ios-linux.display.bootstrap',XPC_SERVICE_NAME='com.rowan.ios-linux.display.probe',TMPDIR=str(w/'tmp'),HOME='/Users/runner')
   if args.trace_machports:env['DARLING_TRACE_MACHPORT']='1'
   argv=limits+[build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',env['__mldr_sockpath'],prefix]
