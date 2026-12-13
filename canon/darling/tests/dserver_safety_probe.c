@@ -13,6 +13,9 @@
  *   exec_checkin     an exec whose pipe hang-up is handled AFTER the new image's main thread checked in (the server drains
  *                    queued messages first): the new image's first extra thread must still get its check-in answered. Without
  *                    the fix that thread takes the exec branch of the check-in and is marked dead, so it never gets a reply.
+ *   exec_unreadable  an exec listener the server cannot read (D356): checkout passes a pipe's WRITE end, then both ends close here, so
+ *                    the server's copy reports an error and its read fails. Once with executing_macho false, once true: the exec
+ *                    counts as failed, and the server answers a fresh check-in after each.
  * Usage: dserver_safety_probe SCENARIO PREFIX */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -288,6 +291,28 @@ int main(int argc, char** argv)
         if (co != 0 || main_checkin != 0) { printf("VERDICT exec_checkin INCONCLUSIVE (the exec could not be staged: checkout=%s main_checkin=%s)\n", word(co), word(main_checkin)); return 0; }
         if (g_second_thread_checkin != 0) { printf("VERDICT exec_checkin FAIL (the new image's second thread got no answer to its check-in)\n"); return 1; }
         printf("VERDICT exec_checkin PASS\n");
+        return 0;
+    }
+    if (strcmp(scenario, "exec_unreadable") == 0) {
+        for (int macho = 0; macho <= 1; macho++) {
+            int p[2];
+            if (pipe2(p, O_CLOEXEC) != 0) { perror("pipe2"); return 2; }
+            dserver_rpc_call_checkout_t k;
+            memset(&k, 0, sizeof k);
+            hdr(&k.header, dserver_callnum_checkout);
+            k.body.exec_listener_pipe = 0;
+            k.body.executing_macho = macho;
+            char reply[64];
+            int co = call_fd(s, &k, sizeof k, reply, sizeof reply, p[1]);
+            close(p[1]);
+            close(p[0]);   /* no reader is left: the server's copy of the write end reports an error */
+            usleep(500000);
+            int a = alive();
+            printf("ROW macho=%d checkout=%s alive_after=%s\n", macho, word(co), word(a));
+            if (co != 0) { printf("VERDICT exec_unreadable INCONCLUSIVE (checkout=%s)\n", word(co)); return 0; }
+            if (a != 0) { printf("VERDICT exec_unreadable FAIL (the server does not answer after an exec listener it cannot read)\n"); return 1; }
+        }
+        printf("VERDICT exec_unreadable PASS\n");
         return 0;
     }
     fprintf(stderr, "unknown scenario %s\n", scenario);

@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 15:59:26 +0000
+Subject: [PATCH] fix(darlingserver): a server loop callback that fails is
+ logged, and an unreadable exec listener is a failed exec (D356)
+
+The exec listener's callback treats a descriptor it cannot read as a
+failed exec (the old image goes on) with one bounded log line. A
+listener descriptor epoll refuses is a failed checkout: the recorded
+exec is undone and the client gets the error. The server loop catches
+what any monitor callback throws, logs it and goes on, as D183 does for
+calls; DARLINGSERVER_STRICT=1 rethrows. removeMonitor releases its lock
+before it throws.
+---
+ src/external/darlingserver/src/call.cpp   | 23 +++++++++++++++++--
+ src/external/darlingserver/src/server.cpp | 28 +++++++++++++++++++++--
+ 2 files changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 286afeb..4bd14d8 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -614,6 +614,9 @@ void DarlingServer::Call::Checkout::processCall() {
+ 						}
+ 
+ 						std::weak_ptr<Process> weakProcess = process;
++						// Darling D356: a descriptor epoll refuses (a regular file, an O_PATH descriptor) is a failed checkout: the
++						// exec recorded above is undone and the client gets the error
++						try {
+ 						Server::sharedInstance().addMonitor(std::make_shared<Monitor>(fd, Monitor::Event::HangUp, false, true, [fd, weakProcess, replacingWithDarlingProcess](std::shared_ptr<Monitor> monitor, Monitor::Event events) {
+ 							Server::sharedInstance().removeMonitor(monitor);
+ 
+@@ -628,8 +631,18 @@ void DarlingServer::Call::Checkout::processCall() {
+ 							int result = read(fd->fd(), &tmp, sizeof(tmp));
+ 
+ 							if (result < 0) {
+-								// we shouldn't even get EAGAIN
+-								throw std::system_error(errno, std::generic_category(), "Failed to read from exec listener pipe");
++								// Darling D356: the descriptor is the client's; one that cannot be read (not a pipe's read end)
++								// tells nothing about the exec, so it counts as a failed one: the old image goes on. One bounded
++								// line; nothing leaves this callback.
++								static unsigned d356n;
++								unsigned n = ++d356n;
++								if (n <= 8 || !(n & (n - 1))) {
++									dprintf(2, "darlingserver: d356-exec-listener-unreadable errno=%d n=%u\n", errno, n);
++								}
++								if (replacingWithDarlingProcess) {
++									process->noteExecFailed();
++								}
++								return;
+ 							}
+ 
+ 							if (result == 0) {
+@@ -648,6 +661,12 @@ void DarlingServer::Call::Checkout::processCall() {
+ 								}
+ 							}
+ 						}));
++						} catch (const std::system_error& e) {
++							if (replacingWithDarlingProcess) {
++								process->noteExecFailed();
++							}
++							code = -(e.code().value() ? e.code().value() : EBADF);
++						}
+ 					}
+ 				}
+ 			} else {
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index d40f441..c56d9df 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -1089,7 +1089,26 @@ void DarlingServer::Server::start() {
+ 					continue;
+ 				}
+ 
+-				aliveMonitor->_callback(aliveMonitor, static_cast<Monitor::Event>(event->events & (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP | EPOLLRDHUP)));
++				// Darling D356: as D183 for calls: a callback that throws (its descriptor or message came from a client) is
++				// logged and the loop goes on; uncaught, it ended darlingserver and every process of the device.
++				// DARLINGSERVER_STRICT=1 rethrows (debugging).
++				try {
++					aliveMonitor->_callback(aliveMonitor, static_cast<Monitor::Event>(event->events & (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP | EPOLLRDHUP)));
++				} catch (const std::exception& e) {
++					static int strict = -1;
++					if (strict < 0) {
++						const char* s = getenv("DARLINGSERVER_STRICT");
++						strict = s && s[0] == '1';
++					}
++					if (strict) {
++						throw;
++					}
++					static unsigned d356m;
++					unsigned n = ++d356m;
++					if (n <= 8 || !(n & (n - 1))) {
++						dprintf(2, "darlingserver: d356-monitor-callback-failed what=%.160s n=%u\n", e.what(), n);
++					}
++				}
+ 			}
+ 		}
+ 
+@@ -1203,7 +1222,12 @@ void DarlingServer::Server::removeMonitor(std::shared_ptr<Monitor> monitor) {
+ 	}
+ 
+ 	if (epoll_ctl(_epollFD, EPOLL_CTL_DEL, monitor->_fd->fd(), NULL) < 0) {
+-		throw std::system_error(errno, std::generic_category(), "Failed to remove descriptor from epoll context");
++		// Darling D356: never throw with the lock held (the server loop now catches what a callback throws, and the next
++		// lock of _monitorsLock would wait for ever)
++		int error = errno;
++		monitor->_server = nullptr;
++		_monitorsLock.unlock();
++		throw std::system_error(error, std::generic_category(), "Failed to remove descriptor from epoll context");
+ 	}
+ 
+ 	monitor->_server = nullptr;
+-- 
+2.43.0
+
