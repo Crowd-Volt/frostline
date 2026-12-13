@@ -2725,11 +2725,14 @@ def end_member(uid: int, name: str) -> list[str]:
         ) as e:
             problems.append(f"{what}: {e}")
 
-    for e in _entries():
-        if e.get("uid") == uid:
-            kill_pid(e.get("child"), e.get("child_start"))
-            kill_pid(e.get("pid"), e.get("start"))
-            release_slot(e.get("path"))
+    with locked(
+        SLOT_LOCK
+    ):  # _entries tidies the table: under the lock, so another member's slot being written is not taken
+        for e in _entries():
+            if e.get("uid") == uid:
+                kill_pid(e.get("child"), e.get("child_start"))
+                kill_pid(e.get("pid"), e.get("start"))
+                release_slot(e.get("path"))
     step(
         "stop the user manager",
         lambda: root_run(["/usr/bin/systemctl", "stop", f"user@{uid}.service"], 90),
@@ -2756,6 +2759,7 @@ def end_member(uid: int, name: str) -> list[str]:
             N.down_ns(uid)
 
     step("forget the namespace", forget)
+    step("drop the namespace service's folder for it", lambda: _drop_account_dir(uid))
 
     def detach_view() -> None:
         done = root_run(
@@ -2779,6 +2783,7 @@ def end_member(uid: int, name: str) -> list[str]:
             ["/usr/bin/systemctl", "disable", f"frostline-store@{uid}.service"], 60
         ),
     )
+    step("remove the store view's boot unit", lambda: _drop_store_unit(uid))
     step(
         "remove the slice limits",
         lambda: root_run(["/usr/bin/systemctl", "revert", f"user-{uid}.slice"], 60),
@@ -2788,7 +2793,190 @@ def end_member(uid: int, name: str) -> list[str]:
         lambda: root_run(["/usr/bin/loginctl", "disable-linger", str(uid)], 30),
     )
     step("share the slices again", reapply_slices)
+    step("drop the emptied drop-in folders", lambda: _drop_dropins(uid))
+    step("delete the forward rules of its ended lease workers", _sweep_forwards)
+    step(
+        "check what is left",
+        lambda: problems.extend(
+            f"left: {what}" for what in member_leftovers(uid, name)
+        ),
+    )
     return problems
+
+
+LINGER_DIR = "/var/lib/systemd/linger"  # logind's lingering: one file per account name
+RUNTIME_CONTROL = "/run/systemd/system.control"  # `systemctl set-property --runtime` (gone at the next boot)
+SYSTEM_UNITS = "/etc/systemd/system"
+PROC = "/proc"
+
+
+def _sweep_forwards() -> None:
+    """the forward rules whose lease worker is gone (the slot kills above ended the member's): the guard's own repair, which the
+    namespace service's next tick would also run, now, so the check below sees what is really left"""
+    if N.forwards_guarded():
+        import frostline_forward_lease as FL
+
+        FL.Firewall().guard_up()
+
+
+def _uid_processes(uid: int) -> list[int]:
+    """every process whose real, effective, saved or file-system uid is UID, read from /proc by number (never by name or pattern):
+    one outside the member's slice too, such as a namespace-service fork that switched to the member"""
+    pids: list[int] = []
+    with contextlib.suppress(OSError):
+        for entry in os.listdir(PROC):
+            if not entry.isdigit():
+                continue
+            with contextlib.suppress(OSError, ValueError):
+                with open(os.path.join(PROC, entry, "status")) as f:
+                    for line in f:
+                        if line.startswith("Uid:"):
+                            if uid in {int(x) for x in line.split()[1:5]}:
+                                pids.append(int(entry))
+                            break
+    return sorted(pids)
+
+
+def _member_dropin_dirs(uid: int) -> list[str]:
+    return [
+        os.path.join(top, unit)
+        for top in (SYSTEMD_CONTROL, RUNTIME_CONTROL)
+        for unit in (f"user-{uid}.slice.d", f"user@{uid}.service.d")
+    ]
+
+
+STORE_UNIT_HEAD = "# Frostline: the account's read-only view of the shared store"  # frostline_store.UNIT_TEXT's first line
+
+
+def _manager_runs(uid: int) -> bool:
+    """the member's user manager still has a process: its cgroup says populated. A folder systemd left empty after the stop is no
+    manager; a cgroup that cannot be read counts as running, so its protection stays and the check names it"""
+    events = os.path.join(
+        CGROUP_USERS, f"user-{uid}.slice", f"user@{uid}.service", "cgroup.events"
+    )
+    try:
+        with open(events) as f:
+            return any(line.split() == ["populated", "1"] for line in f)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _drop_dropins(uid: int) -> None:
+    """unprotect_manager's runtime value, once the manager is gone (it was set for a manager that might still run), then the
+    member's drop-in folders that removal emptied (an administrator's own drop-in keeps its folder)"""
+    runtime = os.path.join(
+        RUNTIME_CONTROL, f"user@{uid}.service.d", os.path.basename(_manager_dropin(uid))
+    )
+    if not _manager_runs(uid) and os.path.lexists(runtime):
+        os.unlink(runtime)
+        root_run(["/usr/bin/systemctl", "daemon-reload"], 60)
+    for d in _member_dropin_dirs(uid):
+        with contextlib.suppress(FileNotFoundError, OSError):
+            os.rmdir(d)  # only when empty
+
+
+def _drop_store_unit(uid: int) -> None:
+    """the store view's boot unit file that attach wrote for the account (only ours: a regular file, read without following a
+    link, whose first line is attach's)"""
+    unit = os.path.join(SYSTEM_UNITS, f"frostline-store@{uid}.service")
+    try:
+        fd = os.open(unit, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return
+    try:
+        ours = (
+            stat.S_ISREG(os.fstat(fd).st_mode)
+            and os.read(fd, len(STORE_UNIT_HEAD)).decode(errors="replace")
+            == STORE_UNIT_HEAD
+        )
+    finally:
+        os.close(fd)
+    if ours:
+        os.unlink(unit)
+        root_run(["/usr/bin/systemctl", "daemon-reload"], 60)
+
+
+def _drop_account_dir(uid: int) -> None:
+    """the namespace service's folder for the account (its lock and core files; forget made it): a member no longer has one"""
+    d = N.account_dir(uid)
+    for name in ("core", "lock"):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(d, name))
+    with contextlib.suppress(
+        OSError
+    ):  # one that holds anything else stays, and member_leftovers names it
+        os.rmdir(d)
+
+
+def member_leftovers(uid: int, name: str) -> list[str]:
+    """What end_member leaves of a removed member, read back from root's side: none on a clean removal. Lingering (its user manager
+    would start again at every boot), a process in its slice, a slot or lease worker, the frostline drop-ins of its slice and manager
+    (`systemctl set-property` files; an administrator's own manager drop-ins are not ours and are not named), its store view's boot
+    unit and its file, the namespace service's folder for it, any process of its uid (in the slice or not), and forward rules tagged
+    with its uid (a table that cannot be read is named too)."""
+    left: list[str] = []
+    if os.path.lexists(os.path.join(LINGER_DIR, name)):
+        left.append(f"lingering ({os.path.join(LINGER_DIR, name)})")
+    slice_dir = os.path.join(CGROUP_USERS, f"user-{uid}.slice")
+    for top, _dirs, files in os.walk(slice_dir):
+        if "cgroup.procs" in files:
+            with (
+                contextlib.suppress(OSError),
+                open(os.path.join(top, "cgroup.procs")) as f,
+            ):
+                if f.read().strip():
+                    left.append(f"processes in {slice_dir}")
+                    break
+    if pids := _uid_processes(uid):
+        shown = " ".join(map(str, pids[:10])) + (" ..." if len(pids) > 10 else "")
+        left.append(
+            f"{len(pids)} process{'es' if len(pids) != 1 else ''} of uid {uid} (pid {shown})"
+        )
+    if any(
+        e.get("uid") == uid and _alive(e.get("pid"), e.get("start"))
+        for e in _entries_read()  # the reader that removes nothing: no slot lock is held here
+    ):
+        left.append("a device slot or lease worker")
+    for d in _member_dropin_dirs(uid):
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            ours = sorted(
+                f
+                for f in os.listdir(d)
+                if d.endswith(".slice.d") or f == os.path.basename(_manager_dropin(uid))
+            )
+            if ours:
+                left.append(f"{d}: {', '.join(ours)}")
+    unit = os.path.join(SYSTEM_UNITS, f"frostline-store@{uid}.service")
+    if os.path.lexists(unit):
+        left.append(f"the store view's boot unit file ({unit})")
+    if os.path.lexists(N.account_dir(uid)):
+        left.append(f"the namespace service's folder ({N.account_dir(uid)})")
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        for wants in sorted(os.listdir(SYSTEM_UNITS)):
+            link = os.path.join(SYSTEM_UNITS, wants, f"frostline-store@{uid}.service")
+            if wants.endswith(".wants") and os.path.lexists(link):
+                left.append(f"the store view's boot unit ({link})")
+    if N.forwards_guarded():
+        import frostline_forward_lease as FL
+
+        try:
+            tags = [
+                x for _c, _h, x in FL.Firewall().rules() if x.startswith(f"fwd:{uid}:")
+            ]
+        except (
+            FL.Refused,
+            OSError,
+            ValueError,
+        ) as e:  # a check that could not look says so, never "nothing left"
+            left.append(f"forward rules could not be read: {e or type(e).__name__}")
+        else:
+            if tags:
+                left.append(
+                    f"{len(tags)} forward rule{'s' if len(tags) != 1 else ''} of uid {uid}"
+                )
+    return left
 
 
 def op_team_set(

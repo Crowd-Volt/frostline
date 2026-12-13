@@ -84,8 +84,21 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                 return_value=mock.Mock(returncode=0, stdout="", stderr=""),
             ),
         ):
-            bounds(d)
-            yield d
+            with (
+                contextlib.ExitStack() as more
+            ):  # what member_leftovers reads, all in the test's folder
+                for name, value in (
+                    ("LINGER_DIR", os.path.join(d, "linger")),
+                    ("RUNTIME_CONTROL", os.path.join(d, "run.control")),
+                    ("SYSTEM_UNITS", os.path.join(d, "system")),
+                    ("PROC", os.path.join(d, "proc")),
+                ):
+                    more.enter_context(mock.patch.object(ARB, name, value))
+                more.enter_context(
+                    mock.patch.object(N, "forwards_guarded", return_value=False)
+                )
+                bounds(d)
+                yield d
 
 
 def bounds(
@@ -1649,8 +1662,12 @@ class Teardown(unittest.TestCase):
             box(doc({MYNAME: member()})) as d,
             mock.patch.object(ARB, "root_run", fake),
             mock.patch.object(N, "down_ns"),
-            mock.patch.object(N, "make_account_dir"),
-            mock.patch.object(N, "account_dir", return_value=d),
+            mock.patch.object(
+                N,
+                "make_account_dir",
+                side_effect=lambda uid: os.makedirs(f"{d}/acct", exist_ok=True),
+            ),
+            mock.patch.object(N, "account_dir", return_value=f"{d}/acct"),
             mock.patch.object(ARB, "reapply_slices"),
         ):
             dropins = os.path.join(ARB.SYSTEMD_CONTROL, f"user@{ME + 50}.service.d")
@@ -1671,6 +1688,286 @@ class Teardown(unittest.TestCase):
             words,
         )
 
+    def test_a_removed_member_leaves_nothing_and_what_is_left_is_named(self) -> None:
+        uid = ME + 50
+        with (
+            box(doc({MYNAME: member()})) as d,
+            mock.patch.object(N, "down_ns"),
+            mock.patch.object(
+                N,
+                "make_account_dir",
+                side_effect=lambda uid: os.makedirs(f"{d}/acct", exist_ok=True),
+            ),
+            mock.patch.object(N, "account_dir", return_value=f"{d}/acct"),
+            mock.patch.object(ARB, "reapply_slices"),
+        ):
+            manager = os.path.join(ARB.SYSTEMD_CONTROL, f"user@{uid}.service.d")
+            sliced = os.path.join(ARB.SYSTEMD_CONTROL, f"user-{uid}.slice.d")
+            for folder in (manager, sliced):
+                os.makedirs(folder)
+            Path(manager, "50-MemoryMin.conf").write_text(
+                "[Service]\n"
+            )  # the protection: end_member removes it
+            runtime = os.path.join(ARB.RUNTIME_CONTROL, f"user@{uid}.service.d")
+            os.makedirs(runtime)
+            Path(runtime, "50-MemoryMin.conf").write_text(
+                "[Service]\n"
+            )  # its runtime value, for a manager that is gone
+            os.makedirs(ARB.SYSTEM_UNITS)
+            store_unit = os.path.join(
+                ARB.SYSTEM_UNITS, f"frostline-store@{uid}.service"
+            )
+            Path(store_unit).write_text(
+                ARB.STORE_UNIT_HEAD + " (frostline_store.py attach).\n[Unit]\n"
+            )
+            mine = os.path.join(ARB.SYSTEM_UNITS, f"frostline-store@{uid + 1}.service")
+            Path(mine).write_text("# an administrator's own unit\n")
+            # a removal that worked: nothing of the member's is left, and the folders it emptied go too
+            self.assertEqual(ARB.end_member(uid, "gone"), [])
+            self.assertFalse(
+                os.path.exists(manager)
+                or os.path.exists(sliced)
+                or os.path.exists(runtime)
+            )
+            self.assertFalse(os.path.exists(store_unit) or os.path.exists(f"{d}/acct"))
+            self.assertTrue(
+                os.path.exists(mine)
+            )  # another uid's unit, and not ours by its first line
+            self.assertEqual(ARB.member_leftovers(uid, "gone"), [])
+            # every kind of leftover, as a removal that went wrong would leave it, is named
+            os.makedirs(ARB.LINGER_DIR)
+            Path(ARB.LINGER_DIR, "gone").write_text("")
+            procs = os.path.join(
+                ARB.CGROUP_USERS, f"user-{uid}.slice", f"user@{uid}.service"
+            )
+            os.makedirs(procs)
+            Path(procs, "cgroup.procs").write_text("4242\n")
+            os.makedirs(sliced)
+            Path(sliced, "50-MemoryMax.conf").write_text("[Slice]\n")
+            os.makedirs(manager)
+            Path(manager, "50-MemoryMin.conf").write_text("[Service]\n")
+            Path(manager, "60-admin.conf").write_text(
+                "[Service]\n"
+            )  # an administrator's own: not ours, not named
+            wants = os.path.join(ARB.SYSTEM_UNITS, "multi-user.target.wants")
+            os.makedirs(wants)
+            os.symlink(
+                "/nonexistent", os.path.join(wants, f"frostline-store@{uid}.service")
+            )
+            unit = os.path.join(ARB.SYSTEM_UNITS, f"frostline-store@{uid}.service")
+            Path(unit).write_text(ARB.STORE_UNIT_HEAD + "\n")
+            os.makedirs(f"{d}/acct")
+            Path(f"{d}/acct", "core").write_text("")
+            left = ARB.member_leftovers(uid, "gone")
+        self.assertEqual(
+            left,
+            [
+                f"lingering ({d}/linger/gone)",
+                f"processes in {d}/cgroup/user-{uid}.slice",
+                f"{sliced}: 50-MemoryMax.conf",
+                f"{manager}: 50-MemoryMin.conf",
+                f"the store view's boot unit file ({unit})",
+                f"the namespace service's folder ({d}/acct)",
+                f"the store view's boot unit ({wants}/frostline-store@{uid}.service)",
+            ],
+        )
+
+    def test_the_store_unit_is_known_by_the_first_line_attach_writes(self) -> None:
+        import frostline_store as STORE
+
+        self.assertTrue(STORE.UNIT_TEXT.startswith(ARB.STORE_UNIT_HEAD))
+
+    def removal(self, d: str) -> contextlib.ExitStack:
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(N, "down_ns"))
+        stack.enter_context(
+            mock.patch.object(
+                N,
+                "make_account_dir",
+                side_effect=lambda uid: os.makedirs(f"{d}/acct", exist_ok=True),
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(N, "account_dir", return_value=f"{d}/acct")
+        )
+        stack.enter_context(mock.patch.object(ARB, "reapply_slices"))
+        return stack
+
+    def test_a_store_unit_of_the_removed_uid_that_is_not_ours_stays_and_is_named(
+        self,
+    ) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            os.makedirs(ARB.SYSTEM_UNITS)
+            unit = os.path.join(ARB.SYSTEM_UNITS, f"frostline-store@{uid}.service")
+            Path(unit).write_text(
+                "# an administrator's own unit for this uid\n[Unit]\n"
+            )
+            problems = ARB.end_member(uid, "gone")
+            self.assertTrue(os.path.exists(unit))  # only attach's own file goes
+        self.assertEqual(problems, [f"left: the store view's boot unit file ({unit})"])
+
+    def test_the_runtime_protection_stays_while_the_manager_runs(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})):
+            runtime = os.path.join(
+                ARB.RUNTIME_CONTROL, f"user@{uid}.service.d", "50-MemoryMin.conf"
+            )
+            manager = os.path.join(
+                ARB.CGROUP_USERS, f"user-{uid}.slice", f"user@{uid}.service"
+            )
+            os.makedirs(os.path.dirname(runtime))
+            os.makedirs(manager)
+            for populated, kept in (("1", True), ("0", False)):
+                Path(runtime).write_text("[Service]\n")
+                Path(manager, "cgroup.events").write_text(
+                    f"populated {populated}\nfrozen 0\n"
+                )
+                ARB._drop_dropins(uid)
+                # a manager with a process keeps its protection; the empty folder systemd may leave after the stop does not
+                self.assertEqual(os.path.exists(runtime), kept, populated)
+
+    def test_a_live_slot_of_the_removed_uid_is_named_and_another_members_write_is_left_alone(
+        self,
+    ) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})):
+            mine = os.path.join(ARB.SLOTS_DIR, str(uid))
+            os.makedirs(mine)
+            me = os.getpid()
+            Path(mine, f"{me}.json").write_text(
+                json.dumps({"uid": uid, "pid": me, "start": N.start_time(me)})
+            )
+            other = os.path.join(ARB.SLOTS_DIR, str(uid + 1))
+            os.makedirs(other)
+            Path(other, "777.new").write_text(
+                '{"uid": '
+            )  # another member's slot, still being written
+            self.assertEqual(
+                ARB.member_leftovers(uid, "gone"), ["a device slot or lease worker"]
+            )
+            self.assertTrue(os.path.exists(os.path.join(other, "777.new")))
+
+    def test_a_process_of_the_uid_outside_its_slice_is_named_by_pid(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})):
+            for pid, uids in (
+                ("4242", f"0\t{uid}\t{uid}\t{uid}"),
+                ("4243", "0\t0\t0\t0"),
+                ("4244", f"{uid}\t{uid}\t{uid}\t{uid}"),
+            ):
+                os.makedirs(os.path.join(ARB.PROC, pid))
+                Path(ARB.PROC, pid, "status").write_text(f"Name:\tx\nUid:\t{uids}\n")
+            os.makedirs(os.path.join(ARB.PROC, "self"))
+            self.assertEqual(
+                ARB.member_leftovers(uid, "gone"),
+                [f"2 processes of uid {uid} (pid 4242 4244)"],
+            )
+
+    def test_a_forward_table_that_cannot_be_read_is_named(self) -> None:
+        import frostline_forward_lease as FL
+
+        class Unreadable(FL.Firewall):
+            def __init__(self) -> None:
+                pass
+
+            def rules(self) -> list[tuple[str, int, str]]:
+                raise FL.Refused("nft", "nft list timed out")
+
+        with (
+            box(doc({MYNAME: member()})),
+            mock.patch.object(N, "forwards_guarded", return_value=True),
+            mock.patch.object(FL, "Firewall", Unreadable),
+        ):
+            left = ARB.member_leftovers(ME + 50, "gone")
+        self.assertEqual(len(left), 1)
+        self.assertTrue(left[0].startswith("forward rules could not be read: "), left)
+
+    def test_the_removal_deletes_its_ended_lease_workers_rules_before_the_check(
+        self,
+    ) -> None:
+        import frostline_forward_lease as FL
+
+        order: list[str] = []
+
+        class Swept(FL.Firewall):
+            def __init__(self) -> None:
+                pass
+
+            def guard_up(self) -> None:
+                order.append("sweep")
+
+            def rules(self) -> list[tuple[str, int, str]]:
+                order.append("check")
+                return []
+
+        with (
+            box(doc({MYNAME: member()})) as d,
+            self.removal(d),
+            mock.patch.object(N, "forwards_guarded", return_value=True),
+            mock.patch.object(FL, "Firewall", Swept),
+        ):
+            self.assertEqual(ARB.end_member(ME + 50, "gone"), [])
+        self.assertEqual(order, ["sweep", "check"])
+
+    def test_a_store_unit_link_is_not_followed_or_removed(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d:
+            os.makedirs(ARB.SYSTEM_UNITS)
+            target = Path(d, "elsewhere.service")
+            target.write_text(ARB.STORE_UNIT_HEAD + "\n")
+            link = os.path.join(ARB.SYSTEM_UNITS, f"frostline-store@{uid}.service")
+            os.symlink(target, link)
+            with self.assertRaises(
+                OSError
+            ):  # ELOOP: the step reports it, and neither the link nor its target goes
+                ARB._drop_store_unit(uid)
+            self.assertTrue(os.path.islink(link) and target.exists())
+
+    def test_a_removal_that_leaves_something_says_so(self) -> None:
+        with (
+            box(doc({MYNAME: member()})) as d,
+            mock.patch.object(N, "down_ns"),
+            mock.patch.object(
+                N,
+                "make_account_dir",
+                side_effect=lambda uid: os.makedirs(f"{d}/acct", exist_ok=True),
+            ),
+            mock.patch.object(N, "account_dir", return_value=f"{d}/acct"),
+            mock.patch.object(ARB, "reapply_slices"),
+        ):
+            os.makedirs(ARB.LINGER_DIR)
+            Path(ARB.LINGER_DIR, "gone").write_text(
+                ""
+            )  # disable-linger ran (faked) and the file is still there
+            problems = ARB.end_member(ME + 50, "gone")
+        self.assertEqual(problems, [f"left: lingering ({d}/linger/gone)"])
+
+    def test_a_removed_members_forward_rules_are_named(self) -> None:
+        import frostline_forward_lease as FL
+
+        class Rules(FL.Firewall):
+            def __init__(self) -> None:
+                pass
+
+            def rules(self) -> list[tuple[str, int, str]]:
+                return [
+                    ("fwd_nat", 1, f"fwd:{ME + 50}:127.101.0.2:8080:40000:1:2"),
+                    ("fwd_in", 2, f"fwd:{ME + 50}:127.101.0.2:8080:40000:1:2"),
+                    ("fwd_in", 3, f"fwd:{ME + 51}:127.102.0.2:8080:40001:1:2"),
+                    ("fwd_in", 4, FL.GUARD),
+                ]
+
+        with (
+            box(doc({MYNAME: member()})),
+            mock.patch.object(N, "forwards_guarded", return_value=True),
+            mock.patch.object(FL, "Firewall", Rules),
+        ):
+            self.assertEqual(
+                ARB.member_leftovers(ME + 50, "gone"),
+                [f"2 forward rules of uid {ME + 50}"],
+            )
+
     def test_a_store_view_that_stays_mounted_is_reported(self) -> None:
         def fake(argv: list[str], timeout: float = 600) -> mock.Mock:
             if "detach" in argv:
@@ -1683,8 +1980,12 @@ class Teardown(unittest.TestCase):
             box(doc({MYNAME: member()})) as d,
             mock.patch.object(ARB, "root_run", fake),
             mock.patch.object(N, "down_ns"),
-            mock.patch.object(N, "make_account_dir"),
-            mock.patch.object(N, "account_dir", return_value=d),
+            mock.patch.object(
+                N,
+                "make_account_dir",
+                side_effect=lambda uid: os.makedirs(f"{d}/acct", exist_ok=True),
+            ),
+            mock.patch.object(N, "account_dir", return_value=f"{d}/acct"),
             mock.patch.object(ARB, "reapply_slices"),
         ):
             problems = ARB.end_member(ME + 50, "gone")
