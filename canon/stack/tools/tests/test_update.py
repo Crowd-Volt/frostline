@@ -214,12 +214,22 @@ class OthersCanWriteParity(unittest.TestCase):
 def fake_front(
     test: unittest.TestCase, rows: list[dict[str, str | bool]]
 ) -> list[list[str]]:
-    """the installed front as the updater asks it (`device list`, `--device D down --unclaimed`): never the real one"""
+    """the installed front as the updater asks it (`device list`, `--device D down --session S --only-unclaimed`): never the real
+    one. Each call must parse with the product's own parser: a flag the CLI does not have fails here, as it would on a box"""
     calls: list[list[str]] = []
+    import frostline_core
 
     def answer(
         _home: object, args: list[str], _interactive: bool, capture: bool = True
     ) -> dict[str, object]:
+        with unittest.mock.patch("sys.stderr"):
+            try:
+                verb = list(
+                    args[2:] if args[:1] == ["--device"] else args
+                )  # --device is the front's, taken before the verb
+                frostline_core.parser().parse_args(verb)
+            except SystemExit:
+                test.fail(f"the CLI refuses {args}")
         calls.append(list(args))
         return (
             {"ok": True, "devices": rows}
@@ -282,11 +292,11 @@ class DeviceUpRefusal(unittest.TestCase):
     def test_a_free_standby_is_stopped_and_does_not_refuse(self) -> None:
         """root 12-13: a free warm-pool standby is nobody's device; a claimed one (`ready`) is not stopped"""
         rows = [
-            {"device": "a-2", "state": "standby", "internal": False},
-            {"device": "a-3", "state": "ready", "internal": False},
+            {"device": "a-2", "state": "standby", "internal": False, "session": "s-2"},
+            {"device": "a-3", "state": "ready", "internal": False, "session": "s-3"},
         ]
         calls = fake_front(self, rows)
-        down = ["--device", "a-2", "down", "--unclaimed"]
+        down = ["--device", "a-2", "down", "--session", "s-2", "--only-unclaimed"]
         patch = unittest.mock.patch.object(
             FU, "current_piece", lambda fed=None: [] if down in calls else [4242]
         )
@@ -297,9 +307,7 @@ class DeviceUpRefusal(unittest.TestCase):
         with self.assertRaises(FU.UpdateError) as e:  # the missing tarball is next
             FU.cmd_update(self._args(), cfg)
         self.assertNotIn("device is up", str(e.exception))
-        self.assertEqual(
-            calls, [["device", "list"], ["--device", "a-2", "down", "--unclaimed"]]
-        )
+        self.assertEqual(calls, [["device", "list"], down])
 
     def _args(self):
         return FU.argparse.Namespace(
@@ -462,3 +470,105 @@ class PinVerify(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StandbyStopArgv(unittest.TestCase):
+    """root 12-13 (#2863 shipped `down --unclaimed`, a flag the CLI never had: its tests mocked the call). Every place the product
+    or labctl writes a standby's `down` is read here and its flags checked against the real `down` parser; `--only-unclaimed`
+    alone would stop a real device (it refuses a claimed standby only), so it never goes without `--session`."""
+
+    def test_every_standby_down_uses_flags_the_cli_has(self) -> None:
+        import re
+
+        import frostline_core
+
+        sub = next(
+            a
+            for a in frostline_core.parser()._actions
+            if a.__class__.__name__ == "_SubParsersAction"
+        )
+        known = set(sub.choices["down"]._option_string_actions)
+        canon = Path(__file__).resolve().parents[3]
+        sources = [
+            canon / "stack/tools/frostline_update.py",
+            canon / "stack/kit/install.sh",
+        ] + sorted(
+            p
+            for p in (canon / "valtools/labctl").glob("*.go")
+            if not p.name.endswith("_test.go")
+        )
+        seen = 0
+        for src in sources:
+            for n, line in enumerate(src.read_text().splitlines(), 1):
+                if "unclaimed" not in line or not re.search(
+                    r"""['"\s]down['"\s]""", line
+                ):
+                    continue
+                seen += 1
+                flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", line)) - {
+                    "--device"
+                }
+                self.assertLessEqual(
+                    flags,
+                    known,
+                    f"{src.name}:{n} sends a flag `down` does not have: {line.strip()}",
+                )
+                if "--only-unclaimed" in flags:
+                    self.assertIn(
+                        "--session",
+                        flags,
+                        f"{src.name}:{n}: --only-unclaimed without --session stops a real device",
+                    )
+        self.assertGreaterEqual(
+            seen,
+            3,
+            "the updater's, the installer's and labctl's standby downs were not found",
+        )
+
+
+class InstalledRouteStandbys(unittest.TestCase):
+    """root 12-13 (lab 8): the installed route (`update --rollback`, `update --from`) ran the installer beside a free standby, whose
+    supervisor holds the core unit: the installer failed at the core's restart ("Job failed"). It ends free standbys first."""
+
+    def test_rollback_ends_a_free_standby_before_the_installer(self) -> None:
+        home = Path(scratch_dir(self.addCleanup)) / "kit"
+        prev = Path(scratch_dir(self.addCleanup)) / "prev"
+        (prev / "stack").mkdir(parents=True)
+        (prev / "stack/KIT-FILES.json").write_text("{}")
+        calls = fake_front(
+            self,
+            [
+                {
+                    "device": "a-2",
+                    "state": "standby",
+                    "internal": False,
+                    "session": "s-2",
+                },
+                {
+                    "device": "a-3",
+                    "state": "ready",
+                    "internal": False,
+                    "session": "s-3",
+                },
+            ],
+        )
+        for name, fake in (
+            ("previous_kit", lambda _h: (prev, True)),
+            ("_kit_label", lambda h: str(h)),
+            ("_account", lambda: "someone"),
+            ("_root", lambda argv, _i: calls.append(["installer"]) or 0),
+            ("_warm_installed", lambda *_a: None),
+        ):
+            patch = unittest.mock.patch.object(FU, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        args = FU.argparse.Namespace(list=False, rollback=True, src=None, sha256=None)
+        self.assertTrue(FU.installed_update(args, home)["ok"])
+        self.assertEqual(
+            calls,
+            [
+                ["device", "list"],
+                ["--device", "a-2", "down", "--session", "s-2", "--only-unclaimed"],
+                ["installer"],
+            ],
+        )

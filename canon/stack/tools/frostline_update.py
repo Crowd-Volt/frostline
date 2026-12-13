@@ -114,15 +114,22 @@ def current_piece(fixture_pid=None):
     return out
 
 
+def stop_free_standbys():
+    """root 12-13: a free warm-pool standby (state `standby`; claimed is `ready`) is nobody's device, and its supervisor holds the
+    core unit, so an installer run beside it fails at the core's restart ("Job failed"). Each is ended by a down of its own session
+    that leaves a standby claimed meanwhile alone (`--session S --only-unclaimed`; without --session it would stop any device)."""
+    with contextlib.suppress(OSError):   # no installed front: nothing to ask
+        for r in _as_account(None, ['device', 'list'], False).get('devices') or []:
+            if r.get('state') == 'standby' and not r.get('internal') and r.get('device') and r.get('session'):
+                _as_account(None, ['--device', r['device'], 'down', '--session', r['session'], '--only-unclaimed'], False)
+
+
 def device_is_up(cfg, _processes=None):
     """refuse an update (and a rollback below the session store, root ruling 2) while anything could be torn down by it: a device
     process is running. The standalone updater has no way to the core's session store; the processes are the ground truth (L4-0180).
-    root 12-13: a free warm-pool standby (state `standby`; claimed is `ready`) is nobody's device: its `down --unclaimed` ends it first"""
+    A free standby is not a device: it is ended first (stop_free_standbys)."""
     if _processes is None and current_piece():
-        with contextlib.suppress(OSError):   # no installed front: nothing to ask
-            for r in _as_account(None, ['device', 'list'], False).get('devices') or []:
-                if r.get('state') == 'standby' and not r.get('internal') and r.get('device'):
-                    _as_account(None, ['--device', r['device'], 'down', '--unclaimed'], False)
+        stop_free_standbys()
     return bool(current_piece(_processes))
 
 
@@ -916,6 +923,7 @@ def installed_update(a, home):
             argv.append('--no-prewarm')
         if getattr(a, 'lab_validation', False):
             argv.append('--lab-validation')
+        stop_free_standbys()
         if _root(argv, interactive):
             if _kit_label(home) == to:
                 raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor')
@@ -950,6 +958,7 @@ def installed_update(a, home):
             # update, lsd_system_store source=seed every time; the same apps 8.5-9 s on 4.33 with source=cache).
             argv.append('--no-prewarm')
         t1 = time.time()
+        stop_free_standbys()
         rc = _root(argv, interactive)
         if rc:
             raise UpdateError(installer_failed_message(home, prev, frm, prev_before))

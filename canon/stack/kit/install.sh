@@ -1696,6 +1696,56 @@ CORE_HOLD_SH='set -e
 install -d -o root -g root -m 0755 /etc/frostline
 install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
 hold_core() { sh -c "$CORE_HOLD_SH" && { user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true; }; }
+# root 12-13 (lab 8): a free warm-pool standby (state standby; a claimed one is ready) runs its supervisor inside the core's own unit
+# (KillMode=process), so the hold's stop left it there and the core's restart below failed ("Job failed"), the core left down. An
+# updater from an older kit does not end them first, so the installer does, before the hold, while the core still answers: each by
+# the argv frostline_update.stop_free_standbys sends, which names its session and leaves a standby claimed meanwhile alone (the
+# unclaimed-only flag without the session would stop a real device). No front or no core answering (a fresh box, a core already
+# down): nothing to end.
+FREE_STANDBYS_PY='import json, re, sys
+try:
+    rows = json.loads(sys.stdin.read().strip().splitlines()[-1]).get("devices") or []
+except (ValueError, IndexError, AttributeError):
+    rows = []
+word = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
+for r in rows:
+    d, s = r.get("device"), r.get("session")
+    if r.get("state") == "standby" and not r.get("internal") and isinstance(d, str) and isinstance(s, str) and word(d) and word(s):
+        print(d, s)'
+free_standbys() { as_user "$RUN_ACCOUNT" XDG_RUNTIME_DIR="/run/user/$RUN_UID" FROSTLINE_OUTPUT=json timeout 60 "$WRAP" device list 2>/dev/null | python3 -I -c "$FREE_STANDBYS_PY"; }
+stop_free_standbys() {
+  local d s left
+  while read -r d s; do
+    [ -n "$d" ] || continue
+    as_user "$RUN_ACCOUNT" XDG_RUNTIME_DIR="/run/user/$RUN_UID" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device "$d" down --session "$s" --only-unclaimed || true
+  done <<< "$(free_standbys)"
+  left=$(free_standbys)
+  [ -z "$left" ] || { echo "free standbys still up after their down (device session): ${left//$'\n'/, }; as $RUN_ACCOUNT run frostline --device D down for each, then this installer again" >&2; return 1; }
+}
+# core_unit_left [failed]: 0 when the held core's unit holds no process. A process left in it (a supervisor the core started) keeps the
+# unit from starting again ("Socket service frostline-core.service already active, refusing"): the cause and the recovery are printed
+# and nothing is killed. With "failed" (its restart failed) the recovery is printed even with nothing left in it. The installer never
+# runs the fd store clean itself, even with the cgroup empty: the store holds the core's control channels to the supervisors of devices
+# up in their own units (FileDescriptorStorePreserve=yes), handed back at the next start, and a held core with devices up sits in
+# dead-resources-pinned normally; a clean drops those channels, which is the account's call.
+core_unit_left() {
+  local sub cg pids='' p
+  sub=$(user_ctl show -P SubState frostline-core.service 2>/dev/null) || sub=''
+  cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
+  [ -z "$cg" ] || pids=$(cat -- "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null) || pids=''
+  [ -n "$pids" ] || [ "${1:-}" = failed ] || return 0
+  {
+    if [ -n "$pids" ]; then
+      echo "processes left in the core's unit frostline-core.service (${sub:-unknown}) keep it from starting again:"
+      for p in $pids; do echo "  $p $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)"; done
+      echo "recovery, as $ACCOUNT: the core is down, so frostline down cannot reach them; each is a device's supervisor: if it is not a"
+      echo "  device you use, end it by the pid above (kill PID), then"
+    else echo "the core did not start again (frostline-core.service: ${sub:-unknown}); recovery, as $ACCOUNT:"; fi
+    echo "  systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket"
+    echo "then run this installer again (it resumes)"
+  } >&2
+  return 1
+}
 # An update from a kit that knew a session's supervisor by pid alone (before #2134): the new core judges such a record's supervisor
 # gone, so it would mark a running device failed and give its slot away. Prints the account's devices that run on such a record.
 # With own-jobs (the account whose old warm-up stop_old_cache_session stops, below): the kit's own jobs on bgcache are not devices.
@@ -1879,6 +1929,7 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
   fi
   doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$RUN_STATE/frostline-agent" "$RUN_ACCOUNT" ""
 fi
+if [ -e "$PREFIX" ]; then doit "End the free warm-pool standbys" stop_free_standbys; fi
 doit "Hold the Frostline core for the switch" hold_core
 if [ "$UPGRADE" = 1 ]; then
   if [ -f /etc/systemd/system/frostline-readahead.service ]; then
@@ -2159,9 +2210,10 @@ WantedBy=default.target
   user_ctl daemon-reload || return 1
   user_ctl enable frostline-core.socket frostline-gc.timer || return 1
   if [ -f /etc/systemd/user/frostline-readahead.service ]; then user_ctl enable frostline-readahead.service || return 1; fi
+  core_unit_left || return 1   # fail closed: the lock stays, the core held
   rm -f /etc/frostline/core-switch.lock
-  user_ctl start frostline-core.socket frostline-gc.timer || return 1
-  user_ctl restart frostline-core.service || return 1
+  user_ctl start frostline-core.socket frostline-gc.timer || { core_unit_left failed; return 1; }
+  user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }
   # the account's serve (switched on by `frostline serve invite`, or by `team add`) and its brokers pick up the new kit; one that
   # is off stays off
   [ -z "$restart" ] || user_ctl try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service

@@ -264,7 +264,7 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
                 "/etc/frostline/core-switch.lock", str(root / "lock")
             )
             script = (
-                "install() { :; }\n"
+                "install() { :; }\ncore_unit_left() { :; }\n"
                 'user_ctl() { echo "user $*" >> "$log"; }\n'
                 + body
                 + "log=$1 PREFIX=$2 STATE=$3 USERNS_OK=1; install_user_units\n"
@@ -420,6 +420,187 @@ class CoreService(unittest.TestCase):
             self.assertIn(line, unit)
         for gone in ("SocketUser=", "SocketGroup="):
             self.assertNotIn(gone, unit)
+
+
+def shell_function(name: str) -> str:
+    start = pos(f"{name}() {{")
+    return INSTALL[start : INSTALL.index("\n}\n", start) + 3]
+
+
+class FreeStandbysAndAPinnedCore(unittest.TestCase):
+    """root 12-13 (lab 8): a free standby's supervisor runs in the core's unit, so the hold's stop left it there and the core's
+    restart failed ("Job failed"), the core left down. The installer ends free standbys before the hold, and a core unit that
+    still holds processes fails the install closed with the cause and the recovery, killing nothing."""
+
+    def stop(
+        self, rows: list[dict[str, object]], left: str = ""
+    ) -> tuple[int, list[str], str]:
+        """run stop_free_standbys with the account's front replaced -> (rc, the front's argv, stderr)"""
+        start = pos("FREE_STANDBYS_PY='") + len("FREE_STANDBYS_PY='")
+        code = INSTALL[start : INSTALL.index("'\n", start)]
+        listing = INSTALL[pos("free_standbys() {") :].split("\n", 1)[0]
+        with tempfile.TemporaryDirectory() as d:
+            calls, again = Path(d, "calls"), Path(d, "again")
+            calls.touch()
+            script = (
+                'as_user() { shift; while [ "${1#*=}" != "$1" ]; do shift; done; shift 2; echo "$*" >> "$CALLS"\n'
+                '  case "$*" in *"device list"*) if [ -e "$AGAIN" ]; then echo "$LEFT"; else touch "$AGAIN"; echo "$ROWS"; fi ;; esac; }\n'
+                + listing
+                + "\n"
+                + shell_function("stop_free_standbys")
+                + "stop_free_standbys\n"
+            )
+            done = subprocess.run(
+                ["bash", "-uo", "pipefail", "-c", script],
+                env={  # nothing of the caller's (BASH_ENV would source a bashrc into `bash -u`)
+                    "PATH": os.environ["PATH"],
+                    "FREE_STANDBYS_PY": code,
+                    "CALLS": str(calls),
+                    "AGAIN": str(again),
+                    "ROWS": "noise\n" + json.dumps({"devices": rows}),
+                    "LEFT": left,
+                    "RUN_ACCOUNT": "me",
+                    "RUN_UID": "1000",
+                    "WRAP": "/usr/local/bin/frostline",
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            return done.returncode, calls.read_text().splitlines(), done.stderr
+
+    def test_only_a_free_standby_is_ended_by_its_own_session(self) -> None:
+        rc, calls, err = self.stop(
+            [
+                {
+                    "device": "a-2",
+                    "state": "standby",
+                    "internal": False,
+                    "session": "s-2",
+                },
+                {
+                    "device": "a-3",
+                    "state": "ready",
+                    "internal": False,
+                    "session": "s-3",
+                },
+                {
+                    "device": "bgcache",
+                    "state": "standby",
+                    "internal": True,
+                    "session": "s-4",
+                },
+                {
+                    "device": "a-5",
+                    "state": "standby",
+                    "internal": False,
+                    "session": "s 5;x",
+                },
+                {"device": "a-6", "state": "standby", "internal": False},
+            ]
+        )
+        self.assertEqual(rc, 0, err)
+        front = "/usr/local/bin/frostline"
+        self.assertEqual(
+            calls,
+            [
+                f"{front} device list",
+                f"{front} --device a-2 down --session s-2 --only-unclaimed",
+                f"{front} device list",
+            ],
+        )
+
+    def test_no_core_answering_ends_nothing(self) -> None:
+        rc, calls, _ = self.stop([])
+        self.assertEqual(rc, 0)
+        self.assertEqual([c for c in calls if " down" in c], [])
+
+    def test_a_standby_still_up_fails_while_the_core_answers(self) -> None:
+        still = json.dumps(
+            {"devices": [{"device": "a-2", "state": "standby", "session": "s-2"}]}
+        )
+        rc, _, err = self.stop(
+            [{"device": "a-2", "state": "standby", "session": "s-2"}], left=still
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("a-2 s-2", err)
+        self.assertIn("frostline --device D down", err)
+
+    def test_the_stop_comes_before_every_stop_of_the_core(self) -> None:
+        stop = pos('doit "End the free warm-pool standbys" stop_free_standbys')
+        for later in (
+            'doit "Hold the Frostline core for the switch"',
+            'doit "Stop the running Frostline (once: unversioned kit)"',
+            'doit "A fresh device namespace for $ACCOUNT"',
+            'doit "Frostline core service (user unit',
+        ):
+            self.assertLess(stop, pos(later), later)
+
+    def left(self, procs: str, arg: str = "") -> tuple[int, str]:
+        """run core_unit_left over a scratch cgroup tree -> (rc, stderr)"""
+        body = shell_function("core_unit_left")
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d, "user.slice/app.slice/frostline-core.service")
+            unit.mkdir(parents=True)
+            (unit / "cgroup.procs").write_text(procs)
+            script = (
+                'user_ctl() { case "$*" in *SubState*) echo dead-resources-pinned ;;'
+                " *ControlGroup*) echo /user.slice/app.slice/frostline-core.service ;; esac; }\n"
+                + body.replace("/sys/fs/cgroup", d)
+                + f"ACCOUNT=me; core_unit_left {arg}\n"
+            )
+            done = subprocess.run(
+                ["bash", "-uo", "pipefail", "-c", script],
+                env={"PATH": os.environ["PATH"]},  # nothing of the caller's (BASH_ENV)
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            return done.returncode, done.stderr
+
+    def test_a_pinned_core_with_a_process_left_fails_closed_with_the_recovery(
+        self,
+    ) -> None:
+        rc, err = self.left(f"{os.getpid()}\n")
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "processes left in the core's unit frostline-core.service (dead-resources-pinned)",
+            err,
+        )
+        cmdline = Path(f"/proc/{os.getpid()}/cmdline").read_text().replace("\0", " ")
+        self.assertIn(f"  {os.getpid()} {cmdline}", err)
+        self.assertIn("end it by the pid above (kill PID)", err)
+        self.assertIn(
+            "systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket",
+            err,
+        )
+        self.assertIn("then run this installer again (it resumes)", err)
+        self.assertNotRegex(
+            INSTALL, r"user_ctl[^\n]*clean --what=fdstore"
+        )  # the account's call, never the installer's
+
+    def test_an_empty_unit_goes_on_and_a_failed_restart_says_the_recovery(self) -> None:
+        self.assertEqual(self.left(""), (0, ""))
+        rc, err = self.left("", "failed")
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "the core did not start again (frostline-core.service: dead-resources-pinned)",
+            err,
+        )
+        self.assertIn("clean --what=fdstore", err)
+
+    def test_install_user_units_checks_before_the_lock_goes_and_after_a_failed_restart(
+        self,
+    ) -> None:
+        units = shell_function("install_user_units")
+        self.assertLess(
+            units.index("core_unit_left || return 1"),
+            units.index("rm -f /etc/frostline/core-switch.lock"),
+        )
+        self.assertIn(
+            "user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }",
+            units,
+        )
 
 
 class TheAccountsDeviceNamespace(unittest.TestCase):
