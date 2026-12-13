@@ -484,8 +484,7 @@ def build_parser(
     if wanted("_views-gc"):
         vg = sub.add_parser(
             "_views-gc"
-        )  # canon4.34 (hidden): remove cached resource views of old kits (frostline_views.py)
-        vg.add_argument("--keep", type=int, default=None)
+        )  # canon4.34 (hidden): remove cached resource views no installed kit uses (frostline_views.py)
         vg.add_argument("--dry-run", action="store_true")
     if wanted("_cache-kick"):
         ck = sub.add_parser(

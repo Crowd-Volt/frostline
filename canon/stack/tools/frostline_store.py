@@ -1242,9 +1242,8 @@ def prune_views(
 ) -> dict[str, object] | None:
     """One account's published resource views that no installed kit can use (`sources`: kit_view_sources, against the key in the
     view's donor.json: its record.json is tens of MB) and no launch mounts.
-    They are root's, mounted read-only into the account's namespace, so its own views gc cannot remove them. Every view of a
-    runtime shares one generation (the runtime manifest), so frostline_views.plan's kit rule never told them apart. The caller
-    holds the store's lock. None: it has none."""
+    They are root's, mounted read-only into the account's namespace, so its own views gc (frostline_views.plan, the same
+    view_source rule) cannot remove them. The caller holds the store's lock. None: it has none."""
     try:
         dfd = open_chain(own_dir(store, uid) / "protected/views", OWNER[0])
     except Unsafe:

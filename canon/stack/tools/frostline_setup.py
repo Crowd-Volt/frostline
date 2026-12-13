@@ -1388,8 +1388,8 @@ def _ht(s):
 
 
 def gc_views_after_derive(res):
-    """canon4.34 (alpha gate 2): after a derive (a new kit's launch inputs), drop the cached resource views of kits older than
-    the active one and the last FROSTLINE_VIEW_KEEP (default 2). Pinned, mounted and recently used views stay (frostline_views.py).
+    """canon4.34 (alpha gate 2): after a derive (a new kit's launch inputs), drop the cached resource views no installed kit uses.
+    Mounted and recently used views and the reuse donor stay (frostline_views.py).
     FROSTLINE_VIEW_GC=off keeps every view. Never fails setup."""
     if os.environ.get('FROSTLINE_VIEW_GC', 'on') == 'off' or not (res or {}).get('done'):
         return None

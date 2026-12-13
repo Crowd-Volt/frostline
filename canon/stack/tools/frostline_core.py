@@ -13474,9 +13474,9 @@ def cmd_warm_wait(a):
 
 
 def cmd_views_gc(a):
-    """canon4.34: the cached resource views of the active kit and the last N kits stay; the rest go (frostline_views.py)."""
+    """canon4.34: the cached resource views an installed kit can use stay; the rest go (frostline_views.py)."""
     import frostline_views as FV
-    out = FV.gc_for(CFG, keep=a.keep, dry_run=a.dry_run)
+    out = FV.gc_for(CFG, dry_run=a.dry_run)
     return dict(out, ok=not out.get('errors'))
 
 

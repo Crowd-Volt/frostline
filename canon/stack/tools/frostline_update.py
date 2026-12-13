@@ -365,8 +365,8 @@ def prune(old_current, old_prev, cfg, root, new_dir):
 # ------------------------------------------------------------------------------------------------ after the switch (canon4.34)
 
 def gc_views(kit, cfg, args):
-    """canon4.34 (alpha gate 2): drop cached resource views of kits older than the active one and the last N (frostline_views.py
-    of the kit now active; it keeps pinned, mounted and recently used views). Never fails the update."""
+    """canon4.34 (alpha gate 2): drop cached resource views no installed kit uses (frostline_views.py of the kit now active; it
+    keeps mounted and recently used views and the reuse donor). Never fails the update."""
     if getattr(args, 'no_gc', False):
         return {'skipped': '--no-gc'}
     env = dict(os.environ, FROSTLINE_HOME=str(kit), FROSTLINE_STATE=str(cfg.state), FROSTLINE_CACHE=str(cfg.cache))

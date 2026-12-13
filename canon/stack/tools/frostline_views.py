@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Cached resource views: keep the active kit's and the last N kits', remove the rest (canon4.34, alpha gate 2).
+"""Cached resource views: keep the ones an installed kit can use, remove the rest (canon4.34, alpha gate 2).
 
 Each launch mounts a read-only resource view from STATE_DIR/views/<key> (runtime/ui-runtime-inputs/view_cache.py). The key
-covers the derived runtime receipt, so every kit derive starts a new generation of views; nothing removed the old ones
-(MEASURED canon4.33 main lab: 38 views, 24 GB, ~0.5 GB per kit).
+holds the digest of the kit's resource_view.py (view_source), so a view whose digest no installed kit has is never reused
+(MEASURED canon4.33 main lab: 38 views, 24 GB, ~0.5 GB per kit). Every view of a runtime shares one runtime_tree, so that
+cannot tell kits apart (lab 9: 13 views, one runtime_tree).
 
-  generation   a view's derived runtime receipt (record.json key.runtime_tree, "receipt:<sha256>"): one per kit derive.
-               The active generation is machine.json derived.runtime.receipt_sha256.
-  kept         the active generation; the KEEP most recently used other generations (FROSTLINE_VIEW_KEEP, default 2);
-               (every variant of the active kit: additions, -glass, -car, -xct share its generation); the newest other view
-               with a donor.json (lab 3 v73: the next view build hard-links its symlinks); any view named in STATE_DIR/views/PINS or FROSTLINE_VIEW_PINS (a view key or "receipt:<sha>",
-               8+ hex prefixes); any view mounted anywhere (mountinfo); any view used or built in the last RECENT_S.
+  source       a view's key.view_source, read from its donor.json (2 KB; record.json, tens of MB, only for a view without one).
+               The installed kits' are frostline_store.kit_view_sources: the active kit, its rollback targets, KITS.
+  kept         a view an installed kit uses (all of them when no installed kit was found); any view mounted by a live
+               launch (mountinfo); any view used or built in the last RECENT_S; the newest other view with a donor.json
+               (lab 3 v73: the next view build hard-links its symlinks).
   removed      the rest: renamed to views/.gc-<key>-<time> (so no launch can pick it up), then unlinked. Also stale
                .build-* (older than 1 h) and .revoked-* entries.
 
@@ -173,15 +173,20 @@ def release_stale_stable(log: Callable[[str], None] | None = None, dry_run: bool
     return {'released': released, 'errors': errors, 'skipped': skipped}
 
 
-def _record(view):
-    try:
-        return json.loads((view / 'record.json').read_text())
-    except (OSError, ValueError):
-        return None
+def _key_doc(view: Path) -> tuple[dict, bool]:
+    """(donor.json, True), else (record.json, False): both hold the view's key and build time."""
+    for name in ('donor.json', 'record.json'):
+        try:
+            doc = json.loads((view / name).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            return doc, name == 'donor.json'
+    return {}, False
 
 
-def _last_used(view, rec):
-    t = [(rec or {}).get('built') or 0]
+def _last_used(view: Path, doc: dict) -> float:
+    t = [doc.get('built') or 0]
     for p in (view / '.used', view):
         try:
             t.append(os.lstat(p).st_mtime)
@@ -190,77 +195,40 @@ def _last_used(view, rec):
     return max(t)
 
 
-def _pins(views_dir):
-    out = set()
-    try:
-        out |= {x.strip() for x in (views_dir / 'PINS').read_text().split() if x.strip() and not x.startswith('#')}
-    except OSError:
-        pass
-    out |= {x.strip() for x in os.environ.get('FROSTLINE_VIEW_PINS', '').split(',') if x.strip()}
-    return out
-
-
-def _pinned(key, generation, pins):
-    for p in pins:
-        if p.startswith('receipt:'):
-            if len(p) >= 16 and str(generation).startswith(p):
-                return True
-        elif len(p) >= 8 and key.startswith(p):
-            return True
-    return False
-
-
-def plan(views_dir, machine, keep=None, now=None, mounted=None, recent_s=RECENT_S):
-    """[(key, generation, last_used, verdict, why)], newest first; verdict 'keep' or 'remove'. Reads only."""
+def plan(views_dir: Path | str, sources: set[str], now: float | None = None, mounted: list[str] | None = None,
+         recent_s: int = RECENT_S) -> list[tuple[str, str | None, float, str, str]]:
+    """[(key, source, last_used, verdict, why)], newest first; verdict 'keep' or 'remove'. `sources`: the installed kits'
+    view_source digests (frostline_store.kit_view_sources). Reads only."""
     views_dir = Path(views_dir)
-    keep = int(os.environ.get('FROSTLINE_VIEW_KEEP', 2)) if keep is None else keep
     now = time.time() if now is None else now
     if mounted is None:   # the views a live launch holds; stale leftovers do not count (gc() unmounts them first)
         mounted = ['/views/%s/runtime-resources' % k for k, st in mount_state(now).items() if st['live']]
-    derived = (machine or {}).get('derived') or {}
-    active = 'receipt:' + ((derived.get('runtime') or {}).get('receipt_sha256') or '?')
-    pins = _pins(views_dir)
-    rows = []
+    rows, donors = [], []
     for v in sorted(views_dir.iterdir()) if views_dir.is_dir() else []:
         if not KEY.fullmatch(v.name) or not v.is_dir():
             continue
-        rec = _record(v)
-        k = (rec or {}).get('key') or {}
-        rows.append([v.name, k.get('runtime_tree'), _last_used(v, rec)])
-    # generations by their most recent use, active first
-    gen_used = {}
-    for name, gen, used in rows:
-        gen_used[gen] = max(gen_used.get(gen, 0), used)
-    others = [g for g, _ in sorted(gen_used.items(), key=lambda x: -x[1]) if g != active]
-    kept_gens = set(others[:keep])
-    # lab 3 v73 (L3-0380): a new view hard-links the newest other generation's identical symlinks (view_cache._donor: a view with
-    # donor.json). Keep the newest donor-capable view outside the active generation, so the next update can reuse it.
-    donor, donor_built = None, -1
-    for name, gen, used in rows:
-        if gen == active:
-            continue
-        try:
-            b = json.loads((views_dir / name / 'donor.json').read_text()).get('built') or 0
-        except (OSError, ValueError):
-            continue
-        if b > donor_built:
-            donor, donor_built = name, b
+        doc, donor = _key_doc(v)
+        source = (doc.get('key') or {}).get('view_source')
+        rows.append((v.name, source, _last_used(v, doc)))
+        # lab 3 v73 (L3-0380): a new view hard-links the symlinks of the newest view with a donor.json, a view tree and a record
+        # (view_cache._donor). Keep the newest such view no installed kit uses, so the next update can reuse it.
+        if donor and source not in sources and (v / 'runtime-resources').is_dir() and (v / 'record.json').is_file():
+            donors.append((doc.get('built') or 0, v.name))
+    donor = max(donors)[1] if donors else None
     out = []
-    for name, gen, used in sorted(rows, key=lambda r: -r[2]):
+    for name, source, used in sorted(rows, key=lambda r: -r[2]):
         why = None
-        if gen == active:
-            why = 'active kit'
+        if not sources:
+            why = 'no installed kit was found'
+        elif source in sources:
+            why = 'an installed kit uses it'
         elif any(name in r for r in mounted):
             why = 'mounted'
-        elif _pinned(name, gen, pins):
-            why = 'pinned'
         elif now - used < recent_s:
             why = 'used in the last %d min' % (recent_s // 60)
         elif name == donor:
             why = 'reuse donor (the previous view)'
-        elif gen in kept_gens:
-            why = 'one of the last %d kits' % keep
-        out.append((name, gen, used, 'keep' if why else 'remove', why or 'older kit'))
+        out.append((name, source, used, 'keep' if why else 'remove', why or 'no installed kit uses it'))
     return out
 
 
@@ -297,22 +265,22 @@ def _bytes(path):
     return n
 
 
-def gc(views_dir, machine, keep=None, dry_run=False, measure=False, log=None):
+def gc(views_dir, sources, dry_run=False, measure=False, log=None):
     views_dir = Path(views_dir)
     t0 = time.monotonic()
     mounts = mount_state()
-    rows = plan(views_dir, machine, keep=keep,
+    rows = plan(views_dir, sources,
                 mounted=['/views/%s/runtime-resources' % k for k, st in mounts.items() if st['live']])
     removed, kept, errors, freed, unmounted = [], [], [], 0, 0
-    for name, gen, used, verdict, why in rows:
+    for name, source, used, verdict, why in rows:
         if verdict == 'keep':
-            kept.append({'key': name[:16], 'generation': str(gen)[:16], 'why': why})
+            kept.append({'key': name[:16], 'source': str(source)[:16], 'why': why})
             continue
         src = views_dir / name
         if measure:
             freed += _bytes(src)
         if dry_run:
-            removed.append({'key': name[:16], 'generation': str(gen)[:16], 'why': why})
+            removed.append({'key': name[:16], 'source': str(source)[:16], 'why': why})
             continue
         stale = (mounts.get(name) or {}).get('stale') or []
         for target in stale:   # a leftover mount of an ended launch: lazy unmount (the launch's own cleanup path)
@@ -328,7 +296,7 @@ def gc(views_dir, machine, keep=None, dry_run=False, measure=False, log=None):
         try:
             os.rename(src, dst)   # out of every launch's reach first
             _rmtree(dst)
-            removed.append({'key': name[:16], 'generation': str(gen)[:16], 'why': why})
+            removed.append({'key': name[:16], 'source': str(source)[:16], 'why': why})
             if log:
                 log('removed view %s (%s)' % (name[:16], why))
         except OSError as e:
@@ -421,27 +389,20 @@ def _sweep_dead_cache_builds(dyld_dir: Path, dry_run: bool, log: Callable[[str],
 
 
 def gc_for(cfg, **kw):
-    """gc() for a resolved frostline config (frostline_config.resolve): its protected views and machine.json, and (canon4.35)
-    the shared-cache builds whose builder exited."""
+    """gc() for a resolved frostline config (frostline_config.resolve): its protected views against the installed kits' view
+    sources, and (canon4.35) the shared-cache builds whose builder exited."""
+    import frostline_store as FS
     try:
         swept = sweep_dead_cache_builds(Path(cfg.protected) / 'dyld', dry_run=kw.get('dry_run', False), log=kw.get('log'))
     except OSError as e:
         swept = {'error': repr(e)}
-    try:
-        machine = json.loads((Path(cfg.state) / 'machine.json').read_text())
-    except (OSError, ValueError):
-        return {'skipped': 'no machine.json (not derived yet)', 'cache_builds': swept}
-    if not ((machine.get('derived') or {}).get('runtime') or {}).get('receipt_sha256'):
-        return {'skipped': 'machine.json has no derived runtime receipt', 'cache_builds': swept}
-    return dict(gc(Path(cfg.protected) / 'views', machine, **kw), cache_builds=swept)
+    sources = FS.kit_view_sources(*FS.kit_layout(None, None))
+    return dict(gc(Path(cfg.protected) / 'views', sources, **kw), cache_builds=swept)
 
 
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(prog='frostline _views-gc', description=__doc__.split('\n')[0])
-    ap.add_argument('--views', help='views dir (default: the protected state views)')
-    ap.add_argument('--machine', help='machine.json (default: the state machine.json)')
-    ap.add_argument('--keep', type=int, default=None)
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--measure', action='store_true', help='also sum the bytes a removal frees (walks each removed view)')
     ap.add_argument('--release-stable', action='store_true', help='only unmount the shared stable roots no launch uses (an update does this)')
@@ -453,13 +414,9 @@ def main(argv):
             out = {'released': [], 'skipped': [], 'errors': [{'error': repr(e)}]}
         print(json.dumps(out, indent=1))
         return 0   # best effort: a root that stays mounted costs the next launch a fallback, never an update
-    if a.views:
-        machine = json.loads(Path(a.machine).read_text()) if a.machine else {}
-        out = gc(a.views, machine, keep=a.keep, dry_run=a.dry_run, measure=a.measure)
-    else:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import frostline_config as FC
-        out = gc_for(FC.resolve(export=False), keep=a.keep, dry_run=a.dry_run, measure=a.measure)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import frostline_config as FC
+    out = gc_for(FC.resolve(export=False), dry_run=a.dry_run, measure=a.measure)
     print(json.dumps(out, indent=1))
     return 1 if out.get('errors') else 0
 

@@ -36,9 +36,9 @@ something else: it replaces the laptop's program with the build that the box ser
 
 ## Disk
 
-Each kit has its own runtime views (about 1.7 GB of own files each, per account). Setup and `update` keep the active kit's views, the two
-other kits' used most recently (`FROSTLINE_VIEW_KEEP`), the one the next view build reuses and any view in use or used in
-the last hour, and remove the rest.
+Each kit has its own runtime views (about 1.7 GB of own files each, per account). Setup and `update` keep the views an installed
+kit (the active one, its rollback targets) can use, the one the next view build reuses and any view in use or used in the
+last hour, and remove the rest.
 
 ## Rules
 

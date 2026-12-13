@@ -279,7 +279,7 @@ class ReleaseUnusedStableViews(unittest.TestCase):
             (TOOLS / "frostline_views.py")
             .read_text()
             .split("def release_stale_stable", 1)[1]
-            .split("def _record", 1)[0],
+            .split("def _key_doc", 1)[0],
         )
 
     def test_a_root_that_stays_mounted_or_times_out_is_an_error_not_an_exception(

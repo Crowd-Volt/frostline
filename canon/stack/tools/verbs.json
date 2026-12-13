@@ -12656,20 +12656,6 @@
      "reach": "none"
     },
     {
-     "name": "keep",
-     "flags": ["--keep"],
-     "action": "store",
-     "type": "int",
-     "choices": null,
-     "nargs": null,
-     "default": null,
-     "required": false,
-     "help": null,
-     "metavar": null,
-     "const": null,
-     "reach": "none"
-    },
-    {
      "name": "dry_run",
      "flags": ["--dry-run"],
      "action": "storetrue",
@@ -12694,7 +12680,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2]}
+     {"title": "options", "description": null, "members": [0, 1]}
     ],
     "mutex": []
    }
