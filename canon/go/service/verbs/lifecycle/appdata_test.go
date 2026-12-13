@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +231,126 @@ func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	}
 	if obj = jsonOut(t, &out); obj["status"] != "ok" || obj["clean"] != true || obj["leftover"] != nil {
 		t.Fatalf("a clean box: %v", obj)
+	}
+}
+
+type doctorKit map[string]string
+
+func (k doctorKit) ReadKitFile(_ context.Context, name string) ([]byte, error) {
+	if v, ok := k[name]; ok {
+		return []byte(v), nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+// a contributor's kit (seal.py seal --not-a-release) says so in doctor, as in version: a warning row and the mark.
+func TestDoctorSaysAContributorKitIsNotARelease(t *testing.T) {
+	t.Parallel()
+	const mark = "not a release series, built from c0ffee"
+	version := `{"format":"4.12.0","release":null,"content_sha256":"` + strings.Repeat("a", 64) + `"`
+	for _, kit := range []doctorKit{{"stack/KIT-VERSION.json": version + `,"not_a_release":"` + mark + `"}`}, {"stack/KIT-VERSION.json": version + `}`}} {
+		marked := strings.Contains(kit["stack/KIT-VERSION.json"], mark)
+		rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+		h := &Doctor{Reads: readsWith(rec), Kit: kit}
+		var out statusOut
+		if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+			t.Fatal(err)
+		}
+		obj := jsonOut(t, &out)
+		if got := obj["not_a_release"] == mark && obj["status"] == "warn"; got != marked {
+			t.Fatalf("marked=%v: %v", marked, obj)
+		}
+		out.Reset()
+		if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputHuman)); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "NOT A RELEASE: "+mark) != marked {
+			t.Fatalf("marked=%v: %q", marked, out.String())
+		}
+	}
+}
+
+// a kit whose metadata cannot be read is not known to be a release: doctor says so (a warning row), never nothing; a public
+// core's release seal is named a release claim, not verified against a published digest.
+func TestDoctorNamesAnUnreadableKitAndAReleaseClaim(t *testing.T) {
+	t.Parallel()
+	const claim = "release claim, not verified against a published digest"
+	digest := `"content_sha256":"` + strings.Repeat("a", 64) + `"`
+	released := `{"format":"4.12.0","release":"canon4.38.37",` + digest + `,"release_claim":"` + claim + `"}`
+	for _, c := range []struct {
+		kit         doctorKit
+		status, saw string
+	}{
+		{doctorKit{}, "warn", "kit metadata unreadable, so not known to be a release"},
+		{doctorKit{"stack/KIT-VERSION.json": `{not json`}, "warn", "kit metadata unreadable, so not known to be a release"},
+		{doctorKit{"stack/KIT-VERSION.json": `{"format":"4.12.0","release":"canon4.38.37",` + digest + `,"not_a_release":""}`}, "warn", "NOT A RELEASE: "},
+		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":"canon4.38.37","release_claim":"` + claim + `"}`}, "ok", "canon4.38.37: " + claim},
+		// the mark inside the content wins over KIT-VERSION.json, and the key's presence is the mark (null included)
+		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":null,"not_a_release":null}`}, "warn", "NOT A RELEASE: "},
+		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":"canon4.38.36"}`}, "warn", "NOT A RELEASE: "},
+		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{not json`}, "warn", "NOT A RELEASE: "},
+		{doctorKit{"stack/KIT-VERSION.json": released}, "warn", "no release mark in its content"},
+	} {
+		rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+		h := &Doctor{Reads: readsWith(rec), Kit: c.kit}
+		var out statusOut
+		if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+			t.Fatal(err)
+		}
+		obj := jsonOut(t, &out)
+		var row map[string]any
+		checks, _ := obj["checks"].([]any)
+		for _, check := range checks {
+			if m, _ := check.(map[string]any); m["name"] == "release" {
+				row = m
+			}
+		}
+		if row == nil || row["status"] != c.status || !strings.Contains(fmt.Sprint(row["saw"]), c.saw) || obj["status"] != c.status {
+			t.Fatalf("%v: %v", c.kit, obj)
+		}
+	}
+}
+
+// #2871 + #2866 in one doctor: the warm pool row and the release row both show, and either one's warning makes the whole report
+// warn; a release kit's ok row never clears a pool warning, and an ok pool never clears a contributor kit's warning.
+func TestDoctorShowsThePoolAndTheReleaseTogether(t *testing.T) {
+	t.Parallel()
+	const claim = "release claim, not verified against a published digest"
+	digest := `"content_sha256":"` + strings.Repeat("a", 64) + `"`
+	release := doctorKit{"stack/KIT-VERSION.json": `{"format":"4.12.0","release":"canon4.38.39",` + digest + `,"release_claim":"` + claim + `"}`,
+		"stack/KIT-RELEASE.json": `{"release":"canon4.38.39","release_claim":"` + claim + `"}`}
+	contributor := doctorKit{"stack/KIT-VERSION.json": `{"format":"4.12.0","release":null,` + digest + `,"not_a_release":"built from c0ffee"}`}
+	poolOK := lifecycle.PoolDecision{Size: 1, IdleMin: 10, From: "/etc/frostline/pool/warm-pool"}
+	poolBad := lifecycle.PoolDecision{IdleMin: 10, From: "/etc/frostline/pool/warm-pool", Error: "unusable 'x'"}
+	for name, c := range map[string]struct {
+		kit                      doctorKit
+		status, poolRow, release string
+		pool                     lifecycle.PoolDecision
+	}{
+		"both ok":                {release, "ok", "ok", "ok", poolOK},
+		"pool warns, release ok": {release, "warn", "warn", "ok", poolBad},
+		"pool ok, not a release": {contributor, "warn", "ok", "warn", poolOK},
+		"both warn":              {contributor, "warn", "warn", "warn", poolBad},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+			reads := readsWith(rec)
+			reads.Pool = func(map[string]string) lifecycle.PoolDecision { return c.pool }
+			var out statusOut
+			if _, err := (&Doctor{Reads: reads, Kit: c.kit}).Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+				t.Fatal(err)
+			}
+			obj := jsonOut(t, &out)
+			rows := map[string]string{}
+			checks, _ := obj["checks"].([]any)
+			for _, check := range checks {
+				if m, _ := check.(map[string]any); m["name"] == "warm pool" || m["name"] == "release" {
+					rows[fmt.Sprint(m["name"])] = fmt.Sprint(m["status"])
+				}
+			}
+			if obj["status"] != c.status || rows["warm pool"] != c.poolRow || rows["release"] != c.release || obj["warm_pool"] == nil {
+				t.Fatalf("rows %v: %v", rows, obj)
+			}
+		})
 	}
 }

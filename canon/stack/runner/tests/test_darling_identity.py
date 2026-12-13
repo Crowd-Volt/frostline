@@ -317,8 +317,8 @@ class Series(unittest.TestCase):
         self.assertRegex(d259, r'\n\}? ?\s*\} else \{\n-\t\t\tright = convert_task_to_port\(&looked_up_task->xnu_task\);'
                                r'|\n \t\t\} else \{\n(?:\+.*\n)+ \t\t\tright = convert_task_to_port')
         build = (REPO / 'canon/darling/build_canon3.py').read_text()
-        self.assertIn("{'task-identity-for-pidfd'}", build)
-        self.assertIn("'TaskIdentityForPidfd::processCall' in", build)
+        rule = (REPO / 'canon/darling/core_record.py').read_text()   # the capability greps of both core routes
+        self.assertIn("'task-identity-for-pidfd': ((SERVER + 'src/call.cpp', 'TaskIdentityForPidfd::processCall'),", rule)
         self.assertNotRegex(build, r'DSERVER_EXTENDED_DEBUG=(ON|1)')   # D261: debug_list_* stay off in every core
         d260 = series('0240-D260')
         for needle in ("('task_identity_for_pidfd', [", "('pidfd', '@fd'),", 'Call::TaskIdentityForPidfd::processCall',

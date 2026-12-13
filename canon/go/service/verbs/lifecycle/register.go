@@ -150,7 +150,7 @@ func (d *Deps) Family() service.Family {
 		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
 		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
 		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
-		(&Doctor{Reads: reads}).Native()}
+		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
 	if device, ok := host.State.(ports.DeviceSettings); ok { // the runtime that reads a device also sets its appearance and orientation
 		verbs = append(verbs, (&Settings{Reads: reads, Device: device}).Natives()...)

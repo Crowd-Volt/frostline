@@ -172,3 +172,91 @@ func TestContextVersionTerminalLines(t *testing.T) {
 		t.Fatalf("front line: %v %q", err, out.String())
 	}
 }
+
+func TestVersionMarksAContributorKit(t *testing.T) {
+	const mark = "not a release series, built from " + "c0ffee"
+	kit := kitFiles{"stack/KIT-VERSION.json": `{"release":"canon4.38.37","format":"4.12.0","not_a_release":"` + mark +
+		`","content_sha256":"` + strings.Repeat("a", 64) + `"}`}
+	var out bytes.Buffer
+	if err := render.Version(t.Context(), &out, kit, render.VersionView{JSON: true}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Release     *string `json:"release"`
+		Version     string  `json:"version"`
+		NotARelease string  `json:"not_a_release"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Release != nil || got.Version != "4.12.0" || got.NotARelease != mark {
+		t.Fatalf("a contributor kit shows a release: %s", out.String())
+	}
+	out.Reset()
+	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
+		t.Fatal(err)
+	}
+	if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "NOT A RELEASE: "+mark) || strings.Contains(line, "4.38") {
+		t.Fatalf("the terminal line does not say it: %q", line)
+	}
+}
+
+func TestVersionNamesAReleaseClaim(t *testing.T) {
+	const claim = "release claim, not verified against a published digest"
+	kit := kitFiles{"stack/KIT-VERSION.json": `{"release":"canon4.38.37","format":"4.12.0","release_claim":"` + claim +
+		`","content_sha256":"` + strings.Repeat("a", 64) + `"}`}
+	var out bytes.Buffer
+	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
+		t.Fatal(err)
+	}
+	if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "4.38.37") || !strings.Contains(line, claim) {
+		t.Fatalf("the terminal line does not name the claim: %q", line)
+	}
+}
+
+// an empty not_a_release is still the mark: present at all means not a release
+func TestVersionTakesAnEmptyMarkAsNotARelease(t *testing.T) {
+	kit := kitFiles{"stack/KIT-VERSION.json": `{"release":"canon4.38.37","format":"4.12.0","not_a_release":"","content_sha256":"` +
+		strings.Repeat("a", 64) + `"}`}
+	var out bytes.Buffer
+	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
+		t.Fatal(err)
+	}
+	if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "NOT A RELEASE") || strings.Contains(line, "4.38") {
+		t.Fatalf("an empty mark shows a release: %q", line)
+	}
+}
+
+// the kit's release mark inside its content (KIT-RELEASE.json) decides: a null mark there, or files that disagree, is no
+// release, whatever KIT-VERSION.json says
+func TestVersionReadsTheMarkInsideTheContent(t *testing.T) {
+	version := `{"release":"canon4.38.37","format":"4.12.0","content_sha256":"` + strings.Repeat("a", 64) + `"}`
+	for _, mark := range []string{`{"release":null,"not_a_release":null}`, `{"release":"canon4.38.36"}`, `{not json`} {
+		kit := kitFiles{"stack/KIT-VERSION.json": version, "stack/KIT-RELEASE.json": mark}
+		var out bytes.Buffer
+		if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
+			t.Fatal(err)
+		}
+		if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "NOT A RELEASE") || strings.Contains(line, "4.38.37") {
+			t.Fatalf("%s: %q", mark, line)
+		}
+	}
+	kit := kitFiles{"stack/KIT-VERSION.json": version, "stack/KIT-RELEASE.json": `{"release":"canon4.38.37"}`}
+	var out bytes.Buffer
+	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil || strings.Contains(out.String(), "NOT A RELEASE") {
+		t.Fatalf("a release kit: %v %q", err, out.String())
+	}
+}
+
+// a null not_a_release in KIT-VERSION.json is the mark too: its presence, not its value
+func TestVersionTakesANullMarkAsNotARelease(t *testing.T) {
+	kit := kitFiles{"stack/KIT-VERSION.json": `{"release":"canon4.38.37","format":"4.12.0","not_a_release":null,"content_sha256":"` +
+		strings.Repeat("a", 64) + `"}`}
+	var out bytes.Buffer
+	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
+		t.Fatal(err)
+	}
+	if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "NOT A RELEASE") {
+		t.Fatalf("a null mark shows a release: %q", line)
+	}
+}

@@ -502,7 +502,8 @@ class SeriesRecords(Fixture):
                 mock.patch.object(cp, 'apply_series', return_value={'head_tree': 'ed4efa0a', 'series_digest': digest}), \
                 mock.patch.object(cp, 'superseded_of', return_value={}), \
                 mock.patch.object(cp, 'overlay'), mock.patch.object(cp.shutil, 'copytree'), \
-                mock.patch.object(cp.base_replay, 'BASE', self.base):
+                mock.patch.object(cp.base_replay, 'BASE', self.base), \
+                mock.patch.object(cp, 'check_source', return_value={'commit': 'a' * 40}):   # its own tests: test_core_record
             src = self.tmp / 'src'
             (src / 'src/external/xnu').mkdir(parents=True, exist_ok=True)
             rec = cp.compose(out, self.tmp / 'fork', src, at.get('ref'))

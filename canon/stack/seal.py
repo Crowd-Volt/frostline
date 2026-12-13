@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Seal or verify the frostline-canon3 recipe (main lab).
 
-  python3 seal.py seal            hash everything into core.json, write receipt.json
+  python3 seal.py seal [--release X.Y.Z | --not-a-release]
+                                  hash everything into core.json, write receipt.json. For a public core (core_public.py
+                                  record) a seal is one of two: a RELEASE seal (--release, the release's x.y.z) needs the
+                                  core's release_series true and series_release X.Y.Z, and is a release claim, not
+                                  verified against a published digest (none exists yet); a CONTRIBUTOR seal
+                                  (--not-a-release) marks the recipe and the kit made from it "not a release series, built
+                                  from <commit>". The kit's release label comes from --release alone.
   python3 seal.py verify          re-hash every pin in core.json; exit 1 on any difference
   python3 seal.py attest N [N..]  add validation runs (runs/c4.11-<N>/summary.json) to receipt.json
   python3 seal.py snapshot        keep the current recipe, receipt and both trees' git tree ids under receipts/
@@ -473,9 +479,223 @@ def _xct():
             'xct_helper': dict(helper, path=str(STACK / 'xct' / helper['dylib']), files=tree(STACK / 'xct'))}
 
 
-def build():
-    core = json.loads(CORE.read_text())
-    receipt = CORE.parent / 'fastloop-build-receipt.json'
+CORE_KIND = 'fastloop-diagnostic-incremental-core'
+# what a release seal's recipe and kit say (F1): the seal checks the core's series against the tree it seals, and nothing
+# outside the builder's hands vouches for that tree yet. Never "verified" until a published per-release digest exists.
+RELEASE_CLAIM = 'release claim, not verified against a published digest'
+
+
+def public_evidence(core, receipt, folder):
+    """what in a core record says it came from core_public.py record, whatever its build.route says: deleting the route
+    never makes a public core a lab core"""
+    arts = (core.get('build') or {}).get('artifacts') or {}
+    tree = core.get('darling_tree') or {}
+    return [why for why, seen in (
+        ('core-public.json', (Path(folder) / 'core-public.json').exists() or os.path.islink(Path(folder) / 'core-public.json')),
+        ('core_public', 'core_public' in core),
+        ('inputs', 'inputs' in core),
+        ("label 'core-public'", (core.get('build') or {}).get('label') == 'core-public'),
+        ("the receipt's route", receipt.get('route') is not None),
+        ('a relative artifact path', any(not Path(str(a.get('path'))).is_absolute() for a in arts.values())),
+        ('a series account', any(k in tree for k in CORE_SERIES + ('series_digest',)))) if seen]
+
+
+def core_route(core, receipt, folder):
+    """-> (route, problem): 'public' for a core core_public.py recorded, 'lab' for one build_canon3 wrote (absolute lab paths,
+    no public field). A core with public evidence and no public route, or another route, is a problem, never a lab core."""
+    route = (core.get('build') or {}).get('route')
+    if route == 'public':
+        return 'public', None
+    if route is not None:
+        return None, 'unknown build.route %s: %s' % (json.dumps(route), folder)
+    why = public_evidence(core, receipt, folder)
+    if why:
+        return None, 'a public core without build.route public (%s): %s' % (', '.join(why), folder)
+    return 'lab', None
+
+
+def core_problems(core_path, inputs_json):
+    """what is wrong with the core folder of CORE_PATH (core_record.py writes it): every build.artifacts file (a relative
+    path is in the core folder) against its sha256, the receipt against diagnostic_receipt, the core and the receipt of kind
+    CORE_KIND and passed (always: a missing or other kind is a problem), the route (core_route), and for a public core
+    (core_public.py record) core-public.json against core.json's core_public, the receipt's artifacts against core.json's,
+    each artifact path inside the core folder, and core.json's inputs against INPUTS_JSON, the arm-workqueue/inputs.json of
+    the tree the kit is built from (a cached core never meets a kit with newer inputs)"""
+    folder = Path(core_path).parent
+    out = []
+
+    def digest(path):
+        try:
+            return sha(path)
+        except OSError as error:
+            out.append('missing: %s (%s)' % (path, error))
+
+    def matches(path, want, what):
+        got = digest(path)
+        if got is not None and got != want:
+            out.append('differs: %s (%s)' % (path, what))
+
+    try:
+        core = json.loads(Path(core_path).read_text())
+        receipt = json.loads((folder / 'fastloop-build-receipt.json').read_text())
+        arts = core['build']['artifacts']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return ['core record unreadable: %s' % error]
+    route, problem = core_route(core, receipt, folder)
+    if problem:
+        out.append(problem)
+    for rel, art in arts.items():
+        if route == 'public' and (Path(art['path']).is_absolute() or '..' in Path(art['path']).parts):
+            out.append('public core names an artifact outside its folder (%s): %s' % (art['path'], folder))
+            continue
+        matches(folder / art['path'], art['sha256'], 'core artifact ' + rel)
+    matches(folder / 'fastloop-build-receipt.json', core.get('diagnostic_receipt'), "core.json's diagnostic_receipt")
+    if (core.get('kind') != CORE_KIND or receipt.get('kind') != CORE_KIND or receipt.get('passed') is not True
+            or core.get('passed') is not True):
+        out.append('core receipt is not a passed %s (core kind %s, receipt kind %s): %s' % (
+            CORE_KIND, json.dumps(core.get('kind')), json.dumps(receipt.get('kind')), folder))
+    if route == 'public':
+        matches(folder / 'core-public.json', core.get('core_public'), "core.json's core_public")
+        if receipt.get('artifacts') != arts:
+            out.append("core receipt's artifacts are not core.json's: %s" % folder)
+        try:
+            same = core.get('inputs') == json.loads(Path(inputs_json).read_text())
+        except (OSError, ValueError) as error:
+            same = False
+            out.append('missing: %s (%s)' % (inputs_json, error))
+        if not same:
+            out.append("core.json's inputs are not %s: the core was built from other workqueue inputs" % inputs_json)
+    return out
+
+
+# where a public core's series was read (core_public.py compose, copied by record into core.json's darling_tree): the recipe
+# shows it, so a series from another commit than the release's pinned files is never presented as the release's
+CORE_SERIES = ('release_series', 'series_release', 'series_source', 'series_at')
+CHECKOUT = STACK.parents[1]   # the tree this seal.py is in, when it is a checkout (a tree seal of a public core)
+
+
+def series_claim(tree, release, not_a_release):
+    """a public core's series in the recipe: a RELEASE seal (RELEASE given) refuses unless the core says release_series true
+    and series_release RELEASE, and records `release` RELEASE (the only source of the kit's release label) with
+    release_claim RELEASE_CLAIM; a CONTRIBUTOR seal (NOT_A_RELEASE) records not_a_release. There is no third way."""
+    claim = {k: tree.get(k) for k in CORE_SERIES}
+    if not_a_release:
+        if release:
+            raise SystemExit('seal: --release and --not-a-release: a seal is one of the two')
+        claim['not_a_release'] = 'not a release series, built from %s' % tree.get('series_at')
+        return claim
+    if not release:
+        raise SystemExit('seal: a public core needs --release X.Y.Z (a release seal) or --not-a-release (a contributor seal)')
+    if tree.get('release_series') is not True or tree.get('series_release') != release:
+        raise SystemExit('seal: refused as a release %s seal: the core says release_series=%s series_release=%s (seal it with '
+                         '--not-a-release, or build the release\'s own series)' % (release, json.dumps(tree.get('release_series')),
+                                                                                  json.dumps(tree.get('series_release'))))
+    return dict(claim, release=release, release_claim=RELEASE_CLAIM)
+
+
+def series_problems(recipe):
+    """the recipe's route and series claim against its core record, as verify re-reads them: the recipe's route is the
+    route the core record gives (core_route: a public record whose recipe says nothing is a problem, not a lab core); a
+    public core's recipe holds exactly the claim series_claim writes for its own release or mark (an edited, dropped or
+    added mark is a problem), the core record's series fields, and the series digest the recipe's darling_tree pins; a lab
+    core's recipe holds none"""
+    entry = recipe['core']
+    series = entry.get('series')
+    try:
+        core = json.loads(Path(entry['path']).read_text())
+        receipt = json.loads(Path(entry['build_receipt']['path']).read_text())
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return ['core record unreadable: %s' % error]
+    route, problem = core_route(core, receipt, Path(entry['path']).parent)
+    if problem:
+        return [problem]
+    if (entry.get('route') or 'lab') != route:
+        return ['the recipe\'s core route %s is not its core record\'s (%s)' % (json.dumps(entry.get('route')), route)]
+    if (route == 'public') != (series is not None):
+        return ['the recipe\'s core route %s and its series claim disagree' % json.dumps(entry.get('route'))]
+    if series is None:
+        return []
+    out = []
+    try:
+        want = series_claim({k: series.get(k) for k in CORE_SERIES}, series.get('release'), 'not_a_release' in series)
+    except SystemExit as error:
+        return ['the recipe\'s series claim does not hold: %s' % error]
+    if dict(want, series_digest=series.get('series_digest')) != series:
+        out.append('the recipe\'s series claim is not the one its seal writes')
+    if (recipe.get('darling_tree') or {}).get('series_digest') != series.get('series_digest'):
+        out.append('the recipe\'s darling_tree series_digest is not its core series_digest')
+    tree = core.get('darling_tree') or {}
+    if any(tree.get(k) != series.get(k) for k in CORE_SERIES):
+        out.append('the recipe\'s series claim is not its core record\'s series')
+    return out
+
+
+def tree_series_digest(root):
+    """the series digest {order, files} of the tree at ROOT, computed here and never taken from a build's record: its series
+    files, canon/stack/core.json and canon/darling/superseded.json copied once (regular files only) and hashed as copied, in
+    the order core_public.py's series_order gives them (the seed, then the rest in name order, the superseded left out)"""
+    import importlib.util
+    import shutil
+    import tempfile
+    root = Path(root)
+    spec = importlib.util.spec_from_file_location('seal_core_public', root / 'canon/darling/core_public.py')
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)
+    with tempfile.TemporaryDirectory(prefix='seal-series-') as d:
+        d = Path(d)
+        (d / 'series').mkdir()
+        try:
+            for name in cp.series_entries(root / 'canon/darling/series'):
+                (d / 'series' / name).write_bytes(cp.read_regular(root / 'canon/darling/series' / name))
+            for rel, dest in (('canon/stack/core.json', 'core.json'), ('canon/darling/superseded.json', 'superseded.json')):
+                (d / dest).write_bytes(cp.read_regular(root / rel))
+            seed, added = cp.series_order(d / 'core.json', d / 'series', cp.superseded_of(d / 'superseded.json'))
+        except (OSError, ValueError, KeyError, cp.Refused) as error:
+            raise SystemExit('seal: the series of %s cannot be read: %s' % (root, error))
+        return {'order': [f.name for f in seed + added], 'files': {f.name: sha(f) for f in seed + added}}
+
+
+def core_entry(core_path, release=None, not_a_release=False, series_tree=CHECKOUT):
+    """the recipe's `core`: the core record and its receipt by sha256, the two artifacts it is known by, and for a public
+    core the route and its series: where it was read (release_series false: not the release's pinned series files), the
+    series digest the seal computes from SERIES_TREE (tree_series_digest), and which of the two seals this is (series_claim).
+    The core's own records are its builder's statement: the seal refuses one whose series_digest is not the digest it
+    computed, and records its own. What ties a core to a series for anyone else is that sealed digest in a released kit,
+    or a rebuild."""
+    core = json.loads(Path(core_path).read_text())
+    receipt = Path(core_path).parent / 'fastloop-build-receipt.json'
+    try:
+        receipt_record = json.loads(receipt.read_text())
+    except (OSError, ValueError):
+        receipt_record = {}
+    route, problem = core_route(core, receipt_record, receipt.parent)
+    if problem:
+        raise SystemExit('seal: the core is refused: ' + problem)
+    arts = core['build']['artifacts']
+    entry = {'name': 'frostline-canon3', 'path': str(core_path), 'sha256': sha(core_path),
+             'build_receipt': {'path': str(receipt), 'sha256': sha(receipt)},
+             'libsystem_kernel_sha256': arts['src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib']['sha256'],
+             'darlingserver_sha256': arts['src/external/darlingserver/darlingserver']['sha256']}
+    if route == 'public':
+        tree = core.get('darling_tree') or {}
+        digest = tree_series_digest(series_tree)
+        if tree.get('series_digest') != digest:
+            built = tree.get('series_digest') if isinstance(tree.get('series_digest'), dict) else {}
+            names = sorted(n for n in set(digest['files']) | set(built.get('files') or {})
+                           if digest['files'].get(n) != (built.get('files') or {}).get(n))
+            raise SystemExit('seal: the core is refused: its record names another series than this tree\'s (%s)'
+                             % (', '.join(names[:5]) or 'the order differs'))
+        entry.update(route='public', series=dict(series_claim(tree, release, not_a_release), series_digest=digest))
+    elif release or not_a_release:
+        raise SystemExit('seal: --release and --not-a-release are for a public core (core_public.py record); this is a lab core')
+    return entry
+
+
+def build(release=None, not_a_release=False):
+    problems = core_problems(CORE, SHARED / 'arm-workqueue/inputs.json')
+    if problems:
+        raise SystemExit('seal: the core is refused: ' + '; '.join(problems))
+    entry = core_entry(CORE, release, not_a_release)
     additions = STACK / 'additions'
     added = json.loads((additions / 'receipt.json').read_text())
     assert git(DARLING, 'status', '--porcelain') == '' and git(PROVIDER, 'status', '--porcelain') == '', 'canon3 trees dirty'
@@ -484,11 +704,9 @@ def build():
         'kind': 'frostline-canon3-recipe',
         'version': 1,
         'lab': 'rowan-ios-arm-box (main lab)',
-        'core': {'name': 'frostline-canon3', 'path': str(CORE), 'sha256': sha(CORE),
-                 'build_receipt': {'path': str(receipt), 'sha256': sha(receipt)},
-                 'libsystem_kernel_sha256': core['build']['artifacts']['src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib']['sha256'],
-                 'darlingserver_sha256': core['build']['artifacts']['src/external/darlingserver/darlingserver']['sha256']},
-        'darling_tree': tree_record(DARLING),
+        'core': entry,
+        # a public core's applied series (S1): the kit carries it, and the public route checks a build against it
+        'darling_tree': dict(tree_record(DARLING), **({'series_digest': entry['series']['series_digest']} if 'series' in entry else {})),
         'provider_tree': tree_record(PROVIDER),
         'runner': _runner('run.py'),
         'runner_files': tree(STACK / 'runner'),
@@ -553,9 +771,10 @@ def verify():
             problems.append('missing: %s (%s)' % (path, error))
     check(recipe['core']['path'], recipe['core']['sha256'])
     check(recipe['core']['build_receipt']['path'], recipe['core']['build_receipt']['sha256'])
-    core = json.loads(Path(recipe['core']['path']).read_text())
-    for rel, art in core['build']['artifacts'].items():
-        check(art['path'], art['sha256'])
+    # the inputs.json the recipe pinned (the tree's or the lab's), not whichever FROSTLINE_INFRA_ROOT names now
+    pinned_inputs = [p for p in recipe['shared_infrastructure']['files'] if p.endswith('/arm-workqueue/inputs.json')]
+    problems += core_problems(recipe['core']['path'], pinned_inputs[0] if pinned_inputs else SHARED / 'arm-workqueue/inputs.json')
+    problems += series_problems(recipe)
     check(recipe['runner']['path'], recipe['runner']['sha256'])
     for rel, digest in recipe['runner_files'].items():
         check(STACK / 'runner' / rel, digest)
@@ -654,7 +873,13 @@ def carry(recipe):
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else 'verify'
     if command == 'seal':
-        recipe = build()
+        import argparse
+        ap = argparse.ArgumentParser(prog='seal.py seal')
+        claim = ap.add_mutually_exclusive_group()
+        claim.add_argument('--release', metavar='X.Y.Z', help='a release seal of a public core: its series must be this release\'s')
+        claim.add_argument('--not-a-release', action='store_true', help='a contributor seal: the kit says not a release series')
+        a = ap.parse_args(sys.argv[2:])
+        recipe = build(a.release, a.not_a_release)
         previous = carry(recipe)
         runs = (previous or {}).pop('runs', [])
         RECIPE.write_text(json.dumps(recipe, indent=2) + '\n')
@@ -665,6 +890,8 @@ def main():
             print('previous recipe', previous['recipe_sha256'], 'carried' if previous['carried'] else 'NOT carried',
                   previous.get('changed'), previous.get('refused') or previous.get('reason'))
         print('sealed', sha(RECIPE))
+        if a.release:
+            print('sealed as release %s: %s' % (a.release, RELEASE_CLAIM))
         return verify()
     if command == 'verify':
         import importlib.util

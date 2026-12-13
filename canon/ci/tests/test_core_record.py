@@ -1,0 +1,856 @@
+"""canon/darling/core_record.py, the one writer of a core's records, and `core_public.py record`, its public caller: the
+three records with matching hashes and no host path, the lab and public routes giving the same shared fields from the same
+inputs, `passed` only from gates run in the same call on the hashed bytes (no flag, environment variable or earlier file
+sets it; a failing gate or one that changes an artifact writes nothing), and seal.py's core_problems refusing a tampered
+artifact, receipt or core-public.json and a core whose inputs are not the tree's. Synthetic files only: the gates are stand-in
+commands, the artifacts random bytes."""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import re
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[3]
+DARLING = REPO / 'canon/darling'
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cp = load('core_public_record_under_test', DARLING / 'core_public.py')
+cr = sys.modules['core_record']   # the module core_public imported: the one its record calls
+seal = load('seal_record_under_test', REPO / 'canon/stack/seal.py')
+
+def make_kit_function(name: str):
+    """one function of make_kit412.py, which stages a kit at import time"""
+    path = REPO / 'canon/stack/kit/make_kit412.py'
+    tree = ast.parse(path.read_text())
+    tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
+    scope: dict = {}
+    exec(compile(tree, str(path), 'exec'), scope)
+    return scope[name]
+
+
+PASS = (sys.executable, '-c', 'import sys; sys.exit(0)')
+FAIL = (sys.executable, '-c', 'import sys; sys.exit(3)')
+# a gate that changes the darlingserver it was given (its last argument) and still exits 0
+TAMPER = (sys.executable, '-c', 'import sys; open(sys.argv[-1], "ab").write(b"x")')
+
+
+def sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def git(cwd: Path, *a: str) -> str:
+    env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t.invalid', GIT_COMMITTER_NAME='t',
+               GIT_COMMITTER_EMAIL='t@t.invalid')
+    for k in [k for k in env if k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')]:
+        del env[k]
+    return subprocess.run(('git', *a), cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def darling_tree(root: Path) -> None:
+    """a tree whose sources give every capability core_record greps for"""
+    for needs in cr.CAPABILITIES.values():
+        for rel, text in needs:
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text((f.read_text() if f.exists() else '') + text + '\n')
+
+
+class Gates:
+    def gates(self, guest=PASS, safety=PASS):
+        return mock.patch.multiple(cr, GUEST_PROBES=guest, DSERVER_SAFETY=safety)
+
+
+class PublicFixture(unittest.TestCase, Gates):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix='core-record-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
+        self.out = self.tmp / 'out'
+        out = self.out
+        series = out / 'series'
+        series.mkdir(parents=True)
+        (series / 'a.c').write_text('base\n')
+        git(series, 'init', '-q')
+        git(series, 'add', '-A')
+        git(series, 'commit', '-q', '-m', 'base')
+        base_tree = git(series, 'rev-parse', 'HEAD^{tree}')
+        (series / 'a.c').write_text('series\n')
+        git(series, 'commit', '-q', '-am', 'D01: one change')
+        darling_tree(out / 'src/canon')
+        self.link = self.tmp / 'RuntimeRoot'
+        (self.link / 'usr/lib').mkdir(parents=True)
+        (self.link / 'usr/lib/libSystem.B.dylib').write_bytes(os.urandom(64))
+        platform = out / 'build/canon' / cp.PLATFORM
+        platform.parent.mkdir(parents=True)
+        platform.write_bytes(os.urandom(64))
+        (out / 'artifacts').mkdir()
+        built = {}
+        for name, (which, rel) in cp.ARTIFACTS.items():
+            (out / 'artifacts' / name).write_bytes(os.urandom(256))
+            built[name] = {'from': which + '/' + rel, 'sha256': sha(out / 'artifacts' / name), 'size': 256}
+        # the tree the seal seals: the series compose applied, its seed order and superseded list (the code is this one's)
+        self.tree = self.tmp / 'tree'
+        self.series_dir = self.tree / 'canon/darling/series'
+        self.series_dir.mkdir(parents=True)
+        for name in ('0001-D01-one.patch', '0002-D02-two.patch', '0003-D03-old.patch'):
+            (self.series_dir / name).write_bytes(os.urandom(32))
+        (self.tree / 'canon/stack').mkdir(parents=True)
+        (self.tree / 'canon/stack/core.json').write_text(json.dumps({'darling_tree': {'series': ['D02: two']}}))
+        (self.tree / 'canon/darling/superseded.json').write_text(json.dumps({'superseded': {'0003-D03-old.patch': 'x'}}))
+        for code in ('core_public.py', 'base_replay.py', 'tpidrro_rows.py', 'core_record.py'):
+            os.symlink(DARLING / code, self.tree / 'canon/darling' / code)
+        names = ['0002-D02-two.patch', '0001-D01-one.patch']
+        (out / 'compose.json').write_text(json.dumps({
+            'base_tree': base_tree, 'replayed_base': base_tree, 'head_tree': git(series, 'rev-parse', 'HEAD^{tree}'),
+            'series_at': 'c' * 40, 'release_series': False, 'series_release': None, 'series_source': 'git HEAD', 'seed': 1,
+            'series_digest': {'order': names, 'files': {n: sha(self.series_dir / n) for n in names}},
+            'private_source': str(self.tmp / 'private-source'),
+            'source': {'commit': 'a' * 40, 'tree': 'b' * 40, 'checkouts': 3},
+            'input_pins': {rel: 'e' * 64 for rel in cp.PINS},
+            'fork': {'url': 'https://example.invalid/darling.git', 'commit': 'a' * 40, 'tree': 'b' * 40}}))
+        (out / 'build.json').write_text(json.dumps({
+            'jobs': 2, 'flags': list(cp.O2_FLAGS), 'steps': [], 'artifacts': built,
+            'toolchain': {'archive_sha256': 'f' * 64, 'entries': 10, 'deps': 'deps', 'packages': 2},
+            'host_tools': {'cmake': 'cmake version 3.28.3', 'ninja': '1.11.1'},
+            'pins': {'libsystem_pthread.dylib': {'now': {'sha256': 'd' * 64, 'uuid': 'e' * 32}}},
+            'link_root': {'libSystem_sha256': sha(self.link / 'usr/lib/libSystem.B.dylib')}}))
+        self.inputs = self.tmp / 'inputs.json'
+        self.inputs.write_text(json.dumps({'patches': [{'name': '0001', 'sha256': 'f' * 64}]}))
+        patcher = mock.patch.object(cp, 'check_rows', lambda art: None)   # Mach-O rows have their own tests
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def record(self):
+        return cp.record(self.out, self.link, self.inputs)
+
+    def entry(self, release=None, not_a_release=False):
+        return seal.core_entry(self.out / 'core.json', release, not_a_release, self.tree)
+
+    def series(self, **fields) -> None:
+        """compose.json's series account, before record"""
+        composed = json.loads((self.out / 'compose.json').read_text())
+        composed.update(fields)
+        (self.out / 'compose.json').write_text(json.dumps(composed))
+
+    def written(self) -> list[str]:
+        return [n for n in cp.RECORDS if (self.out / n).exists()]
+
+
+class Record(PublicFixture):
+    def test_writes_all_three_with_matching_hashes(self) -> None:
+        with self.gates():
+            core = self.record()
+        self.assertEqual(self.written(), list(cp.RECORDS))
+        on_disk = json.loads((self.out / 'core.json').read_text())
+        self.assertEqual(on_disk, core)
+        self.assertEqual(core['diagnostic_receipt'], sha(self.out / cr.RECEIPT))
+        self.assertEqual(core['core_public'], sha(self.out / 'core-public.json'))
+        receipt = json.loads((self.out / cr.RECEIPT).read_text())
+        self.assertEqual((core['kind'], receipt['kind']), (cr.KIND, cr.KIND))
+        self.assertIs(core['passed'], True)
+        self.assertIs(receipt['passed'], True)
+        self.assertEqual([g['name'] for g in receipt['gates']], ['guest-probes', 'dserver-safety'])
+        self.assertEqual(receipt['artifacts'], core['build']['artifacts'])
+        self.assertEqual(core['build']['route'], 'public')
+        self.assertEqual(len(core['build']['artifacts']), len(cp.ARTIFACTS))
+        for rel, art in core['build']['artifacts'].items():
+            self.assertFalse(Path(art['path']).is_absolute(), rel)
+            self.assertEqual(art['sha256'], sha(self.out / art['path']), rel)
+            self.assertEqual(art['bytes'], (self.out / art['path']).stat().st_size)
+        public = json.loads((self.out / 'core-public.json').read_text())
+        self.assertEqual(public['kind'], 'frostline-core-public')
+        self.assertEqual(public['series_head_tree'], core['darling_tree']['series_head_tree'])
+        for key in ('release_series', 'series_release', 'series_source', 'series_at', 'series_digest', 'source', 'input_pins'):
+            self.assertEqual(core['darling_tree'][key], json.loads((self.out / 'compose.json').read_text())[key], key)
+            if key in ('release_series', 'series_release', 'series_source', 'series_at'):
+                self.assertEqual(public[key], core['darling_tree'][key], key)
+        self.assertNotIn('private_source', public['compose'])
+        self.assertEqual(public['compose']['series_digest'], core['darling_tree']['series_digest'])
+        receipt = json.loads((self.out / cr.RECEIPT).read_text())
+        self.assertEqual((receipt['toolchain']['entries'], receipt['host_tools']['cmake']), (10, 'cmake version 3.28.3'))
+        self.assertEqual(core['inputs'], json.loads(self.inputs.read_text()))
+        self.assertLessEqual(set(cp.REQUIRED_CAPABILITIES), set(core['capabilities']))
+        self.assertEqual(core['system_link_inputs']['runtime_root'], '<LINK_ROOT>')
+
+    def test_no_host_path_in_any_record(self) -> None:
+        with self.gates():
+            self.record()
+        for name in cp.RECORDS:
+            text = (self.out / name).read_text()
+            self.assertNotIn(str(self.tmp), text, name)
+            self.assertNotIn('"owner"', text, name)
+
+    def test_the_inputs_are_the_tree_file_read_at_record_time(self) -> None:
+        self.inputs.write_text(json.dumps({'patches': [], 'newer': True}))
+        with self.gates():
+            core = self.record()
+        self.assertEqual(core['inputs'], {'patches': [], 'newer': True})
+
+    def test_a_build_without_the_launch_capabilities_is_refused(self) -> None:
+        (self.out / 'src/canon/src/startup/mldr/elfcalls/tpidrro.c').write_text('nothing\n')
+        with self.gates(), self.assertRaisesRegex(cp.Refused, 'tpidrro-shared-cache'):
+            self.record()
+        self.assertEqual(self.written(), [])
+
+    def test_another_link_runtime_is_refused(self) -> None:
+        (self.link / 'usr/lib/libSystem.B.dylib').write_bytes(b'other')
+        with self.gates(), self.assertRaisesRegex(cp.Refused, 'not the runtime'):
+            self.record()
+        self.assertEqual(self.written(), [])
+
+    def test_an_artifact_build_did_not_make_is_refused(self) -> None:
+        (self.out / 'artifacts/mldr').write_bytes(b'swapped')
+        with self.gates(), self.assertRaisesRegex(cp.Refused, 'not the file build made'):
+            self.record()
+        self.assertEqual(self.written(), [])
+
+
+class Inputs(unittest.TestCase):
+    """the inputs compose and build check before they are used: --source at the fork pin and clean, the toolchain the
+    pinned archive's bytes"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix='core-inputs-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
+
+    def source(self) -> tuple[Path, dict]:
+        sub = self.tmp / 'sub-origin'
+        sub.mkdir()
+        git(sub, 'init', '-q')
+        (sub / 'lib.c').write_text('int x;\n')
+        git(sub, 'add', '-A')
+        git(sub, 'commit', '-q', '-m', 'sub')
+        top = self.tmp / 'source'
+        top.mkdir()
+        git(top, 'init', '-q')
+        (top / 'README').write_text('fork\n')
+        (top / '.gitignore').write_text('*.o\n')
+        git(top, 'add', '-A')
+        git(top, 'update-index', '--add', '--cacheinfo', '160000,%s,ext/sub' % git(sub, 'rev-parse', 'HEAD'))
+        git(top, 'commit', '-q', '-m', 'fork')
+        (top / 'ext').mkdir()
+        git(top / 'ext', 'clone', '-q', str(sub), 'sub')   # as core_build.py source clones each gitlink
+        lock = {'commit': git(top, 'rev-parse', 'HEAD'), 'tree': git(top, 'rev-parse', 'HEAD^{tree}'),
+                'submodules_required': ['ext/sub']}
+        return top, lock
+
+    def test_the_pinned_clean_source_passes(self) -> None:
+        top, lock = self.source()
+        self.assertEqual(cp.check_source(top, lock), {'commit': lock['commit'], 'tree': lock['tree'], 'checkouts': 2})
+
+    def test_a_source_that_is_not_the_pin_or_not_clean_is_refused(self) -> None:
+        top, lock = self.source()
+        cases = (
+            ('tree', dict(lock, tree='0' * 40), lambda: None),
+            ('is not at', dict(lock, commit='0' * 40), lambda: None),
+            ('lacks the required', dict(lock, submodules_required=['ext/other']), lambda: None),
+            ('has changes', lock, lambda: (top / 'README').write_text('changed\n')),
+            ('has changes', lock, lambda: (top / 'planted.c').write_text('x')),
+            ('has changes', lock, lambda: (top / 'build.o').write_text('x')),   # ignored files are copied too
+            ('ext/sub has changes', lock, lambda: (top / 'ext/sub/lib.c').write_text('int y;\n')),
+        )
+        for why, pin, change in cases:
+            with self.subTest(why=why):
+                change()
+                with self.assertRaisesRegex(cp.Refused, why):
+                    cp.check_source(top, pin)
+                git(top, 'checkout', '-q', '--', 'README')
+                git(top, 'clean', '-qfdx', '-e', 'ext')
+                git(top / 'ext/sub', 'checkout', '-q', '--', 'lib.c')
+        self.assertEqual(cp.check_source(top, lock)['checkouts'], 2)
+
+    def test_a_submodule_at_another_commit_is_refused(self) -> None:
+        top, lock = self.source()
+        (top / 'ext/sub/lib.c').write_text('int z;\n')
+        git(top / 'ext/sub', 'commit', '-q', '-am', 'moved')
+        with self.assertRaisesRegex(cp.Refused, 'ext/sub is not at'):
+            cp.check_source(top, lock)
+
+    def toolchain(self) -> tuple[Path, Path]:
+        import tarfile
+        src = self.tmp / 'tc' / 'swift-x'
+        (src / 'usr/bin').mkdir(parents=True)
+        (src / 'usr/bin/clang').write_bytes(b'clang bytes')
+        os.symlink('clang', src / 'usr/bin/cc')
+        os.link(src / 'usr/bin/clang', src / 'usr/bin/clang-19')   # the archive stores it as a hard link
+        archive = self.tmp / 'tc.tar.gz'
+        with tarfile.open(archive, 'w:gz') as t:
+            t.add(src, arcname='swift-x')
+        dest = self.tmp / 'extracted'
+        with tarfile.open(archive) as t:
+            t.extractall(self.tmp / 'x', filter='tar')
+        (self.tmp / 'x/swift-x').rename(dest)
+        (dest / '.lab-receipt.json').write_text('{}')
+        return archive, dest
+
+    def test_the_extracted_toolchain_is_the_archive_s_bytes(self) -> None:
+        archive, dest = self.toolchain()
+        self.assertEqual(cp.verify_tree(archive, 'swift-x', dest), 5)
+        hard = dest / 'usr/bin/clang-19'
+        for why, change in (('is not the file', lambda: (dest / 'usr/bin/clang').write_bytes(b'other clang')),
+                            ('is not the file', lambda: ((dest / 'usr/bin/cc').unlink(), os.symlink('/bin/sh', dest / 'usr/bin/cc'))),
+                            ('holds files its archive does not', lambda: (dest / 'usr/bin/cmake').write_text('x')),
+                            # F6: a hard link's path holds other bytes, or is a symlink to a file outside the tree
+                            ('is not the file', lambda: (hard.unlink(), hard.write_bytes(b'other clang'))),
+                            ('is not the file', lambda: (hard.unlink(), os.symlink(dest.parent / 'x/swift-x/usr/bin/clang', hard))),
+                            # F7: the skipped receipt name is skipped at the top only
+                            ('holds files its archive does not', lambda: (dest / 'usr/bin/.lab-receipt.json').write_text('{}')),
+                            # F8: a mode the archive does not give (setuid, world-writable)
+                            ('is not the file', lambda: (dest / 'usr/bin/clang').chmod(0o4755)),
+                            ('is not the file', lambda: (dest / 'usr').chmod(0o777))):
+            with self.subTest(why=why):
+                change()
+                with self.assertRaisesRegex(cp.Refused, why):
+                    cp.verify_tree(archive, 'swift-x', dest)
+                subprocess.run(['rm', '-rf', str(dest), str(self.tmp / 'x'), str(self.tmp / 'tc'), str(archive)])
+                archive, dest = self.toolchain()
+                hard = dest / 'usr/bin/clang-19'
+
+    def crafted(self, label: str, *members: tuple[str, str, bytes | str]) -> Path:
+        """a .tar.gz of MEMBERS (name, 'file' or 'hard', bytes or the hard link's target), as no tar of a real tree is"""
+        import tarfile
+        archive = self.tmp / ('crafted-%s.tar.gz' % label)
+        with tarfile.open(archive, 'w:gz') as t:
+            for name, kind, what in members:
+                info = tarfile.TarInfo(name)
+                if kind == 'hard':
+                    info.type, info.linkname = tarfile.LNKTYPE, what
+                    t.addfile(info)
+                else:
+                    info.size, info.mode = len(what), 0o644
+                    t.addfile(info, io.BytesIO(what))
+        return archive
+
+    def test_an_entry_or_hard_link_outside_the_folder_is_refused(self) -> None:
+        """F6/F11: a hard link compares bytes only with an earlier file of the same folder; no entry is named outside it"""
+        dest = self.tmp / 'dest'
+        (dest / 'bin').mkdir(parents=True)
+        (self.tmp / 'outside').write_bytes(b'secret')
+        os.link(self.tmp / 'outside', dest / 'bin/tool')
+        for why, archive in (
+                ('hard link swift-x/bin/tool to other/outside', self.crafted('a', ('swift-x/bin/tool', 'hard', 'other/outside'))),
+                ('hard link swift-x/bin/tool to swift-x/../outside', self.crafted('b', ('swift-x/bin/tool', 'hard', 'swift-x/../outside'))),
+                ('outside its folder: swift-x/../outside', self.crafted('c', ('swift-x/../outside', 'file', b'secret')))):
+            with self.subTest(why=why), self.assertRaisesRegex(cp.Refused, re.escape(why)):
+                cp.verify_tree(archive, 'swift-x', dest)
+
+
+@unittest.skipUnless(shutil.which('dpkg-deb'), 'no dpkg-deb to build a synthetic package with')
+class HostPackages(unittest.TestCase):
+    """the extracted host packages are the pinned .debs' bytes, checked at use (check_toolchain), not taken from a receipt"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix='core-deps-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
+        work = self.tmp / 'work'
+        # the toolchain: an archive and its extracted folder
+        import tarfile
+        src = self.tmp / 'tc-src' / 'swift-x'
+        (src / 'usr/bin').mkdir(parents=True)
+        (src / 'usr/bin/clang').write_bytes(b'clang')
+        (work / 'cache').mkdir(parents=True)
+        archive = self.tmp / 'tc.tar.gz'
+        with tarfile.open(archive, 'w:gz') as t:
+            t.add(src, arcname='swift-x')
+        digest = sha(archive)
+        archive.rename(work / 'cache' / (digest + '.tar.gz'))
+        tc = work / 'toolchain/swift-x'
+        (tc / 'usr/bin').mkdir(parents=True)
+        (tc / 'usr/bin/clang').write_bytes(b'clang')
+        (tc / '.lab-receipt.json').write_text('{}')
+        # one host package, built and extracted as core_build.py deps does
+        pkg = self.tmp / 'pkg'
+        (pkg / 'DEBIAN').mkdir(parents=True)
+        (pkg / 'DEBIAN/control').write_text('Package: libfake-dev\nVersion: 1.0-1\nArchitecture: arm64\n'
+                                            'Maintainer: t <t@t.invalid>\nDescription: t\n')
+        (pkg / 'usr/include/fake').mkdir(parents=True)
+        (pkg / 'usr/include/fake/fake.h').write_text('int fake;\n')
+        os.symlink('fake.h', pkg / 'usr/include/fake/link.h')
+        os.link(pkg / 'usr/include/fake/fake.h', pkg / 'usr/include/fake/hard.h')   # dpkg-deb stores it as a hard link
+        self.pkg = pkg
+        (work / 'deps/debs').mkdir(parents=True)
+        deb = work / 'deps/debs/libfake-dev_1.0-1_arm64.deb'
+        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zgzip', '--build', str(pkg), str(deb)], check=True,
+                       capture_output=True)
+        self.root = work / 'deps/fake'
+        subprocess.run(['dpkg-deb', '-x', str(deb), str(self.root)], check=True)
+        pins = [{'name': 'libfake-dev', 'version': '1.0-1', 'sha256': sha(deb)}]
+        (self.root / '.lab-receipt.json').write_text(json.dumps({'packages': pins}))
+        self.cb = mock.Mock(LOCK={'swift': {'sha256': digest, 'directory': 'swift-x'}, 'deps': {'name': 'fake', 'packages': pins}},
+                            toolchain_dir=lambda: str(tc), work=lambda: str(work), deps_root=lambda: str(self.root))
+
+    def test_the_pinned_packages_pass_and_say_what_was_checked(self) -> None:
+        got = cp.check_toolchain(self.cb)
+        self.assertEqual({k: got['deps_contents'][k] for k in ('packages', 'files')}, {'packages': 1, 'files': 2})
+        self.assertIn('owners not compared', got['deps_contents']['check'])
+
+    def test_a_changed_planted_or_relinked_file_is_refused(self) -> None:
+        header = self.root / 'usr/include/fake/fake.h'
+        hard = self.root / 'usr/include/fake/hard.h'
+        header.chmod(0o644)
+
+        def relink():
+            hard.unlink()
+            os.link(header, hard)
+        for why, change, undo in (
+                ('is not what', lambda: header.write_text('int evil;\n'), lambda: header.write_text('int fake;\n')),
+                ('holds files its packages do not', lambda: (self.root / 'usr/include/fake/new.h').write_text('x'),
+                 lambda: (self.root / 'usr/include/fake/new.h').unlink()),
+                ('is not what', lambda: ((self.root / 'usr/include/fake/link.h').unlink(),
+                                         os.symlink('/etc/passwd', self.root / 'usr/include/fake/link.h')),
+                 lambda: ((self.root / 'usr/include/fake/link.h').unlink(), os.symlink('fake.h', self.root / 'usr/include/fake/link.h'))),
+                # F6: the hard link's path with other bytes, or a symlink to a file outside the tree
+                ('is not what', lambda: (hard.unlink(), hard.write_text('int evil;\n')), relink),
+                ('is not what', lambda: (hard.unlink(), os.symlink(self.tmp / 'pkg/usr/include/fake/fake.h', hard)), relink),
+                # F7: the receipt name is skipped at the top only
+                ('holds files its packages do not', lambda: (self.root / 'usr/include/.lab-receipt.json').write_text('{}'),
+                 lambda: (self.root / 'usr/include/.lab-receipt.json').unlink()),
+                # F8: a mode the .deb does not give
+                ('is not what', lambda: header.chmod(0o4777), lambda: header.chmod(0o644))):
+            with self.subTest(why=why):
+                change()
+                with self.assertRaisesRegex(cp.Refused, why):
+                    cp.check_toolchain(self.cb)
+                undo()
+        cp.check_toolchain(self.cb)
+
+    def test_dpkg_reads_the_bytes_that_were_hashed(self) -> None:
+        """F10: a .deb swapped after its hash is checked is never the one unpacked"""
+        deb = Path(self.cb.work()) / 'deps/debs/libfake-dev_1.0-1_arm64.deb'
+        (self.pkg / 'usr/include/fake/fake.h').write_text('int swapped;\n')
+        other = self.tmp / 'other.deb'
+        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zgzip', '--build', str(self.pkg), str(other)], check=True,
+                       capture_output=True)
+        real = subprocess.run
+
+        def swap_then_run(argv, *a, **kw):
+            if argv[:2] == ['dpkg-deb', '--fsys-tarfile']:
+                shutil.copyfile(other, deb)
+            return real(argv, *a, **kw)
+        with mock.patch.object(cp.subprocess, 'run', swap_then_run):
+            cp.check_toolchain(self.cb)
+
+    def test_a_package_file_that_is_not_the_pin_is_refused(self) -> None:
+        deb = Path(self.cb.work()) / 'deps/debs/libfake-dev_1.0-1_arm64.deb'
+        deb.write_bytes(deb.read_bytes() + b'x')
+        with self.assertRaisesRegex(cp.Refused, 'not the pinned package'):
+            cp.check_toolchain(self.cb)
+
+
+class Passed(PublicFixture):
+    def test_a_failing_gate_writes_nothing(self) -> None:
+        for guest, safety in ((FAIL, PASS), (PASS, FAIL)):
+            with self.subTest(guest=guest is FAIL), self.gates(guest, safety), self.assertRaisesRegex(cp.Refused, 'no record'):
+                self.record()
+            self.assertEqual(self.written(), [])
+
+    def test_a_gate_that_changes_an_artifact_writes_nothing(self) -> None:
+        with self.gates(safety=TAMPER), self.assertRaisesRegex(cp.Refused, 'changed during the gates'):
+            self.record()
+        self.assertEqual(self.written(), [])
+
+    def test_no_environment_variable_sets_it(self) -> None:
+        env = {'FROSTLINE_ALLOW_UNLINKED_CORE': '1', 'FROSTLINE_CORE_PASSED': '1', 'PASSED': 'true',
+               'FROSTLINE_SYSTEM_LINK_ROOT': str(self.link)}
+        with mock.patch.dict(os.environ, env), self.gates(guest=FAIL), self.assertRaises(cp.Refused):
+            self.record()
+        self.assertEqual(self.written(), [])
+
+    def test_an_earlier_run_s_records_are_never_reused(self) -> None:
+        old = {'kind': cr.KIND, 'passed': True}
+        (self.out / cr.RECEIPT).write_text(json.dumps(old))
+        with self.gates(), self.assertRaisesRegex(cp.Refused, 'written once'):
+            self.record()
+        self.assertEqual(json.loads((self.out / cr.RECEIPT).read_text()), old)
+        self.assertEqual(self.written(), [cr.RECEIPT])
+
+    def test_the_command_line_has_no_way_to_say_passed(self) -> None:
+        said = {'passed': True, 'capabilities': [], 'diagnostic_receipt': '', 'core_public': ''}
+        quiet = (contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()))
+        with mock.patch.object(cp, 'record', return_value=said) as rec, quiet[0], quiet[1]:
+            self.assertEqual(cp.main(['record', '--out', str(self.out), '--link-root', str(self.link)]), 0)
+            with self.assertRaises(SystemExit):
+                cp.main(['record', '--out', str(self.out), '--link-root', str(self.link), '--passed'])
+        self.assertEqual(rec.call_args.args, (self.out.resolve(), self.link))
+
+    def test_record_always_runs_the_guest_probes(self) -> None:
+        # the public writer passes its link runtime: no skipped gate can count
+        calls = []
+        real = cr.gates
+
+        def spy(tree, build, runtime_root, evidence):
+            calls.append(runtime_root)
+            return real(tree, build, runtime_root, evidence)
+        with mock.patch.object(cr, 'gates', spy), self.gates():
+            self.record()
+        self.assertEqual(calls, [self.link.resolve()])
+
+    def test_passed_needs_a_gate_that_ran(self) -> None:
+        self.assertFalse(cr.passed([]))
+        self.assertFalse(cr.passed([{'name': 'guest-probes', 'skipped': 'x'}]))
+        self.assertFalse(cr.passed([{'name': 'a', 'exit': 0}, {'name': 'b', 'exit': 1}]))
+        self.assertTrue(cr.passed([{'name': 'a', 'exit': 0}]))
+
+
+class OneWriter(PublicFixture):
+    SHARED = ('kind', 'passed', 'capabilities')
+
+    def test_lab_and_public_routes_give_the_same_shared_fields(self) -> None:
+        """the same artifacts and tree through write() as build_canon3 calls it (absolute paths, o2's base record) and as
+        record calls it (relative paths)"""
+        art = self.out / 'artifacts'
+        files = {rel: art / name for name, (_, rel) in cp.ARTIFACTS.items()}
+        owner = self.tmp / 'owner'
+        owner.mkdir()
+        tree = self.out / 'src/canon'
+        platform, libsystem = self.out / 'build/canon' / cp.PLATFORM, self.link / 'usr/lib/libSystem.B.dylib'
+        with self.gates():
+            lab = cr.write(owner, {'kind': cr.KIND, 'passed': True, 'build': {'label': 'o2', 'artifacts': {
+                rel: cr.artifact(f, str(f)) for rel, f in files.items()}}}, {'name': 'frostline-canon3'}, tree,
+                self.link, owner, system_link=cr.system_link_inputs(platform, libsystem, str))
+            pub = self.record()
+        for key in self.SHARED:
+            self.assertEqual(lab[key], pub[key], key)
+        strip = lambda arts: {rel: {k: v for k, v in a.items() if k != 'path'} for rel, a in arts.items()}  # noqa: E731
+        self.assertEqual(strip(lab['build']['artifacts']), strip(pub['build']['artifacts']))
+        lab_link, pub_link = lab['system_link_inputs'], pub['system_link_inputs']
+        self.assertEqual(lab_link.keys(), pub_link.keys())
+        for k in ('platform', 'libSystem'):
+            self.assertEqual(lab_link[k]['sha256'], pub_link[k]['sha256'])
+        lab_receipt = json.loads((owner / cr.RECEIPT).read_text())
+        pub_receipt = json.loads((self.out / cr.RECEIPT).read_text())
+        for key in ('kind', 'passed', 'gates'):
+            self.assertEqual(lab_receipt[key], pub_receipt[key], key)
+        self.assertEqual(lab['diagnostic_receipt'], sha(owner / cr.RECEIPT))
+
+    def test_build_canon3_calls_the_shared_writer_and_keeps_no_copy(self) -> None:
+        text = (DARLING / 'build_canon3.py').read_text()
+        calls = {n.func.attr for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.value.id == 'core_record'}
+        self.assertLessEqual({'write', 'artifact', 'darling_tree', 'system_link_inputs'}, calls)
+        for needs in cr.CAPABILITIES.values():
+            for _, grep in needs:
+                self.assertFalse(grep in text, grep)
+        for private in ("'passed'", 'run_guest_probes', 'run_dserver_safety_test', 'diagnostic_receipt',
+                        'fastloop-build-receipt.json', "'capabilities'", 'system-link-inputs.json'):
+            self.assertFalse(private in text, private)
+        public = (DARLING / 'core_public.py').read_text()
+        self.assertIn('core_record.write(', public)
+        self.assertNotIn("'passed'", public.split('def record')[1].split('core_record.write(')[0])
+
+
+class SealCore(PublicFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        with self.gates():
+            self.record()
+
+    def problems(self):
+        return seal.core_problems(self.out / 'core.json', self.inputs)
+
+    def test_a_recorded_public_core_has_none(self) -> None:
+        self.assertEqual(self.problems(), [])
+
+    def test_a_tampered_artifact_is_refused(self) -> None:
+        for name in cp.ARTIFACTS:
+            with self.subTest(name=name):
+                f = self.out / 'artifacts' / name
+                was = f.read_bytes()
+                f.write_bytes(was + b'x')
+                self.assertTrue(any('differs' in p and name in p for p in self.problems()), self.problems())
+                f.write_bytes(was)
+
+    def test_a_tampered_receipt_or_core_public_is_refused(self) -> None:
+        for name in (cr.RECEIPT, 'core-public.json'):
+            with self.subTest(name=name):
+                f = self.out / name
+                was = f.read_text()
+                f.write_text(was.replace('"passed": true', '"passed": true ') + ' ')
+                self.assertTrue(any('differs' in p and name in p for p in self.problems()), self.problems())
+                f.write_text(was)
+
+    def test_a_receipt_that_did_not_pass_is_refused(self) -> None:
+        f = self.out / cr.RECEIPT
+        f.write_text(f.read_text().replace('"passed": true', '"passed": false'))
+        core = json.loads((self.out / 'core.json').read_text())
+        core['diagnostic_receipt'] = sha(f)
+        (self.out / 'core.json').write_text(json.dumps(core))
+        self.assertTrue(any('not a passed' in p for p in self.problems()), self.problems())
+
+    def test_another_kind_never_skips_the_passed_and_receipt_checks(self) -> None:
+        """F4: a public core of another or no kind, a failed receipt rebound, or the receipt edited without rebinding"""
+        core = json.loads((self.out / 'core.json').read_text())
+        f = self.out / cr.RECEIPT
+        f.write_text(f.read_text().replace('"passed": true', '"passed": false'))
+        (self.out / 'core.json').write_text(json.dumps(dict(core, kind='other', passed=False, diagnostic_receipt=sha(f))))
+        self.assertTrue(any('not a passed' in p for p in self.problems()), self.problems())
+        (self.out / 'core.json').write_text(json.dumps({k: v for k, v in core.items() if k != 'kind'}))
+        self.assertTrue(any('differs' in p and cr.RECEIPT in p for p in self.problems()), self.problems())
+        self.assertTrue(any('not a passed' in p for p in self.problems()), self.problems())
+
+    def test_an_artifact_outside_the_core_folder_is_refused(self) -> None:
+        """F9: a public core's artifact path is inside its folder: no .. part, not absolute"""
+        core = json.loads((self.out / 'core.json').read_text())
+        rel, art = next(iter(core['build']['artifacts'].items()))
+        (self.tmp / 'elsewhere.bin').write_bytes((self.out / art['path']).read_bytes())
+        core['build']['artifacts'][rel] = dict(art, path='../elsewhere.bin')
+        (self.out / 'core.json').write_text(json.dumps(core))
+        self.assertTrue(any('outside its folder (../elsewhere.bin)' in p for p in self.problems()), self.problems())
+
+    def test_a_core_from_other_inputs_is_refused(self) -> None:
+        self.inputs.write_text(json.dumps({'patches': [{'name': '0002', 'sha256': '0' * 64}]}))
+        self.assertTrue(any("inputs are not" in p for p in self.problems()), self.problems())
+
+    def test_a_contributor_seal_records_a_non_release_series_as_such(self) -> None:
+        entry = self.entry(not_a_release=True)
+        self.assertEqual(entry['route'], 'public')
+        self.assertEqual({k: entry['series'][k] for k in seal.CORE_SERIES},
+                         {'release_series': False, 'series_release': None, 'series_source': 'git HEAD', 'series_at': 'c' * 40})
+        self.assertEqual(entry['series']['not_a_release'], 'not a release series, built from ' + 'c' * 40)
+        self.assertEqual(entry['series']['series_digest'], {'order': ['0002-D02-two.patch', '0001-D01-one.patch'], 'files': {
+            n: sha(self.series_dir / n) for n in ('0001-D01-one.patch', '0002-D02-two.patch')}})
+        self.assertEqual(entry['sha256'], sha(self.out / 'core.json'))
+        self.assertEqual(entry['build_receipt']['sha256'], sha(self.out / cr.RECEIPT))
+
+    def test_a_release_seal_of_a_non_release_series_is_refused_naming_both(self) -> None:
+        with self.assertRaisesRegex(SystemExit, r'release 9\.9\.9 seal: the core says release_series=false series_release=null'):
+            self.entry('9.9.9')
+
+    def test_there_is_no_third_seal(self) -> None:
+        with self.assertRaisesRegex(SystemExit, 'needs --release X.Y.Z .* or --not-a-release'):
+            self.entry()
+        with self.assertRaisesRegex(SystemExit, 'one of the two'):
+            self.entry('9.9.9', True)
+
+
+class LabCore(PublicFixture):
+    """a lab core (build_canon3: absolute lab paths, no public field) and what makes it not one"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lab = self.tmp / 'lab'
+        self.lab.mkdir()
+        arts = {}
+        for name, (_, rel) in cp.ARTIFACTS.items():
+            (self.lab / name).write_bytes(os.urandom(64))
+            arts[rel] = {'path': str(self.lab / name), 'sha256': sha(self.lab / name)}
+        (self.lab / cr.RECEIPT).write_text(json.dumps({'kind': cr.KIND, 'passed': True, 'gates': []}))
+        self.core = {'name': 'frostline-canon3', 'kind': cr.KIND, 'passed': True, 'diagnostic_receipt': sha(self.lab / cr.RECEIPT),
+                     'build': {'label': 'o2', 'artifacts': arts}, 'darling_tree': {'head': 'a' * 40, 'base': 'b' * 40, 'series': []}}
+        self.write()
+
+    def write(self, core=None, receipt=None) -> None:
+        if receipt is not None:
+            (self.lab / cr.RECEIPT).write_text(json.dumps(receipt))
+        (self.lab / 'core.json').write_text(json.dumps(core or self.core))
+
+    def problems(self):
+        return seal.core_problems(self.lab / 'core.json', self.inputs)
+
+    def test_a_lab_core_has_none_and_takes_no_series_claim(self) -> None:
+        self.assertEqual(self.problems(), [])
+        self.assertNotIn('series', seal.core_entry(self.lab / 'core.json', series_tree=self.tree))
+        with self.assertRaisesRegex(SystemExit, 'this is a lab core'):
+            seal.core_entry(self.lab / 'core.json', '9.9.9', series_tree=self.tree)
+
+    def test_a_lab_recipe_has_no_series_problem(self) -> None:
+        entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        self.assertEqual(seal.series_problems({'core': entry, 'darling_tree': {}}), [])
+        self.assertTrue(seal.series_problems({'core': dict(entry, route='public'), 'darling_tree': {}}))
+
+    def test_any_public_evidence_without_the_route_is_refused(self) -> None:
+        """F3: core-public.json, core_public, inputs, the public label, the receipt's route, a relative path, a series account"""
+        rel = next(iter(self.core['build']['artifacts']))
+        cases = {
+            'core-public.json': (self.core, lambda: (self.lab / 'core-public.json').write_text('{}')),
+            'core_public': (dict(self.core, core_public='0' * 64), None),
+            'inputs': (dict(self.core, inputs={}), None),
+            "label 'core-public'": (dict(self.core, build=dict(self.core['build'], label='core-public')), None),
+            'a relative artifact path': (dict(self.core, build=dict(self.core['build'], artifacts=dict(
+                self.core['build']['artifacts'], **{rel: dict(self.core['build']['artifacts'][rel], path='artifacts/x')}))), None),
+            'a series account': (dict(self.core, darling_tree=dict(self.core['darling_tree'], release_series=False)), None)}
+        for why, (core, extra) in cases.items():
+            with self.subTest(why=why):
+                self.write(core)
+                if extra:
+                    extra()
+                self.assertTrue(any('without build.route public (%s' % why in p for p in self.problems()), self.problems())
+                (self.lab / 'core-public.json').unlink(missing_ok=True)
+        self.write(self.core, {'kind': cr.KIND, 'passed': True, 'route': 'public'})
+        self.assertTrue(any("the receipt's route" in p for p in self.problems()), self.problems())
+
+    def test_a_missing_or_other_kind_is_a_problem(self) -> None:
+        """F4: the kind never switches the passed and receipt checks off"""
+        for case, core, receipt in (
+                ('no kind', {k: v for k, v in self.core.items() if k != 'kind'}, None),
+                ('another kind', dict(self.core, kind='other'), None),
+                ('a receipt of another kind', self.core, {'kind': 'other', 'passed': True})):
+            with self.subTest(case=case):
+                self.write(core, receipt)
+                if receipt is not None:
+                    self.write(dict(core, diagnostic_receipt=sha(self.lab / cr.RECEIPT)))
+                self.assertTrue(any('not a passed' in p for p in self.problems()), self.problems())
+                self.write(self.core, {'kind': cr.KIND, 'passed': True, 'gates': []})
+
+
+class KitMark(unittest.TestCase):
+    def test_the_release_mark_is_inside_the_content_digest(self) -> None:
+        """F5: make_kit writes stack/KIT-RELEASE.json before it lists the files the content digest covers, and it is no pin
+        file, so one edit of KIT-VERSION.json, KIT-FILES.json or core.json never removes the mark"""
+        text = (REPO / 'canon/stack/kit/make_kit412.py').read_text()
+        mark = text.index("put('stack/KIT-RELEASE.json', text=json.dumps(release_fields(SERIES, RELEASE)")
+        listed = text.index("files = {}\nfor p in sorted(STAGE.rglob('*')):")
+        self.assertLess(mark, listed)
+        pins = ast.literal_eval((REPO / 'canon/stack/kit/kit_variant.py').read_text().split('PIN_FILES = ', 1)[1].split('\n', 1)[0])
+        self.assertNotIn('stack/KIT-RELEASE.json', pins)
+
+
+class ReleaseSeal(PublicFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.series(release_series=True, series_release='9.9.9', series_source='series-at.json')
+        with self.gates():
+            self.record()
+
+    def test_the_release_s_own_series_seals_as_that_release(self) -> None:
+        entry = self.entry('9.9.9')
+        self.assertTrue(entry['series']['release_series'])
+        self.assertNotIn('not_a_release', entry['series'])
+
+    def test_another_release_is_refused_naming_both(self) -> None:
+        with self.assertRaisesRegex(SystemExit, r'release 9\.9\.8 seal: the core says release_series=true series_release="9\.9\.9"'):
+            self.entry('9.9.8')
+
+    def test_a_series_file_the_core_did_not_apply_is_refused(self) -> None:
+        (self.series_dir / '0002-D02-two.patch').write_bytes(b'other bytes')
+        with self.assertRaisesRegex(SystemExit, r"another series than this tree's \(0002-D02-two.patch\)"):
+            self.entry('9.9.9')
+        (self.series_dir / '0004-D04-new.patch').write_bytes(b'new')
+        with self.assertRaisesRegex(SystemExit, '0004-D04-new.patch'):
+            self.entry(not_a_release=True)
+
+    def test_a_forged_digest_in_the_build_s_record_is_refused(self) -> None:
+        """the builder's own record cannot vouch for itself: the seal computes the digest from its tree"""
+        core = json.loads((self.out / 'core.json').read_text())
+        core['darling_tree']['series_digest']['files']['0001-D01-one.patch'] = '0' * 64
+        (self.out / 'core.json').write_text(json.dumps(core))
+        with self.assertRaisesRegex(SystemExit, r"another series than this tree's \(0001-D01-one.patch\)"):
+            self.entry('9.9.9')
+        core['darling_tree']['series_digest'] = {'order': ['0001-D01-one.patch', '0002-D02-two.patch'],
+                                                 'files': seal.tree_series_digest(self.tree)['files']}
+        (self.out / 'core.json').write_text(json.dumps(core))
+        with self.assertRaisesRegex(SystemExit, 'the order differs'):
+            self.entry(not_a_release=True)
+
+    def test_the_recorded_digest_is_the_seal_s_own(self) -> None:
+        self.assertEqual(self.entry('9.9.9')['series']['series_digest'], seal.tree_series_digest(self.tree))
+
+    def test_a_contributor_seal_of_a_release_series_still_says_not_a_release(self) -> None:
+        self.assertIn('not_a_release', self.entry(not_a_release=True)['series'])
+
+    def test_the_kit_of_each_seal_says_what_it_is(self) -> None:
+        """F2: a public core's label is the seal's --release, never the builder's FROSTLINE_KIT_RELEASE or canon/LABEL; F1: it
+        is a claim, not verified against a published digest"""
+        release_fields = make_kit_function('release_fields')
+        self.assertEqual(release_fields(self.entry('9.9.9')['series'], 'canon4.38.37'),
+                         {'release': 'canon9.9.9', 'release_claim': seal.RELEASE_CLAIM})
+        marked = release_fields(self.entry(not_a_release=True)['series'], 'canon4.38.37')
+        self.assertEqual(marked, {'release': None, 'not_a_release': 'not a release series, built from ' + 'c' * 40})
+        self.assertEqual(release_fields(None, 'canon4.38.37'), {'release': 'canon4.38.37'})   # a lab core
+
+    def test_a_series_without_a_positive_claim_is_not_a_release(self) -> None:
+        """F2: release only on the seal's claim; no mark, an empty mark or a broken claim is not a release"""
+        release_fields = make_kit_function('release_fields')
+        claim = self.entry('9.9.9')['series']
+        for case, series in {
+                'release_series false, no mark': {'release_series': False},
+                'an empty mark': dict(claim, not_a_release=''),
+                'no series fields at all': {},
+                'no --release in the claim': {k: v for k, v in claim.items() if k != 'release'},
+                'another release than the series': dict(claim, release='9.9.8'),
+                'release_series not true': dict(claim, release_series='true'),
+                'a mark beside the claim': dict(claim, not_a_release='x')}.items():
+            with self.subTest(case=case):
+                got = release_fields(series, 'canon4.38.37')
+                self.assertIsNone(got['release'], got)
+                self.assertTrue(got['not_a_release'], got)
+
+    def test_verify_rechecks_the_series_claim(self) -> None:
+        """F2: seal.py verify re-runs series_claim on the recipe: an edited, dropped or added mark is a problem"""
+        def recipe(entry):
+            return {'core': entry, 'darling_tree': {'series_digest': entry['series']['series_digest']}}
+        release, contributor = self.entry('9.9.9'), self.entry(not_a_release=True)
+        self.assertEqual(seal.series_problems(recipe(release)), [])
+        self.assertEqual(seal.series_problems(recipe(contributor)), [])
+        drop = lambda e, k: dict(e, series={x: v for x, v in e['series'].items() if x != k})  # noqa: E731
+        put = lambda e, **kv: dict(e, series=dict(e['series'], **kv))  # noqa: E731
+        for case, bad in {
+                'the mark deleted': recipe(drop(contributor, 'not_a_release')),
+                'the mark emptied': recipe(put(contributor, not_a_release='')),
+                'a mark added to a release': recipe(put(release, not_a_release='x')),
+                'another release': recipe(put(release, release='9.9.8')),
+                'release_series flipped': recipe(put(release, release_series=False)),
+                'a series field not the core record\'s': recipe(put(contributor, series_source='elsewhere')),
+                'the claim text edited': recipe(put(release, release_claim='verified')),
+                'the route dropped': recipe({k: v for k, v in release.items() if k != 'route'}),
+                'another digest pinned': dict(recipe(release), darling_tree={'series_digest': {'order': [], 'files': {}}})}.items():
+            with self.subTest(case=case):
+                self.assertTrue(seal.series_problems(bad), case)
+
+    def test_verify_compares_the_recipe_route_with_the_core_record(self) -> None:
+        """D3: a recipe whose core route and series are both deleted fails verify: the core record says public"""
+        stripped = {k: v for k, v in self.entry('9.9.9').items() if k not in ('route', 'series')}
+        self.assertTrue(any("is not its core record's (public)" in p
+                            for p in seal.series_problems({'core': stripped, 'darling_tree': {}})))
+
+    def test_a_release_seal_says_it_is_a_claim(self) -> None:
+        """F1: nothing outside the builder vouches for the tree the seal compares with, so never 'verified'"""
+        series = self.entry('9.9.9')['series']
+        self.assertEqual(series['release_claim'], 'release claim, not verified against a published digest')
+        self.assertEqual(series['release'], '9.9.9')
+        self.assertIn('a release claim, not verified against a published digest', ' '.join(seal.__doc__.split()))
+
+    def test_a_public_core_without_its_route_is_refused(self) -> None:
+        """F3: deleting build.route never makes a public core a lab core"""
+        core = json.loads((self.out / 'core.json').read_text())
+        core['build'].pop('route')
+        (self.out / 'core.json').write_text(json.dumps(core))
+        self.assertTrue(any('without build.route public' in p for p in seal.core_problems(self.out / 'core.json', self.inputs)))
+        with self.assertRaisesRegex(SystemExit, 'without build.route public'):
+            seal.core_entry(self.out / 'core.json', series_tree=self.tree)
+        core['build']['route'] = 'lab'
+        (self.out / 'core.json').write_text(json.dumps(core))
+        with self.assertRaisesRegex(SystemExit, 'unknown build.route "lab"'):
+            seal.core_entry(self.out / 'core.json', series_tree=self.tree)
+
+    def test_the_seal_refuses_a_core_with_problems(self) -> None:
+        (self.out / 'artifacts/mldr').write_bytes(b'tampered')
+        with mock.patch.object(seal, 'CORE', self.out / 'core.json'), \
+                mock.patch.object(seal, 'SHARED', self.inputs.parent / 'shared'):
+            (self.inputs.parent / 'shared/arm-workqueue').mkdir(parents=True)
+            (self.inputs.parent / 'shared/arm-workqueue/inputs.json').write_text(self.inputs.read_text())
+            with self.assertRaisesRegex(SystemExit, 'core is refused.*mldr'):
+                seal.build(not_a_release=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

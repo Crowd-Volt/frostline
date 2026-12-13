@@ -9,6 +9,7 @@ Frostline-made metadata only: no Apple file. Everything Apple comes from the use
 the input trees from them (derive/, frostline_derive.py) and checks every file against the pins here.
 """
 import argparse
+import importlib.util
 import hashlib, json, lzma, os, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -165,6 +166,23 @@ def portable_prebuilt_meta(meta):
             'stderr': scrub(meta.get('stderr', ''))}
 
 
+def release_fields(series, release):
+    """what the kit says its release is (stack/KIT-RELEASE.json, inside the content digest, and the pin files core.json,
+    KIT-FILES.json and KIT-VERSION.json). SERIES is the recipe's core series (seal.py series_claim), None for a lab core,
+    whose release is RELEASE (FROSTLINE_KIT_RELEASE or canon/LABEL). A public core's kit is a release only on the seal's
+    positive claim: release_series true, the seal's --release equal to series_release, and no mark; its label is that
+    --release, never RELEASE, and it says it is a claim not verified against a published digest. Every other series (a
+    contributor seal, a missing or empty mark, no claim) has `release` null and `not_a_release`, so `frostline version`
+    shows it and promote (release_check.py) refuses it."""
+    if series is None:
+        return {'release': release or None}
+    claimed = series.get('release')
+    if ('not_a_release' not in series and series.get('release_series') is True and isinstance(claimed, str) and claimed
+            and series.get('series_release') == claimed):
+        return {'release': 'canon' + claimed, 'release_claim': 'release claim, not verified against a published digest'}
+    return {'release': None, 'not_a_release': series.get('not_a_release') or 'not a release: the seal made no release claim'}
+
+
 def portable_core_record(record):
     """The kit's copy of a core record or its build receipt: the build lab's folders become tokens in every string.
 
@@ -235,6 +253,9 @@ def sub(text, pairs, what):
 
 
 recipe_lab = json.loads((S / 'core.json').read_text())
+SERIES = recipe_lab['core'].get('series')   # a public core's seal: release or contributor (seal.py series_claim)
+if (recipe_lab['core'].get('route') == 'public') != (SERIES is not None):
+    raise SystemExit('make_kit: the recipe\'s core route and series claim disagree: seal.py verify')
 _problem = infra_root_problem(recipe_lab, V10)
 if _problem:
     raise SystemExit('make_kit: ' + _problem)
@@ -512,9 +533,19 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 
 # 3. core artifacts + templates (canon core record; paths are bound per machine by launch.py)
 core = json.loads((C / 'core/core.json').read_text())
+# lab or public from the record's evidence (seal.py core_route), never from build.route alone, and the route the recipe sealed
+_seal_spec = importlib.util.spec_from_file_location('kit_seal', S / 'seal.py')
+_seal = importlib.util.module_from_spec(_seal_spec)
+_seal_spec.loader.exec_module(_seal)
+_route, _problem = _seal.core_route(core, json.loads((C / 'core/fastloop-build-receipt.json').read_text()), C / 'core')
+if _problem or (_route == 'public') != (SERIES is not None):
+    raise SystemExit('make_kit: %s is not the route the recipe sealed: %s' % (C / 'core/core.json', _problem or _route))
 for rel, art in core['build']['artifacts'].items():
-    assert sha(art['path']) == art['sha256']
-    put('core/artifacts/' + Path(rel).name, art['path'], mode=0o755 if os.access(art['path'], os.X_OK) else 0o644)
+    if '..' in Path(art['path']).parts:
+        raise SystemExit('make_kit: core artifact %s is outside its folder: %s' % (rel, art['path']))
+    _art = C / 'core' / art['path']   # a public core (core_public.py record) names its artifacts relative to its folder
+    assert sha(_art) == art['sha256']
+    put('core/artifacts/' + Path(rel).name, _art, mode=0o755 if os.access(_art, os.X_OK) else 0o644)
 _rows = tpidrro_problems(STAGE / 'core/artifacts', darling_tools(os.environ, __file__))
 if _rows:
     raise SystemExit('make_kit: ' + '; '.join(_rows))
@@ -772,7 +803,10 @@ derived_pin = {}
 for name in list(INPUTS) + ['additions-xct']:
     derived_pin[name] = json.loads((STAGE / 'derive' / name / 'layout.json').read_text())['receipt_sha256']
 kit = {
-    'kind': 'frostline-canon3-recipe', 'version': VERSION, 'release': RELEASE or None, 'lab': 'installed kit (built on the main lab)',
+    'kind': 'frostline-canon3-recipe', 'version': VERSION, **release_fields(SERIES, RELEASE),
+    'lab': 'installed kit (built on the main lab)',
+    # a public core's series as the seal recorded it (release_series, series_at, series_digest; not_a_release for a contributor's)
+    **({'darling_tree': SERIES} if SERIES else {}),
     'core': {'name': 'frostline-canon3', 'path': '${STATE}/core/core.json', 'sha256': None,
              'artifacts': {k: v['sha256'] for k, v in core['build']['artifacts'].items()}},
     **runner_entries,
@@ -790,6 +824,8 @@ kit = {
 }
 for k in ('additions', 'additions_glass', 'additions_car', 'additions_xct'):
     assert kit[k]['receipt_sha256'] == recipe_lab[k]['receipt_sha256'], k   # derived trees reproduce the lab receipts
+# the release mark inside the content digest: editing a pin file alone never removes it (release_check.py reads both)
+put('stack/KIT-RELEASE.json', text=json.dumps(release_fields(SERIES, RELEASE), sort_keys=True) + '\n')
 files = {}
 for p in sorted(STAGE.rglob('*')):
     if p.is_file():
@@ -800,10 +836,10 @@ if _apple:
 content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 kit['kit'] = {'recipe_content_sha256': content, 'frostline_overlay_version': content, 'files': len(files)}
 put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')
-put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, 'release': RELEASE or None, 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
+put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, **release_fields(SERIES, RELEASE), 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
 # W1-front: the kit's identity in a few bytes (the front's `version` read the 218 KB file list for these three values). Written
 # after the list, like core.json and KIT-FILES.json; the same values, so nothing new to verify.
-put('stack/KIT-VERSION.json', text=json.dumps({'format': VERSION, 'release': RELEASE or None, 'content_sha256': content}, sort_keys=True) + '\n')
+put('stack/KIT-VERSION.json', text=json.dumps({'format': VERSION, **release_fields(SERIES, RELEASE), 'content_sha256': content}, sort_keys=True) + '\n')
 # 9. hygiene: modes, no byte code
 for p in STAGE.rglob('__pycache__'):
     shutil.rmtree(p)

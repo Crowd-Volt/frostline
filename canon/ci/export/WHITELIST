@@ -27,6 +27,7 @@ canon/ci/test_tools.py
 # canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
 canon/ci/tests/test_base_replay.py
 canon/ci/tests/test_core_public.py
+canon/ci/tests/test_core_record.py
 canon/ci/tests/test_ci_examples.py
 canon/ci/tests/test_compatibility_policy.py
 canon/ci/tests/test_darling_d190_refusal_log.py
@@ -67,6 +68,8 @@ canon/darling/base_replay.py
 canon/darling/build_canon3.py
 # composes canon's tree from the replayed base and the series, builds the core with CMake and relinks it (section 2 step 4)
 canon/darling/core_public.py
+# the one writer of a core's records, for core_public.py record and build_canon3.py
+canon/darling/core_record.py
 canon/darling/darling_series.py
 canon/darling/export_split.sh
 canon/darling/normalize_headers.py

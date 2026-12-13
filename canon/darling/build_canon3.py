@@ -15,11 +15,14 @@ fastloop o2 build plan:
 
   build_canon3.py <owner-dir>
 """
-import concurrent.futures, hashlib, json, os, shlex, shutil, subprocess, sys
+import concurrent.futures, json, os, shlex, shutil, subprocess, sys
 # canon4.12: ld64 writes each object's mtime into the debug map (N_OSO); zero it so a relinked artifact (libsystem_pthread,
 # hash-pinned by mldr since D65) is byte-identical from build to build of the same tree in the same owner directory
 os.environ['ZERO_AR_DATE'] = '1'
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import core_record  # noqa: E402
 
 C = Path('/run/ios-linux-lab-1000/frostline-canon3')
 T = Path(os.environ.get('CANON3_TREE', str(C / 'darling')))
@@ -57,8 +60,7 @@ ARCHIVE = SERVER + 'duct-tape/libdarlingserver_duct_tape.a'
 SRVBIN = SERVER + 'darlingserver'
 
 
-def sha(p):
-    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+sha = core_record.sha
 
 
 def rel_of(src):
@@ -378,12 +380,9 @@ if system_link_root:
     assert platform_link.is_file() and system_link.is_file()
     cmd = [a for a in cmd if a not in ('-Wl,-U,_calloc', '-Wl,-U,_os_unfair_lock_lock', '-Wl,-U,_os_unfair_lock_unlock')]
     cmd += ['-Wl,-syslibroot,' + str(system_link_root), str(platform_link), str(system_link)]
-    (owner / 'system-link-inputs.json').write_text(json.dumps({
-        'purpose': 'explicit calloc and unfair-lock bindings for a simulator cache build',
-        'runtime_root': str(system_link_root),
-        'platform': {'path': str(platform_link), 'sha256': sha(platform_link)},
-        'libSystem': {'path': str(system_link), 'sha256': sha(system_link)},
-    }, indent=2))
+    system_link = core_record.system_link_inputs(platform_link, system_link, str)
+else:
+    system_link = None
 
 (build / DYLIB).parent.mkdir(parents=True, exist_ok=True)
 with (logs / 'link-libsystem_kernel.log').open('w') as f:
@@ -447,65 +446,25 @@ if ml_objs:
 
 for out, name in [(DYLIB, 'libsystem_kernel.dylib'), (SRVBIN, 'darlingserver')] + ([(PTDYLIB, 'libsystem_pthread.dylib')] if pt_objs else []) + ([(MLDRBIN, 'mldr')] if ml_objs else []):
     shutil.copy2(build / out, art / name)
-    core['build']['artifacts'][out] = {'path': str(art / name), 'bytes': (art / name).stat().st_size, 'sha256': sha(art / name)}
+    core['build']['artifacts'][out] = core_record.artifact(art / name, str(art / name))
 
-series = [l for l in git('log', '--reverse', '--format=%h %s', 'base..HEAD').splitlines()]
+core.pop('kqchan_experiment', None)   # core_record binds the receipt by its digest; no copy of it rides along
 receipt = {
-    'kind': 'fastloop-diagnostic-incremental-core', 'passed': True, 'name': 'frostline-canon3',
-    'owner': str(owner),
+    'name': 'frostline-canon3', 'owner': str(owner),
     'base': {'path': str(BASE / 'core.json'), 'sha256': sha(BASE / 'core.json')},
     'plan_sha256': sha(BASE / 'plan.json'),
-    'darling_tree': {'path': str(T), 'head': head, 'base': git('rev-parse', 'base').strip(), 'series': series},
+    'darling_tree': {'path': str(T), **core_record.darling_tree(T, 'base')},
     'recompiled': {o: {'source': a[a.index('-c') + 1], 'sha256': sha(a[a.index('-c') + 1])} for o, a in compiles.items()},
     'darlingserver_headers_changed': sorted(SERVER_HEADERS),
     'server_overlay_dropped': bool(SERVER_HEADERS) and TREE_DECLARES_S2C,   # D264
     'kernel_emulation_headers_changed': sorted(KERNEL_HEADERS), 'header_units': sorted(header_units),
     'compile_checked_not_linked': sorted(checks),
-    'artifacts': core['build']['artifacts'],
     'policy': ('frostline-canon3: libsystem_kernel.dylib and darlingserver rebuilt from the canon3 Darling series; '
                '(and libsystem_pthread when the series changes it); mldr/dyld/platform/firstpass are o2 (emulation_dyld units compile-checked only); no qualification claim'),
 }
-(owner / 'fastloop-build-receipt.json').write_text(json.dumps(receipt, indent=2))
-core['diagnostic_receipt'] = sha(owner / 'fastloop-build-receipt.json')
-core['kqchan_experiment'] = receipt
-# canon4.12 (lab 4 L4-0065): run.py admits a dyld shared cache only on a core whose mldr binds cached TPIDRRO sites
-if 'tpidrro_set_shared_cache' in (T / 'src/startup/mldr/elfcalls/tpidrro.c').read_text(errors='replace'):
-    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'tpidrro-shared-cache'})
-# canon4.12 r5 (lab 4 L4-0079 = D72): app CPUs are capped at 4 only for cores without the workloop gate handoff
-if 'wl_gate_handoff' in (T / 'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c').read_text(errors='replace'):
-    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'workloop-gate-handoff'})
-# canon 4.38 (lab 3 D224): a process whose darlingserver is gone exits (libkqueue kqchan EOF), so the runner may turn
-# in-process psynch (D218) on by default again
-if all('darling_kqchan_server_gone' in (T / LIBKQ / 'src/linux' / f).read_text(errors='replace') for f in ('machport.c', 'proc.c')):
-    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'kqchan-eof-exit'})
-# canon 4.38 (D251): the libsystem_kernel time page reader. `up --variant framestep` (frame-step tools, #1224) refuses up front
-# on a core without it, instead of starting a device whose clocks ignore the page
-if '__fl_ts_live' in (T / 'src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c').read_text(errors='replace'):
-    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'live-time-page'})
-# Darling D260 (lane darling-identity): darlingserver answers task_identity_for_pidfd and libsystem_kernel exports
-# __frostline_task_identity_for_pidfd; DisplayHost's launcher reads a child's audit token only through it and fails closed
-# on a core without this capability
-if 'TaskIdentityForPidfd::processCall' in (T / 'src/external/darlingserver/src/call.cpp').read_text(errors='replace') and \
-        '__frostline_task_identity_for_pidfd' in (T / KERNEL / 'emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c').read_text(errors='replace'):
-    core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'task-identity-for-pidfd'})
-if (owner / 'system-link-inputs.json').is_file():
-    core['system_link_inputs'] = json.loads((owner / 'system-link-inputs.json').read_text())
-# Darling D271-D276 guest probes: five Mach-O fixtures run on this core against the link runtime before core.json exists,
-# so a core that fails one is never published.
-if system_link_root:
-    probe_receipt = owner / 'guest-probe-core.json'
-    probe_receipt.write_text(json.dumps(core, indent=2))
-    try:
-        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve().parent / 'tests/run_guest_probes.py'),
-                        str(probe_receipt), system_link_root, str(owner / 'guest-probes')], check=True)
-    finally:
-        probe_receipt.unlink()
-else:
-    print('  guest probes skipped: FROSTLINE_ALLOW_UNLINKED_CORE core without a runtime')
-# Darling D289-D291, D295: raw RPC calls this core's darlingserver must survive (an unmatched interrupt exit, a signal with no
-# interrupt context, an exec checked in before its hang-up), a fresh server per scenario; a server that dies or answers wrongly stops the build.
-subprocess.run(['bash', str(Path(__file__).resolve().parent / 'tests/run_dserver_safety_test.sh'), str(T), str(art / 'darlingserver')], check=True)
-(owner / 'core.json').write_text(json.dumps(core, indent=2))
+# the gates (guest probes against the link runtime, the darlingserver safety test) run on the artifacts before either record
+# exists, so a core that fails one is never published (core_record.py, the writer core_public.py record shares)
+core_record.write(owner, core, receipt, T, system_link_root, owner, system_link=system_link)
 print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
 print('  libsystem_kernel', sha(art / 'libsystem_kernel.dylib'), 'darlingserver', sha(art / 'darlingserver'))
 print('  recompiled', len(compiles), 'compile-checked', len(checks))

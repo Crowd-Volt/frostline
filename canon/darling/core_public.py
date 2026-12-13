@@ -5,7 +5,9 @@
   core_public.py series-at --release R --private-commit C  write series-at.json from this checkout (export.py's step)
   core_public.py compose --out D [--fork F] [--series-at REF]
                                                          D/replay (base_replay), D/series (git), D/src/{base,canon}
-  core_public.py build --out D --link-root R [--jobs N]  two CMake builds, the link-root relink, D/artifacts, D/core-public.json
+  core_public.py build --out D --link-root R [--jobs N]  two CMake builds, the link-root relink, D/artifacts, D/build.json
+  core_public.py record --out D --link-root R            the gates on D/artifacts, then D/core.json, D/fastloop-build-receipt.json
+                                                         and D/core-public.json: D is the kit inputs' `core` folder
   core_public.py parity --out D --core K                 D/parity.json: each artifact against the sealed core's in K/artifacts,
                                                          refused unless K's kit was sealed from this series (kit_matches)
 
@@ -43,6 +45,15 @@ CMakeLists, mldr's, does not win). libsystem_kernel is then relinked the way bui
 flat-namespace -U binds of calloc and os_unfair_lock, against libsystem_platform and the simulator runtime's libSystem.B
 (--link-root: the user's own sealed RuntimeRoot from frostline setup, never a bundled Apple file).
 
+The record: core_record.py, the writer build_canon3.py (the lab's fastloop core) also calls, so the two routes' shared fields
+come from one function. `passed` is true only because the guest probes and the darlingserver safety test ran in this record
+call, on the artifacts it hashes (hashed before and after them); a gate that fails or cannot run writes no record. The
+records are the builder's own statement: what ties a core to a series for anyone else is the sealed digest in a released
+kit (seal.py computes it from the tree it seals and refuses a record that names another), or a rebuild. They name no owner,
+machine or host folder: artifact paths are relative to D, the link runtime is <LINK_ROOT>. core.json's
+`inputs` is this tree's runtime/arm-workqueue/inputs.json, read when the record is written: a tree seal and a launch compare
+it with the kit's own.
+
 Parity, not identity: the core is compared with the sealed one by size, exported symbols and load commands, and every
 difference is reported. Nothing here installs or launches the result.
 """
@@ -71,6 +82,7 @@ WQ_INPUTS = REPO / 'runtime/arm-workqueue/inputs.json'
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / 'runtime/arm-bootstrap'))
 import base_replay  # noqa: E402
+import core_record  # noqa: E402
 import tpidrro_rows as TR  # noqa: E402
 
 O2_FLAGS = ('-O2', '-g', '-fno-omit-frame-pointer')
@@ -457,13 +469,59 @@ def overlay(src: Path, dest: Path, delete: bool) -> None:
     subprocess.run(cmd, check=True)
 
 
+def gitlinks(repo: Path) -> list[tuple[str, str]]:
+    """(path, commit) of every submodule REPO's HEAD names"""
+    out = []
+    for line in git('ls-tree', '-r', 'HEAD', cwd=repo).splitlines():
+        meta, path = line.split('\t', 1)
+        if meta.split()[1] == 'commit':
+            out.append((path, meta.split()[2]))
+    return out
+
+
+def clean_at(repo: Path, commit: str, where: str) -> int:
+    """REPO is a clean checkout of COMMIT, and so is every submodule checkout below it (core_build.py source clones each
+    one at its gitlink; one it did not fetch is absent). -> the number of checkouts checked"""
+    if git('rev-parse', 'HEAD', cwd=repo) != commit:
+        raise Refused(f'{where} is not at {commit}')
+    if git('status', '--porcelain', '--untracked-files=all', '--ignored', '--ignore-submodules=all', cwd=repo):
+        raise Refused(f'{where} has changes: the source must be core_build.py source\'s unpatched checkout')
+    n = 1
+    for path, sha in gitlinks(repo):
+        if (repo / path / '.git').exists():
+            n += clean_at(repo / path, sha, f'{where}/{path}')
+    return n
+
+
+def check_source(source: Path, lock: dict) -> dict:
+    """--source is the pinned fork: its commit and tree are inputs.lock.json's darling, it and every submodule checkout are
+    clean at their gitlinks, and the lock's required submodules are there -> what was checked"""
+    if not (source / '.git').exists():
+        raise Refused(f'{source} is not a git checkout: pass core_build.py source\'s tree (PRIVATE/src/darling-L)')
+    tree = git('rev-parse', 'HEAD^{tree}', cwd=source)
+    if tree != lock['tree']:
+        raise Refused(f'{source} is tree {tree}, not the fork pin {lock["tree"]}')
+    checked = clean_at(source, lock['commit'], str(source))
+    missing = [p for p in lock.get('submodules_required', []) if not (source / p / '.git').exists()]
+    if missing:
+        raise Refused(f'{source} lacks the required submodules {", ".join(missing)}')
+    return {'commit': lock['commit'], 'tree': tree, 'checkouts': checked}
+
+
+# the files outside the series that decide the core: their sha256 goes into the records. A limit: compose and base_replay read
+# these from the checkout again after hashing (the series files alone are read from the copy that was hashed), and the
+# toolchain and deps trees are compared when build starts but read later by cmake and ninja. Only the account that runs the
+# build can change them in between, and it controls every input anyway; the records state what was read, not a proof.
+PINS = ('canon/darling/base.json', 'runtime/arm-bootstrap/inputs.lock.json')
+
+
 def compose(out: Path, fork: Path, private_source: Path, ref: str | None) -> dict:
     """D/replay, D/series and D/src/{base,canon}, the series as commit REF has it, or as series-at.json pins it (series_for). private_source is core_build.py's
     checkout of the fork at its pin with the core build's submodules (core_build.py nested, then source --label L, unpatched)."""
     if out.exists():
         raise Refused(f'{out} exists: compose writes a new folder')
-    if not (private_source / 'src/external/xnu').is_dir():
-        raise Refused(f'{private_source} is not a core_build.py source tree (core_build.py nested; source --label L)')
+    lock = json.loads(base_replay.LOCK.read_text())['darling']
+    source = check_source(private_source, lock)
     out.mkdir(parents=True)
     at = series_for(ref, out / 'series-at')
     tree = base_replay.replay(fork, out / 'replay')
@@ -482,9 +540,12 @@ def compose(out: Path, fork: Path, private_source: Path, ref: str | None) -> dic
     for sub in CANON_SUBTREES:
         overlay(out / 'series' / sub, canon_src / sub, delete=True)
     overlay(out / 'series' / 'src', canon_src / 'src', delete=False)
-    rec.update(fork=str(fork), private_source=str(private_source), replayed_base=got, series_at=at['commit'],
-               series_release=at['release'], series_source=at['source'], release_series=at['release_series'],
-               series_record_sha256=at['record_sha256'], series_private_commit=at['private_commit'], series_files=at['files'])
+    # the fork as replay checked it: the clone holds the lock's commit, and the gate's tree is canon's base
+    rec.update(fork={k: lock[k] for k in ('url', 'commit', 'tree')}, private_source=str(private_source), source=source,
+               input_pins={rel: sha(REPO / rel) for rel in PINS}, replayed_base=got,
+               series_at=at['commit'], series_release=at['release'], series_source=at['source'],
+               release_series=at['release_series'], series_record_sha256=at['record_sha256'],
+               series_private_commit=at['private_commit'], series_files=at['files'])
     (out / 'compose.json').write_text(json.dumps(rec, indent=1) + '\n')
     return rec
 
@@ -516,6 +577,155 @@ def configure_argv(cb, src: Path, build: Path, launcher: Path) -> list[str]:
             ['-DCMAKE_%s_COMPILER_LAUNCHER=%s' % (lang, launcher) for lang in ('C', 'CXX', 'ASM')])
 
 
+def _member_rel(name: str, prefix: str | None) -> str | None:
+    """an archive entry's path inside PREFIX/ (None when it is elsewhere; '' for PREFIX itself)"""
+    name = name.removeprefix('./').rstrip('/')
+    if prefix is None:
+        return name
+    if name != prefix and not name.startswith(prefix + '/'):
+        return None
+    return name[len(prefix) + 1:]
+
+
+def _inside(rel: str) -> bool:
+    """REL stays inside the folder it is joined to: relative, with no .. part"""
+    from pathlib import PurePosixPath
+    return bool(rel) and not PurePosixPath(rel).is_absolute() and '..' not in PurePosixPath(rel).parts
+
+
+class _Compare:
+    """an extracted folder ROOT against its archive's entries, one entry at a time: a folder is a folder; a symlink is a
+    symlink with the entry's target; a file is a regular file with the entry's bytes; a hard link is a regular file with the
+    bytes of the file it names, which must be an earlier entry of the same archive (so never outside ROOT); every entry but a
+    symlink gives no permission bit the archive does not (setuid, setgid, sticky and write bits included: extraction under a
+    umask only takes bits away). Owners are not compared. An entry named outside ROOT is refused."""
+
+    def __init__(self, root: Path, differs: str, extra: str) -> None:
+        self.root, self.differs, self.extra_said = root, differs, extra
+        self.what = ''
+        self.seen: set[str] = set()
+        self.digests: dict[str, str] = {}
+        self.files = self.size = 0
+
+    def entry(self, m, rel: str, data: bytes | None, link: str | None) -> None:
+        if not _inside(rel):
+            raise Refused(f'{self.what} names an entry outside its folder: {m.name}')
+        if m.islnk() and (link is None or link not in self.digests):
+            raise Refused(f'{self.what} holds a hard link {m.name} to {m.linkname}, no earlier file of its own')
+        p = self.root / rel
+        self.seen.add(rel)
+        want = hashlib.sha256(data).hexdigest() if data is not None else self.digests.get(link) if m.islnk() else None
+        if not self.same(m, p, want):
+            raise Refused(self.differs.format(p=p, what=self.what))
+        if m.isfile() or m.islnk():
+            self.digests[rel] = want
+            self.files += 1
+            self.size += p.stat().st_size
+
+    @staticmethod
+    def same(m, p: Path, want: str | None) -> bool:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return False
+        if m.issym():
+            return stat.S_ISLNK(st.st_mode) and os.readlink(p) == m.linkname
+        if st.st_mode & 0o7777 & ~(m.mode & 0o7777):
+            return False
+        if m.isdir():
+            return stat.S_ISDIR(st.st_mode)
+        if m.isfile() or m.islnk():
+            return stat.S_ISREG(st.st_mode) and (not m.isfile() or st.st_size == m.size) and sha(p) == want
+        return False
+
+    def extra(self, skip: tuple[str, ...]) -> None:
+        """nothing in ROOT the archive does not hold, but SKIP's paths at its top"""
+        extra = sorted(rel for r, ds, fs in os.walk(self.root) for n in ds + fs
+                       if (rel := str(Path(r, n).relative_to(self.root))) not in self.seen and rel not in skip)
+        if extra:
+            raise Refused(f'{self.root} holds files its {self.extra_said}: {", ".join(extra[:5])}')
+
+
+def verify_tree(archive: Path, prefix: str, dest: Path, skip: tuple[str, ...] = ('.lab-receipt.json',)) -> int:
+    """DEST holds exactly what ARCHIVE's PREFIX/ holds (a .tar.gz), compared as _Compare says, and nothing else (SKIP's
+    top-level paths aside). -> the number of entries compared"""
+    import tarfile
+    cmp = _Compare(dest, '{p} is not the file {what} holds: extract the toolchain again', 'archive does not')
+    cmp.what = archive.name
+    with tarfile.open(archive, 'r:gz') as tar:
+        for m in tar:
+            rel = _member_rel(m.name, prefix)
+            if not rel:
+                continue
+            data = tar.extractfile(m).read() if m.isfile() else None
+            cmp.entry(m, rel, data, _member_rel(m.linkname, prefix) if m.islnk() else None)
+    cmp.extra(skip)
+    return len(cmp.seen)
+
+
+def verify_packages(debs: list[tuple[Path, str]], root: Path, skip: tuple[str, ...] = ('.lab-receipt.json',)) -> dict:
+    """ROOT holds exactly what the pinned .debs DEBS ((file, sha256), dpkg-deb -x order) extract to: each .deb read once,
+    its bytes hashed against the pin and those same bytes read by dpkg-deb, then its data tree compared as _Compare says,
+    and nothing else (SKIP's top-level paths aside) -> counts"""
+    import io
+    import tarfile
+    cmp = _Compare(root, '{p} is not what {what} holds: extract the host packages again', 'packages do not')
+    for deb, want in debs:
+        try:
+            raw = deb.read_bytes() if deb.is_file() else None
+        except OSError:
+            raw = None
+        if raw is None or hashlib.sha256(raw).hexdigest() != want:
+            raise Refused(f'{deb} is missing or not the pinned package (sha256): fetch the host packages again')
+        tree = subprocess.run(['dpkg-deb', '--fsys-tarfile', '/dev/stdin'], input=raw, capture_output=True)
+        if tree.returncode:
+            raise Refused(f'dpkg-deb cannot read {deb}: {tree.stderr.decode(errors="replace").strip()[:200]}')
+        cmp.what = deb.name
+        with tarfile.open(fileobj=io.BytesIO(tree.stdout), mode='r:') as tar:
+            for m in tar:
+                rel = _member_rel(m.name, None)
+                if not rel:
+                    continue
+                cmp.entry(m, rel, tar.extractfile(m).read() if m.isfile() else None,
+                          _member_rel(m.linkname, None) if m.islnk() else None)
+    cmp.extra(skip)
+    return {'packages': len(debs), 'files': cmp.files, 'bytes': cmp.size}
+
+
+def check_toolchain(cb) -> dict:
+    """the extracted toolchain is the pinned archive's bytes, and the extracted host packages are the pinned .debs' bytes (each
+    .deb re-hashed against inputs.lock.json, every file compared with its data tree: MEASURED 12-13, the boost set of 21
+    packages, 15770 files and 208 MB, in about 2 s) -> what was checked"""
+    pin, dest = cb.LOCK['swift'], Path(cb.toolchain_dir())
+    archive = Path(cb.work()) / 'cache' / (pin['sha256'] + '.tar.gz')
+    if not archive.is_file() or sha(archive) != pin['sha256']:
+        raise Refused(f'the toolchain archive {archive} is missing or not the pin: core_build.py toolchain')
+    entries = verify_tree(archive, pin['directory'], dest)
+    try:
+        got = json.loads((Path(cb.deps_root()) / '.lab-receipt.json').read_text())['packages']
+    except (OSError, ValueError, KeyError):
+        raise Refused('the host packages are not extracted: runtime/arm-bootstrap/core_build.py toolchain; deps') from None
+    want = [{k: p[k] for k in ('name', 'version', 'sha256')} for p in cb.LOCK['deps']['packages']]
+    if got != want:
+        raise Refused(f'{cb.deps_root()} was extracted from other packages than inputs.lock.json pins: extract them again')
+    debdir = Path(cb.work()) / 'deps' / 'debs'   # core_build.py deps keeps the .debs it extracted, by these names
+    debs = [(debdir / ('%s_%s_arm64.deb' % (p['name'], p['version'].replace(':', '%3a'))), p['sha256']) for p in want]
+    deps = verify_packages(debs, Path(cb.deps_root()))
+    return {'archive_sha256': pin['sha256'], 'entries': entries, 'deps': cb.LOCK['deps']['name'],
+            'deps_contents': dict(deps, check='each .deb read once and its bytes hashed against the lock, those bytes '
+                                  'unpacked; every extracted file and hard link compared by bytes, every symlink by target, '
+                                  'every mode no wider than the .deb gives; owners not compared')}
+
+
+def tool_versions(cb, e: dict) -> dict:
+    """the first line each host tool prints for --version, from the build's PATH"""
+    out = {}
+    for t in sorted(cb.HOST_TOOLS):
+        r = subprocess.run([t, '--version'], env=e, capture_output=True, text=True)
+        out[t] = (r.stdout or r.stderr).strip().splitlines()[0] if r.returncode == 0 and (r.stdout or r.stderr).strip() else None
+    return out
+
+
 def build(out: Path, link_root: Path, jobs: int) -> dict:
     import core_build as cb
     link_root = link_root.resolve(strict=True)
@@ -526,8 +736,7 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
         raise Refused(f'{out} has no compose.json: run compose first')
     if (out / 'build').exists():
         raise Refused(f'{out / "build"} exists: build writes a new folder')
-    if not os.path.exists(os.path.join(cb.deps_root(), '.lab-receipt.json')):
-        raise Refused('the host packages are not extracted: runtime/arm-bootstrap/core_build.py toolchain; deps')
+    toolchain = check_toolchain(cb)
     lacking = [t for t in cb.HOST_TOOLS if not shutil.which(t, path=cb.build_env()['PATH'])]
     if lacking:
         raise Refused('host tools missing: %s (Ubuntu: apt install %s)' % (' '.join(lacking), ' '.join(cb.HOST_TOOLS[t] for t in lacking)))
@@ -535,7 +744,9 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
     launcher = out / 'build' / 'o2-launch'
     launcher.write_text('#!/bin/sh\n# every compile gets o2\'s flags last (core_public.py)\nexec "$@" %s\n' % ' '.join(O2_FLAGS))
     launcher.chmod(0o755)
-    e, logs, rec = cb.build_env(), out / 'build' / 'logs', {'jobs': jobs, 'flags': list(O2_FLAGS), 'steps': []}
+    e = cb.build_env()
+    logs, rec = out / 'build' / 'logs', {'jobs': jobs, 'flags': list(O2_FLAGS), 'steps': [], 'toolchain': toolchain,
+                                         'host_tools': tool_versions(cb, e)}
     logs.mkdir()
 
     def step(name: str, argv: list[str], cwd: Path | None = None) -> None:
@@ -565,19 +776,87 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
         shutil.copy2(out / 'build' / which / rel, art / name)
         built[name] = {'from': which + '/' + rel, 'sha256': sha(art / name), 'size': (art / name).stat().st_size}
     check_rows(art)
-    compose_rec = json.loads((out / 'compose.json').read_text())
-    rec.update(kind='frostline-core-public', artifacts=built, series_head_tree=compose_rec['head_tree'],
-               replayed_base=compose_rec['replayed_base'], series_at=compose_rec['series_at'],
-               series_release=compose_rec['series_release'], series_source=compose_rec['series_source'],
-               release_series=compose_rec['release_series'] is True, series_digest=compose_rec['series_digest'],
-               series_record_sha256=compose_rec['series_record_sha256'],
-               series_private_commit=compose_rec['series_private_commit'], series_files=compose_rec['series_files'],
-               link_root={'path': str(link_root), 'libSystem_sha256': sha(libsystem)},
-               # a tree-mode kit compares its arm-workqueue/inputs.json with a core record's inputs: this
-               # core was built from this tree, so it records this tree's
-               inputs=json.loads(WQ_INPUTS.read_text()))
-    (out / 'core-public.json').write_text(json.dumps(rec, indent=1, sort_keys=True) + '\n')
+    rec.update(artifacts=built, link_root={'libSystem_sha256': sha(libsystem)})
+    (out / 'build.json').write_text(json.dumps(rec, indent=1, sort_keys=True) + '\n')
     return rec
+
+
+# ---- record ---------------------------------------------------------------------------------------------------------
+RECORDS = ('core.json', core_record.RECEIPT, 'core-public.json')
+# what a public kit's launch needs from its core (run.py: the shared cache, framestep's time page)
+REQUIRED_CAPABILITIES = ('tpidrro-shared-cache', 'live-time-page')
+# compose.json's account of where the series was read (the commit, whether it is the release's pinned files, how it was
+# chosen, what was applied) and of the other inputs it checked, copied into core.json's darling_tree by name; seal.py's
+# recipe shows the series fields. core-public.json carries the whole of compose.json but the source folder's path.
+SERIES_FIELDS = ('series_at', 'release_series', 'series_release', 'series_source', 'series_digest', 'series_record_sha256',
+                 'series_private_commit', 'series_files', 'export_commit')
+CHECKED_FIELDS = ('source', 'input_pins')
+
+
+def portable(path: Path, out: Path, link_root: Path) -> str:
+    """PATH as a record names it: relative to the core folder OUT, or below <LINK_ROOT>; any other path is refused"""
+    for root, token in ((out, ''), (link_root, '<LINK_ROOT>')):
+        if path == root or root in path.parents:
+            rel = path.relative_to(root).as_posix()
+            return '/'.join(p for p in (token, '' if rel == '.' else rel) if p) or '.'
+    raise Refused(f'{path} is neither in {out} nor in the link runtime')
+
+
+def record(out: Path, link_root: Path, inputs: Path = WQ_INPUTS) -> dict:
+    """OUT/core.json, OUT/fastloop-build-receipt.json and OUT/core-public.json for the core compose and build made in OUT,
+    written by core_record.write after its gates pass on OUT/artifacts. -> core.json's record"""
+    have = [n for n in RECORDS if (out / n).exists()]
+    if have:
+        raise Refused(f'{out} already has {", ".join(have)}: a record is written once, by the gates of its own run')
+    try:
+        composed = json.loads((out / 'compose.json').read_text())
+        built = json.loads((out / 'build.json').read_text())
+    except OSError as e:
+        raise Refused(f'{out} has no compose.json and build.json ({e.strerror}): run compose and build first') from None
+    link_root = link_root.resolve(strict=True)
+    libsystem = link_root / 'usr/lib/libSystem.B.dylib'
+    if not libsystem.is_file() or sha(libsystem) != built['link_root']['libSystem_sha256']:
+        raise Refused(f'{link_root} is not the runtime the build linked against (its libSystem.B.dylib differs)')
+    series = out / 'series'
+    if git('rev-parse', 'HEAD^{tree}', cwd=series) != composed['head_tree']:
+        raise Refused(f'{series} is not at the composed series head {composed["head_tree"]}')
+    tree = out / 'src' / 'canon'
+    caps = core_record.capabilities(tree)
+    lacking = [c for c in REQUIRED_CAPABILITIES if c not in caps]
+    if lacking:
+        raise Refused(f'the composed tree gives no {", ".join(lacking)}: a kit with this core would not launch')
+    art = out / 'artifacts'
+    arts = {}
+    for name, (_, rel) in ARTIFACTS.items():
+        if not (art / name).is_file() or sha(art / name) != built['artifacts'][name]['sha256']:
+            raise Refused(f'{art / name} is missing or not the file build made')
+        arts[rel] = core_record.artifact(art / name, portable(art / name, out, link_root))
+    check_rows(art)
+    darling = {'fork': composed['fork'], 'base_tree': composed['base_tree'], 'replayed_base': composed['replayed_base'],
+               'series_head_tree': composed['head_tree'],
+               # where the series was read, by name as compose recorded it
+               **{k: composed[k] for k in SERIES_FIELDS + CHECKED_FIELDS if k in composed},
+               **core_record.darling_tree(series, git('rev-list', '--max-parents=0', 'HEAD', cwd=series))}
+    core = {'name': 'frostline-canon3', 'build': {'route': 'public', 'label': 'core-public', 'artifacts': arts},
+            # a tree seal and a launch compare this with the kit's arm-workqueue/inputs.json: this tree's, read now
+            'inputs': json.loads(inputs.read_text()), 'darling_tree': darling}
+    receipt = {'name': 'frostline-canon3', 'route': 'public', 'darling_tree': darling, 'pins': built.get('pins', {}),
+               'flags': built['flags'], 'toolchain': built['toolchain'], 'host_tools': built['host_tools'],
+               'policy': 'core_public.py: every artifact built from the composed series (dyld from the replayed base)'}
+    public = {'kind': 'frostline-core-public', **{k: darling[k] for k in (
+                  'fork', 'base_tree', 'replayed_base', 'series_head_tree', *SERIES_FIELDS) if k in darling},
+              'pins': built.get('pins', {}), 'flags': built['flags'], 'jobs': built['jobs'],
+              'toolchain': built['toolchain'], 'host_tools': built['host_tools'],
+              'compose': {k: v for k, v in composed.items() if k != 'private_source'},
+              'artifacts': {n: {'from': a['from'], 'sha256': a['sha256'], 'size': a['size']}
+                            for n, a in built['artifacts'].items()}}
+    system_link = core_record.system_link_inputs(out / 'build' / 'canon' / PLATFORM, libsystem,
+                                                 lambda p: portable(Path(p), out, link_root))
+    try:
+        return core_record.write(out, core, receipt, tree, link_root, out / 'gates', system_link=system_link,
+                                 bind={'core-public.json': public})
+    except core_record.GateFailed as e:
+        raise Refused(f'{e}: no record written') from None
 
 
 # ---- parity --------------------------------------------------------------------------------------------------------
@@ -688,7 +967,7 @@ def parity(out: Path, core: Path) -> dict:
         rep[name] = compare(out / 'artifacts' / name, sealed)
     # the pin rows: the built kernel's names our pthread, the sealed kernel's names the sealed pthread (never the same bytes)
     ours = out / 'artifacts' / 'libsystem_pthread.dylib'
-    pins = json.loads((out / 'core-public.json').read_text()).get('pins', {})
+    pins = json.loads((out / 'build.json').read_text()).get('pins', {})
     now = pins.get('libsystem_pthread.dylib', {}).get('now', {})
     rep['tpidrro_pins'] = {'libsystem_pthread.dylib': {
         'row': now, 'matches_artifact': now == {'sha256': sha(ours), 'uuid': macho_uuid(ours.read_bytes()).hex()},
@@ -715,6 +994,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--link-root', type=Path, required=True)
     p.add_argument('--jobs', type=int, default=os.cpu_count() or 2)
+    p = sub.add_parser('record')
+    p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--link-root', type=Path, required=True, help='the RuntimeRoot build linked against (the guest probes run on it)')
     p = sub.add_parser('parity')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--core', type=Path, required=True)
@@ -741,6 +1023,11 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == 'build':
             r = build(a.out.resolve(), a.link_root, a.jobs)
             print(json.dumps({k: v['sha256'][:12] for k, v in r['artifacts'].items()}))
+            return 0
+        if a.cmd == 'record':
+            r = record(a.out.resolve(), a.link_root)
+            print(json.dumps({'passed': r['passed'], 'capabilities': r['capabilities'],
+                              'diagnostic_receipt': r['diagnostic_receipt'], 'core_public': r['core_public']}))
             return 0
         rep = parity(a.out.resolve(), a.core.resolve())
         print('kit', rep.pop('kit_release'), 'matches the series commit')

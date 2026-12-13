@@ -9,6 +9,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/render"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -16,7 +17,11 @@ import (
 // Doctor serves `frostline doctor` (frostline_commands/host_reads.doctor): the check of this machine, the kit and the namespace
 // service included (what `selftest` was). The device runtime makes it for the caller (ports.Reader.Doctor: the service account, with
 // the caller named, as every request runs). A run is explained by autopsy. The check of the contained worker as the member is not part of it.
-type Doctor struct{ Reads }
+type Doctor struct {
+	// Kit is the installed kit's files: a contributor's kit (KIT-VERSION.json not_a_release) gets a row that says so; nil reads none.
+	Kit render.KitFiles
+	Reads
+}
 
 // Native is doctor, ready to register: it reads, and changes nothing but the record that a person was shown an unused app
 // (unused.go), which a repeat leaves as it is.
@@ -42,6 +47,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addUnused(ctx, res, c.Output != wire.OutputJSON)
 	h.addBackground(ctx, res)
 	h.addPool(res, c.Env)
+	h.addRelease(ctx, res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
 
@@ -149,6 +155,40 @@ func (h *Doctor) addPool(res map[string]any, env map[string]string) {
 		row["saw"] = fmt.Sprintf("%d standby(s), %g min idle (from %s)", d.Size, d.IdleMin, d.From)
 	}
 	res["warm_pool"] = d
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, row)
+	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+// addRelease says what the installed kit is, as `frostline version` does: a contributor's kit (seal.py seal --not-a-release)
+// gets a warning row "NOT A RELEASE: ..." and the mark as `not_a_release`; a kit whose metadata cannot be read gets a warning
+// row (nothing says it is a release); a public core's release seal gets a row naming it a release claim, not verified against
+// a published digest. A lab release kit gets no row.
+func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
+	if h.Kit == nil {
+		return
+	}
+	mark, err := render.KitRelease(ctx, h.Kit)
+	var row map[string]any
+	switch {
+	case err != nil:
+		row = map[string]any{"name": "release", "status": "warn", "saw": "kit metadata unreadable, so not known to be a release: " + err.Error(),
+			"fix": "install the kit again (frostline update)"}
+	case mark.NotARelease != nil:
+		res["not_a_release"] = *mark.NotARelease
+		row = map[string]any{"name": "release", "status": "warn", "saw": "NOT A RELEASE: " + *mark.NotARelease,
+			"fix": "a contributor's kit: install a release kit for release work"}
+	case mark.Unmarked:
+		row = map[string]any{"name": "release", "status": "warn", "saw": "the kit has no release mark in its content (stack/KIT-RELEASE.json): " +
+			"made before it, so its release rests on KIT-VERSION.json alone", "fix": "update to a newer kit (frostline update)"}
+	case mark.ReleaseClaim != "":
+		res["release_claim"] = mark.ReleaseClaim
+		row = map[string]any{"name": "release", "status": "ok", "saw": mark.Release + ": " + mark.ReleaseClaim, "fix": nil}
+	default:
+		return
+	}
 	checks, _ := res["checks"].([]any)
 	res["checks"] = append(checks, row)
 	if row["status"] == "warn" && res["status"] == "ok" {
