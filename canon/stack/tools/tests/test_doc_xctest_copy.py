@@ -2,8 +2,8 @@
 
 The quickstart said "Copy Xcode.app" (the whole app) while TESTING.md named the platform's Developer folder, and neither gave
 a command. Both now give the same two lines: tar the platform's `Developer/Library` and `Developer/usr` on the Mac (what the
-CI example's macOS job copies), unpack on the box, pass `/var/tmp/xct/Developer`. This checks the docs say that, and that the
-folder the documented commands make is one `--xctest-platform` resolves.
+CI example's macOS job copies), unpack on the box into a new folder (`mktemp -d`) and pass its `Developer`. This checks the docs
+say that, and that the folder the documented commands make is one `--xctest-platform` resolves.
 """
 
 import sys
@@ -21,7 +21,7 @@ TAR = (
     'COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C "$(xcode-select -p)/Platforms/iPhoneSimulator.platform" \\\n'
     "  -czf xctest-files.tgz Developer/Library Developer/usr"
 )
-FLAG = "--xctest-platform /var/tmp/xct/Developer"
+FLAG = '--xctest-platform "$xct/Developer"'
 
 
 class XCTestCopyDocs(unittest.TestCase):
@@ -30,7 +30,7 @@ class XCTestCopyDocs(unittest.TestCase):
             text = (ROOT / doc).read_text()
             self.assertIn(TAR, text, doc)
             self.assertIn(
-                "mkdir -p /var/tmp/xct && tar -C /var/tmp/xct -xzf /var/tmp/xctest-files.tgz",
+                'xct=$(mktemp -d) && tar -C "$xct" -xzf /var/tmp/xctest-files.tgz',
                 text,
                 doc,
             )

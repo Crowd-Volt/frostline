@@ -1040,19 +1040,24 @@ echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only
 
 KITS="${PREFIX}-kits"
 
-# others_can_write PATH: prints the first of PATH and its parents that an account other than root and the caller (SUDO_UID, else this account) can
-# change, and who: its owner, every account, or a group with such a member (a user's own group has none). A sticky parent such as
-# /tmp does not count for its write bits: others cannot rename what is below it. A link counts only for its owner. PATH is not
-# followed (lstat). frostline_update.py's others_can_write is the same rule for `frostline update --from`.
+# others_can_write PATH [tree]: prints the first of PATH and its parents (with tree, also of everything inside PATH) that an account
+# other than root and the caller (SUDO_UID, else this account) can change, and who: its owner, every account, or a group with such a
+# member (a user's own group has none). A sticky parent such as /tmp does not count for its write bits: others cannot rename what is
+# below it. A link at PATH or above it counts only for its owner; a link inside PATH is refused when it leads out of PATH, since what
+# it leads to is not checked here. PATH is not followed (lstat). frostline_update.py's others_can_write is the same rule for
+# `frostline update --from` (without tree).
 OTHERS_CAN_WRITE_PY='
 import grp, os, pwd, stat, sys
-path, trusted = sys.argv[1], {0, int(sys.argv[2])}
+path, trusted, tree = sys.argv[1], {0, int(sys.argv[2])}, sys.argv[3:] == ["tree"]
+groups = {}
 def name(uid):
     try:
         return pwd.getpwuid(uid).pw_name
     except KeyError:
         return "uid %d" % uid
 def members(gid):
+    if gid in groups:
+        return groups[gid]
     found = {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid}
     try:
         listed = grp.getgrgid(gid).gr_mem
@@ -1063,32 +1068,55 @@ def members(gid):
             found.add(pwd.getpwnam(member).pw_uid)
         except KeyError:
             pass
+    groups[gid] = found
     return found
-p = path
-while True:
+def loose(p, inside):
     s = os.lstat(p)
-    shut = p != path and s.st_mode & stat.S_ISVTX
-    why = None
     if s.st_uid not in trusted:
-        why = "belongs to " + name(s.st_uid)
-    elif stat.S_ISLNK(s.st_mode) or shut:
-        pass
-    elif s.st_mode & 0o002:
-        why = "can be written by every account"
-    elif s.st_mode & 0o020:
+        hint = " (run the installer through sudo from that account, or chown it to root)" if trusted == {0} else ""
+        return "belongs to " + name(s.st_uid) + hint
+    if stat.S_ISLNK(s.st_mode):
+        if not inside:
+            return None
+        real = os.path.realpath(p)
+        return None if os.path.commonpath([real, path]) == path else "is a link out of the folder, to " + real
+    if not inside and p != path and s.st_mode & stat.S_ISVTX:
+        return None
+    if s.st_mode & 0o002:
+        return "can be written by every account"
+    if s.st_mode & 0o020:
         others = sorted(members(s.st_gid) - trusted)
         if others:
-            why = "can be written by " + ", ".join(map(name, others[:3]))
-        elif "system.posix_acl_access" in os.listxattr(p):
-            why = "has an access list that lets more accounts write"
-    if why:
-        print(p, why)
-        break
-    if p == "/":
+            return "can be written by " + ", ".join(map(name, others[:3]))
+        if "system.posix_acl_access" in os.listxattr(p):
+            return "has an access list that lets more accounts write"
+    return None
+def stop(error):
+    raise error
+p = path
+while True:
+    why = loose(p, False)
+    if why or p == "/":
         break
     p = os.path.dirname(p)
+if not why and tree and os.path.isdir(path) and not os.path.islink(path):
+    for top, dirs, files in os.walk(path, onerror=stop):
+        for p in [os.path.join(top, n) for n in dirs + files]:
+            why = loose(p, True)
+            if why:
+                break
+        if why:
+            break
+if why:
+    print(p, why)
 '
-others_can_write() { python3 -I -c "$OTHERS_CAN_WRITE_PY" "$1" "${SUDO_UID:-$(id -u)}"; }
+others_can_write() { python3 -I -c "$OTHERS_CAN_WRITE_PY" "$1" "${SUDO_UID:-$(id -u)}" ${2:+"$2"}; }
+# source_check PATH [tree]: PATH is already resolved (no link in it) and is the one setup is given, so what is checked is what is read
+source_check() {
+  local loose
+  loose=$(others_can_write "$@") || loose="$1 could not be checked"
+  [ -z "$loose" ] || bad "source" "$loose, so what is imported can be changed by more than root and you: make it, and what is in it, writable only by you or root, or copy it somewhere that is"
+}
 # ---- 0. kit and machine identity -------------------------------------------------------------------------------------
 if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/frostline/lab ]; then
   if [ "$MODE" = install ] && [ "$LABVAL" = 1 ]; then warn "not a Frostline lab" "lab tree detected; --lab-validation: installing beside it"
@@ -1279,20 +1307,16 @@ if [ "$FAIL" -eq 0 ] && [ "$MODE" = install ] && [ -e "$PREFIX" ]; then prune_sh
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
 free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
 if [ -n "$IMPORT_FROM" ]; then   # setup runs from /, so the path it is given is the resolved one
-  if import_real=$(realpath -e -- "$IMPORT_FROM" 2>/dev/null); then IMPORT_FROM=$import_real; ok "import" "$IMPORT_FROM"
+  if import_real=$(realpath -e -- "$IMPORT_FROM" 2>/dev/null); then IMPORT_FROM=$import_real; ok "import" "$IMPORT_FROM"; source_check "$IMPORT_FROM"
   else bad "import" "$IMPORT_FROM does not exist: pass the runtime .dmg, .simruntime or RuntimeRoot you got from Apple"; fi
 fi
 if [ "$KIT_ROUTE" = import-only ] && [ "$RUN_SETUP" = 1 ] && [ -z "$IMPORT_FROM" ] && ! runtime_here "$STATE"; then
   bad "runtime" "this kit takes the iOS runtime only from your own copy: run it again with --import-from PATH (Apple's iOS runtime .dmg, the folder xcodebuild -exportPath wrote, or a .simruntime copied from a Mac; INSTALL.md \"Bring your own runtime\")"
 fi
-for src in "$IMPORT_FROM" "$XCTEST"; do   # what is imported is what every account of this box then runs
-  [ -n "$src" ] && [ -e "$src" ] || continue
-  loose=$(others_can_write "$(realpath -- "$src")") || loose="$src could not be checked"
-  [ -z "$loose" ] || warn "source" "$loose, so what is imported can be changed by more than root and you: import a copy that only root or you can write"
-done
 if [ -n "$XCTEST" ]; then
   if [ "$RUN_SETUP" = 0 ]; then bad "xctest platform" "it is derived onto the runtime: drop --no-setup"
-  elif xct_real=$(realpath -e -- "$XCTEST" 2>/dev/null); then XCTEST=$xct_real; ok "xctest platform" "$XCTEST"
+  # resolved once: the check reads this path, and so does root's copy into the shared store (every account's tests load it)
+  elif xct_real=$(realpath -e -- "$XCTEST" 2>/dev/null); then XCTEST=$xct_real; ok "xctest platform" "$XCTEST"; source_check "$XCTEST" tree
   else bad "xctest platform" "$XCTEST does not exist: pass the iPhoneSimulator.platform/Developer folder of your Xcode"; fi
   # adding it changes what the account's namespace mounts, so the namespace is made again: a device up in the old one could
   # not be cleaned up from the new one (MEASURED: its `down` answered cleanup-failed)

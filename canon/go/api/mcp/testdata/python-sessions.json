@@ -171,7 +171,7 @@
     "{\"id\":12,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-kind\\\",\\\"message\\\":\\\"{DIR} is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)\\\",\\\"path\\\":\\\"{DIR}\\\",\\\"kinds\\\":[\\\".js\\\",\\\".ts\\\",\\\".yaml\\\",\\\".yml\\\"],\\\"next\\\":\\\"save the check as checks/NAME.ts, then call execute({file: ...}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
     "{\"id\":13,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/pipe.ts is not a regular file\\\",\\\"path\\\":\\\"{DIR}/pipe.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
     "{\"id\":14,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/folder.ts is not a regular file\\\",\\\"path\\\":\\\"{DIR}/folder.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
-    "{\"id\":15,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":15,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/link.ts is not a regular file\\\",\\\"path\\\":\\\"{DIR}/link.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
     "{\"id\":16,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"cannot read {DIR}/locked.ts on the agent's machine: Permission denied\\\",\\\"path\\\":\\\"{DIR}/locked.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
     "{\"id\":17,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-found\\\",\\\"message\\\":\\\"no file ~/no-such-frostline-check.ts on the agent's machine (where you call execute from)\\\",\\\"path\\\":\\\"~/no-such-frostline-check.ts\\\",\\\"where\\\":\\\"agent\\\",\\\"next\\\":\\\"save the check at ~/no-such-frostline-check.ts first (your Write tool), then call execute({file: \\\\\\\"~/no-such-frostline-check.ts\\\\\\\"}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
    ],
@@ -199,18 +199,6 @@
       "--mcp-images",
       "--source=flow.yaml",
       "--timeout=5"
-     ]
-    },
-    {
-     "stdin": "await d.look()\n",
-     "argv": [
-      "--json",
-      "run",
-      "-",
-      "--lang",
-      "ts",
-      "--mcp-images",
-      "--source=link.ts"
      ]
     }
    ]

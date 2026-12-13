@@ -2,6 +2,7 @@
 import base64
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import functools
 import hashlib
@@ -118,12 +119,14 @@ def agent_file(path: object, contract: dict[str, Any] = CHECK_FILES) -> dict[str
                              'save the check as checks/NAME.ts, then call execute({file: ...}) again', path=shown, kinds=sorted(kinds))
     limit = contract['max_bytes']
     try:
-        fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0))
     except FileNotFoundError:
         raise AgentFileError('file-not-found', f"no file {shown} on the agent's machine (where you call execute from)",
                              f'save the check at {shown} first (your Write tool), then call execute({{file: {json.dumps(shown)}}}) again',
                              path=shown, where='agent') from None
     except OSError as error:
+        if error.errno == errno.ELOOP:  # a link as the last path part is not read
+            raise AgentFileError('file-not-text', f'{shown} is not a regular file', path=shown, where='agent') from None
         raise AgentFileError('file-not-text', f"cannot read {shown} on the agent's machine: {error.strerror or error}",
                              path=shown, where='agent') from None
     try:

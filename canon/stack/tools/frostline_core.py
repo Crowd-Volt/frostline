@@ -7278,7 +7278,6 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
     import frostline_motion as M
     r = text_cmd(s, 'motion', 'stop', timeout=15)
     out = Path(out).resolve()
-    _stage_umask(out)
     try:
         path, size = M.collect(frames(s), out, max_mb)
     except PermissionError:
@@ -7437,15 +7436,6 @@ def tree_diff(prev, cur):
     return {'added': added, 'removed': removed, 'changed': changed, 'same': len([k for k in b if k in a]) - len(changed)}
 
 FFMPEG_INSTALL = 'sudo apt install ffmpeg'
-CLIENT_STAGE = '/var/tmp/frostline-stage-'
-
-
-def _stage_umask(out):
-    """lab 4 L4-0189 (dogfood 4.34 #1/#3): an output directory the installed client staged for its caller
-    (/var/tmp/frostline-stage-UID/..., frostline_client.py) is written with umask 000, so the caller can copy everything back
-    as their own files and then remove the stage (a 0755 frames/ made here would be the service user's and stay behind)."""
-    if str(out).startswith(CLIENT_STAGE):
-        os.umask(0)
 
 
 def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=True):

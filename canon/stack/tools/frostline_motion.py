@@ -441,7 +441,7 @@ def collect(frames_dir, out_dir, max_mb=512):
             raise MotionError('the export is %.0f MB, over --max-mb %g' % (total / 1e6, max_mb))
         # lab 5 r5: not tempfile (always 0600, which also zeroes the stage directory's ACL mask): the installed client's
         # caller could not read motion.jsonl back out of its stage ("Permission denied", stage left behind). 0666 under
-        # the process umask is what every other file of the export gets (frostline.py _stage_umask).
+        # the process umask is what every other file of the export gets.
         tmp = out / ('.motion-%d-%s' % (os.getpid(), os.urandom(6).hex()))
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0), 0o666)
         with os.fdopen(fd, 'wb') as target:

@@ -7,8 +7,6 @@ public core route: bare `frostline` and its help, `run` (Code Mode scripts), `wa
 NOPASSWD rule for exactly /opt/frostline/bin/frostline), and this client, running as you, keeps your files on your side:
 
   frostline run / watch / artifacts   the script, its outputs and the run's artifacts are read and written as you
-  frostline device trust PATH         a file the service user cannot read (or any file on a shared box) is copied, as you,
-                                      to /var/tmp/frostline-stage-UID/ first
   an inner call with --expect-*       (from a `run` script) the evidence of an unmet expectation is fetched readable by you
   --device NAME / FROSTLINE_DEVICE    passed on as --device on every hand-over
 
@@ -36,15 +34,6 @@ ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_clie
 
 HOME = os.path.realpath(os.environ.get('FROSTLINE_HOME') or '/opt/frostline')   # the resolved kit: the sudo rule names its bin/frostline
 
-
-def _recorded_service_user():
-    try:
-        return Path('/etc/frostline/user').read_text().strip() or 'frostline'
-    except OSError:   # missing, or a record this account cannot read: the name every kit defaults to; `svc` and `job` refuse in that case (they say why)
-        return 'frostline'
-
-
-SVC = os.environ.get('FROSTLINE_SERVICE_USER') or _recorded_service_user()
 BIN = os.path.join(HOME, 'bin/frostline')
 FRONT = os.path.join(HOME, 'libexec/frostline-client/frostline-linux-arm64')
 # lab 3 v50: never whatever `sudo` is first on PATH (swift-build's bin/ has a refusing stub; MEASURED by the build stream)
@@ -216,127 +205,9 @@ CALLER_UMASK = os.umask(0o022)
 os.umask(CALLER_UMASK)
 
 
-# lab 4 L4-0228 (#438 review H3/M1/M2): a stage is private to you and the service user. Stages used to be world-readable
-# (inputs 0755/0644) or world-writable (outputs 0777) under a 0711 root, and their paths are in the sudo argv (ps): any account
-# on the box could read a staged flow folder (mode-600 files and all) or plant files and links in an output stage. Now every
-# stage folder is 0700 with a POSIX ACL that gives the service user (and, by default ACL, you) access; files the service user
-# writes there inherit it. A filesystem without ACLs falls back to the old modes, with one warning, and private files are
-# still never staged for a flow.
-ACL_ACCESS, ACL_DEFAULT = 'system.posix_acl_access', 'system.posix_acl_default'
-_ACL = {}
-
-
-def _svc_uid():
-    if 'svc' not in _ACL:
-        try:
-            import pwd
-            _ACL['svc'] = pwd.getpwnam(SVC).pw_uid
-        except (KeyError, ImportError):
-            _ACL['svc'] = None
-    return _ACL['svc']
-
-
-def _acl_bytes(entries):
-    import struct
-    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', t, perm, i) for t, perm, i in sorted(entries))
-
-
-def share(path, write=True):
-    """PATH (yours; a folder or file in a stage) for you and the service user only. True when an ACL did it."""
-    st = os.lstat(path)
-    if os.path.islink(path):
-        return True
-    import stat as st_
-    is_dir = st_.S_ISDIR(st.st_mode)
-    x = 1 if (is_dir or st.st_mode & 0o111) else 0
-    me, svc, undef = os.getuid(), _svc_uid(), 0xFFFFFFFF
-    own = 6 | x
-    if svc is None or svc == me:
-        os.chmod(path, 0o700 if is_dir else (0o600 | (0o100 if x else 0)))
-        return True
-    sp = (6 if write or is_dir else 4) | x
-    try:
-        os.setxattr(path, ACL_ACCESS, _acl_bytes([(1, own, undef), (2, sp, svc), (4, 0, undef), (0x10, sp, undef),
-                                                  (0x20, 0, undef)]), follow_symlinks=False)
-        if is_dir:
-            os.setxattr(path, ACL_DEFAULT, _acl_bytes([(1, 7, undef), (2, 7, me), (2, 7, svc), (4, 0, undef), (0x10, 7, undef),
-                                                       (0x20, 0, undef)]), follow_symlinks=False)
-        return True
-    except OSError as e:
-        if team_member():   # lab 4 L4-0233 (#438 second review N11): on a shared box, no ACL means no stage (never 0777)
-            raise OSError(e.errno or 95, '%s has no POSIX ACLs, so it cannot be staged for the service user alone on a shared box '
-                          '(ask an admin to mount /var/tmp with ACL support)' % path)
-        if not _ACL.get('warned'):
-            _ACL['warned'] = True
-            sys.stderr.write('frostline: %s has no POSIX ACLs: staged files fall back to modes other accounts can read\n' % path)
-        os.chmod(path, (0o777 if write else 0o755) if is_dir else ((0o666 if write else 0o644) | (0o111 if x else 0)))
-        return False
-
-
-def share_tree(top, write=True):
-    """share() TOP and everything under it (symlinks are left alone)"""
-    share(top, write)
-    if os.path.isdir(top) and not os.path.islink(top):
-        for r, ds, fs in os.walk(top):
-            for n in ds + fs:
-                share(os.path.join(r, n), write)
-
-
 def not_service_user():
     """there is no service user in this release: every account that runs this client is a caller"""
     return True
-
-
-def team_member():
-    """no team in this release: the account that runs the CLI owns everything it touches"""
-    return False
-
-
-def must_stage(path):
-    """lab 4 L4-0233 (#438 second review N3/N6): on a shared box the CLI reads a member's input paths only from their stage
-    (through a stage fd), so every input is staged; on a single-user box only what the service user cannot read"""
-    return False
-
-
-def _private_file(dirpath, name):
-    """copytree ignore: files only their owner can read (secrets: an env file, keys) are never staged"""
-    out = []
-    for n in name:
-        try:
-            st = os.lstat(os.path.join(dirpath, n))
-        except OSError:
-            continue
-        if not (st.st_mode & 0o044) and not os.path.isdir(os.path.join(dirpath, n)):
-            out.append(n)
-            if not SKIPPED:
-                sys.stderr.write('frostline: owner-only files (mode 600, e.g. %s) are left out of the staged copy '
-                                 '(chmod g+r a file the tool needs)\n' % os.path.join(dirpath, n))
-            SKIPPED.append(n)
-    return out
-
-
-SKIPPED = []
-
-
-def no_home(src):
-    """lab 4 L4-0228/L4-0233: your home itself (or / or above) is never copied whole into a stage"""
-    src = Path(src).resolve()
-    home = Path.home().resolve()
-    if src.is_dir() and (src == Path('/') or src == home or src in home.parents):
-        raise PermissionError(13, 'will not copy %s (your home or above) into a stage: use a folder of its own' % src)
-
-
-def caller_stage_path():
-    return Path('/var/tmp/frostline-stage-%d' % os.getuid())
-
-
-def stage_root():
-    root = caller_stage_path()
-    root.mkdir(mode=0o711, exist_ok=True)
-    if os.lstat(root).st_uid != os.getuid() or os.path.islink(root):
-        raise OSError('%s is not yours; remove it and retry' % root)
-    os.chmod(root, 0o711)
-    return root
 
 
 def snapshot_archive(path, *, wire_limit=None):
@@ -440,72 +311,7 @@ def write_input_tar(root_fd, name, stream, *, preserve_links, wire_limit=None):
         add(root_fd, Path(name))
 
 
-def stage_copy(src):
-    """copy SRC (a dir or a file) as you into a fresh dir under /var/tmp/frostline-stage-UID/, for you and the service user
-    (L4-0228: share_tree); returns (the staged path, the stage dir to remove afterwards). On a team box files only you can
-    read are left out, and your home itself (or /) is never copied whole."""
-    import shutil
-    import tempfile
-    src = Path(src).resolve()
-    shared_box = team_member()   # L4-0233 (#438 second review N9)
-    if shared_box:
-        no_home(src)
-    d = Path(tempfile.mkdtemp(prefix='x', dir=str(stage_root())))
-    dst = d / src.name
-    try:
-        if src.is_dir():
-            shutil.copytree(src, dst, symlinks=not shared_box, ignore=_private_file if shared_box else None)
-        else:
-            shutil.copy2(src, dst)
-        if shared_box:
-            snapshot_archive(dst)
-        elif not_service_user():
-            # the service reads only a member-produced snapshot from any sudo caller (#899), so a single owner makes one as
-            # well; an input the snapshot refuses (an owner-only or special file) still stages as before, without one
-            try:
-                snapshot_archive(dst)
-            except OSError:
-                dst.with_name(dst.name + '.fl-input.tar').unlink(missing_ok=True)
-        snapshot = dst.with_name(dst.name + '.fl-input.tar')
-        if not_service_user() and snapshot.exists():
-            share(snapshot, False)
-        share_tree(dst, False)
-        share(d, False)
-        return dst, d
-    except BaseException:
-        shutil.rmtree(d, ignore_errors=True)
-        raise
-
-
-def stage_member_input_args(raw, argv):
-    """Stage `device trust PATH`'s file (the one path-valued input still served here): always on a shared box; on a
-    single-user box when the service user cannot read it (lab 4 t100: `device trust ~/.cache/.../ca.pem` failed with EACCES)."""
-    if not argv:
-        return raw
-    index = 2
-    if argv[:2] != ['device', 'trust'] or len(argv) <= index:
-        return raw  # every other path-valued input is the Go front's (callerio)
-    value = argv[index]
-    if not team_member() and not must_stage(Path(value).expanduser()):
-        return raw  # single-user box: the service user reads it in place
-    staged, directory = stage_copy(Path(value).expanduser())
-    import atexit
-    import shutil
-    atexit.register(shutil.rmtree, directory, True)
-    STAGED.append(True)
-    result = list(raw)
-    position = result.index(value, result.index(argv[0]) + 1)
-    result[position] = str(staged)
-    argv[index] = str(staged)
-    return result
-
-
-STAGED = []   # lab 3 v50: set when an argument was staged: the hand-over then runs (not execs) so cleanup runs at exit
-
-
 def handover(argv, interactive, env):
-    if STAGED:
-        sys.exit(subprocess.call(dispatch_argv(argv, interactive), env=env))
     command = dispatch_argv(argv, interactive)
     os.execve(command[0], command, env)
 
@@ -907,10 +713,9 @@ def dispatch_extension(raw, env_dev, session):
         return
     if restricted_origin():
         return
-    restricted = team_member()
     kit = Path(__file__).resolve().parents[2]
     resolved = EXT.resolve_open(verb, kit, os.environ.get('PATH', ''),
-                                restricted=restricted, shipped_only=shipped)
+                                restricted=False, shipped_only=shipped)
     if resolved is None:
         return
     path, fd = resolved
@@ -920,7 +725,7 @@ def dispatch_extension(raw, env_dev, session):
             sys.exit(_out_fail(verb, json_out, problem, 'frostline help', error='usage'))
         try:
             EXT.exec_extension(path, tail, device=device, session=session, json_out=json_out,
-                               fd=fd, wrapper=os.environ.get('FROSTLINE_WRAPPER'), restricted=restricted)
+                               fd=fd, wrapper=os.environ.get('FROSTLINE_WRAPPER'), restricted=False)
         except OSError as e:
             sys.exit(_out_fail(verb, json_out, 'cannot run the extension (%s)' % e.strerror,
                                'check that frostline-%s is executable' % verb, code=126))
@@ -979,10 +784,6 @@ def main():
         os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[1:]])
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
-    try:
-        passthrough = stage_member_input_args(passthrough, argv)
-    except OSError as e:
-        sys.exit(_out_fail(argv[0], json_out, str(e), 'frostline help %s' % argv[0], code=125, error='stage'))
     if wants_expectation(argv) and not_service_user():   # lab 5 r9: the evidence of an unmet expectation, readable by you
         sys.exit(expect_as_caller(passthrough, argv[0], json_out, interactive, flags['quiet']))
     handover(passthrough, interactive, env_for(json_out))

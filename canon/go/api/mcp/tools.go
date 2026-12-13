@@ -379,9 +379,12 @@ type notRegularError struct{}
 
 func (*notRegularError) Error() string { return "not a regular file" }
 
-// readLocal reads at most limit+1 bytes of a regular file without blocking on a FIFO.
+// readLocal reads at most limit+1 bytes of a regular file without blocking on a FIFO. A symlink as the last path part is refused.
 func readLocal(path string, limit int) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- the agent's own check file
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0) // #nosec G304 -- the agent's own check file
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, &notRegularError{}
+	}
 	if err != nil {
 		return nil, err //nolint:wrapcheck // matched with errors.Is and shown as strerror
 	}

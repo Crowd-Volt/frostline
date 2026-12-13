@@ -80,6 +80,17 @@ class Resolver(unittest.TestCase):
             box_record(str(fifo))["error"], "file-not-text"
         )  # never blocks on a fifo
 
+    def test_a_link_is_refused_and_a_regular_file_still_reads(self) -> None:
+        real = self.write("real.ts", CHECK_TS)
+        link = self.d / "x.ts"
+        os.symlink(real, link)
+        rec = box_record(str(link))
+        self.assertEqual(
+            (rec["error"], rec["message"]),
+            ("file-not-text", f"{link} is not a regular file"),
+        )
+        self.assertEqual(RUN.agent_file(real)["script"], CHECK_TS)
+
 
 class FlowHeader(unittest.TestCase):
     def setUp(self) -> None:

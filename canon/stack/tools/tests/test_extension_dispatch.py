@@ -322,7 +322,7 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
     def test_privileged_and_restricted_callers(self):
         self.executable(self.bin)
         caller_uid = os.getuid() or 2000
-        with mock.patch.object(C, 'HOME', str(self.prefix)), mock.patch.object(C, 'team_member', return_value=False) as member, \
+        with mock.patch.object(C, 'HOME', str(self.prefix)), \
                 mock.patch.object(C, 'not_service_user', return_value=True) as local, \
                 mock.patch.object(C.os, 'getuid', return_value=caller_uid) as uid, \
                 mock.patch.object(C.os, 'geteuid', return_value=caller_uid) as euid, \
@@ -334,9 +334,6 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
             for key in ('SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED'):
                 with self.subTest(key=key), mock.patch.dict(os.environ, {key: ''}):
                     C.dispatch_extension(['custom'], None, None)
-            member.return_value = True
-            C.dispatch_extension(['custom'], None, None)
-            member.return_value = False
             local.return_value = False
             C.dispatch_extension(['custom'], None, None)
             local.return_value = True
@@ -351,7 +348,6 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
                        'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED'):
             with self.subTest(marker=marker), mock.patch.dict(os.environ, {marker: ''}, clear=True), \
                     mock.patch.object(C, 'not_service_user', return_value=True), \
-                    mock.patch.object(C, 'team_member', return_value=False), \
                     mock.patch.object(os, 'getuid', return_value=2000), \
                     mock.patch.object(os, 'geteuid', return_value=2000), \
                     mock.patch.object(EXT, 'resolve_open', return_value=None) as resolve, \
@@ -397,7 +393,6 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
 
     def test_shipped_resolution_uses_loaded_kit(self) -> None:
         with mock.patch.object(C, 'HOME', str(self.prefix)), \
-                mock.patch.object(C, 'team_member', return_value=False), \
                 mock.patch.object(C, 'not_service_user', return_value=True), \
                 mock.patch.object(os, 'getuid', return_value=2000), \
                 mock.patch.object(os, 'geteuid', return_value=2000), \
@@ -429,7 +424,7 @@ sys.exit(37)
         }
         # Use the real entrypoint and execve. Isolate only the account database check so the
         # test also works for a developer running it on a shared Frostline installation.
-        script = ("import runpy, sys, frostline_client_main as c; c.team_member = lambda: False; "
+        script = ("import runpy, sys, frostline_client_main as c; "
                   "c.handover = lambda *a, **kw: sys.exit(99); runpy.run_path('frostline_client.py', run_name='__main__')")
         tail = ['--json', '--device', 'plugin-device', '--help', '--', 'arg with spaces']
         for flags, device, json_flag in ((['--json', '--device', 'explicit'], 'explicit', '1'), ([], 'env-dev', None)):
@@ -518,7 +513,7 @@ while read -r key value; do
 done </proc/self/status
 exit 1
 """)
-        script = ("import runpy, sys, frostline_client_main as c; c.team_member = lambda: False; "
+        script = ("import runpy, sys, frostline_client_main as c; "
                   "c.handover = lambda *a, **kw: sys.exit(99); runpy.run_path('frostline_client.py', run_name='__main__')")
         env = {
             'HOME': str(self.root), 'USER': 'extension-test-user',

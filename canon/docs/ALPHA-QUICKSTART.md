@@ -213,8 +213,8 @@ COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C "$(xcode-sel
   -czf xctest-files.tgz Developer/Library Developer/usr
 scp xctest-files.tgz you@BOX:/var/tmp/
 # on the box:
-mkdir -p /var/tmp/xct && tar -C /var/tmp/xct -xzf /var/tmp/xctest-files.tgz
-sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/xct/Developer    # once per machine
+xct=$(mktemp -d) && tar -C "$xct" -xzf /var/tmp/xctest-files.tgz   # a new folder only you can write
+sudo bash /opt/frostline/install/install.sh --yes --xctest-platform "$xct/Developer"    # once per machine
 frostline test xctest path/to/test-products --list
 frostline test xctest path/to/test-products --junit out.xml
 ```

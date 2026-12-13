@@ -15,8 +15,8 @@ COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C "$(xcode-sel
   -czf xctest-files.tgz Developer/Library Developer/usr
 scp xctest-files.tgz you@BOX:/var/tmp/
 # on the box
-mkdir -p /var/tmp/xct && tar -C /var/tmp/xct -xzf /var/tmp/xctest-files.tgz
-sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/xct/Developer
+xct=$(mktemp -d) && tar -C "$xct" -xzf /var/tmp/xctest-files.tgz   # a new folder only you can write
+sudo bash /opt/frostline/install/install.sh --yes --xctest-platform "$xct/Developer"
 ```
 
 Any Xcode from 26.6 on works:
