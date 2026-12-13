@@ -1,0 +1,250 @@
+"""#2174: after an upgrade that changes the shared-cache key, a member's `up` starts the build doctor says it starts, and setup's first
+launches take turns on a team box instead of running past the launch bound together."""
+
+import argparse
+import json
+import subprocess
+import tempfile
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
+
+from test_wait import F
+
+BB = F._bb()  # frostline_bgbuild, imported the way the CLI does
+
+KEY = "ab" * 32
+
+
+class UpStartsTheBuild(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name)
+        self.settings = root / "runtime/RuntimeRoot/Applications/Preferences.app"
+        self.settings.mkdir(parents=True)
+        (self.settings / "Info.plist").write_text("<plist/>")
+        (root / "machine.json").write_text(
+            json.dumps({"runtime_base": {"path": str(root / "runtime")}})
+        )
+        p = mock.patch.multiple(
+            F,
+            R=root,
+            AGENT_ROOT=root,
+            BG_RECORD=root / "bgcache.json",
+            BG_WANT=root / "bgcache.want",
+            BG_STARTING=root / "bgcache.starting",
+            BG_LOCK=root / "bgcache.lock",
+            INSTALLED=True,
+            own_app_run=lambda s: "/run",
+            _launch_caches=lambda run: {
+                "dyld_cache": {"state": "not-admitted", "key": KEY}
+            },
+            _bg_building=lambda: False,
+        )
+        p.start()
+        self.addCleanup(p.stop)
+        self.spawned: list[tuple[str, str]] = []
+        q = mock.patch.object(
+            F,
+            "_cache_spawn",
+            lambda app, variant, why, **k: (
+                self.spawned.append((app, why)) or {"state": "building"}
+            ),
+        )
+        q.start()
+        self.addCleanup(q.stop)
+
+    def test_a_member_with_no_build_record_gets_the_build_from_up(self) -> None:
+        # the team box (12-05): setup's first launch failed, so no build ever wrote bgcache.json; `up` started nothing
+        self.assertFalse((self.root / "bgcache.json").exists())
+        out = F._cache_lazy({"variant": ""}, None)
+        self.assertEqual(out["state"], "building")
+        self.assertEqual(
+            self.spawned, [(str(self.settings), f"no generation for key {KEY[:12]}")]
+        )
+
+    def test_a_record_whose_app_is_gone_uses_the_runtimes_settings(self) -> None:
+        (self.root / "bgcache.json").write_text(
+            json.dumps({"app": str(self.root / "old-kit/Preferences.app")})
+        )
+        F._cache_lazy({}, None)
+        self.assertEqual(self.spawned[0][0], str(self.settings))
+
+    def test_the_records_own_app_and_the_try_bound_stand(self) -> None:
+        own = self.root / "other/Preferences.app"
+        own.mkdir(parents=True)
+        (self.root / "bgcache.json").write_text(json.dumps({"app": str(own)}))
+        F._cache_lazy({}, None)
+        self.assertEqual(self.spawned[0][0], str(own))
+        (self.root / "bgcache.json").write_text(json.dumps({"tries": {KEY: 2}}))
+        self.assertIsNone(F._cache_lazy({}, None))
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_no_runtime_no_build(self) -> None:
+        (self.root / "machine.json").unlink()
+        self.assertIsNone(F._cache_lazy({}, None))
+        self.assertEqual(self.spawned, [])
+
+
+class FakeLease:
+    def __init__(
+        self,
+        answer: dict | None = None,
+        error: Exception | None = None,
+        waits: tuple[str, ...] = (),
+    ) -> None:
+        self.answer, self.error, self.waits, self.released = answer, error, waits, 0
+
+    def acquire(
+        self, timeout: float, on_wait: Callable[[str], object] | None = None
+    ) -> dict | None:
+        for w in self.waits:
+            if on_wait is not None:
+                on_wait(w)
+        if self.error:
+            self.released += 1  # as Lease.acquire: a refused request is given back
+            raise self.error
+        return self.answer
+
+    def release(self) -> None:
+        self.released += 1
+
+
+class SetupTakesTurns(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.app = Path(tmp.name) / "Preferences.app"
+        self.app.mkdir()
+        (self.app / "Info.plist").write_text("<plist/>")
+        self.events: list[str] = []
+        self.lease: FakeLease | None = None
+
+        def run_up(
+            me: list[str], *argv: object, **kw: object
+        ) -> subprocess.CompletedProcess[str]:
+            self.events.append(
+                f"launch held={int(self.lease is not None and self.lease.released == 0)}"
+            )
+            return subprocess.CompletedProcess(
+                [str(x) for x in argv], 0, json.dumps({"ok": True}) + "\n", ""
+            )
+
+        p = mock.patch.multiple(
+            F,
+            INSTALLED=True,
+            read_session=lambda: None,
+            _run_up=run_up,
+            _launch_caches=lambda run: {"custody": "hit"},
+            _prewarm_lsd_store=lambda run: None,
+            down_own=lambda *a: ["true"],
+            _setup_order_defer=lambda path: None,
+            _cache_spawn=lambda app, variant, why, **k: (
+                self.events.append("build") or {"state": "building"}
+            ),
+        )
+        p.start()
+        self.addCleanup(p.stop)
+
+    def prewarm(self, lease: FakeLease) -> dict:
+        self.lease = lease
+        with mock.patch.object(BB, "Lease", lambda *a: lease):
+            return F.cmd_prewarm(
+                argparse.Namespace(
+                    app=[str(self.app)],
+                    cache="later",
+                    order="later",
+                    variant="",
+                    cpus=None,
+                    slots=None,
+                    timeout=420,
+                    shot=None,
+                )
+            )
+
+    def test_the_launch_holds_the_box_turn_and_gives_it_back_before_the_build(
+        self,
+    ) -> None:
+        lease = FakeLease(
+            answer={"state": "granted"},
+            waits=(
+                "member-a's shared-cache build is running: this one starts after it",
+            ),
+        )
+        out = self.prewarm(lease)
+        self.assertEqual(self.events, ["launch held=1", "build"])
+        self.assertEqual(lease.released, 1)
+        self.assertTrue(out["box_turn"]["taken"])
+        self.assertIn("member-a's", out["box_turn"]["behind"])
+
+    def test_no_turn_in_time_or_a_refusal_still_launches(self) -> None:
+        out = self.prewarm(
+            FakeLease(error=BB.LeaseError("did not get its turn", "memory"))
+        )
+        self.assertEqual(self.events, ["launch held=0", "build"])
+        self.assertFalse(out["box_turn"]["taken"])
+
+    def test_a_personal_box_or_no_service_has_no_turn(self) -> None:
+        out = self.prewarm(FakeLease(answer=None))
+        self.assertNotIn("box_turn", out)
+        self.assertEqual(self.events, ["launch held=0", "build"])
+
+
+class BuildAfterTheTurn(unittest.TestCase):
+    def test_a_busy_answer_right_after_setups_turn_is_waited_out(self) -> None:
+        answers = [
+            BB.LeaseError(
+                "cache-fixture already has a shared-cache build waiting or running",
+                "busy",
+            ),
+            BB.LeaseError(
+                "cache-fixture already has a shared-cache build waiting or running",
+                "busy",
+            ),
+            {"state": "granted"},
+        ]
+
+        def acquire(
+            self: object, timeout: float, on_wait: Callable[[str], object] | None = None
+        ) -> dict:
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+
+        with (
+            mock.patch.object(BB.Lease, "acquire", acquire),
+            mock.patch.object(BB, "BUSY_RETRY_S", 0),
+        ):
+            lease, why = BB.take(lambda w: None)
+        self.assertIsNone(why)
+        self.assertIsNotNone(lease)
+        self.assertEqual(answers, [])
+
+    def test_other_refusals_and_a_lasting_busy_are_not_retried_for_ever(self) -> None:
+        def memory(
+            self: object, timeout: float, on_wait: Callable[[str], object] | None = None
+        ) -> None:
+            raise BB.LeaseError("no memory", "memory")
+
+        with mock.patch.object(BB.Lease, "acquire", memory):
+            lease, why = BB.take(lambda w: None)
+        self.assertIsNone(lease)
+        self.assertIn("no memory", str(why))
+        calls = []
+
+        def busy(
+            self: object, timeout: float, on_wait: Callable[[str], object] | None = None
+        ) -> None:
+            calls.append(1)
+            raise BB.LeaseError("busy", "busy")
+
+        with (
+            mock.patch.object(BB.Lease, "acquire", busy),
+            mock.patch.object(BB, "BUSY_RETRY_S", 0),
+        ):
+            lease, why = BB.take(lambda w: None)
+        self.assertIsNone(lease)
+        self.assertEqual(len(calls), BB.BUSY_RETRIES + 1)
