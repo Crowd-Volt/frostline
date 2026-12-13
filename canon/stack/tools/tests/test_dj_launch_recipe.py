@@ -25,9 +25,21 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("fl_djrecipe", HERE / "frostline_core.py")
 assert spec and spec.loader
 fl = importlib.util.module_from_spec(spec)
-with mock.patch.object(sys, "argv", ["frostline"]):
+# A core imported earlier in this process set FROSTLINE_GATED for its children: this copy is a top-level CLI, and leaves
+# the variable as it found it.
+with mock.patch.object(sys, "argv", ["frostline"]), mock.patch.dict(os.environ):
+    os.environ.pop("FROSTLINE_GATED", None)
     spec.loader.exec_module(fl)
 H = fl.H
+
+
+def setUpModule() -> None:
+    # frostline_human is shared: the last core imported in this process set its RECIPE_GATED.
+    patch = mock.patch.object(H, "RECIPE_GATED", False)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 SSF.install()  # the registry's records are the core's: a fake of its _session verb answers
 
 WORKED = {"variant": "indiummetal", "minutes": 60, "timezone": "America/New_York"}

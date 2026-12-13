@@ -30,6 +30,14 @@ SSF.install()
 CASES = TOOLS.parents[1] / "go/service/verbs/lifecycle/testdata/up_launch_settings.json"
 
 
+def setUpModule() -> None:
+    # This module runs a top-level CLI. A core copy imported earlier in the same process set FROSTLINE_GATED for its
+    # children, and the last copy imported set the shared frostline_human.RECIPE_GATED.
+    patch = mock.patch.object(F.H, "RECIPE_GATED", False)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 class LaunchSettings(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
