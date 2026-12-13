@@ -236,6 +236,9 @@ class Cli(unittest.TestCase):
 
         F = self.F
         SSF.STORE.put("d1", {"id": "a", "state": "ready"})
+        device = mock.patch.multiple(F, DEVICE=F.DEVICE, STATE=F.STATE, LAUNCH_LOCK=F.LAUNCH_LOCK)
+        device.start()
+        self.addCleanup(device.stop)   # the next module of this process gets the core's device as it was
         F.set_device("d1")
         base: dict[str, object] = dict(
             SS=F.SS,

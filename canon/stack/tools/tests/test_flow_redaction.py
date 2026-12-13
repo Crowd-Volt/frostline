@@ -1,6 +1,7 @@
 import argparse
 from contextlib import AbstractContextManager
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -243,8 +244,8 @@ else:
                 mock.patch.object(F, 'live_session') as live, mock.patch.object(F, 'emit'), \
                 mock.patch.object(F, 'flow_load', return_value=({'_stats': {'files': 1, 'commands': {}}, '_alias': None}, [])), \
                 mock.patch.object(F.G, 'arm', side_effect=lambda cmd, limit, *unused: bounds.append((cmd, limit)) or (lambda: None)), \
-                self.assertRaises(SystemExit) as finished:
-            F.main()
+                mock.patch.dict(os.environ), self.assertRaises(SystemExit) as finished:
+            F.main()   # main() sets this command's environment for its children (_enter_cli): the next module never sees it
         self.assertEqual(finished.exception.code, 0)
         live.assert_not_called()
         self.assertEqual(bounds, [('flow', 30.0)])
