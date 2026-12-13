@@ -282,7 +282,7 @@ func TestPolicyDevicePinnedTokenCannotReachPastItsDevice(t *testing.T) {
 		{[]string{"logs", "--tail", "5"}, false}, {[]string{"logs", "--run", "r1"}, true}, {[]string{"logs", "--all"}, true},
 		{[]string{"report"}, true}, {[]string{"report", "--run", "r1"}, true}, {[]string{"doctor"}, true},
 		{[]string{"logs", "--launcher"}, true}, {[]string{"logs", "--service", "list"}, true},
-		{[]string{"wait", "--for", "run-done r1"}, true}, {[]string{"wait", "--for", "settled", "--for", "run-done r1"}, true},
+		{[]string{"wait", "--for", "run-done", "r1"}, true}, {[]string{"wait", "--for", "settled", "--for", "run-done", "r1"}, true},
 		{[]string{"relaunch"}, false}, {[]string{"relaunch", "--clear-state"}, false},
 		{[]string{"up", "MyApp"}, false}, {[]string{"up", "MyApp", "--from", "bob-1"}, true}, {[]string{"up", "MyApp", "--take-over-data", "s1"}, true},
 		{[]string{"tap", "1", "2"}, false},
@@ -319,7 +319,7 @@ func TestPolicyWaitConditionsByToken(t *testing.T) {
 		{drive, "file /etc/passwd", true}, {drive, "run-done r1", false}, {drive, "settled", false},
 		{admin, "file /etc/passwd", false}, {admin, "run-done r1", false},
 	} {
-		err := p.Admit(context.Background(), c.grant, realArgs(t, "wait", "--for", c.cond))
+		err := p.Admit(context.Background(), c.grant, realArgs(t, append([]string{"wait", "--for"}, strings.Fields(c.cond)...)...))
 		if (err != nil) != c.deny || (err != nil && !errors.Is(err, https.ErrScope)) {
 			t.Errorf("%v wait --for %q: %v, want denied=%v", c.grant.Scopes, c.cond, err, c.deny)
 		}

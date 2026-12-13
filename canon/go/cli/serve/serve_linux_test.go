@@ -3,10 +3,12 @@ package serve
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -261,4 +263,65 @@ func mkPrivate(dir string) error {
 		return err //nolint:wrapcheck // a test helper
 	}
 	return os.Chmod(dir, 0o700) //nolint:wrapcheck,gosec // a test helper: the directory is private
+}
+
+// serve judges a wait condition as the core reads it (domain/waitcond): an alias, a `cond:arg` form and the plain form of a refused
+// condition are all refused, through the transport, for the token the rule binds; what the rule does not bind still passes.
+func TestServeReadsAWaitConditionAsTheCoreDoes(t *testing.T) {
+	b := newBox(t, false)
+	pinned := b.token(t, "drive-d1", []wire.DeviceID{"d1"}, ScopeDrive)
+	free := b.token(t, "drive-any", nil, ScopeDrive)
+	admin := b.token(t, "everything", nil, ScopeAdmin)
+	wait := func(device wire.DeviceID, words ...string) *wire.Call {
+		call := e2eCall("wait", device)
+		args, err := json.Marshal(map[string][]string{"cond": words})
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.Args = args
+		return call
+	}
+	refused := map[string]struct {
+		client *https.Client
+		call   *wire.Call
+	}{
+		"a box path, plain":                 {free, wait("d1", "file", "/etc/passwd")},
+		"a box path, cond:arg":              {free, wait("d1", "file:/etc/passwd")},
+		"a box path through a pinned token": {pinned, wait("d1", "file:/etc/passwd")},
+		"another run, plain":                {pinned, wait("d1", "run-done", "r1")},
+		"another run, cond:arg":             {pinned, wait("d1", "run-done:r1")},
+		"another run, alias job":            {pinned, wait("d1", "job", "r1")},
+		"another run, alias run":            {pinned, wait("d1", "run", "r1")},
+		"another run, alias job:arg":        {pinned, wait("d1", "job:r1")},
+	}
+	for _, name := range slices.Sorted(maps.Keys(refused)) {
+		_, err := run(refused[name].client, refused[name].call)
+		var scope *https.RemoteError
+		if !errors.As(err, &scope) || scope.Kind != https.KindScope {
+			t.Errorf("%s: %v, want a scope refusal", name, err)
+		}
+	}
+	passes := map[string]struct {
+		client *https.Client
+		call   *wire.Call
+	}{
+		"ready through a pinned token":    {pinned, wait("d1", "ready")},
+		"an alias of ready, pinned":       {pinned, wait("d1", "up")},
+		"another run, unpinned":           {free, wait("d1", "job:r1")},
+		"a box path, admin":               {admin, wait("d1", "file:/etc/passwd")},
+		"words the core refuses as usage": {pinned, wait("d1", "no-such-condition")},
+		"a label wait with no condition":  {pinned, e2eCall("wait", "d1")},
+	}
+	for _, name := range slices.Sorted(maps.Keys(passes)) {
+		if exit, err := run(passes[name].client, passes[name].call); err != nil || exit.Code != 0 {
+			t.Errorf("%s: %v %+v, want it served", name, err, exit)
+			continue
+		}
+		<-b.core
+	}
+	select {
+	case extra := <-b.core:
+		t.Fatalf("a refused call reached the core: %s %s", extra.call.Verb, extra.call.Args)
+	default:
+	}
 }

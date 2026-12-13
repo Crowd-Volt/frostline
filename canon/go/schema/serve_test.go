@@ -126,3 +126,70 @@ func TestEnvKept(t *testing.T) {
 		}
 	}
 }
+
+// A value rule is judged by the verb's own reading of the value, so a rule may only judge a member that has a reader, and may
+// only list words that reader answers: an alias listed in verbs.json would never match, while the verb ran the condition.
+func TestServePinnedValueRulesNeedAReaderAndItsWords(t *testing.T) {
+	catalog := func(verb, flag, words string) *Catalog {
+		g := &Grammar{Arguments: []*Argument{{Name: "cond", Flags: []string{"--for"}}, {Name: "tag", Flags: []string{"--tag"}}}}
+		man := `{"guard":{"serve_pinned":{"values":{"` + flag + `":` + words + `}}}}`
+		return &Catalog{Verbs: map[string]Verb{verb: {Name: verb, Grammar: g, Manifest: json.RawMessage(man)}}}
+	}
+	for _, c := range []struct {
+		verb, flag, words string
+		ok                bool
+	}{
+		{"wait", "--for", `["run-done"]`, true},
+		{"wait", "--for", `["file","run-done"]`, true},
+		{"wait", "--for", `["job"]`, false},       // an alias: the reader answers run-done
+		{"wait", "--for", `["no-such"]`, false},   // not a condition
+		{"wait", "--tag", `["run-done"]`, false},  // no reader for the member
+		{"other", "--for", `["run-done"]`, false}, // no reader for the verb
+	} {
+		rules, err := catalog(c.verb, c.flag, c.words).ServePinned()
+		if (err == nil) != c.ok {
+			t.Errorf("%s %s %s: err %v, want ok=%v", c.verb, c.flag, c.words, err, c.ok)
+		}
+		if err == nil && len(rules[c.verb].Values) != 1 {
+			t.Errorf("%s %s %s: values %v", c.verb, c.flag, c.words, rules[c.verb].Values)
+		}
+	}
+}
+
+// ValueWord reads wait --for as the core's wait does: every spelling of a condition answers the condition.
+func TestValueWordReadsAsTheVerbDoes(t *testing.T) {
+	cat, err := Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := cat.ServePinned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := rules["wait"]
+	for _, c := range []struct {
+		raw, word string
+		runs, err bool
+	}{
+		{`["run-done","r1"]`, "run-done", true, false},
+		{`["run-done:r1"]`, "run-done", true, false},
+		{`["job","r1"]`, "run-done", true, false},
+		{`["run:r1"]`, "run-done", true, false},
+		{`["file:/x"]`, "file", true, false},
+		{`["up"]`, "ready", true, false},
+		{`["run-done"]`, "", false, false}, // the verb refuses it as usage: nothing runs
+		{`["no-such"]`, "", false, false},
+		{`null`, "", false, false},
+		{``, "", false, false},
+		{`"file /x"`, "", false, true}, // not a list: the decoder refuses it, serve does not guess
+		{`[1]`, "", false, true},
+	} {
+		word, runs, err := rule.ValueWord("cond", json.RawMessage(c.raw))
+		if word != c.word || runs != c.runs || (err != nil) != c.err {
+			t.Errorf("%s: %q %v %v, want %q %v err=%v", c.raw, word, runs, err, c.word, c.runs, c.err)
+		}
+	}
+	if _, _, err := rule.ValueWord("timeout", json.RawMessage(`["x"]`)); err == nil {
+		t.Error("a member with no reader was read")
+	}
+}

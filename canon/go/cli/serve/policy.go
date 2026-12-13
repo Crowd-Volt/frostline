@@ -173,31 +173,27 @@ func (p *Policy) pinnedAdmit(verb string, call *wire.Call, pinned, admin bool) e
 				return fmt.Errorf("%w: %s %s reaches past the device this token is pinned to", https.ErrScope, verb, flag)
 			}
 		}
-		if err := refusedWord(verb, given, rule.Values, "a token pinned to a device cannot name another device's run"); err != nil {
+		if err := refusedWord(verb, rule, given, rule.Values, "a token pinned to a device cannot name another device's run"); err != nil {
 			return err
 		}
 	}
 	if !admin {
-		return refusedWord(verb, given, rule.Unprivileged, "it names a box path, which only an admin token may do")
+		return refusedWord(verb, rule, given, rule.Unprivileged, "it names a box path, which only an admin token may do")
 	}
 	return nil
 }
 
-// refusedWord refuses a call whose string argument starts with one of the refused words (the condition kind of wait --for).
-func refusedWord(verb string, given map[string]json.RawMessage, refused map[string][]string, why string) error {
+// refusedWord refuses a call whose value-ruled argument names one of the refused words, read as the verb reads it
+// (schema.PinnedRule.ValueWord: the condition of wait --for, an alias or a `cond:arg` spelling resolved), or that does not
+// read at all.
+func refusedWord(verb string, rule schema.PinnedRule, given map[string]json.RawMessage, refused map[string][]string, why string) error {
 	for _, member := range slices.Sorted(maps.Keys(refused)) {
-		var values []string // a repeatable flag arrives as a list, a single one as a string
-		var one string
-		if json.Unmarshal(given[member], &values) != nil {
-			if json.Unmarshal(given[member], &one) != nil {
-				continue
-			}
-			values = []string{one}
+		word, runs, err := rule.ValueWord(member, given[member])
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", https.ErrScope, verb, err)
 		}
-		for _, value := range values {
-			if fields := strings.Fields(value); len(fields) > 0 && slices.Contains(refused[member], fields[0]) {
-				return fmt.Errorf("%w: %s %q: %s", https.ErrScope, verb, fields[0], why)
-			}
+		if runs && slices.Contains(refused[member], word) {
+			return fmt.Errorf("%w: %s %q: %s", https.ErrScope, verb, word, why)
 		}
 	}
 	return nil

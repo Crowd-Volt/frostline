@@ -12,8 +12,8 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
-	"frostline/domain/observe"
 	"frostline/domain/status"
+	"frostline/domain/waitcond"
 	"frostline/internal/events"
 	"frostline/internal/sampler"
 	"frostline/ports"
@@ -38,13 +38,6 @@ const (
 	stallMinOverS  = 300.0
 	cacheRetry     = "frostline setup   (retry the shared cache build), then frostline wait --for cache-ready"
 )
-
-var waitConditions = []string{"first-ui", "ready", "device-gone", "cache-ready", "background-idle", "quiet", "run-done", "file"} //nolint:gochecknoglobals // a constant table
-
-var waitAliases = map[string]string{"home": "ready", "up": "ready", "down": "device-gone", "gone": "device-gone", "cache": "cache-ready", //nolint:gochecknoglobals // a constant table
-	"idle": "background-idle", "job": "run-done", "run": "run-done", "first-frame": "first-ui"}
-
-var waitAliasNames = []string{"home", "up", "down", "gone", "cache", "idle", "job", "run", "first-frame"} //nolint:gochecknoglobals // a constant table
 
 var waitNext = map[string]string{ //nolint:gochecknoglobals // a constant table
 	"first-ui":        "frostline status   (the boot stage reached); frostline autopsy if it never draws",
@@ -99,58 +92,6 @@ func (h *Wait) waitUsage(c *service.Request, started time.Time, message, next st
 func rawString(s string) json.RawMessage {
 	b, _ := json.Marshal(s)
 	return b
-}
-
-// parseWait is frostline_wait.parse: the condition and its argument.
-func parseWait(words []string) (cond, arg string, hasArg bool, err string) {
-	if len(words) == 0 {
-		return "", "", false, "wait --for needs a condition: " + strings.Join(waitConditions, ", ")
-	}
-	cond = words[0]
-	if len(words) > 1 {
-		arg, hasArg = words[1], true
-	}
-	if before, after, found := strings.Cut(cond, ":"); found && !hasArg {
-		cond, arg, hasArg = before, after, true
-	}
-	if to, ok := waitAliases[cond]; ok {
-		cond = to
-	}
-	if !contains(waitConditions, cond) {
-		hint := ""
-		if near := observe.CloseMatches(cond, append(append([]string{}, waitConditions...), waitAliasNames...), 1, 0.6); len(near) > 0 {
-			hint = " (did you mean " + near[0] + "?)"
-		}
-		return "", "", false, "no condition " + pyRepr(cond) + hint + "; conditions: " + strings.Join(waitConditions, ", ")
-	}
-	needs := map[string]string{"run-done": "NAME", "file": "PATH"}
-	if name, ok := needs[cond]; ok && (!hasArg || arg == "") {
-		return "", "", false, "wait --for " + cond + " needs " + name + ": frostline wait --for " + cond + " " + name
-	}
-	if _, ok := needs[cond]; !ok && hasArg && arg != "" {
-		return "", "", false, "wait --for " + cond + " takes no argument (got " + pyRepr(arg) + ")"
-	}
-	if len(words) > 2 {
-		return "", "", false, "wait --for takes one condition (got " + strings.Join(words, " ") + ")"
-	}
-	return cond, arg, hasArg && arg != "", ""
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
-// pyRepr is repr() of a str.
-func pyRepr(s string) string {
-	if strings.Contains(s, "'") && !strings.Contains(s, `"`) {
-		return `"` + s + `"`
-	}
-	return "'" + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), "'", `\'`) + "'"
 }
 
 // seenRow is what a poll saw: the keys in the order they were found (the timeout's message names the first six).
@@ -332,7 +273,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 		}
 		holdArg = args.Hold
 	}
-	cond, arg, hasArg, perr := parseWait(words)
+	cond, arg, hasArg, perr := waitcond.Parse(words)
 	if perr != "" {
 		return h.waitUsage(c, started, perr, "frostline wait --help"), nil
 	}

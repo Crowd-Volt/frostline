@@ -29,8 +29,8 @@ func TestPinnedTokenCannotReachPastItsDevice(t *testing.T) {
 		{drive, "report bundles the member's newest run anywhere", []string{"report"}},
 		{drive, "doctor explains the member's newest run anywhere", []string{"doctor"}},
 		// 2. run references the flag list does not name
-		{drive, "wait --for run-done names another device's run", []string{"wait", "--for", "run-done agent-20261117T224057-961439950"}},
-		{drive, "wait --for file stats any box path as the service user", []string{"wait", "--for", "file /var/lib/frostline/state/devices/alice-1/session.json"}},
+		{drive, "wait --for run-done names another device's run", []string{"wait", "--for", "run-done", "agent-20261117T224057-961439950"}},
+		{drive, "wait --for file stats any box path as the service user", []string{"wait", "--for", "file", "/var/lib/frostline/state/devices/alice-1/session.json"}},
 		// 3. app data held by another session
 		{drive, "up --take-over-data ends the session (possibly on another device) holding the data", []string{"up", "MyApp", "--take-over-data", "s-123"}},
 		// 4. a pinned admin token: Code Mode d.on(NAME), mcp --device, autopsy --run

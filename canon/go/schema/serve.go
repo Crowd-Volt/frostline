@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"frostline/domain/waitcond"
 )
 
 // localeName is a plain locale name (C, POSIX, en_US.UTF-8, de_DE@euro): the only form the core reads from LANG, LC_ALL
@@ -91,14 +93,55 @@ func (c *Catalog) ServeScopes() (map[string][]string, error) {
 
 // PinnedRule is what a device-pinned token may not do with one verb (the manifest guard's serve_pinned): the whole verb
 // ("refuse": one that lists every device of the account, or whose default is the member's newest run on any device), the
-// listed flags (each names another device's run or state), or a flag whose value starts with a refused word. Args maps each
+// listed flags (each names another device's run or state), or a flag whose value names a refused word. Args maps each
 // refused flag to the member of the typed arguments object that carries it; Values and Unprivileged map such a member to the
-// refused first words of its string value, for a pinned token and for every non-admin token.
+// refused words, for a pinned token and for every non-admin token. A value is judged by ValueWord, which reads it the way
+// the verb does, never by its first word.
 type PinnedRule struct {
 	Args         map[string]string
 	Values       map[string][]string
 	Unprivileged map[string][]string
+	readers      map[string]valueReader
 	Refuse       bool
+}
+
+// valueReader reads one member a value rule judges: the word the verb acts on (ok false when the verb refuses the value as
+// usage, so nothing runs), and the words it can answer, which a rule's lists must come from.
+type valueReader struct {
+	read  func(words []string) (word string, ok bool)
+	words []string
+}
+
+// pinnedValueReaders are the members a serve_pinned value rule may judge, each read through the verb's own parser: a
+// `wait --for` alias (job, run) or a `cond:arg` spelling resolves to the condition the core would wait for. A value rule on
+// any other member, or a word its reader never answers (an alias), is a startup error, so a rule cannot match a spelling
+// the verb does not run while the verb runs another.
+var pinnedValueReaders = map[string]map[string]valueReader{ //nolint:gochecknoglobals // a constant table
+	"wait": {"cond": {read: waitCondition, words: waitcond.Conditions}},
+}
+
+func waitCondition(words []string) (string, bool) {
+	cond, _, _, refusal := waitcond.Parse(words)
+	return cond, refusal == ""
+}
+
+// ValueWord reads the value-ruled member of a call's arguments as the verb reads it: the word its rule lists are matched
+// against, and runs false when the member is absent or the verb refuses the value as usage. A value that is not a list of
+// strings is an error: the verb's argument decoder refuses it too, and a reading is never guessed.
+func (r PinnedRule) ValueWord(member string, raw json.RawMessage) (word string, runs bool, err error) {
+	reader, ok := r.readers[member]
+	if !ok {
+		return "", false, fmt.Errorf("no reader for the argument %q", member)
+	}
+	if t := strings.TrimSpace(string(raw)); t == "" || t == "null" {
+		return "", false, nil
+	}
+	var words []string
+	if json.Unmarshal(raw, &words) != nil {
+		return "", false, fmt.Errorf("the argument %q is not a list of words", member)
+	}
+	word, runs = reader.read(words)
+	return word, runs, nil
 }
 
 // ServePinned maps every verb name that has a serve_pinned rule to it. A flag the verb's grammar does not have is
@@ -150,6 +193,19 @@ func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 				if len(words) == 0 {
 					return nil, fmt.Errorf("schema: verb %q serve_pinned lists no words for %q", name, flag)
 				}
+				reader, ok := pinnedValueReaders[name][m]
+				if !ok {
+					return nil, fmt.Errorf("schema: verb %q serve_pinned judges the value of %q, which no reader reads as the verb does", name, flag)
+				}
+				for _, w := range words {
+					if !slices.Contains(reader.words, w) {
+						return nil, fmt.Errorf("schema: verb %q serve_pinned lists %q for %q, which its reader never answers (one of %v)", name, w, flag, reader.words)
+					}
+				}
+				if rule.readers == nil {
+					rule.readers = map[string]valueReader{}
+				}
+				rule.readers[m] = reader
 				(*target)[m] = words
 			}
 		}
