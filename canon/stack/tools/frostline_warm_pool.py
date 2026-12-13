@@ -534,6 +534,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 json.loads((fl.CANON / "core.json").read_text()),
             )
         stage("app_decisions")
+        getattr(a, "clear_state", False) and fl._learned_forget(rc["bundle_id"])
         why = fl._standby_refusal(prof, want, fl._learned_all().get(rc["bundle_id"]))
         if not why and fl._webgl_saved(rc["bundle_id"]) in ("learned", "set"):
             why = "this app starts with WebGL, which a standby has off; use a normal up"

@@ -175,7 +175,11 @@ func (s *Stopper) learnServices(ctx context.Context, device string, rec map[stri
 	return row
 }
 
-func (s *Stopper) learnedPath() string { return filepath.Join(s.agent(), "services-learned.json") }
+// learnedFile is the learned rows' file. Its "-2" began with the stop that reads the app's launch unit: before it, every live app
+// read as gone at its down, so the rows of an older file are not kept (frostline_core.SERVICES_LEARNED names the same file).
+const learnedFile = "services-learned-2.json"
+
+func (s *Stopper) learnedPath() string { return filepath.Join(s.agent(), learnedFile) }
 
 // learnedAll is frostline_core._learned_all: the learned rows, none when the file is missing or not JSON. A file that is JSON but
 // not an object is an error (Python's row lookup raised on it), and nothing is written over it.
@@ -192,7 +196,7 @@ func (s *Stopper) learnedAll() (map[string]any, error) {
 	}
 	all, ok := v.(map[string]any)
 	if !ok {
-		return nil, errors.New("services-learned.json is not an object")
+		return nil, errors.New(learnedFile + " is not an object")
 	}
 	for k, row := range all { // a row that cannot be written back (an overflowing number, a NaN) is dropped alone, never the file
 		if pyDumpsIndent(&bytes.Buffer{}, row, " ") != nil {
@@ -260,7 +264,7 @@ func (s *Stopper) learnedWrite(all map[string]any, bid string) bool {
 		return false
 	}
 	// every stop of the core writes here; launch.py reads it
-	return replace(s.learnedPath(), ".services-learned.*", b.Bytes()) == nil
+	return replace(s.learnedPath(), ".services-learned-2.*", b.Bytes()) == nil
 }
 
 // pyDumpsIndent writes v as Python's json.dumps(v, indent=1, sort_keys=True) writes what json.loads read (ensure_ascii; a

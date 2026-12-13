@@ -15,13 +15,13 @@ import (
 
 const gdtL3bLaunchLine = "canon4.19 launch: services=False auto=True\n"
 
-func gdtL3bLearn(t *testing.T, stdout func(path string), learnedFile string) (row map[string]any, learned string) {
+func gdtL3bLearn(t *testing.T, stdout func(path string), content string) (row map[string]any, learned string) {
 	t.Helper()
 	b := newTailBox(t)
 	stdout(filepath.Join(b.run, "run", "launch.stdout"))
-	path := filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")
-	if learnedFile != "" {
-		mustWrite(t, path, learnedFile)
+	path := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)
+	if content != "" {
+		mustWrite(t, path, content)
 	}
 	s, _ := b.stopper(t, "")
 	row = s.learnServices(t.Context(), "d1", b.record(), false)
@@ -128,7 +128,7 @@ func TestGdtL3bAStopFileThatExistsMeansNoAbort(t *testing.T) {
 // left it alone on the not-pending branch (and answered an error on the pending one); the PR body lists it as intended difference 6.
 func TestGdtL3bALearnedRowThatIsAStringIsReplacedByTheLearnedRow(t *testing.T) {
 	b := newTailBox(t)
-	learned := filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")
+	learned := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)
 	mustWrite(t, learned, `{"com.demo": "junk", "com.other": {"state": "on"}}`)
 	s, _ := b.stopper(t, "")
 	row := s.learnServices(t.Context(), "d1", b.record(), false)

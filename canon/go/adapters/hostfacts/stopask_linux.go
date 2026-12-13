@@ -115,6 +115,7 @@ func (s *Stopper) session(raw []byte) stopSession {
 	var rec struct {
 		Frames   model.GuestPath `json:"frames"`
 		Run      string          `json:"run"`
+		Unit     string          `json:"unit"` // the launch's own unit: belowSession finds the app in it (it runs in no child of run.sh)
 		Launch   LaunchName      `json:"app_run"`
 		RunShPID json.RawMessage `json:"runsh_pid"`
 		Up       json.RawMessage `json:"t_up"`
@@ -130,7 +131,7 @@ func (s *Stopper) session(raw []byte) stopSession {
 		seconds = max(0, epochS(s.now())-up)
 	}
 	return stopSession{Seconds: seconds, ControlSession: ControlSession{Frames: rec.Frames, Run: rec.Run, Launch: rec.Launch,
-		RunShPID: runSh, Endpoint: ControlEndpoint{Root: s.State, UID: s.uid()}}}
+		RunShPID: runSh, Unit: rec.Unit, Endpoint: ControlEndpoint{Root: s.State, UID: s.uid()}}}
 }
 
 // writeStopFile writes the device's stop marker for the session (the supervisor ends at it), never through a link.

@@ -82,7 +82,7 @@ type Stopper struct {
 	LockWait time.Duration
 	// execGrace and execKillWait are stopExecs' waits (execGrace, execKillWait when zero).
 	execGrace, execKillWait time.Duration
-	// learnedMu orders this core's writers of services-learned.json; kicking is set from a job's start until it has ended.
+	// learnedMu orders this core's writers of the learned file (learnedFile); kicking is set from a job's start until it has ended.
 	learnedMu sync.Mutex
 	kicking   atomic.Bool
 	// bg makes each read, decision and write of the background build's records one step: the core is one process and two

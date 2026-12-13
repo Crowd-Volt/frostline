@@ -4385,7 +4385,7 @@ def _warm_cli():
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
-        _launch_module=_launch_module, _learned_all=_learned_all, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
+        _launch_module=_launch_module, _learned_all=_learned_all, _learned_forget=_learned_forget, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
@@ -5962,7 +5962,7 @@ def stop_run(s, proc, monitor_signalled=False):
         reap_leftovers(s)
 
 
-SERVICES_LEARNED = AGENT_ROOT / 'services-learned.json'   # canon4.19 goal 4
+SERVICES_LEARNED = AGENT_ROOT / 'services-learned-2.json'   # canon4.19 goal 4; -2: the stop's alive fix (hostfacts learnedFile)
 
 
 def _learned_all():
@@ -5974,12 +5974,11 @@ def _learned_all():
 
 def _learned_forget(bid):
     """canon4.27: drop one app's learned row (up --clear-state); returns the row that was there, or None"""
-    d = _learned_all()
-    row = d.pop(bid, None) if bid else None
+    row = (d := _learned_all()).pop(bid, None) if bid else None
     if row is None:
         return None
     try:
-        tmp = SERVICES_LEARNED.with_name('services-learned.json.%d' % os.getpid())
+        tmp = SERVICES_LEARNED.with_name('services-learned-2.json.%d' % os.getpid())
         tmp.write_text(json.dumps(d, indent=1, sort_keys=True) + '\n')
         os.replace(tmp, SERVICES_LEARNED)
     except OSError:

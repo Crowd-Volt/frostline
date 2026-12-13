@@ -103,7 +103,7 @@ func TestTheLearnedServicesAreWhatPythonLearned(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b := newTailBox(t)
 			mustWrite(t, filepath.Join(b.run+"-on", "run", "launch.stdout"), "canon4.19 launch: services=True auto=True\n")
-			learned := filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")
+			learned := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)
 			device := c.device
 			if device == "" {
 				device = "d1"
@@ -158,10 +158,10 @@ func learnGolden(t *testing.T) map[string]learnAnswer {
 // A learned-services file that is JSON but not an object is said, and nothing is written over it.
 func TestALearnedFileThatIsNotAnObjectIsLeftAlone(t *testing.T) {
 	b := newTailBox(t)
-	learned := filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")
+	learned := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)
 	mustWrite(t, learned, "[1]")
 	s, _ := b.stopper(t, "")
-	if row := s.learnServices(t.Context(), "d1", b.record(), false); row["error"] != "services-learned.json is not an object" {
+	if row := s.learnServices(t.Context(), "d1", b.record(), false); row["error"] != learnedFile+" is not an object" {
 		t.Fatalf("%v", row)
 	}
 	if got, _ := os.ReadFile(learned); string(got) != "[1]" { //nolint:gosec // the fixture
@@ -524,7 +524,7 @@ func TestLearnedRowsOfStopsThatEndTogetherAreAllKept(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	raw, err := os.ReadFile(filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json")) //nolint:gosec // the fixture
+	raw, err := os.ReadFile(filepath.Join(statelayout.AgentRoot(b.state), learnedFile)) //nolint:gosec // the fixture
 	var all map[string]any
 	if err != nil || json.Unmarshal(raw, &all) != nil || len(all) != 16 {
 		t.Fatalf("%d rows, %v: %s", len(all), err, raw)
@@ -612,5 +612,16 @@ func TestOneJobRunsAtATime(t *testing.T) {
 	stop()
 	if got := starts.Load(); got != 6 {
 		t.Fatalf("%d starts after the hold, want 6", got)
+	}
+}
+
+// Rows of the file before learnedFile were learned by a stop that took every live app for gone: none of them is read.
+func TestRowsOfTheOlderLearnedFileAreNotRead(t *testing.T) {
+	b := newTailBox(t)
+	mustWrite(t, filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json"), `{"com.demo": {"state": "off"}}`)
+	s, _ := b.stopper(t, "")
+	rows, err := s.learnedAll()
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("the older file's rows were read: %v %v", rows, err)
 	}
 }

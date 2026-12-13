@@ -575,6 +575,28 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
             out = error.extra
         self.assertNotEqual(out.get("session"), "other")
 
+    def claim_sees(self, clear: bool) -> list[object]:
+        box = T.Box(self)
+        cf = ClaimFakes(self, box)
+        rows, seen = {"b": {"state": "on"}}, []
+        cf.fakes.update(
+            _learned_all=lambda: dict(rows),
+            _learned_forget=lambda bid: rows.pop(bid, None),
+            _standby_refusal=lambda prof, want, learned: seen.append(learned),
+        )
+        ns = box_ns(self, box, _real_claim=True, **cf.fakes)
+        claimable(box, ns)
+        try:
+            ns["_up_warm"](T.up_args(no_wait=True, clear_state=clear))
+        except Fail:
+            pass
+        return seen
+
+    def test_a_clear_state_claim_forgets_the_apps_learned_row_first(self) -> None:
+        # as a normal up: --clear-state forgets what frostline learned of the app's services, before the standby's refusal reads it
+        self.assertEqual(self.claim_sees(True), [None])
+        self.assertEqual(self.claim_sees(False), [{"state": "on"}])
+
     def test_a_concurrent_claim_is_busy_not_a_discard(self) -> None:
         box = T.Box(self)
         ns = box_ns(self, box)

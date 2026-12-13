@@ -662,3 +662,20 @@ func TestTheAudioCopyWritesIntoNoFileTheDeviceLinked(t *testing.T) {
 		t.Fatalf("the copy wrote into a linked file: %q", got)
 	}
 }
+
+// An app runs in its launch's own systemd unit, never below run.sh: the stop must read the record's unit, or belowSession walks
+// run.sh's children, never finds the app, and a live app reads as gone at its down (every app then learned the services).
+func TestTheStopFindsTheAppInTheLaunchUnitTheRecordNames(t *testing.T) {
+	b, s := askBox(t)
+	const unit = "ios-linux-app-h85-I-20261213T201438Z-8e4ab8"
+	if err := os.MkdirAll(filepath.Join(b.state, "controller-runs", "app-h85-I-20261213T201438Z-8e4ab8"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session := s.session([]byte(`{"unit": "` + unit + `", "runsh_pid": 7}`))
+	if session.Unit != unit {
+		t.Fatalf("the stop's session has unit %q, want the record's %q", session.Unit, unit)
+	}
+	if got, ok := ownLaunchUnit(&session.ControlSession); !ok || got != unit+".service" {
+		t.Fatalf("the stop does not check the launch unit: %q %v", got, ok)
+	}
+}
