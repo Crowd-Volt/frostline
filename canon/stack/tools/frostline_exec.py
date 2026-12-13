@@ -14,7 +14,7 @@ PROGRAM not found.
 
 --same-path HOST[=GUEST] shows the folder HOST inside the device at its own path (or at GUEST). PROGRAM is a path inside the
 device: a runtime path (/usr/..., /System/...) or a file below one of these folders. The tool may write the device prefix and
-the app's run folder, and the folders too with --same-path-rw (Landlock, the launch's own write boundary; SEC-H2: not the
+its scratch folder, and the folders too with --same-path-rw (Landlock, the launch's own write boundary; SEC-H2: not the
 state's tmp/, only its tmp/flindium-cache with indiummetal).
 """
 import argparse
@@ -943,7 +943,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             host_prog = resolved_program
         shown = maps.items or same.items
         cwd = str(shown[0][0] if shown else scratch)   # mldr's own: a program resolves no relative path against it
-        outputs = sorted({str(scratch), str(Path(prefix).parent)}
+        outputs = sorted({str(scratch), str(prefix)}   # the device prefix only, as the app child's own grant (never the folder holding it)
                          | {str(hp) for hp, _ in maps.items}
                          | ({str(hp) for hp, _ in same.items} if a.same_path_rw else set()))
         if a._test_tree is not None:

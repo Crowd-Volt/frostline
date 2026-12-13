@@ -529,6 +529,17 @@ class NativeTake(GuestRoot):
         with self.assertRaises(OSError):
             REC.TakeDir(self.rundir / "native-rec-1-2", create=True)
 
+    def test_a_swapped_take_parent_is_not_followed(self) -> None:
+        native = self.rundir / "native"
+        native.mkdir()
+        REC.TakeDir(native / "native-rec-1-2", create=True).close()
+        self.swap(native)
+        with self.assertRaises(OSError):
+            REC.TakeDir(native / "native-rec-1-3", create=True)
+        with self.assertRaises(OSError):
+            _ = REC.TakeDir(native / "native-rec-1-2").fd
+        self.assert_canary()
+
     def test_the_stream_never_releases_through_a_link(self) -> None:
         td = self.take()
         os.symlink(self.canary, td.path / REC.NATIVE_RAW)
@@ -556,6 +567,32 @@ class NativeTake(GuestRoot):
         self.assertEqual([f["path"] for f in found], [str(orphan)])
         self.assertTrue(found[0]["removed"])
         self.assertEqual(self.canary.read_bytes(), CANARY)
+
+    def test_a_linked_native_folder_is_neither_listed_nor_removed(self) -> None:
+        outside = self.home / "native-rec-999999-1"
+        outside.mkdir()
+        (outside / REC.NATIVE_RAW).write_bytes(b"x" * 5000)
+        base = self.rundir.parents[2]
+        dn_native = base / "dn-1234abcd" / "native"
+        dn_native.parent.mkdir()
+        for native in (self.rundir / "native", dn_native):
+            os.symlink(self.home, native)
+            self.assertEqual(REC.native_orphans(native, remove=True), [])
+        with mock.patch.object(F, "R", base):
+            got = F.native_raw_orphans(remove=True)
+        self.assertEqual((got["count"], got["bytes"]), (0, 0))
+        self.assertEqual((outside / REC.NATIVE_RAW).read_bytes(), b"x" * 5000)
+        self.assert_canary(("native-rec-999999-1",))
+
+    def test_an_orphan_in_a_real_native_folder_is_still_removed(self) -> None:
+        orphan = self.rundir / "native" / "native-rec-999999-1"
+        orphan.mkdir(parents=True)
+        (orphan / REC.NATIVE_RAW).write_bytes(b"x" * 5000)
+        with mock.patch.object(F, "R", self.rundir.parents[2]):
+            got = F.native_raw_orphans(remove=True)
+        self.assertEqual((got["count"], got["bytes"]), (1, 5000))
+        self.assertTrue(got["folders"][0]["removed"])
+        self.assertFalse(orphan.exists())
 
 
 class DemandPage(GuestRoot):

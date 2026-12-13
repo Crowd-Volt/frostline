@@ -371,10 +371,11 @@ def _record(
                 "--region is not supported with --native",
                 next="frostline record DIR --native --seconds 5",
             )
-        # SEC-2525 A1: DisplayHost (inside the guest's Landlock domain) writes the take in the app's run folder, a guest write root
-        # (R/tmp no longer is); the recorder reaches it only by descriptor (frostline_record.TakeDir)
+        # SEC-2525 A1: DisplayHost (inside the guest's Landlock domain) writes the take in <write root>/native, which the launch makes and
+        # grants (R/tmp no longer is); the recorder reaches it only by descriptor (frostline_record.TakeDir)
         raw_dir = (
             host.guest_root(host.frames(s))
+            / "native"
             / f"native-rec-{os.getpid()}-{int(time.time())}"
         )
         nscale = 0 if a.scale == "native" else int(a.scale)

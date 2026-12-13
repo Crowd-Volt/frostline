@@ -318,7 +318,7 @@ class Fit(unittest.TestCase):
                 *, first_frame: Callable[[], tuple[bytes, int, int, int | None]],
                 **_options: object,
             ) -> Never:
-                self.assertEqual(raw_dir.parent, F.guest_root(Path(session['frames'])))   # SEC-2525 A1: the run folder, not STATE/tmp
+                self.assertEqual(raw_dir.parent, F.guest_root(Path(session['frames'])) / 'native')   # the launch's granted take folder, not STATE/tmp
                 self.assertEqual(destination, path)
                 self.assertEqual(first_frame(), (rgba, 1, 1, 1))
                 raise RecorderReached

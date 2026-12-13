@@ -6467,7 +6467,8 @@ def native_raw_orphans(remove=False):
     """the scratch folders (and switches) of native takes whose recorder is gone, from STATE/tmp: what gc lists and removes, status and
     doctor count (inbox/tooling/FROM-root-killed-recorder-raw-leak.md)"""
     import frostline_record as REC
-    found = REC.native_orphans([R / 'tmp', *sorted((R / 'demoapp-launch' / 'r').glob('*/')), *sorted(R.glob('dn-*/'))], remove=remove)
+    found = REC.native_orphans([R / 'tmp', *sorted((R / 'demoapp-launch' / 'r').glob('*/native/')), *sorted(R.glob('dn-*/native/'))],
+                            remove=remove)
     return {'count': len(found), 'bytes': sum(f['bytes'] for f in found), 'gb': round(sum(f['bytes'] for f in found) / 1e9, 2),
             'folders': found[:8], 'rule': 'a native take\'s scratch folder whose recorder process is gone (killed): nothing writes or reads it'}
 

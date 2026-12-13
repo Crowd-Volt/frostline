@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import types
 import unittest
 from unittest.mock import patch
@@ -85,15 +86,37 @@ class SharedDNSSDTests(unittest.TestCase):
         writable = dict(child_state, xct={'writable': ['/state/device-io/test-1/same-0']})
         exec(code, writable)
         self.assertEqual([writable['argv'][i+1] for i, word in enumerate(writable['argv']) if word == '--allow-output'],
-            [str(self.run), '/state/device-io/test-1/same-0', str(self.namespace)])
+            [str(self.run), '/state/device-io/test-1/same-0', str(self.namespace / 'p'), str(self.namespace / 'native')])
         exec(code, child_state)
         argv = child_state['argv']
         child_roots = [argv[i+1] for i, word in enumerate(argv) if word == '--allow-output']
-        self.assertEqual(child_roots, list(map(str, (self.run, self.namespace))))
+        # the prefix and the native recorder's take folder, never the folder holding them
+        self.assertEqual(child_roots, list(map(str, (self.run, self.namespace / 'p', self.namespace / 'native'))))
+        self.assertNotIn(str(self.namespace), child_roots)
         self.assertNotIn(str(self.tmp), child_roots)   # SEC-H2: the core and the tools stage in R/tmp
         self.assertNotIn(str(self.out), child_roots)
         allows = lambda p, roots: any(Path(p).is_relative_to(Path(root)) for root in roots)
         self.assertFalse(allows(self.out / 'ready.json', child_roots))
+
+    def test_the_native_take_folder_is_made_in_the_write_root_before_launch(self) -> None:
+        # Evaluate run.py's own statement: <write root>/native, mode 0o770, made after the prefix and before the app's argv.
+        made = [n for n in ast.walk(self.main) if isinstance(n, ast.Expr) and '.mkdir(' in ast.unparse(n)
+                and "'native'" in ast.unparse(n)]
+        self.assertEqual(len(made), 1, 'run.py makes the native take folder once')
+        assigns = [n for n in ast.walk(self.main) if isinstance(n, ast.Assign)]
+        prefix_at = [n.lineno for n in assigns if 'make_prefix(' in ast.unparse(n)]
+        argv_at = [n.lineno for n in assigns if any(isinstance(t, ast.Name) and t.id == 'argv' for t in n.targets)
+                   and "'--allow-output'" in ast.unparse(n) and 'source_guard.py' not in ast.unparse(n)]
+        self.assertTrue(prefix_at and argv_at and max(prefix_at) < made[0].lineno < min(argv_at))
+        code = compile(ast.Module(body=made, type_ignores=[]), '<native-mkdir-only>', 'exec')
+        old = os.umask(0)
+        try:
+            for root, namespace in ((self.namespace, self.namespace), (self.run, None)):
+                exec(code, dict(Path=Path, dns_namespace=namespace, run=self.run))
+                st = os.stat(root / 'native', follow_symlinks=False)
+                self.assertEqual((stat.S_ISDIR(st.st_mode), stat.S_IMODE(st.st_mode)), (True, 0o770))
+        finally:
+            os.umask(old)
 
     def test_default_icu_copy_does_not_confine(self):
         with patch.object(rv, '_restrict_icu_writes', side_effect=AssertionError('copy must not confine')):

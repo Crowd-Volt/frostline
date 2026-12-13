@@ -738,8 +738,12 @@ class WhatASpawnMayDo(unittest.TestCase):
             program.write_bytes(bytes.fromhex("cffaedfe0c000001"))
         self.scope = self.root / "scope"
         guard_record = self.scope
+        grants = self.root / "grants"
         landlock = SimpleNamespace(
-            restrict=lambda outputs, scope: guard_record.write_text(str(scope))
+            restrict=lambda outputs, scope: (
+                guard_record.write_text(str(scope)),
+                grants.write_text(json.dumps(outputs)),
+            )
         )
         for name, value in (
             ("ready_session", lambda session, fl: session),
@@ -797,6 +801,19 @@ class WhatASpawnMayDo(unittest.TestCase):
         for verb, scope in (("device spawn", "3"), ("test", "1")):
             self.assertEqual(self.run_tool("/usr/bin/tool", verb=verb), 0)
             self.assertEqual(self.scope.read_text(), scope, verb)
+
+    def test_the_tool_may_write_the_prefix_never_the_folder_holding_it(self) -> None:
+        self.assertEqual(self.run_tool("/usr/bin/tool", verb="test"), 0)
+        grants = json.loads((self.root / "grants").read_text())
+        self.assertIn(str(self.prefix), grants)
+        self.assertNotIn(str(self.prefix.parent), grants)
+        self.assertTrue(
+            all(
+                Path(g) == self.prefix or not self.prefix.is_relative_to(g)
+                for g in grants
+            ),
+            grants,
+        )
 
     def test_a_program_is_the_runtimes_or_below_a_shown_folder(self) -> None:
         shown = f"{self.staged}=/work"

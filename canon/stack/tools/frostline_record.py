@@ -1109,8 +1109,12 @@ class TakeDir:
         if create:
             self._open(create=True)
 
+    def _parent(self) -> int:
+        # <write root>/native: the folder holding the take is reached below the write root, so a guest that swaps it is not followed
+        return OA.dir_beneath(self.path.parents[1], self.path.parent)
+
     def _open(self, create: bool = False) -> None:
-        parent = OA.dir_beneath(self.path.parent, self.path.parent)
+        parent = self._parent()
         try:
             if create:
                 with contextlib.suppress(FileExistsError):
@@ -1166,7 +1170,7 @@ class TakeDir:
             with contextlib.suppress(OSError):
                 self.unlink(f)
         with contextlib.suppress(OSError):
-            parent = OA.dir_beneath(self.path.parent, self.path.parent)
+            parent = self._parent()
             try:
                 os.rmdir(self.path.name, dir_fd=parent)
             finally:
@@ -1280,37 +1284,36 @@ def native_orphans(tmp_dir, remove=False):
 
 
 def _native_orphans_in(tmp_dir: "str | os.PathLike[str]", remove: bool) -> "list[dict[str, Any]]":
+    """listed, sized and removed through the folder's descriptor, opened from its parent with no link followed: a take folder lives in a
+    guest write root, where the guest can put a link at `native` or at any name inside it"""
     out, now = [], time.time()
     try:
-        names = sorted(os.listdir(tmp_dir))
+        fd = OA.dir_beneath(Path(tmp_dir).parent, tmp_dir)
     except OSError:
         return out
-    for name in names:
-        pid = host_recorder_pid(name)
-        path = Path(tmp_dir) / name
-        if pid is None or not path.is_dir() or path.is_symlink() or proc_alive(pid):
-            continue
-        size = 0
-        for root, _dirs, files in os.walk(path):
-            for f in files:
-                try:
-                    size += os.lstat(os.path.join(root, f)).st_size   # apparent size: a file system reports blocks late after a write
-                except OSError:
-                    pass
-        try:
-            age = round(now - path.stat().st_mtime)
-        except OSError:
-            age = None
-        rec = {'path': str(path), 'bytes': size, 'age_s': age}
-        if remove:   # by the folder's descriptor: a link the guest put in it (or at its name) is removed, never followed
+    try:
+        for name in sorted(os.listdir(fd)):
+            pid = host_recorder_pid(name)
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if pid is None or not stat.S_ISDIR(st.st_mode) or proc_alive(pid):
+                continue
+            size = 0
             with contextlib.suppress(OSError):
-                parent = OA.dir_beneath(tmp_dir, tmp_dir)
-                try:
-                    shutil.rmtree(name, dir_fd=parent)
-                finally:
-                    os.close(parent)
-            rec['removed'] = not path.exists()
-        out.append(rec)
+                for _root, _dirs, files, dfd in os.fwalk(name, dir_fd=fd):   # fwalk never follows a link
+                    for f in files:
+                        with contextlib.suppress(OSError):
+                            size += os.stat(f, dir_fd=dfd, follow_symlinks=False).st_size   # apparent size: blocks show late
+            rec = {'path': str(Path(tmp_dir) / name), 'bytes': size, 'age_s': round(now - st.st_mtime)}
+            if remove:   # rmtree by descriptor removes a link it meets, never follows it
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(name, dir_fd=fd)
+                rec['removed'] = name not in os.listdir(fd)
+            out.append(rec)
+    finally:
+        os.close(fd)
     return out
 
 
