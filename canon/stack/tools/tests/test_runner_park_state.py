@@ -138,8 +138,8 @@ class ParkState(unittest.TestCase):
         from unittest.mock import patch
         mod = runner()
         active = {'kept_server': object(), 'device': object()}
-        app = {'args': SimpleNamespace(relaunch_requests=True)}
-        no_relaunch = {'args': SimpleNamespace(relaunch_requests=False)}
+        app = {'args': SimpleNamespace(relaunch_requests=True, no_park=False)}
+        no_relaunch = {'args': SimpleNamespace(relaunch_requests=False, no_park=False)}
         self.assertIn('add device to --variant', mod.runner_park_ready(app, {}))
         self.assertIn('omit norelaunch', mod.runner_park_ready(no_relaunch, active))
         self.assertIn('XCTest', mod.runner_park_ready(dict(app, xct=True), active))
@@ -154,6 +154,23 @@ class ParkState(unittest.TestCase):
         self.addCleanup(env.stop)
         self.m = runner()
         self.blc = self.m.load('runtime_base_layer_cache', REPO / 'runtime/ui-runtime-inputs/base_layer_cache.py')
+
+    def test_parking_off_is_named_by_its_switch_before_any_other_reason(self) -> None:
+        """variant nopark (the caller's) and /etc/frostline/park (the box admin's): the runner stays and says which; an XCTest
+        run or a session that is not idle yet is named by the switch, not the other reason"""
+        from unittest.mock import patch
+        mod = runner()
+        active = {'kept_server': object(), 'device': object()}
+        nopark = {'args': SimpleNamespace(relaunch_requests=True, no_park=True), 'xct': True}
+        app = {'args': SimpleNamespace(relaunch_requests=True, no_park=False)}
+        self.assertEqual(mod.runner_park_ready(nopark, {}), 'parking off (variant nopark)')
+        with patch.object(mod, '_resident_module', return_value=SimpleNamespace(park_box_off=lambda: 'parking off (admin)')):
+            self.assertEqual([mod.runner_park_ready(app, {}), mod.runner_park_ready(app, active, grace=True)],
+                             ['parking off (admin)'] * 2)
+        args = mod.launch_parser(mod.DEFAULT_CONFIG).parse_args
+        base = ['--core-record', 'c.json', '--core-sha256', 'a' * 64, '--app-directory', 't.app', '--runtime-composition', 'r',
+                '--runtime-receipt', 'b' * 64]
+        self.assertEqual([args(base).no_park, args(base + ['--no-park']).no_park], [False, True])
 
     def test_round_trip_keeps_identity_children_and_revoke(self):
         m = self.m

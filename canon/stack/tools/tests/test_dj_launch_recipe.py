@@ -265,6 +265,17 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(self.up(variant="lean+frameprobe").variant, "lean+frameprobe")
         self.assertEqual(self.stored()["variant"], "lean")
 
+    def test_park_off_runs_beside_the_recipe_and_is_never_kept(self) -> None:
+        SSF.put_app("DJ", launch={"recipe": {"variant": "lean+device", "at": 1}})
+        self.assertEqual(self.up(variant="nopark").variant, "lean+device+nopark")
+        self.assertEqual(self.stored()["variant"], "lean+device")
+        self.assertEqual(self.up().variant, "lean+device")
+        self.assertEqual(self.up(variant="lean+nopark").variant, "lean+nopark")
+        self.assertEqual(self.stored()["variant"], "lean")
+        SSF.put_app("DJ", launch={})
+        self.assertEqual(self.up(variant="nopark").variant, "nopark")
+        self.assertNotIn("variant", self.stored())
+
     def test_a_launch_that_asks_only_for_diagnostics_keeps_the_stored_variant(
         self,
     ) -> None:

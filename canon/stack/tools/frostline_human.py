@@ -352,6 +352,7 @@ DIAGNOSTIC_TOKENS = frozenset({
     'fullrecord',   # the full run record (L4-0129)
     'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
     'pbrec',   # P99: records every toolchain step into the prebuilt store (kit build only)
+    'nopark',   # #2877: parking off for one launch (park: false); the recipe replays beside it, never keeps it
 })
 # logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core- (a lab bisect core, gone since #2352)
 # and job. (a launchd job by label, gone since item 6's launch path) are retired prefixes: a stored one would stop the launcher
@@ -446,9 +447,10 @@ def up_recipe(a: argparse.Namespace, stored: dict | None) -> tuple[dict, dict]:
     replayed = {}
     if not stored or getattr(a, 'no_recipe', False):
         return given, replayed
-    if stored.get('variant') and a.variant is None:
-        said = [p for dest, p in OPTION_TOKENS if getattr(a, dest, None) not in (None, False)]
+    if stored.get('variant') and (a.variant is None or a.variant == 'nopark'):
+        said, added = [p for dest, p in OPTION_TOKENS if getattr(a, dest, None) not in (None, False)], a.variant
         a.variant, dropped = _without_tokens(stored['variant'], said)
+        a.variant = '+'.join(filter(None, (a.variant, added)))
         replayed['variant'] = a.variant
         if dropped:
             replayed['overridden'] = dropped

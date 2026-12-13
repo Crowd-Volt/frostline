@@ -16,7 +16,7 @@
 | `guard` | `serve_scope`, `device_gate`, `shared_box`, `screen`, `stdin`, `default_deadline_s`, pinned flags and values, `admin_flags`, `writes` |
 | `core_route` | `public` for an operation the front routes to the core (`core-dispatch.json`) |
 | `args`, `cli` | the argparse grammar (`args` is its argument list, `cli` its prog, epilog, groups, mutex): the Python parser of every operation that has one must equal it (`tests/test_verb_grammar.py`) |
-| `agent` | the Code Mode method: `path` (the CLI path in camelCase), `doc`, `keywords`, `args` (the TypeScript types), `overloads`, `reply`, `leading`, and the broker's binding (`route`, `custom`, `direct`, `positionals`, `options`) |
+| `agent` | the Code Mode method: `path` (the CLI path in camelCase), `doc`, `keywords`, `args` (the TypeScript types), `overloads`, `reply`, `leading`, and the broker's binding (`route`, `custom`, `direct`, `positionals`, `options`). An `options` flag `!NAME` sends the negated boolean; `!NAME=TOKEN` sends `--NAME TOKEN` for `false` and nothing for `true` (only `up`'s `park`: `--variant nopark`, the one option that reaches a CLI-only flag) |
 | `routes` | the broker's JSON-step route table entries of this operation (argument kinds, scope, admin and write flags). A route that names no `scope` takes `guard.serve_scope` |
 | `examples` | the first example line is the skill's |
 | `authz` | `reads` (`open`, `device`, `resolved`), `diagnostic`, `carries_previous`, `stops_settle`: the authz and settle sets, generated into `schema.VerbRole` |

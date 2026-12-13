@@ -20,6 +20,7 @@ MEMFD_NAME = 'frostline-handoff'
 SEALS = 0x1 | 0x2 | 0x4 | 0x8   # F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
 MAX_RECORD = 1 << 20
 F_ADD_SEALS, F_GET_SEALS = 1033, 1034
+PARK_SETTING = '/etc/frostline/park'   # the box's setting: on | off (absent = on), copied into the namespace at the core's start
 
 
 def protect_dumpability() -> None:
@@ -30,6 +31,25 @@ def protect_dumpability() -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
         raise SystemExit('frostline: could not disable helper dumpability')
+
+def park_box_off(path: str = PARK_SETTING) -> str | None:
+    """None when this box lets idle devices park (no PARK_SETTING, or it says on), else why not: a file that says off, or one
+    that cannot be read or trusted or says anything else (parking off, and the reason names it)"""
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f'{path} is not a regular file')
+        _root_file(fd, path)
+        word = os.read(fd, 64).strip().decode('ascii', 'replace')
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f'parking off (admin: {f"{path}: {e.strerror}" if e.strerror else e})'
+    finally:
+        fd is None or os.close(fd)
+    return None if word == 'on' else 'parking off (admin)' if word == 'off' else f'parking off (admin: {path} says {word!r}, not on or off)'
+
 
 def binary(tools_dir=None):
     return Path(tools_dir) / NAME if tools_dir else Path(__file__).resolve().with_name(NAME)

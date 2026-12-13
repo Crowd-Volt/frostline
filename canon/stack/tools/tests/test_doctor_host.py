@@ -67,6 +67,21 @@ class DoctorAbsorbsSelftest(unittest.TestCase):
         self.assertEqual((out["ok"], out["status"]), (True, "ok"))
         self.assertEqual(out["warnings"][0]["check"], "x")
 
+    def test_idle_parking_is_a_row_that_names_the_box_setting(self) -> None:
+        import frostline_resident as FR
+
+        rows = {}
+        for setting in (None, "parking off (admin)"):
+            with mock.patch.object(FR, "park_box_off", return_value=setting):
+                rows[setting] = next(
+                    c for c in self.doctor({})["checks"] if c["name"] == "idle parking"
+                )
+        self.assertEqual((rows[None]["status"], rows[None]["fix"]), ("ok", None))
+        self.assertIn("on: an idle device's runner parks", rows[None]["saw"])
+        off = rows["parking off (admin)"]
+        self.assertEqual((off["status"], off["saw"]), ("ok", "parking off (admin)"))
+        self.assertIn("/etc/frostline/park", off["fix"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1357,7 +1357,7 @@
    "agent": {
     "path": "up",
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens).",
+    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby.",
     "keywords": "launch start open app boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1379,6 +1379,7 @@
      "autoAllowAlerts?": "boolean",
      "posture?": ["\"closed\"", "\"half\"", "\"open\""],
      "profile?": ["\"warm\"", "\"lean\""],
+     "park?": "boolean",
      "label?": "string",
      "from?": "string",
      "appArgs?": "string[]"
@@ -1386,7 +1387,7 @@
     "reply": "FrostlineLifecycle",
     "direct": "up",
     "overloads": [
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; label?: string; from?: string; appArgs?: string[] }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[] }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1407,6 +1408,7 @@
      "autoAllowAlerts": "auto-allow-alerts",
      "posture": "posture",
      "profile": "profile",
+     "park": "!variant=nopark",
      "label": "label",
      "from": "from",
      "appArgs": "app-arg"
@@ -1420,7 +1422,7 @@
      "--take-over-data": "ends another session to take its app data: the person decides that",
      "--cpus": "the host's CPU split is the person's call, not one script's",
      "--slots": "the host's CPU split is the person's call, not one script's",
-     "--variant": "diagnostic launch variants for bisecting the runtime, not for checks"
+     "--variant": "diagnostic launch variants for bisecting the runtime, not for checks (park: false sends the one token nopark)"
     }
    },
    "routes": {

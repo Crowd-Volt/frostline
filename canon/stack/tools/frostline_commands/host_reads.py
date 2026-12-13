@@ -5,6 +5,7 @@ import os
 from typing import Any
 
 import frostline_config as FC
+import frostline_resident as FR
 
 from .host import Host
 from .schema import Result
@@ -319,6 +320,17 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     except Exception:  # noqa: BLE001
         pass
     HC.merge_check(r, HC.codemode_check(host.CFG))
+    off = FR.park_box_off()  # what this core's namespace holds: a change is taken at the next core start with no device up
+    r["checks"].append(
+        {
+            "name": "idle parking",
+            "status": "ok",
+            "saw": off
+            or "on: an idle device's runner parks (variant nopark keeps one in Python)",
+            "fix": off
+            and f"ask the box admin: remove {FR.PARK_SETTING} or write on in it; your core takes it at its next start with no device up",
+        }
+    )
     checks, warnings = (
         host.selftest_checks()
     )  # what `selftest` checked, as rows of the one machine check

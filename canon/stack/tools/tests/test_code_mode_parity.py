@@ -77,8 +77,8 @@ def reached(agent: dict) -> dict[str, str]:
     out = {}
     for key, flags in (agent.get("options") or {}).items():
         for flag in [flags] if isinstance(flags, str) else flags:
-            out["--" + flag.removeprefix("!").replace("_", "-")] = (
-                key  # the broker names a flag in kebab case
+            out["--" + flag.removeprefix("!").split("=")[0].replace("_", "-")] = (
+                key  # the broker names a flag in kebab case; a pinned token (!NAME=TOKEN) reaches NAME
             )
     return out
 
@@ -229,6 +229,8 @@ class FlagsReachTheCli(unittest.TestCase):
                     F.parser().parse_args(argv)
 
 
+# the one exception: an option that sends exactly one token of a CLI-only flag, {(path, flag): (option, token)}
+PINNED_TOKENS = {("up", "--variant"): ("park", "nopark")}
 # flags a script must never pass, whatever a later change makes an option: secrets, host paths and host resources, another
 # session's device, run or record. Each is in its method's cli_only_flags and in none of its options.
 MUST_STAY_CLI_ONLY = {
@@ -303,7 +305,46 @@ class CliOnlyFlagsNeverReachTheCli(unittest.TestCase):
             for flag in flags.split():
                 with self.subTest(path=path, flag=flag):
                     self.assertIn(flag, agent.get("cli_only_flags", {}))
+                    if (path, flag) in PINNED_TOKENS:
+                        continue  # test_a_pinned_token_sends_only_its_token
                     self.assertNotIn(flag, reached(agent))
+
+    def test_a_pinned_token_sends_only_its_token(self) -> None:
+        """d.up park: false is the one option that reaches a CLI-only flag, and only with the token nopark: true or absent sends
+        nothing, anything else is a typed refusal before any call (root 12-13 ruling B)"""
+        agents = {
+            op["agent"]["path"]: op["agent"]
+            for op in OPERATIONS.values()
+            if op.get("agent")
+        }
+        for (path, flag), (key, token) in PINNED_TOKENS.items():
+            self.assertEqual(
+                {
+                    k: v
+                    for k, v in agents[path]["options"].items()
+                    if v.removeprefix("!").split("=")[0] == flag[2:]
+                },
+                {key: f"!{flag[2:]}={token}"},
+            )
+        sent = []
+        for value in (False, True, None, "nopark", 0):
+            self.cli.reset_mock()
+            broker = run.Broker(self.cli, run_id="pinned", device="d2", journal=False)
+            options = {"app": "demo"} | ({} if value is None else {"park": value})
+            reply = broker.handle(
+                {"op": "device", "args": {"path": "up", "options": options}}
+            )
+            sent.append(
+                [
+                    w
+                    for w in self.cli.call_args.args[0][3:]
+                    if w.startswith("--variant") or w == "nopark"
+                ]
+                if self.cli.called
+                else reply.get("error")
+            )
+        self.assertEqual(sent[:3], [["--variant=nopark"], [], []])
+        self.assertEqual(sent[3:], ["usage", "usage"])
 
     def test_no_door_puts_a_cli_only_flag_on_the_command_line(self) -> None:
         for operation in OPERATIONS.values():
@@ -423,7 +464,7 @@ class CodeModeParity(unittest.TestCase):
                 flags, options = public_flags(path), reached(agent)
                 why_not = agent.get("cli_only_flags", {})
                 for flag in flags:
-                    if flag in options:
+                    if flag in options and (agent["path"], flag) not in PINNED_TOKENS:
                         self.assertNotIn(
                             flag,
                             why_not,

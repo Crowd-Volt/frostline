@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'extkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'nosecd', 'cpu45', 'cpuall', 'frameprobe',
-                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch',
+                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'nopark',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'swkbd', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs',
                       'nol3v27', 'notccd',
                       'pace30', 'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
@@ -1048,6 +1048,7 @@ def main():
     # canon4.6 H08: P70 native relaunch generations (variant norelaunch = canon4.5: the launch ends with the app) and 4 compile
     # jobs.
     flags += [] if 'norelaunch' in tokens else ['--relaunch-requests']
+    flags += ['--no-park'] if 'nopark' in tokens else []   # the runner stays Python; relaunch requests stay on
     # canon4.7 H09/P73: variant keepserver = one darlingserver across relaunch generations
     flags += ['--relaunch-keep-server'] if ('keepserver' in tokens or 'device' in tokens) and 'norelaunch' not in tokens else []
     # lab 2 C55: variant device = the device host keeps the device jobs (lsd, container managers, pkd, ...) across generations

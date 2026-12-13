@@ -15,7 +15,7 @@ import (
 // (test_dj_launch_recipe checks them).
 var (
 	DiagnosticWords = []string{
-		"cpu45", "cpuall", "diagverbs", "frameprobe", "fullrecord", "pacediag", "pbrec",
+		"cpu45", "cpuall", "diagverbs", "frameprobe", "fullrecord", "nopark", "pacediag", "pbrec",
 	}
 	DiagnosticPrefixes = []string{"logs.", "debuglogs.", "core-", "job."}
 	RetiredWords       = []string{

@@ -207,7 +207,9 @@ def route_args(method: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
     positional.extend(args[key] for key in method.get("positionals", ()) if key in args)
     flags = {}
     for key, flag in method.get("options", {}).items():
-        if key in args:
+        if key in args and "=" in flag:
+            flags.update([flag[1:].split("=", 1)] if args[key] is False else [])
+        elif key in args:
             value = args[key]
             if flag.startswith("!"):
                 value = not value

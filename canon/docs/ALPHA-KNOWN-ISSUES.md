@@ -256,6 +256,18 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
 
 - **The device runtime stays Python:** the runner that starts and keeps each device, setup, the shared caches and the
   namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
+- **Idle devices park.** Once a device's app is up and no call is in flight, its runner hands over in place (same process) to
+  a small Go worker, about 54 MB instead of about 580 MB, and comes back to Python for the next relaunch or the end. A
+  runner never parks for a `frostline test xctest` run, a device started with `--variant norelaunch` or `nodevice` or with
+  launch secrets, or a dev overlay. Two switches turn parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
+  relaunch requests stay on; the app's saved launch settings still replay beside it, and it is never saved with them;
+  turning parking off for one run also means a cold start: that run does not take a warm standby), and `off` in the box
+  admin's `/etc/frostline/park` for every device on the box. Each account's core takes that file (a change or a removal)
+  at its next start while the account runs nothing: no device, no warm standby and no background cache job (`frostline
+  down` an unclaimed standby first; a downed one does not refill). It takes it only when it is root's, a regular file
+  and 0644 or tighter, as for the box's other admin files; any other file is ignored and parking stays on. A file that
+  says anything but `on` or `off` keeps parking off. `frostline status` names why a runner stays (`runner_park.stays`)
+  and `frostline doctor` shows the setting the account's core took.
 - **`up`, `down` and `relaunch`** call Python steps (about 20 Python processes for an `up`, 15 for a `down`). They move to
   Go by 2026-12-31.
 - **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `frame`,

@@ -114,6 +114,45 @@ class SealedRecord(unittest.TestCase):
                 FR.read_sealed(os.dup(f.fileno()), hashlib.sha256(raw).hexdigest(), 'supervise-resume')
 
 
+class ParkBoxSetting(unittest.TestCase):
+    """the box admin's park switch (PARK_SETTING, copied into the core's namespace by nsd): absent or on parks; off, or a file
+    that cannot be read or trusted or says anything else, is parking off with the reason"""
+    def setUp(self) -> None:
+        self.d = Path(tempfile.mkdtemp(dir=scratch_dir(prefix='fl-park-setting-')))
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def setting(self, text: str, mode: int = 0o644) -> str:
+        p = self.d / 'park'
+        p.write_text(text)
+        p.chmod(mode)
+        return str(p)
+
+    def off(self, path: str) -> str:
+        said = FR.park_box_off(path)
+        assert said is not None, path
+        return said
+
+    def test_absent_or_on_parks_and_off_says_admin(self) -> None:
+        from unittest import mock
+        with mock.patch.object(FR, '_root_owned', return_value=True):
+            self.assertEqual([FR.park_box_off(str(self.d / 'none')), FR.park_box_off(self.setting('on\n')),
+                              FR.park_box_off(self.setting('off\n'))], [None, None, 'parking off (admin)'])
+
+    def test_a_file_that_cannot_be_trusted_or_read_is_parking_off_and_says_why(self) -> None:
+        from unittest import mock
+        with mock.patch.object(FR, '_root_owned', return_value=True):
+            said = self.off(self.setting('maybe'))
+            loose = self.off(self.setting('on', 0o666))
+            os.symlink(self.setting('on'), self.d / 'link')
+            link = self.off(str(self.d / 'link'))
+            folder = self.off(str(self.d))
+        self.assertIn("says 'maybe', not on or off", said)
+        self.assertIn('closed to group/other writes', loose)
+        self.assertIn('parking off (admin: ', link)   # O_NOFOLLOW: ELOOP
+        self.assertIn('is not a regular file', folder)
+        self.assertIn('is not root-owned', self.off(self.setting('on')))   # this test's own file: not root's
+
+
 class VerifiedBinary(unittest.TestCase):
     def test_swapped_or_unpinned_binary_is_refused(self):
         with tempfile.TemporaryDirectory() as d:

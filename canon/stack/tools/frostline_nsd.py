@@ -133,6 +133,7 @@ ADMIN_FILES = (
     "frame-step",
     "ksm",
     "ksm-team",
+    "park",
 )  # root's settings, copied (when root-owned and 0644-or-tighter) into the namespace
 # root's live settings folder (the warm pool's policy, Go hostfacts.WarmPoolFile): made root's 0755 when missing and bound
 # read-only into the namespace, never copied, so an admin's change reaches a running core at its next down (a copy is taken only at a
