@@ -1240,11 +1240,11 @@ def serve_state(pw: pwd.struct_passwd) -> str:
 def op_team_ls(
     conn: socket.socket | None, peer: PeerLike, req: dict[str, Any], fds: list[int]
 ) -> dict[str, Any]:
-    if not is_admin(peer):
-        raise refused("only an administrator may list the team", "permission")
-    team = load_team()
+    team = load_team()  # a personal box says so to anyone, before who may list a team
     if team is None:
         raise refused("this is a personal box: no team", "no-team")
+    if not is_admin(peer):
+        raise refused("only an administrator may list the team", "permission")
     rows = []
     for name in sorted(team["members"]):
         e = team["members"][name]

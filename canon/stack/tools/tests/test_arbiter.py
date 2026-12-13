@@ -3264,6 +3264,19 @@ class Add(unittest.TestCase):
                     )
                 )
 
+    def test_team_ls_says_a_personal_box_is_one_to_anyone(self) -> None:
+        """a personal box answers `team ls` with that it has no team, to an account that is no administrator too; a team
+        box still lists its members to an administrator only"""
+        with box(None), self.assertRaises(N.Refused) as e:
+            ARB.op_team_ls(None, peer(), {}, [])
+        self.assertEqual(e.exception.code, "no-team")
+        with box(doc({MYNAME: member()})), self.assertRaises(N.Refused) as e:
+            ARB.op_team_ls(None, peer(), {}, [])
+        self.assertEqual(  # a team box answers an account that is no administrator exactly as before
+            (e.exception.code, str(e.exception)),
+            ("permission", "only an administrator may list the team"),
+        )
+
     def test_members_and_administrators_see_that_nothing_is_lent(self) -> None:
         """root 12-09: `frostline limits` (slot.status) and `team ls` say lending is off, and why."""
         with (
