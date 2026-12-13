@@ -23,6 +23,7 @@ _SCREENSCALE_RE = re.compile(r'(?:^|\+)screenscale\.([123])(?:$|\+)')
 _DIMS_RE = re.compile(r'^\s*(\d{3,4})\s*[xX×,]\s*(\d{3,4})\s*$')
 
 _CACHE = {}   # (dir_str, sig) -> list[dict]
+_RESULT = [None, None]   # one slot, the call's own device: [(app_run, st_ino, st_mtime_ns, st_size), parsed result.json]
 
 
 def devices_dir(devices=None):
@@ -39,11 +40,7 @@ def _valid_pair(pair):
     if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
         return None
     w, h = pair
-    if isinstance(w, bool) or isinstance(h, bool) or not (isinstance(w, int) and isinstance(h, int)):
-        return None
-    if not (200 <= w <= 2000 and 200 <= h <= 3000):
-        return None
-    return (w, h)
+    return (w, h) if type(w) is int and type(h) is int and 200 <= w <= 2000 and 200 <= h <= 3000 else None   # not bool
 
 
 def load_profiles(devices=None):
@@ -189,10 +186,15 @@ def _variant_scale(variant):
 
 
 def _read_result_json(app_run):
-    if not app_run:
-        return None
     import frostline_runs as FRU
-    return FRU.read_guest_json(Path(app_run) / 'result.json')   # device-rewritable: no link, no FIFO, bounded
+    try:   # parsed once per (inode, mtime, size): the runner rewrites it by atomic replace, so a settle poll re-parses it only then
+        st = (path := Path(app_run) / 'result.json').lstat()   # lstat: a planted link is its own key, and read_guest_json refuses it
+    except (OSError, TypeError):   # no app_run, or no record yet
+        return None
+    key = (str(app_run), st.st_ino, st.st_mtime_ns, st.st_size)
+    if _RESULT[0] != key:
+        _RESULT[:] = key, FRU.read_guest_json(path)   # device-rewritable: no link, no FIFO, bounded
+    return _RESULT[1]
 
 
 def read_run_device(s, devices=None, default=DEFAULT_SCREEN):
@@ -208,10 +210,8 @@ def read_run_device(s, devices=None, default=DEFAULT_SCREEN):
     s = s if isinstance(s, dict) else {}
     variant = s.get('variant') or ''
     v_scale = _variant_scale(variant)
-    res = _read_result_json(s.get('app_run'))
-    dp = (res or {}).get('device_profile') if isinstance((res or {}).get('device_profile'), dict) else None
-    sc = (res or {}).get('screen_scale') if isinstance((res or {}).get('screen_scale'), dict) else None
-    ident = (res or {}).get('device_identity') if isinstance((res or {}).get('device_identity'), dict) else None
+    res = _read_result_json(s.get('app_run') or None) or {}
+    dp, sc, ident = (res[k] if isinstance(res.get(k), dict) else None for k in ('device_profile', 'screen_scale', 'device_identity'))
     dt = s.get('device_type') if isinstance(s.get('device_type'), dict) else None
 
     pts = None

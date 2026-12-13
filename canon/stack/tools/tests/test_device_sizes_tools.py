@@ -128,6 +128,38 @@ class DeviceProfilesCatalog(unittest.TestCase):
             self.assertEqual(info['name'], 'iPhone 16')
             self.assertEqual(info['source'], 'result.device_profile')
 
+    def test_screen_size_parses_result_json_once_until_it_is_rewritten(self):
+        # perf-blitz-01 (py-spy, MEASURED 25.7 % of a flow worker): every settle poll re-read and re-parsed result.json
+        import frostline_runs as FRU
+        with tempfile.TemporaryDirectory() as td:
+            app_run = Path(td)
+            path = app_run / 'result.json'
+            path.write_text(json.dumps({'device_profile': {'id': 'iphone-16', 'points': [393, 852]}}))
+            s = {'app_run': str(app_run)}
+            with mock.patch.object(FRU, 'read_guest_json', wraps=FRU.read_guest_json) as reads:
+                for _ in range(20):
+                    self.assertEqual(DEV.screen_size(s, devices=DEVICES), (393, 852))
+                self.assertEqual(reads.call_count, 1)
+
+                # the runner rewrites the record by atomic replace: a new inode is read again
+                tmp = app_run / '.result.tmp'
+                tmp.write_text(json.dumps({'device_profile': {'id': 'iphone-air', 'points': [420, 912]}}))
+                os.replace(tmp, path)
+                self.assertEqual(DEV.screen_size(s, devices=DEVICES), (420, 912))
+                self.assertEqual(reads.call_count, 2)
+
+                # an in-place rewrite of the same size and inode: a new mtime is read again
+                st = path.stat()
+                path.write_text(json.dumps({'device_profile': {'id': 'iphone-air', 'points': [440, 956]}}))
+                self.assertEqual(path.stat().st_size, st.st_size)
+                os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                self.assertEqual(DEV.screen_size(s, devices=DEVICES), (440, 956))
+                self.assertEqual(reads.call_count, 3)
+
+                # removed: no stale geometry
+                path.unlink()
+                self.assertEqual(DEV.screen_size(s, devices=DEVICES), DEV.DEFAULT_SCREEN)
+
 
 class DynamicFrameAndReadiness(unittest.TestCase):
     def setUp(self) -> None:
