@@ -82,7 +82,6 @@ COMBINED = (
 TRANSFER = (
     "runtime-transfer"  # the kit's infra/runtime-transfer: receipt.json, manifest.jsonl
 )
-SDK_VERSION = "26.5"  # the iPhoneSimulator SDK the helpers link against (runtime descriptor sdk.link_sdk_version)
 
 
 class Refused(Exception):
@@ -244,6 +243,12 @@ def deb_member(cache: Path, pkg: dict, member: str) -> bytes:
 # ---------------------------------------------------------------------------------------------------- the runtime
 
 
+def sdk_link_version() -> str:
+    """The iPhoneSimulator SDK version the helpers link against (the default runtime descriptor's sdk.link_sdk_version)."""
+    rd = load("runtime_descriptor_di", STACK / "runtimes/runtime_descriptor.py")
+    return rd.load_descriptor()["runtime"]["sdk"]["link_sdk_version"]
+
+
 def descriptor_row() -> dict:
     """The default runtime's setup row (frostline_setup.BUILDS): build, version, fingerprint pin."""
     setup = load("frostline_setup_di", STACK / "tools/frostline_setup.py")
@@ -332,10 +337,10 @@ def check_sdk(sdk: Path | None, native: Path | None, xct: str) -> dict[str, str]
         )
     if not (sdk / "usr/lib").is_dir():
         raise Refused(f"{sdk} is not a simulator SDK (no usr/lib)")
-    got = sdk_version(sdk)
-    if got != SDK_VERSION:
+    got, want = sdk_version(sdk), sdk_link_version()
+    if got != want:
         raise Refused(
-            f"the XCTest helper links against the iPhoneSimulator {SDK_VERSION} SDK; {sdk} is {got or 'of no stated version'}"
+            f"the XCTest helper links against the iPhoneSimulator {want} SDK; {sdk} is {got or 'of no stated version'}"
         )
     env = {"XCT_SDK": str(sdk)}
     if native is not None:
@@ -689,7 +694,10 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--cache", type=Path, required=True)
     d = sub.add_parser("derive", help="derive the inputs from your runtime (and SDK)")
     d.add_argument(
-        "--runtime", type=Path, required=True, help="the iOS 26.5 (23F77) RuntimeRoot"
+        "--runtime",
+        type=Path,
+        required=True,
+        help="the RuntimeRoot of the runtime this kit is built for (canon/stack/runtimes)",
     )
     d.add_argument(
         "--out",
@@ -706,7 +714,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument(
         "--sdk",
         type=Path,
-        help="Xcode's iPhoneSimulator.sdk (26.5), for the XCTest helper",
+        help="Xcode's iPhoneSimulator.sdk (the version the runtime descriptor names), for the XCTest helper",
     )
     d.add_argument(
         "--native-build",

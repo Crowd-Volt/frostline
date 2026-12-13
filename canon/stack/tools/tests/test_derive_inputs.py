@@ -473,9 +473,13 @@ class TheDerivedInputs(unittest.TestCase):
         sdk = self.top / "iPhoneSimulator.sdk"
         (sdk / "usr/lib").mkdir(parents=True)
         (sdk / "SDKSettings.json").write_text(json.dumps({"Version": "27.0"}))
-        with self.assertRaisesRegex(DI.Refused, rf"{DI.SDK_VERSION} SDK; .* is 27.0"):
+        with self.assertRaisesRegex(
+            DI.Refused, rf"{DI.sdk_link_version()} SDK; .* is 27.0"
+        ):
             self.f.derive(xct="build", sdk=sdk)
-        (sdk / "SDKSettings.json").write_text(json.dumps({"Version": DI.SDK_VERSION}))
+        (sdk / "SDKSettings.json").write_text(
+            json.dumps({"Version": DI.sdk_link_version()})
+        )
         with self.assertRaisesRegex(DI.Refused, "no XCT_CLANG tool"):
             self.f.derive(xct="build", sdk=sdk, native=self.top / "nothing")
 
