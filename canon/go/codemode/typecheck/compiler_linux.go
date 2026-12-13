@@ -233,7 +233,7 @@ func refuseSockets() error {
 }
 
 func allow(ruleset uintptr, folder string, rights uint64) (err error) {
-	parent, err := unix.Open(folder, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	parent, err := unix.Open(folder, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("%w: open %s: %w", errJail, folder, err)
 	}

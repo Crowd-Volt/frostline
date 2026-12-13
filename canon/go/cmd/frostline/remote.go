@@ -30,6 +30,8 @@ type remoteCaller interface {
 
 const contextsRefused = "contexts are for your own account: root never uses them"
 
+const contextsRestricted = "logins and the current context change only from a direct shell as your Unix account"
+
 const (
 	loginUsage   = "frostline login INVITE|- [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
 	contextUsage = "frostline context ls | use NAME | rm NAME"
@@ -100,6 +102,9 @@ func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMod
 	}
 	if !app.contextsAllowed() {
 		return fail(render.ClientPermission, contextsRefused, usage)
+	}
+	if (len(tokens) != 2 || tokens[0] != "context" || tokens[1] != "ls") && restrictedOrigin(app.lookupEnv) { // where the next calls go
+		return fail(render.ClientPermission, contextsRestricted, usage)
 	}
 	if tokens[0] == "login" {
 		return app.login(ctx, tokens[1:], jsonMode, fail)

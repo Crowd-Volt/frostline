@@ -284,6 +284,27 @@ func TestTheJailDeniesOtherFiles(t *testing.T) {
 	}
 }
 
+// A check folder that is a link is refused, not followed: the jail grants a folder by what the name is, never by where a link
+// at the name points.
+func TestTheJailRefusesALinkedFolder(t *testing.T) {
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "secret"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "check")
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, runErr := exec.CommandContext(t.Context(), self, jailArgument, "/usr", link, "/usr/bin/cat", filepath.Join(link, "secret")).CombinedOutput() //nolint:gosec // fixed
+	if runErr == nil || strings.Contains(string(out), "secret\n") || strings.HasPrefix(string(out), "secret") {
+		t.Fatalf("the jail followed a linked check folder: %q %v", out, runErr)
+	}
+}
+
 // Run, the production path, applies the jail: a stand-in compiler pinned like the real one is refused everything the jail
 // refuses. Without p.Self and p.Jail in Run's argv this fails.
 func TestRunJailsTheCompiler(t *testing.T) {

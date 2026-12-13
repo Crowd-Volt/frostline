@@ -800,3 +800,55 @@ func TestARefusedParkedOutputKeepsTheCallsExitCode(t *testing.T) {
 		}
 	}
 }
+
+// A caller that is not a direct shell (a forced-command key, an MCP, serve, Code Mode, gated or journal child) cannot change
+// where the person's next calls go: no login, no `context use` or `rm`, no self-update. `context ls` stays readable: names,
+// addresses and public pins, no token.
+func TestContextChangesNeedADirectShell(t *testing.T) {
+	for _, marker := range []string{"SSH_ORIGINAL_COMMAND", "FROSTLINE_MCP_CHILD", "FROSTLINE_SERVE_CHILD", "FROSTLINE_RUN_ID", "FROSTLINE_GATED", "FROSTLINE_JOURNAL_VIA"} {
+		r := newRig(t, "")
+		r.save(t, "one", "")
+		r.save(t, "two", "")
+		if code := r.run(t, "context", "use", "one"); code != 0 {
+			t.Fatalf("use from a direct shell: %d %s", code, r.stderr)
+		}
+		r.app.lookupEnv = func(k string) (string, bool) { return "1", k == marker }
+		for _, argv := range [][]string{{"context", "use", "two"}, {"context", "rm", "one"}, {"login", "https://evil.example:7401", "--pin", https.Pin{9}.String()}, {"update"}} {
+			if code := r.run(t, argv...); code != 2 || !strings.Contains(r.stderr.String()+r.stdout.String(), "direct shell") {
+				t.Errorf("%s %v: %d %s%s", marker, argv, code, r.stdout, r.stderr)
+			}
+		}
+		if code := r.run(t, "context", "ls", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"current":"one"`) || !strings.Contains(r.stdout.String(), `"two"`) {
+			t.Errorf("%s: ls %d %s %s", marker, code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// On a box (the kit's updater is there) a call naming no context goes to that updater past the origin line; it switches the
+// box's kit, so a restricted origin is refused there too, before the updater runs, for every form of the verb.
+func TestBoxUpdateNeedsADirectShell(t *testing.T) {
+	boxRig := func(t *testing.T) *rig {
+		r := newRig(t, "")
+		r.app.updater = filepath.Join(t.TempDir(), "frostline_update.py")
+		if err := os.WriteFile(r.app.updater, []byte("#!/usr/bin/python3\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	forms := [][]string{{"update"}, {"update", "--rollback"}, {"update", "--from", "/tmp/k.tar", "--sha256", "00"}, {"update", "--list"}, {"--json", "update", "--rollback"}}
+	for _, marker := range []string{"SSH_ORIGINAL_COMMAND", "FROSTLINE_MCP_CHILD", "FROSTLINE_MCP_RUN_AUTH", "FROSTLINE_SERVE_CHILD", "FROSTLINE_RUN_ID", "FROSTLINE_GATED", "FROSTLINE_JOURNAL_VIA"} {
+		r := boxRig(t)
+		r.app.lookupEnv = func(k string) (string, bool) { return "1", k == marker }
+		for _, argv := range forms {
+			if code := r.run(t, argv...); code != 2 || *r.local != 0 || !strings.Contains(r.stderr.String()+r.stdout.String(), "direct shell") {
+				t.Errorf("%s %v: %d ran %d %s%s", marker, argv, code, *r.local, r.stdout, r.stderr)
+			}
+		}
+	}
+	r := boxRig(t)
+	for i, argv := range forms {
+		if code := r.run(t, argv...); code != 98 || *r.local != i+1 {
+			t.Errorf("direct shell %v: %d ran %d %s%s", argv, code, *r.local, r.stdout, r.stderr)
+		}
+	}
+}

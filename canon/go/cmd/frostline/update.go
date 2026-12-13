@@ -35,13 +35,16 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 	if len(tokens) == 0 || tokens[0] != "update" {
 		return 0, false
 	}
+	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
+		return writeCommandError(app.stdout, app.stderr, "update", jsonMode, kind, message, next, 2), true
+	}
+	if restrictedOrigin(app.originLookup) {
+		return fail(render.ClientPermission, "an update needs a direct shell as your Unix account", "run frostline update from your own shell")
+	}
 	if app.updater != "" {
 		if _, err := os.Stat(app.updater); err == nil && !app.contextChosen(contextName) {
 			return 0, false
 		}
-	}
-	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
-		return writeCommandError(app.stdout, app.stderr, "update", jsonMode, kind, message, next, 2), true
 	}
 	if !app.contextsAllowed() {
 		return fail(render.ClientPermission, contextsRefused, "run frostline from your own account")

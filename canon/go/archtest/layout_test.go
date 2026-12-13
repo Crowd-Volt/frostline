@@ -119,7 +119,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/mcpbroker_linux.go":          568, // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
 	"cmd/frostline/mcpbroker_other.go":          143,
 	"cmd/frostline/refusals.go":                 845,
-	"cmd/frostline/remote.go":                   17977,
+	"cmd/frostline/remote.go":                   18294, // +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
 	"cmd/frostline/rn.go":                       4922,
 	"cmd/frostline/rn_linux.go":                 637,
 	"cmd/frostline/rn_other.go":                 325,
@@ -130,7 +130,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/tty.go":                      2110,
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
-	"cmd/frostline/update.go":                   9348,
+	"cmd/frostline/update.go":                   9530, // +182: a self-update, and a box's own update, need a direct shell (T-14)
 	"cmd/schemagen/main.go":                     3492,
 	"cmd/schemagen/types.go":                    4427,
 	"cmd/treecensus/main.go":                    4720,
