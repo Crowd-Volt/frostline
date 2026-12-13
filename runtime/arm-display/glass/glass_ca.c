@@ -354,8 +354,10 @@ typedef struct { uint8_t *px; long st; int x0, y0, w, h; } fg_dst;
 /* Phase D (RE glass-composite-re.md, MEASURED: Context::push_surface 0x9b20c stores the pushed target at ctx+0x2b0):
  * the filter output is *(Surface **)(ctx+0x2b0) (null -> the top-level destination record at ctx+0x9e0). Surface:
  * origin +0x30, logical size +0x38, row bytes +0x98, pixels +0xa0; same pixel space as the inputs (backdrop scale).
- * When it holds nothing under the glass (fresh intermediate) it is seeded from surfaces[0]; inputs are never written. */
-static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int gy, int always_seed) {
+ * When it holds nothing under the glass (fresh intermediate) it is seeded from surfaces[0]; inputs are never written.
+ * cap_r: the input's px per output px (1: one space; scale / N for a native render-space pass, which is seeded only from the
+ * push stack: its capture is in another pixel space, so it is never copied in). */
+static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int gy, int always_seed, float cap_r) {
     uintptr_t o = RD(uintptr_t, ctx, 0x2b0);
     *seeded = 0;
     if (o) {
@@ -381,8 +383,7 @@ static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int 
      * current (empty) target. The content beneath it is in the surfaces below on CA's push stack (Context::push_surface
      * links the previous ctx+0x2b0 at surface+0x8). When neither the output nor the capture holds anything at the glass,
      * the output is composited over the nearest such surface that does (d = d + P (1 - d.a)), which is what CA samples. */
-    if (o && (sw <= 0 || sh <= 0 || !sp || ((cy + d->y0 - sy) >= 0 && (cy + d->y0 - sy) < sh && (cx + d->x0 - sx) >= 0 && (cx + d->x0 - sx) < sw &&
-              sp[(long)(cy + d->y0 - sy) * sst + (long)(cx + d->x0 - sx) * 4 + 3] == 0))) {
+    if (o && fg_capture_clear_at(sp, sst, sx, sy, sw, sh, cx + d->x0, cy + d->y0, cap_r)) {
         uintptr_t p = RD(uintptr_t, o, 0x8);
         /* lab 2 t149 (#750's black pill, MEASURED Yattee 02-tab-2, frostline-glass-ca gself diag): with always_seed the output is a
          * pooled intermediate that still holds this filter's previous output (call n's output pixels = call n-1's result, opaque), so
@@ -398,17 +399,7 @@ static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int 
             int qx = cx + d->x0 - px0, qy = cy + d->y0 - py0;
             if (pp && pp != d->px && pw > 0 && ph > 0 && pw <= 8192 && ph <= 8192 && pst >= (long)pw * 4 && qx >= 0 && qy >= 0 && qx < pw && qy < ph &&
                 pp[(long)qy * pst + (long)qx * 4 + 3] != 0) {
-                for (int y = 0; y < d->h; y++) {
-                    int yy = y + d->y0 - py0; if (yy < 0 || yy >= ph) continue;
-                    uint8_t *dr = d->px + (long)y * d->st; const uint8_t *pr = pp + (long)yy * pst;
-                    for (int x = 0; x < d->w; x++) {
-                        int xx = x + d->x0 - px0; if (xx < 0 || xx >= pw) continue;
-                        uint8_t *q = dr + (long)x * 4; const uint8_t *b = pr + (long)xx * 4; unsigned ia = 255u - q[3];
-                        if (ia == 255u) { memcpy(q, b, 4); continue; }
-                        if (!ia) continue;
-                        for (int c = 0; c < 4; c++) q[c] = (uint8_t)(q[c] + (b[c] * ia + 127) / 255);
-                    }
-                }
+                fg_composite_over(d->px, d->st, d->x0, d->y0, d->w, d->h, pp, pst, px0, py0, pw, ph);
                 *seeded = 2 + depth;
                 return 1;
             }
@@ -416,6 +407,7 @@ static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int 
             p = RD(uintptr_t, p, 0x8);
         }
     }
+    if (fabsf(cap_r - 1.f) > 0.01f) return o ? 1 : 2;   /* 2b: a capture in another pixel space is never copied in */
     for (int y = sy; y < sy + sh; y++) {
         if (y < d->y0 || y >= d->y0 + d->h) continue;
         for (int x = sx; x < sx + sw; x++) {
@@ -1000,7 +992,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     fg_area_scope area = {0, 0, 0, 0, 0, now}; fg_area_capture(&area, s0, scale);   /* lab 4 L4-0089: the sample area, recorded on every return */
     __attribute__((cleanup(fg_once_fin))) fg_once_t once; memset(&once, 0, sizeof(once));   /* lab 2 t139: this pass, for the repeat check */
     fg_dst d; int seeded = 0;
-    int dk = fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0);
+    int dk = fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0, 1.f);
     if (!dk) return;
     if (H < 4 || cw <= 0 || ch <= 0) return;   /* untouched copy of the backdrop */
     int k = scale > 0.99f ? 1 : (int)lroundf(1.f / scale);
@@ -1228,7 +1220,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (devout || nxdev) {   /* phase M: device-space output, no seeding from the 1/k capture */
             float gs = devout ? 1.f : (float)fg_render_n;
             gx = (int)lrintf((ux0 + ux1) / 2 * gs); gy = (int)lrintf((uy0 + uy1) / 2 * gs);
-            dk = fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0);
+            /* 2b (MEASURED lab 4, S17-YOLO's model popover at `look --native --scale 3`): a native pass has no later pass, and a
+             * glass in a masked offscreen intermediate (the popover chrome, phase L) gets a fresh, empty output: it returned below
+             * untouched, so native shots had no popover card while 1x frames, seeded from the push stack, drew it. A render-space
+             * output is seeded from the push stack too (never from the capture, which is in the input's px). */
+            dk = nxdev ? fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0, scale / (float)fg_render_n)
+                       : fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0, 1.f);
             /* SwiftUI groups only (UIKit's phase I case keeps its skip: a later lifted pass draws it). A native render has no later
              * pass, and its output is known to be the render's space, so UIKit groups draw there too (t134: the UIKit context-menu
              * platter, material swiftui=0). */
@@ -1236,7 +1233,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             int lx = gx - d.x0, ly = gy - d.y0;
             if (lx < 0 || ly < 0 || lx >= d.w || ly >= d.h || d.px[(long)ly * d.st + (long)lx * 4 + 3] == 0) return;
         } else
-        dk = fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0);
+        dk = fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0, 1.f);
         if (!dk) return;
         if (k == 1 && fg_repeat_draw < 0.5f) {   /* lab 2 t139: a repeat of this glass in this render over content drawn since (see fg_once_t) */
             const float rs = nxdev ? (float)fg_render_n : scale;   /* glass-artifact: a render-space output is in the render's px */
@@ -1431,7 +1428,7 @@ static void fg_vb_render(const void *self, const void *filter, const void *layer
     float scale = (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n;
     uint64_t vnow = fg_now(); fg_area_scope area = {0, 0, 0, 0, 0, vnow}; fg_area_capture(&area, s0, scale);   /* L4-0089: the captured backdrop */
     fg_dst d; int seeded = 0;
-    int dk = fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1);
+    int dk = fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1, 1.f);
     if (!dk) return;
     float cx0 = RD(int, s0, 0x30) / scale, cy0 = RD(int, s0, 0x34) / scale;
     float cw = RD(int, s0, 0x28) / scale, ch = RD(int, s0, 0x2c) / scale;
@@ -1481,7 +1478,7 @@ static int fg_native_gauss(const void *filter, void *ctx, void *s0, float backdr
     const uint8_t *sp = RD(uint8_t *, s0, 0xa0); const long sst = RD(long, s0, 0x98);
     const int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sw = RD(int, s0, 0x28), sh = RD(int, s0, 0x2c);
     fg_dst d; int seeded = 0;
-    if (!(r > 0 && r < 512) || !sp || sw > 8192 || sh > 8192 || sst < (long)sw * 4 || !fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0) ||
+    if (!(r > 0 && r < 512) || !sp || sw > 8192 || sh > 8192 || sst < (long)sw * 4 || !fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0, 1.f) ||
         d.px == sp || !fg_own_blur_output(sx, sy, sw, sh, d.x0, d.y0, d.w, d.h)) return 0;
     /* a layer filter's output is the surface its layer is drawn into, with the page already in it (MEASURED r14, Damus 06-eula: a
      * SwiftUI .blur(radius: 70), capture 1208x2625 at -1,-1, output 1206x2622 at 0,0; redrawing it from the capture left a black
@@ -1534,13 +1531,13 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
          * surface from the layer's content replaced the page with the layer's transparent pixels (dark page, 4 of 4 runs). The blur
          * here is only for a filter output of its own (output rect = capture rect, e.g. the selected-tab pill); the rest stays CA's. */
         fg_dst dq; int sq = 0;
-        int own = fg_out_dest(ctx, s0, &dq, &sq, -1, -1, 0) && dq.x0 == RD(int, s0, 0x30) && dq.y0 == RD(int, s0, 0x34) &&
+        int own = fg_out_dest(ctx, s0, &dq, &sq, -1, -1, 0, 1.f) && dq.x0 == RD(int, s0, 0x30) && dq.y0 == RD(int, s0, 0x34) &&
                   dq.w == RD(int, s0, 0x28) && dq.h == RD(int, s0, 0x2c);
         if (own && !fg_gauss_original && fg_tune.gauss_self >= 0.5f) {
             const void *kva = RD(void *, filter, 0x28);
             float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
             fg_dst d; int seeded = 0;
-            if (r >= 0 && r < 512 && fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1)) {
+            if (r >= 0 && r < 512 && fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1, 1.f)) {
                 float sg = r * fg_tune.gauss_k * (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n;
                 fg_gauss_rect(d.px, d.st, d.x0, d.y0, d.w, d.h, RD(int, s0, 0x30), RD(int, s0, 0x34), RD(int, s0, 0x28), RD(int, s0, 0x2c),
                               sg, (const float *)cm);

@@ -17,6 +17,8 @@
 #ifndef FROSTLINE_GLASS_NATIVE_SPACE_H
 #define FROSTLINE_GLASS_NATIVE_SPACE_H
 
+#include <string.h>
+
 enum { FG_SPACE_INPUT = 0, FG_SPACE_RENDER = 1, FG_SPACE_SKIP = 2 };
 
 /* in: the input's px per point (offsets[0] x N); n: the render's N; off: native glass switched off (FROSTLINE_GLASS_NATIVE=0);
@@ -67,6 +69,37 @@ static inline int fg_dest_holds_page(const unsigned char *dp, long dst, int dx0,
  * layer (an overlay at alpha 0.8, a scrim) that fg_dest_holds_page's per-pixel rule would pass is still left to CA. */
 static inline int fg_output_is_page(int dw, int dh, int tw, int th) {
     return tw > 0 && th > 0 && (long)dw * dh * 2 > (long)tw * th;
+}
+
+/* 2b (12-13, MEASURED lab 4 S17-YOLO model popover, `look --native --scale 3`): 1 when the capture (sx, sy, sw x sh px, BGRA rows
+ * sst bytes apart) holds nothing at the output point (ox, oy), the glass centre in the output's px. r is the input's px per output
+ * px: 1 when both are in one space; scale / N for a render-space pass (a 0.5 backdrop at N = 3: input 1.5, output 3 px per point,
+ * r = 0.5). No capture, or an empty one, holds nothing; a point outside the capture is not decided here (0). */
+static inline int fg_capture_clear_at(const unsigned char *sp, long sst, int sx, int sy, int sw, int sh, int ox, int oy, float r) {
+    if (sw <= 0 || sh <= 0 || !sp) return 1;
+    float fx = ox * r, fy = oy * r;
+    int ix = (int)fx, iy = (int)fy;   /* floor, no libm */
+    if (fx < ix) ix--;
+    if (fy < iy) iy--;
+    int qx = ix - sx, qy = iy - sy;
+    return qx >= 0 && qy >= 0 && qx < sw && qy < sh && sp[(long)qy * sst + (long)qx * 4 + 3] == 0;
+}
+
+/* phase L: composites the output (dx0, dy0, dw x dh) over a surface below it on CA's push stack (px0, py0, pw x ph), both in one
+ * pixel space, BGRA premultiplied: d = d + P (1 - d.a). */
+static inline void fg_composite_over(unsigned char *dp, long dst, int dx0, int dy0, int dw, int dh,
+                                     const unsigned char *pp, long pst, int px0, int py0, int pw, int ph) {
+    for (int y = 0; y < dh; y++) {
+        int yy = y + dy0 - py0; if (yy < 0 || yy >= ph) continue;
+        unsigned char *dr = dp + (long)y * dst; const unsigned char *pr = pp + (long)yy * pst;
+        for (int x = 0; x < dw; x++) {
+            int xx = x + dx0 - px0; if (xx < 0 || xx >= pw) continue;
+            unsigned char *q = dr + (long)x * 4; const unsigned char *b = pr + (long)xx * 4; unsigned ia = 255u - q[3];
+            if (ia == 255u) { memcpy(q, b, 4); continue; }
+            if (!ia) continue;
+            for (int c = 0; c < 4; c++) q[c] = (unsigned char)(q[c] + (b[c] * ia + 127) / 255);
+        }
+    }
 }
 
 #endif

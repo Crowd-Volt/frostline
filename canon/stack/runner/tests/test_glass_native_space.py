@@ -94,6 +94,52 @@ int main(void) {
 }
 '''
 
+# 2b: a native render-space glass pass (S17-YOLO's model popover at `look --native --scale 3`) in an empty offscreen intermediate
+SEED_PROGRAM = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include "glass/native_space.h"
+static unsigned char *surf(int w, int h, int a) {
+    unsigned char *p = calloc((size_t)w * h, 4);
+    for (long i = 0; i < (long)w * h; i++) { p[i * 4] = (unsigned char)(a / 2); p[i * 4 + 3] = (unsigned char)a; }
+    return p;
+}
+int main(void) {
+    /* the popover's capture at 1.5 px per point (-384,-384 1344x1856 MEASURED), empty except a 40 px opaque block at 0,0 */
+    int sw = 1344, sh = 1856;
+    unsigned char *cap = surf(sw, sh, 0);
+    for (int y = 384; y < 424; y++) for (int x = 384; x < 424; x++) cap[((long)y * sw + x) * 4 + 3] = 255;
+    long sst = (long)sw * 4;
+    /* glass centre 603,1071 in the 3x output: input px 301,535 at r = 0.5 (clear); at r = 1 it is 603,1071 (clear too) */
+    printf("%d %d\n", fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 603, 1071, 0.5f),
+           fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 603, 1071, 1.f));
+    /* output 20,20 maps to input 10,10 at r = 0.5: the opaque block; at r = 1, 20,20 is the block too; 60,60 at r = 1 is past it,
+     * while 60,60 at r = 0.5 (input 30,30) is still on it */
+    printf("%d %d %d %d\n", fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 20, 20, 0.5f),
+           fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 20, 20, 1.f),
+           fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 60, 60, 1.f),
+           fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 60, 60, 0.5f));
+    /* outside the capture: not decided (0); no capture or an empty one: clear (1) */
+    printf("%d %d %d\n", fg_capture_clear_at(cap, sst, -384, -384, sw, sh, 4000, 4000, 0.5f),
+           fg_capture_clear_at(NULL, 0, 0, 0, 10, 10, 5, 5, 1.f), fg_capture_clear_at(cap, sst, 0, 0, 0, 10, 5, 5, 1.f));
+    /* the output (78,324 1050x1493 MEASURED) composited over the 3x surface below it (0,0 1206x2622): an empty output takes the
+     * surface; an opaque one keeps itself; a half-covered one is d + P (1 - d.a) */
+    int ow = 1050, oh = 1493;
+    unsigned char *out = surf(ow, oh, 0), *below = surf(1206, 2622, 255);
+    for (int x = 0; x < 10; x++) { out[x * 4] = 200; out[x * 4 + 3] = 255; }
+    out[(10 * ow + 0) * 4] = 100; out[(10 * ow + 0) * 4 + 3] = 128;
+    fg_composite_over(out, (long)ow * 4, 78, 324, ow, oh, below, 1206L * 4, 0, 0, 1206, 2622);
+    printf("%d %d %d %d %d %d\n", out[(500L * ow + 500) * 4], out[(500L * ow + 500) * 4 + 3], out[0], out[3],
+           out[(10 * ow + 0) * 4], out[(10 * ow + 0) * 4 + 3]);
+    /* a surface below that starts inside the output leaves the rest of the output untouched */
+    unsigned char *out2 = surf(100, 100, 0), *small = surf(50, 50, 255);
+    fg_composite_over(out2, 400, 0, 0, 100, 100, small, 200, 50, 50, 50, 50);
+    printf("%d %d\n", out2[(10L * 100 + 10) * 4 + 3], out2[(75L * 100 + 75) * 4 + 3]);
+    free(cap); free(out); free(below); free(out2); free(small);
+    return 0;
+}
+'''
+
 PROGRAM = r'''
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,6 +190,29 @@ class NativeSpaceTest(unittest.TestCase):
         # translucent veil escapes the pixel rule (0), so the size rule: a screen-sized output is the page (1), one of exactly half the screen
         # is not (0: the rule is more than half), nor is a card's (0), and with no destination size nothing is (0)
         self.assertEqual(got, [1, 0, 0, 0, 0, 1, 0, 0, 0])
+
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    @unittest.skipUnless((DISPLAY / 'glass/native_space.h').is_file(), 'runtime sources are outside this copy')
+    def test_render_space_pass_seeds_from_the_push_stack(self):
+        got = [int(g) for g in self.drive(SEED_PROGRAM, [])]
+        # clear at the popover centre in both spaces; the opaque block read through r; outside / none / empty; the composite
+        # (empty -> the surface 127,255; opaque kept 200,255; half 100 + 127 * 127 / 255 = 163, 128 + 255 * 127 / 255 = 255);
+        # the small surface fills only its own rect
+        self.assertEqual(got, [1, 1, 0, 0, 1, 0, 0, 1, 1, 127, 255, 200, 255, 163, 255, 0, 255])
+
+    @unittest.skipUnless((DISPLAY / 'glass/glass_ca.c').is_file(), 'runtime sources are outside this copy')
+    def test_native_render_space_pass_is_seeded_not_skipped(self):
+        src = (DISPLAY / 'glass/glass_ca.c').read_text()
+        # the render-space branch seeds at the glass centre with the input-per-output ratio (was -1, -1: no seed, so an empty
+        # intermediate returned untouched and native shots lost the popover card)
+        self.assertIn('dk = nxdev ? fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0, scale / (float)fg_render_n)', src)
+        out_dest = src[src.index('static int fg_out_dest('):]
+        out_dest = out_dest[:out_dest.index('\n}\n')]
+        self.assertIn('fg_capture_clear_at(sp, sst, sx, sy, sw, sh, cx + d->x0, cy + d->y0, cap_r)', out_dest)
+        self.assertIn('fg_composite_over(d->px, d->st, d->x0, d->y0, d->w, d->h, pp, pst, px0, py0, pw, ph)', out_dest)
+        # the capture copy (input px) never lands in a render-space output
+        fallback = out_dest.index('if (fabsf(cap_r - 1.f) > 0.01f) return o ? 1 : 2;')
+        self.assertLess(fallback, out_dest.index('for (int y = sy; y < sy + sh; y++)'))
 
 
 if __name__ == '__main__':
