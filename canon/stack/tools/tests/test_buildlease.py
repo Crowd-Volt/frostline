@@ -130,9 +130,17 @@ def ask(
     wait: float = 5.0,
     uid: int = ME,
     req: dict[str, Any] | None = None,
+    full: bool = False,
 ) -> tuple[socket.socket, threading.Thread, N.Peer]:
-    """The service's side of one connection on its own thread; returns the caller's end."""
+    """The service's side of one connection on its own thread; returns the caller's end. FULL: a caller that stopped reading (its
+    socket's buffer is full before the service says anything)."""
     mine, theirs = socket.socketpair()
+    if full:
+        theirs.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                theirs.send(b"\0" * 65536)
+        theirs.setblocking(True)
     p = N.Peer(os.getpid(), uid, uid, os.pidfd_open(os.getpid()))
     p.device = False
 
@@ -189,7 +197,7 @@ class Lease(unittest.TestCase):
                 (state["reapplied"], state["lease_at_reapply"]), (1, False)
             )  # the share, after the record is gone
 
-    def test_one_build_at_a_time_and_the_second_is_told_whose_it_waits_behind(
+    def test_one_build_at_a_time_and_the_second_is_told_it_waits_behind_another(
         self,
     ) -> None:
         with service() as (_, state), second_member():
@@ -198,7 +206,11 @@ class Lease(unittest.TestCase):
             second, t2, _ = ask(uid=ME + 1)
             queued, _ = proto.recv_frame(second)
             self.assertEqual(queued["state"], "queued")
-            self.assertIn(f"{MYNAME}'s shared-cache build is running", queued["why"])
+            # the second is no administrator: it is told another member's build runs, never whose
+            self.assertIn(
+                "another member's shared-cache build is running", queued["why"]
+            )
+            self.assertNotIn(MYNAME, json.dumps(queued))
             self.assertEqual(state["applied"], 1)  # the second raised nothing
             first.close()
             t1.join(5)
@@ -754,6 +766,223 @@ class Journal(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             BL.log("x")
         self.assertEqual(err.getvalue(), "frostline-nsd: build lease: x\n")
+
+
+class StalledCaller(unittest.TestCase):
+    """A caller that keeps its connection open and stops reading: no frame to it may hold the worker, nor the box's build lock."""
+
+    def test_a_queued_caller_that_stopped_reading_leaves_the_line(self) -> None:
+        with (
+            service() as (_, state),
+            second_member(),
+            mock.patch.object(N, "QUEUE_SEND_S", 0.2),
+        ):
+            first, t1, _ = ask()
+            self.assertEqual(proto.recv_frame(first)[0]["state"], "granted")
+            second, t2, _ = ask(uid=ME + 1, full=True)
+            t2.join(5)
+            alive = t2.is_alive()
+            second.close()  # lets a worker stuck in its send go, so the box is left clean
+            self.assertFalse(
+                alive,
+                "the queued worker is stuck sending to a caller that does not read",
+            )
+            self.assertTrue(
+                os.path.exists(ARB.BUILD_LEASE)
+            )  # the holder's lease stands
+            self.assertEqual(state["reapplied"], 0)
+            first.close()
+            t1.join(5)
+
+    def test_a_memory_wait_whose_caller_stopped_reading_gives_the_lock_back(
+        self,
+    ) -> None:
+        lines: list[str] = []
+        with (
+            service(available=1 * GIB) as (_, state),
+            second_member(),
+            mock.patch.object(N, "QUEUE_SEND_S", 0.2),
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            stalled, t1, _ = ask(full=True)  # takes the lock, then waits for memory
+            t1.join(5)
+            alive = t1.is_alive()
+            stalled.close()
+            self.assertFalse(
+                alive, "the worker holding the build lock is stuck sending"
+            )
+            self.assertFalse(os.path.exists(ARB.BUILD_LEASE))
+            self.assertEqual(state["reapplied"], 1)
+            self.assertIn(
+                f"{MYNAME}'s lease ended: the caller left while it waited", lines
+            )
+            state["available"] = 30 * GIB
+            nxt, t2, _ = ask(uid=ME + 1)  # the lock is free for the next member at once
+            self.assertEqual(proto.recv_frame(nxt)[0]["state"], "granted")
+            nxt.close()
+            t2.join(5)
+
+    def test_a_grant_that_cannot_be_sent_ends_the_lease(self) -> None:
+        lines: list[str] = []
+        with (
+            service() as (_, state),
+            mock.patch.object(N, "QUEUE_SEND_S", 0.2),
+            mock.patch.object(BL, "log", side_effect=lines.append),
+        ):
+            stalled, t, _ = ask(full=True)
+            t.join(5)
+            alive = t.is_alive()
+            stalled.close()
+            self.assertFalse(alive, "the granted worker is stuck sending its grant")
+            self.assertFalse(os.path.exists(ARB.BUILD_LEASE))
+            self.assertEqual(state["reapplied"], 1)
+            self.assertEqual(
+                lines[-1], f"{MYNAME}'s lease ended: the caller stopped reading"
+            )
+            fd = os.open(ARB.BUILD_LOCK, os.O_RDWR)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the lock is free
+            os.close(fd)
+
+
+class Line(unittest.TestCase):
+    """The box's builds go first come, first served: a request tries the lock only when no live request came before it."""
+
+    def ticket(self, uid: int, t: int, pid: int, start: int | None) -> str:
+        queue = os.path.join(os.path.dirname(ARB.BUILD_LOCK), "build.q")
+        os.makedirs(queue, mode=0o700, exist_ok=True)
+        path = os.path.join(queue, str(uid))
+        with open(path, "w") as f:
+            json.dump({"t": t, "uid": uid, "pid": pid, "start": start}, f)
+        return path
+
+    def test_a_request_waits_behind_one_that_came_first_while_the_lock_is_free(
+        self,
+    ) -> None:
+        with service() as (_, state):
+            me = os.getpid()
+            first = self.ticket(
+                ME + 7, 0, me, N.start_time(me)
+            )  # a live request that came first, not yet at the lock
+            sock, t, _ = ask()
+            queued, _ = proto.recv_frame(sock)
+            self.assertEqual((queued["state"], queued["ahead"]), ("queued", 1))
+            self.assertEqual(
+                state["applied"], 0
+            )  # the lock was free, and it was not taken
+            os.truncate(first, 0)  # the first one ends
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
+            sock.close()
+            t.join(5)
+
+    def test_a_dead_request_holds_no_place_in_line(self) -> None:
+        with service():
+            self.ticket(
+                ME + 7, 0, os.getpid(), -1
+            )  # its worker is gone (another start time: the pid was reused)
+            self.ticket(ME + 8, 0, 0, 0)
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
+            sock.close()
+            t.join(5)
+
+    def test_a_request_leaves_the_line_when_it_ends(self) -> None:
+        with service():
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
+            sock.close()
+            t.join(5)
+            queue = os.path.join(os.path.dirname(ARB.BUILD_LOCK), "build.q")
+            self.assertEqual(os.path.getsize(os.path.join(queue, str(ME))), 0)
+
+
+class Privacy(unittest.TestCase):
+    """What a waiting build is told about the others: an administrator whose builds and devices hold the box, a member counts only.
+    The lease record, which names the builder, is the service's alone."""
+
+    def slot(self, uid: int, member: str, device: str | None) -> None:
+        d = os.path.join(ARB.SLOTS_DIR, str(uid))
+        os.makedirs(d, exist_ok=True)
+        me = os.getpid()
+        with open(os.path.join(d, member + (device or "default")), "w") as f:
+            json.dump(
+                {
+                    "uid": uid,
+                    "member": member,
+                    "device": device,
+                    "pid": me,
+                    "start": N.start_time(me),
+                },
+                f,
+            )
+
+    def waiting_words(self, uid: int) -> str:
+        sock, t, _ = ask(uid=uid)
+        frame, _ = proto.recv_frame(sock)
+        sock.close()
+        t.join(5)
+        self.assertEqual(frame["state"], "waiting")
+        return str(frame["why"])
+
+    def test_a_member_is_told_how_many_devices_run_and_not_whose(self) -> None:
+        with service(available=6 * GIB), second_member():
+            self.slot(ME, MYNAME, "iphone")
+            self.slot(ME + 1, "second", None)
+            self.slot(ME + 1, "second", "ipad")
+            words = self.waiting_words(ME + 1)
+            self.assertIn("(3 devices running)", words)
+            for name in (MYNAME, "second", "iphone", "ipad", "default device"):
+                self.assertNotIn(name, words)
+
+    def test_an_administrator_is_told_whose_devices_run(self) -> None:
+        with service(available=6 * GIB):
+            self.slot(ME, MYNAME, "iphone")
+            self.slot(ME + 1, "second", None)
+            words = self.waiting_words(
+                ME
+            )  # this box's registry makes the test's user an administrator
+            self.assertIn(
+                f"(running: {MYNAME}'s iphone, second's default device)", words
+            )
+
+    def test_an_administrator_is_told_whose_build_it_waits_behind(self) -> None:
+        with service() as _, second_member():
+            first, t1, _ = ask(uid=ME + 1)
+            self.assertEqual(proto.recv_frame(first)[0]["state"], "granted")
+            sock, t2, _ = ask()
+            queued, _ = proto.recv_frame(sock)
+            self.assertIn("second's shared-cache build is running", queued["why"])
+            sock.close()
+            t2.join(5)
+            first.close()
+            t1.join(5)
+
+    def test_the_lease_record_is_the_services_alone_from_its_first_write(self) -> None:
+        with service(available=6 * GIB):
+            Path(ARB.BUILD_LEASE + ".new").write_text("{}")
+            os.chmod(ARB.BUILD_LEASE + ".new", 0o644)  # left by an earlier kit
+            sock, t, _ = ask()
+            self.assertEqual(
+                proto.recv_frame(sock)[0]["state"], "waiting"
+            )  # the record's first write: the memory wait
+            self.assertEqual(os.stat(ARB.BUILD_LEASE).st_mode & 0o777, 0o600)
+            sock.close()
+            t.join(5)
+
+    def test_the_lease_record_is_the_services_alone(self) -> None:
+        with service():
+            Path(ARB.BUILD_LEASE + ".new").write_text("{}")
+            os.chmod(
+                ARB.BUILD_LEASE + ".new", 0o644
+            )  # a file left from before keeps no mode of its own
+            sock, t, _ = ask()
+            self.assertEqual(proto.recv_frame(sock)[0]["state"], "granted")
+            self.assertEqual(os.stat(ARB.BUILD_LEASE).st_mode & 0o777, 0o600)
+            with open(ARB.BUILD_LEASE) as f:
+                self.assertEqual(
+                    json.load(f)["name"], MYNAME
+                )  # the service's readers read it as before
+            sock.close()
+            t.join(5)
 
 
 if __name__ == "__main__":

@@ -2201,7 +2201,7 @@ def op_spawn(
     return None
 
 
-QUEUE_SEND_S = 5.0  # a queued spawn's progress frame that cannot be sent in this long: its caller stopped reading
+QUEUE_SEND_S = 5.0  # a queued spawn's or a build lease's frame that cannot be sent in this long: its caller stopped reading
 
 
 def queue_seconds(queue: object) -> float | None:
@@ -2227,14 +2227,8 @@ def queue_progress(conn: socket.socket, peer: Peer) -> Callable[[dict[str, Any]]
         if key != last["key"] or now - last["t"] >= 10:
             # REV-2646 #1: a caller that stops reading must not hold this worker, and its ticket, past the bound: a frame
             # that cannot go out in QUEUE_SEND_S means the caller is gone (a launcher reads every frame at once)
-            old = conn.gettimeout()
-            conn.settimeout(QUEUE_SEND_S)
-            try:
-                proto.send_frame(conn, {"queued": progress})
-            except OSError:  # socket.timeout is an OSError
+            if not proto.send_within(conn, {"queued": progress}, QUEUE_SEND_S):
                 return False
-            finally:
-                conn.settimeout(old)
             last.update(key=key, t=now)
         if ARB.gone(peer, conn, ARB.QUEUE_TICK_S):
             return False

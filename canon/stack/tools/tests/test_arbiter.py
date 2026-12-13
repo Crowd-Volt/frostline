@@ -1173,6 +1173,10 @@ class Listing(unittest.TestCase):
                         ARB.check_room(peer(), team, MYNAME, entry)
                 return str(e.exception)
 
+            def as_admin() -> str:
+                with mock.patch.object(ARB, "is_admin", return_value=True):
+                    return refusal()
+
             self.assertIn("Retry when the box has room", refusal())
             self.assertNotIn("shared-cache build", refusal())
             lease = {
@@ -1185,23 +1189,30 @@ class Listing(unittest.TestCase):
             }
             Path(ARB.BUILD_LEASE).write_text(json.dumps(lease))
             said = refusal()
+            # a member that is no administrator is not told whose build it is
             self.assertIn(
-                "More would thrash. b's shared-cache build holds up to 22 GiB until it ends (a build runs at most 30 minutes):"
-                " that memory comes back when it ends, not as an owner's use.",
+                "More would thrash. another member's shared-cache build holds up to 22 GiB until it ends (a build runs at most 30"
+                " minutes): that memory comes back when it ends, not as an owner's use.",
                 said,
             )
+            self.assertNotIn("b's", said)
             self.assertIn("Retry when the shared-cache build ends", said)
+            self.assertIn("b's shared-cache build holds up to 22 GiB", as_admin())
+            Path(ARB.BUILD_LEASE).write_text(json.dumps(lease | {"uid": ME}))
+            self.assertIn(
+                "b's shared-cache build holds up to 22 GiB", refusal()
+            )  # its own build names it
             Path(ARB.BUILD_LEASE).write_text(json.dumps(lease | {"ceiling": 0}))
             self.assertIn(
                 "b's shared-cache build waits for 20 GiB (at most 25 minutes, then it runs at most 30)",
-                refusal(),
+                as_admin(),
             )
             Path(ARB.BUILD_LEASE).write_text(
                 json.dumps(lease | {"start": 1})
             )  # its worker is gone: nobody's build
             self.assertNotIn("shared-cache build", refusal())
             Path(ARB.BUILD_LEASE).write_text("[1]")
-            self.assertEqual(ARB.build_note(), "")
+            self.assertEqual(ARB.build_note(peer()), "")
 
     def test_past_its_share_a_device_runs_on_idle_memory_and_says_so(self) -> None:
         """A team box member: refused by the fixed share while 26 GB of the box sat idle. Past the share a device borrows what the

@@ -513,7 +513,7 @@ def check_room(
     else:
         short = f"the box is short: {max(room, 0) / GIB:.1f} GiB free to borrow,"
         thrash, when = " More would thrash.", "the box has room"
-    building = build_note()
+    building = build_note(peer)
     if building:  # root 12-10 (lab 9 canary-lite): memory a build holds comes back when it ends; an owner's use does not
         thrash, when = f"{thrash} {building}", "the shared-cache build ends"
     raise refused(
@@ -1817,9 +1817,10 @@ def build_wait_of(uid: int) -> int:
     return 0
 
 
-def build_note() -> str:
-    """what the box's shared-cache build holds now, for a refusal ("" when none runs or waits): that memory comes back when the build
-    ends, so the member retries then (a build's lease lasts at most 30 minutes, its wait for memory at most 25)"""
+def build_note(peer: PeerLike) -> str:
+    """what the box's shared-cache build holds now, for PEER's refusal ("" when none runs or waits): that memory comes back when the
+    build ends, so the member retries then (a build's lease lasts at most 30 minutes, its wait for memory at most 25). It names the
+    builder to an administrator and to the builder itself; any other member is told it is another member's."""
     try:
         with open(BUILD_LEASE) as f:
             rec = json.load(f)
@@ -1827,7 +1828,12 @@ def build_note() -> str:
         return ""
     if not isinstance(rec, dict) or not _alive(rec.get("pid"), rec.get("start")):
         return ""
-    who = rec.get("name") if isinstance(rec.get("name"), str) else "a member"
+    who = (
+        rec["name"]
+        if isinstance(rec.get("name"), str)
+        and (rec.get("uid") == peer.uid or is_admin(peer))
+        else "another member"
+    )
     if type(rec.get("ceiling")) is int and rec["ceiling"]:
         what = f"holds up to {rec['ceiling'] / GIB:.0f} GiB until it ends (a build runs at most 30 minutes)"
     elif type(rec.get("need")) is int:

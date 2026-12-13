@@ -81,19 +81,75 @@ def sizes(total: int) -> tuple[int, int]:
 
 
 def write_lease(rec: dict[str, Any]) -> None:
+    """the lease record, written whole (a reader sees the old one or the new one) and readable by the service alone: it names the
+    builder, its uid and its worker"""
     os.makedirs(os.path.dirname(ARB.BUILD_LEASE), mode=0o755, exist_ok=True)
     tmp = ARB.BUILD_LEASE + ".new"
-    with open(tmp, "w") as f:
+    fd = os.open(
+        tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+    )
+    with open(fd, "w") as f:
+        os.fchmod(fd, 0o600)  # a file left from before keeps its mode through O_CREAT
         json.dump(rec, f)
     os.replace(tmp, ARB.BUILD_LEASE)
 
 
-def holder_name() -> str:
+def holder_name(viewer: int | None = None) -> str:
+    """whose build holds the lock, as VIEWER may be told: an administrator (None) is told the member, a member its own name only"""
     try:
         with open(ARB.BUILD_LEASE) as f:
-            return str(json.load(f).get("name") or "another member")
+            rec = json.load(f)
+        if viewer is None or rec.get("uid") == viewer:
+            return str(rec.get("name") or "another member")
     except (OSError, ValueError, AttributeError):
-        return "another member"
+        pass
+    return "another member"
+
+
+def running(admin: bool) -> str:
+    """the devices that hold the box's memory, as the caller may be told: an administrator sees whose they are, a member a count"""
+    entries = ARB._entries()
+    if not entries:
+        return ""
+    if not admin:
+        return f"{len(entries)} device{'s' if len(entries) != 1 else ''} running"
+    return "running: " + ", ".join(
+        sorted(
+            {
+                f"{e.get('member')}'s {e.get('device') or 'default device'}"
+                for e in entries
+            }
+        )
+    )
+
+
+def ahead(queue: str, uid: int, ticket: tuple[int, int]) -> int:
+    """the live requests in QUEUE that came before TICKET (arrival, uid): the box's builds go first come, first served. A request's
+    ticket is its account's file in the queue, written by its worker under that file's lock; a ticket whose worker is gone (it died,
+    or its file was emptied when it ended) counts for nothing, so a dead waiter never holds the line."""
+    n = 0
+    for f in os.listdir(queue):
+        if f == str(uid):
+            continue
+        try:
+            fd = os.open(
+                os.path.join(queue, f), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+            )
+            try:
+                rec = json.loads(os.read(fd, 4096) or b"null")
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(rec, dict)
+            and type(rec.get("t")) is int
+            and type(rec.get("uid")) is int
+            and (rec["t"], rec["uid"]) < ticket
+            and ARB._alive(rec.get("pid"), rec.get("start"))
+        ):
+            n += 1
+    return n
 
 
 def op_build_lease(
@@ -135,29 +191,52 @@ def op_build_lease(
     held = False  # this worker wrote the lease record (it holds the build lock)
     ended = "the caller left while it waited"  # why the lease ends, for its journal line (the grant changes it)
     logged: set[str] = set()  # the states said once in the journal
+    viewer = (
+        None if ARB.is_admin(peer) else peer.uid
+    )  # who the frames may name: an administrator anyone, a member itself
 
-    def say(frame: dict[str, Any]) -> None:
+    def say(frame: dict[str, Any]) -> bool:
+        """send FRAME when its words changed; False: the caller stopped reading (bounded as the queue's frames are), so it is gone.
+        This worker may hold or poll the box's one build lock: a send that blocked would hold every member's build behind it."""
         nonlocal told
         text = json.dumps(frame, sort_keys=True)
-        if text != told:
-            told = text
-            proto.send_frame(conn, {"ok": True, **frame})
+        if text == told:
+            return True
+        told = text
+        return proto.send_within(conn, {"ok": True, **frame}, ARB.N.QUEUE_SEND_S)
 
     try:
+        # this request's place in line: the lock is tried only by the first live ticket, so a build that has waited longest goes next
+        # whatever the phase of the waiters' ticks
+        ticket = (time.monotonic_ns(), peer.uid)
+        os.ftruncate(mine, 0)
+        os.pwrite(
+            mine,
+            json.dumps(
+                {"t": ticket[0], "uid": peer.uid, "pid": me, "start": start}
+            ).encode(),
+            0,
+        )
         while True:  # one build at a time on the whole box
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if "queued" not in logged:
-                    logged.add("queued")
-                    log(f"{name}'s build is queued behind {holder_name()}'s")
-                say(
-                    {
-                        "state": "queued",
-                        "why": f"{holder_name()}'s shared-cache build is running: this one starts after it",
-                    }
-                )
+            before = ahead(queue, peer.uid, ticket)
+            if before == 0:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
+            if "queued" not in logged:
+                logged.add("queued")
+                log(f"{name}'s build is queued behind {holder_name()}'s")
+            if not say(
+                {
+                    "state": "queued",
+                    "ahead": before,
+                    "why": f"{holder_name(viewer)}'s shared-cache build is running: this one starts after it"
+                    + (f" ({before} builds are ahead of it)" if before > 1 else ""),
+                }
+            ):
+                return
             if ARB.gone(peer, conn, TICK_S):
                 return
         record = {
@@ -197,22 +276,16 @@ def op_build_lease(
                     f"({MEMORY_WAIT_S // 60} minutes of waiting): stop devices, then `frostline setup`",
                     "memory",
                 )
-            running = ", ".join(
-                sorted(
-                    {
-                        f"{e.get('member')}'s {e.get('device') or 'default device'}"
-                        for e in ARB._entries()
-                    }
-                )
-            )
-            say(
+            busy = running(viewer is None)
+            if not say(
                 {
                     "state": "waiting",
                     "why": f"a shared-cache build needs {wanted / GIB:.0f} GiB free and the box has {free // GIB} GiB"
-                    + (f" (running: {running})" if running else "")
+                    + (f" ({busy})" if busy else "")
                     + ": it starts when devices end",
                 }
-            )
+            ):
+                return
             if ARB.gone(peer, conn, TICK_S):
                 return
         team, found = ARB.require_member(
@@ -245,7 +318,7 @@ def op_build_lease(
             + (f" (lending is off: {lean})" if lean else "")
             + f", after {time.monotonic() - waited:.0f} s of waiting for memory"
         )
-        say(
+        if not say(
             {
                 "state": "granted",
                 "memory_max": granted,
@@ -253,7 +326,9 @@ def op_build_lease(
                 "borrow": max(0, granted - share),
                 **({"lending_off": lean} if lean else {}),
             }
-        )
+        ):
+            ended = "the caller stopped reading"
+            return
         checked = began = time.monotonic()
         while not ARB.gone(peer, conn, TICK_S):
             if time.monotonic() - began > LEASE_MAX_S:
@@ -275,6 +350,10 @@ def op_build_lease(
         ended = f"the worker failed: {type(e).__name__}"
         raise
     finally:
+        with contextlib.suppress(
+            OSError
+        ):  # this request leaves the line (the account's file stays: its lock is the account's turn)
+            os.ftruncate(mine, 0)
         if held:
             with contextlib.suppress(OSError):
                 os.unlink(ARB.BUILD_LEASE)

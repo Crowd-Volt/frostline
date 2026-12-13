@@ -68,6 +68,21 @@ def send_frame(
         sock.sendall(payload)
 
 
+def send_within(sock: socket.socket, obj: dict[str, Any], seconds: float) -> bool:
+    """send_frame, bounded: False when the frame cannot go out in SECONDS (a caller that stopped reading) or the connection is gone.
+    The worker treats False as the caller having left; a frame cut short leaves the connection unusable, so nothing else is sent on it.
+    The socket's own timeout is put back."""
+    old = sock.gettimeout()
+    sock.settimeout(seconds)
+    try:
+        send_frame(sock, obj)
+    except OSError:  # socket.timeout is an OSError
+        return False
+    finally:
+        sock.settimeout(old)
+    return True
+
+
 def _read_exact(sock: socket.socket, n: int, got: bytes = b"") -> bytes:
     while len(got) < n:
         chunk = sock.recv(n - len(got))
