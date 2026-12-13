@@ -614,7 +614,9 @@ func TestPartialFrameEndsAtTheDeadlineWithItsIdentityAndClosesDescriptors(t *tes
 func unread(t *testing.T, c *Conn) int {
 	t.Helper()
 	raw, err := c.Unix().SyscallConn()
-	check(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	n, ierr := 0, error(nil)
 	check(t, raw.Control(func(fd uintptr) { n, ierr = unix.IoctlGetInt(int(fd), unix.SIOCINQ) }))
 	check(t, ierr)
