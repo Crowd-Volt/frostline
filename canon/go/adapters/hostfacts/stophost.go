@@ -52,6 +52,8 @@ type Stopper struct {
 	// Stopped is the store's copy of a session's record under its run (ports.RunSession): the record of a session a newer one
 	// replaced on the device. nil: there is none.
 	Stopped func(ctx context.Context, sid string) ([]byte, bool, error)
+	// PoolHost is what the pool's default reads of the host: MemTotal in GiB and whether it is a team box (the host's when nil).
+	PoolHost func() (memGiB float64, team bool)
 	// Orphan is why a record that is not over is orphaned (its boot or supervisor is gone: service.Judge), "" while it lives.
 	Orphan func(raw []byte) string
 	// Procs are the device processes the core's own process query (`_ps`) sees, for the wait on a session's prefix (the core's

@@ -19,7 +19,7 @@ class Fail(Exception):
 
 def _load():
     names = {'_warm_pool_args', '_standby_refusal', 'up_poll_verdict', '_standby_idle_s', '_warm_given'}
-    consts = {'STANDBY_REFUSED', 'STANDBY_IDLE_DEFAULT_MIN', 'WARM_DEFAULT_ONLY', 'WARM_PLAIN_ONLY'}
+    consts = {'STANDBY_REFUSED', 'STANDBY_IDLE_DEFAULT_MIN', 'WARM_DEFAULT_ONLY', 'WARM_PLAIN_ONLY', 'WARM_POOL_CLAIM_MINUTES'}
     return load(HERE.parent / 'frostline_core.py', names, consts, {'os': os, 'Fail': Fail})
 
 
@@ -37,6 +37,13 @@ class Gate(unittest.TestCase):
         a = args(standby=True, time_scale=1)
         NS['_warm_pool_args'](a)
         self.assertEqual((a.target, a.dev, a.ephemeral, a.variant), ('settings', True, True, 'standby'))
+        self.assertEqual(a.minutes, 30 + 60)   # root 12-13: a refill's lifetime (idle + a claim), not up's 23
+        a = args(standby=True, standby_idle='0', minutes=None)
+        NS['_warm_pool_args'](a)
+        self.assertEqual(a.minutes, 60)
+        a = args(standby=True, minutes=15)   # a given --minutes stands
+        NS['_warm_pool_args'](a)
+        self.assertEqual(a.minutes, 15)
         a = args(standby=True, target='IceCubes')
         NS['_warm_pool_args'](a)
         self.assertEqual(a.target, 'IceCubes')

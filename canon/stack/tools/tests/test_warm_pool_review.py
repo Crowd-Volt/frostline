@@ -50,7 +50,7 @@ def box_ns(
 ) -> Record:
     if (
         "FROSTLINE_WARM_POOL" not in os.environ
-    ):  # B9: the pool is opt-in; these reviews run with an admin's "1"
+    ):  # these reviews run with an admin's "1" (the default depends on the box)
         os.environ["FROSTLINE_WARM_POOL"] = "1"
         test.addCleanup(os.environ.pop, "FROSTLINE_WARM_POOL", None)
     base: Record = dict(
@@ -146,6 +146,41 @@ class P1CapacityCrossMember(unittest.TestCase):
         )
         ns = box_ns(self, box, DEVICE="a-3", STATE=box.agent / "devices" / "a-3")
         self.assertFalse(ns["_pool_should_yield"](box.read("a-3")), "a stale request")
+
+    def test_a_team_box_arbiter_refusal_evicts_the_members_free_standby(self) -> None:
+        """root 12-13: on a team box the core's own checks pass (the arbiter decides), but the arbiter's member slots and memory share
+        count the member's free pool standby: a real up asks it to yield first, and waits while the arbiter still refuses"""
+        box = T.Box(self, device="a-1")
+        ns = box_ns(self, box, device_budget=lambda: {"max_devices": 8})
+        ns["_holders"] = lambda: [{"device": "a-2", "pool": True}]
+        asked = []
+        ns["_pool_evict_for_capacity"] = lambda why: asked.append(why) or 1
+        ns["_arbiter_status"] = lambda: {
+            "free": False,
+            "why": "m already runs 2 devices, the limit",
+        }
+        ns["capacity_check"]()
+        self.assertEqual(asked, ["m already runs 2 devices, the limit"])
+        asked.clear()
+        ns["_arbiter_status"] = lambda: {"free": True}
+        ns["capacity_check"]()
+        self.assertEqual(asked, [])
+        pool_standby(box, "a-2", "p-team", 10)
+        ns = box_ns(self, box)
+        seen = []
+
+        def arbiter() -> Record:
+            seen.append(1)
+            if len(seen) >= 3:
+                box.alive.discard(
+                    "p-team"
+                )  # its supervisor yielded and the arbiter's slot is free
+                return {"free": True}
+            return {"free": False}
+
+        ns["_arbiter_status"] = arbiter
+        self.assertEqual(ns["_pool_evict_for_capacity"]("the arbiter has no room"), 1)
+        self.assertGreaterEqual(len(seen), 3)  # it waited while the arbiter refused
 
     def test_the_wait_ends_once_capacity_is_free(self) -> None:
         box = T.Box(self, device="a-1")
@@ -656,8 +691,8 @@ class P2Config(unittest.TestCase):
 
     def test_absent_is_the_default(self) -> None:
         self.assertEqual(
-            self.read()["size"], 0
-        )  # B9 ruling: off unless an admin turns it on
+            self.read()["size"], 1
+        )  # root 12-13: one standby on a box with the memory (the fixture's 15.6 GiB)
 
     def test_off(self) -> None:
         c = self.read("0")

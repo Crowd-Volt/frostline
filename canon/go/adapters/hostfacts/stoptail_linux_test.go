@@ -247,6 +247,34 @@ func TestThePoolPolicyIsReadAsPythonReadsIt(t *testing.T) {
 	}
 }
 
+// root 12-13: with no policy the pool keeps one standby on a box with the memory for it, and none on a small box or a team box,
+// and `from` says why (frostline_warm_pool.warm_pool_config's same words).
+func TestThePoolDefaultIsOneStandbyOnABoxWithTheMemory(t *testing.T) {
+	cases := map[string]struct {
+		from string
+		gib  float64
+		size int
+		team bool
+	}{
+		"16 GiB": {gib: 15.6, size: 1, from: "default (MemTotal 15.6 GiB >= 12 GiB)"},
+		"8 GiB":  {gib: 7.7, from: "default (MemTotal 7.7 GiB < 12 GiB: a standby would take memory a device needs)"},
+		"team":   {gib: 31.3, team: true, from: "default (a team box: each member keeps its own pool and another member's up cannot evict it)"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTailBox(t).stopper(t, "")
+			s.PoolHost = func() (float64, bool) { return c.gib, c.team }
+			got := s.poolConfig(nil)
+			if got["size"] != c.size || got["from"] != c.from || got["error"] != nil {
+				t.Errorf("%v", got)
+			}
+			if c.size == 0 && s.requestRefill(t.Context(), ports.RunAs{Device: "d1"}, nil, true, nil)["skipped"] != "pool off ("+c.from+")" {
+				t.Error("a default that is off asks for no refill")
+			}
+		})
+	}
+}
+
 // The refill is asked as Python asks it: the same request file, byte for byte, the same answer and the same refill started.
 func TestTheRefillIsAskedAsPythonAsksIt(t *testing.T) {
 	cases := map[string]struct {

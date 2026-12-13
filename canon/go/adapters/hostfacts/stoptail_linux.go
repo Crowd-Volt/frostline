@@ -24,8 +24,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"frostline/domain/observe"
 	"frostline/internal/statelayout"
+	"frostline/internal/teambox"
 	"frostline/ports"
 )
 
@@ -38,8 +41,11 @@ const (
 	lsDevice = "bgls" // frostline_core.LS_DEVICE: the LaunchServices prep's reserved device
 	// deviceMax is frostline_core.DEVICE_MAX: the pool never holds more standbys than a host has devices.
 	deviceMax = 16
-	// warmPoolIdleDefault and warmPoolIdleMax are frostline_warm_pool.WARM_POOL_DEFAULT[1] and WARM_POOL_IDLE_MAX_MIN.
+	// warmPoolSizeDefault, warmPoolIdleDefault and warmPoolIdleMax are frostline_warm_pool.WARM_POOL_DEFAULT and
+	// WARM_POOL_IDLE_MAX_MIN; warmPoolMinMemGB is WARM_POOL_MIN_MEM_GB, the MemTotal below which the default is off.
+	warmPoolSizeDefault = 1
 	warmPoolIdleDefault = 10.0
+	warmPoolMinMemGB    = 12.0
 	warmPoolIdleMax     = 1440 - 60
 	// WarmPoolFile is the box's pool policy (frostline_warm_pool.WARM_POOL_FILE).
 	WarmPoolFile     = "/etc/frostline/warm-pool"
@@ -347,7 +353,8 @@ func traceAbort(rec map[string]any) {
 
 // poolConfig is frostline_warm_pool.warm_pool_config: the pool's size per host and an unclaimed standby's idle minutes, from
 // FROSTLINE_WARM_POOL in the stop's environment, else the box's policy file. A policy that is there but unusable turns the
-// pool off and says why; only a missing one is the default (off).
+// pool off and says why; only a missing one is the default: one standby on a box with warmPoolMinMemGB of MemTotal that is not a
+// team box (root 12-13), else off, and `from` says which.
 func (s *Stopper) poolConfig(env map[string]string) map[string]any {
 	raw, ok := env["FROSTLINE_WARM_POOL"]
 	src := "FROSTLINE_WARM_POOL"
@@ -361,7 +368,7 @@ func (s *Stopper) poolConfig(env map[string]string) map[string]any {
 			return off(src, err+": the pool is off")
 		}
 		if text == nil {
-			return map[string]any{"size": 0, "idle_min": observe.PyFloat(warmPoolIdleDefault), "from": "default"}
+			return s.poolDefault()
 		}
 		raw = *text
 	}
@@ -383,6 +390,38 @@ func (s *Stopper) poolConfig(env map[string]string) map[string]any {
 			observe.PyRepr(string(shown)), warmPoolIdleMax))
 	}
 	return map[string]any{"size": min(size, deviceMax), "idle_min": observe.PyFloat(idle), "from": src}
+}
+
+// poolDefault is warm_pool_config's default branch, on what s.PoolHost reads of the host.
+func (s *Stopper) poolDefault() map[string]any {
+	host := s.PoolHost
+	if host == nil {
+		host = hostPoolFacts
+	}
+	gib, team := host()
+	why := ""
+	switch {
+	case team:
+		why = "a team box: each member keeps its own pool and another member's up cannot evict it"
+	case gib < warmPoolMinMemGB:
+		why = fmt.Sprintf("MemTotal %.1f GiB < %g GiB: a standby would take memory a device needs", gib, warmPoolMinMemGB)
+	}
+	if why != "" {
+		return map[string]any{"size": 0, "idle_min": observe.PyFloat(warmPoolIdleDefault), "from": "default (" + why + ")"}
+	}
+	return map[string]any{"size": warmPoolSizeDefault, "idle_min": observe.PyFloat(warmPoolIdleDefault),
+		"from": fmt.Sprintf("default (MemTotal %.1f GiB >= %g GiB)", gib, warmPoolMinMemGB)}
+}
+
+// hostPoolFacts is frostline_core._mem_total_gb (physical memory in GiB) and frostline_config.team_box() (an unreadable
+// record says team).
+func hostPoolFacts() (float64, bool) {
+	var info unix.Sysinfo_t
+	gib := 0.0
+	if unix.Sysinfo(&info) == nil {
+		gib = float64(info.Totalram) * float64(info.Unit) / (1 << 30)
+	}
+	return gib, teambox.Is(teambox.NamespaceRecord, teambox.File)
 }
 
 func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }

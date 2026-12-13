@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -69,10 +70,14 @@ NAMES = {
     "_pool_reclaim_path",
     "_pool_should_yield",
     "_proc_start_wall",
+    "_pool_default",  # root 12-13
+    "_pool_slot_why",
+    "_room_why",
 }
 CONSTS = {
     "STANDBY_BOOTING",
     "WARM_POOL_DEFAULT",
+    "WARM_POOL_MIN_MEM_GB",
     "WARM_POOL_CLAIM_MINUTES",
     "STANDBY_COST_GB",
     "POOL_PSI_REFILL",
@@ -173,6 +178,8 @@ class Box:
         self.mem = (True, {})
         self.holders = []
         self.max_devices = 5
+        # a 16 GiB personal box (root 12-13: the pool's default and the arbiter's slots)
+        self.mem_total, self.team, self.arbiter = 15.6, False, {}
 
     def put(self, s: Record, device: str | None = None, alive: bool = True) -> None:
         SSF.STORE.put(device or self.device, s)
@@ -225,7 +232,11 @@ class Box:
             DEVICE=self.device,
             CANON=self.canon,
             RECIPE=self.canon / "core.json",
-            FC=SimpleNamespace(_etc=lambda name: None),
+            FC=SimpleNamespace(
+                _etc=lambda name: None, team_box=lambda unreadable=True: box.team
+            ),
+            _mem_total_gb=lambda: box.mem_total,
+            _arbiter_status=lambda: box.arbiter,
             read_session=lambda: box.read(),
             write_session=write_session,
             supervisor_alive=lambda s: s.get("id") in box.alive,
@@ -385,6 +396,72 @@ GIVEN = {
 
 def up_args(**kw: object) -> SimpleNamespace:
     return SimpleNamespace(**dict(UP_DEFAULTS, **kw))
+
+
+class CgroupHeadroom(unittest.TestCase):
+    def test_a_refill_reads_the_slices_above_its_unit_not_the_core_services_own_cap(
+        self,
+    ) -> None:
+        # lab 10 12-13: the refill runs in the core's service (MemoryMax 3 GiB, 2.3 GB left) and refused every standby, though
+        # the standby boots in a unit of its own; a member's slice above it (a team box's ceiling) still counts
+        import frostline_warm_pool as W
+
+        with tempfile.TemporaryDirectory() as d:
+            root, rel = (
+                Path(d),
+                "user.slice/user-1000.slice/user@1000.service/app.slice/frostline-core.service",
+            )
+            gib = 1 << 30
+            for part, cap, cur in (
+                ("user.slice", "max", 9 * gib),
+                ("user.slice/user-1000.slice", str(10 * gib), 4 * gib),
+                (rel, str(3 * gib), int(2.7 * gib)),
+            ):
+                (root / part).mkdir(parents=True, exist_ok=True)
+                (root / part / "memory.max").write_text(cap + "\n")
+                (root / part / "memory.current").write_text(f"{cur}\n")
+            for mid in (
+                "user.slice/user-1000.slice/user@1000.service",
+                "user.slice/user-1000.slice/user@1000.service/app.slice",
+            ):
+                (root / mid / "memory.max").write_text("max\n")
+                (root / mid / "memory.current").write_text("1\n")
+            (root / "cgroup").write_text(f"0::/{rel}\n")
+
+            def fake(*parts: object) -> Path:
+                p = str(Path(*map(str, parts)))
+                if p == "/proc/self/cgroup":
+                    return root / "cgroup"
+                return (
+                    root / p.removeprefix("/sys/fs/cgroup").lstrip("/")
+                    if p.startswith("/sys/fs/cgroup")
+                    else Path(p)
+                )
+
+            with unittest.mock.patch.object(W, "Path", fake):
+                self.assertEqual(
+                    round(W._pool_cgroup_headroom_gb(W) or 0, 3), 6.0
+                )  # the member's slice: 10 - 4, not the core's 0.3
+
+
+class CoreBindings(unittest.TestCase):
+    def test_every_warm_pool_name_in_core_calls_its_own_function(self) -> None:
+        # frostline_core binds 45 names to the module's functions in one assignment: a list out of order calls the wrong one
+        import functools
+
+        os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent.parent))
+        with tempfile.TemporaryDirectory() as st:
+            os.environ.setdefault("FROSTLINE_STATE", st)
+            import frostline_core as F
+        bound = {
+            k: v
+            for k, v in vars(F).items()
+            if isinstance(v, functools.partial) and v.func is F._warm_call
+        }
+        self.assertGreaterEqual(len(bound), 45)
+        self.assertEqual(
+            {k: v.args[0] for k, v in bound.items()}, {k: k for k in bound}
+        )
 
 
 class OptionTable(unittest.TestCase):
@@ -632,7 +709,7 @@ class PoolUp(unittest.TestCase):
 
 class Refill(unittest.TestCase):
     def setUp(self) -> None:
-        # B9: the pool is opt-in (default size 0); these tests run with an admin's "1"
+        # these tests run with an admin's "1" (the default depends on the box: test_config)
         before = os.environ.get("FROSTLINE_WARM_POOL")
         os.environ["FROSTLINE_WARM_POOL"] = "1"
         self.addCleanup(
@@ -774,11 +851,29 @@ class Refill(unittest.TestCase):
     def test_config(self) -> None:
         cfg = self.ns["warm_pool_config"]
         os.environ.pop("FROSTLINE_WARM_POOL", None)
-        self.assertEqual(
-            (cfg()["size"], cfg()["idle_min"], cfg()["from"]), (0, 10.0, "default")
+        self.assertEqual(  # root 12-13: one standby by default where the box has the memory for it
+            (cfg()["size"], cfg()["idle_min"], cfg()["from"]),
+            (1, 10.0, "default (MemTotal 15.6 GiB >= 12 GiB)"),
         )
-        os.environ["FROSTLINE_WARM_POOL"] = "1"
+        self.box.mem_total = (
+            7.7  # an 8 GiB box fits 3 devices: a standby there is a third of one
+        )
+        self.assertEqual((cfg()["size"], cfg().get("error")), (0, None))
+        self.assertIn("MemTotal 7.7 GiB < 12 GiB", cfg()["from"])
+        self.box.mem_total, self.box.team = (
+            15.6,
+            True,
+        )  # a team box: per-member pools, no cross-member eviction
+        self.assertEqual(cfg()["size"], 0)
+        self.assertIn("team box", cfg()["from"])
+        self.box.mem_total, self.box.team = 7.7, False
+        os.environ["FROSTLINE_WARM_POOL"] = (
+            "1"  # an explicit policy wins over the floor
+        )
         self.assertEqual((cfg()["size"], cfg()["idle_min"]), (1, 10.0))
+        self.box.mem_total = 15.6
+        os.environ["FROSTLINE_WARM_POOL"] = "0"  # and 0 turns it off
+        self.assertEqual((cfg()["size"], cfg()["from"]), (0, "FROSTLINE_WARM_POOL"))
         del os.environ["FROSTLINE_WARM_POOL"]
         for raw, want in (
             ("3 5", (3, 5.0)),
@@ -869,7 +964,30 @@ class Refill(unittest.TestCase):
             self.box.mem = (True, {})
             self.box.holders = [{}] * 5
             self.assertIn("devices", self.ns["_pool_refill_decision"](tok)[0])
+            self.box.holders = [
+                {}
+            ] * 4  # root 12-13: the last of 5 slots stays a real device's
+            self.assertIn("leaves one free", self.ns["_pool_refill_decision"](tok)[0])
+            self.box.holders = [{}] * 3
+            self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
             self.box.holders = []
+            self.ns["device_budget"] = lambda: {
+                "max_devices": 5,
+                "device_ram_gb": 2.5,
+            }  # no shared cache yet
+            self.assertIn("shared cache", self.ns["_pool_refill_decision"](tok)[0])
+            self.ns["device_budget"] = lambda: {"max_devices": 5, "device_ram_gb": 1.5}
+            slots = {"free": True, "held": 1, "slots": 3, "box_held": 2, "box_slots": 8}
+            for over in (
+                {"slots": 2},
+                {"box_held": 7},
+                {"free": False},
+            ):  # a team box: the arbiter's slots, both levels
+                self.box.arbiter = dict(slots, **over)
+                self.assertIn("arbiter", self.ns["_pool_refill_decision"](tok)[0], over)
+            self.box.arbiter = slots
+            self.assertIsNone(self.ns["_pool_refill_decision"](tok)[0])
+            self.box.arbiter = {}
             (self.box.root / "kit" / "KIT-MANIFEST.sha256").write_text("m2")
             self.assertIn("kit changed", self.ns["_pool_refill_decision"](tok)[0])
         finally:

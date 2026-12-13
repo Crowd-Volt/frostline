@@ -91,18 +91,15 @@ def _warm_pool_args(fl: ModuleType, a: argparse.Namespace) -> None:
         )
     if getattr(a, "no_warm", False):
         raise fl.Fail("usage", "--no-warm goes with a launch, not with up --standby")
-    a.standby_idle_s = fl._standby_idle_s(
-        getattr(a, "standby_idle", None)
-    )  # lab 3 v194 (F5)
+    # lab 3 v194 (F5)
+    a.standby_idle_s = fl._standby_idle_s(getattr(a, "standby_idle", None))
+    if getattr(a, "minutes", None) is None:  # root 12-13: a refill's lifetime
+        a.minutes = math.ceil(a.standby_idle_s / 60) + WARM_POOL_CLAIM_MINUTES
     if not getattr(a, "target", None) and not getattr(a, "app", None):
-        a.target = (
-            "settings"  # the plain UIKit profile: no Metal, no WebKit bridge, scale 3
-        )
-    a.dev, a.ephemeral, a.variant = (
-        True,
-        True,
-        "standby",
-    )  # the device host; no app data until the claim names an app
+        # the plain UIKit profile: no Metal, no WebKit bridge, scale 3
+        a.target = "settings"
+    # the device host; no app data until the claim names an app
+    a.dev, a.ephemeral, a.variant = True, True, "standby"
 
 
 def _standby_decisions(
@@ -778,10 +775,9 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
 # device name (its trust roots, identifierForVendor seed and owner are fixed at boot), so it is never handed to another device
 # or another member. Each standby's supervisor stays its owner (lifecycle ruling): it expires it when idle or under memory
 # pressure; the pool manager only boots standbys through `up --standby` and stops them through the standby stop path.
-WARM_POOL_DEFAULT = (
-    0,
-    10.0,
-)  # standbys per host (B9 ruling: off unless /etc/frostline/warm-pool or FROSTLINE_WARM_POOL turns it on), idle minutes of an unclaimed pool standby
+# standbys per host and idle minutes of an unclaimed pool standby with no policy (root 12-13: on a personal box with
+# frostline_core.WARM_POOL_MIN_MEM_GB of memory only; frostline_core._pool_default)
+WARM_POOL_DEFAULT = (1, 10.0)
 WARM_POOL_CLAIM_MINUTES = 60  # the longest --minutes a claim serves: a pool standby boots for its idle time plus this
 STANDBY_COST_GB = 1.1  # lab 3 v197 MEASURED: one idle standby's PSS with its runner and supervisor (FROM-lab3-v197.md)
 POOL_PSI_REFILL = 1.0  # PSI memory "some avg10" (%) from which no refill starts
@@ -903,12 +899,8 @@ def warm_pool_config(fl: ModuleType) -> Record:
         raw, err = fl.warm_pool_file_read()
         if err:
             return dict(off, **{"from": src, "error": err + ": the pool is off"})
-        if raw is None:
-            return {
-                "size": WARM_POOL_DEFAULT[0],
-                "idle_min": WARM_POOL_DEFAULT[1],
-                "from": "default",
-            }
+        if raw is None:  # root 12-13: one standby where the box has the memory for it
+            return fl._pool_default(*WARM_POOL_DEFAULT)
     bits = raw.replace(",", " ").split()
     try:
         if not 1 <= len(bits) <= 2:
@@ -1286,21 +1278,18 @@ def _pool_psi_some10(fl: ModuleType) -> float | None:
 
 
 def _pool_cgroup_headroom_gb(fl: ModuleType) -> float | None:
-    """lab 3 v198 (REVIEW-1266 P2-10): memory.max - memory.current of this process's cgroup (v2) in GB, or None when unlimited"""
+    """lab 3 v198 (REVIEW-1266 P2-10): the least memory.max - memory.current (GB) of the cgroups above this process's own unit (a
+    member's slice), else None. Not the unit's own: a refill runs in the core's service (3 GiB; lab 10 12-13 refused every refill)."""
     try:
-        rel = next(
-            line.split("::", 1)[1]
-            for line in Path("/proc/self/cgroup").read_text().splitlines()
-            if line.startswith("0::")
-        )
-        base = Path("/sys/fs/cgroup") / rel.strip().lstrip("/")
-        limit = (base / "memory.max").read_text().strip()
-        if limit == "max":
-            return None
-        return (int(limit) - int((base / "memory.current").read_text())) / float(
-            1 << 30
-        )
-    except (OSError, ValueError, StopIteration):
+        (rel,) = re.findall(r"^0::(\S*)", Path("/proc/self/cgroup").read_text(), re.M)
+        up = Path(rel.strip("/")).parts[:-1]
+        room = [
+            (int(m) - int((b / "memory.current").read_text())) / float(1 << 30)
+            for b in (Path("/sys/fs/cgroup", *up[:n]) for n in range(1, len(up) + 1))
+            if (m := (b / "memory.max").read_text().strip()) != "max"
+        ]
+        return min(room, default=None)
+    except (OSError, ValueError):  # ValueError: no (or no one) cgroup v2 line
         return None
 
 
@@ -1565,19 +1554,16 @@ def _pool_refill_decision(
     if not fl._pool_staged_app(req.get("app") or ""):
         return "the request names no staged app copy of this host", req
     have = fl._pool_standbys()
-    if len(have) >= cfg["size"]:
-        return (
-            f"the pool is full ({len(have)} of {cfg['size']})",
-            req,
-        )  # lab 3 v198 (REVIEW-1266 P3): no device names
+    if len(have) >= cfg["size"]:  # lab 3 v198 (REVIEW-1266 P3): no device names
+        return f"the pool is full ({len(have)} of {cfg['size']})", req
     # lab 3 v198 (REVIEW-1266 P2-10): a pool standby still booting has not taken its memory yet: reserve its share too
     booting = sum(1 for _d, x in have if x.get("state") in STANDBY_BOOTING)
     ok, mem = fl._pool_memory(STANDBY_COST_GB * (1 + booting))
     if not ok:
         return mem["why"], req
-    b = fl.device_budget()
-    if len(fl._holders()) + 1 > b["max_devices"]:
-        return f"the box holds {b['max_devices']} devices", req
+    why = fl._pool_slot_why()  # root 12-13: the last device slot stays a real device's
+    if why:
+        return why, req
     if req.get("kit") != fl._warm_kit_id():
         return "the kit changed since the down", req
     return None, req
@@ -1617,7 +1603,7 @@ def _pool_evict_for_capacity(fl: ModuleType, why: str) -> int:
             os.replace(tmp, fl._pool_reclaim_path())
             asked = time.time()
         time.sleep(0.2)
-        if fl._capacity_why(fl.device_budget(), fl._holders()) is None:
+        if fl._room_why() is None:
             break
     return len(before - free())
 
