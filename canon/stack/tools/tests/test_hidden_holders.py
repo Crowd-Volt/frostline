@@ -92,6 +92,44 @@ class HiddenHolders(unittest.TestCase):
                 F.unit_pids("ios-linux-app-[xy].service", Path(t)), set()
             )  # a name, not a pattern
 
+    def test_bg_processes_finds_the_bare_recorded_unit_in_its_service_cgroup(
+        self,
+    ) -> None:
+        """4.38.38 canary check 4: the session records launch.py's bare --unit= name and systemd's cgroup is <unit>.service; the
+        warm job's mldr runs in that cgroup (not below the supervisor), so a solo up refused it as a leftover launch"""
+        with tempfile.TemporaryDirectory() as t:
+            uid = os.getuid()
+            manager = Path(t) / f"user.slice/user-{uid}.slice/user@{uid}.service"
+            unit = (
+                manager
+                / "app.slice"
+                / "ios-linux-app-h85-I-20261213T173147Z-abc123.service"
+            )
+            (unit / "payload").mkdir(parents=True)
+            (unit / "cgroup.procs").write_text("21\n")
+            (unit / "payload" / "cgroup.procs").write_text("22\n")
+            real = F.unit_pids
+            session = {
+                "state": "launching",
+                "supervisor_pid": 1,
+                "unit": "ios-linux-app-h85-I-20261213T173147Z-abc123",
+            }
+            for recorded in (session["unit"], session["unit"] + ".service"):
+                with (
+                    mock.patch.object(
+                        F.SS, "read", return_value=dict(session, unit=recorded)
+                    ),
+                    mock.patch.object(F, "supervisor_alive", return_value=True),
+                    mock.patch.object(F, "_descendants", return_value=[1]),
+                    mock.patch.object(
+                        F, "launch_unit", side_effect=lambda s: s["unit"]
+                    ),
+                    mock.patch.object(
+                        F, "unit_pids", side_effect=lambda u: real(u, Path(t))
+                    ),
+                ):
+                    self.assertEqual(F._bg_processes(), {1, 21, 22}, recorded)
+
 
 if __name__ == "__main__":
     unittest.main()

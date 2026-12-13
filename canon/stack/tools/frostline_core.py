@@ -2224,7 +2224,7 @@ def _bg_processes():
     out = set(_descendants(s.get('supervisor_pid')))
     if not (unit := launch_unit(s)):
         return out
-    return out | unit_pids(unit)
+    return out | unit_pids(unit if unit.endswith('.service') else unit + '.service')   # the record names the bare unit; its cgroup is <unit>.service (4.38.38 check 4)
 
 
 def unit_pids(unit, cgroup_root=Path('/sys/fs/cgroup')):
