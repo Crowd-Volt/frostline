@@ -252,8 +252,7 @@ class ViewSpillTeardown(ViewSpillBase):
 
     def test_an_unremovable_spill_is_said_in_the_record(self):
         view = self.ns['spill_view_lists'](self.view, self.dir)
-        self.ns['drop_view_spill'].__globals__['os'] = mock_os = type('O', (), {})()
-        mock_os.lstat = os.lstat
+        self.ns['drop_view_spill'].__globals__['os'] = mock_os = type('O', (), {'__getattr__': lambda _self, name: getattr(os, name)})()
         mock_os.unlink = lambda p: (_ for _ in ()).throw(PermissionError(13, 'denied'))
         try:
             self.assertIsNone(self.ns['drop_view_spill'](self.dir))
@@ -279,7 +278,7 @@ class ReadersOfTheSpill(unittest.TestCase):
         self.text = RUNNER.read_text()
 
     def test_one_reader_of_the_file(self):
-        self.assertEqual(self.text.count("Path(spilled['path']).read_bytes()"), 1)
+        self.assertEqual(self.text.count("guest_read(Path(spilled['path']).parent, spilled['path'], spilled['bytes'])"), 1)
         self.assertEqual(self.text.count('VIEW_SPILL_FILE'), 4, 'the constant, its writer, its remover and the kept-file check')
 
     def test_runner_end_always_drops_it(self):

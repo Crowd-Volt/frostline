@@ -10,6 +10,7 @@ RUNNER_PY = 'runtime/%s/run.py' % RUNNER_SRC_DIR   # the runner's source, relati
 
 # SEC-H2: run.py's anchored file helpers for the guest's write roots, for a test that lifts run.py functions by name (ast)
 GUEST_HELPERS = frozenset({'_GDIR', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write', 'guest_open', 'guest_read', 'guest_log',
+                           'guest_sha', 'guest_names', 'GUEST_NAMES_MAX', 'gl_shader_names', 'guest_lines', 'GUEST_LINES_BUDGET', 'GUEST_LINES_CHUNK', 'GUEST_LINE_CAP',
                            'guest_unlink', 'guest_rmtree', 'guest_rename', 'guest_mkdir', 'guest_symlink', 'guest_copytree', '_guest_copy_meta',
                            'guest_lstat', 'prefix_identity'})
 

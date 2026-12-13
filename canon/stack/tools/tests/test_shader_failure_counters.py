@@ -1,14 +1,22 @@
 """Run the actual result collector with isolated per-process snapshots and logs."""
 from pathlib import Path
+import ast
+import contextlib
+import errno
+import hashlib
 import json
 import os
 import re
+import secrets
+import stat
 import tempfile
 import textwrap
 import unittest
 from _names import RUNNER_PY
 
 SOURCE = Path(__file__).resolve().parents[4] / RUNNER_PY
+GUEST_READERS = {'_GDIR', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write', 'guest_open', 'guest_read', 'guest_names', 'guest_lines',
+                 'GUEST_LINES_BUDGET', 'GUEST_LINES_CHUNK', 'GUEST_LINE_CAP', 'GUEST_NAMES_MAX', 'gl_shader_names'}
 
 
 class ShaderCounters(unittest.TestCase):
@@ -17,12 +25,15 @@ class ShaderCounters(unittest.TestCase):
         start = source.index('        # L3-0357: count only')
         stop = source.index("    def save():", start)
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp); (root / 'frames').mkdir()
+            root = Path(temp) / 'p'; (root / 'frames').mkdir(parents=True)   # the prefix below its write root
             for pid, body in enumerate(snapshots):
                 (root / 'frames' / ('gl-shaders-%d.json' % pid)).write_text(body)
             (root / 'stderr.log').write_text(stderr)
             ctx = dict(Path=Path, prefix=root, prefix_fn=lambda: root, run=root, json=json, os=os, re=re, record={},   # r2: record_writer takes prefix_fn
-                       guest_root=lambda p: Path(p).parent, guest_write=lambda _a, path, data: Path(path).write_text(data))   # SEC-H2
+                       contextmanager=contextlib.contextmanager, errno=errno, hashlib=hashlib, secrets=secrets, stat=stat, _err={'pos': 0})
+            helpers = [n for n in ast.parse(source).body if getattr(n, 'name', None) in GUEST_READERS
+                       or any(getattr(t, 'id', None) in GUEST_READERS for t in getattr(n, 'targets', ()))]
+            exec(compile(ast.Module(body=helpers, type_ignores=[]), RUNNER_PY, 'exec'), ctx)   # SEC-H2: the real guest file helpers
             exec(textwrap.dedent(source[start:stop]), ctx)
             return ctx['record']
 

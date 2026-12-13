@@ -227,12 +227,23 @@ class ParkState(unittest.TestCase):
         self.assertEqual(res['status'], 'blocked')
         self.assertIn('digest', res['error'])
 
+    @staticmethod
+    def frozen_harness() -> "SimpleNamespace":
+        """a harness module whose Server starts as the frozen copy does (server.log opened by path), as guest_server_patch expects"""
+        class Server:
+            exec_dir = ''
+
+            def __enter__(self) -> "Server":
+                self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+                return self
+        return SimpleNamespace(Server=Server, SOCKET='var/run/darlingserver.sock', Refused=RuntimeError)
+
     def test_a_stay_latches_the_run_in_python(self):
         # #1212 review 2: a 'stay' (the worker failed) must not park the same, still eligible generation again
         from unittest import mock
         m = self.m
         S = {'record': {}, 'args': mock.Mock(), 'run': Path('/x'), 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [],
-             'h': mock.Mock()}   # the harness, its Server patched again on resume
+             'h': self.frozen_harness()}   # the harness, its Server patched again on resume
         seen = {}
         with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), \
                 mock.patch.object(m, '_generations', lambda S: seen.update(ready=m.runner_park_ready(S, {}))), \
@@ -446,6 +457,12 @@ class Server:
                 self.proc.wait(timeout=5)
             except Exception:
                 pass
+    def __enter__(self):   # the frozen harness's own start, which the runner replaces (guest_server_patch checks its shape)
+        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+        return self
+SOCKET = 'var/run/darlingserver.sock'
+class Refused(Exception):
+    pass
 def kill_session(pid):
     pass
 ''')

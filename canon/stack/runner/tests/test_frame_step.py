@@ -29,6 +29,15 @@ REPO = Path(__file__).resolve().parents[4]
 RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
 NS = {'fcntl': fcntl, 'shutil': shutil, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
       'threading': threading, 'ctypes': ctypes, 'platform': platform, 'resource': resource, 'stat': stat, 'hashlib': hashlib, 'io': io}
+import ast  # noqa: E402
+
+from _names import GUEST_HELPERS, guest_helper_ns  # noqa: E402
+
+NS.update({k: v for k, v in guest_helper_ns().items() if k not in NS})
+for node in ast.parse(RUN).body:   # the guest-file helpers the take lists and reads the frames folder with (guest_names, ...)
+    if (isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in GUEST_HELPERS) or (
+            isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in GUEST_HELPERS for t in node.targets)):
+        exec(compile(ast.Module([node], []), 'run.py', 'exec'), NS)
 for name in ('TimePage', 'FrameStep'):
     m = re.search(r'^class %s\b.*\n(?:(?:    .*|)\n)+' % name, RUN, re.M)
     assert m, 'run.py has no %s' % name

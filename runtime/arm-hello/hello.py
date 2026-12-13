@@ -573,7 +573,12 @@ class Server:
         self.argv = limits() + [build["artifacts"][SERVER]["path"], "--unprivileged-prefix", prefix]
 
     def __enter__(self):
-        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+        d = os.open(self.exec_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:   # a new file by the folder fd: a link or FIFO at the name, or a linked exec_dir, is refused, never written through
+            self.log = os.fdopen(os.open("server.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666,
+                                         dir_fd=d), "wb")
+        finally:
+            os.close(d)
         self.proc = subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT,
                                      start_new_session=True)
         deadline = time.monotonic() + 15

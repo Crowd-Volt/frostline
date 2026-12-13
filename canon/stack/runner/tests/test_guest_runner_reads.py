@@ -644,9 +644,8 @@ class ServerPatch(GuestTree):
                 self.exec_dir, self.prefix = exec_dir, prefix
                 self.argv = ["taskset", "-c", "0", "prlimit", "--", "darlingserver"]
 
-            def __enter__(
-                self,
-            ) -> "Server":  # the harness's own start: opens server.log by path
+            def __enter__(self) -> "Server":
+                # the harness's own start: open(os.path.join(self.exec_dir, "server.log"), "xb")
                 return self
 
         return SimpleNamespace(Server=Server, SOCKET="sock", Refused=RuntimeError)
