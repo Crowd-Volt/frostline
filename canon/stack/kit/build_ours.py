@@ -993,6 +993,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         if c == "toolchain":
             s.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+            s.add_argument(
+                "--keep",
+                action="store_true",
+                help="keep a toolchain that is still the lock's and unchanged (checked as build does); build it otherwise",
+            )
         if c == "build":
             s.add_argument(
                 "--sdk",
@@ -1011,7 +1016,13 @@ def main(argv: list[str] | None = None) -> int:
         w = work_dir(a.work)
         hold_work(w)
         if a.cmd == "toolchain":
-            toolchain(w, a.jobs)
+            try:
+                if not a.keep:
+                    raise Refused("rebuild asked")
+                checked_toolchain(w)
+                say(stage="toolchain", kept=str(w / "toolchain"))
+            except Refused:
+                toolchain(w, a.jobs)
         elif a.cmd == "fetch":
             fetch(w)
         else:

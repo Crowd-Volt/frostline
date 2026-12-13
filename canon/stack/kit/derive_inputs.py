@@ -4,7 +4,10 @@
   derive_inputs.py fetch  --cache DIR
   derive_inputs.py derive --runtime RUNTIMEROOT --out DIR --cache DIR [--sdk iPhoneSimulator.sdk --native-build DIR | --xct omit]
                           [--ours BUILT [--ours-not-release]]
-  derive_inputs.py spec   --kit IMPORT_ONLY_KIT --sealed SEALED_KIT --out canon/stack/derive-spec   (maintainers, per release)
+  derive_inputs.py spec   --kit IMPORT_ONLY_KIT --sealed SEALED_KIT --ours-build BUILT --out canon/stack/derive-spec
+                          (maintainers, per release; BUILT = the train's build_ours.py out folder)
+  derive_inputs.py repin  --ours-build BUILT [--spec canon/stack/derive-spec]
+                          (our dylibs' pins set to BUILT's, when a train stops because its sources build other bytes)
 
 The kit holds no Apple file. It holds layouts: for each input tree the path, mode, time and source of every entry
 (canon/stack/derive-spec, the kit's derive/ folder). In the committed spec every sha256 of a runtime file is a token
@@ -695,15 +698,19 @@ def build_xct(w: Writer, tools: dict[str, str]) -> None:
 
 
 def make_spec(
-    kit: Path, sealed: Path, out: Path, ours_table: dict, packages: dict
+    kit: Path, sealed: Path, out: Path, ours_table: dict, packages: dict, ours_build: Path
 ) -> dict:
     """The committed spec from a release: KIT its import-only kit (tokenised), SEALED the release's download kit (for the pins
     of the files that stay equal). Frostline's own files take their bytes from OURS_TABLE's sources, so a file of ours that
-    changed in the tree (the capabilities record) changes its rows here, and every receipt that lists it."""
+    changed in the tree (the capabilities record) changes its rows here, and every receipt that lists it. Each of our dylibs
+    is re-pinned to the release's bytes, and only when OURS_BUILD (build_ours.py's out folder, built from the release's
+    sources) built exactly those bytes: the pins follow the release, and a release whose dylibs its own sources do not
+    build is refused."""
     tokens = json.loads((kit / "derive/TOKENS.json").read_text())
     out.mkdir(parents=True, exist_ok=True)
     files, sealed_pins = {}, {}
-    ours_new = {rel: src for rel, src in ours_table.items()}
+    ours_new = {rel: dict(src) for rel, src in ours_table.items()}
+    built = read_built_for_spec(ours_build)
 
     def write(rel: str, data: bytes) -> None:
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -728,7 +735,18 @@ def make_spec(
         if (
             "spec" in src
         ):  # a Frostline binary the release carries (built from runtime/ sources; ours)
-            write(src["spec"], (sealed / "derive/additions/files" / rel).read_bytes())
+            data = regular_bytes(sealed / "derive/additions/files" / rel)
+            if rel.endswith(".dylib"):
+                name = rel.rsplit("/", 1)[1]
+                if name not in built:
+                    raise Refused(f"--ours-build {ours_build}: the build has no {name}")
+                if built[name] != sha_bytes(data):
+                    raise Refused(
+                        f"the release ships {name} as {sha_bytes(data)[:12]}, but its sources build {built[name][:12]} "
+                        f"(--ours-build {ours_build}): the pins follow only a release whose dylibs its own sources build"
+                    )
+                src["sha256"] = sha_bytes(data)
+            write(src["spec"], data)
     changed = patch_ours(out, files, ours_new)
     for kit_rel, rec in tokens["files"].items():
         rel = kit_rel.replace("derive/", "", 1).replace(
@@ -763,8 +781,32 @@ def make_spec(
     return spec
 
 
-def patch_ours(out: Path, files: dict, ours: dict) -> set[str]:
-    """Each receipt row of a Frostline file whose tree source changed: its new sha256 and size. Returns the spec files changed."""
+def read_built_for_spec(folder: Path) -> dict[str, str]:
+    """build_ours.py's out folder for the re-pin: each dylib's sha256, read from the file itself and equal to its record; a
+    stamped build is refused."""
+    try:
+        record = json.loads(regular_bytes(folder / "build-ours.json"))
+    except (Refused, ValueError) as e:
+        raise Refused(f"--ours-build {folder}: no readable build-ours.json ({e})") from None
+    if record.get("format") != OURS_BUILD_FORMAT or record.get("layer_stamp") is not False:
+        raise Refused(f"--ours-build {folder}: not an unstamped {OURS_BUILD_FORMAT} build")
+    out = {}
+    for name, rec in sorted(record.get("outputs", {}).items()):
+        data = regular_bytes(folder / name)
+        if sha_bytes(data) != rec.get("sha256") or LAYER_STAMP_MARK in data:
+            raise Refused(f"--ours-build {folder}: {name} is not the file build-ours.json records")
+        out[name] = sha_bytes(data)
+    return out
+
+
+def patch_ours(out: Path, files: dict, ours: dict, built: dict[str, bytes] | None = None) -> set[str]:
+    """Each receipt row of a Frostline file whose tree source changed, or that BUILT (by tree path) re-pins: its new sha256
+    and size. Returns the spec files changed."""
+    built = built or {}
+
+    def size(rel: str, src: dict) -> int:
+        return len(built[rel]) if rel in built else (REPO / src["tree"]).stat().st_size
+
     changed = set()
     for name in TREES:
         rp = out / name / "files/receipt.json"
@@ -773,12 +815,12 @@ def patch_ours(out: Path, files: dict, ours: dict) -> set[str]:
         receipt = json.loads(rp.read_text())
         hit = False
         for r in receipt.get("resources", []):
-            src = ours.get("resources/" + r["relative"])
-            if src and "tree" in src and r["sha256"] != src["sha256"]:
-                r["sha256"], r["size"] = (
-                    src["sha256"],
-                    (REPO / src["tree"]).stat().st_size,
-                )
+            rel = "resources/" + r["relative"]
+            src = ours.get(rel)
+            if src and ("tree" in src or rel in built) and r["sha256"] != src["sha256"]:
+                if rel in built and r.get("origin"):
+                    r["origin"] = r["origin"].replace(f"build {r['sha256'][:8]}", f"build {src['sha256'][:8]}")
+                r["sha256"], r["size"] = src["sha256"], size(rel, src)
                 if src.get("origin"):
                     r["origin"] = src["origin"]
                 hit = True
@@ -793,11 +835,47 @@ def patch_ours(out: Path, files: dict, ours: dict) -> set[str]:
                 "entries"
             ]:  # derive rewrites every Frostline row anyway; the spec carries no stale pin
                 src = ours.get(e["p"]) if e.get("src") == "kit" else None
-                if src and "tree" in src:
-                    e["h"], e["s"] = src["sha256"], (REPO / src["tree"]).stat().st_size
+                if src and ("tree" in src or e["p"] in built):
+                    e["h"], e["s"] = src["sha256"], size(e["p"], src)
             lp.write_bytes(compact(layout))
             files[f"{name}/layout.json"] = sha(lp)
     return changed
+
+
+def repin(spec_dir: Path, ours_build: Path) -> list[str]:
+    """Set the pins of our dylibs to OURS_BUILD's (build_ours.py's out folder, unstamped): the bytes in SPEC_DIR/ours, the
+    spec's `ours` pins, and every receipt and layout row that lists them. The files the spec seals from the release that
+    this changes are no longer sealed (changed_from_release names them). Returns the dylibs whose pins changed."""
+    spec = read_spec(spec_dir)
+    built_sha = read_built_for_spec(ours_build)
+    dylibs = {rel: src for rel, src in spec["ours"].items() if rel.endswith(".dylib")}
+    names = {rel.rsplit("/", 1)[1]: rel for rel in dylibs}
+    if set(names) != set(built_sha):
+        raise Refused(
+            f"--ours-build {ours_build}: built {', '.join(sorted(built_sha)) or 'nothing'}; the spec pins "
+            f"{', '.join(sorted(names))}"
+        )
+    built: dict[str, bytes] = {}
+    for name, rel in sorted(names.items()):
+        if "spec" not in dylibs[rel]:
+            raise Refused(f"the spec's {rel} has no `spec` source to re-pin")
+        data = regular_bytes(ours_build / name)
+        if sha_bytes(data) != built_sha[name]:
+            raise Refused(f"--ours-build {ours_build}: {name} changed while it was read")
+        if built_sha[name] != dylibs[rel]["sha256"]:
+            built[rel] = data
+    for rel, data in built.items():
+        src = spec["ours"][rel]
+        (spec_dir / src["spec"]).write_bytes(data)
+        spec["files"][src["spec"]] = src["sha256"] = sha_bytes(data)
+    changed = patch_ours(spec_dir, spec["files"], spec["ours"], built)
+    for rel in changed:
+        spec["sealed"].pop("derive/" + rel, None)
+    spec["changed_from_release"] = sorted(set(spec["changed_from_release"]) | changed)
+    (spec_dir / "spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
+    out = sorted(rel.rsplit("/", 1)[1] for rel in built)
+    say(stage="repin", spec=str(spec_dir), repinned=out)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------- main
@@ -872,7 +950,17 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="the release's sealed (download) kit, unpacked",
     )
+    s.add_argument(
+        "--ours-build",
+        type=Path,
+        required=True,
+        help="build_ours.py's out folder from the release's sources (the train keeps it): our dylibs are re-pinned only "
+        "when the release ships exactly what it built",
+    )
     s.add_argument("--out", type=Path, default=SPEC)
+    r = sub.add_parser("repin", help="set our dylibs' pins in the spec to an unstamped build_ours.py build's")
+    r.add_argument("--ours-build", type=Path, required=True, help="build_ours.py's out folder (built without --layer-stamp)")
+    r.add_argument("--spec", type=Path, default=SPEC)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "fetch":
@@ -882,9 +970,11 @@ def main(argv: list[str] | None = None) -> int:
                 a.runtime, a.out, a.cache, a.sdk, a.native_build, a.xct, a.jobs,
                 ours=a.ours, ours_not_release=a.ours_not_release,
             )
+        elif a.cmd == "repin":
+            repin(a.spec, a.ours_build)
         else:
             old = json.loads((a.out / "spec.json").read_text())
-            make_spec(a.kit, a.sealed, a.out, old["ours"], old["packages"])
+            make_spec(a.kit, a.sealed, a.out, old["ours"], old["packages"], a.ours_build)
     except Refused as e:
         print(f"derive_inputs: refused: {e}", file=sys.stderr)
         return 2
