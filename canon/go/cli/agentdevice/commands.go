@@ -268,7 +268,8 @@ type statusReply struct {
 		Display  string `json:"display"`
 		BundleID string `json:"bundle_id"`
 	} `json:"app"`
-	State string `json:"state"`
+	State   string `json:"state"`
+	Standby bool   `json:"standby"` // an unclaimed warm-pool standby: a copy kept for the next up, not the caller's app yet
 }
 
 func (a *Adapter) status(ctx context.Context) (statusReply, error) {
@@ -283,11 +284,14 @@ func (a *Adapter) status(ctx context.Context) (statusReply, error) {
 
 // running reports whether the device is up with bundleID as its app.
 func (st *statusReply) running(bundleID string) bool {
-	return st.App != nil && st.App.BundleID == bundleID && st.State != "" && st.State != "none"
+	return st.App != nil && st.App.BundleID == bundleID && st.up()
 }
 
-// up reports whether the device is up with an app (a device that is not up answers state "none" and no app).
-func (st *statusReply) up() bool { return st.App != nil && st.State != "" && st.State != "none" }
+// up reports whether the device is up with an app (a device that is not up answers state "none" and no app). An unclaimed
+// standby is not: its app is not the caller's until an up claims it.
+func (st *statusReply) up() bool {
+	return st.App != nil && st.State != "" && st.State != "none" && !st.Standby
+}
 
 func (st *statusReply) viewport() [2]float64 {
 	switch {

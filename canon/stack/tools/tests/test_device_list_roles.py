@@ -40,6 +40,19 @@ class DeviceListRoles(unittest.TestCase):
             ],
         )
 
+    def test_status_keeps_the_standby_mark(self) -> None:
+        reply = {
+            "ok": True,
+            "state": "booting",
+            "device": "a",
+            "standby": True,
+            "supervisor_alive": True,
+        }
+        self.assertIs(RUN.device_reply("inspect", reply).get("standby"), True)
+        self.assertNotIn(
+            "standby", RUN.device_reply("inspect", {"ok": True, "state": "ready"})
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

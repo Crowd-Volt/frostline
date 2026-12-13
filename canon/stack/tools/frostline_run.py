@@ -434,7 +434,7 @@ DEVICE_REPLY_FIELDS = {
     'relaunch': ('generation', 'relaunch_s', 'home_by', 'restarted', 'session'),
     'device_rotate': ('device', 'interface', 'interface_before', 'followed'),
     'device_appearance': ('appearance', 'applied_scenes', 'settled'),
-    'inspect': ('session', 'state', 'device', 'ready_by', 'remaining_s', 'app_alive', 'supervisor_alive', 'profile'),
+    'inspect': ('session', 'state', 'device', 'ready_by', 'remaining_s', 'app_alive', 'supervisor_alive', 'profile', 'standby'),
 }
 DEVICE_OPS = frozenset(DEVICE_REPLY_FIELDS) | {'device_list'}
 PRIVATE_FAILURE_OPS = DEVICE_OPS | {'device_open_url', 'net_probe'}

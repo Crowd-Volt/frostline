@@ -350,6 +350,31 @@ func TestDevicesBootedFollowsTheCore(t *testing.T) {
 	}
 }
 
+// A refill standby booting on the device is not the caller's device: devices and capabilities say not booted, and open of its app
+// calls up (which claims it) rather than taking it as running.
+func TestAnUnclaimedStandbyIsNotBooted(t *testing.T) {
+	r := newRig(t, nil)
+	r.core.mu.Lock()
+	r.core.app, r.core.standby = "com.example.hello", true
+	r.core.mu.Unlock()
+	if a := r.command(t, "devices", nil, nil); a.Result == nil || at(a.Result.Data["devices"], 0, "booted") != false {
+		t.Fatalf("devices on a standby: %+v %+v", a.Result, a.Error)
+	}
+	if a := r.command(t, "capabilities", nil, nil); a.Result == nil || at(a.Result.Data, "device", "booted") != false {
+		t.Fatalf("capabilities on a standby: %+v %+v", a.Result, a.Error)
+	}
+	before := len(r.core.Calls())
+	if a := r.command(t, "open", []string{"Hello"}, nil); a.Error != nil {
+		t.Fatalf("open on a standby: %+v", a.Error)
+	}
+	if calls := r.core.Calls()[before:]; !slices.Contains(calls, `up {"target":"com.example.hello"}`) {
+		t.Fatalf("open on a standby did not call up: %v", calls)
+	}
+	if a := r.command(t, "devices", nil, nil); at(a.Result.Data["devices"], 0, "booted") != true {
+		t.Fatalf("devices after the claim: %+v %+v", a.Result, a.Error)
+	}
+}
+
 func TestRefsInBothSpellingsReachTheCoreAsItsOwn(t *testing.T) {
 	r := newRig(t, nil)
 	if a := r.command(t, "press", []string{"@e2"}, nil); a.Error == nil || a.Error.Data.Details["reason"] != "ref_frame_missing" {

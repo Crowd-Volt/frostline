@@ -31,16 +31,17 @@ var fakePNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAA
 // Continue tap leads to; and a sign-in screen the welcome screen's Back leads to, whose e3 is a secure field where the home
 // screen's e3 is plain.
 type fakeCore struct {
-	fatal  error
-	app    string // the bundle id up on the device; empty: not up
-	refuse string // a verb the core fails
-	once   string // a verb the core fails once (failOnce)
-	calls  []string
-	stdins []string // each call's stdin, in call order ("" when it had none)
-	gen    uint64
-	mu     sync.Mutex
-	shown  int
-	reruns int // relaunch calls
+	fatal   error
+	app     string // the bundle id up on the device; empty: not up
+	refuse  string // a verb the core fails
+	once    string // a verb the core fails once (failOnce)
+	calls   []string
+	stdins  []string // each call's stdin, in call order ("" when it had none)
+	gen     uint64
+	mu      sync.Mutex
+	shown   int
+	reruns  int  // relaunch calls
+	standby bool // app is an unclaimed warm-pool standby: status marks it, and the next up claims it
 }
 
 // fakeCatalog is the core's verb catalog, which the fake core decodes every call with.
@@ -151,14 +152,26 @@ func (f *fakeCore) Call(_ context.Context, verb string, args json.RawMessage, st
 			return reply(status.NoSession(nil, 0)), nil
 		}
 		app, _ := json.Marshal(status.App{Display: quoted("Hello"), BundleID: quoted(f.app)})
-		return reply(status.Result{OK: true, State: "ready", Device: "d1", App: app,
+		res := status.Result{OK: true, State: "ready", Device: "d1", App: app,
 			DeviceType: &status.DeviceType{Name: "iPhone 15", Points: status.Points{393, 852}},
-			Screen:     &status.Screen{Points: status.Points{393, 852}}}), nil
+			Screen:     &status.Screen{Points: status.Points{393, 852}}}
+		if f.standby { // as the core marks an unclaimed standby (lifecycleverbs.statusReply)
+			return reply(struct {
+				status.Result
+				Standby bool `json:"standby"`
+			}{res, true}), nil
+		}
+		return reply(res), nil
 	case "app list":
 		id1, id2 := "com.example.hello", "com.example.settings"
 		return reply(map[string]any{"ok": true, "dir": "/apps", "apps": []lifecycle.App{{Name: "hello", Display: "Hello", BundleID: &id1},
 			{Name: "settings", Display: "Settings", BundleID: &id2}}}), nil
 	case "up":
+		if f.standby { // up claims the standby
+			f.standby = false
+			f.app, _ = a["target"].(string)
+			return reply(map[string]any{"ok": true}), nil
+		}
 		if f.app != "" {
 			return refusedReply("busy", f.app+" is already running on device d1"), nil
 		}

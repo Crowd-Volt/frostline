@@ -24,6 +24,7 @@ type Status struct{ Reads }
 type statusReply struct {
 	Command string `json:"cmd"`
 	status.Result
+	Standby bool `json:"standby,omitempty"` // an unclaimed warm-pool standby (unclaimedStandby): not the caller's device yet
 }
 
 // Native is status, ready to register: it changes nothing, and the pipeline reads the device's session record for it.
@@ -61,6 +62,10 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 			Liveness: h.StatusHost.Liveness(parsed.PID, parsed.Ino), Limits: h.runLimits(ctx, parsed)})
 	}
 	reply := statusReply{Result: result, Command: "status"}
+	if read.Found && result.Alive != nil {
+		var doc map[string]any
+		reply.Standby = json.Unmarshal(sess.Raw, &doc) == nil && unclaimedStandby(doc, *result.Alive)
+	}
 	body, err := json.Marshal(reply)
 	if err != nil {
 		return statusFailure(wire.CodeDeviceFailure, "could not encode status"), nil //nolint:nilerr // the failure is the reply

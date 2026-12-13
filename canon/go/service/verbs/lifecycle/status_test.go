@@ -305,6 +305,52 @@ func TestStatusSaysADeviceEndedOutOfMemory(t *testing.T) {
 	}
 }
 
+// An unclaimed warm-pool standby answers status marked standby, by the device list's rule: a claimed one, a dead one and an ended
+// one are not marked.
+func TestStatusMarksAnUnclaimedStandby(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		standby map[string]any
+		name    string
+		state   string
+		live    bool
+		want    bool
+	}{
+		{name: "booting, unclaimed", state: "booting", live: true, standby: map[string]any{"pool": "refill", "claimed_at": 0.0}, want: true},
+		{name: "ready, no claimed_at yet", state: "ready", live: true, standby: map[string]any{"pool": "refill"}, want: true},
+		{name: "claimed", state: "ready", live: true, standby: map[string]any{"pool": "refill", "claimed_at": 150.0}},
+		{name: "dead supervisor", state: "booting", standby: map[string]any{"pool": "refill"}},
+		{name: "ended", state: "ended", live: true, standby: map[string]any{"pool": "refill"}},
+		{name: "not a standby", state: "ready", live: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": tc.state, "supervisor_pid": 7,
+				"t_up": 100.0, "boot_id": "b", "app": map[string]any{"app_name": "Hello.app", "bundle_id": "com.example.hello"}}
+			if tc.standby != nil {
+				doc["standby"] = tc.standby
+			}
+			host := fakeHost{
+				session:  func(context.Context, string) (ports.StatusSession, error) { return statusSession(t, doc), nil },
+				liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: tc.live} },
+			}
+			h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
+			c := statusCall(t, "alice", "alice")
+			var out statusOut
+			c.Stdout = &out
+			if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+				t.Fatalf("%v %+v", err, o)
+			}
+			var res map[string]any
+			if err := json.Unmarshal([]byte(out.String()), &res); err != nil {
+				t.Fatal(err)
+			}
+			if v, ok := res["standby"]; tc.want && v != true || !tc.want && ok {
+				t.Fatalf("standby %v (present %v), want %v: %s", v, ok, tc.want, out.String())
+			}
+		})
+	}
+}
+
 // Human output is frostline_human.render's lines on stdout; a human refusal is frostline_human.failure's on stderr; a typed reply
 // carries the answer and writes nothing.
 func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {

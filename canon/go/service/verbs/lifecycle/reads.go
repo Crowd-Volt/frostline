@@ -169,6 +169,18 @@ func (s *stored) device() string {
 
 func terminal(state string) bool { return state == "ended" || state == "failed" }
 
+// unclaimedStandby is whether a session record is a warm-pool standby no `up` has claimed yet (claimed_at stays 0 until one does,
+// lifecycle.DownSessionOf) whose supervisor runs and whose state is not terminal. The device list marks its row and status its
+// answer with it, in every live state (booting too), so no caller takes a standby for its own device.
+func unclaimedStandby(doc map[string]any, alive bool) bool {
+	sb, _ := doc["standby"].(map[string]any)
+	if len(sb) == 0 || !alive || terminal(str(doc, "state")) {
+		return false
+	}
+	at, _ := sb["claimed_at"].(float64)
+	return at == 0
+}
+
 // psFailure answers as frostline_core's Fail(error, message, phase=, next=) does for `_ps`: the JSON refusal on stdout (the human line on
 // stderr), the exit code of its class, and the same refusal as the wire error's data.
 func psFailure(c *service.Request, class service.Class, message, next string) service.Reply {

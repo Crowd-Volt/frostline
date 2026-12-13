@@ -214,10 +214,8 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	}
 	// an unclaimed warm-pool standby is marked in every live state: booting and launching say nothing else of it, and a caller
 	// that leaves standbys out of its count of devices up (an idle wait) must know it before its state reads standby
-	if sb, _ := s.doc["standby"].(map[string]any); len(sb) > 0 && s.alive && !terminal(state) {
-		if at, _ := sb["claimed_at"].(float64); at == 0 { // lifecycle.DownSessionOf: 0 while the standby is unclaimed
-			row["standby"] = true
-		}
+	if unclaimedStandby(s.doc, s.alive) { // status marks the same session by the same rule (reads.go)
+		row["standby"] = true
 	}
 	if h.Usage != nil {
 		up, _ := s.doc["t_up"].(float64)
