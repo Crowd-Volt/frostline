@@ -368,8 +368,23 @@ def extractor_account() -> pwd.struct_passwd:
     return pw
 
 
+def plain_name(rel: str) -> bool:
+    """True for a relative name whose parts are all real names: no leading /, no empty, . or .. part (they would not be
+    compared the same way by the path functions and by the file system)."""
+    return not rel.startswith('/') and all(part not in ('', '.', '..') for part in rel.split('/'))
+
+
+def check_dmg_size(dmg: Path, row: dict) -> None:
+    """A .dmg the caller names must be the size the kit pins, before any program reads it (a row without a size: no check)."""
+    pinned = row.get('dmg_bytes')
+    if pinned is not None and dmg.stat().st_size != pinned:
+        raise SetupError(f'DMG size {dmg.stat().st_size:d} differs from pinned {pinned:d}')
+
+
 def inside(base: Path | str, rel: str) -> Path:
     """BASE/REL, refused when a link on the way leads anywhere else: the names below BASE came out of an archive."""
+    if rel and not plain_name(rel):
+        raise SetupError(f'{rel} is not a plain name below {base}')
     path = Path(base) / rel
     if os.path.realpath(path) != os.path.normpath(os.path.join(os.path.realpath(base), rel)):
         raise SetupError(f'{rel or "."} leads through a link out of its place in {base}')
@@ -552,7 +567,7 @@ def extract_root(sevenz, dmg, volume_dir, prefix, logpath, apart: Path | None = 
         # following any link on the way (inside). The fingerprint then checks every link's text.
         made = 0
         for path, target in refused:
-            if not target or not (path == prefix or path.startswith(prefix + '/')):
+            if not target or not (path == prefix or path.startswith(prefix + '/')) or not plain_name(path):
                 continue
             at = inside(volume_dir, posixpath.dirname(path)) / posixpath.basename(path)
             if not os.path.lexists(at):
@@ -999,6 +1014,7 @@ def run_setup(a):
                 t = time.monotonic()
                 try:
                     if src.suffix == '.dmg':   # the kit's own 7-Zip: an import asks the network for nothing
+                        check_dmg_size(src, row)
                         sevenz = pinned_tool('7zip', load_tools_table()['tools']['7zip'], cache, a.tools_dir)
                         vol, meta = extract_root(sevenz, src, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log', cache)
                         os.rename(vol, staging / 'RuntimeRoot')

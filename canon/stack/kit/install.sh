@@ -361,8 +361,8 @@ if [ "$MODE" = uninstall ]; then
 fi
 # run from the installed kit (PREFIX/install/install.sh), to add to it or to resume: that kit
 if [ -z "$KIT" ] && [ "$(realpath -q -- "$(dirname "$0")")" = "$(realpath -q -- "$PREFIX/install")" ]; then KIT=$(realpath -- "$PREFIX"); fi
-if [ -z "$KIT" ]; then   # the newest kit next to this script, then in the current directory
-  KIT=$(ls -t -- "$(dirname "$0")"/frostline-kit-*.tar{,.zst} ./frostline-kit-*.tar{,.zst} 2>/dev/null | head -1 || true)
+if [ -z "$KIT" ]; then   # the newest kit next to this script (any other: --kit)
+  KIT=$(ls -t -- "$(dirname "$0")"/frostline-kit-*.tar{,.zst} 2>/dev/null | head -1 || true)
 fi
 
 # ---- output: one line per step; details in the log ----------------------------------------------------------------
@@ -1049,14 +1049,14 @@ else ok "not a Frostline lab"; fi
 KIT_SHA=""; KIT_VER=""; KIT_DIR=0
 # REVIEW-1430 r2: the one kit name (KIT-FILES.json on stdin): "canon X.Y.Z" from the release, else the format version. Every kit
 # id (kit_id below) comes from it: the kit being installed, an unpacked --kit DIR and an adopted unversioned kit alike.
-kit_name(){ python3 -c 'import json,re,sys;d=json.load(sys.stdin);m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(d.get("release") or ""));print("canon "+m.group(1) if m else d.get("version",""))'; }
+kit_name(){ python3 -I -c 'import json,re,sys;d=json.load(sys.stdin);m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(d.get("release") or ""));print("canon "+m.group(1) if m else d.get("version",""))'; }
 if [ -n "$KIT" ] && [ -d "$KIT" ]; then
   # REVIEW-1430 F4: an already unpacked kit in PREFIX-kits (frostline update --rollback re-activates the previous one): a
   # checked kit directory there whose own content hash names it; nothing is unpacked, the rest of the install runs as usual.
   kd=$(realpath -e -- "$KIT" 2>/dev/null || true); kst=$(stat -c '%u %a' -- "$kd" 2>/dev/null || true)
   if [ -n "$kd" ] && [ -n "$kst" ] && [ "$(dirname -- "$kd")" = "${PREFIX}-kits" ] && [ ! -L "$KIT" ] && \
      [ "${kst%% *}" = "$ROOT_UID" ] && [ $(( 8#${kst#* } & 8#022 )) -eq 0 ] && [ -f "$kd/stack/KIT-FILES.json" ]; then
-    KIT_SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$kd/stack/KIT-FILES.json")
+    KIT_SHA=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$kd/stack/KIT-FILES.json")
     KIT_VER=$(kit_name < "$kd/stack/KIT-FILES.json")
     KIT="$kd"; KIT_DIR=1
     [ ! -f "$kd/derive/TOKENS.json" ] || KIT_ROUTE=import-only
@@ -1079,7 +1079,7 @@ elif [ -n "$KIT" ]; then
     else grep -q '^\./stack/setup/manifests/' <<< "$members" || missing_k+=("./stack/setup/manifests/*"); fi
     grep -q '^\./stack/runtimes/ios-.*\.json$' <<< "$members" || missing_k+=("./stack/runtimes/ios-*.json")   # #1255 review R3
     if [ ${#missing_k[@]} -eq 0 ]; then
-      KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
+      KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
       KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | kit_name)
       ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), $KIT_VER, content ${KIT_SHA:0:12})"
     else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
@@ -1092,10 +1092,10 @@ kit_id(){ printf '%s-%s' "${1:-kit}" "${2:0:12}" | tr -c 'A-Za-z0-9._-' '-'; }
 KIT_ID=$(kit_id "$KIT_VER" "$KIT_SHA")
 if [ "$KIT_DIR" = 1 ] && [ "$(basename -- "$KIT")" != "$KIT_ID" ]; then bad "kit" "$KIT is not named for its content ($KIT_ID)"; fi
 if [ -e "$PREFIX" ]; then
-  cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+  cur=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
   if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
   elif [ -n "$cur" ] && [ -n "$KIT_SHA" ] && [ -x "$PREFIX/bin/frostline" ]; then   # canon4.23: upgrade in place
-    UPGRADE=1; curver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or d.get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)   # canon4.37.6 (DOGFOOD-2 N4): the release (canon4.37.5), not the kit format number (4.12.0)
+    UPGRADE=1; curver=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or d.get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)   # canon4.37.6 (DOGFOOD-2 N4): the release (canon4.37.5), not the kit format number (4.12.0)
     ok "prefix" "$PREFIX holds Frostline ${curver:-${cur:0:12}}: upgrading beside it (runtime, apps and state kept)"
   else bad "prefix" "$PREFIX holds another install (remove it, or pass --prefix DIR)"; fi
   if [ "$UPGRADE" = 1 ] && [ ! -L "$PREFIX" ]; then   # an unversioned kit (a plain directory): adopted into KITS once
@@ -1128,7 +1128,7 @@ kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
 # lab 3 v161 (MEASURED on Ubuntu 24.04 6.8.0-1073-azure): without the PROCMAP_QUERY ioctl (Linux 6.11+) no app ever draws:
 # mldr's VM guard and the TPIDRRO emulation fail closed. Ask the running kernel (a backport passes); frostline_hostcheck.py
 # procmap_query_check is the same probe for `frostline doctor`.
-pq=$(python3 -c 'import errno,fcntl,os,struct
+pq=$(python3 -I -c 'import errno,fcntl,os,struct
 try:
     fd=os.open("/proc/self/maps",os.O_RDONLY)
     fcntl.ioctl(fd,0xC0686611,bytearray(struct.pack("<QQQ",104,0x10,0)+bytes(80)),True); print("ok")
@@ -1141,7 +1141,7 @@ case "$pq" in
 esac
 # The headless listener knows its caller by PIDFD_GET_INFO (Linux 6.13; frostline_hostcheck.py pidfd_info_check is the same
 # probe for `frostline doctor`). Without it headless XCTest and `device spawn` refuse; nothing else needs it, so it only warns.
-pi=$(python3 -c 'import errno,fcntl,os,struct
+pi=$(python3 -I -c 'import errno,fcntl,os,struct
 try:
     fd=os.pidfd_open(os.getpid())
     fcntl.ioctl(fd,0xC040FF0B,bytearray(struct.pack("=QQ12I",6,0,*[0]*12)),True); print("ok")
@@ -1277,7 +1277,7 @@ if [ -n "$XCTEST" ]; then
   else bad "xctest platform" "$XCTEST does not exist: pass the iPhoneSimulator.platform/Developer folder of your Xcode"; fi
   # adding it changes what the account's namespace mounts, so the namespace is made again: a device up in the old one could
   # not be cleaned up from the new one (MEASURED: its `down` answered cleanup-failed)
-  live=$(as_account "$WRAP" ps --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("live",0))' 2>/dev/null) || live=0
+  live=$(as_account "$WRAP" ps --json 2>/dev/null | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("live",0))' 2>/dev/null) || live=0
   [ "${live:-0}" = 0 ] || bad "devices up" "$live up: end them first (frostline down --all --wait)"
 fi
 if runtime_here "$STATE"; then
@@ -1311,7 +1311,7 @@ if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/e
 PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils python3-pil python3-numpy)
 OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the install (below)
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
-pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
+pyv=$(python3 -I -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -I -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
 mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
 [ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline autopsy; frostline up --sigtrace)"
 
@@ -2350,7 +2350,7 @@ if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
 fi
 [ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1
 ELAPSED=$(( $(date +%s) - T0 ))
-newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+newver=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
 [ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user service (systemctl --user status frostline-core).${N}"
