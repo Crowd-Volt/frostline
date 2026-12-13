@@ -5080,7 +5080,10 @@ def _control_receipt(path, limit):
         raise OSError('device reply missing, refused or empty')
     if len(data) > limit:
         raise ValueError('device reply exceeded the read limit')
-    parsed = json.loads(data)
+    try:
+        parsed = json.loads(data)
+    except RecursionError:   # '[' * 200000 is under the cap and breaks the decoder's stack
+        raise ValueError('device reply nests too deep') from None
     if not isinstance(parsed, dict):
         raise ValueError('device reply is not a JSON object')
     return parsed
@@ -8572,7 +8575,7 @@ def hosted_cmd(s, pid, verb, argument='', timeout=HOSTED_TREE_TIMEOUT_S, *, dead
         until = min(until, deadline)
     while clock() < until:
         try:
-            return json.loads(result.read_text())
+            return _control_receipt(result, 4 << 20)   # the hosted process's reply: no link, no FIFO, bounded
         except (OSError, ValueError):
             time.sleep(min(0.01, max(0, until - clock())))
     # left in place: the process claims its commands strictly in order, so removing an unclaimed one would stall its channel
@@ -8590,6 +8593,7 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
     and DisplayHost's hit test routes a tap at them to that process (C69). FROSTLINE_HOSTED_TREE=0 = off."""
     if os.environ.get('FROSTLINE_HOSTED_TREE', '1') == '0':
         return []
+    import frostline_runs as FRU
     jobs = []
     for rd in sorted(frames(s).glob('frostline-hosted-*.ready')):
         try:
@@ -8601,10 +8605,9 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
             continue
         except PermissionError:
             pass
-        try:
-            proc = Path(rd.read_text(errors='replace').strip()).name or 'pid-%d' % pid
-        except OSError:
+        if not (raw := FRU.read_guest_file(rd, 4096)):   # its text is the process's path; refused or empty: skipped
             continue
+        proc = Path(raw.decode('utf-8', 'replace').strip()).name or 'pid-%d' % pid
         jobs.append((pid, proc))
     # lab 2 C99: every hosted process is asked at once (the read costs the slowest one, not the sum of all)
     arg = ('all' if all_nodes else '') + extra

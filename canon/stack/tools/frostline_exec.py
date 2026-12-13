@@ -385,12 +385,36 @@ def _symlink(prefix: Path | str, target: str, path: Path | str) -> None:
         os.symlink(target, name, dir_fd=d)
 
 
-def _lock_open(prefix: Path | str, path: Path | str) -> int:
-    """a lock file under the prefix's .frostline-exec, made when missing (the folder too)"""
+def _lock_open(prefix: Path | str, path: Path | str, op: int = 0) -> int:
+    """a lock file under the prefix's .frostline-exec, made when missing (the folder too), held with OP when given; a link,
+    FIFO or folder the device left at the name is refused"""
     with _in(prefix, Path(path).parent) as (d, name), contextlib.suppress(FileExistsError):
         os.mkdir(name, 0o700, dir_fd=d)
     with _in(prefix, path) as (d, name):
-        return os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=d)
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=d)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file', str(path))
+        if op:
+            _flock(fd, op, path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+LOCK_WAIT_S = 10.0   # every hold is a few file operations under the maps mutex
+
+
+def _flock(fd: int, op: int, path: Path | str) -> None:
+    """flock FD with OP, waiting at most LOCK_WAIT_S: the device can name a lock file below its prefix and hold it for good"""
+    until = time.monotonic() + LOCK_WAIT_S
+    while True:
+        with contextlib.suppress(BlockingIOError):
+            return fcntl.flock(fd, op | fcntl.LOCK_NB)
+        if time.monotonic() >= until:
+            raise ExecError(EXIT_EXEC, '%s: held for %g s by another exec or the device; try again' % (path, LOCK_WAIT_S))
+        time.sleep(0.02)
 
 
 def _read_made(prefix: Path | str, record: Path) -> list[str] | None:
@@ -477,9 +501,7 @@ class Maps:
         return swept
 
     def _mutex(self):
-        fd = _lock_open(self.prefix, self.lockdir / 'maps.lock')
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return fd
+        return _lock_open(self.prefix, self.lockdir / 'maps.lock', fcntl.LOCK_EX)
 
     def __enter__(self):
         return _enter_all(self, '--map', self._enter) if self.items else self
@@ -496,7 +518,7 @@ class Maps:
                         _symlink(self.prefix, target, link)
                     elif not _islink(self.prefix, link) or _readlink(self.prefix, link) != target:
                         raise ExecError(EXIT_EXEC, 'the device already has %s' % guest)
-                    fcntl.flock(lk, fcntl.LOCK_SH)
+                    _flock(lk, fcntl.LOCK_SH, self.lockdir / (guest[1:] + '.lock'))
                 except BaseException:
                     os.close(lk)
                     raise
@@ -568,9 +590,7 @@ class SamePaths:
         self.lockdir = self.prefix / '.frostline-exec'
 
     def _mutex(self):
-        fd = _lock_open(self.prefix, self.lockdir / 'maps.lock')
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return fd
+        return _lock_open(self.prefix, self.lockdir / 'maps.lock', fcntl.LOCK_EX)
 
     @staticmethod
     def _key(guest):
@@ -629,7 +649,7 @@ class SamePaths:
             _symlink(self.prefix, target, link)
             OA.write_beneath(self.prefix.parent, record,
                              json.dumps(list(dict.fromkeys([str(x) for x in made] + (before or [])))).encode())
-        fcntl.flock(lk, fcntl.LOCK_SH)
+        _flock(lk, fcntl.LOCK_SH, self.lockdir / (key + '.lock'))
 
     def __exit__(self, *exc):
         if not self.held:

@@ -14,6 +14,7 @@ import json
 import os
 import re
 from pathlib import Path
+import stat
 import struct
 import sys
 
@@ -140,6 +141,27 @@ def sweep_bootstrap_dirs(root, grace_s=60, now=None):
     return gone
 
 
+LOG_MAX = 16 << 20   # the generation's stderr from its start: DisplayHost logs the retained line before any guest runs
+
+
+def guest_bytes(path: str | Path, limit: int, start: int = 0) -> bytes:
+    """at most LIMIT bytes from START of a file the device can replace, opened as the tools' guest-file reader opens one (the
+    runner cannot import them): no link, a FIFO never blocks, a regular file of ours with one link, never past its size at
+    open; b'' otherwise. Through a swapped folder above it comes only a PID or descriptor number, which the kernel checks."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return b''
+    try:
+        st = os.fstat(fd)
+        ok = stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+        return os.pread(fd, max(0, min(limit, st.st_size - start)), start) if ok else b''
+    except OSError:
+        return b''
+    finally:
+        os.close(fd)
+
+
 def display_policy_held(log, offset, leader, depth=1):
     """lab 3 v161 (#1023 review A): for a launch marked guest_child_policy required, the generation's serving DisplayHost
     logged that it kept the nested ruleset (a `retained fd=N` line in the log since OFFSET) and that same image holds a
@@ -150,17 +172,7 @@ def display_policy_held(log, offset, leader, depth=1):
     bootstrap), 2 one level deeper (an own-ancestor GDB as leader). Guests run below the serving image, never at its
     level, so a guest that creates and holds its own ruleset cannot satisfy the check, and the log line (device-writable)
     must name the descriptor the serving image really holds."""
-    fds = set()
-    try:
-        with open(log, 'rb') as f:
-            f.seek(offset)
-            for line in f:
-                if line.startswith(b'linux-display guest-policy retained '):
-                    m = re.match(rb'linux-display guest-policy retained fd=(\d+)\b', line)
-                    if m:
-                        fds.add(int(m[1]))
-    except OSError:
-        pass
+    fds = {int(m[1]) for m in re.finditer(rb'(?m)^linux-display guest-policy retained fd=(\d+)\b', guest_bytes(log, LOG_MAX, offset))}
     level, holder = [leader], None
     for _ in range(depth):
         level = [int(c) for pid in level for c in children(pid)]
@@ -183,8 +195,8 @@ def app_below(pid_file, leader):
     """whether the app named by the (device-written) PID file is a live process within three levels below this
     generation's leader: the kernel decides, so a stale or forged file only delays the check"""
     try:
-        app = int(pid_file.read_text().strip())
-    except (OSError, ValueError):
+        app = int(guest_bytes(pid_file, 32).strip())
+    except ValueError:
         return False
     level = [leader]
     for _ in range(3):

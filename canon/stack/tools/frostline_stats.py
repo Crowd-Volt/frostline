@@ -21,6 +21,8 @@ import re
 import struct
 import time
 
+import frostline_runs as FRU
+
 FRAMESTATS_RX = re.compile(rb'framestats mode=(\S+) frames=(\d+) interval_ms p50=([\d.]+) p90=([\d.]+) mean=([\d.]+) fps=([\d.]+)')
 FRAMESTATS_ENV = 'FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_FRAMESTATS'
 FRAMESTATS_WINDOW = 30          # presents per statistics line (a line every half second at 60 fps)
@@ -33,9 +35,7 @@ _COMPOSED = struct.Struct('<IIQQQ')
 def read_present(path):
     """the display's count of changed frames shown (FRAMES/display.present), or None: no record or a torn read"""
     try:
-        with open(path, 'rb', buffering=0) as f:
-            a = f.read(_PRESENT.size)
-        magic, version, seq, count = _PRESENT.unpack(a)
+        magic, version, seq, count = _PRESENT.unpack(FRU.read_guest_file(path, _PRESENT.size))   # the device's: no link, no FIFO
         if (magic, version) != (0x52504c46, 1) or seq & 1:
             return None
         return count
@@ -46,11 +46,7 @@ def read_present(path):
 def read_composed(path):
     """the compositor's count of rendered frames, changed or not (display.present byte 64), or None on a kit without it"""
     try:
-        with open(path, 'rb', buffering=0) as f:
-            f.seek(64)
-            a = f.read(_COMPOSED.size)
-            f.seek(64)
-            b = f.read(_COMPOSED.size)
+        a, b = (FRU.read_guest_file(path, 64 + _COMPOSED.size)[64:] for _ in range(2))
         if len(a) != _COMPOSED.size or a != b:
             return None
         magic, version, seq, count, _ns = _COMPOSED.unpack(a)
@@ -117,12 +113,18 @@ def proc_name(pid, comm, proc='/proc'):
 def framestats(log_path, start, end=None):
     """the Metal layer's frame statistics lines written to the app's log between byte START and END.
     -> {'fps', 'frames', 'lines', 'interval_ms_p50', 'interval_ms_p90', 'metal_seen'} (fps None when there is no line)"""
+    fd = FRU.open_guest_file(log_path)   # the app's log: no link, no FIFO, never past its size at open
+    if fd is None:
+        return {'fps': None, 'frames': 0, 'lines': 0, 'metal_seen': False, 'log': False}
     try:
-        with open(log_path, 'rb') as f:
-            f.seek(max(0, start))
-            data = f.read(LOG_CAP if end is None else max(0, min(LOG_CAP, end - start)))
+        start = max(0, start)
+        size = os.fstat(fd).st_size
+        stop = min(size, start + LOG_CAP, size if end is None else end)
+        data = os.pread(fd, max(0, stop - start), start)
     except OSError:
         return {'fps': None, 'frames': 0, 'lines': 0, 'metal_seen': False, 'log': False}
+    finally:
+        os.close(fd)
     rows = [(int(m.group(2)), float(m.group(3)), float(m.group(4)), float(m.group(5))) for m in FRAMESTATS_RX.finditer(data)]
     frames = sum(r[0] for r in rows)
     total_ms = sum(r[0] * r[3] for r in rows)
