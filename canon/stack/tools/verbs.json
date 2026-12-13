@@ -1340,12 +1340,71 @@
    "agent": {
     "path": "up",
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks.",
-    "keywords": "launch start open app boot create new device",
-    "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance", "clearState?": "boolean", "requires?": "string", "queue?": "integer"},
+    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens).",
+    "keywords": "launch start open app boot create new device device type language locale timezone time scale status bar posture",
+    "args": {
+     "app": "string",
+     "minutes?": "integer",
+     "appearance?": "Appearance",
+     "clearState?": "boolean",
+     "requires?": "string",
+     "queue?": "integer",
+     "deviceType?": "string",
+     "scale?": "integer",
+     "timeScale?": "integer",
+     "uiTimeout?": "number",
+     "language?": "string",
+     "locale?": "string",
+     "timezone?": "string",
+     "location?": "string",
+     "statusBarTime?": "string",
+     "statusBar941?": "boolean",
+     "autoAllowAlerts?": "boolean",
+     "posture?": ["\"closed\"", "\"half\"", "\"open\""],
+     "profile?": ["\"warm\"", "\"lean\""],
+     "label?": "string",
+     "from?": "string",
+     "appArgs?": "string[]"
+    },
     "reply": "FrostlineLifecycle",
     "direct": "up",
-    "overloads": ["app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number }"]
+    "overloads": [
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; label?: string; from?: string; appArgs?: string[] }"
+    ],
+    "options": {
+     "minutes": "minutes",
+     "appearance": "appearance",
+     "clearState": "clear-state",
+     "requires": "requires",
+     "queue": "queue",
+     "deviceType": "device-type",
+     "scale": "scale",
+     "timeScale": "time-scale",
+     "uiTimeout": "ui-timeout",
+     "language": "language",
+     "locale": "locale",
+     "timezone": "timezone",
+     "location": "location",
+     "statusBarTime": "status-bar-time",
+     "statusBar941": "status-bar-941",
+     "autoAllowAlerts": "auto-allow-alerts",
+     "posture": "posture",
+     "profile": "profile",
+     "label": "label",
+     "from": "from",
+     "appArgs": "app-arg"
+    },
+    "cli_only_flags": {
+     "--app": "takes a .app build path on the host; a script ups an added app by its name (frostline app add)",
+     "--dev": "the edit loop swaps in host builds with relaunch --app, a host path; a script relaunches the build it has",
+     "--secrets": "secret values must never pass through agent-written code or its run journal",
+     "--secret-env": "secret values must never pass through agent-written code or its run journal",
+     "--secret-arg": "secret values must never pass through agent-written code or its run journal",
+     "--take-over-data": "ends another session to take its app data: the person decides that",
+     "--cpus": "the host's CPU split is the person's call, not one script's",
+     "--slots": "the host's CPU split is the person's call, not one script's",
+     "--variant": "diagnostic launch variants for bisecting the runtime, not for checks"
+    }
    },
    "routes": {
     "up": {
@@ -1377,11 +1436,15 @@
       "--scale": "N:3",
       "--slots": "N:64",
       "--cpus": "N:64",
-      "--timezone": "W",
+      "--timezone": "T",
       "--secrets": "PI",
       "--secret-env": "T+",
       "--secret-arg": "W+",
-      "--queue": "N:1800"
+      "--queue": "N:1800",
+      "--device-type": "W",
+      "--label": "W",
+      "--posture": "W",
+      "--profile": "W"
      },
      "writes": true,
      "admin_flags": {"--from": "W", "--take-over-data": "F", "--variant": "W"}
@@ -1590,12 +1653,17 @@
    "agent": {
     "path": "down",
     "fanout": true,
-    "doc": "Stop the selected device and release its resources.",
+    "doc": "Stop the selected device and release its resources. wait: until no process of the device is left, up to timeout seconds.",
     "keywords": "stop quit kill shut down end device",
-    "args": {},
+    "args": {"wait?": "boolean", "timeout?": "number"},
     "reply": "FrostlineTeardown",
     "direct": "down",
-    "overloads": ["options: Record<string, never>"]
+    "overloads": ["options?: { wait?: boolean; timeout?: number }"],
+    "options": {"wait": "wait", "timeout": "timeout"},
+    "cli_only_flags": {
+     "--all": "d.all().down() stops every device of the script's own; one call stops the selected one",
+     "--session": "a script stops its own device; naming another session is the person's"
+    }
    },
    "routes": {
     "down": {"cli": ["down"], "scope": "drive", "pos": [], "flags": {"--timeout": "N", "--wait": "F"}},
@@ -1933,12 +2001,14 @@
    "agent": {
     "path": "relaunch",
     "fanout": true,
-    "doc": "Restart the live app.",
+    "doc": "Restart the live app. until: \"first-ui\" answers at the first frame (default \"ready\").",
     "keywords": "restart reopen reload app",
-    "args": {"clearState?": "boolean"},
+    "args": {"clearState?": "boolean", "until?": ["\"first-ui\"", "\"ready\""], "timeout?": "number"},
     "reply": "FrostlineLifecycle",
     "direct": "relaunch",
-    "overloads": ["options?: { clearState?: boolean }"]
+    "overloads": ["options?: { clearState?: boolean; until?: \"first-ui\" | \"ready\"; timeout?: number }"],
+    "options": {"clearState": "clear-state", "until": "until", "timeout": "timeout"},
+    "cli_only_flags": {"--app": "takes a .app build path on the host (with up --dev); a script relaunches the build it has"}
    },
    "routes": {
     "relaunch": {
@@ -2845,15 +2915,26 @@
      "wait?": "number",
      "scroll?": "integer",
      "settle?": "boolean",
-     "expect?": "Conditions"
+     "expect?": "Conditions",
+     "strict?": "boolean"
     },
     "reply": "FrostlineAction",
     "leading": "target",
     "custom": "tap",
-    "overloads": [
-     "target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean }",
-     "x: number, y: number"
-    ]
+    "overloads": ["target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; strict?: boolean }", "x: number, y: number"],
+    "options": {
+     "target": ["text"],
+     "count": "count",
+     "holdMs": "hold-ms",
+     "contains": "contains",
+     "index": "index",
+     "wait": "wait",
+     "scroll": "scroll",
+     "settle": "!no-settle",
+     "expect": ["expect-visible", "expect-gone", "expect-change", "expect-contains", "expect-timeout"],
+     "strict": "strict"
+    },
+    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--step": "a script's failure already names the call and its line"}
    },
    "routes": {
     "tap": {
@@ -3249,14 +3330,29 @@
      "submit?": ["boolean", "string"],
      "via?": ["\"hid\"", "\"text\""],
      "settle?": "boolean",
-     "expect?": "Conditions"
+     "expect?": "Conditions",
+     "intoWait?": "number",
+     "verify?": "boolean",
+     "check?": "boolean"
     },
     "reply": "FrostlineAction",
     "leading": "text",
     "custom": "type",
     "overloads": [
-     "options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: \"hid\" | \"text\"; settle?: boolean; expect?: Conditions }"
-    ]
+     "options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: \"hid\" | \"text\"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean }"
+    ],
+    "options": {
+     "into": "into",
+     "clear": "clear",
+     "submit": "submit",
+     "via": "via",
+     "settle": "!no-settle",
+     "expect": ["expect-visible", "expect-timeout"],
+     "intoWait": "into-wait",
+     "verify": "!no-verify",
+     "check": "!no-check"
+    },
+    "cli_only_flags": {"--secret": "secret values must never pass through agent-written code or its run journal"}
    },
    "routes": {
     "type": {
@@ -3277,7 +3373,7 @@
       "--submit": "W",
       "--clear": "F",
       "--into": "T",
-      "--into-wait": "W"
+      "--into-wait": "N"
      },
      "min_pos": 1
     }
@@ -3630,11 +3726,13 @@
      "fingers?": ["2", "3"],
      "holdMs?": "integer",
      "settle?": "boolean",
-     "expect?": "Conditions"
+     "expect?": "Conditions",
+     "after?": "string"
     },
     "reply": "FrostlineAction",
     "direct": "swipe",
-    "overloads": ["x1: number, y1: number, x2: number, y2: number, ms?: number"]
+    "overloads": ["x1: number, y1: number, x2: number, y2: number, ms?: number"],
+    "options": {"curve": "curve", "fingers": "fingers", "holdMs": "hold-ms", "settle": "!no-settle", "expect": ["expect-visible", "expect-timeout"], "after": "after"}
    },
    "routes": {
     "swipe": {
@@ -3966,12 +4064,14 @@
    "agent": {
     "path": "key",
     "fanout": true,
-    "doc": "Press or hold a key or chord. d.key(\"back\") goes back one screen: the navigation bar's back button, else the edge swipe. d.key(\"dismiss\") hides the software keyboard without submitting.",
+    "doc": "Press or hold a key or chord. d.key(\"back\") goes back one screen: the navigation bar's back button, else the edge swipe. d.key(\"dismiss\") hides the software keyboard without submitting. down and up hold and release a key across calls; allowOccluded taps a back control the app's hit test calls covered.",
     "keywords": "keyboard press enter return escape backspace shortcut back go back navigate dismiss",
-    "args": {"name": "string", "count?": "integer", "holdMs?": "integer", "settle?": "boolean", "expect?": "Conditions"},
+    "args": {"name": "string", "count?": "integer", "holdMs?": "integer", "settle?": "boolean", "expect?": "Conditions", "down?": "boolean", "up?": "boolean", "allowOccluded?": "boolean"},
     "reply": "FrostlineAction",
     "custom": "key",
-    "overloads": ["name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }"]
+    "overloads": ["name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean }"],
+    "options": {"count": "count", "holdMs": "hold-ms", "settle": "!no-settle", "expect": ["expect-visible", "expect-timeout"], "down": "down", "up": "up", "allowOccluded": "allow-occluded"},
+    "cli_only_flags": {"--timeline": "one schedule of overlapping holds; a script holds keys with down and up between its own calls"}
    },
    "routes": {
     "key": {
@@ -4251,23 +4351,16 @@
      {"kind": "\"multitouch\"", "planFile": "string", "expect?": "Conditions"}
     ],
     "reply": "FrostlineAction",
-    "custom": "gesture"
+    "custom": "gesture",
+    "options": {"durationMs": "ms", "holdMs": "hold-ms", "distance": "distance", "plan": "plan-json", "expect": ["expect-visible", "expect-timeout"]},
+    "cli_only_flags": {"--no-settle": "d.gesture answers when the screen settles, which its expect conditions read"}
    },
    "routes": {
     "gesture-drag": {
      "cli": ["gesture", "drag"],
      "scope": "drive",
      "pos": ["N", "N", "N", "N"],
-     "flags": {
-      "--hold-ms": "N",
-      "--no-settle": "F",
-      "--expect-visible": "T+",
-      "--expect-gone": "T+",
-      "--expect-change": "F",
-      "--expect-navigated": "F",
-      "--expect-contains": "F",
-      "--expect-timeout": "W"
-     },
+     "flags": {"--hold-ms": "N", "--no-settle": "F", "--expect-visible": "T+", "--expect-timeout": "W"},
      "min_pos": 4,
      "pos_first": true
     },
@@ -4275,16 +4368,7 @@
      "cli": ["gesture", "multitouch"],
      "scope": "drive",
      "pos": ["PI"],
-     "flags": {
-      "--plan-json": "J",
-      "--no-settle": "F",
-      "--expect-visible": "T+",
-      "--expect-gone": "T+",
-      "--expect-change": "F",
-      "--expect-navigated": "F",
-      "--expect-contains": "F",
-      "--expect-timeout": "W"
-     },
+     "flags": {"--plan-json": "J", "--no-settle": "F", "--expect-visible": "T+", "--expect-timeout": "W"},
      "min_pos": 0,
      "pos_first": true
     },
@@ -4292,17 +4376,7 @@
      "cli": ["gesture", "rotate"],
      "scope": "drive",
      "pos": ["N", "N", "N"],
-     "flags": {
-      "--distance": "N",
-      "--ms": "N",
-      "--no-settle": "F",
-      "--expect-visible": "T+",
-      "--expect-gone": "T+",
-      "--expect-change": "F",
-      "--expect-navigated": "F",
-      "--expect-contains": "F",
-      "--expect-timeout": "W"
-     },
+     "flags": {"--distance": "N", "--ms": "N", "--no-settle": "F", "--expect-visible": "T+", "--expect-timeout": "W"},
      "min_pos": 3,
      "pos_first": true
     },
@@ -4310,16 +4384,7 @@
      "cli": ["gesture", "pinch"],
      "scope": "drive",
      "pos": ["N", "N", "N"],
-     "flags": {
-      "--ms": "N",
-      "--no-settle": "F",
-      "--expect-visible": "T+",
-      "--expect-gone": "T+",
-      "--expect-change": "F",
-      "--expect-navigated": "F",
-      "--expect-contains": "F",
-      "--expect-timeout": "W"
-     },
+     "flags": {"--ms": "N", "--no-settle": "F", "--expect-visible": "T+", "--expect-timeout": "W"},
      "min_pos": 3,
      "pos_first": true
     }
@@ -4601,21 +4666,45 @@
    "agent": {
     "path": "wait",
     "fanout": true,
-    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout).",
+    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched.",
     "keywords": "sleep pause delay until appear disappear gone still stable settle poll",
     "args": [
-     {"label": "string", "gone?": "boolean", "contains?": "boolean", "timeout?": "number"},
-     {"still": "true", "ms?": "integer", "orAfter?": "number", "timeout?": "number"},
+     {"label": "string", "gone?": "boolean", "contains?": "boolean", "timeout?": "number", "new?": "boolean"},
+     {
+      "still": "true",
+      "ms?": "integer",
+      "orAfter?": "number",
+      "timeout?": "number",
+      "whole?": "boolean",
+      "region?": "string[]",
+      "ignore?": "string[]"
+     },
      {"ms": "number"}
     ],
     "reply": "FrostlineWait",
     "custom": "wait",
     "overloads": [
-     "label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }",
+     "label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number; new?: boolean }",
      "predicate: () => unknown, options?: { timeout?: number; every?: number }",
-     "options: { still: true; ms?: number; or_after?: number; timeout?: number }"
+     "options: { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] }"
     ],
-    "apart": ["predicate: () => unknown, options?: { timeout?: number; every?: number }"]
+    "apart": ["predicate: () => unknown, options?: { timeout?: number; every?: number }"],
+    "options": {
+     "gone": "gone",
+     "contains": "contains",
+     "new": "new",
+     "still": "still",
+     "ms": "ms",
+     "orAfter": "or-after",
+     "whole": "whole",
+     "region": "region",
+     "ignore": "ignore",
+     "timeout": "timeout"
+    },
+    "cli_only_flags": {
+     "--for": "waits on the box (another run, a host file, the box quiet); a script's own up, down and relaunch already wait for its device",
+     "--hold": "waits on the box (another run, a host file, the box quiet); a script's own up, down and relaunch already wait for its device"
+    }
    },
    "routes": {
     "wait": {
@@ -4632,7 +4721,9 @@
       "--or-after": "N",
       "--whole": "F",
       "--for": "COND",
-      "--hold": "N"
+      "--hold": "N",
+      "--region": "T+",
+      "--ignore": "T+"
      }
     }
    },
@@ -4837,33 +4928,20 @@
    "agent": {
     "path": "expect",
     "fanout": true,
-    "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it.",
+    "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, \"X,Y=RRGGBB\" or \"X,Y,W,H=RRGGBB@P\" (~T tolerance, != for is not).",
     "keywords": "assert verify check assertion visible",
-    "args": {
-     "visible?": ["string", "string[]"],
-     "gone?": ["string", "string[]"],
-     "change?": "boolean",
-     "navigated?": "boolean",
-     "contains?": "boolean",
-     "timeout?": "number"
-    },
+    "args": {"visible?": ["string", "string[]"], "gone?": ["string", "string[]"], "change?": "boolean", "navigated?": "boolean", "contains?": "boolean", "timeout?": "number", "pixel?": "string[]"},
     "reply": "FrostlineAction",
-    "custom": "expect"
+    "custom": "expect",
+    "options": {"visible": "visible", "gone": "gone", "change": "change", "navigated": "navigated", "contains": "contains", "timeout": "timeout", "pixel": "pixel"},
+    "cli_only_flags": {"--step": "a script's failure already names the call and its line"}
    },
    "routes": {
     "expect": {
      "cli": ["expect"],
      "scope": "drive",
      "pos": [],
-     "flags": {
-      "--visible": "T+",
-      "--gone": "T+",
-      "--change": "F",
-      "--navigated": "F",
-      "--contains": "F",
-      "--timeout": "W",
-      "--step": "W"
-     }
+     "flags": {"--visible": "T+", "--gone": "T+", "--change": "F", "--navigated": "F", "--contains": "F", "--timeout": "W", "--step": "W", "--pixel": "T+"}
     }
    },
    "guesses": [
@@ -5131,17 +5209,20 @@
    "agent": {
     "path": "logs",
     "fanout": true,
-    "doc": "Read a bounded, redacted window of device logs.",
+    "doc": "Read a bounded, redacted window of device logs. all: with native, the runtime's own lines too; since: js lines of the last N seconds.",
     "keywords": "console log output crash error stdout javascript native",
-    "args": {
-     "source?": ["\"js\"", "\"native\"", "\"app-stdout\""],
-     "tail?": "integer",
-     "grep?": "string",
-     "sinceLast?": "boolean"
-    },
+    "args": {"source?": ["\"js\"", "\"native\"", "\"app-stdout\""], "tail?": "integer", "grep?": "string", "sinceLast?": "boolean", "all?": "boolean", "since?": "number"},
     "reply": "FrostlineLogs",
     "optional": true,
-    "custom": "logs"
+    "custom": "logs",
+    "options": {"source": ["js", "native", "app-stdout"], "tail": "tail", "grep": "grep", "all": "all", "since": "since"},
+    "cli_only_flags": {
+     "--run": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
+     "--service": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
+     "--launcher": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
+     "--head": "a script's bounded read is its device's live log; the core refuses a run record under it (d.autopsy reads the run)",
+     "--cursor": "sinceLast is the one way: the broker keeps the cursor of the script's last read"
+    }
    },
    "routes": {
     "logs": {
@@ -5262,7 +5343,8 @@
     "keywords": "crash failure diagnose why debug",
     "args": {},
     "reply": "FrostlineAutopsy",
-    "direct": "autopsy"
+    "direct": "autopsy",
+    "cli_only_flags": {"--run": "takes a run name or a run folder's host path; a script autopsies its own device's run"}
    }
   },
   "frame freeze": {
@@ -5503,11 +5585,13 @@
     "fanout": true,
     "doc": "Probe an HTTP(S) backend from the selected device (timeout: seconds, 0.1 to 12).",
     "keywords": "backend url reachability http request curl network server",
-    "args": {"url": "string", "timeout?": "number"},
+    "args": {"url": "string", "timeout?": "number", "method?": ["\"GET\"", "\"HEAD\""], "contains?": "string"},
     "reply": "FrostlineProbe",
     "direct": "net_probe",
-    "overloads": ["url: string, options?: { timeout?: number }"]
+    "overloads": ["url: string, options?: { timeout?: number; method?: \"GET\" | \"HEAD\"; contains?: string }"],
+    "options": {"method": "method", "contains": "contains"}
    },
+   "routes": {"net-probe": {"cli": ["net", "probe"], "pos": ["T"], "flags": {"--method": "W", "--contains": "T"}}},
    "guesses": [{"words": ["netprobe"], "call": "d.net.probe(url)"}]
   },
   "net status": {
@@ -5721,7 +5805,8 @@
     "args": {"port": "integer", "to?": "string", "end?": "boolean"},
     "reply": "FrostlineResult",
     "custom": "machine",
-    "tool": "net"
+    "tool": "net",
+    "options": {"to": "to", "end": "end"}
    }
   },
   "state list": {
@@ -5936,18 +6021,20 @@
     "fanout": true,
     "doc": "Erase an app’s kept data on the selected device. The app must be stopped.",
     "keywords": "state data erase reset wipe clear login",
-    "args": {"app": "string"},
+    "args": {"app": "string", "keepKeychain?": "boolean"},
     "reply": "FrostlineState",
     "route": "state-clear",
     "positionals": ["app"],
-    "overloads": ["app: string"]
+    "overloads": ["app: string"],
+    "options": {"keepKeychain": "keep-keychain"},
+    "cli_only_flags": {"--all": "clears every app's data on the device; a script names the app it clears"}
    },
    "routes": {
     "state-clear": {
      "cli": ["state", "clear"],
      "scope": "install",
      "pos": ["A"],
-     "flags": {},
+     "flags": {"--keep-keychain": "F"},
      "min_pos": 1,
      "writes": true,
      "pos_first": true
@@ -6692,10 +6779,11 @@
     "fanout": true,
     "doc": "Set the device’s light or dark appearance.",
     "keywords": "dark light mode theme",
-    "args": {"style": "Appearance"},
+    "args": {"style": "Appearance", "wait?": "number"},
     "reply": "FrostlineEnvironment",
     "direct": "device_appearance",
-    "overloads": ["style: Appearance"]
+    "overloads": ["style: Appearance, options?: { wait?: number }"],
+    "options": {"wait": "wait"}
    },
    "routes": {
     "device-appearance": {"cli": ["device", "appearance"], "scope": "drive", "pos": ["W"], "flags": {"--wait": "N:600"}, "min_pos": 1}
@@ -6816,7 +6904,8 @@
     "args": {"url": "string", "wait?": "number"},
     "reply": "FrostlineOpenUrl",
     "direct": "device_open_url",
-    "overloads": ["url: string, options?: { wait?: number }"]
+    "overloads": ["url: string, options?: { wait?: number }"],
+    "options": {"wait": "wait"}
    },
    "guesses": [
     {
@@ -7772,7 +7861,7 @@
     "args": {"for?": "number"},
     "reply": "FrostlineScene",
     "route": "device-home",
-    "options": {"for": "seconds"},
+    "options": {"for": "for"},
     "overloads": ["options?: { for?: number }"]
    },
    "routes": {"device-home": {"cli": ["device", "home"], "scope": "drive", "pos": [], "flags": {"--for": "N"}}},
@@ -7958,7 +8047,8 @@
     "args": {"all?": "boolean"},
     "reply": "FrostlineDevices",
     "direct": "device_list",
-    "overloads": ["options?: { all?: boolean }"]
+    "overloads": ["options?: { all?: boolean }"],
+    "options": {"all": "all"}
    },
    "routes": {"device-list": {"cli": ["device", "list"], "scope": "drive", "pos": [], "flags": {"--all": "F"}}},
    "guesses": [
@@ -8642,12 +8732,77 @@
     "path": "test.xctest",
     "doc": "Run an XCTest plan staged in the caller area.",
     "keywords": "xcuitest unit tests ui tests",
-    "args": {"project": "string", "target?": "string", "xctestrun?": "string", "timeout?": "number", "junit?": "string"},
+    "args": {
+     "project": "string",
+     "target?": "string",
+     "xctestrun?": "string",
+     "timeout?": "number",
+     "junit?": "string",
+     "name?": "string",
+     "replace?": "boolean",
+     "minutes?": "integer",
+     "maxIterations?": "integer",
+     "maxTestsPerSession?": "string",
+     "noProgressRetries?": "integer",
+     "keepProducts?": "boolean",
+     "testHang?": "integer",
+     "timeScale?": "integer",
+     "statusBarTime?": "string",
+     "stall?": "integer",
+     "reduceMotion?": ["\"on\"", "\"off\""],
+     "nonBlinkingCursor?": ["\"on\"", "\"off\""],
+     "autocorrect?": ["\"on\"", "\"off\""],
+     "prediction?": ["\"on\"", "\"off\""],
+     "language?": "string",
+     "locale?": "string",
+     "deviceType?": "string",
+     "list?": "boolean",
+     "clearState?": "boolean",
+     "keepKeychain?": "boolean"
+    },
     "reply": "FrostlineTest",
     "route": "test-xctest",
     "positionals": ["project"],
-    "options": {"target": "target", "xctestrun": "xctestrun", "timeout": "deadline", "junit": "junit"},
-    "overloads": ["project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string }"]
+    "options": {
+     "target": "target",
+     "xctestrun": "xctestrun",
+     "timeout": "deadline",
+     "junit": "junit",
+     "name": "name",
+     "replace": "replace",
+     "minutes": "minutes",
+     "maxIterations": "max-iterations",
+     "maxTestsPerSession": "max-tests-per-session",
+     "noProgressRetries": "no-progress-retries",
+     "keepProducts": "keep-products",
+     "testHang": "test-hang",
+     "timeScale": "time-scale",
+     "statusBarTime": "status-bar-time",
+     "stall": "stall",
+     "reduceMotion": "reduce-motion",
+     "nonBlinkingCursor": "non-blinking-cursor",
+     "autocorrect": "autocorrect",
+     "prediction": "prediction",
+     "language": "language",
+     "locale": "locale",
+     "deviceType": "device-type",
+     "list": "list",
+     "clearState": "clear-state",
+     "keepKeychain": "keep-keychain"
+    },
+    "overloads": [
+     "project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: \"on\" | \"off\"; nonBlinkingCursor?: \"on\" | \"off\"; autocorrect?: \"on\" | \"off\"; prediction?: \"on\" | \"off\"; language?: string; locale?: string; deviceType?: string; list?: boolean; clearState?: boolean; keepKeychain?: boolean }"
+    ],
+    "cli_only_flags": {
+     "--same-path": "shows a host folder inside the device: outside the jail",
+     "--same-path-rw": "shows a host folder inside the device: outside the jail",
+     "--no-same-path": "shows a host folder inside the device: outside the jail",
+     "--cpus": "the host's CPU split is the person's call, not one script's",
+     "--slots": "the host's CPU split is the person's call, not one script's",
+     "--variant": "diagnostic launch variants for bisecting the runtime, not for checks",
+     "--force": "deletes a group container another installed app uses: the person decides that",
+     "--keychain": "the default with clearState; keepKeychain is the one choice a script makes"
+    }
    },
    "routes": {
     "test-xctest": {
@@ -8660,7 +8815,26 @@
       "--list": "F",
       "--deadline": "N",
       "--junit": "PO",
-      "--status-bar-time": "W"
+      "--status-bar-time": "W",
+      "--name": "W",
+      "--replace": "F",
+      "--minutes": "N:1440",
+      "--max-iterations": "N",
+      "--max-tests-per-session": "W",
+      "--no-progress-retries": "N",
+      "--keep-products": "F",
+      "--test-hang": "N",
+      "--time-scale": "N",
+      "--stall": "N",
+      "--reduce-motion": "W",
+      "--non-blinking-cursor": "W",
+      "--autocorrect": "W",
+      "--prediction": "W",
+      "--language": "W",
+      "--locale": "W",
+      "--device-type": "W",
+      "--clear-state": "F",
+      "--keep-keychain": "F"
      },
      "writes": true,
      "min_pos": 1
@@ -9046,19 +9220,31 @@
     "path": "test.flow",
     "doc": "Run a staged Maestro YAML flow and retain its results.",
     "keywords": "maestro yaml flow",
-    "args": {"file": "string", "output?": "string", "strict?": "boolean"},
+    "args": {"file": "string", "output?": "string", "strict?": "boolean", "dryRun?": "boolean", "app?": "string", "appId?": "string", "statusBarTime?": "string"},
     "reply": "FrostlineTest",
     "route": "test-flow",
     "positionals": ["file"],
-    "options": {"output": "output", "strict": "strict"},
-    "overloads": ["file: string, options?: { output?: string; strict?: boolean }"]
+    "options": {"output": "output", "strict": "strict", "dryRun": "dry-run", "app": "app", "appId": "app-id", "statusBarTime": "status-bar-time"},
+    "overloads": ["file: string, options?: { output?: string; strict?: boolean; dryRun?: boolean; app?: string; appId?: string; statusBarTime?: string }"],
+    "cli_only_flags": {
+     "--secrets": "secret values must never pass through agent-written code or its run journal",
+     "--env": "secret values must never pass through agent-written code or its run journal",
+     "--env-file": "secret values must never pass through agent-written code or its run journal",
+     "--live": "a .json flow; d.test.flow runs a staged Maestro YAML file",
+     "--no-fixtures": "a .json flow; d.test.flow runs a staged Maestro YAML file",
+     "--devices": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
+     "--config": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
+     "--pin": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
+     "--timings": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
+     "--adopt-up": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device"
+    }
    },
    "routes": {
     "test-flow": {
      "cli": ["test", "flow"],
      "scope": "drive",
      "pos": ["PI"],
-     "flags": {"--output": "PO", "--strict": "F"},
+     "flags": {"--output": "PO", "--strict": "F", "--dry-run": "F", "--app": "APP", "--app-id": "W", "--status-bar-time": "W"},
      "min_pos": 1,
      "writes": true
     }
@@ -9170,7 +9356,8 @@
     "args": {"cursor?": "string", "limit?": "integer"},
     "reply": "FrostlineArtifactPage",
     "optional": true,
-    "custom": "artifacts"
+    "custom": "artifacts",
+    "options": {"cursor": "cursor", "limit": "limit"}
    },
    "guesses": [{"words": ["artifacts"], "call": "d.artifacts.list()"}]
   },
@@ -9294,7 +9481,8 @@
     "reply": "FrostlineArtifactChunk",
     "optional": true,
     "custom": "artifacts",
-    "overloads": ["id: string, options?: { range?: { offset?: number; length?: number } }"]
+    "overloads": ["id: string, options?: { range?: { offset?: number; length?: number } }"],
+    "options": {"range": ["offset", "length"]}
    }
   },
   "app": {
@@ -13913,7 +14101,25 @@
      "expectedEnd?": "Rect"
     },
     "reply": "FrostlineRecord",
-    "custom": "record"
+    "custom": "record",
+    "options": {"seconds": "seconds", "target": ["element", "rect", "region"], "scale": ["native"], "layers": "layers", "analyze": ["layers"]},
+    "cli_only_flags": {
+     "--background": "d.record({during}) starts and ends the take around its callback, and the run owns it",
+     "--stop": "d.record({during}) starts and ends the take around its callback, and the run owns it",
+     "--status": "d.record({during}) starts and ends the take around its callback, and the run owns it",
+     "--owner": "d.record({during}) starts and ends the take around its callback, and the run owns it",
+     "--quiet": "d.record({during}) starts and ends the take around its callback, and the run owns it",
+     "--start-on-motion": "the take's clock starts with during; its analysis says when the motion began",
+     "--min-frames": "a still take is an answer for a script, not an error: the broker passes 1",
+     "--video": "a video is for a person to watch; a script reads the take's frames and analysis (keep: true keeps the take)",
+     "--video-format": "a video is for a person to watch; a script reads the take's frames and analysis (keep: true keeps the take)",
+     "--max-mb": "the broker sizes one budget per take (512 MB; 15 frames a second for a region) so a script cannot fill the box's disk",
+     "--fps": "the broker sizes one budget per take (512 MB; 15 frames a second for a region) so a script cannot fill the box's disk",
+     "--strip": "d.record returns its own contact frames (frames: N) as images",
+     "--strip-every": "d.record returns its own contact frames (frames: N) as images",
+     "--slowmo": "the same take is d.up({timeScale}) and then d.record({layers: true})",
+     "--scale": "scale native takes the app's scale; 2 and 3 only resize a video, which a script does not make"
+    }
    },
    "guesses": [
     {
@@ -16262,7 +16468,8 @@
     "keywords": "release kit build which version licence license source",
     "args": {},
     "reply": "FrostlineVersion",
-    "route": "version"
+    "route": "version",
+    "cli_only_flags": {"--licence": "the JSON answer always carries the source offer (source_offer)"}
    }
   },
   "login": {

@@ -1739,7 +1739,7 @@ class Broker:
         t0 = time.monotonic()
         op = req.get('op') if isinstance(req, dict) else None
         typed_path = None
-        repeat, expect_flags = 1, {}
+        repeat, expect_flags, option_flags = 1, {}, {}
         try:
             if not isinstance(req, dict) or req.keys() - {'op', 'args'}:
                 raise MalformedCall('expected an operation and typed arguments')
@@ -1809,19 +1809,24 @@ class Broker:
                 if typed_path == 'gesture' and isinstance(args, dict) and isinstance(args.get('plan'), str):
                     raise TypedArgsError(typed_path, 'refused plan: pass the object itself, not JSON.stringify(...); a staged file is planFile')
                 if (bad := CODE.mismatch(args, spec['args'])) is not None:
-                    key = VERBS.shown_key(bad) if bad else 'options'
-                    raise TypedArgsError(typed_path, f'refused {key}', [key])
+                    key, why = VERBS.shown_key(bad) if bad else 'options', spec.get('cli_only_flags', {}).get('--' + VERBS.flag_name(bad or '-'))
+                    raise TypedArgsError(typed_path, f'refused {key}' + (f' (CLI only: {why})' if why else ''), [key])
                 if typed_path == 'wait' and 'ms' in args and 'still' not in args:
                     return self._pause(typed_path, args, seq, t0)   # d.wait({ms}): the broker's own pause, no device call
                 direct = self._typed_direct(spec, args) if ('direct' in spec or 'custom' in spec) else None
                 if direct is None:
                     return self._typed_call(typed_path, spec, args, seq, t0)
                 op, args, repeat, expect_flags = direct
+                args, option_flags = direct_options(spec, op, args)
             if op == 'artifacts':
                 return self._artifact_call(args)
             if op == 'record':
                 return self._record_call(args, seq, t0)
             argv, target, kind = self._translate(op, args)
+            if option_flags:   # the catalog's options past the hand translation, checked as the op's route checks them
+                route = VERBS.routes()[str(op).replace('_', '-')]
+                opts, tail = VERBS._flag_argv(str(op), route, option_flags, artifact_root(self.token_policy, state_dir()), self.token_policy)
+                argv = [*argv[:len(route['cli'])], *opts, *argv[len(route['cli']):], *tail]
             if op in ('tap', 'type', 'swipe', 'key') and not args.get('settle'):
                 argv = [argv[0], '--no-settle', *argv[1:]]   # the CLI waits for the screen; a script's call answers once delivered, and the device's next call waits
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
@@ -2048,13 +2053,21 @@ def call_declaration(path: object) -> str | None:
     return CODE.declaration(path, spec) if spec else None
 
 
+def direct_options(spec: dict[str, Any], op: str, args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """split a direct method's arguments: those its hand translation takes, and {flag: value} of its other catalog options"""
+    named = {key: flag for key, flag in spec.get('options', {}).items() if isinstance(flag, str) and key in args and key not in ARG_KEYS.get(op, '').split()}
+    return {key: value for key, value in args.items() if key not in named}, CODE.route_args({'options': named}, args)['flags']
+
+
 def _with_expect(argv: list[str], flags: dict[str, Any]) -> list[str]:
     if not flags:
         return argv
-    opts = []
+    opts, kinds = [], AUTH.VERBS[argv[0]][2]
     for key, value in flags.items():
-        kind = AUTH.VERBS[argv[0]][2]['--' + key]
-        VERBS.append_flag('--' + key, kind, value, Path('.'), opts)
+        if '--' + key not in kinds:
+            taken = ', '.join(flag[9:] for flag in kinds if flag.startswith('--expect-'))
+            raise ValueError(f'{argv[0]} takes expect {{{taken}}}; for {key[7:]} call d.expect({{{key[7:]}}}) after it')
+        VERBS.append_flag('--' + key, kinds['--' + key], value, Path('.'), opts)
     return [argv[0], *opts, *argv[1:]]
 
 

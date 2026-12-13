@@ -381,6 +381,59 @@ class TypedBroker(unittest.TestCase):
         self.assertEqual(bad["error"], "usage", bad)
         self.assertIn("d.frame.stats(options?: { seconds?: number })", bad["message"])
 
+    def test_a_direct_method_takes_its_catalog_options_with_their_scope(self) -> None:
+        """codemode-parity A2: d.up's launch options reach the CLI for a drive token; an admin-only one is refused, as serve refuses it"""
+        reply = self.call(
+            self.broker("drive"),
+            "up",
+            app="demo",
+            deviceType="iphone-16",
+            timezone="Asia/Kathmandu",
+            appArgs=["-Flag"],
+        )
+        self.assertTrue(reply["ok"], reply)
+        argv = self.cli.call_args.args[0][3:]
+        self.assertEqual(
+            argv,
+            [
+                "up",
+                "--device-type=iphone-16",
+                "--timezone=Asia/Kathmandu",
+                "--app-arg=-Flag",
+                "demo",
+            ],
+        )
+        F.parser().parse_args(argv)
+        self.cli.reset_mock()
+        denied = self.call(
+            self.broker("drive"), "up", app="demo", **{"from": "snapshot"}
+        )
+        self.assertEqual(denied["error"], "scope", denied)
+        self.cli.assert_not_called()
+        secret = self.call(self.broker("drive"), "up", app="demo", secrets="vault.json")
+        self.assertEqual(secret["error"], "usage", secret)
+        self.assertIn(
+            "d.up refused secrets (CLI only: secret values must never pass through agent-written code",
+            secret["message"],
+        )
+        bad = self.call(self.broker("drive"), "down", timeout="soon")
+        self.assertEqual(bad["error"], "usage", bad)
+        self.assertIn(
+            "d.down(options: { wait?: boolean; timeout?: number })", bad["message"]
+        )
+        self.cli.assert_not_called()
+
+    def test_an_action_names_the_conditions_it_checks(self) -> None:
+        reply = self.call(
+            self.broker("drive"), "type", text="hi", expect={"gone": "Sign in"}
+        )
+        self.assertEqual(reply["error"], "usage", reply)
+        self.assertIn(
+            "type takes expect {visible, timeout}; for gone call d.expect({gone}) after it",
+            reply["message"],
+        )
+        self.cli.assert_not_called()
+
     def test_doctor_findings_are_its_answer(self) -> None:
         """a machine check that found something answers ok with its checks: each failed one names its fix"""
         check = {

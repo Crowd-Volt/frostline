@@ -187,11 +187,11 @@ func (s *Surface) ExecuteDescription() string {
 	lines := []string{
 		"Run a contained JavaScript or TypeScript check. Device calls finish synchronously.",
 		s.catalog.text("saved_check_lifecycle"),
-		"Core device methods:",
+		"Core device methods (search declares every option):",
 	}
 	for _, entry := range available {
 		if strings.Count(entry.Path, ".") == 1 && entry.Group != "advanced" { // an advanced one is named on the last line only
-			lines = append(lines, entry.Signature)
+			lines = append(lines, Brief(entry.Signature, briefMembers))
 		}
 	}
 	lines = append(lines, s.catalog.text("several_devices"),
@@ -231,4 +231,67 @@ func PathOf(path string) string {
 		words[i] = strings.Join(parts, "")
 	}
 	return strings.Join(words, ".")
+}
+
+// briefMembers is how many members of an options object the execute description shows; the rest are counted.
+const briefMembers = 4
+
+// Brief shortens each options object of a TypeScript signature to its first KEEP members (and any required one after them),
+// then "… N more": the execute description stays small while search and fl.d.ts declare every option.
+func Brief(signature string, keep int) string {
+	var out strings.Builder
+	depth, open := 0, -1
+	for i := 0; i < len(signature); i++ {
+		switch signature[i] {
+		case '{':
+			depth++
+			if depth == 1 {
+				open = i
+				continue
+			}
+		case '}':
+			depth--
+			if depth == 0 {
+				out.WriteString(briefObject(signature[open+1:i], keep))
+				open = -1
+				continue
+			}
+		}
+		if open < 0 {
+			out.WriteByte(signature[i])
+		}
+	}
+	return out.String()
+}
+
+// briefObject is one object type's members ("a?: T; b: U", no braces), at most KEEP of them shown.
+func briefObject(body string, keep int) string {
+	var members []string
+	depth, start := 0, 0
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '{', '(', '[', '<':
+			depth++
+		case '}', ')', ']', '>':
+			depth--
+		case ';':
+			if depth == 0 {
+				members, start = append(members, strings.TrimSpace(body[start:i])), i+1
+			}
+		}
+	}
+	members = append(members, strings.TrimSpace(body[start:]))
+	shown, hidden := []string{}, 0
+	for index, m := range members {
+		name, _, _ := strings.Cut(m, ":")
+		if index < keep || !strings.HasSuffix(name, "?") { // a member a call must pass is always shown
+			shown = append(shown, m)
+		} else {
+			hidden++
+		}
+	}
+	if hidden > 0 {
+		shown = append(shown, fmt.Sprintf("… %d more", hidden))
+	}
+	return "{ " + strings.Join(shown, "; ") + " }"
 }

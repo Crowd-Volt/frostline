@@ -22,8 +22,8 @@ class RunTypes(unittest.TestCase):
         declaration = DECLARATIONS
         for call in (
             "openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl",
-            "probe(options: { url: string; timeout?: number }): FrostlineProbe",
-            'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs',
+            'probe(options: { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string }): FrostlineProbe',
+            'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean; all?: boolean; since?: number }): FrostlineLogs',
             "autopsy(): FrostlineAutopsy",
             "assert_clean(options?: { check_logs?: boolean; timeout?: number })",
         ):

@@ -3,14 +3,21 @@
 The catalog is canon/stack/tools/verbs.json. An operation with an `agent` block is a d.* method (exposure core or namespace);
 every other operation is `exposure: cli-only` and carries `cli_only`, the one-line reason a script cannot call it (an installer,
 credentials, the caller's scope or the jail). Adding a verb without either fails here, so the CLI and Code Mode cannot drift.
+The same holds for flags: each public flag of a d.* operation is reached by one of its method's `options` ({argument: flag},
+a list of flags where one argument chooses among several) or is listed in the agent block's `cli_only_flags` with its reason.
 """
 
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import frostline_run as run
+from test_flow_maestro import F
 
 TOOLS = Path(__file__).resolve().parents[1]
 CATALOG = json.loads((TOOLS / "verbs.json").read_text(encoding="utf-8"))
@@ -37,7 +44,223 @@ NOT_A_REASON = frozenset(
 )
 
 
+# flags every verb has, which a script never names: the broker sets --json, and a call's budget is the run's
+EVERY_VERB = frozenset(("--help", "--json", "--deadline"))
+# operations whose flags another change decides: name the change
+PENDING = {
+    "look": "the Code Mode d.look scale:native lane owns look's options",
+}
+
+
+def grammar(path: str) -> list[dict]:
+    """an operation's CLI arguments: its own, else (an action of a verb, `frame stats`) its verb's, which its actions share"""
+    return (
+        OPERATIONS[path].get("args")
+        or OPERATIONS.get(path.split()[0], {}).get("args")
+        or []
+    )
+
+
+def public_flags(path: str) -> list[str]:
+    """the long flags of an operation's own CLI grammar that its help shows (an action's shared ones are its verb's to list)"""
+    flags = []
+    for argument in OPERATIONS[path].get("args") or ():
+        names = [name for name in argument.get("flags") or () if name.startswith("--")]
+        if names and argument.get("help") not in (None, "==SUPPRESS=="):
+            flags.append(names[-1])
+    return [flag for flag in flags if flag not in EVERY_VERB]
+
+
+def reached(agent: dict) -> dict[str, str]:
+    """{--flag: the argument that reaches it} of a method's options"""
+    out = {}
+    for key, flags in (agent.get("options") or {}).items():
+        for flag in [flags] if isinstance(flags, str) else flags:
+            out["--" + flag.removeprefix("!").replace("_", "-")] = (
+                key  # the broker names a flag in kebab case
+            )
+    return out
+
+
+# methods whose options no one CLI call carries as written: the broker's store, the agent's machine, a gesture's route per
+# kind, a take the prelude starts and stops
+NOT_A_CLI_CALL = frozenset(("artifacts", "machine", "gesture", "record"))
+# arguments a method needs before an option can be shown, beyond its required ones: {path: args}, {(path, option): args}
+NEEDS = {
+    "up": {"app": "demo"},
+    "tap": {"target": "OK"},
+    "type": {"text": "hi", "into": "Name"},
+    "key": {"name": "home"},
+    "swipe": {"x1": 10, "y1": 20, "x2": 30, "y2": 40, "holdMs": 100},
+    "wait": {"label": "OK"},
+    ("tap", "count"): {
+        "target": {"x": 5, "y": 5}
+    },  # a double tap at a point; a label's taps are calls of their own
+    ("swipe", "curve"): {"holdMs": None},
+    ("swipe", "fingers"): {"holdMs": None},
+    **{
+        ("wait", key): {"label": None, "still": True}
+        for key in ("still", "ms", "orAfter", "whole", "region", "ignore")
+    },
+    "net probe": {"url": "https://example.test"},
+    "device open-url": {"url": "https://example.test"},
+    "test flow": {"file": "flow.yaml"},
+    "fork": {"url": "https://example.test"},
+    "device location": {"change": "route", "points": "27.7,85.3 27.8,85.4"},
+}
+# a value of the form the CLI parses, where a word would not do
+VALUES = {
+    "--region": ["0,0,100,100"],
+    "--ignore": ["0,0,10,10"],
+    "--pixel": ["10,10=FFFFFF"],
+    "--status-bar-time": "9:41",
+    "--location": "27.7,85.3",
+    "--max-tests-per-session": "auto",
+    "--until": "first-ui",
+    "--hz": 30,
+    "--time-scale": 2,
+    "--ms": 100,
+    "--out": "out/frames",
+    "--junit": "out/junit.xml",
+    "--output": "out/flow",
+    "--url": "https://example.test",
+    "--count": 2,
+    "--after": "1s",
+}
+# required arguments by their declared type
+BY_TYPE = {
+    "string": "demo",
+    "integer": 1,
+    "number": 1,
+    "boolean": True,
+    "true": True,
+    "string[]": ["demo"],
+    "Point": {"x": 1, "y": 1},
+    "Appearance": "dark",
+    "TapTarget": "OK",
+    "ForkEnds": "run",
+    "LocationAction": "route",
+}
+
+
+def sample(path: str, flag: str, declared: object) -> object:
+    """a value of DECLARED (the method's type) that the CLI parses for FLAG"""
+    if flag in VALUES:
+        return VALUES[flag]
+    if isinstance(declared, list):
+        first = declared[0]
+        return (
+            json.loads(first)
+            if first.startswith('"') or first[0].isdigit()
+            else BY_TYPE[str(first)]
+        )
+    return BY_TYPE[str(declared)]
+
+
+class FlagsReachTheCli(unittest.TestCase):
+    """each option of a method that calls the CLI puts its flag on the CLI's command line, and the CLI parses that line"""
+
+    def setUp(self) -> None:
+        self.root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="lab-parity-"))
+        )
+        self.enterContext(
+            mock.patch.object(run, "artifact_root", return_value=self.root)
+        )
+        self.cli = mock.Mock(return_value={"ok": True, "state": "ready", "devices": []})
+
+    def test_every_option_is_on_the_command_line(self) -> None:
+        for path, operation in OPERATIONS.items():
+            agent = operation.get("agent") or {}
+            if path in PENDING or agent.get("custom") in NOT_A_CLI_CALL:
+                continue
+            raw = agent.get("args") or {}
+            shapes: list[dict] = raw if isinstance(raw, list) else [raw]
+            declared = {
+                key.rstrip("?"): value
+                for shape in shapes
+                for key, value in shape.items()
+            }
+            required = {
+                key: value for key, value in shapes[0].items() if not key.endswith("?")
+            }
+            for key, flag in (agent.get("options") or {}).items():
+                if not isinstance(flag, str):
+                    continue
+                with self.subTest(path=path, option=key):
+                    name = "--" + flag.removeprefix("!").replace("_", "-")
+                    value = (
+                        False
+                        if flag.startswith("!")
+                        else sample(path, name, declared[key])
+                    )
+                    options = {k: sample(path, k, v) for k, v in required.items()}
+                    options |= (
+                        NEEDS.get(path, {}) | NEEDS.get((path, key), {}) | {key: value}
+                    )
+                    options = {k: v for k, v in options.items() if v is not None}
+                    self.cli.reset_mock()
+                    broker = run.Broker(
+                        self.cli, run_id="parity", device="d2", journal=False
+                    )
+                    reply = broker.handle(
+                        {
+                            "op": "device",
+                            "args": {"path": agent["path"], "options": options},
+                        }
+                    )
+                    self.assertTrue(self.cli.called, reply)
+                    argv = self.cli.call_args.args[0][3:]
+                    self.assertTrue(
+                        any(
+                            word == name or word.startswith(name + "=") for word in argv
+                        ),
+                        argv,
+                    )
+                    F.parser().parse_args(argv)
+
+
 class CodeModeParity(unittest.TestCase):
+    def test_every_public_flag_is_an_option_or_says_why_not(self) -> None:
+        for path, operation in OPERATIONS.items():
+            agent = operation.get("agent")
+            if agent is None or path in PENDING:
+                continue
+            with self.subTest(path=path):
+                flags, options = public_flags(path), reached(agent)
+                why_not = agent.get("cli_only_flags", {})
+                for flag in flags:
+                    if flag in options:
+                        self.assertNotIn(
+                            flag,
+                            why_not,
+                            f"{path} {flag}: an option needs no cli_only_flags reason",
+                        )
+                        continue
+                    reason = why_not.get(flag)
+                    self.assertIsInstance(
+                        reason,
+                        str,
+                        f"{path} {flag}: add an option of d.{agent['path']} or a cli_only_flags reason",
+                    )
+                    self.assertGreater(
+                        len(reason.split()),
+                        3,
+                        f"{path} {flag}: say why a script may not pass it",
+                    )
+                self.assertFalse(
+                    set(why_not) - set(flags),
+                    f"{path}: cli_only_flags names no public flag",
+                )
+                names = {
+                    name
+                    for argument in grammar(path)
+                    for name in argument.get("flags") or ()
+                }
+                self.assertFalse(
+                    set(options) - names, f"{path}: an option names no flag of the CLI"
+                )
+
     def test_every_operation_is_a_method_or_says_why_not(self) -> None:
         for path, operation in OPERATIONS.items():
             with self.subTest(path=path):
@@ -97,6 +320,7 @@ class OnADevice(unittest.TestCase):
             "fps",
             "unknown_capability",
         ),
+        "launch-options.js": ('"condition": "usage"', '"strict_tap": "no-effect"'),
     }
 
     def test_the_parity_examples(self) -> None:
