@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/domaintest"
 	"frostline/domain/logs"
 	"frostline/domain/model"
 	"frostline/domain/principal"
@@ -256,7 +257,7 @@ func describeCase(c *oracleCase) string {
 // TestLogsEqualsPython compares every reply with the Python CLI's over the same world: the same lines, counts, cursors and words.
 // The grep dialect's sentence is the one thing that differs on purpose.
 func TestLogsEqualsPython(t *testing.T) {
-	t.Parallel()
+	domaintest.NoneStarted(t)
 	var w oracleWorld
 	if err := json.Unmarshal(logsOracle, &w); err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/domaintest"
 	"frostline/ports"
 )
 
@@ -20,6 +21,7 @@ import (
 // and sizes, and the registry folder's mode on a fresh box.
 
 func TestMoreEscapeShapesAreRefusedOrHarmless(t *testing.T) {
+	domaintest.NoneStarted(t)
 	app := []entry{{name: "Demo.app/Info.plist", body: plistXML}, {name: "Demo.app/Demo", body: "binary", mode: 0o755}}
 	link := func(name, to string) entry { return entry{name: name, typeflag: tar.TypeSymlink, link: to} }
 	const out = "../../../apps/bob/Victim.app"
@@ -175,6 +177,7 @@ func TestAFolderIsChargedOnce(t *testing.T) {
 
 // The review's 14 MB zip of 49,999 entries that make 2.35 million folders is refused early, before one folder exists.
 func TestAZipOfMillionsOfFoldersIsRefusedEarly(t *testing.T) {
+	domaintest.NoneStarted(t)
 	raw := zipOfNames(t, deepNames(49999, 48))
 	if len(raw) > 15<<20 {
 		t.Fatalf("the zip is %d bytes: it should be small", len(raw))

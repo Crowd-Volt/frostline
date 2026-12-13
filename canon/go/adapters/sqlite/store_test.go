@@ -139,6 +139,7 @@ func TestEveryRequestStateRoundTrips(t *testing.T) {
 }
 
 func TestTransitionsAreLoggedAndRetained(t *testing.T) {
+	domaintest.NoneStarted(t)
 	ctx := t.Context()
 	wall := time.Unix(1_800_000_000, 0)
 	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"),

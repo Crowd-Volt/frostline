@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/domaintest"
 	"frostline/ports"
 )
 
@@ -131,6 +132,7 @@ func escapes() map[string][]entry {
 }
 
 func TestAnArchiveThatWritesThroughItsOwnLinkIsRefused(t *testing.T) {
+	domaintest.NoneStarted(t)
 	for name, entries := range escapes() {
 		raw := tarBytes(t, entries)
 		for shown, body := range map[string][]byte{"evil.tar": raw, "evil.tar.gz": gzipped(t, raw), "evil.tgz": gzipped(t, raw)} {

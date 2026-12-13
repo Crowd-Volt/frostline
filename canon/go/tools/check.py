@@ -425,12 +425,18 @@ def check(mode, paths=()):
             return
         nilaway_step(install_nilaway(cache, host, env), ROOT, env)
 
-    def pins_lane():
+    norace = norace_tests(env)
+
+    def side_lane():
         # pr_check says 0 when the diff changes nothing a pinned binary is built from; anything else builds them.
         if env.get('FROSTLINE_GO_PINS') == '0':
             run.say('Go gate: go-pins not run: no input of a pinned binary changed (pr_check decides; a release always runs it)\n')
         else:
             run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
+        # NORACE_TESTS start no goroutine and take one CPU each: beside the race run, not after it (the parity one is 29 s).
+        if norace:
+            run('go', 'test', '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
+                *sorted({'./' + package for package, _why in norace.values()}), env=env)
 
     def goru_lane():
         # The Code Mode jail's own suite (seccomp table, Landlock and privilege layers, hostile-script corpus) built and run by the
@@ -463,13 +469,9 @@ def check(mode, paths=()):
         if host.startswith('linux'):
             tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector. A check of a change runs
-        # NORACE_TESTS without it, after; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run every test under it.
-        norace = norace_tests(env)
+        # NORACE_TESTS without it, in the side lane; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run every test under it.
         skip = ['-skip', norace_pattern(norace)] if norace else []
         run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, './...', env=tests)
-        if norace:
-            run('go', 'test', '-shuffle=on', *test_processes(tests), '-run', norace_pattern(norace),
-                *sorted({'./' + package for package, _why in norace.values()}), env=tests)
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
         goru_lane()
@@ -479,7 +481,7 @@ def check(mode, paths=()):
     if mode in ('all', 'lint', 'modules'):
         lanes.append(lint_lane)
     if mode in ('all', 'tests'):
-        lanes += [pins_lane, test_lane]
+        lanes += [side_lane, test_lane]
     if parallel or test_lane not in lanes:
         run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
         run_lanes(lanes, parallel)
@@ -487,8 +489,8 @@ def check(mode, paths=()):
         # The two big steps (lint, the race run) one after the other (memory above); go-pins (0.1 GiB) beside both, so the race run
         # starts when lint ends, not when the pins do. MEASURED 2026-12-13 on the check pool: lint and nilaway 41-86 s, go-pins
         # 91-140 s; waiting for the pins put 50-55 s more on the Go gate's critical path.
-        run.say('Go gate: ' + ('go-pins beside lint, then beside the tests\n' if pins_lane in lanes else 'lint, then the tests\n'))
-        run_lanes([lane for lane in lanes if lane is not pins_lane], False, beside=pins_lane if pins_lane in lanes else None)
+        run.say('Go gate: ' + ('go-pins and the no-race tests beside lint, then beside the race run\n' if side_lane in lanes else 'lint, then the tests\n'))
+        run_lanes([lane for lane in lanes if lane is not side_lane], False, beside=side_lane if side_lane in lanes else None)
     if mode in ('all', 'tests', 'fuzz'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
 
@@ -502,6 +504,18 @@ NORACE_TESTS = {
     'TestReviewTheLiveLineCutLeavesNoPartOfASecret': ('domain/logs', 'scrubs 1 MiB lines: 3.4 s, 70 s under -race'),
     'TestAnEarlierLaunchThatAbortedIsTheVerdictWhenTheLastEndsCleanly': ('adapters/autopsy', 'reads a 3 MB log twice: 1.2 s, 65 s'),
     'TestReportCarriesEveryRecordedAutopsyAsItWas': ('service/verbs/observe', 'scrubs 300 recorded autopsies: 2.8 s, 49 s'),
+    'TestRedactHidesAtLeastWhatPythonHidesOnMixedLines': ('parity', 'scrubs 100,000 mixed lines: 19 CPU s, 94 s and 233 CPU s under -race (12-13)'),
+    # MEASURED 2026-12-13 on dev-box, each test binary alone (wall s / CPU s, under -race then without):
+    'TestReviewConsoleTextIsScrubbedBeforeItIsCut': ('domain/logs', 'scrubs console text: 21.8/12.3 under -race, 0.7/0.6'),
+    'TestCorpus': ('adapters/autopsy', 'reads the recorded autopsy corpus: 23.3/54.5 under -race, 2.2/3.9'),
+    'TestAnEndedRunReadsTheAppLogTheCorePinned': ('adapters/autopsy', 'reads a pinned app log: 13.8/13.8 under -race, 0.5/0.5'),
+    'TestRunDocsAreBounded': ('adapters/sqlite', 'writes past the run-doc bound: 7.4/6.1 under -race, 0.2/0.2'),
+    'TestTransitionsAreLoggedAndRetained': ('adapters/sqlite', 'logs transitions past retention: 6.2/4.7 under -race, 0.5/0.2'),
+    'TestLogsEqualsPython': ('service/verbs/observe', 'compares logs output with Python: 11.0/9.6 under -race, 1.2/1.2'),
+    'TestAnArchiveThatWritesThroughItsOwnLinkIsRefused': ('adapters/appstore', 'extracts escape archives: 8.8/5.8 under -race, 1.8/0.4'),
+    'TestATarBombIsRefusedAtTheEntryThatCrossesTheLine': ('adapters/appstore', 'extracts a tar bomb: 7.4/4.6 under -race, 0.5/0.2'),
+    'TestMoreEscapeShapesAreRefusedOrHarmless': ('adapters/appstore', 'extracts escape shapes: 6.6/3.0 under -race, 2.2/0.2'),
+    'TestAZipOfMillionsOfFoldersIsRefusedEarly': ('adapters/appstore', 'reads a 50,000-name zip: 2.8/1.5 under -race, 0.6/0.3'),
 }
 
 
@@ -511,6 +525,16 @@ def norace_tests(env, root=None):
     if env.get('FROSTLINE_KIT_RELEASE'):
         return {}
     root = root or ROOT
+    # the race run skips these names in every package (-skip ^(...)$), and the no-race run runs them in their own: a name defined
+    # in a second package would run in neither
+    defined = {}
+    for f in root.rglob('*_test.go'):
+        if 'vendor' not in f.relative_to(root).parts:
+            for name in re.findall(r'^func (Test\w+)\(', f.read_text(), re.M):
+                defined.setdefault(name, set()).add(f.parent)
+    for name in NORACE_TESTS:
+        if len(defined.get(name, ())) > 1:
+            raise ValueError(f'NORACE_TESTS: {name} is a test of more than one package, and the race run would skip it in all of them')
     for name, (package, _why) in NORACE_TESTS.items():
         bodies = [m.group(1) for f in sorted((root / package).glob('*_test.go'))
                   for m in [re.search(r'^func ' + name + r'\(t \*testing\.T\) \{\n(.*?)^\}', f.read_text(), re.M | re.S)] if m]

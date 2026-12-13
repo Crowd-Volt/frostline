@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/domaintest"
 	"frostline/ports"
 )
 
@@ -75,6 +76,7 @@ func TestAnArchiveThatExpandsPastTheBudgetIsRefusedEarly(t *testing.T) {
 }
 
 func TestATarBombIsRefusedAtTheEntryThatCrossesTheLine(t *testing.T) {
+	domaintest.NoneStarted(t)
 	// 64 entries of 1 MiB each, with room for 3 MiB: the fourth is where it stops, and none after it is read.
 	var entries []entry
 	entries = append(entries, entry{name: "Demo.app/Info.plist", body: plistXML})

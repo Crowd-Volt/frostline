@@ -429,14 +429,14 @@ class Gate(unittest.TestCase):
             return real(lanes, parallel, beside=beside)
         with mock.patch.object(self.G, 'run_lanes', side_effect=spy):
             ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'})
-        self.assertEqual(calls[0], (['lint_lane', 'test_lane'], False, 'pins_lane'))
+        self.assertEqual(calls[0], (['lint_lane', 'test_lane'], False, 'side_lane'))
         race = next(i for i, r in enumerate(ran) if r.startswith('go test -race'))
         self.assertLess(max(i for i, r in enumerate(ran) if 'golangci-lint run ./...' in r or 'nilaway' in r), race)
         self.assertTrue(any('go-pins.sh' in r for r in ran))
         with mock.patch.object(self.G, 'run_lanes', side_effect=spy):
             calls.clear()
             self.gate({'FROSTLINE_GO_GATE_PARALLEL': '1'})
-        self.assertEqual(calls[0], (['lint_lane', 'pins_lane', 'test_lane'], True, None))
+        self.assertEqual(calls[0], (['lint_lane', 'side_lane', 'test_lane'], True, None))
 
     def test_the_lint_lane_lints_only_the_modules_pr_check_names_and_builds_goru_only_for_goru_worker(self):
         for named, linted in (('', ()), ('valtools/labctl', ('valtools/labctl',)), ('stack/tools/goru-worker', ('stack/tools/goru-worker',)),
@@ -584,7 +584,8 @@ class Gate(unittest.TestCase):
         packages = ' '.join(sorted({'./' + p for p, _ in self.G.NORACE_TESTS.values()}))
         change = self.gate({}, 'tests')
         self.assertIn(f'go test -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', change)
-        self.assertLess(next(i for i, r in enumerate(change) if r.startswith('go test -race')),
+        # the no-race run is the side lane's, after go-pins (beside the race run, not after it: its tests take one CPU each)
+        self.assertLess(next(i for i, r in enumerate(change) if 'go-pins.sh' in r),
                         next(i for i, r in enumerate(change) if r.startswith('go test -shuffle=on')))
         release = self.gate({'FROSTLINE_KIT_RELEASE': '1'}, 'tests')
         self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', release)
@@ -606,6 +607,14 @@ class Gate(unittest.TestCase):
                         self.G.norace_tests({}, self.tmp / 'go')
         (folder / 'a_test.go').write_text('package p\n')
         with mock.patch.dict(self.G.NORACE_TESTS, {name: (package, 'why')}, clear=True), self.assertRaisesRegex(ValueError, 'not one test'):
+            self.G.norace_tests({}, self.tmp / 'go')
+        # the same name in a second package: the race run would skip it there too, and nothing would run it
+        (folder / 'a_test.go').write_text(f'package p\n\nfunc {name}(t *testing.T) {{\n\tdomaintest.NoneStarted(t)\n}}\n')
+        other = self.tmp / 'go' / 'other'
+        other.mkdir()
+        (other / 'b_test.go').write_text(f'package other\n\nfunc {name}(t *testing.T) {{\n}}\n')
+        with mock.patch.dict(self.G.NORACE_TESTS, {name: (package, 'why')}, clear=True), \
+                self.assertRaisesRegex(ValueError, 'more than one package'):
             self.G.norace_tests({}, self.tmp / 'go')
 
     def test_ruling_files_are_compiled_by_vet_in_every_package_that_holds_one_and_never_run(self):

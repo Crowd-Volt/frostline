@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
+	"frostline/domain/domaintest"
 	"frostline/ports"
 )
 
@@ -55,6 +56,7 @@ func TestRunDocsRefuseWhatTheTableNeverHolds(t *testing.T) {
 // written in one transaction of their own: a put counts the table, so MaxRunDocs puts one by one took 62 s of the race run
 // (2026-12-11). The puts that reach and cross the bound are the store's own.
 func TestRunDocsAreBounded(t *testing.T) {
+	domaintest.NoneStarted(t)
 	tick := int64(sqlite.MaxRunDocs)
 	path := filepath.Join(t.TempDir(), "s.sqlite")
 	store := open(t, path, sqlite.Options{Now: func() time.Time { tick++; return time.UnixMilli(tick) }})

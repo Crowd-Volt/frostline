@@ -235,6 +235,7 @@ func TestAReceiptForAPidTheLogNeverLaunchedIsNoEnd(t *testing.T) {
 // already pinned by the core through the guest door as `frostline logs --native --run` pins it; the engine only reads it and leaves
 // it open for the core to close. Without one, the run's own files are all it reads.
 func TestAnEndedRunReadsTheAppLogTheCorePinned(t *testing.T) {
+	domaintest.NoneStarted(t)
 	state := t.TempDir()
 	runs := filepath.Join(state, "runs")
 	run := filepath.Join(runs, "agent-ended")

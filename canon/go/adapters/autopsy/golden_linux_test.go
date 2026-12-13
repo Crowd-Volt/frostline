@@ -21,6 +21,7 @@ import (
 	"frostline/adapters/autopsy"
 	"frostline/adapters/hostfacts"
 	domain "frostline/domain/autopsy"
+	"frostline/domain/domaintest"
 	"frostline/ports"
 )
 
@@ -130,7 +131,7 @@ func deliberate() map[string]string {
 }
 
 func TestCorpus(t *testing.T) {
-	t.Parallel()
+	domaintest.NoneStarted(t)
 	dirs, err := filepath.Glob("testdata/cases/*")
 	if err != nil || len(dirs) < 100 {
 		t.Fatalf("the corpus is missing: %d cases, %v", len(dirs), err)
@@ -138,7 +139,6 @@ func TestCorpus(t *testing.T) {
 	for _, dir := range dirs {
 		name := filepath.Base(dir)
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			runCase(t, dir, name)
 		})
 	}

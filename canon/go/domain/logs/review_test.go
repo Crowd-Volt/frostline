@@ -197,7 +197,7 @@ func noPart(t *testing.T, name, shown, secret string) {
 
 // B2: a console message is scrubbed before it is cut, wherever the cut falls in the secret; the component stack too.
 func TestReviewConsoleTextIsScrubbedBeforeItIsCut(t *testing.T) {
-	t.Parallel()
+	domaintest.NoneStarted(t)
 	for name, c := range cutSecrets {
 		for _, limit := range []int{messageMax, componentMax} {
 			for inside := 1; inside < len(c.before)+len(c.secret); inside += 3 {

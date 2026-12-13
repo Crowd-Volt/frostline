@@ -7,10 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"sync"
-	"sync/atomic"
 	"testing"
 
+	"frostline/domain/domaintest"
 	"frostline/domain/redact"
 	"frostline/domain/redact/redacttest"
 )
@@ -18,9 +17,11 @@ import (
 // The floor on a line that holds more than one secret: what one shape hides must not take away what a later one needs to find the
 // next. Python's own scrub_bytes answers, run here (testdata/redact_mixed_gen.py,
 // REVIEW-1770b's fuzz). When that Python goes, record
-// its answers first.
+// its answers first. A check of a change runs it without the race detector (check.py NORACE_TESTS): it is one goroutine, and under
+// the detector its regular expressions took 94 s and 233 CPU s of the Go gate; Scrub from many goroutines is raced in
+// domain/redact (TestScrubFromManyGoroutinesAtOnce).
 func TestRedactHidesAtLeastWhatPythonHidesOnMixedLines(t *testing.T) {
-	t.Parallel()
+	domaintest.NoneStarted(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3 to ask")
 	}
@@ -46,25 +47,18 @@ func TestRedactHidesAtLeastWhatPythonHidesOnMixedLines(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) != lines {
 		t.Fatalf("%d cases, %v", len(cases), err)
 	}
-	// the race detector makes a regular expression ten times slower: the lines are shared out
-	var showsMore atomic.Int64
-	var workers sync.WaitGroup
-	const share = 8
-	for first := range share {
-		workers.Go(func() {
-			for i := first; i < len(cases); i += share {
-				c := cases[i]
-				in, _ := base64.StdEncoding.DecodeString(c.In)
-				python, _ := base64.StdEncoding.DecodeString(c.Python)
-				got := redact.Scrub(in, nil, c.IPEmail)
-				if !redacttest.Shows(redact.DecodeReplace(got), redact.DecodeReplace(python)) && showsMore.Add(1) <= 5 {
-					t.Logf("in     %.600q\n python %.600q\n go     %.600q", in, python, got)
-				}
+	showsMore := 0
+	for _, c := range cases {
+		in, _ := base64.StdEncoding.DecodeString(c.In)
+		python, _ := base64.StdEncoding.DecodeString(c.Python)
+		got := redact.Scrub(in, nil, c.IPEmail)
+		if !redacttest.Shows(redact.DecodeReplace(got), redact.DecodeReplace(python)) {
+			if showsMore++; showsMore <= 5 {
+				t.Logf("in     %.600q\n python %.600q\n go     %.600q", in, python, got)
 			}
-		})
+		}
 	}
-	workers.Wait()
-	if n := showsMore.Load(); n != 0 {
-		t.Errorf("%d of %d lines show text Python hid", n, lines)
+	if showsMore != 0 {
+		t.Errorf("%d of %d lines show text Python hid", showsMore, lines)
 	}
 }
