@@ -196,7 +196,7 @@ own private-key-header 0ac672e4248e2429dab6de5c8e1c59eb61671f48929bb1b86892b9743
 own pgp-private-key 51d87f428b1d7cb4a24add9ee35a0acac1f75562e5c9c7ad2dc35657d16fc1d0 1 bare `BEGIN PGP PRIVATE KEY BLOCK` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test)
 own private-key-header 410c19069b5680ae9eed0ba454601be94c9546e9657484a6bc3a9a7ff746678e 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test)
 own private-key-header 4b27ca0af94e8763d96addb464eb416bf905a618e82bab39e72506247b6dd945 a block whose body does not parse as a key in canon/go/domain/redact/mixed_test.go (redaction test)
-own private-key-header 605f0347ca95ba29ffe295f9c8820c637afa03c60d07bfd3cefbc405d30c7436 6 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test)
+own private-key-header c1d7c7157d0f660a134c690a5607973990f86a6ebb17e46ca224a52111be5ce5 7 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/mixed_test.go (redaction test; the 7th is #2893's TestScrubFromManyGoroutinesAtOnce line, `MIIB` + the test's constant value)
 own private-key-header 0b1997e52ed3a8c734cd239b2a7e9d46767f78c863b86d325c609d8bc6192f43 1 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/pem_test.go (redaction test)
 own private-key-header bd956f968ebef7bd174d9d85686606a427a677e36d82da0643eaf648867feaf5 3 bare `BEGIN PRIVATE KEY` with no key after them in canon/go/domain/redact/pem_test.go (redaction test)
 own private-key-header b770abddb0fc5a97fc9ea4b27aaeb79ec2360cc89c7d985da49a818fd1a427ea 162 bare `BEGIN RSA PRIVATE KEY` with no key after them in canon/go/domain/redact/testdata/scrub_oracle.json (redaction test)
