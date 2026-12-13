@@ -115,12 +115,12 @@ def current_piece(fixture_pid=None):
 
 
 def stop_free_standbys():
-    """root 12-13: a free warm-pool standby (state `standby`; claimed is `ready`) is nobody's device, and its supervisor holds the
+    """root 12-13: a free warm-pool standby (state `standby`, or `standby: true` while it boots) is nobody's device, and its supervisor holds the
     core unit, so an installer run beside it fails at the core's restart ("Job failed"). Each is ended by a down of its own session
     that leaves a standby claimed meanwhile alone (`--session S --only-unclaimed`; without --session it would stop any device)."""
     with contextlib.suppress(OSError):   # no installed front: nothing to ask
         for r in _as_account(None, ['device', 'list'], False).get('devices') or []:
-            if r.get('state') == 'standby' and not r.get('internal') and r.get('device') and r.get('session'):
+            if (r.get('state') == 'standby' or r.get('standby') is True) and not r.get('internal') and r.get('device') and r.get('session'):
                 _as_account(None, ['--device', r['device'], 'down', '--session', r['session'], '--only-unclaimed'], False)
 
 

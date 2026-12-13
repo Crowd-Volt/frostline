@@ -432,42 +432,88 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
     restart failed ("Job failed"), the core left down. The installer ends free standbys before the hold, and a core unit that
     still holds processes fails the install closed with the cause and the recovery, killing nothing."""
 
+    FRONT = "/usr/local/bin/frostline"
+
     def stop(
-        self, rows: list[dict[str, object]], left: str = ""
+        self,
+        rows: list[dict[str, object]],
+        left: str = "",
+        then: list[list[dict[str, object]]] | None = None,
+        docs: list[dict[str, object]] | None = None,
     ) -> tuple[int, list[str], str]:
-        """run stop_free_standbys with the account's front replaced -> (rc, the front's argv, stderr)"""
-        start = pos("FREE_STANDBYS_PY='") + len("FREE_STANDBYS_PY='")
-        code = INSTALL[start : INSTALL.index("'\n", start)]
-        listing = INSTALL[pos("free_standbys() {") :].split("\n", 1)[0]
+        """run the installer's call site of stop_free_standbys and the hold after it, with the account's front replaced: the
+        first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
+        empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr)"""
+
+        def code(name: str) -> str:
+            start = pos(f"{name}='") + len(f"{name}='")
+            return INSTALL[start : INSTALL.index("'\n", start)]
+
+        site = INSTALL[pos('if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=') :].split(
+            "\n", 2
+        )
         with tempfile.TemporaryDirectory() as d:
-            calls, again = Path(d, "calls"), Path(d, "again")
+            calls, state = Path(d, "calls"), Path(d, "state")
             calls.touch()
+            answers = [
+                "noise\n" + json.dumps({"devices": r}) for r in [rows, *(then or [])]
+            ]
+            for i, a in enumerate(answers):
+                Path(d, f"list{i}").write_text(a)
+            Path(d, f"list{len(answers)}").write_text(left)
+            if docs is not None:
+                (state / "control-socket").mkdir(parents=True)
+                db = sqlite3.connect(state / "control-socket/tap-state.sqlite")
+                db.execute(
+                    "CREATE TABLE session_docs (device TEXT PRIMARY KEY, session_id TEXT, doc TEXT)"
+                )
+                for doc in docs:
+                    db.execute(
+                        "INSERT INTO session_docs VALUES (?, ?, ?)",
+                        (doc.get("device"), doc.get("id"), json.dumps(doc)),
+                    )
+                db.commit()
+                db.close()
             script = (
-                'as_user() { shift; while [ "${1#*=}" != "$1" ]; do shift; done; shift 2; echo "$*" >> "$CALLS"\n'
-                '  case "$*" in *"device list"*) if [ -e "$AGAIN" ]; then echo "$LEFT"; else touch "$AGAIN"; echo "$ROWS"; fi ;; esac; }\n'
-                + listing
-                + "\n"
+                'as_user() { shift; while [ "${1#*=}" != "$1" ]; do shift; done\n'
+                '  if [ "$1" = python3 ]; then "$@"; return; fi\n'
+                '  shift 2; echo "$*" >> "$CALLS"\n'
+                '  case "$*" in *"device list"*) n=$(cat "$DIR/n" 2>/dev/null || echo 0)\n'
+                '    if [ -e "$DIR/list$n" ]; then echo $((n + 1)) > "$DIR/n"; else n=$((n - 1)); fi; cat "$DIR/list$n" ;; esac; }\n'
+                'doit() { shift; "$@" || exit 1; }\n'
+                'hold_core() { echo HOLD >> "$CALLS"; }\n'
+                "STANDBY_SETTLE_S=0\n"
+                + shell_function("device_rows")
                 + shell_function("stop_free_standbys")
-                + "stop_free_standbys\n"
+                + site[0]
+                + "\n"
+                + site[1]
+                + "\n"
             )
             done = subprocess.run(
                 ["bash", "-uo", "pipefail", "-c", script],
                 env={  # nothing of the caller's (BASH_ENV would source a bashrc into `bash -u`)
                     "PATH": os.environ["PATH"],
-                    "FREE_STANDBYS_PY": code,
+                    "FREE_STANDBYS_PY": code("FREE_STANDBYS_PY"),
+                    "STANDBY_DOCS_PY": code("STANDBY_DOCS_PY"),
                     "CALLS": str(calls),
-                    "AGAIN": str(again),
-                    "ROWS": "noise\n" + json.dumps({"devices": rows}),
-                    "LEFT": left,
+                    "DIR": d,
+                    "PREFIX": d,
                     "RUN_ACCOUNT": "me",
                     "RUN_UID": "1000",
-                    "WRAP": "/usr/local/bin/frostline",
+                    "RUN_STATE": str(state),
+                    "WRAP": self.FRONT,
                 },
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
             return done.returncode, calls.read_text().splitlines(), done.stderr
+
+    def down(self, device: str, session: str) -> str:
+        return (
+            f"{self.FRONT} --device {device} down --session {session} --only-unclaimed"
+        )
 
     def test_only_a_free_standby_is_ended_by_its_own_session(self) -> None:
         rc, calls, err = self.stop(
@@ -479,52 +525,161 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                     "session": "s-2",
                 },
                 {
-                    "device": "a-3",
-                    "state": "ready",
-                    "internal": False,
-                    "session": "s-3",
-                },
-                {
                     "device": "bgcache",
                     "state": "standby",
                     "internal": True,
                     "session": "s-4",
                 },
                 {
-                    "device": "a-5",
-                    "state": "standby",
+                    "device": "a-7",
+                    "state": "orphaned",
                     "internal": False,
-                    "session": "s 5;x",
+                    "session": "s-7",
                 },
-                {"device": "a-6", "state": "standby", "internal": False},
-            ]
+            ],
+            then=[[]],
         )
         self.assertEqual(rc, 0, err)
-        front = "/usr/local/bin/frostline"
-        self.assertEqual(
-            calls,
+        lst = f"{self.FRONT} device list"
+        self.assertEqual(calls, [lst, self.down("a-2", "s-2"), lst, lst, "HOLD"])
+
+    def test_a_booting_standby_marked_on_its_row_is_ended(self) -> None:
+        """a kit with #2897 marks an unclaimed standby `standby: true` in every live state"""
+        rc, calls, err = self.stop(
             [
-                f"{front} device list",
-                f"{front} --device a-2 down --session s-2 --only-unclaimed",
-                f"{front} device list",
+                {
+                    "device": "bench",
+                    "state": "booting",
+                    "session": "s-9",
+                    "standby": True,
+                }
             ],
+            then=[[]],
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertIn(self.down("bench", "s-9"), calls)
+        self.assertEqual(calls[-1], "HOLD")
+
+    def test_a_booting_standby_of_an_older_kit_is_ended_by_its_record(self) -> None:
+        """canary lab 12-13: 4.38.37's list shows a booting refill as state booting/launching with no mark; its record has the
+        standby, unclaimed"""
+        row: dict[str, object] = {
+            "device": "bench",
+            "state": "launching",
+            "session": "agent-20261213T190510-869009174-bench",
+            "internal": False,
+        }
+        doc: dict[str, object] = {
+            "id": row["session"],
+            "device": "bench",
+            "state": "launching",
+            "standby": {"pool": {"app": "x"}, "profile_app": "x"},
+        }
+        rc, calls, err = self.stop([row], then=[[]], docs=[doc])
+        self.assertEqual(rc, 0, err)
+        self.assertIn(self.down("bench", str(row["session"])), calls)
+        self.assertEqual(calls[-1], "HOLD")
+
+    def test_a_refill_seen_on_the_re_read_is_ended_too(self) -> None:
+        rc, calls, err = self.stop(
+            [{"device": "a-2", "state": "standby", "session": "s-2"}],
+            then=[
+                [
+                    {
+                        "device": "bench",
+                        "state": "booting",
+                        "session": "s-3",
+                        "standby": True,
+                    }
+                ],
+                [],
+            ],
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(
+            [c for c in calls if " down " in c],
+            [self.down("a-2", "s-2"), self.down("bench", "s-3")],
+        )
+        self.assertEqual(calls[-1], "HOLD")
+
+    def test_a_device_up_refuses_before_the_hold(self) -> None:
+        """a real device, and a standby claimed for an app (its record has claimed_at), are the account's: never ended, and the
+        installer stops here with the core untouched"""
+        claimed: dict[str, object] = {
+            "id": "s-5",
+            "device": "a-5",
+            "state": "ready",
+            "standby": {"claimed_at": 1765650000.0},
+        }
+        rc, calls, err = self.stop(
+            [
+                {"device": "a-3", "state": "ready", "session": "s-3"},
+                {"device": "a-5", "state": "ready", "session": "s-5"},
+            ],
+            docs=[claimed],
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [f"{self.FRONT} device list"])
+        self.assertIn(
+            "2 devices are up (device/session a-3/s-3, a-5/s-5): as me run frostline down --all, then this installer again",
+            err,
+        )
+
+    def test_the_refusal_exits_3_and_prints_the_down_line(self) -> None:
+        """the devices-up refusal leaves the installer with its own exit code (3, a failed install is 1) and the exact next step"""
+        self.assertIn(
+            'DOIT_RC=3 DOIT_NEXT="as $RUN_ACCOUNT, frostline down --all, then this installer again (the core was not touched)" doit',
+            INSTALL,
+        )
+        script = (
+            "PHASE=apply VERBOSE=0 LOG=/dev/null D= N= R= G= BADM=x OKM=y\n"
+            + shell_function("doit")
+            + "refuse() { return 1; }\n"
+            + 'DOIT_RC=3 DOIT_NEXT="as me, frostline down --all, then this installer again (the core was not touched)" '
+            + 'doit "End the free warm-pool standbys" refuse\n'
+            + "echo not-reached\n"
+        )
+        p = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, env={}, check=False
+        )
+        self.assertEqual(p.returncode, 3)
+        self.assertIn(
+            "Next: as me, frostline down --all, then this installer again (the core was not touched)",
+            p.stdout,
+        )
+        self.assertNotIn("not-reached", p.stdout)
+
+    def test_a_refusal_names_four_devices_and_counts_the_rest(self) -> None:
+        rows: list[dict[str, object]] = [
+            {"device": f"d-{i}", "state": "booting", "session": f"s-{i}"}
+            for i in range(6)
+        ]
+        rows.append({"device": "d 6;x", "state": "ready"})
+        rc, calls, err = self.stop(rows)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("HOLD", calls)
+        self.assertIn(
+            "7 devices are up (device/session d-0/s-0, d-1/s-1, d-2/s-2, d-3/s-3 and 3 more)",
+            err,
         )
 
     def test_no_core_answering_ends_nothing(self) -> None:
         rc, calls, _ = self.stop([])
         self.assertEqual(rc, 0)
         self.assertEqual([c for c in calls if " down" in c], [])
+        self.assertEqual(calls[-1], "HOLD")
 
     def test_a_standby_still_up_fails_while_the_core_answers(self) -> None:
         still = json.dumps(
             {"devices": [{"device": "a-2", "state": "standby", "session": "s-2"}]}
         )
-        rc, _, err = self.stop(
+        rc, calls, err = self.stop(
             [{"device": "a-2", "state": "standby", "session": "s-2"}], left=still
         )
         self.assertEqual(rc, 1)
-        self.assertIn("a-2 s-2", err)
-        self.assertIn("frostline --device D down", err)
+        self.assertEqual(calls.count(self.down("a-2", "s-2")), 4)  # bounded rounds
+        self.assertNotIn("HOLD", calls)
+        self.assertIn("1 device is up (device/session a-2/s-2)", err)
 
     def test_the_stop_comes_before_every_stop_of_the_core(self) -> None:
         stop = pos('doit "End the free warm-pool standbys" stop_free_standbys')
