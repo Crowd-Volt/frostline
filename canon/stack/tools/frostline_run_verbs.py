@@ -428,8 +428,15 @@ def pinned_refusal(rec: dict[str, Any], argv: list[str]) -> str | None:
         if flag in refused:
             value = words[i + 1] if word == flag and i + 1 < len(words) else None
             known = PINNED_VALUE_WORDS.get((verb, flag), ())
-            if value not in known or value in refused[flag]:
-                return f"{verb} {flag} {value or word}: a token pinned to a device cannot use it"
+            shown = f"{verb} {flag} {value}" if value is not None else f"{verb} {word}"
+            if pinned and (value not in known or value in refused[flag]):
+                return f"{shown}: a token pinned to a device cannot use it"
+            if (
+                value not in known
+            ):  # a member's token: the true reason, not the pinned one
+                return f"{shown}: a scoped token names the value by its own word ({flag} WORD)"
+            if value in refused[flag]:
+                return f"{shown}: only an administrator's token can use it"
     return None
 
 

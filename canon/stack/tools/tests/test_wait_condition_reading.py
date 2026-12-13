@@ -116,6 +116,33 @@ class WaitConditionReading(unittest.TestCase):
                 verbs.pinned_refusal(rec, ["wait", "--fo", "job", "r1"]) or "",
             )
 
+    def test_quiet_reads_no_run_or_file_and_every_token_may_wait_for_it(self) -> None:
+        # docs/agent/AGENTS.md's `wait --for quiet [--hold S]`, reachable from Code Mode; the core's own word for it
+        rows = json.loads(SPELLINGS.read_text())
+        self.assertIn({"words": ["quiet"], "core": ["quiet", ""]}, rows)
+        self.assertIsNone(auth.WAIT_CONDS["quiet"])
+        for rec in (PINNED, PINNED_ADMIN, MEMBER, ADMIN):
+            with self.subTest(rec=rec):
+                argv = ["wait", "--for", "quiet", "--hold", "3"]
+                self.assertIsNone(verbs.pinned_refusal(rec, argv))
+                self.assertEqual(auth.run_names(argv), ([], False))
+
+    def test_a_member_is_told_its_own_reason(self) -> None:
+        # a member's token is not pinned: it is not told so, and an attached value is shown once
+        why = verbs.pinned_refusal(MEMBER, ["wait", "--for", "file", "/x"])
+        self.assertEqual(
+            why, "wait --for file: only an administrator's token can use it"
+        )
+        why = verbs.pinned_refusal(MEMBER, ["wait", "--for=file:/x"])
+        self.assertNotIn("pinned", why or "")
+        self.assertEqual(
+            (why or "").count("--for"), 2
+        )  # the flag once, and its own hint
+        self.assertIn(
+            "pinned to a device",
+            verbs.pinned_refusal(PINNED, ["wait", "--for", "file", "/x"]) or "",
+        )
+
     def test_a_value_rule_judges_only_the_words_named_for_it(self) -> None:
         with patch.dict(verbs.PINNED_VALUE_WORDS, clear=True):
             self.assertIsNotNone(

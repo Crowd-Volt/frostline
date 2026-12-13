@@ -4,6 +4,7 @@ app count, CLI children and run records. The Code Mode broker applies it; the HT
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -48,6 +49,7 @@ WAIT_CONDS = {
     "device-gone": None,
     "cache-ready": None,
     "background-idle": None,
+    "quiet": None,  # reads no run and no file (--hold S goes with it)
     "run-done": "RUN",
     "file": "PI",
 }
@@ -581,21 +583,29 @@ def run_names(argv: list[str]) -> tuple[list[int], bool]:
     return at, implicit
 
 
+# a refused run name is answered at the next whole step after the call began: `run show` of another device's real run takes
+# longer than of a missing name (lab, n=20: p99 0.50 s against 0.34 s), so both are padded to the same deadline
+RUN_REFUSAL_STEP_S = 1.0
+
+
 def resolve_run(rec: dict[str, Any], device: str | None, name: str, cwd: str | Path) -> str:
     """the run NAME means for this call (through the CLI: `run show NAME --json` on the call's device), refused unless it was
     made on that device. -> the run's own name (pinned: a later `up` cannot change what the call reads)"""
+    t0 = time.monotonic()
     cmd = ['frostline'] + (['--device', device] if device else []) + ['run', 'show', name, '--json']
     rc, out, _ = run_cli(rec, cmd, None, 60, cwd)
     try:
         r = json.loads(out.decode(errors='replace').strip().split('\n')[-1])
     except (ValueError, IndexError):
         r = None
-    if rc != 0 or not isinstance(r, dict) or not r.get('ok'):
-        raise Refused(404, 'not-found', f'no run {name[:80]} on this device (frostline run list)')
-    dev = run_device(r.get('path'))
-    got = os.path.basename(str(r.get('path') or '').rstrip('/'))
+    dev = run_device(r.get('path')) if rc == 0 and isinstance(r, dict) and r.get('ok') else False
+    got = os.path.basename(str(r.get('path') or '').rstrip('/')) if dev is not False and isinstance(r, dict) else ''
     if dev is False or not _same_device(dev, device) or not RUNNAME.fullmatch(got or '-'):
-        raise Refused(403, 'run', f'run {name[:80]} is not one of this device\'s runs')
+        # one answer whether the run is missing or another device's, given no sooner: a scoped token learns nothing of the
+        # account's other runs from what it is told or when
+        spent = time.monotonic() - t0
+        time.sleep(max(1, math.ceil(spent / RUN_REFUSAL_STEP_S)) * RUN_REFUSAL_STEP_S - spent)
+        raise Refused(404, 'not-found', f'no run {name[:80]} on this device (frostline run list)')
     return got
 
 

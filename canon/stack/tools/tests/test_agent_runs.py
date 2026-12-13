@@ -8,8 +8,9 @@ import os
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import frostline_run as RUN
@@ -194,6 +195,8 @@ class AScopedTokenKeepsItsDevicesRuns(unittest.TestCase):
             rec: object, cmd: list[str], *_: object, **__: object
         ) -> tuple[int, bytes, bytes]:
             name = cmd[cmd.index("show") + 1]
+            if name.startswith("r-gone"):  # no such run on the account
+                return 1, json.dumps({"ok": False, "error": "not-found"}).encode(), b""
             found = "r-old" if name == "last" else name  # the CLI's last run of d2
             return (
                 0,
@@ -230,6 +233,46 @@ class AScopedTokenKeepsItsDevicesRuns(unittest.TestCase):
         refused = self.call("run.show", {"name": "r-other"})
         self.assertFalse(refused["ok"], refused)
         self.assertNotEqual(self.box.calls[-1][-1], "r-other")
+
+    def test_another_devices_run_and_a_missing_one_get_one_answer_no_sooner(
+        self,
+    ) -> None:
+        # whether a run name exists on another device of the account is not told by the reply, nor by when it comes
+        self.enterContext(patch.object(AUTH, "RUN_REFUSAL_STEP_S", 0.2))
+        replies = {}
+        for name in ("r-other", "r-gone1"):
+            t0 = time.monotonic()
+            reply = self.call("run.show", {"name": name})
+            self.assertGreaterEqual(time.monotonic() - t0, 0.2, name)
+            self.assertFalse(reply["ok"], reply)
+            replies[name] = {
+                k: v
+                for k, v in json.loads(json.dumps(reply).replace(name, "NAME")).items()
+                if k not in ("failure_id", "run_elapsed_ms", "call_ms")
+            }
+        self.assertEqual(replies["r-other"], replies["r-gone1"])
+        self.assertEqual(replies["r-other"].get("status", 404), 404)
+
+    def test_a_lookup_slower_than_one_step_is_answered_at_the_next_step(
+        self,
+    ) -> None:
+        # a slow `run show` of either kind is padded to the next whole step, not answered as soon as it returns
+        self.enterContext(patch.object(AUTH, "RUN_REFUSAL_STEP_S", 0.2))
+        # setUp's stand-in
+        resolve = cast("Callable[..., tuple[int, bytes, bytes]]", AUTH.run_cli)
+
+        def slow(*a: object, **k: object) -> tuple[int, bytes, bytes]:
+            time.sleep(0.25)
+            return resolve(*a, **k)
+
+        self.enterContext(patch.object(AUTH, "run_cli", side_effect=slow))
+        for name in ("r-other", "r-gone2"):
+            t0 = time.monotonic()
+            reply = self.call("run.show", {"name": name})
+            took = time.monotonic() - t0
+            self.assertFalse(reply["ok"], reply)
+            self.assertGreaterEqual(took, 0.4, name)
+            self.assertLess(took, 0.6, name)
 
     def test_its_run_list_is_its_devices_runs(self) -> None:
         listed = self.call("run.list", {})
