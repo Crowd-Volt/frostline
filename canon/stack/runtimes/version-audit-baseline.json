@@ -1635,12 +1635,6 @@
     "digest": "05d36af983870a9ee59e55cc2a2131d0184de88e4c17f1ce43fcb531b6681e12"
    }
   },
-  "runtime/linux-ui-observer/map_host.m": {
-   "offset": {
-    "count": 1,
-    "digest": "d54428cd5cb149de2162ad42f0cb6e72f599c81eed6687e76c211c03128256aa"
-   }
-  },
   "runtime/linux-ui-observer/passthrough_gate.m": {
    "version": {
     "count": 2,
@@ -1705,12 +1699,6 @@
     "digest": "5fbff38fe1c91c234bdf4e42792b806815a6f532fbc8f04b6912168e26d55c50"
    }
   },
-  "runtime/map-host/probe/build.sh": {
-   "version": {
-    "count": 1,
-    "digest": "db4b5c5882ec6e76ceba177505d42a2ad83af3461ddb6a45e9acc74567ddc175"
-   }
-  },
   "runtime/sim-framebuffer-stub/sfb_stub.c": {
    "version": {
     "count": 1,
@@ -1773,12 +1761,6 @@
    "offset": {
     "count": 1,
     "digest": "7222ac7f56dbbf3c1a24fbe1409659798688c38be19f516be526267e1399b4bc"
-   }
-  },
-  "runtime/ui-runtime-inputs/guards/soft_metal.m": {
-   "offset": {
-    "count": 1,
-    "digest": "230cd8d682ddd14d68a61d3f7ce5d9d09a91860e26de01b6e73fce677d6c8ad5"
    }
   },
   "runtime/ui-runtime-inputs/guards/tls19.m": {

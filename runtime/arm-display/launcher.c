@@ -349,7 +349,7 @@ static long daemon_spawn(int idx) {
         /* lab 2 C113: the role library's file-system compat (xpc_service_role.m); LINUX_DISPLAY_XPC_FS_COMPAT=0 = off */
         if(xsrole){ const char *fc=denv_get(&e,"LINUX_DISPLAY_XPC_FS_COMPAT"); if(fc&&denv_set(&e,"FROSTLINE_XPC_FS_COMPAT",fc)){goto env_fail;} } }
       /* lab 2 C31: lab 3's receipt-provisioned TLV-getter guard (canon P61, libFrostlineTLS19.dylib) in every provider-spawned
-       * daemon when the launch has it for the app child (LINUX_DISPLAY_DAEMON_TLS_GUARD, set by run.py --tls-fast-guard). Without
+       * daemon when the launch has it for the app child (LINUX_DISPLAY_DAEMON_TLS_GUARD, set by run.py). Without
        * it every TLV access in a daemon is a TPIDRRO_EL0 fault and an emulation (MEASURED lab 2 turn 8: ~1,000/s per busy daemon).
        * The guard checks the pinned libdyld itself and leaves a daemon whose image differs on the emulation. */
       const char *tlsg=denv_get(&e,"LINUX_DISPLAY_DAEMON_TLS_GUARD");
@@ -1176,13 +1176,6 @@ static int app_child_environment(void) {
    strcat(inserts,":"); strcat(inserts,wk_bridge);
   }
   unsetenv("LINUX_CHILD_WEBKIT_BRIDGE");
-  /* lab 3 0235 (experimental, opt-in): the receipt-provisioned CPU Metal device, app child only. */
-  const char *soft_metal=getenv("LINUX_CHILD_SOFT_METAL");
-  if(soft_metal){
-   if(strcmp(soft_metal,"/usr/lib/libFrostlineSoftMetal.dylib")||strlen(inserts)+strlen(soft_metal)+2>sizeof(inserts))return 6;
-   strcat(inserts,":"); strcat(inserts,soft_metal);
-  }
-  unsetenv("LINUX_CHILD_SOFT_METAL");
   /* lab 4 L4-0139: the AX negative connect cache, app child (the WebKit bridge keeps it for its helpers). */
   const char *ax_cache=getenv("LINUX_CHILD_AX_LOOKUP_CACHE");
   if(ax_cache){

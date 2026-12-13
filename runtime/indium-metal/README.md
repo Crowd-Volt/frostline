@@ -3,7 +3,7 @@
 **Opt-in, lab token.** `libFrostlineIndiumMetal.dylib` gives an app's own images (not `/System`, not `/usr/lib`) a working
 `MTLDevice` when the simulator driver yields none. Apple's `Metal.framework` stays loaded and keeps serving the runtime. It is
 the option B chosen in lab 3 v40 (`apps/wave1/_lab3-xctest/v40/METAL-OPTIONS.md` on the mirror) and succeeds 0235's CPU
-prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, **I** = INFERRED.
+prototype (`guards/soft_metal.m`, since deleted). **M** = MEASURED, **I** = INFERRED.
 
 ## Status (lab 3 v41, M)
 

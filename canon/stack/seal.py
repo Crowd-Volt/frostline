@@ -520,9 +520,7 @@ def build():
         'shared_infrastructure': {'runtime_verdict10_commit': git(SHARED, 'rev-parse', 'HEAD'), 'files': {p: sha(p) for p in INFRASTRUCTURE}},
         'metro_bundle_sha256': METRO_BUNDLE_SHA,
         'runner_flags': ['--iohid-transport', '--trustd-daemon', '--securityd-daemon', '--rnskia-include <rnskia_include>',
-                         '--diagnosticd-stub', '--frame-timing', '--hosted-frame-period-ms 50', '--scene-safe-area', '--scene-corner-radius',
-                         '--sw-fill 2', '--map-no-metal-guard', '--securityd-init-guard', '--glass', '--status-bar', '--cpu-list 4,5,6,7',
-                         '--tls-fast-guard', '--uis-display-edge', '--status-bar-host'],
+                         '--diagnosticd-stub', '--frame-timing', '--securityd-init-guard', '--cpu-list 4,5,6,7', '--status-bar-host'],
         'pending': PENDING,
     }
 

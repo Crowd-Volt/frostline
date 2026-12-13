@@ -196,7 +196,7 @@ class RunnerEntryPoints(unittest.TestCase):
                 self.assertEqual(env[key], str(view / 'Config'))
                 self.assertNotIn('FROSTLINE_CHILD_ENV_XCT_CONFIG' if mode == 'hosted' else 'XCT_CONFIG', env)
 
-    def test_lab_census_is_linked_in_both_glass_modes(self):
+    def test_lab_census_is_linked_after_the_glass_observers(self):
         with tempfile.TemporaryDirectory() as scratch:
             home = Path(scratch)
             census_source = home / 'stack/tools/census.m'
@@ -212,17 +212,14 @@ class RunnerEntryPoints(unittest.TestCase):
             launch_args = ['--core-record', 'core.json', '--core-sha256', 'core-sha', '--app-directory', 'Fixture.app',
                            '--runtime-composition', 'runtime.json', '--runtime-receipt', 'runtime-sha',
                            '--software-display', '--ui-observer', '--lab-census']
-            for glass_flags, glass_objects in ((['--glass'], ['glass_hint.o', 'glass_probe.o']),
-                                               ([], ['glass_shim.o'])):
-                with self.subTest(glass=bool(glass_flags)):
-                    args = parser.parse_args(launch_args + glass_flags)
-                    commands = []
-                    record = {}
-                    objects = runner.compile_glass_observers(args, config, lambda *args: commands.append(args),
-                                                             'clang', 'SDK', home, prefix, record)
-                    self.assertEqual(objects, [home / name for name in [*glass_objects, 'census.o']])
-                    self.assertEqual(commands[-1][0], 'lab-census-compile')
-                    self.assertEqual(record['lab_census']['source_sha256'], digest(census_source))
+            args = parser.parse_args(launch_args)
+            commands = []
+            record = {}
+            objects = runner.compile_glass_observers(args, config, lambda *args: commands.append(args),
+                                                     'clang', 'SDK', home, prefix, record)
+            self.assertEqual(objects, [home / name for name in ['glass_hint.o', 'glass_probe.o', 'census.o']])
+            self.assertEqual(commands[-1][0], 'lab-census-compile')
+            self.assertEqual(record['lab_census']['source_sha256'], digest(census_source))
 
     def test_census_command_and_dns_child_stop_record(self):
         with tempfile.TemporaryDirectory() as scratch:

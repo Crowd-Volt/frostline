@@ -7,11 +7,10 @@
  * This file answers that MIG protocol (subsystem 1010000, request ids 1010000..1010071) with one output device and one
  * input device. Wire formats are MEASURED from the 23F77 client stubs (msgh_id, sizes, descriptor checks), not copied
  * code; see INTEGRATE.md. Output goes to the device capture (C109, below: one mixed WAV on the device clock per launch,
- * LINUX_DISPLAY_AUDIO_CAPTURE), else a null sink (frames counted); LINUX_DISPLAY_AUDIO_SINK adds a raw float WAV per IO
- * session. Input delivers silence.
+ * LINUX_DISPLAY_AUDIO_CAPTURE), else a null sink (frames counted). Input delivers silence.
  *
  * STATUS (lab 2 t30, C79): the IO cycle runs. AudioQueue, AVAudioPlayer and AVPlayer (H.264 + AAC) render at 48 kHz; the
- * null sink counts the samples and the `audiowav` sink writes them as a float WAV (a generated 440 Hz tone comes back exact).
+ * null sink counts the samples (the device capture brings a generated 440 Hz tone back exact).
  * Input delivers silence. Needs Darling D123 (MAP_MEM_NAMED_CREATE) for AudioQueue buffers.
  *
  * C81 (lab 2 t32, EXPERIMENT, FROSTLINE_CHILD_ENV_FL_AUDIO_NOTIFY=1): server -> client property-change notifications. System_Open (1010037) hands over the client's notification
@@ -160,7 +159,7 @@ static struct prop in_stream_props[] = {
 #define IOCTX_MAX 32
 struct ioctx { int used; uint32_t dev, wire; char desc[512];
     mach_port_t client_port, work_port, mem_entry, control_port, wg_port; vm_address_t mem; vm_size_t mem_size; uint32_t ring_frames;
-    volatile int run; pthread_t thr; uint64_t cycles, frames, nonzero, late; FILE *wav; uint64_t wav_bytes;
+    volatile int run; pthread_t thr; uint64_t cycles, frames, nonzero, late;
     uint64_t dbg_t0, dbg_s0, dbg_c0, dbg_max_late; };   /* lab 2 C83: audio-clock diagnostic */
 static struct ioctx ioctxs[IOCTX_MAX];
 static struct prop ioctx_props[] = {
@@ -457,15 +456,7 @@ static void handle_set(mach_msg_header_t *in) {
  * {u32 n_out, n_out sizes, u32 n_in, n_in sizes}; then the stream IO buffers (output first). The client renders each cycle
  * into the start of its stream buffer. */
 #define SHM_PAGE 0x4000
-static const char *sink_dir;
 static uint64_t ns_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-static void wav_header(FILE *f, uint32_t ch, uint32_t rate_hz, uint32_t data_bytes) {
-    uint32_t v; uint16_t h; fseek(f, 0, SEEK_SET);
-    fwrite("RIFF", 1, 4, f); v = 36 + data_bytes; fwrite(&v, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); v = 16; fwrite(&v, 4, 1, f);
-    h = 3; fwrite(&h, 2, 1, f); h = (uint16_t)ch; fwrite(&h, 2, 1, f); v = rate_hz; fwrite(&v, 4, 1, f); v = rate_hz * ch * 4; fwrite(&v, 4, 1, f);
-    h = (uint16_t)(ch * 4); fwrite(&h, 2, 1, f); h = 32; fwrite(&h, 2, 1, f); fwrite("data", 1, 4, f); v = data_bytes; fwrite(&v, 4, 1, f);
-    fseek(f, 0, SEEK_END);
-}
 /* ---- lab 2 C109: the device's mixed output, on the device clock (default on; LINUX_DISPLAY_AUDIO_CAPTURE = a directory) ----
  * One 16-bit stereo WAV per launch, `<dir>/device.wav`, and a sidecar `<dir>/device.json`. File frame n is device frame n:
  * device time = (mach_absolute_time - epoch) at the device rate, with the epoch taken at the first output StartIO. Each
@@ -649,8 +640,6 @@ static void *io_thread(void *arg) {
                                     * IOProc's AudioBufferList points at the buffer start each cycle; it is not a ring): the sink takes it */
             uint32_t len = fr * bpf; if (len > ring_bytes) len = ring_bytes;
             for (uint32_t i = 0; i < len; i += 4) { float x; memcpy(&x, ring + i, 4); if (x != 0.0f) nz_a++; }
-            if (c->wav) { fwrite(ring, 1, len, c->wav); c->wav_bytes += len;   /* header kept valid as it grows: a session may end without StopIO */
-                if (c->cycles % 100 == 0) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fflush(c->wav); } }
             c->frames += fr; c->nonzero = nz_a;
             if (ms >= 0) mix_add(ms, origin + (int64_t)pend_out, (const float *)ring, len / bpf, f->ch);   /* C109 */
         }
@@ -689,7 +678,6 @@ static void *io_thread(void *arg) {
     LOG("io-stop ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu client_cycle=%u\n", (int)c->wire, (unsigned long long)c->cycles,
         (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late,
         *(uint32_t *)(base + 0x124));
-    if (c->wav) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fclose(c->wav); c->wav = NULL; }
     if (ms >= 0) mix_end(ms);   /* C109 */
     return NULL;
 }
@@ -726,10 +714,6 @@ static void handle_start_io(mach_msg_header_t *in) {   /* 1010011: client work p
         uint32_t *tab = (uint32_t *)((uint8_t *)c->mem + SHM_PAGE);
         if (c->dev == OBJ_OUT) { tab[0] = 1; tab[1] = ring_bytes; tab[2] = 0; } else if (c->dev == OBJ_IN) { tab[0] = 0; tab[1] = 1; tab[2] = in_bytes; }
         else if (agg_has_in) { tab[0] = 1; tab[1] = ring_bytes; tab[2] = 1; tab[3] = in_bytes; } else { tab[0] = 1; tab[1] = ring_bytes; tab[2] = 0; }
-    }
-    if (sink_dir && c->dev != OBJ_IN && !c->wav) {
-        char path[256]; static int nwav; snprintf(path, sizeof path, "%s/frostline-audio-%d.wav", sink_dir, ++nwav);
-        c->wav = fopen(path, "wb+"); if (!c->wav) LOG("wav %s errno=%d\n", path, errno); if (c->wav) { wav_header(c->wav, f->ch, (uint32_t)rate, 0); c->wav_bytes = 0; LOG("wav %s\n", path); }
     }
     LOG("start-io ctx=%u client_port=%#x work=%#x mem=%#llx size=%llu\n", id, c->client_port, c->work_port, (unsigned long long)c->mem, (unsigned long long)c->mem_size);
     #pragma pack(push, 4)
@@ -876,7 +860,6 @@ static void *loop(void *arg) {
 }
 
 int cv_audio_server_start(mach_port_t *out) {
-    sink_dir = getenv("LINUX_DISPLAY_AUDIO_SINK");
     { const char *e = getenv("LINUX_DISPLAY_AUDIO_CAPTURE"); mix.dir = e && *e == '/' ? strdup(e) : NULL; }   /* lab 2 C109 (a copy: DisplayHost edits its environment later) */
     no_input = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NO_INPUT") != NULL;
     { const char *e = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NOTIFY"); notify_on = e && *e == '1'; }

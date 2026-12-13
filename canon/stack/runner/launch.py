@@ -651,15 +651,14 @@ def main():
         assert worker.count(marker) == 1, 'worker insertion marker differs'
     flags = ['--trustd-daemon'] + ([] if 'nosecd' in tokens else ['--securityd-daemon']) + \
             ['--rnskia-include', recipe['rnskia_include']['path']] + (['--lab-census'] if args.census else [])
-    # canon4.2: P41 diagnosticd stub (with securityd), P42 frame timing, P39 scene safe area, P43/P44 hosted frame period (50 ms
-    # since canon4.4). On the D28 core the 100 ms clock failed in 2 of 3 runs (c4.2-d2b render-watchdog SIGKILL, c4.2-x2
-    # presentation frozen); the canon4.2 core adds D29/D30 (lab 3 verdict17 0133/0134: native workloop pump under thread
-    # pressure, stable kern.boottime). The app CPU allowance stays taskset 4,5 (P35 APP_LIMITS) in every variant.
+    # canon4.2: P41 diagnosticd stub (with securityd), P42 frame timing; run.py always grants the P39 scene safe area and corner
+    # radius and runs the P43/P44 hosted frame period (50 ms since canon4.4). On the D28 core the 100 ms clock failed in 2 of 3
+    # runs (c4.2-d2b render-watchdog SIGKILL, c4.2-x2 presentation frozen); the canon4.2 core adds D29/D30 (lab 3 verdict17
+    # 0133/0134: native workloop pump under thread pressure, stable kern.boottime). The app CPU allowance stays taskset 4,5 (P35 APP_LIMITS) in every variant.
     flags += (['--diagnosticd-stub'] if '--securityd-daemon' in flags else []) + ['--frame-timing'] + \
-             ['--hosted-frame-period-ms', '50'] + ['--scene-safe-area', '--scene-corner-radius'] + \
              (['--scene-corner-radius-pt', scr[0][3:]] if scr else [])
-    # canon4.3 H05: P45-P50 NEON fills (--sw-fill 2), P49 nil-Metal map gate, P51 securityd init guard (with securityd),
-    # P55 Liquid Glass ON with the FeatureFlags additions (additions-glass), P56 the genuine UIKit status bar, P57 CPU list.
+    # canon4.3 H05: P51 securityd init guard (with securityd), P57 CPU list. run.py always runs the P45-P50 NEON fills, the P49
+    # nil-Metal map gate, P55 Liquid Glass with the FeatureFlags additions (additions-glass) and P56 the genuine UIKit status bar.
     # lab 4 L4-0099: a concurrent device's CPU budget (frostline up --cpus; FROSTLINE_CPU_LIST from the supervisor) is the
     # runner's explicit CPU list: every step, darlingserver, DisplayHost and the app run on it, and DisplayHost's raster
     # pool is sized to it. A list overrides the cpu45/cpuall tokens and APP_CPU_CAP; they apply only when it is unset (solo share).
@@ -668,9 +667,7 @@ def main():
     pool_budget = int(os.environ.get('FROSTLINE_CPU_BUDGET') or 0)
     assert 0 <= pool_budget <= 1024, pool_budget
     assert cpu_budget is None or re.fullmatch(r'[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?){0,255}', cpu_budget), cpu_budget
-    flags += ['--sw-fill', '2'] + \
-             ['--map-no-metal-guard'] + (['--securityd-init-guard'] if '--securityd-daemon' in flags else []) + \
-             ['--glass'] + ['--status-bar'] + \
+    flags += (['--securityd-init-guard'] if '--securityd-daemon' in flags else []) + \
              ['--cpu-list', cpu_budget or app_cpus(tokens, FC.core_capabilities(new_path, new_sha))] + \
              (['--cpu-budget', str(pool_budget)] if pool_budget else [])   # r5: cap only without workloop-gate-handoff; L4-0100 device budget
     # canon4.4 H06: CPUs 4-7 and the 50 ms clock are canon (variant cpu45); P61 TLS native-TSD guard (app child),
@@ -790,8 +787,7 @@ def main():
     # lab 3 v78 L3-0394: the TLS guard also rewrites Go's pinned TPIDRRO_EL0 reads (runtime.rt0_go/load_g/save_g) in images
     # that carry Go's build info (Outline, gomobile and WireGuard-go apps); FROSTLINE_GO_TLS=0 in the app child turns that off
     # (run.py also puts it in DisplayHost's environment, which every daemon and extension job inherits: review 4.35 F10).
-    flags += ['--tls-fast-guard'] + ['--uis-display-edge'] + \
-             ([] if 'sbdemo' in tokens else ['--status-bar-host'])
+    flags += [] if 'sbdemo' in tokens else ['--status-bar-host']
     # canon4.5 H07: P67 compile cache. The cache lives under the launch unit's writable /run/ios-linux-lab-1000/tmp; a hit
     # re-hashes every recorded input and the object.
     # canon4.11 (lab 4 L4-0049): launch caches and verdicts live in the protected state root, outside every guest
@@ -852,7 +848,6 @@ def main():
     if 'standby' in tokens:
         assert 'device' in tokens and 'norelaunch' not in tokens, 'variant standby needs the device host (device) and relaunch'
         flags += ['--standby-claim']
-    flags += ['--compile-jobs', '4']
     # canon4.8 H10 (lab 2 wave 1b P77 interface, token rtbase): the sealed genuine RuntimeRoot base layer below the
     # composed runtime (frostline setup + stack/runtime-base.json). Default ON for generic apps (--app-directory), opt-in
     # (rtbase) for DemoApp, which needs nothing from it and would pay ~20 s of launch time; nortbase = off.
@@ -1011,9 +1006,6 @@ def main():
     # lab 2 C79: com.apple.audio.audiohald in DisplayHost by default (audio output: AudioQueue, AVAudioPlayer, AVPlayer, AVAudioEngine;
     # microphone input = silence).
     flags += ['--audio-server']
-    # lab 2 C75/C77: DisplayHost serves com.apple.IOSurface.Remote (AVPlayer frames, IOSurface-backed pixel buffers,
-    # VideoToolbox encode).
-    flags += ['--iosurface-remote']
     flags += ['--view-services'] if 'viewsvc' in tokens and '--runtime-base-layer' in flags else []   # lab 2 C59 (experiment, opt-in)
     # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
     # chains/apps/30-min soak clean); dszc = accepted (no-op)

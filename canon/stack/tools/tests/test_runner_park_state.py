@@ -475,7 +475,7 @@ S = {
     'prefix': str(prefix), 'receipt': {'executable': 'App'}, 'record': record, 'run': run,
     'LIMITS': [], 'launch_secrets': None, 'xct': False, 'integrity': {'revoked': None, 'app_session': gen.pid},
     'seeded': {}, 'servers': [], 'snapshots': [1, 2, 3, 4], 'base_layer': None, 'dns_process': None,
-    'map_host_process': None, 'resource_view': None, 'additions': None, 'base_layer_cache': None,
+    'resource_view': None, 'additions': None, 'base_layer_cache': None,
     'base_layer_module': None, 'bootstrap': None, 'build': {'artifacts': {}}, 'cache_view': None,
     'dyld_cache': None, 'dyld_cache_pending': None, 'env': {}, 'generation': 1, 'geo_dir': None,
     'guest_policy': None, 'guest_roots': [], 'nonce': '', 'plistlib': None, 'relaunch': None,

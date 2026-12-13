@@ -160,18 +160,6 @@
    "copyright": "Copyright (C) 1999-2023 Igor Pavlov",
    "text": "LGPL-2.1",
    "note": "its own License.txt ships beside it"
-  },
-  {
-   "name": "MapLibre Native (style-spec reference)",
-   "version": "maplibre/maplibre-native ios-v6.25.0 (style-spec-reference v8)",
-   "url": "https://github.com/maplibre/maplibre-native",
-   "licence": "BSD-2-Clause",
-   "paths": [
-    "./frostline/runtime/linux-ui-observer/map_host_props.h"
-   ],
-   "copyright": "Copyright (c) 2021 MapLibre contributors; Copyright (c) 2018-2021 MapTiler.com; Copyright (c) 2014-2020 Mapbox",
-   "text": "BSD-2-Clause",
-   "note": "map_host_props.h is generated from maplibre-native scripts/style-spec-reference/v8.json and style-spec-cocoa-conventions-v8.json"
   }
  ],
  "ours": [
@@ -259,7 +247,6 @@
   "ISC-libkqueue": "DARLING:src/external/libkqueue/LICENSE",
   "MIT": "INLINE",
   "0BSD": "INDIUM:LICENSE",
-  "BSD-2-Clause": "INLINE",
   "BSD-3-Clause": "INLINE"
  },
  "ours_native": [

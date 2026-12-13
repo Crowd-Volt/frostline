@@ -240,7 +240,6 @@ runtime/linux-ui-observer/
 runtime/linux-uikit-mark/
 runtime/linux-webkit-bridge/
 runtime/linux-xpc-service/
-runtime/map-host/
 runtime/sim-framebuffer-stub/
 # runtime/ui-frame-probe: the whole folder; every kit vendors it (infra/runtime-verdict10/ui-frame-probe)
 runtime/ui-frame-probe/
