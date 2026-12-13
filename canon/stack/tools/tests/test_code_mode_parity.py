@@ -321,6 +321,10 @@ class OnADevice(unittest.TestCase):
             "unknown_capability",
         ),
         "launch-options.js": ('"condition": "usage"', '"strict_tap": "no-effect"'),
+        "report-and-remove.js": (
+            '"artifact_kind": "report"',
+            '"remove_missing": "not-found"',
+        ),
     }
 
     def test_the_parity_examples(self) -> None:

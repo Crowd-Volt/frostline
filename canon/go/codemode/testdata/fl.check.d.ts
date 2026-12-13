@@ -96,6 +96,8 @@ interface FrostlineDoctor extends FrostlineResult { status?: "ok" | "warn" | "fa
 interface FrostlineFrameStats extends FrostlineResult { seconds: number; time_scale: number; app_fps: { source: string; fps: number | null; frames?: number; interval_ms_p50?: number; interval_ms_p90_worst?: number; why?: string; how?: string }; display: { screen_changes_per_s: number | null; compositor_frames_per_s: number | null; screen_changes: number | null; note: string }; app: { pid: number; name: string; cpu_pct: number; rss_mb: number; main_thread_cpu_pct: number | null; busiest_threads: { tid: number; name: string; cpu_pct: number }[] } | null; processes: { pid: number; name: string; rss_mb: number; cpu_pct: number; threads: number }[]; total_rss_mb: number; total_cpu_pct: number; time_note?: string; app_note?: string }
 interface FrostlineRuns extends FrostlineResult { runs: { run: string; changed: string | null }[]; count: number }
 interface FrostlineRunShow extends FrostlineResult { run: string; device: string | null; state: string; app: { name: string | null; display?: string | null; bundle_id?: string | null; version?: string | null } | null; kit?: { release?: string | null; kit_content?: string | null }; launch?: { variant?: unknown; minutes: number | null; time_scale: number | null; ready_by?: unknown }; times?: { started?: string | null; ready?: string | null; ended?: string | null; up_s?: number | null; lived_s?: number | null; remaining_s?: number | null }; end?: { cause: string | null; [key: string]: unknown } | null; calls?: { count: number; failed: number; last: { t: number; verb: string; ok: boolean; error?: string }[] } | null; logs?: { [source: string]: unknown }; limits_hit?: { [key: string]: unknown }[]; server_died?: { [key: string]: unknown }; note?: string; app_exit?: unknown }
+interface FrostlineAppRemoved extends FrostlineResult { removed: string; note?: string }
+interface FrostlineReport extends FrostlineResult { session: string; size_mb: number; bytes?: number; screenshots: number; ips: number; ui_tree?: { source?: string }; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
 type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; label?: string; from?: string; appArgs?: string[] };
 type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; label?: string; from?: string; appArgs?: string[] };
@@ -115,6 +117,7 @@ type WaitOptions = { gone?: boolean; contains?: boolean; timeout?: number; new?:
 type ExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] };
 type DoctorOptions = { requires?: string };
 type RecordOptions = { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
+type ReportOptions = { maxMb?: number; shots?: number };
 type FrameFreezeOptions = { hz?: number };
 type FrameStepOptions = { count?: number; hz?: number; output?: string };
 type FrameStatsOptions = { seconds?: number };
@@ -147,6 +150,7 @@ type TestFlowOptions = { output?: string; strict?: boolean; dryRun?: boolean; ap
 type ArtifactsListOptions = { cursor?: string; limit?: number };
 type ArtifactsReadArguments = { id: string; range?: { offset?: number; length?: number } };
 type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
+type AppRemoveArguments = { name: string };
 type RunListOptions = { limit?: number };
 type RunShowOptions = { name?: string };
 type GroupUpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; label?: string; from?: string; appArgs?: string[] };
@@ -210,6 +214,7 @@ interface FrostlineDevice {
   autopsy(options?: Record<string, never>): FrostlineAutopsy;
   doctor(options?: DoctorOptions): FrostlineDoctor;
   record(options: RecordOptions): FrostlineRecord;
+  report(options: ReportOptions): FrostlineReport;
   version(options?: Record<string, never>): FrostlineVersion;
   readonly frame: FrostlineFrameNamespace;
   readonly net: FrostlineNetNamespace;
@@ -277,6 +282,7 @@ interface FrostlineArtifactsNamespace {
 
 interface FrostlineAppNamespace {
   list(options?: Record<string, never>): FrostlineApps;
+  remove(name: AppRemoveArguments | string): FrostlineAppRemoved;
 }
 
 interface FrostlineRunNamespace {

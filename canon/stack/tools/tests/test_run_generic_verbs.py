@@ -247,9 +247,17 @@ class GenericVerbs(unittest.TestCase):
         )
 
     def test_reports_history_and_logs(self) -> None:
-        for name in ("report", "doctor", "gc-plan", "run-show", "run-list", "logs"):
+        for name in ("gc-plan", "run-show", "run-list", "logs"):
             with self.subTest(name=name):
                 self.assertTrue(self.entry(name, "admin"))
+        for name in (
+            "report",
+            "doctor",
+        ):  # serve refuses them a device-pinned token, admin or not
+            with self.subTest(name=name):
+                result, cli, _ = self.execute(name, {"flags": {}}, scope="admin")
+                self.assertEqual(result, {"ok": False, "error": "scope"})
+                cli.assert_not_called()
         self.assertIn("--run=last", self.entry("logs", **{"run": "last"}))
 
     def test_flows_tests_and_manual(self) -> None:

@@ -1158,7 +1158,7 @@ REMOVE = Command[RemoveArgs, Host, Result](
     summary="remove an added app (its copy; its saved data stays: frostline state clear APP)",
     examples=(
         "frostline app remove MyApp",
-        "frostline app remove alice/MyApp --force   (an admin, another member's app)",
+        "frostline app remove alice/MyApp   (a build added as alice/MyApp)",
     ),
 )
 

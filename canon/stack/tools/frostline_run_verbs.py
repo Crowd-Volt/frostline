@@ -40,6 +40,7 @@ outputs n target accepted phase available why clock clock_why state ready_by pro
 met step waited_app_ms timeout_s timeout_default slow parent paused_ms waited_ms method copied not_copied recent_writes_may_be_missing ends
 types default release kit_content source_offer mode capabilities unsupported host_tools leftover clean unused background
 seconds display total_rss_mb total_cpu_pct time_note app_note kit times end calls limits_hit limits_note server_died note app_exit
+size_mb screenshots ips ui_tree
 """.split()
 )
 PRIVATE_KEY = re.compile(
@@ -376,6 +377,14 @@ def normalized(name: object, args: object, *, admin: bool = True) -> dict[str, A
     return {"pos": pos, "flags": flags, **extra}
 
 
+@functools.cache
+def pinned_refused() -> frozenset[str]:
+    """serve's serve_pinned refuse routes, but device-list: the broker cuts it to the token's devices"""
+    ops = [o for o in code_mode.catalog()["operations"].values() if "guard" in o]
+    pinned = [o for o in ops if o["guard"].get("serve_pinned", {}).get("refuse")]
+    return frozenset(r for o in pinned for r in o.get("routes", {})) - {"device-list"}
+
+
 def checked_route(
     name: object, rec: dict[str, Any] | None, device: str | None
 ) -> dict[str, Any]:
@@ -387,6 +396,10 @@ def checked_route(
             _close(name, sorted(routes())) if isinstance(name, str) else None,
         )
     route = routes()[name]
+    # serve's rule for a device-pinned token, admin or not
+    if rec is not None and rec.get("devices") and name in pinned_refused():
+        why = "reaches past one device; a token pinned to a device cannot use it"
+        raise auth.Refused(403, "scope", f"{name} {why}")
     if rec is not None and not auth.is_admin(rec):
         if auth.device_for(rec, device) != device:
             raise auth.Refused(

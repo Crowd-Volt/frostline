@@ -109,6 +109,8 @@ interface FrostlineDoctor extends FrostlineResult { status?: "ok" | "warn" | "fa
 interface FrostlineFrameStats extends FrostlineResult { seconds: number; time_scale: number; app_fps: { source: string; fps: number | null; frames?: number; interval_ms_p50?: number; interval_ms_p90_worst?: number; why?: string; how?: string }; display: { screen_changes_per_s: number | null; compositor_frames_per_s: number | null; screen_changes: number | null; note: string }; app: { pid: number; name: string; cpu_pct: number; rss_mb: number; main_thread_cpu_pct: number | null; busiest_threads: { tid: number; name: string; cpu_pct: number }[] } | null; processes: { pid: number; name: string; rss_mb: number; cpu_pct: number; threads: number }[]; total_rss_mb: number; total_cpu_pct: number; time_note?: string; app_note?: string }
 interface FrostlineRuns extends FrostlineResult { runs: { run: string; changed: string | null }[]; count: number }
 interface FrostlineRunShow extends FrostlineResult { run: string; device: string | null; state: string; app: { name: string | null; display?: string | null; bundle_id?: string | null; version?: string | null } | null; kit?: { release?: string | null; kit_content?: string | null }; launch?: { variant?: unknown; minutes: number | null; time_scale: number | null; ready_by?: unknown }; times?: { started?: string | null; ready?: string | null; ended?: string | null; up_s?: number | null; lived_s?: number | null; remaining_s?: number | null }; end?: { cause: string | null; [key: string]: unknown } | null; calls?: { count: number; failed: number; last: { t: number; verb: string; ok: boolean; error?: string }[] } | null; logs?: { [source: string]: unknown }; limits_hit?: { [key: string]: unknown }[]; server_died?: { [key: string]: unknown }; note?: string; app_exit?: unknown }
+interface FrostlineAppRemoved extends FrostlineResult { removed: string; note?: string }
+interface FrostlineReport extends FrostlineResult { session: string; size_mb: number; bytes?: number; screenshots: number; ips: number; ui_tree?: { source?: string }; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
 interface FrostlineDevice {
   /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens). */
@@ -171,6 +173,8 @@ interface FrostlineDevice {
   doctor(options?: { requires?: string }): FrostlineDoctor;
   /** Record a take while the synchronous callback acts: every presented frame, or a region (target) with a contact strip of `frames` samples (2 to 12, default 8). presented and missed count the app's frames over the take (missed: null where the kit has no present record). layers: true keeps the app's per-frame layer export, and moved lists what moved most. analyze (it implies layers) returns the curve fits of at most 5 elements (labels or #IDs; default: the one that moved most) and, with stutter: true, the missed frames, all within 2 s; more elements are a TypeError, and an element past the budget is listed in analysis.refused. keep: true keeps the take as the reply's artifact (a tar of its folder: frostline artifacts save ID take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR reads all of it); without keep the take is analysed and dropped, and the reply carries no artifact. A region take keeps at most about 13 s of frames on the largest screen (24 s on a 402-point one). */
   record(options: { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineRecord;
+  /** A redacted bug-report bundle of the selected device's last session (logs, crash reports, screenshots, UI tree; never uploaded): its artifact is the .tar.gz (d.artifacts.read). maxMb caps it (default 25), shots is how many screenshots (default 6). */
+  report(options: { maxMb?: number; shots?: number }): FrostlineReport;
   /** The installed kit: its release, version and content hash, and source_offer: where the source of its GPL-licensed parts is. */
   version(): FrostlineVersion;
   readonly frame: FrostlineFrameNamespace;
@@ -292,6 +296,9 @@ interface FrostlineArtifactsNamespace {
 interface FrostlineAppNamespace {
   /** The builds added to the Frostline machine that d.up can start: each row's name is what d.up({app}) takes. */
   list(): FrostlineApps;
+  /** Delete an added build of this account at once, whichever token or person added it; no undo (its name from d.app.list()). Its saved data stays on each device (d.state.clear). A build in use by a device is refused (code busy). */
+  remove(options: { name: string }): FrostlineAppRemoved;
+  remove(name: string): FrostlineAppRemoved;
 }
 
 interface FrostlineRunNamespace {

@@ -1403,6 +1403,8 @@ class Broker:
         self.trace.append(entry)
         if self.journal:
             append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
+        if name == 'report':
+            reply.pop('summary', None)   # its bundle line is the host path of the caller's area (J6; SEC-2780 F2)
         return project(reply) | kept
 
     def _typed_call(self, path: str, spec: dict[str, Any], args: dict[str, Any], seq: int, started: float) -> dict[str, Any]:

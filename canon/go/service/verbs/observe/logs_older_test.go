@@ -68,3 +68,32 @@ func TestWithoutARecordedLaunchAnOlderRunHasNoAppLog(t *testing.T) {
 		t.Errorf("%d %s", code, got)
 	}
 }
+
+// soloWorld is olderWorld with no session record at all and r-old, a run of device d2, the newest run on the box.
+func soloWorld() *oracleWorld {
+	w := olderWorld()
+	delete(w.Sessions, "ready")
+	for k, mtime := range map[string]float64{"runs/r-old": 1_700_000_050, "runs/r-live": 1_699_000_000} {
+		e := w.World[k]
+		e.Mtime = mtime
+		w.World[k] = e
+	}
+	return w
+}
+
+// An agent session's "last run" is its own: with no device named, or on solo before its first session, the newest run on the box
+// may be another session's, so the answer is not-found and names no run. A person's CLI keeps the newest run.
+func TestAnAgentsLastRunIsNeverTheNewestRunOfAnother(t *testing.T) {
+	t.Parallel()
+	for _, device := range []string{"", "solo", "d9"} {
+		got, code := askOlder(t, soloWorld(), "", `{"run":"last","launcher":true}`, device, true)
+		if code == 0 || !strings.Contains(got, "not-found") || strings.Contains(got, "r-old") || strings.Contains(got, "launcher line") {
+			t.Errorf("agent on %q: %d %s", device, code, got)
+		}
+	}
+	for _, device := range []string{"", "solo"} {
+		if got, code := askOlder(t, soloWorld(), "", `{"run":"last","launcher":true}`, device, false); code != 0 || !strings.Contains(got, "launcher line") {
+			t.Errorf("person on %q: %d %s", device, code, got)
+		}
+	}
+}

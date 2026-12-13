@@ -35,7 +35,9 @@ class TypedBroker(unittest.TestCase):
             )
         )
 
-    def broker(self, scope: str, *, device: str = "d2") -> run.Broker:
+    def broker(
+        self, scope: str, *, device: str = "d2", pinned: bool = True
+    ) -> run.Broker:
         return run.Broker(
             self.cli,
             run_id="typed",
@@ -43,7 +45,7 @@ class TypedBroker(unittest.TestCase):
             journal=False,
             token_policy={
                 "scopes": [scope],
-                "devices": ["d2"],
+                "devices": ["d2"] if pinned else [],
                 "name": "fixture",
                 "hash": "f" * 64,
             },
@@ -350,7 +352,7 @@ class TypedBroker(unittest.TestCase):
         for path, may, may_not, options, expected in cases:
             with self.subTest(path=path, options=options):
                 self.cli.reset_mock()
-                reply = self.call(self.broker(may), path, **options)
+                reply = self.call(self.broker(may, pinned=False), path, **options)
                 self.assertTrue(reply["ok"], reply)
                 argv = self.cli.call_args.args[0]
                 self.assertEqual(argv[:3], ["--json", "--device", "d2"])
@@ -361,7 +363,9 @@ class TypedBroker(unittest.TestCase):
                 F.parser().parse_args(argv[3:])
                 if may_not:
                     self.cli.reset_mock()
-                    denied = self.call(self.broker(may_not), path, **options)
+                    denied = self.call(
+                        self.broker(may_not, pinned=False), path, **options
+                    )
                     self.assertEqual(denied["error"], "scope", denied)
                     self.cli.assert_not_called()
         member = run.Broker(
@@ -434,6 +438,77 @@ class TypedBroker(unittest.TestCase):
         )
         self.cli.assert_not_called()
 
+    def test_app_remove_and_report_take_their_cli_scope_and_the_callers_area(
+        self,
+    ) -> None:
+        """codemode-parity B1: d.app.remove names an added app only; d.report writes into the caller's out/"""
+        reply = self.call(self.broker("install"), "app.remove", name="demo")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.cli.call_args.args[0][3:], ["app", "remove", "demo"])
+        self.cli.reset_mock()
+        for path, scope, options in (
+            ("app.remove", "drive", {"name": "demo"}),
+            ("report", "observe", {}),
+        ):
+            denied = self.call(self.broker(scope), path, **options)
+            self.assertEqual(denied["error"], "scope", denied)
+        for name in (
+            "../other/demo",
+            "input/apps/Demo.app",
+        ):  # never a file of the caller's area
+            path = self.call(self.broker("install"), "app.remove", name=name)
+            self.assertEqual(path["error"], "usage", path)
+        self.cli.assert_not_called()
+        # a name is passed as written, never as a file of the caller's area
+        self.assertTrue(
+            self.call(self.broker("install"), "app.remove", name="out/demo.app")["ok"]
+        )
+        self.assertEqual(
+            self.cli.call_args.args[0][3:], ["app", "remove", "out/demo.app"]
+        )
+        self.cli.reset_mock()
+        for flag in ("out", "run", "redact"):
+            # each is CLI only, and the refusal says why (the broker picks out/, custody keeps a run to its session)
+            denied = self.call(
+                self.broker("drive", pinned=False), "report", **{flag: "x"}
+            )
+            self.assertEqual(denied["error"], "usage", denied)
+            self.assertIn("CLI only: ", denied["message"], denied)
+        for path in ("report", "doctor", "device.types"):
+            # serve refuses these for any device-pinned token: they reach past its device
+            for scope in ("drive", "admin"):
+                denied = self.call(self.broker(scope), path)
+                self.assertEqual(denied["error"], "scope", denied)
+                self.assertIn("pinned to a device", denied["message"], denied)
+        self.cli.assert_not_called()
+
+        def bundle(argv: list[str], *_: object, **__: object) -> dict:
+            out = Path(next(word for word in argv if word.startswith("--out="))[6:])
+            out.mkdir(parents=True)
+            (out / "report.tar.gz").write_bytes(b"bundle")
+            return {
+                "ok": True,
+                "session": "s1",
+                "size_mb": 0.01,
+                "screenshots": 2,
+                "ips": 0,
+                "summary": [f"  bundle   {out}/report.tar.gz"],
+            }
+
+        self.cli.side_effect = bundle
+        reply = self.call(
+            self.broker("drive", pinned=False), "report", maxMb=10, shots=2
+        )
+        self.assertTrue(reply["ok"], reply)
+        self.assertNotIn(
+            str(self.root.resolve()), json.dumps(reply), reply
+        )  # SEC-2780 F2: no host path in the reply
+        self.assertEqual(reply["artifact"]["kind"], "report", reply)
+        argv = self.cli.call_args.args[0][3:]
+        self.assertEqual(argv[:3], ["report", "--max-mb=10", "--shots=2"])
+        self.assertTrue(argv[3].startswith("--out=" + str(self.root.resolve())), argv)
+        F.parser().parse_args(argv)
+
     def test_doctor_findings_are_its_answer(self) -> None:
         """a machine check that found something answers ok with its checks: each failed one names its fix"""
         check = {
@@ -450,7 +525,7 @@ class TypedBroker(unittest.TestCase):
             "checks": [check],
             "cmd": "doctor",
         }
-        reply = self.call(self.broker("drive"), "doctor")
+        reply = self.call(self.broker("drive", pinned=False), "doctor")
         self.assertTrue(reply["ok"], reply)
         self.assertEqual((reply["status"], reply["checks"]), ("fail", [check]))
         self.cli.return_value = {
@@ -464,7 +539,9 @@ class TypedBroker(unittest.TestCase):
                 {"name": "push", "title": "Push", "status": "unsupported"}
             ],
         }
-        refused = self.call(self.broker("drive"), "doctor", requires="push")
+        refused = self.call(
+            self.broker("drive", pinned=False), "doctor", requires="push"
+        )
         self.assertEqual(
             (refused["ok"], refused["error"], refused["message"]),
             (False, "unsupported", "push is unsupported here"),

@@ -200,6 +200,9 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 			}
 			whose := "the newest run on this box is " + newest + ", which may belong to another session"
 			return "", nil, fail("not-found", mine+"; "+whose).With("newest_run", encode(newest)).With("next", encode("frostline logs --run "+newest+"   (to read that run), or frostline run list"))
+		case l.c.RunOwnerOnly:
+			// with no named device (solo before its first session) the newest run may be another agent session's
+			return "", nil, fail("not-found", "this session has no run record of its own to read as its last run").With("next", encode("frostline run list"))
 		default:
 			run, how = newest, "the newest run record"
 		}

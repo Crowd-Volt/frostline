@@ -281,3 +281,29 @@ func TestReportScrubsAFileWhateverItIsCalled(t *testing.T) {
 		}
 	}
 }
+
+// An agent's report of its "last run" on solo, before solo has a session of its own, bundles nothing: the newest run on the box may
+// be another session's.
+func TestAnAgentsReportIsNeverOfAnothersRun(t *testing.T) {
+	t.Parallel()
+	cat, err := reportCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range []string{"", "solo", "d9"} {
+		decoded, err := service.SchemaDecoder(&cat, "report")([]byte(`{"out":"/tmp/o"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		handed := false
+		call := &service.Request{Caller: service.Caller{RunOwnerOnly: true}, Verb: "report", Args: decoded, Stdout: &out, Stderr: io.Discard,
+			Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }, Device: wire.DeviceID(device),
+			Artifact: func(wire.Artifact, *os.File) error { handed = true; return nil }}
+		clock := Clock{Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
+		_, _ = (&Verbs{Logs: &worldHost{w: soloWorld(), alive: true}, Report: fakeReport{}, Clock: clock}).handler("report")(t.Context(), call)
+		if handed || strings.Contains(out.String(), "r-old") || !strings.Contains(out.String(), "not-found") {
+			t.Errorf("agent on %q: handed %v, answered %s", device, handed, out.String())
+		}
+	}
+}

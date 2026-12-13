@@ -356,7 +356,9 @@
     "interface FrostlineDoctor extends FrostlineResult { status?: \"ok\" | \"warn\" | \"fail\"; checks?: FrostlineDoctorCheck[]; host_tools?: { tool: string; present: boolean; install: string; [key: string]: unknown }[]; clean?: boolean; leftover?: { prefix: string | null; count: number; oldest_s: number | null; [key: string]: unknown }[]; unused?: { name: string; days: number; since: string; expires_at: string; next: string }[]; mode?: \"requires\"; capabilities?: FrostlineCapability[]; unsupported?: string[] }",
     "interface FrostlineFrameStats extends FrostlineResult { seconds: number; time_scale: number; app_fps: { source: string; fps: number | null; frames?: number; interval_ms_p50?: number; interval_ms_p90_worst?: number; why?: string; how?: string }; display: { screen_changes_per_s: number | null; compositor_frames_per_s: number | null; screen_changes: number | null; note: string }; app: { pid: number; name: string; cpu_pct: number; rss_mb: number; main_thread_cpu_pct: number | null; busiest_threads: { tid: number; name: string; cpu_pct: number }[] } | null; processes: { pid: number; name: string; rss_mb: number; cpu_pct: number; threads: number }[]; total_rss_mb: number; total_cpu_pct: number; time_note?: string; app_note?: string }",
     "interface FrostlineRuns extends FrostlineResult { runs: { run: string; changed: string | null }[]; count: number }",
-    "interface FrostlineRunShow extends FrostlineResult { run: string; device: string | null; state: string; app: { name: string | null; display?: string | null; bundle_id?: string | null; version?: string | null } | null; kit?: { release?: string | null; kit_content?: string | null }; launch?: { variant?: unknown; minutes: number | null; time_scale: number | null; ready_by?: unknown }; times?: { started?: string | null; ready?: string | null; ended?: string | null; up_s?: number | null; lived_s?: number | null; remaining_s?: number | null }; end?: { cause: string | null; [key: string]: unknown } | null; calls?: { count: number; failed: number; last: { t: number; verb: string; ok: boolean; error?: string }[] } | null; logs?: { [source: string]: unknown }; limits_hit?: { [key: string]: unknown }[]; server_died?: { [key: string]: unknown }; note?: string; app_exit?: unknown }"
+    "interface FrostlineRunShow extends FrostlineResult { run: string; device: string | null; state: string; app: { name: string | null; display?: string | null; bundle_id?: string | null; version?: string | null } | null; kit?: { release?: string | null; kit_content?: string | null }; launch?: { variant?: unknown; minutes: number | null; time_scale: number | null; ready_by?: unknown }; times?: { started?: string | null; ready?: string | null; ended?: string | null; up_s?: number | null; lived_s?: number | null; remaining_s?: number | null }; end?: { cause: string | null; [key: string]: unknown } | null; calls?: { count: number; failed: number; last: { t: number; verb: string; ok: boolean; error?: string }[] } | null; logs?: { [source: string]: unknown }; limits_hit?: { [key: string]: unknown }[]; server_died?: { [key: string]: unknown }; note?: string; app_exit?: unknown }",
+    "interface FrostlineAppRemoved extends FrostlineResult { removed: string; note?: string }",
+    "interface FrostlineReport extends FrostlineResult { session: string; size_mb: number; bytes?: number; screenshots: number; ips: number; ui_tree?: { source?: string }; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }"
    ]
   },
   "perception_usage": [
@@ -9882,7 +9884,7 @@
    }
   },
   "app remove": {
-   "exposure": "cli-only",
+   "exposure": "namespace",
    "site": "box",
    "impl": "go",
    "parser": "frostline.parser",
@@ -9909,10 +9911,9 @@
    "policy": ["app remove", "plan"],
    "skill": false,
    "path_verb": true,
-   "cli_only": "not yet in Code Mode (codemode-parity PR B, with app add)",
    "not_in_skill": "See the CLI help for this command.",
    "core_route": "public",
-   "examples": ["frostline app remove MyApp", "frostline app remove alice/MyApp --force   (an admin, another member's app)"],
+   "examples": ["frostline app remove MyApp", "frostline app remove alice/MyApp   (a build added as alice/MyApp)"],
    "args": [
     {
      "name": "help",
@@ -9974,7 +9975,7 @@
    "cli": {
     "prog": "frostline app remove",
     "description": null,
-    "epilog": "examples:\n  frostline app remove MyApp\n  frostline app remove alice/MyApp --force   (an admin, another member's app)",
+    "epilog": "examples:\n  frostline app remove MyApp\n  frostline app remove alice/MyApp   (a build added as alice/MyApp)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -9985,7 +9986,18 @@
     ],
     "mutex": []
    },
-   "guesses": [{"words": ["uninstall"], "cli": "frostline app remove NAME   (an app; Frostline itself: sudo bash /opt/frostline/install/install.sh --uninstall)"}]
+   "guesses": [{"words": ["uninstall"], "cli": "frostline app remove NAME   (an app; Frostline itself: sudo bash /opt/frostline/install/install.sh --uninstall)"}],
+   "agent": {
+    "path": "app.remove",
+    "doc": "Delete an added build of this account at once, whichever token or person added it; no undo (its name from d.app.list()). Its saved data stays on each device (d.state.clear). A build in use by a device is refused (code busy).",
+    "keywords": "uninstall delete remove app build drop",
+    "args": {"name": "string"},
+    "reply": "FrostlineAppRemoved",
+    "route": "app-remove",
+    "positionals": ["name"],
+    "overloads": ["name: string"]
+   },
+   "routes": {"app-remove": {"cli": ["app", "remove"], "pos": ["APP"], "flags": {}, "min_pos": 1, "writes": true, "pos_first": true}}
   },
   "state": {
    "exposure": "cli-only",
@@ -14527,7 +14539,7 @@
    }
   },
   "report": {
-   "exposure": "cli-only",
+   "exposure": "core",
    "site": "box",
    "impl": "go",
    "parser": "frostline.parser",
@@ -14555,7 +14567,6 @@
    ],
    "policy": ["report", "free"],
    "skill": true,
-   "cli_only": "not yet in Code Mode (codemode-parity PR B: it writes a bundle into the script's files area)",
    "core_route": "public",
    "examples": ["frostline report", "frostline report --run DIR", "frostline report --run SID --out /tmp --max-mb 25"],
    "args": [
@@ -14681,6 +14692,21 @@
      "pos": [],
      "flags": {"--out": "PO", "--max-mb": "N:200", "--shots": "N:50"},
      "writes": true
+    }
+   },
+   "agent": {
+    "path": "report",
+    "group": "advanced",
+    "doc": "A redacted bug-report bundle of the selected device's last session (logs, crash reports, screenshots, UI tree; never uploaded): its artifact is the .tar.gz (d.artifacts.read). maxMb caps it (default 25), shots is how many screenshots (default 6).",
+    "keywords": "bug report bundle crash logs share send diagnose",
+    "args": {"maxMb?": "number", "shots?": "integer"},
+    "reply": "FrostlineReport",
+    "route": "report",
+    "options": {"maxMb": "max-mb", "shots": "shots"},
+    "cli_only_flags": {
+     "--run": "takes a run folder's host path or another session's id; a script reports its own device's last session",
+     "--redact": "a host file of secret values; secret values never pass through agent-written code",
+     "--out": "the broker writes the bundle into the run's out/ and returns it as an artifact"
     }
    }
   },
