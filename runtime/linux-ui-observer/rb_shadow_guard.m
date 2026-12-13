@@ -21,6 +21,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include "fl_image_name.h"
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
@@ -78,10 +79,10 @@ static int patch_image(const struct mach_header_64 *mh, void *targets[4]) {
 }
 static void *g_targets[4];
 static void rbg_add_image(const struct mach_header *mh, intptr_t slide) {
-    (void)slide; Dl_info di;
-    if (!dladdr(mh, &di) || !di.dli_fname) return;
-    size_t l = strlen(di.dli_fname);
-    if (l < 12 || strcmp(di.dli_fname + l - 12, "/SwiftUICore")) return;
+    (void)slide;
+    const char *name = fl_image_install_name(mh);
+    size_t l = name ? strlen(name) : 0;
+    if (l < 12 || strcmp(name + l - 12, "/SwiftUICore")) return;
     int n = patch_image((const struct mach_header_64 *)mh, g_targets);
     fprintf(stderr, "frostline-rbguard on min_scale=%g slots=%d\n", g_min, n);
 }

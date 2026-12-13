@@ -23,6 +23,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
+#include "fl_image_name.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -105,8 +106,8 @@ static void frostline_ss_try_hook(const char *why) {
 static void frostline_ss_image(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     if (atomic_load(&frostline_ss_hooked)) return;
-    Dl_info info;
-    if (!dladdr(mh, &info) || !info.dli_fname || !strstr(info.dli_fname, "/ShareSheet.framework/ShareSheet")) return;
+    const char *name = fl_image_install_name(mh);
+    if (!name || !strstr(name, "/ShareSheet.framework/ShareSheet")) return;
     dispatch_async(dispatch_get_main_queue(), ^{ frostline_ss_try_hook("image"); });
 }
 

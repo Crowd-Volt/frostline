@@ -18,6 +18,7 @@
 #include <dispatch/dispatch.h>
 #include <stdint.h>
 #include "cfprefs_flush.h"
+#include "../linux-ui-observer/fl_image_name.h"
 
 static volatile int frostline_uikit_marked;
 static volatile int frostline_main_queue_ran;
@@ -51,8 +52,8 @@ static void *frostline_ax_loaded_main(void *unused) {
 static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     if (frostline_uikit_marked) return;
-    Dl_info info;
-    if (!dladdr(mh, &info) || !info.dli_fname || !strstr(info.dli_fname, "/UIKitCore.framework/UIKitCore")) return;
+    const char *name = fl_image_install_name(mh);
+    if (!name || !strstr(name, "/UIKitCore.framework/UIKitCore")) return;
     frostline_uikit_marked = 1;
     char path[64];
     snprintf(path, sizeof(path), "/.frostline-uikit/%d", (int)getpid());
