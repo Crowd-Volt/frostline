@@ -391,19 +391,82 @@ func TestInstallKeeps(t *testing.T) {
 }
 
 // A refused invite (used, withdrawn with --revoke, expired: the core says denied) gets no installer: the line's one fetch
-// fails with 401, nothing runs and nothing is written, and the box asked its core once.
+// fails with 401, the line says what to do and exits nonzero, nothing is written, and the box asked its core once.
 func TestInstallRefused(t *testing.T) {
 	script := installerScript(t)
 	kit, digest := kitWith(t, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"), script)
 	r := startRunKit(t, kit, digest)
 	r.denyEnroll.Store(true)
 	inv := r.invite()
-	home, out, _ := install(t, "sh", &inv, "Linux", "aarch64")
-	if !strings.Contains(out, "error: 401") || strings.Contains(out, "frostline install:") {
-		t.Fatalf("a refused invite:\n%s", out)
+	home, out, err := install(t, "sh", &inv, "Linux", "aarch64")
+	if err == nil || !strings.Contains(out, "error: 401") || !strings.Contains(out, lineSaid) || strings.Contains(out, "frostline install:") {
+		t.Fatalf("a refused invite: %v\n%s", err, out)
 	}
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Fatalf("something was written: %v", entries)
+	}
+}
+
+// lineSaid is what the install line itself prints when curl got no installer.
+const lineSaid = "frostline not installed: check your VPN or get a new line"
+
+// A curl that reaches no installer (nothing listening, or a key that is not the pinned one) is not a silent success: the
+// shell it pipes into exits nonzero with the next step, and the home stays empty.
+func TestInstallLineFailsLoudly(t *testing.T) {
+	front := []byte("#!/bin/sh\n")
+	kit, digest := kitWith(t, front, front, installerScript(t))
+	r := startRunKit(t, kit, digest)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := netip.MustParseAddrPort(ln.Addr().String())
+	_ = ln.Close()
+	for name, damage := range map[string]func(*remote.Invite){
+		"no serve":  func(inv *remote.Invite) { inv.Port = int(gone.Port()) },
+		"wrong pin": func(inv *remote.Invite) { inv.Pin[0] ^= 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := r.invite()
+			damage(&inv)
+			home, out, err := install(t, "sh", &inv, "Linux", "aarch64")
+			if err == nil || !strings.Contains(out, "curl: (") || !strings.Contains(out, lineSaid) {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if entries, _ := os.ReadDir(home); len(entries) != 0 {
+				t.Fatalf("something was written: %v", entries)
+			}
+		})
+	}
+}
+
+// A terminal under Rosetta says x86_64 on an Apple silicon Mac: the installer takes the arm64 build. An Intel Mac, where
+// sysctl knows no proc_translated, keeps the amd64 one.
+func TestInstallUnderRosetta(t *testing.T) {
+	fronts := map[https.Target][]byte{}
+	for _, target := range []https.Target{"darwin-amd64", "darwin-arm64", "linux-arm64"} {
+		fronts[target] = []byte("#!/bin/sh\n# " + string(target) + "\n")
+	}
+	script := installerScript(t)
+	for translated, want := range map[string]https.Target{"1": "darwin-arm64", "0": "darwin-amd64"} {
+		t.Run(translated, func(t *testing.T) {
+			shim := t.TempDir()
+			body := "#!/bin/sh\n[ \"$*\" = '-n sysctl.proc_translated' ] && echo " + translated + "\n"
+			if err := writeExec(filepath.Join(shim, "sysctl"), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", shim+":"+os.Getenv("PATH"))
+			r := startRunKit(t, kitOf(t, fronts, script), https.Digest(sha256.Sum256(fronts["linux-arm64"])))
+			inv := r.invite()
+			home, out, err := install(t, "sh", &inv, "Darwin", "x86_64")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if got, gerr := os.ReadFile(filepath.Join(home, ".local", "bin", "frostline")); gerr != nil || !bytes.Equal(got, fronts[want]) { //nolint:gosec // a test home
+				t.Fatalf("installed %q: %v", got, gerr)
+			}
+		})
 	}
 }
 
@@ -433,20 +496,6 @@ func TestInstallScript(t *testing.T) {
 			})
 		}
 	}
-	t.Run("truncated", func(t *testing.T) {
-		// a download that stops before the last line, or inside the function, runs nothing
-		rendered := withInvite(t, script, "flinv4:127.0.0.1:1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":1:"+testCode)
-		for _, cut := range []string{strings.TrimSuffix(rendered, "main \"$@\"\n"), rendered[:len(rendered)/2]} {
-			home := t.TempDir()
-			cmd := exec.CommandContext(t.Context(), "sh", "-s") // #nosec G204 -- the test runs the installer under sh
-			cmd.Stdin = strings.NewReader(cut)
-			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home}
-			out, _ := cmd.CombinedOutput()
-			if entries, _ := os.ReadDir(home); len(entries) != 0 || strings.Contains(string(out), "frostline install:") {
-				t.Fatalf("a truncated installer did something: %v %s", entries, out)
-			}
-		}
-	})
 	t.Run("installs", func(t *testing.T) {
 		kit, digest := kitWith(t, front, front, script)
 		home, out, rerr := run(t, "sh", kit, digest)

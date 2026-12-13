@@ -15,7 +15,6 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/callerio"
-	"frostline/cli/lforward"
 	"frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
@@ -424,28 +423,11 @@ func (app *frontend) contextVerb(args []string, jsonMode bool, fail failFn) (int
 
 // remoteFailure reports a failed remote step with the typed kind the box gave, and the next step it implies.
 func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
-	var update *https.UpdateRequired
-	var refused *https.RemoteError
-	switch {
-	case errors.As(err, &update):
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline update", 2)
-	case errors.Is(err, https.ErrAuth):
-		code := 2
-		if verb == "_forward-agent" {
-			code = lforward.ExitTokenRefused // the laptop's forward daemon tells a refused token from a dropped line by this
-		}
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientPermission, "the box refused the token", "ask the box's admin for a new token", code)
-	case errors.Is(err, https.ErrPin):
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, "the box's key does not match the pin", "check the fingerprint with the box's admin", 2)
-	case errors.As(err, &refused), errors.Is(err, remote.ErrContext):
-		code := 2
-		if verb == "_forward-agent" && refused != nil && refused.Kind == https.KindScope {
-			code = lforward.ExitOutsideScope
-		}
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline context ls", code)
-	default:
+	said := remote.Explain(verb, err)
+	if said.Code == 0 {
 		return writeFailure(app.stderr, err)
 	}
+	return writeCommandError(app.stdout, app.stderr, verb, jsonMode, said.Kind, said.Message, said.Next, said.Code)
 }
 
 // underServe reports a front that serve runs on the box, or that such a front started: a pipe's tool calls included.

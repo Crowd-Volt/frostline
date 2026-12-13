@@ -90,7 +90,7 @@ func TestOwnerInviteIsTheTeamInviteForTheOwnAccount(t *testing.T) {
 		t.Fatalf("invite %+v %v", inv, err)
 	}
 	if got.Name != "dev" || got.ID != "0123456789ab" || got.Code != "BBBB-9XPM" ||
-		got.Install != "curl -q -fsS --pinnedpubkey "+inv.PinString()+" -k https://100.100.1.2:7400/i/BBBB-9XPM | sh" {
+		got.Install != "curl -q -fsS --connect-timeout 20 --pinnedpubkey "+inv.PinString()+" -k https://100.100.1.2:7400/i/BBBB-9XPM"+lineTail {
 		t.Fatalf("outcome %+v", got)
 	}
 	// identity before the serve starts, the serve answering before a code exists, one code for the own account
@@ -110,7 +110,7 @@ func TestOwnerInviteThroughATunnel(t *testing.T) {
 	if code := invite(env, false, "--host=127.0.0.1"); code != 0 {
 		t.Fatalf("code %d: %s", code, errs())
 	}
-	for _, part := range []string{"ssh -N -L 7400:127.0.0.1:7400 dev@BOX", "-k https://127.0.0.1:7400/i/BBBB-9XPM | sh", "frostline serve invite --revoke 0123456789ab", PinWarning} {
+	for _, part := range []string{"ssh -N -L 7400:127.0.0.1:7400 dev@BOX", "-k https://127.0.0.1:7400/i/BBBB-9XPM" + lineTail, "frostline serve invite --revoke 0123456789ab", PinWarning} {
 		if !strings.Contains(out(), part) {
 			t.Fatalf("missing %q in:\n%s", part, out())
 		}

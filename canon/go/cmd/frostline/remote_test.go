@@ -554,6 +554,49 @@ func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
 	}
 }
 
+// A word that is no verb is a typo, not a box-only command: nothing sends a person to ssh to run `stauts` there.
+func TestAMistypedVerbThroughAContextSaysWhatWasMeant(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	code := r.run(t, "stauts", "--json")
+	out := r.stdout.String() + r.stderr.String()
+	if code != 2 || !strings.Contains(out, "no verb 'stauts'") || !strings.Contains(out, "status") || strings.Contains(out, "box-only") || strings.Contains(out, "ssh ") {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if r.got.n != 0 || *r.local != 0 {
+		t.Fatalf("a mistyped verb ran: %d remote, %d local", r.got.n, *r.local)
+	}
+}
+
+// A box that cannot be reached is said in words, with what to check, not as a Go transport error.
+func TestAnUnreachableBoxSaysWhatToCheck(t *testing.T) {
+	r := newRig(t, "")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := ln.Addr().String()
+	_ = ln.Close()
+	store, err := remote.OpenStore(r.conf, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.Save(&remote.Context{Name: "one", URL: "https://" + address, Pin: https.Pin{7}.String()}, loginToken)
+	store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.app.dial = nil // the real client
+	code := r.run(t, "tap", "1", "2", "--json")
+	out := r.stdout.String()
+	for _, want := range []string{`"error":"unreachable"`, "cannot reach the box at " + address, "so nothing ran", "VPN or tailnet"} {
+		if code != 1 || !strings.Contains(out, want) {
+			t.Fatalf("status %d, want %q: %s%s", code, want, out, r.stderr)
+		}
+	}
+}
+
 // forward's stream and read actions go to the box as one call each; the call names the action and carries the typed options,
 // and the laptop never sends a path or a command of its own.
 func TestAForwardRunsThroughAContext(t *testing.T) {

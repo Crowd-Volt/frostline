@@ -188,6 +188,10 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 		}
 		return r.refuseLaunch(c, cmd, started, cliFail(class, message, fields)), nil
 	}
+	// the launch names the ssh form for agents; a call through a context comes from the person's own machine, which `mcp install` serves
+	if _, named := res["mcp"]; named && c.Origin == wire.OriginServe {
+		res["mcp"] = mcpInstall
+	}
 	return r.reply(c, cmd, started, res, func(m status.Marks) []string { return lines(m, res) })
 }
 
@@ -573,6 +577,8 @@ func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any)
 	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
 }
 
+const mcpInstall = "frostline mcp install"
+
 // upLines is what a person reads of a launch (no colour): what is on screen, what needs their attention and what to type next.
 // The timings and the cache's admission are the JSON's alone.
 func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
@@ -625,7 +631,7 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 	// adds the server to their agents. A bare `mcp` is that server on stdio and only waits; on the box, --connect prints the command.
 	agents := "frostline mcp --connect  (prints the command for your own machine)"
 	if from == wire.OriginServe {
-		agents = "frostline mcp install"
+		agents = mcpInstall
 	}
 	return append(lines, `  Drive it    frostline tap 200 400 · frostline tap "Settings" · frostline look`, "  Agents      "+agents, "  Stop        frostline down")
 }

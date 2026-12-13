@@ -49,8 +49,13 @@ func (i Invite) String() string {
 // sh. -q comes first so no ~/.curlrc changes what this curl does. The pin comes before -k, so a line cut short never keeps -k without it; -k only skips the certificate chain the
 // serve's self-made certificate cannot have, and curl checks the pin either way. The code is the only secret in the line
 // (and so in the laptop's shell history); it is spent by the login at the end of the install, or expires in 24 hours.
+//
+// A curl that gets no installer (no route, a wrong pin, a used or expired code) would leave `| sh` an empty script, which
+// exits 0 in silence. So -w, which curl writes after every transfer, appends lines that say what to do and exit 1. The
+// installer exits before reading them, and is one brace group, so a script cut short runs nothing of it.
 func (i Invite) InstallLine() string { //nolint:gocritic // hugeParam: a value type, used by value everywhere
-	return "curl -q -fsS --pinnedpubkey " + i.PinString() + " -k " + i.URL() + "/i/" + invitecode.Display(i.Code) + " | sh"
+	return "curl -q -fsS --connect-timeout 20 --pinnedpubkey " + i.PinString() + " -k " + i.URL() + "/i/" + invitecode.Display(i.Code) +
+		` -w '\necho frostline not installed: check your VPN or get a new line >&2;exit 1' | sh`
 }
 
 // URL is the box's address.

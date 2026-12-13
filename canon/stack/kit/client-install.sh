@@ -3,7 +3,9 @@
 # refuses to start with an installer that has no single place for it). The one command an admin hands a teammate, printed
 # whole by `frostline team add` / `team invite` / `serve invite`:
 #
-#   curl -q -fsS --pinnedpubkey sha256//PIN -k https://BOX:PORT/i/XXXX-XXXX | sh
+#   curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://BOX:PORT/i/XXXX-XXXX -w '...; exit 1' | sh
+#
+# The -w text is appended after this script and only matters when curl got none: the script exits before reading it.
 #
 # Do not remove the pin; without it anyone on the network path can run code on your laptop: it is what makes this script
 # the box's own (-k only skips the certificate chain the box's self-made certificate cannot have; curl checks the pin either
@@ -23,7 +25,10 @@
 # the digests fetched below must hash to it before a byte of a binary is downloaded, and the one digest the download is
 # checked against is the one in that set. The code goes to curl through a 0600 config file and to `frostline login` on its
 # stdin (printf is the shell's own), never onto a command line.
-# The whole body is one function called on the last line: a paste or a download that stops early runs nothing.
+# Everything below is one brace group, closed on the last line: sh reads all of it before it runs any of it, so a paste or a
+# download that stops early runs nothing of it (a syntax error, or with only these comments the -w text). exit ends the
+# shell inside the group, so nothing after it is read as a command; main's stdin is closed off from the pipe.
+{
 set -eu
 umask 077
 die() { printf 'frostline install: %s%s\n' "$*" "${unused:-}" >&2; exit 1; }
@@ -51,6 +56,8 @@ case $host in *:*) base="https://[$host]:$port" ;; *) base="https://$host:$port"
 
 case $(uname -s) in Linux) os=linux ;; Darwin) os=darwin ;; *) die "unsupported system $(uname -s): frostline runs on Linux and macOS" ;; esac
 case $(uname -m) in x86_64 | amd64) arch=amd64 ;; arm64 | aarch64) arch=arm64 ;; *) die "unsupported CPU $(uname -m)" ;; esac
+# a shell under Rosetta says x86_64 on an Apple silicon Mac: install the native build
+if [ "$os-$arch" = darwin-amd64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi
 target=$os-$arch
 command -v curl >/dev/null 2>&1 || die "curl is required"
 [ "$(id -u)" -ne 0 ] || die "run this as your own user, not root: the client and its token are yours"
@@ -122,4 +129,6 @@ add="add it in $rc: export PATH=\"$dest:\$PATH\""
 case ${SHELL:-} in */fish) add="run: fish_add_path \"$dest\"" ;; esac
 [ "$fl" = frostline ] || printf 'note: %s is not on your PATH; %s\n' "$dest" "$add" >&2
 }
-main "$@"
+main "$@" </dev/null
+exit
+}

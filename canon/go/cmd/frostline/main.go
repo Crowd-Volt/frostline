@@ -236,7 +236,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			return app.remoteFailure(command, jsonMode, rerr)
 		}
 		if caller != nil {
-			if refusal := remoteRefusal(command, catalog.RouteVerb(tokens)); refusal != "" {
+			if refusal := remoteRefusal(command, catalog.RouteVerb(tokens)); refusal != "" && !argparse.Mistyped(&catalog, command) {
 				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, sshNext(&rc, tokens), 2)
 			}
 			app.remote = caller
@@ -457,8 +457,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", code)
 	}
 	if errors.As(err, &lost) {
-		// The call ran and exited; only its parked output is missing. A failing call keeps its own code; a call that
-		// succeeded is refused like any other output that could not be published.
+		// Only the parked output is missing: a failing call keeps its code, a successful one is refused.
 		code := lost.Exit.Code
 		if code == 0 {
 			code = 125

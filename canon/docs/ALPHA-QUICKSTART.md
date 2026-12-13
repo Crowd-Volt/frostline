@@ -32,8 +32,10 @@ On a team box an admin runs this instead:
 sudo frostline team add NAME
 ```
 
-It prints one install line, `curl -q -fsS --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX | sh`. The
-8-character code at its end is the invite: one use, valid 24 hours, shown once. Do not remove the pin; without it anyone on the network path can run code on your laptop.
+It prints one install line, `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`. The
+8-character code after `/i/` is the invite: one use, valid 24 hours, shown once. Do not remove the pin; without it anyone on the network path can run code on your laptop. If the line says `not installed`, nothing was installed: the
+line above it from curl says why. `Failed to connect` means the laptop does not reach the box (check the VPN or tailnet);
+a `401` means the code is used or expired, and a `pinned public key` error that the line is wrong: ask for a new one.
 
 **2. Install.** Paste that line on your laptop, as yourself (not root). Copy it whole; never drop the
 `--pinnedpubkey` part. It
@@ -151,6 +153,7 @@ frostline expect --visible "Welcome" --step signed-in     # exit 16 with a scree
 frostline look --raw                        # every label with its position
 frostline logs --native --tail 40        # the app's stderr
 frostline record /tmp/take --seconds 5 --video --min-frames 1     # frames, times and a video (also of a still screen)
+# video.mkv; for QuickTime on a Mac add --video-format mp4
 frostline device list                             # your devices
 frostline down --all --wait              # stop them all and check that nothing is left
 ```
@@ -311,6 +314,6 @@ connection to the serve.
 - Speed, density and compatibility figures, with the kit each was measured on: [ALPHA-KNOWN-ISSUES.md](ALPHA-KNOWN-ISSUES.md),
   "Compatibility, speed and density".
 - A laptop login covers driving devices, adding apps, forwarding and MCP. Some commands are box-only for now.
-- The macOS and Linux laptop programs ship in the kit; the install line has not been run end to end on a Mac yet.
+- The macOS and Linux laptop programs ship in the kit. The install line has not been run on an Intel Mac.
 
 Read [ALPHA-KNOWN-ISSUES.md](ALPHA-KNOWN-ISSUES.md) before you rely on Frostline.

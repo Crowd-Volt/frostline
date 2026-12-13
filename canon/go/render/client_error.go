@@ -9,4 +9,5 @@ const (
 	ClientPermission  ClientErrorKind = "permission"
 	ClientRemoved     ClientErrorKind = "removed"
 	ClientPublication ClientErrorKind = "publication"
+	ClientUnreachable ClientErrorKind = "unreachable"
 )

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -75,6 +76,18 @@ func NewClient(base string, pin Pin, token string, build Build, tempDir string) 
 	return newClient(u, &http.Client{Transport: transport, CheckRedirect: noRedirect}, token, build, tempDir), nil
 }
 
+// neverConnected reports a request whose connection did not open.
+func neverConnected(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) {
+		return false
+	}
+	return op.Op == "dial"
+}
+
+// dialTimeout is how long a connection to the box may take to open.
+const dialTimeout = 15 * time.Second
+
 // clientTransport is the pinned HTTP/2 transport. Pings on a quiet connection end a call whose server died silently or
 // whose path dropped, instead of waiting for the caller's context.
 func clientTransport(pin Pin, pingEvery, pingTimeout time.Duration) *http.Transport {
@@ -84,6 +97,7 @@ func clientTransport(pin Pin, pingEvery, pingTimeout time.Duration) *http.Transp
 		TLSClientConfig:     ClientTLS(pin),
 		Protocols:           protocols,
 		ForceAttemptHTTP2:   true,
+		DialContext:         (&net.Dialer{Timeout: dialTimeout}).DialContext, // the system's own gives up after 75 s on a Mac
 		TLSHandshakeTimeout: 15 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 		HTTP2:               &http.HTTP2Config{SendPingTimeout: pingEvery, PingTimeout: pingTimeout},
@@ -462,13 +476,16 @@ func isTransient(err error) bool {
 }
 
 // retries is one upload's shared retry budget.
-type retries struct{ waits []time.Duration }
+type retries struct {
+	giveUp func(error) bool // a failure that is not retried; nil retries every transient one
+	waits  []time.Duration
+}
 
 func (c *Client) retries() *retries { return &retries{waits: c.retry} }
 
 // spend takes one retry, or returns cause when none is left.
 func (r *retries) spend(ctx context.Context, cause error) error {
-	if len(r.waits) == 0 {
+	if len(r.waits) == 0 || (r.giveUp != nil && r.giveUp(cause)) {
 		return cause
 	}
 	wait := r.waits[0]
@@ -1031,6 +1048,8 @@ var emptyDigest = Digest(sha256.Sum256(nil))
 // Check makes the cheapest authenticated request there is, a HEAD of the empty blob, so a login can prove the pinned key,
 // the token and this build before it saves anything. The box answers 200 with the blob's state, or the refusal.
 func (c *Client) Check(ctx context.Context) error {
-	_, err := c.stat(ctx, emptyDigest, c.retries())
+	budget := c.retries()
+	budget.giveUp = neverConnected // a box that cannot be connected to is said after one try: each waits dialTimeout
+	_, err := c.stat(ctx, emptyDigest, budget)
 	return err
 }

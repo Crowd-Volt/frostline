@@ -52,7 +52,12 @@ func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
 			t.Fatalf("%s: %v in %q", origin, err, got)
 		}
 		phases, _ := obj["phases"].(map[string]any)
-		if phases["prepare_s"] != 0.42 || phases["cache_admitted"] != true || obj["mcp"] != "claude mcp add frostline -- ssh you@box frostline mcp" {
+		// through a context the reply's own line must be the one for the person's machine, not ssh into the box
+		hint := "claude mcp add frostline -- ssh you@box frostline mcp"
+		if origin == wire.OriginServe {
+			hint = "frostline mcp install"
+		}
+		if phases["prepare_s"] != 0.42 || phases["cache_admitted"] != true || obj["mcp"] != hint {
 			t.Errorf("%s: --json lost a field: %s", origin, got)
 		}
 	}

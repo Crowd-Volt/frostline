@@ -161,7 +161,7 @@ func TestTeamAddMintsAndPrintsTheInvite(t *testing.T) {
 	}
 	wantInvite := "flinv4:box.tail.ts.net:7401:" + teamPin + ":" + coreFP + ":" + pinSet + ":4:K7Q29XPM"
 	if got.Invite != wantInvite || got.ID != "0123456789ab" || got.Port != 7401 || got.Serve != arbiter.ServeActive || got.Expires != 1900000000 || got.Code != "K7Q2-9XPM" ||
-		got.Install != "curl -q -fsS --pinnedpubkey sha256//AQIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -k https://box.tail.ts.net:7401/i/K7Q2-9XPM | sh" {
+		got.Install != "curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//AQIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -k https://box.tail.ts.net:7401/i/K7Q2-9XPM"+lineTail {
 		t.Fatalf("outcome %+v", got)
 	}
 	if want := []string{"add alice", "enroll alice mint alice"}; strings.Join(fake.calls, "|") != strings.Join(want, "|") {
@@ -178,7 +178,7 @@ func TestTeamInviteRunsTheIdempotentAdd(t *testing.T) {
 	if fake.calls[0] != "add alice" {
 		t.Fatalf("invite did not run the idempotent add: %v", fake.calls)
 	}
-	if !strings.Contains(out.String(), "https://10.1.2.3:7401/i/K7Q2-9XPM | sh") || !strings.Contains(out.String(), "--revoke 0123456789ab alice") ||
+	if !strings.Contains(out.String(), "https://10.1.2.3:7401/i/K7Q2-9XPM"+lineTail) || !strings.Contains(out.String(), "--revoke 0123456789ab alice") ||
 		!strings.Contains(out.String(), PinWarning) || strings.Contains(out.String(), "flinv") ||
 		!strings.Contains(out.String(), "alice: serve on port 7401 (active)") || strings.Contains(out.String(), "journalctl") {
 		t.Fatalf("human output %q", out)
