@@ -83,8 +83,9 @@ The command uses the kit's recorded compiler and linker arguments. It builds
 only the objects needed by the selected link step in a temporary directory in
 the overlay directory. It replaces the named artifact after the link succeeds.
 Run `sha256sum` again and update the manifest, then copy the overlay directory to the box, below
-`/opt/frostline-dev-overlays` (the CLI refuses an overlay anywhere else), before launching. For Indium, use the existing
-`runtime/indium-metal/build.sh` with the kit's pinned inputs.
+`/opt/frostline-dev-overlays` (the CLI refuses an overlay anywhere else), before launching. For Indium, build the layer with
+`canon/stack/kit/build_ours.py` (`toolchain`, `fetch`, then `build --sdk ... --layer-stamp`): it sets every input
+`runtime/indium-metal/build.sh` requires from `ours.lock.json`. build.sh has no defaults and stops when one is missing.
 
 The app launcher, device host and in-process provider are built into
 `DisplayHost`. The separately inserted hosted observer is `hosted_tree`.
