@@ -13,6 +13,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
+	"frostline/domain/load"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -60,7 +61,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	Locked func(ctx context.Context, device string) bool
 	// Pool is the warm pool's decision for a caller's environment (hostfacts Stopper.PoolDecision, what that caller's next down
 	// would use), as doctor shows it; nil: no row.
-	Pool       func(env map[string]string) lifecycle.PoolDecision
+	Pool func(env map[string]string) lifecycle.PoolDecision
+	// Load samples the box and the given launch units for doctor's load readout (ports.LoadSampler); nil: no readout.
+	Load       func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	ServiceUID uint32
 }
 

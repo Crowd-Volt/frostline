@@ -1,0 +1,225 @@
+package hostfacts
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"frostline/domain/load"
+	"frostline/internal/sampler"
+)
+
+// LoadWindow is how long a load reading samples the box's and each unit's CPU use: long enough that an idle device (0.02 core)
+// and an active one (0.58-0.70) read apart, short enough for doctor.
+const LoadWindow = time.Second
+
+// loadFileLimit bounds one /proc or cgroup file of a load reading (memory.stat is the longest, ~2 KiB).
+const loadFileLimit = 16 << 10
+
+// LoadReader samples the box and the account's own live launch units (DESIGN-density-6-admission PR 1: a readout, it decides
+// nothing). It reads /proc/stat, /proc/meminfo and /proc/pressure, and each unit's cpu.stat, memory.stat, memory.current
+// and cpu.pressure under the account's app.slice: host-owned counters only, no guest file.
+type LoadReader struct {
+	// Sleep waits out the window (nil: sampler.Pause, which a ctx that ends early makes an error).
+	Sleep func(ctx context.Context, d time.Duration) error
+	// Now is the clock the window is measured by (nil: time.Now).
+	Now    func() time.Time
+	Roots  ProcRoots
+	Window time.Duration
+	UID    uint32
+}
+
+// Sample reads the box and units over the window. A unit whose name is not a launch unit's, or whose cgroup is gone, is left
+// out. An error is a box that could not be read at all, or a ctx that ended in the window.
+func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample, error) {
+	units = launchUnits(units)
+	cpu0, err := readBoxStat(l.Roots.Proc)
+	if err != nil {
+		return load.Sample{}, err
+	}
+	use0 := l.unitUsage(units)
+	now := l.Now
+	if now == nil {
+		now = time.Now
+	}
+	start := now()
+	if werr := l.measureWindow(ctx); werr != nil {
+		return load.Sample{}, werr
+	}
+	window := now().Sub(start).Seconds()
+	cpu1, err := readBoxStat(l.Roots.Proc)
+	if err != nil {
+		return load.Sample{}, err
+	}
+	out := load.Sample{Host: l.host(cpu0, cpu1, window)}
+	for _, u := range units {
+		if s, ok := l.unitSample(u, use0, window); ok {
+			out.Units = append(out.Units, s)
+		}
+	}
+	return out, nil
+}
+
+// measureWindow waits out the sample window once: a measurement's span, not a poll (no event says "a second of CPU passed").
+func (l *LoadReader) measureWindow(ctx context.Context) error {
+	d := l.Window
+	if d <= 0 {
+		d = LoadWindow
+	}
+	if l.Sleep != nil {
+		return l.Sleep(ctx, d)
+	}
+	if err := sampler.Pause(ctx, d); err != nil {
+		return fmt.Errorf("the load window: %w", err)
+	}
+	return nil
+}
+
+func launchUnits(units []load.Unit) []load.Unit {
+	var out []load.Unit
+	for _, u := range units {
+		if launchUnitName.MatchString(u.Name) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
+	h := load.Host{VCPUs: cpu1.cpus, WindowS: round2(window)}
+	if total := cpu1.total - cpu0.total; total > 0 {
+		h.Busy = round2(float64(total-(cpu1.idle-cpu0.idle)) / float64(total))
+	}
+	cpu, okCPU := readPSI(filepath.Join(l.Roots.Proc, "pressure", "cpu"))
+	mem, okMem := readPSI(filepath.Join(l.Roots.Proc, "pressure", "memory"))
+	h.CPUSome, h.CPUFull, h.MemSome, h.MemFull = cpu.some, cpu.full, mem.some, mem.full
+	h.PSIUnreadable = !okCPU || !okMem
+	if b, err := readCapped(filepath.Join(l.Roots.Proc, "meminfo"), loadFileLimit); err == nil {
+		h.MemTotal = meminfoBytes(string(b), "MemTotal:")
+		h.MemAvailable = meminfoBytes(string(b), "MemAvailable:")
+	}
+	return h
+}
+
+func (l *LoadReader) unitDir(unit string) string {
+	id := strconv.FormatUint(uint64(l.UID), 10)
+	return filepath.Join(l.Roots.Cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", unit+".service")
+}
+
+// unitUsage is each unit's cpu.stat usage_usec at the window's start.
+func (l *LoadReader) unitUsage(units []load.Unit) map[string]float64 {
+	out := map[string]float64{}
+	for _, u := range units {
+		if b, err := readCapped(filepath.Join(l.unitDir(u.Name), "cpu.stat"), loadFileLimit); err == nil {
+			if v, ok := keyed(string(b), "usage_usec"); ok {
+				out[u.Name] = v
+			}
+		}
+	}
+	return out
+}
+
+func (l *LoadReader) unitSample(u load.Unit, use0 map[string]float64, window float64) (load.UnitSample, bool) {
+	dir := l.unitDir(u.Name)
+	stat, err := readCapped(filepath.Join(dir, "cpu.stat"), loadFileLimit)
+	if err != nil {
+		return load.UnitSample{}, false
+	}
+	s := load.UnitSample{Unit: u}
+	if v, ok := keyed(string(stat), "usage_usec"); ok && window > 0 {
+		if v0, seen := use0[u.Name]; seen && v >= v0 {
+			s.Cores = round2((v - v0) / 1e6 / window)
+		}
+	}
+	if b, err := readCapped(filepath.Join(dir, "memory.stat"), loadFileLimit); err == nil {
+		anon, _ := keyed(string(b), "anon")
+		shmem, _ := keyed(string(b), "shmem")
+		file, _ := keyed(string(b), "file")
+		s.AnonBytes, s.FileBytes = int64(anon+shmem), int64(file-shmem) // shmem is in file; it cannot be dropped, so it is anon here
+	}
+	if b, err := readCapped(filepath.Join(dir, "memory.current"), loadFileLimit); err == nil {
+		if v, ok := number(string(b)); ok {
+			s.CurrentBytes = int64(v)
+		}
+	}
+	if b, err := readCapped(filepath.Join(dir, "cpu.pressure"), loadFileLimit); err == nil {
+		s.WaitAvg10 = psiLine(string(b), "some")
+	}
+	return s, true
+}
+
+// boxStat is /proc/stat's aggregate cpu line: all jiffies, idle (idle + iowait) jiffies, and how many cpuN lines follow.
+type boxStat struct {
+	total, idle int64
+	cpus        int
+}
+
+func readBoxStat(proc string) (boxStat, error) {
+	b, err := readCapped(filepath.Join(proc, "stat"), 1<<20)
+	if err != nil {
+		return boxStat{}, err
+	}
+	var out boxStat
+	for line := range strings.SplitSeq(string(b), "\n") {
+		f := strings.Fields(line)
+		switch {
+		case len(f) > 5 && f[0] == "cpu":
+			for i, v := range f[1:] {
+				n, _ := strconv.ParseInt(v, 10, 64)
+				out.total += n
+				if i == 3 || i == 4 { // idle, iowait
+					out.idle += n
+				}
+			}
+		case len(f) > 0 && strings.HasPrefix(f[0], "cpu"):
+			out.cpus++
+		}
+	}
+	return out, nil
+}
+
+type psi struct{ some, full float64 }
+
+func readPSI(path string) (psi, bool) {
+	b, err := readCapped(path, loadFileLimit)
+	if err != nil {
+		return psi{}, false
+	}
+	return psi{some: psiLine(string(b), "some"), full: psiLine(string(b), "full")}, true
+}
+
+// psiLine is the avg10 of a pressure file's some or full line.
+func psiLine(text, which string) float64 {
+	for line := range strings.SplitSeq(text, "\n") {
+		rest, ok := strings.CutPrefix(line, which+" ")
+		if !ok {
+			continue
+		}
+		for field := range strings.FieldsSeq(rest) {
+			if v, ok := strings.CutPrefix(field, "avg10="); ok {
+				n, _ := strconv.ParseFloat(v, 64)
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// meminfoBytes is one /proc/meminfo row (kB) in bytes.
+func meminfoBytes(text, key string) int64 {
+	for line := range strings.SplitSeq(text, "\n") {
+		if rest, ok := strings.CutPrefix(line, key); ok {
+			if f := strings.Fields(rest); len(f) > 0 {
+				n, _ := strconv.ParseInt(f[0], 10, 64)
+				return n << 10
+			}
+		}
+	}
+	return 0
+}
+
+func round2(x float64) float64 { return math.Round(x*100) / 100 }

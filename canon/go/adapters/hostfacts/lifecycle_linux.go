@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/load"
 	"frostline/domain/status"
 	"frostline/internal/statelayout"
 	"frostline/ports"
@@ -118,6 +119,12 @@ func (l *Lifecycle) LaunchAlias() (internal, public string) { return LaunchAlias
 // DeviceUsage implements ports.LifecycleHost: what one of the account's devices used (the core runs as the account).
 func (l *Lifecycle) DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage {
 	return NewUsage(l.State, l.Roots.Cgroup, uint32(os.Getuid())).Device(of, now) // #nosec G115 -- a uid fits
+}
+
+// LoadSample implements ports.LoadSampler: the box and the account's own launch units over LoadWindow.
+func (l *Lifecycle) LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error) {
+	r := &LoadReader{Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits
+	return r.Sample(ctx, units)
 }
 
 // LocaleInstalled implements ports.LifecycleHost.

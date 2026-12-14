@@ -46,6 +46,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addLeftover(ctx, res)
 	h.addUnused(ctx, res, c.Output != wire.OutputJSON)
 	h.addBackground(ctx, res)
+	h.addLoad(ctx, res)
 	h.addPool(res, c.Env)
 	h.addRelease(ctx, res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })

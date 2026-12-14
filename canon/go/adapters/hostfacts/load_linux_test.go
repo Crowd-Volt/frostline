@@ -1,0 +1,159 @@
+package hostfacts
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"frostline/domain/load"
+)
+
+const (
+	unitA = "ios-linux-app-h85-I-20261214T072541Z-f82adb"
+	unitB = "ios-linux-app-h85-I-20261214T071954Z-a48e9c"
+)
+
+type loadBox struct {
+	t     *testing.T
+	roots ProcRoots
+	uid   uint32
+}
+
+func newLoadBox(t *testing.T) *loadBox {
+	t.Helper()
+	root := t.TempDir()
+	b := &loadBox{t: t, roots: ProcRoots{Proc: filepath.Join(root, "proc"), Cgroup: filepath.Join(root, "cg")}, uid: 1001}
+	b.write("proc/pressure/cpu", "some avg10=74.10 avg60=70.00 avg300=50.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+	b.write("proc/pressure/memory", "some avg10=1.50 avg60=0.10 avg300=0.00 total=1\nfull avg10=0.75 avg60=0.00 avg300=0.00 total=1\n")
+	b.write("proc/meminfo", "MemTotal:       32505856 kB\nMemFree:  100 kB\nMemAvailable:   20131840 kB\n")
+	b.stat(1000, 800)
+	for _, u := range []string{unitA, unitB} {
+		b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/"+u+".service/memory.current", "2362232012\n")
+		b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/"+u+".service/cpu.pressure",
+			"some avg10=14.80 avg60=1.00 avg300=1.00 total=5\nfull avg10=2.00 avg60=0.00 avg300=0.00 total=1\n")
+		b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/"+u+".service/memory.stat",
+			"anon 2029060096\nfile 494927872\nkernel 1\nshmem 209715200\nfile_mapped 3\n")
+	}
+	b.usage(unitA, 1_000_000)
+	b.usage(unitB, 5_000_000)
+	return b
+}
+
+func (b *loadBox) write(rel, body string) {
+	p := filepath.Join(filepath.Dir(b.roots.Proc), rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		b.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// stat writes /proc/stat with 8 cpuN lines: total jiffies and idle (idle + iowait) as given.
+func (b *loadBox) stat(total, idle int64) {
+	user := total - idle
+	body := "cpu  " + i64s(user) + " 0 0 " + i64s(idle) + " 0 0 0 0 0 0\n"
+	for i := range 8 {
+		body += "cpu" + i64s(int64(i)) + " 1 0 0 1 0 0 0 0 0 0\n"
+	}
+	b.write("proc/stat", body+"intr 1\nctxt 2\n")
+}
+
+func (b *loadBox) usage(unit string, usec int64) {
+	b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/"+unit+".service/cpu.stat",
+		"usage_usec "+i64s(usec)+"\nuser_usec 1\nsystem_usec 1\n")
+}
+
+func i64s(n int64) string { return strconv.FormatInt(n, 10) }
+
+func (b *loadBox) reader(between func()) *LoadReader {
+	clock := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+	return &LoadReader{Roots: b.roots, UID: b.uid, Window: 2 * time.Second, Now: func() time.Time { return clock },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			between()
+			clock = clock.Add(d)
+			return nil
+		}}
+}
+
+// One reading over the window: the box's busy share from /proc/stat's delta, PSI avg10, MemTotal/MemAvailable, and per unit the
+// cores it used over the window, anon (shmem included: it cannot be dropped), file cache without shmem, current memory and its
+// cpu wait.
+func TestALoadReadingTakesTheWindowsDeltas(t *testing.T) {
+	b := newLoadBox(t)
+	units := []load.Unit{{Device: "d1", Name: unitA, Role: load.RoleDevice}, {Device: "bgcache", Name: unitB, Role: load.RoleBuild}}
+	s, err := b.reader(func() {
+		b.stat(2000, 860) // 1000 jiffies in the window, 60 of them idle: busy 0.94
+		b.usage(unitA, 1_000_000+880_000)
+		b.usage(unitB, 5_000_000+40_000)
+	}).Sample(t.Context(), units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Host
+	if h.VCPUs != 8 || h.Busy != 0.94 || h.CPUSome != 74.1 || h.CPUFull != 0 || h.MemSome != 1.5 || h.MemFull != 0.75 || h.PSIUnreadable {
+		t.Fatalf("host %+v", h)
+	}
+	if h.MemTotal != 32505856<<10 || h.MemAvailable != 20131840<<10 {
+		t.Fatalf("memory %d / %d", h.MemAvailable, h.MemTotal)
+	}
+	if len(s.Units) != 2 {
+		t.Fatalf("units %+v", s.Units)
+	}
+	a := s.Units[0]
+	if a.Device != "d1" || a.AnonBytes != 2029060096+209715200 || a.FileBytes != 494927872-209715200 || a.CurrentBytes != 2362232012 ||
+		a.WaitAvg10 != 14.8 {
+		t.Fatalf("unit A %+v", a)
+	}
+	if a.Cores != 0.44 || s.Units[1].Cores != 0.02 || h.WindowS != 2 { // 0.88 s of CPU in the 2 s window; the build 0.04 s
+		t.Fatalf("cores A %v B %v (window %v)", a.Cores, s.Units[1].Cores, h.WindowS)
+	}
+}
+
+// Only a launch unit's name is read, and a unit whose cgroup is gone is left out: neither fails the reading.
+func TestALoadReadingSkipsWhatIsNotALiveLaunchUnit(t *testing.T) {
+	b := newLoadBox(t)
+	gone := "ios-linux-app-h85-I-20261214T000000Z-000000"
+	units := []load.Unit{
+		{Device: "x", Name: "../../../../etc", Role: load.RoleDevice},
+		{Device: "y", Name: "frostline-core", Role: load.RoleDevice},
+		{Device: "z", Name: gone, Role: load.RoleDevice},
+		{Device: "d1", Name: unitA, Role: load.RoleDevice},
+	}
+	s, err := b.reader(func() {}).Sample(t.Context(), units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Units) != 1 || s.Units[0].Name != unitA {
+		t.Fatalf("units %+v", s.Units)
+	}
+}
+
+// A box without /proc/pressure still reads, marked; a box without /proc/stat is an error; a ctx that ends in the window is one.
+func TestALoadReadingWithoutPressureOrStat(t *testing.T) {
+	b := newLoadBox(t)
+	if err := os.RemoveAll(filepath.Join(b.roots.Proc, "pressure")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.reader(func() {}).Sample(t.Context(), nil)
+	if err != nil || !s.Host.PSIUnreadable || s.Host.CPUSome != 0 {
+		t.Fatalf("no pressure: %+v %v", s.Host, err)
+	}
+	if err := os.Remove(filepath.Join(b.roots.Proc, "stat")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.reader(func() {}).Sample(t.Context(), nil); err == nil {
+		t.Fatal("no /proc/stat read as a reading")
+	}
+	b.stat(1000, 800)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := &LoadReader{Roots: b.roots, UID: b.uid, Window: time.Hour}
+	if _, err := r.Sample(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled window: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 
 	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
+	"frostline/domain/load"
 	"frostline/domain/status"
 )
 
@@ -39,6 +40,12 @@ type LifecycleHost interface {
 	DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
 	// BoxFacts are the box facts the capability check reads (`doctor --requires`, `up --requires`), read now.
 	BoxFacts() capability.Box
+}
+
+// LoadSampler is a host that can sample its load for doctor's readout (DESIGN-density-6-admission PR 1): the box's CPU, PSI and
+// memory, and each given launch unit's use, over a short window.
+type LoadSampler interface {
+	LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error)
 }
 
 // WebGLSettings is each app's saved WebGL setting, by bundle id.

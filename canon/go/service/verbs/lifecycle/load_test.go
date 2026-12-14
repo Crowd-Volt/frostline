@@ -1,0 +1,92 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/domain/load"
+)
+
+const (
+	loadUnitD1 = "ios-linux-app-h85-I-20261214T072541Z-f82adb"
+	loadUnitBg = "ios-linux-app-h85-I-20261214T071954Z-a48e9c"
+)
+
+func loadSessions() map[string]string {
+	live := `"state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5`
+	return map[string]string{
+		"d1":      `{"id":"s-1","device":"d1","unit":"` + loadUnitD1 + `",` + live + `}`,
+		"bgcache": `{"id":"bgcache-20261214T071953","device":"bgcache","unit":"` + loadUnitBg + `",` + live + `}`,
+		"gone":    `{"id":"s-2","device":"gone","unit":"ios-linux-app-h85-I-20261214T000000Z-000000","state":"ended"}`,
+	}
+}
+
+func doctorLoad(t *testing.T, sample func(context.Context, []load.Unit) (load.Sample, error)) (map[string]any, map[string]any) {
+	t.Helper()
+	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+	reads := psReads(t, loadSessions())
+	reads.State, reads.BgFrozen, reads.Load = rec, func() *lifecycle.BgPause { return nil }, sample
+	var out statusOut
+	if _, err := (&Doctor{Reads: reads}).Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+		t.Fatal(err)
+	}
+	obj := jsonOut(t, &out)
+	checks, _ := obj["checks"].([]any)
+	for _, c := range checks {
+		if r, _ := c.(map[string]any); r["name"] == "load" {
+			return obj, r
+		}
+	}
+	t.Fatalf("no load row in %v", obj["checks"])
+	return nil, nil
+}
+
+// DESIGN-density-6-admission PR 1: doctor samples the live launch units with their role (the bgcache-* session is the
+// shared-cache build; an ended one is not sampled) and shows the readout. A box over the knee is no fault: the row stays ok,
+// and the readout says it decides nothing.
+func TestDoctorShowsTheLoadReadoutAndNeverWarnsForIt(t *testing.T) {
+	var asked []load.Unit
+	obj, row := doctorLoad(t, func(_ context.Context, units []load.Unit) (load.Sample, error) {
+		asked = units
+		return load.Sample{
+			Host: load.Host{VCPUs: 8, WindowS: 1, Busy: 0.98, CPUSome: 86, MemTotal: 31 << 30, MemAvailable: 16 << 30},
+			Units: []load.UnitSample{
+				{Unit: units[0], Cores: 0.6, AnonBytes: 700 << 20},
+				{Unit: units[1], Cores: 1.5, AnonBytes: 1 << 30, FileBytes: 7 << 30},
+			},
+		}, nil
+	})
+	if len(asked) != 2 || asked[0].Device != "bgcache" || asked[0].Role != load.RoleBuild || asked[1].Device != "d1" ||
+		asked[1].Role != load.RoleDevice || asked[1].Name != loadUnitD1 {
+		t.Fatalf("units asked %+v", asked)
+	}
+	if row["status"] != "ok" {
+		t.Fatalf("a busy box warned: %v", row)
+	}
+	saw, _ := row["saw"].(string)
+	for _, want := range []string{"1 active, 0 idle, 0 paused, 1 background", "over the knee", "the shared cache is building"} {
+		if !strings.Contains(saw, want) {
+			t.Errorf("row %q lacks %q", saw, want)
+		}
+	}
+	l, _ := obj["load"].(map[string]any)
+	if l["readout_only"] != true || l["under_knee"] != false || l["shared_cache_building"] != true || l["demand_cores"] != 0.79 {
+		t.Fatalf("load %v", l)
+	}
+}
+
+// A reading that fails is said in the row, with no readout, and is no fault either.
+func TestDoctorSaysWhenTheLoadCannotBeRead(t *testing.T) {
+	obj, row := doctorLoad(t, func(context.Context, []load.Unit) (load.Sample, error) {
+		return load.Sample{}, errors.New("open stat: no such file")
+	})
+	saw, _ := row["saw"].(string)
+	if _, ok := obj["load"]; ok || row["status"] != "ok" || !strings.Contains(saw, "not read (open stat") {
+		t.Fatalf("%v / %v", row, obj["load"])
+	}
+}
