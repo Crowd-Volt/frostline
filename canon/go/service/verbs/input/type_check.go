@@ -255,6 +255,9 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			if _, known := before.Focused(); known && verdict.State == typing.NoField {
 				limit = max(limit, noneDeadline(length)) // the field the keys went to shows none yet: a starved app's first keys
 			}
+			if verdict.State == typing.NoField && before.HasAsync() { // the keys may have gone to a web or hosted field: its value lands late
+				limit = max(limit, settleDeadline(typing.Field{}, typing.Value{Web: true}, length))
+			}
 			if t.now().Sub(began) >= limit {
 				break
 			}

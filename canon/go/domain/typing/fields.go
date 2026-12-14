@@ -94,6 +94,11 @@ func (v *Values) HasHosted() bool {
 	return slices.ContainsFunc(v.order, func(f Field) bool { return f.Hosted })
 }
 
+// HasAsync reports whether any field is a hosted process's or a web view's DOM field, whose keys land after the injector.
+func (v *Values) HasAsync() bool {
+	return v != nil && slices.ContainsFunc(v.order, func(f Field) bool { return f.Hosted || v.byField[f].Web })
+}
+
 // Equal reports whether two reads saw the same fields holding the same texts.
 func (v *Values) Equal(other *Values) bool {
 	if v == nil || other == nil || len(v.byField) != len(other.byField) {

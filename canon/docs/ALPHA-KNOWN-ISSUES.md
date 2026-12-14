@@ -116,7 +116,6 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
   full, inputs are refused with nothing sent; run `frostline relaunch`.
-- **Typing under heavy load** (several busy devices) can need a retry. Check the field.
 - **React Native cells often have no label.** Tap them by point.
 - **Text in apps often holds no-break spaces.** Match with `--contains`, or a regular expression in a script. A
   Maestro flow's `text:` compares a no-break space as itself, as Maestro does on the Mac: write `[\u00a0 ]`

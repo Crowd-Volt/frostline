@@ -1037,3 +1037,16 @@ func TestIntoARefSpendsItOnceAndDoesNotReuseItsTree(t *testing.T) {
 }
 
 func (fieldScreen) Backgrounded(context.Context) bool { return false }
+
+// Typing under load (lab 8, 12-14): a web view's DOM field, empty and with no native focus mark before typing, showed no change
+// in the tree for longer than an app field's deadline on the first type of a busy device, so the call said "unverified" while
+// the text arrived (2 of 240 at load average 48 on 8 CPUs). A screen that held a web field waits out the web deadline.
+func TestAWebFieldWhoseKeysLandLateIsWaitedFor(t *testing.T) {
+	for _, hold := range []int{3, 12} {
+		f := field("")
+		f.class, f.holdReads = "WKWebElement", hold
+		got := typeBox(t, f).run("one", "type", "abcde fghij", "--via", "hid")
+		has(t, got, `"ok":true,"check":"ok"`)
+		holds(t, f, "abcde fghij", 0)
+	}
+}
