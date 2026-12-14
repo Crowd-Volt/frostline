@@ -355,13 +355,19 @@ def cpus():
         return os.cpu_count() or 1
 
 
+# The most tests one check's go test runs at once (packages times parallel tests in each). MEASURED 2026-12-14, the pool's ledger at
+# two checks a runner: the 8-CPU runner (-p=4 -parallel=4, 16) passed 9 of 11 checks; the 16-CPU one (-p=8 -parallel=8, 64) passed
+# 4 of 13, at load 44-47 on 16 CPUs, with packages that race in ~140 s alone past their 10 min.
+TESTS_AT_ONCE = 16
+
+
 def test_processes(env):
-    """-> go test flags that hold the race run to N packages and N parallel tests in each: FROSTLINE_GO_TEST_P=N (pr_check sets it from
-    the checks sharing the box, or FROSTLINE_PR_CHECK_WORKERS), else half the CPUs, at least 2. Never go's default, one of each per CPU
-    under -race, which starves the gate's own timing tests (pr_check GO_TEST_P_MIN)."""
+    """-> go test flags that hold the race run to N packages, and to TESTS_AT_ONCE tests in all (at least 2 and at most N in each):
+    FROSTLINE_GO_TEST_P=N (pr_check sets it from the checks sharing the box, or FROSTLINE_PR_CHECK_WORKERS), else half the CPUs, at
+    least 2. Never go's default, one of each per CPU under -race, which starves the gate's own timing tests (pr_check GO_TEST_P_MIN)."""
     n = env.get('FROSTLINE_GO_TEST_P', '')
-    n = n if n.isdigit() and int(n) > 0 else str(max(2, cpus() // 2))
-    return [f'-p={n}', f'-parallel={n}']
+    n = int(n) if n.isdigit() and int(n) > 0 else max(2, cpus() // 2)
+    return [f'-p={n}', f'-parallel={max(2, min(n, TESTS_AT_ONCE // n))}']
 
 
 def lanes_at_once(env):

@@ -432,12 +432,18 @@ class Gate(unittest.TestCase):
             if parallel:
                 self.assertIn('boom', out.getvalue())
 
-    def test_go_test_takes_n_packages_and_n_tests_and_by_default_half_the_cpus(self) -> None:
+    def test_go_test_takes_n_packages_and_by_default_half_the_cpus_and_sixteen_tests_at_most_in_all(self) -> None:
         self.assertEqual(self.G.test_processes({'FROSTLINE_GO_TEST_P': '3'}), ['-p=3', '-parallel=3'])
-        for cpus, want in ((8, '4'), (16, '8'), (3, '2'), (1, '2')):
+        for cpus, p, parallel in ((8, 4, 4), (16, 8, 2), (3, 2, 2), (1, 2, 2), (64, 32, 2)):
             with mock.patch.object(self.G, 'cpus', return_value=cpus):
                 for asked in ({}, {'FROSTLINE_GO_TEST_P': ''}, {'FROSTLINE_GO_TEST_P': '0'}, {'FROSTLINE_GO_TEST_P': '-1'}):
-                    self.assertEqual(self.G.test_processes(asked), [f'-p={want}', f'-parallel={want}'], (cpus, asked))
+                    self.assertEqual(self.G.test_processes(asked), [f'-p={p}', f'-parallel={parallel}'], (cpus, asked))
+        for n in range(1, 40):
+            flags = self.G.test_processes({'FROSTLINE_GO_TEST_P': str(n)})
+            p, parallel = (int(f.split('=')[1]) for f in flags)
+            self.assertEqual(p, n)
+            self.assertTrue(2 <= parallel <= max(2, n), flags)
+            self.assertTrue(p * parallel <= max(self.G.TESTS_AT_ONCE, 2 * p), flags)
 
     def test_what_the_environment_asks_decides_and_otherwise_memory_and_cpus_do(self):
         with mock.patch.object(self.G, 'cpus', return_value=8):

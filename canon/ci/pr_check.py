@@ -1742,7 +1742,7 @@ GO_TEST_P_MIN = 2
 
 
 def go_test_processes(env):
-    """-> {'FROSTLINE_GO_TEST_P': N} for the Go gate's race run (check.py: -p=N -parallel=N). FROSTLINE_GO_TEST_P=N or
+    """-> {'FROSTLINE_GO_TEST_P': N} for the Go gate's race run (check.py: -p=N, TESTS_AT_ONCE tests in all). FROSTLINE_GO_TEST_P=N or
     FROSTLINE_PR_CHECK_WORKERS=N fixes it; otherwise the CPUs over the checks holding a slot now, from GO_TEST_P_MIN to half the CPUs."""
     asked = env.get('FROSTLINE_GO_TEST_P', '')
     if asked.isdigit() and int(asked) > 0:
@@ -2182,7 +2182,9 @@ def fast_check(suites):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return job, None, ''
-        with tempfile.TemporaryDirectory(prefix='fpf-', dir=SHORT_PARENT) as scratch:
+        # a test's leftover child may still write here as it goes: what it leaves is the janitor's, not a crash of the whole check
+        # (2026-12-14: two checks died at this exit with OSError Directory not empty)
+        with tempfile.TemporaryDirectory(prefix='fpf-', dir=SHORT_PARENT, ignore_cleanup_errors=True) as scratch:
             home_dir = Path(scratch) / 'home'
             home_dir.mkdir()
             home = str(home_dir)
