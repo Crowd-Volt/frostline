@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 04:14:35 +0000
+Subject: [PATCH] fix(darlingserver): a guest thread that ends itself waits,
+ and ending another is refused (D365)
+
+thread_terminate handed every thread to the hook that ends darlingserver's own kernel threads; for any other thread
+the hook threw ("terminate() called on non-kernel thread"). Upstream that ended the server and every process of the
+device; here D187's per-call catch turned it into a failed reply, and the guest process aborted. A guest thread
+reaches this by ending itself: an in-process crash reporter's worker does.
+
+Match XNU's call, which never returns for the caller's own thread (on Linux a thread can only be ended from inside
+itself): the caller's own thread now waits in the call until its process ends (KERN_TERMINATED), and interrupts are
+still handled meanwhile. Another thread of a process is not ended: KERN_NOT_SUPPORTED, logged (the first 8, then
+powers of two, as D259 logs its refusals). Kernel threads go to the hook as before. The THREAD_NULL refusal of D352
+stays first.
+
+Port of darlinghq/darlingserver 00b9a55.
+---
+ .../darlingserver/duct-tape/src/thread.c      | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 8fa9008..c75bd2b 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -977,6 +977,31 @@ kern_return_t thread_terminate(thread_t xthread) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
++	/* Darling D365 (darlinghq/darlingserver 00b9a55): the hook ends the server's own kernel threads, and throws for any
++	 * other thread. Upstream that throw ended the server; here D187's per-call catch turned it into a failed reply and the
++	 * guest process aborted. A guest thread reaches this by ending itself (an in-process crash reporter's worker does).
++	 * Match XNU's call, which never returns for the caller's own thread (the Linux thread can only be ended from inside
++	 * itself): the caller's thread waits here until its process ends; another thread of a process is not ended
++	 * (KERN_NOT_SUPPORTED). Frostline: the refusal line is rate-limited as D259's is (the first 8, then powers of two),
++	 * since a guest can repeat the call at will. */
++	if (xthread->task != kernel_task && xthread == current_thread()) {
++		dtape_log_debug("thread_terminate of the calling thread %llu: it waits for its process's end",
++			(unsigned long long) xthread->thread_id);
++		while (!__atomic_load_n(&thread->suspension_dying, __ATOMIC_ACQUIRE)) {
++			assert_wait((event_t) &thread->suspension_dying, THREAD_INTERRUPTIBLE);
++			thread_block(THREAD_CONTINUE_NULL);
++		}
++		return KERN_TERMINATED;
++	}
++	if (xthread->task != kernel_task) {
++		static unsigned refused;
++		unsigned n = __atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED);
++		if (n <= 8 || !(n & (n - 1))) {
++			dtape_log_error("thread_terminate of thread %llu of pid %d: not supported (n=%u)",
++				(unsigned long long) xthread->thread_id, dtape_task_for_thread(thread)->saved_pid, n);
++		}
++		return KERN_NOT_SUPPORTED;
++	}
+ 	dtape_hooks->thread_terminate(thread->context);
+ 	return KERN_SUCCESS;
+ };
+-- 
+2.43.0
+

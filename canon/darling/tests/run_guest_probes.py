@@ -33,6 +33,7 @@ PROBES = (
     "commpage_cpu_fields",
     "vm_task_pages",
     "rpc_slot_reuse",
+    "thread_terminate_self",
     "mach_msg_short_receive",
     "server_call_bounds",
     "guest_user_ids",
@@ -50,6 +51,9 @@ VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120}
 ROW_LIMIT = 40
+# probes after which darlingserver must be back to (within one of) its descriptor count from before the guest started:
+# every process the probe made has ended and been released (D365: a thread parked in its own thread_terminate)
+SERVER_FDS_BACK = {"thread_terminate_self"}
 # probes whose stderr must show that the case under test happened (not only a clean exit)
 EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive"}
 
@@ -69,6 +73,10 @@ def print_rows(work, name):
         print(f"Darling guest probe {name}: {line}", flush=True)
     if len(rows) > ROW_LIMIT:
         print(f"Darling guest probe {name}: {len(rows) - ROW_LIMIT} more rows in guest.log", flush=True)
+
+
+def server_fds(pid):
+    return len(os.listdir(f"/proc/{pid}/fd"))
 
 
 def print_threads(name, who, pid):
@@ -133,6 +141,7 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
         })
         # Reuse the arm-hello guest layout. Give each probe its own cwd and server.
         with (work / "guest.log").open("wb") as log, (work / "guest.err").open("wb") as err:
+            fds_before = server_fds(server.proc.pid)
             started = time.monotonic()
             proc = subprocess.Popen(
                 [*hello.limits(), build["artifacts"][hello.MLDR]["path"], str(Path(prefix) / "bin/hello")],
@@ -156,6 +165,16 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
         print_rows(work, name)
         if status or server.proc.poll() is not None:
             raise RuntimeError(f"{name} exited {status}, see {work / 'guest.log'} and {work / 'server.log'}")
+        if name in SERVER_FDS_BACK:
+            fds_after = server_fds(server.proc.pid)
+            deadline = time.monotonic() + 5
+            while fds_after > fds_before + 1 and time.monotonic() < deadline:   # releases run on the server's own loop
+                time.sleep(0.1)
+                fds_after = server_fds(server.proc.pid)
+            print(f"Darling guest probe {name}: server descriptors {fds_before} -> {fds_after}", flush=True)
+            if fds_after > fds_before + 1:
+                raise RuntimeError(f"{name}: darlingserver kept {fds_after - fds_before} descriptors after the guest's processes ended "
+                                   f"({fds_before} -> {fds_after}): a process was not released")
         expected = EXPECT_STDERR.get(name)
         if expected and expected not in (work / "guest.err").read_text(errors="replace"):
             raise RuntimeError(f"{name} never printed {expected!r}: the case did not happen, see {work / 'guest.err'}")
