@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 14 Dec 2026 22:53:57 +0000
+Subject: [PATCH] perf(iridium): load libLLVM on the first translation-cache
+ miss, not when a device is made
+
+Indium::init loaded the host libLLVM for Iridium before it made the Vulkan
+instance, so every process that created a Metal device mapped it, even when
+every translation then came from the translation cache. Iridium now loads it
+itself, once, the first time a translation misses the cache; a failed load
+fails that translation (and the caller's stub path reports it).
+
+Test: test/lazy-llvm (cache hits leave the library unmapped, a miss maps it).
+---
+ private-include/iridium/dynamic-llvm.hpp |  2 +
+ src/indium/indium.cpp                    |  6 +-
+ src/iridium/dynamic-llvm.cpp             | 24 +++++++-
+ src/iridium/iridium.cpp                  | 15 ++++-
+ test/CMakeLists.txt                      | 13 ++++-
+ test/lazy-llvm/lazy-llvm.cpp             | 72 ++++++++++++++++++++++++
+ 6 files changed, 121 insertions(+), 11 deletions(-)
+ create mode 100644 test/lazy-llvm/lazy-llvm.cpp
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 97b32a0..849a1e5 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -15,7 +15,9 @@
+ 
+ namespace Iridium {
+ 	namespace DynamicLLVM {
++		// loads the host libLLVM on the first call; later calls return the first result
+ 		bool init();
++		bool loaded();
+ 		void finit();
+ 
+ 		void* resolveSymbol(const char* name);
+diff --git a/src/indium/indium.cpp b/src/indium/indium.cpp
+index ccba7fa..2fafc91 100644
+--- a/src/indium/indium.cpp
++++ b/src/indium/indium.cpp
+@@ -29,11 +29,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityF
+ };
+ 
+ void Indium::init(const char** additionalExtensions, size_t additionalExtensionCount, bool enableValidation) {
+-	if (!Iridium::init()) {
+-		// TODO: maybe warn?
+-		return;
+-	}
+-
++	// Iridium loads the host libLLVM itself, on the first translation that misses the cache (dynamic-llvm.cpp).
+ 	if (!DynamicVK::init()) {
+ 		// TODO: maybe warn?
+ 		return;
+diff --git a/src/iridium/dynamic-llvm.cpp b/src/iridium/dynamic-llvm.cpp
+index 83c47fc..a4187d3 100644
+--- a/src/iridium/dynamic-llvm.cpp
++++ b/src/iridium/dynamic-llvm.cpp
+@@ -14,7 +14,27 @@ static void* libraryHandle = NULL;
+ 
+ IRIDIUM_DYNAMICLLVM_FUNCTION_FOREACH(DYNAMICLLVM_FUNCTION_DEF)
+ 
++// The library is loaded once, on first use: Indium no longer loads it when it creates a device, but when a translation
++// misses the translation cache, so a launch whose shaders are all cached never maps libLLVM (frostline first-run-metal:
++// libLLVM.so.19.1 was 41 MB of a Flutter app's PSS on a warm launch). Repeated calls return the first result.
++static std::mutex loadLock;
++static int loadState = 0;   // 0 not tried, 1 loaded, -1 failed
++
++static bool loadLibrary();
++
+ bool Iridium::DynamicLLVM::init() {
++	std::lock_guard<std::mutex> guard(loadLock);
++	if (loadState == 0) loadState = loadLibrary() ? 1 : -1;
++	return loadState == 1;
++};
++
++bool Iridium::DynamicLLVM::loaded() {
++	std::lock_guard<std::mutex> guard(loadLock);
++	return loadState == 1;
++};
++
++static bool loadLibrary() {
++	using namespace Iridium::DynamicLLVM;
+ #ifdef DARLING
+ 	libraryHandle = _elfcalls->dlopen(HOST_LLVM_LIBNAME);
+ #else
+@@ -30,8 +50,8 @@ bool Iridium::DynamicLLVM::init() {
+ 	if (getVersion) getVersion(&major, &minor, &patch);
+ 	if (major != LLVM_VERSION_MAJOR) {
+ 		finit();
+-		// init() runs from Metal's library constructor, where an escaping exception would terminate every
+-		// process that loads Metal, so report the mismatch and fail like any other load failure.
++		// init() runs inside Metal calls (a library or function being made), where an escaping exception would
++		// terminate the app, so report the mismatch and fail like any other load failure.
+ 		char loaded[64];
+ 		if (getVersion) snprintf(loaded, sizeof loaded, "LLVM %u", major);
+ 		else snprintf(loaded, sizeof loaded, "an LLVM without LLVMGetVersion (older than 16)");
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index 966370b..1a476b8 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -40,8 +40,20 @@ void Iridium::finit() {
+ 	Iridium::DynamicLLVM::finit();
+ };
+ 
++static thread_local std::string lastFailure;
++
++// A translation needs the host libLLVM; it is loaded here, on the first cache miss, not when the device is made.
++static bool llvmLoaded(size_t& outputSize) {
++	if (Iridium::DynamicLLVM::init()) return true;
++	fprintf(stderr, "Iridium: translation needs the host " HOST_LLVM_LIBNAME ", which could not be loaded\n");
++	lastFailure = "the host " HOST_LLVM_LIBNAME " could not be loaded";
++	outputSize = 0;
++	return false;
++}
++
+ static void* translateUncached(const void* inputData, size_t inputSize, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+ 	using namespace Iridium;
++	if (!llvmLoaded(outputSize)) return nullptr;
+ 	// translate() is documented to return nullptr on failure. AIR analysis
+ 	// signals unsupported input by throwing, which would otherwise abort the
+ 	// caller (and, inside a Metal app, take down the whole process).
+@@ -181,8 +193,6 @@ static void* stubFunction(int stage, const std::string& name, size_t& outputSize
+ 	return out;
+ }
+ 
+-static thread_local std::string lastFailure;
+-
+ static void reportStub(const std::string& name, int stage) {
+ 	static std::set<std::string> seen;
+ 	if (!seen.insert(name).second) return;
+@@ -198,6 +208,7 @@ static void reportStub(const std::string& name, int stage) {
+ 
+ static void* translateFunctionUncached(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+ 	using namespace Iridium;
++	if (!llvmLoaded(outputSize)) return nullptr;
+ 	try {
+ 		// no values: the function as a whole-library translation gives it (a deferred library's function, L3-0348)
+ 		AIR::Library lib(inputData, inputSize, constants.empty() ? nullptr : &constants, &name);
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 078c636..e5cef78 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -70,8 +70,8 @@ add_test(NAME suffixed-struct-buffer COMMAND indium-test-suffixed-struct-buffer)
+ add_iridium_check(indium-test-function-constants function-constants/function-constants.cpp)
+ add_test(NAME function-constants COMMAND indium-test-function-constants)
+ 
+-# init() must report a libLLVM major mismatch with a false return, not an exception (Metal calls it
+-# from a library constructor); the library the test loads claims to be LLVM 1.
++# init() must report a libLLVM major mismatch with a false return, not an exception (Metal calls reach it,
++# where an escaping exception ends the app); the library the test loads claims to be LLVM 1.
+ add_library(indium-test-fake-llvm MODULE dynamic-llvm-mismatch/fake-llvm.cpp)
+ add_executable(indium-test-dynamic-llvm-mismatch dynamic-llvm-mismatch/dynamic-llvm-mismatch.cpp "${INDIUM_ROOT}/src/iridium/dynamic-llvm.cpp")
+ add_dependencies(indium-test-dynamic-llvm-mismatch indium-test-fake-llvm)
+@@ -80,6 +80,15 @@ target_compile_definitions(indium-test-dynamic-llvm-mismatch PRIVATE "HOST_LLVM_
+ target_link_libraries(indium-test-dynamic-llvm-mismatch PRIVATE dl)
+ set_target_properties(indium-test-dynamic-llvm-mismatch PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+ add_test(NAME dynamic-llvm-mismatch COMMAND indium-test-dynamic-llvm-mismatch)
++# libLLVM is loaded on the first translation-cache miss, never by a cache hit
++# (not linked against LLVM: the test asks whether the library is mapped)
++add_executable(indium-test-lazy-llvm lazy-llvm/lazy-llvm.cpp "${INDIUM_ROOT}/src/iridium/iridium.cpp" "${INDIUM_ROOT}/src/iridium/air.cpp"
++	"${INDIUM_ROOT}/src/iridium/cache.cpp" "${INDIUM_ROOT}/src/iridium/spirv.cpp" "${INDIUM_ROOT}/src/iridium/dynamic-llvm.cpp")
++target_include_directories(indium-test-lazy-llvm PRIVATE "${INDIUM_ROOT}/include" "${INDIUM_ROOT}/private-include" ${LLVM_INCLUDE_DIRS})
++target_compile_definitions(indium-test-lazy-llvm PRIVATE "HOST_LLVM_LIBNAME=\"${HOST_LLVM_LIBNAME}\"")
++target_link_libraries(indium-test-lazy-llvm PRIVATE dl)
++set_target_properties(indium-test-lazy-llvm PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
++add_test(NAME lazy-llvm COMMAND indium-test-lazy-llvm)
+ # the top-level LLVM discovery block, run against fake llvm-config trees
+ add_test(NAME llvm-discovery COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/llvm-discovery/check.sh")
+ 
+diff --git a/test/lazy-llvm/lazy-llvm.cpp b/test/lazy-llvm/lazy-llvm.cpp
+new file mode 100644
+index 0000000..010b7a7
+--- /dev/null
++++ b/test/lazy-llvm/lazy-llvm.cpp
+@@ -0,0 +1,72 @@
++// Iridium loads the host libLLVM on the first translation that misses the translation cache, not before: a process
++// whose translations all come from the cache never maps it (frostline first-run-metal: libLLVM.so.19.1 was 41 MB of a
++// Flutter app's PSS on a warm launch). A miss loads it, and later calls reuse that load.
++#include <iridium/iridium.hpp>
++#include <iridium/dynamic-llvm.hpp>
++
++#include <dlfcn.h>
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <string>
++#include <vector>
++
++static std::map<std::string, std::vector<uint8_t>> store;
++static unsigned failures = 0;
++
++static void report(bool ok, const char* what) {
++	printf("%s %s\n", ok ? "PASS" : "FAIL", what);
++	failures += !ok;
++}
++
++static std::string key(const void* in, size_t n, const std::string& req) { return std::string(static_cast<const char*>(in), n) + '\0' + req; }
++static bool load(void*, const void* in, size_t n, const std::string& req, std::vector<uint8_t>& out) {
++	auto it = store.find(key(in, n, req));
++	if (it == store.end()) return false;
++	out = it->second;
++	return true;
++}
++static void save(void*, const void* in, size_t n, const std::string& req, const std::vector<uint8_t>& e) { store[key(in, n, req)] = e; }
++
++// whether this process has the library mapped, asked without loading it
++static bool mapped() {
++	void* h = dlopen(HOST_LLVM_LIBNAME, RTLD_NOW | RTLD_NOLOAD);
++	if (h) dlclose(h);
++	return h != nullptr;
++}
++
++int main() {
++	Iridium::TranslationCache cache;
++	cache.load = load;
++	cache.store = save;
++	Iridium::setTranslationCache(cache);
++
++	// a cached translation of a library and of one function, stored the way translate() stores them
++	const char cachedInput[] = "cached library bytes";
++	const uint32_t spirv[] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };
++	Iridium::OutputInfo info;
++	info.functionInfos["fragment_main"].type = Iridium::FunctionType::Fragment;
++	Iridium::storeTranslation(cachedInput, sizeof cachedInput, "library", spirv, sizeof spirv, info);
++	Iridium::storeTranslation(cachedInput, sizeof cachedInput, Iridium::functionRequest("fragment_main", {}), spirv, sizeof spirv, info);
++
++	size_t size = 0;
++	Iridium::OutputInfo out;
++	void* hit = Iridium::translate(cachedInput, sizeof cachedInput, size, out);
++	report(hit && size == sizeof spirv && out.functionInfos.count("fragment_main"), "a cached library translation comes back");
++	free(hit);
++	out = {};
++	hit = Iridium::translateFunction(cachedInput, sizeof cachedInput, "fragment_main", {}, size, out);
++	report(hit && size == sizeof spirv, "a cached function translation comes back");
++	free(hit);
++	report(!Iridium::DynamicLLVM::loaded() && !mapped(), "cache hits leave libLLVM unloaded");
++
++	// a miss: the bytes are no library, so the translation fails, but only after libLLVM was loaded to try it
++	const char missInput[] = "not a metallib";
++	void* miss = Iridium::translate(missInput, sizeof missInput, size, out);
++	report(!miss, "a miss on bytes that are no library fails");
++	report(Iridium::DynamicLLVM::loaded() && mapped(), "a cache miss loads libLLVM");
++	report(Iridium::DynamicLLVM::init(), "init() after the load reports it loaded");
++
++	Iridium::finit();
++	return failures ? 1 : 0;
++}
