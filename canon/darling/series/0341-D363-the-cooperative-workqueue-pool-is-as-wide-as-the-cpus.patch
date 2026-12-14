@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 12:05:31 +0000
+Subject: [PATCH] perf(workqueue): the cooperative pool is as wide as the CPUs
+ (D363)
+
+A cooperative thread request (WQOPS_QUEUE_REQTHREADS2, the pool behind
+Swift concurrency) is admitted when its QoS has no cooperative worker
+yet, or when the cooperative workers at and above its QoS are fewer
+than hw.activecpu, as XNU does. A request that does not fit waits as a
+count per QoS; a returning worker gives back its place and takes the
+highest waiting QoS that now fits. Each worker keeps the flags it runs
+with in Darling's TSD key 5 so it gives back the right place.
+
+With 64 work items that each block 300 ms, an iOS simulator with 10
+CPUs runs 10 at a time on the cooperative queue and in a Swift task
+group; before this change both ran all 64 at once here. Guest probe
+workqueue_coop_width checks the width, that the plain queue stays
+wide, that a higher QoS is not held behind a full lower one, and that
+places come back.
+---
+ .../bsd/impl/bsdthread/workq_kernreturn.c     | 122 +++++++++++++++++-
+ 1 file changed, 121 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index c904505..7be5e33 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -97,6 +97,70 @@ static int wq_sem_trydown(int* sem)
+ 	return 0;
+ }
+ 
++/* D363: the cooperative pool is as wide as the CPUs. XNU admits a cooperative worker (WQOPS_QUEUE_REQTHREADS2, the pool
++ * that runs Swift concurrency) only when its QoS has no cooperative worker yet, or when the cooperative workers at and
++ * above its QoS are fewer than the CPUs (hw.activecpu); a worker that blocks keeps its place. Measured with 64 work items
++ * that each block 300 ms: an iOS simulator with 10 CPUs ran 10 at a time on the cooperative queue and in a Swift task group
++ * (64 at a time on the plain queue); here both ran all 64 at once. A cooperative request that does not fit waits as a
++ * count per QoS, and a returning worker takes the highest QoS that now fits. Each worker keeps the flags it runs with in
++ * Darling's TSD key 5 (slot 205, pthread/tsd_private.h; keys 0-4 are xtrace, the per-thread cwd and D297's counts), so it
++ * gives back the right place when it returns. */
++#ifndef VARIANT_DYLD
++#define WQ_FLAGS_SLOT 205   /* __PTK_DARLING_KEY5 */
++/* misc/sysctl.h would bring the SDK's struct timespec, which this file defines itself */
++long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen);
++#define WQ_QOS_BUCKETS 8
++static int wq_coop_running[WQ_QOS_BUCKETS];   /* admitted cooperative workers, running or waiting for a D235 token */
++static int wq_coop_waiting[WQ_QOS_BUCKETS];   /* cooperative requests waiting for room */
++static int wq_coop_flags[WQ_QOS_BUCKETS];
++static int wq_coop_width;                     /* hw.activecpu, read at the first cooperative request */
++static unsigned long long wq_coop_waits;
++
++static int wq_qos_bucket(int flags)
++{
++	int qos = flags & WQ_FLAG_THREAD_PRIO_MASK;
++	return qos < WQ_QOS_BUCKETS ? qos : WQ_QOS_BUCKETS - 1;
++}
++
++static int wq_cpu_width(void)
++{
++	int n = 0;
++	unsigned long len = sizeof(n);
++	if (sys_sysctlbyname("hw.activecpu", sizeof("hw.activecpu") - 1, &n, &len, NULL, 0) != 0 || n <= 0)
++		n = 1;
++	return n;
++}
++
++/* Called with workq_parked_lock held. */
++static int wq_coop_fits(int qos)
++{
++	int at_or_above = 0;
++	for (int q = qos; q < WQ_QOS_BUCKETS; q++)
++		at_or_above += wq_coop_running[q];
++	return wq_coop_running[qos] == 0 || at_or_above < wq_coop_width;
++}
++
++/* A worker returns: give back its cooperative place, then return the flags of the highest waiting cooperative request
++ * that now fits (it becomes this worker's next request), or 0. Called with workq_parked_lock held. */
++static int wq_coop_return_locked(int my_flags)
++{
++	if (my_flags & WQ_FLAG_THREAD_COOPERATIVE)
++	{
++		int qos = wq_qos_bucket(my_flags);
++		if (wq_coop_running[qos] > 0)
++			wq_coop_running[qos]--;
++	}
++	for (int qos = WQ_QOS_BUCKETS - 1; qos >= 0; qos--)
++		if (wq_coop_waiting[qos] > 0 && wq_coop_fits(qos))
++		{
++			wq_coop_waiting[qos]--;
++			wq_coop_running[qos]++;
++			return wq_coop_flags[qos];
++		}
++	return 0;
++}
++#endif
++
+ struct parked_thread
+ {
+ 	int sem, flags;
+@@ -147,6 +211,15 @@ static const struct darling_thread_create_callbacks callbacks = {
+ 	.rpc_unguard = rpc_unguard,
+ };
+ 
++#ifndef VARIANT_DYLD
++/* D363: a new worker records the flags it starts with (its TSD base is set before this runs). */
++static void wq_thread_start(void* self, int thread_port, void* stackaddr, void* item, int flags, int nevents)
++{
++	_pthread_setspecific_direct(WQ_FLAGS_SLOT, (uintptr_t) flags);
++	wqueue_entry_point_wrapper(self, thread_port, stackaddr, item, flags, nevents);
++}
++#endif
++
+ static int extract_wq_flags(int priority) {
+ 	int flags = 0;
+ 	int qos = _pthread_priority_thread_qos(priority);
+@@ -215,6 +288,7 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 					dthread_t rth = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF);
+ 					int rflags = extract_wq_flags(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_QOS_CLASS)) |
+ 						WQ_FLAG_THREAD_KEVENT | WQ_FLAG_THREAD_WORKLOOP | WQ_FLAG_THREAD_REUSE;
++					_pthread_setspecific_direct(WQ_FLAGS_SLOT, (uintptr_t) rflags);
+ 					wqueue_entry_point_asm_jump(rth, rself, rth->stackbottom, delivery, rflags, delivery->nevents);
+ 					__builtin_unreachable();
+ 				}
+@@ -245,10 +319,18 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 			// doesn't extract `WQ_FLAG_THREAD_KEVENT` if we had it set, but that shouldn't matter
+ 			// like i said before, the only case where we actually need these flags to be set here is when the thread is going to die immediately after creation
+ 			me.flags = extract_wq_flags(prio);
++			// D363: give back this worker's cooperative place; a cooperative request that now fits is its next one
++			int coop_next = wq_coop_return_locked((int) (uintptr_t) _pthread_getspecific_direct(WQ_FLAGS_SLOT));
+ 
+ 			// D235: a request queued while every worker was busy: serve it now (this thread keeps its running token)
+ 			if (wq_pending_n > 0)
+ 			{
++				if (coop_next)
++				{
++					/* the ring goes first; the cooperative request waits again */
++					wq_coop_running[wq_qos_bucket(coop_next)]--;
++					wq_coop_waiting[wq_qos_bucket(coop_next)]++;
++				}
+ 				me.flags = wq_pending[wq_pending_head].flags;
+ 				me.event = NULL;
+ 				wq_pending_head = (wq_pending_head + 1) % WQ_PENDING_MAX;
+@@ -257,6 +339,13 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 				os_unfair_lock_unlock(&workq_parked_lock);
+ 				goto wakeup;
+ 			}
++			if (coop_next)
++			{
++				me.flags = coop_next;
++				me.event = NULL;
++				os_unfair_lock_unlock(&workq_parked_lock);
++				goto wakeup;
++			}
+ 
+ 			// Enqueue for future WQOPS_QUEUE_REQTHREADS
+ 			TAILQ_INSERT_HEAD(&workq_parked_head, &me, entries);
+@@ -298,6 +387,7 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 			// reset stack and call entry point again with WQ_FLAG_THREAD_REUSE
+ 			thread_self = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_MACH_THREAD_SELF);
+ 			dthread = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF);
++			_pthread_setspecific_direct(WQ_FLAGS_SLOT, (uintptr_t) (terminating ? 0 : me.flags));   // D363
+ 
+ 			wqueue_entry_point_asm_jump(dthread, thread_self, dthread->stackbottom, 
+ 				(!terminating && me.event) ? me.event : NULL, 
+@@ -342,8 +432,32 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 			
+ 			// __simple_printf("Thread requested with prio %d\n", prio & WQ_FLAG_THREAD_PRIOMASK);
+ 
++			if ((flags & WQ_FLAG_THREAD_COOPERATIVE) && !__atomic_load_n(&wq_coop_width, __ATOMIC_RELAXED))
++				__atomic_store_n(&wq_coop_width, wq_cpu_width(), __ATOMIC_RELAXED);
++
+ 			for (i = 0; i < affinity; i++)
+ 			{
++				if (flags & WQ_FLAG_THREAD_COOPERATIVE)
++				{
++					// D363: a cooperative request that does not fit waits for a returning worker
++					int qos = wq_qos_bucket(flags);
++					os_unfair_lock_lock(&workq_parked_lock);
++					if (!wq_coop_fits(qos))
++					{
++						wq_coop_waiting[qos]++;
++						wq_coop_flags[qos] = flags;
++						unsigned long long n = ++wq_coop_waits;
++						int running = wq_coop_running[qos], waiting = wq_coop_waiting[qos];
++						os_unfair_lock_unlock(&workq_parked_lock);
++						if (n <= 4 || !(n & (n - 1)))
++							__simple_fprintf(2, "darling: d363 coop-request-waits n=%llu qos=%d running=%d waiting=%d width=%d\n",
++								n, qos, running, waiting, wq_coop_width);
++						continue;
++					}
++					wq_coop_running[qos]++;
++					os_unfair_lock_unlock(&workq_parked_lock);
++				}
++
+ 				// Increase the amount of running threads
+ 				if (wq_nonblock < 0)
+ 				{
+@@ -411,12 +525,18 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 
+ 				// arm-workqueue: a worker that could not be created returns its running-thread
+ 				// token and fails the request visibly instead of losing it
+-				if (__darling_thread_create(512*1024, pthread_obj_size, wqueue_entry_point_wrapper, 0,
++				if (__darling_thread_create(512*1024, pthread_obj_size, wq_thread_start, 0,
+ 						wq_event, flags,
+ 						(wq_event != NULL) ? wq_event->nevents : 0,
+ 						&callbacks, NULL) == NULL)
+ 				{
+ 					sem_up(&workq_sem);
++					if (flags & WQ_FLAG_THREAD_COOPERATIVE)
++					{
++						os_unfair_lock_lock(&workq_parked_lock);
++						wq_coop_running[wq_qos_bucket(flags)]--;
++						os_unfair_lock_unlock(&workq_parked_lock);
++					}
+ 					__simple_printf("workqueue thread creation failed\n");
+ 					return -EAGAIN;
+ 				}
+-- 
+2.43.0
+
