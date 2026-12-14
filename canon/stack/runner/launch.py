@@ -287,8 +287,7 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     """-> (grant, env): what the device's tree shows of the state besides the shared content (frostline_nsd SHARED_STATE), made
     and shown here on the host before the tree starts: its own namespace folder, controller, run folders and time page, DNS-SD
     build, identifiers, launch secrets (their own folder), a solo launch's trust roots, stable simulator root, MSL request folder, a spare build namespace for a view-cache miss,
-    and the staged app and saved data through its own view of frostline-apps and appdata (dn-*/v; a claim shows more later).
-    The namespace service checks each entry and takes the grant from this launch's supervise only."""
+    and the staged app and saved data through its own view of frostline-apps and appdata (dn-*/v; a claim shows more later), and a test's run config folder (STATE/runs/<name>.test). The namespace service checks each entry and takes the grant from this launch's supervise only."""
     import secrets
     state, ns = Path(state), Path(prefix).parent
     rel = lambda p: str(Path(p).relative_to(state))   # noqa: E731
@@ -309,6 +308,7 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
         grant.append({'kind': 'dir', 'path': rel(Path(secrets_file).parent)})
     elif secrets_file:
         grant.append({'kind': 'file', 'path': rel(secrets_file)})
+    grant += [{'kind': 'dir', 'path': rel(Path(x).parent)} for x in [flag_value(argv, '--xct')] if x and Path(x).parent.parent == state / 'runs']   # frostline test's run config and skip file
     roots = flag_value(argv, '--trust-roots')   # trust_roots.device_roots: a named device's are in its agent folder (above)
     if roots and Path(roots) == state / 'trust' / 'roots':
         grant.append({'kind': 'dir', 'path': rel(roots)})

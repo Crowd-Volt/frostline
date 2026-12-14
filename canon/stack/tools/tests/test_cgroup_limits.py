@@ -851,6 +851,14 @@ class LaunchExecStopPost(unittest.TestCase):
             ns['show_entry'] = lambda kind, name, dn: shown.append((kind, name, dn))
             ns['tree_grant'](state, ['--run-name', 'r1', '--device-data', str(state / 'appdata/d3')], prefix, ctl, None, None)
             self.assertEqual(shown, [('appdata', 'd3', 'dn-12345678')])
+            # frostline test's run config: its folder under STATE/runs is the device's own (12-14: every XCTest launch read
+            # FileNotFoundError at run.py app_launch_receipt once the tree showed only its own state)
+            xct = ['--run-name', 'r1', '--xct', str(state / 'runs/t1.test/config-0.json')]
+            grant, _ = ns['tree_grant'](state, xct, prefix, ctl, None, None)
+            self.assertIn(('dir', ('runs', 't1.test')), N.parse_grant(json.dumps(grant)))
+            elsewhere = ['--run-name', 'r1', '--xct', str(state / 'other/config-0.json')]
+            grant, _ = ns['tree_grant'](state, elsewhere, prefix, ctl, None, None)
+            self.assertFalse([e for e in grant if e['path'].startswith(('runs', 'other'))])
             named = ['--run-name', 'r1', '--trust-roots', str(state / 'frostline-agent/devices/d1/trust/roots')]
             grant, _ = ns['tree_grant'](state, named, prefix, ctl, None, None)
             self.assertFalse([e for e in grant if e['path'].startswith('trust')])
