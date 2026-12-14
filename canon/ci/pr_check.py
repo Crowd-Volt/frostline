@@ -3735,7 +3735,32 @@ def main(argv=None):
         tail += ' (--affected: ' if a.affected else ' (--changed: ' if picked is not None else ' (--only: '
         tail += 'not the check of record)'
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
+    if os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') == '1' and not only:
+        record_verdict(Path.home() / 'wt' / 'verdicts.jsonl', verdict, time.time() - t0, scope, reruns)
     return rc
+
+
+# What the pool's checks cost it beyond their own time: on a runner each whole check appends one line, so the operator can count
+# the checks that failed or reran a test the box's load failed (2026-12-14: the admission number was chosen by checks an hour,
+# and a load-failed check is one more check). The last VERDICTS_KEEP lines are kept.
+VERDICTS_KEEP = 2000
+
+
+def record_verdict(path, verdict, seconds, scope, reruns):
+    """Append {t, verdict, seconds, scope, rerun_passed: [suite: test]} to PATH; never fails the check."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({'t': int(time.time()), 'verdict': verdict, 'seconds': round(seconds), 'scope': scope or 'full',
+                           'rerun_passed': [f'{suite}: {name}' for suite, name in reruns]}, sort_keys=True)
+        with open(path, 'a+') as ledger:
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            ledger.seek(0)
+            lines = ledger.read().splitlines()[-(VERDICTS_KEEP - 1):] + [line]
+            ledger.seek(0)
+            ledger.truncate()
+            ledger.write('\n'.join(lines) + '\n')
+    except (OSError, ValueError) as e:
+        say(f'PR-CHECK verdict ledger not written: {e}')
 
 
 def terminate(signum, _frame):

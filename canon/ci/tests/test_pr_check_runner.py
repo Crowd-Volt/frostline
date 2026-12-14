@@ -550,6 +550,38 @@ class T(unittest.TestCase):
 
 
 
+class VerdictLedger(unittest.TestCase):
+    """On a runner each whole check appends its verdict and the tests that passed only when rerun (record_verdict)."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('pr_check_ledger', SRC)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.path = Path(t.name) / 'wt' / 'verdicts.jsonl'
+
+    def test_each_check_appends_one_line_and_the_last_ones_are_kept(self):
+        with patch.object(self.mod, 'VERDICTS_KEEP', 3), patch.object(self.mod, 'say'):
+            for i in range(5):
+                self.mod.record_verdict(self.path, 'FAIL' if i == 4 else 'PASS', 100.4 + i, 'light' if i else None,
+                                        [('canon/stack/tools', 'test_x.T.test_y')] if i == 4 else [])
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        self.assertEqual([r['seconds'] for r in rows], [102, 103, 104])
+        self.assertEqual(rows[-1]['verdict'], 'FAIL')
+        self.assertEqual(rows[-1]['rerun_passed'], ['canon/stack/tools: test_x.T.test_y'])
+        self.assertEqual({r['scope'] for r in rows}, {'light'})
+
+    def test_a_ledger_that_cannot_be_written_never_fails_the_check(self):
+        self.path.parent.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.write_text('not a folder')
+        said = []
+        with patch.object(self.mod, 'say', side_effect=said.append):
+            self.mod.record_verdict(self.path, 'PASS', 1, None, [])
+        self.assertEqual(len(said), 1)
+        self.assertIn('PR-CHECK verdict ledger not written', said[0])
+
+
 class Queue(unittest.TestCase):
     """The runner's admission queue (RUNNER_QUEUE, RUNNER_SCRIPT): at most ADMIT checks at once, the train's check first, then a
     post-merge check, then lane checks, each class in arrival order; a check that went away leaves no place behind."""
