@@ -1,0 +1,14 @@
+# The ParityLab sample's UI checks, as a Frostline flow: no Xcode and no Mac needed.
+# Run: frostline test flow parity.yaml --app ParityLab
+appId: dev.frostline.parity.lab
+---
+- launchApp
+- assertVisible: "Pilot v1 Probes"
+- tapOn: "Tabs"
+- assertVisible: "Feed Pane"
+- tapOn: "Inbox"
+- assertVisible: "Inbox Pane"
+- tapOn: "Home"
+- assertVisible: "Pilot v1 Probes"
+- tapOn: "Alert Hit"
+- assertVisible: "Show Hosted Alert"
