@@ -657,6 +657,29 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertTrue(self.handed[1][1].endswith("/install.sh"))
         self.assertNotEqual(self.handed[1][1], str(self.active / "install/install.sh"))
 
+    def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
+        self,
+    ) -> None:
+        """a newer updater over an older active kit (a canary restore runs the candidate's updater over the last candidate's
+        kit): that installer answers --devices-check with its unknown-option exit, and the update goes on as before the guard"""
+        self.answer(2, "install.sh: unknown option --devices-check (see --help)")
+        ended: list[int] = []
+        with unittest.mock.patch.object(
+            FU, "stop_free_standbys", lambda: ended.append(1)
+        ):
+            self.assertTrue(self.update(rollback=True)["ok"])
+        self.assertEqual(ended, [1])
+        self.assertEqual(len(self.handed), 1)
+
+    def test_another_exit_2_still_refuses(self) -> None:
+        self.answer(
+            2,
+            "install.sh: --devices-check reads every account's devices: run it with sudo",
+        )
+        with self.assertRaises(FU.UpdateError):
+            self.update(rollback=True)
+        self.assertEqual(self.handed, [])
+
     def test_a_check_that_cannot_run_refuses(self) -> None:
         """fail closed: no answer from the active kit's check (sudo refused, an installer error) hands nothing off"""
         self.answer(1, "sudo: a password is required")

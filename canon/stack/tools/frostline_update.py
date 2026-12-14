@@ -907,6 +907,14 @@ def refuse_devices_up(home, interactive, again):
     said = [line.strip() for line in (p.stderr or '').splitlines() if line.strip()]
     if p.returncode == 0:
         return
+    if p.returncode == 2 and 'install.sh: unknown option --devices-check (see --help)' in said:
+        # the active kit predates the guard (4.38.38 and older): only an updater newer than the active kit gets here (a canary or
+        # pr_proof restore runs the candidate's updater over the last candidate's kit). Such a kit is updated the way it always
+        # was: its free standbys ended, the caller's own devices refused by the installer it hands off to.
+        print('frostline update: the active kit has no devices-up check (older than 4.38.39); its free standbys are ended instead',
+              file=sys.stderr)
+        stop_free_standbys()
+        return
     if p.returncode == 3 and said:
         raise UpdateError(said[-1].replace('then this installer again (the core was not touched)',
                                            f'then {again} again (nothing was changed)'),
