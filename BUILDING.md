@@ -1,0 +1,179 @@
+# Building the Frostline kit from source
+
+This page is for building the kit yourself. To use Frostline, install a release instead ([INSTALL.md](INSTALL.md)).
+
+The kit is the one archive a release ships: `frostline-kit-RELEASE.tar`. It holds Frostline's code and metadata only. It
+holds no Apple file. Apple's files reach a machine only from the person who runs it, out of their own copy of Apple's
+software. This page says which parts are ours, which come from other open source projects (each pinned by version and
+sha256), and which you supply yourself.
+
+> Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. You get Apple
+> software from Apple under Apple's terms. Read those terms and follow them; this page does not tell you what they allow.
+
+## 1. What you need
+
+| | |
+|---|---|
+| Build machine | ARM64 (`aarch64`) Linux, Ubuntu 24.04 arm64. The machine requirements in [INSTALL.md](INSTALL.md) section 1 apply, as the build installs and runs its own launches |
+| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it. Go fetches its pinned toolchain itself |
+| Disk | About 60 GB free: your runtime copy (17 GB), the core build, the derived inputs (about 340 MB), the kit stage and the archive |
+| Network | Outbound HTTPS to the open source hosts in section 3. Nothing in this build contacts Apple |
+| From you | An iOS 26.5 (build 23F77) arm64 simulator runtime. For XCTest support, Xcode's iOS 26.5 simulator SDK as well (section 2) |
+
+## 2. What you supply, and how to get it
+
+**The iOS 26.5 (23F77) arm64 simulator runtime.** This is Apple's software, so it comes from your own copy. Two ways:
+
+- On a Mac with Xcode, have Xcode download the iOS 26.5 simulator runtime, then copy it to the Linux machine.
+  [INSTALL.md, "Bring your own runtime"](INSTALL.md#bring-your-own-runtime) gives the commands. What the build reads is the
+  `RuntimeRoot` folder inside it: `iOS 26.5.simruntime/Contents/Resources/RuntimeRoot`.
+- Or install a Frostline release on the build machine and run `frostline setup`, which sets up the runtime and checks it.
+  `frostline setup --status --json` prints the setup `cache` folder; the build reads
+  `CACHE/runtimes/ios-26.5-23F77-arm64/RuntimeRoot`.
+
+The build checks the runtime's fingerprint before it uses anything in it: a canonical list of every path, kind, size,
+execute bit, link text and sha256 in it must have the digest the tree pins
+(`canon/stack/runtimes/ios-26.5-23F77.json`, `pins.base_layer.inventory_sha256`). Another build, or a copy that lost or
+changed a file, is refused.
+
+**Xcode's iOS 26.5 simulator SDK (optional, for XCTest support).** The XCTest helper is our code, but it is compiled and
+linked against Apple's simulator SDK. The SDK comes with Xcode, which Apple offers to anyone with an Apple account. Copy
+`Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk` to the build
+machine. Without it, build a kit without XCTest support (`"xct": "omit"` below). The XCTest files a test run loads come
+from each user's own Xcode when they install the kit ([TESTING.md](canon/docs/TESTING.md)). No kit carries them.
+
+None of these files ever goes into the repository or a kit. The scripts refuse to write derived files into a checkout.
+
+## 3. What the build fetches (pinned)
+
+Every download is checked against its sha256 before use; a mismatch stops the build.
+
+| Component | Version | Licence | From | sha256 | Used for |
+|---|---|---|---|---|---|
+| Darling (fork) | commit `b91f0948c47a` | GPL-3.0 and component licences | github.com/kkHAIKE/darling (`runtime/arm-bootstrap/inputs.lock.json`) | git commit + tree pins | the core, with our patch series (`canon/darling/series`) |
+| Swift toolchain | 6.3.3 | Apache-2.0 | download.swift.org | `47126395429653fa…` | clang for the core and our helper dylibs |
+| Boost (Ubuntu) | 1.83.0-2.1ubuntu3.2 | BSL-1.0 | launchpad.net | per package in `runtime/arm-bootstrap/inputs.lock.json` | the core's build tools |
+| Go toolchain | go1.25.14 | BSD-3-Clause | go.dev (the Go command's own toolchain download, checked by Go's checksum database) | Go's own | `frostline` and the core service |
+| LZFSE | commit `e634ca58b482` | BSD-3-Clause | github.com/lzfse/lzfse | `ca98aa6644d44500…` | the runtime image decoder |
+| mDNSResponder | 2881.120.11 | Apache-2.0 | github.com/apple-oss-distributions/mDNSResponder | `ddcb421d57df2696…` | the DNS-SD daemon devices use |
+| TypeScript (native) | 7.0.2 | Apache-2.0 | registry.npmjs.org `@typescript/typescript-linux-arm64` | `c83d931ac9dd7549…` | Code Mode's type checks |
+| React Native Skia headers | 2.4.18 | MIT (Skia: BSD-3-Clause) | registry.npmjs.org `@shopify/react-native-skia` | `a7d8ddfa2aba749a…` | headers React Native apps compile against |
+| Vulkan loader (Ubuntu `libvulkan1`) | 1.3.275.0-1build1 | Apache-2.0 | launchpad.net | `9459488a53ead304…` | the opt-in software Metal layer |
+| Mesa lavapipe (Ubuntu `mesa-vulkan-drivers`) | 25.2.8-0ubuntu0.24.04.4 | MIT | launchpad.net | `f79fedc658ca9c39…` | the opt-in software Metal layer |
+| ipsw | 3.1.742 | MIT | github.com/blacktop/ipsw releases | `18be07f5ffb3496a…` | the download kit's runtime setup only |
+| 7-Zip | 23.01 | LGPL-2.1 (+ unRAR restriction; RAR code unused) | 7-zip.org | `34e938fc4ba8ca6a…` | the download kit's runtime setup only |
+
+The full sha256 of each is in the file the component's fetch step reads: `canon/stack/setup/tools.json` (ipsw, 7-Zip),
+`canon/stack/tools/frostline_stream.py` (LZFSE), `runtime/arm-dnssd/inputs.json` (mDNSResponder),
+`canon/go/tools/typescript.py` (TypeScript), `canon/stack/kit/fetch_rnskia.py` (Skia headers),
+`canon/stack/derive-spec/spec.json` (Vulkan loader, Mesa) and `runtime/arm-bootstrap/inputs.lock.json` (Darling, Swift,
+Boost). Their notices are in `THIRD-PARTY-NOTICES`, which every kit carries.
+
+## 4. What is ours, in this tree
+
+- The Frostline code: the `frostline` command and core service (`canon/go`, `canon/stack/tools`), the runner and launch
+  code (`canon/stack`, `runtime/`), the installer and the kit builder (`canon/stack/kit`).
+- The Darling patch series and its build scripts (`canon/darling`).
+- The derive spec (`canon/stack/derive-spec`): for each input tree a launch needs, the path, mode, time and source of
+  every entry, and Frostline's own files in those trees (our helper dylibs, the `libnetwork` re-export stub, the Vulkan
+  driver manifest and our iPhone 17 capabilities record, `canon/stack/capabilities`). The spec names Apple's runtime
+  files by path and size. Their hashes are not in it: each one is a token that stands for a row of the runtime's
+  canonical list, and the build fills it in from your own runtime.
+- The XCTest helper's source (`canon/stack/xct`).
+
+## 5. The commands, in order
+
+Run them as an ordinary account (not root) in a clone of this repository, checked out at a release tag (`alpha-X.Y.Z`): the
+core's patch series must be that release's (see "Which series" below). Clone with git: a downloaded ZIP has no
+commit, and the core build needs one. Folders outside the clone hold everything the build makes; no step
+has a default folder, and each refuses without the one it needs. Replace `RUNTIME` with your `RuntimeRoot` folder and `SDK`
+with your `iPhoneSimulator.sdk` folder.
+
+```sh
+B=~/frostline-build                      # outside the clone
+mkdir -p "$B"/cache "$B"/work "$B"/ours
+
+# 1. The pinned upstream archives: the Ubuntu packages the input trees take two files from (Vulkan loader, Mesa lavapipe),
+#    and the React Native Skia headers
+python3 canon/stack/kit/derive_inputs.py fetch --cache "$B"/cache
+python3 canon/stack/kit/fetch_rnskia.py "$B"/cache
+
+# 2. Our helper dylibs, built from this tree against your SDK; each must equal its pin
+python3 canon/stack/kit/build_ours.py toolchain --work "$B"/ours
+python3 canon/stack/kit/build_ours.py fetch     --work "$B"/ours
+python3 canon/stack/kit/build_ours.py build     --work "$B"/ours --sdk SDK
+
+# 3. The inputs derived from your runtime (and SDK): checked by the runtime's fingerprint, then written to "$B"/derived
+python3 canon/stack/kit/derive_inputs.py derive --runtime RUNTIME --out "$B"/derived --cache "$B"/cache \
+  --ours "$B"/ours/out --sdk SDK --native-build "$B"/native    # or: --xct omit, for a kit without XCTest support
+
+# 4. The core: Darling at the pinned fork commit, our base and patch series, linked against your runtime.
+#    ARM_BOOTSTRAP_PRIVATE is the core build's work folder (sources, git mirrors, the Swift toolchain, Boost packages);
+#    the fork clone goes in its fork/ folder (or pass --fork F to fetch, source and compose).
+export ARM_BOOTSTRAP_PRIVATE="$B"/core-work
+python3 canon/darling/base_replay.py fetch --all
+python3 runtime/arm-bootstrap/core_build.py nested
+python3 runtime/arm-bootstrap/core_build.py source --label pub
+python3 runtime/arm-bootstrap/core_build.py toolchain
+python3 runtime/arm-bootstrap/core_build.py deps
+python3 canon/darling/core_public.py compose --out "$B"/core
+python3 canon/darling/core_public.py build  --out "$B"/core --link-root RUNTIME
+python3 canon/darling/core_public.py record --out "$B"/core --link-root RUNTIME   # the gates, then the core's records
+
+# 5. The inputs file, then the kit
+python3 canon/stack/kit/kit_inputs.py write "$B"/inputs.json runtime=RUNTIME sdk=SDK xct=build \
+  derived="$B"/derived core="$B"/core cache="$B"/cache work="$B"/work
+bash canon/stack/kit/build.sh --inputs "$B"/inputs.json --out "$B"/out --bootstrap
+```
+
+**Which series the core is built from.** `compose` with no `--series-at` uses the series `canon/darling/series-at.json`
+pins. The public tree's export of a release writes that record, so a clone of a release tag builds that release's series.
+It refuses, and names the file, when a pinned file differs from the record or from the commit you have checked out. To
+build a series of your own (a patch added or changed), commit it and pass `--series-at HEAD`. The core's records then say
+`"release_series": false`, and the kit is marked as not a release: `frostline version` and `frostline doctor` both say
+`NOT A RELEASE`.
+
+**Which seal the kit gets.** `build.sh` seals a tree build's core first. With `--release X.Y.Z` the seal is a release seal,
+which is refused unless the core's series is release X.Y.Z's. Without it the seal is a contributor seal, and the kit says
+it is not a release. Only the release train passes `--release`.
+
+**`--bootstrap`.** A kit built with no `record` input (the recorded prebuilt store: every clang/ld step a launch runs,
+recorded once per launch variant on a host with the toolchain and SDK) is a `--bootstrap` kit. Launches on it compile
+their own tool steps the first time. A release kit also carries the recorded store: `build.sh --record-prebuilt` (see the
+head of `canon/stack/kit/build.sh`) writes it with a bootstrap kit installed, and its folder becomes the inputs' `record`.
+`kit_inputs.py` names every other key the inputs file takes.
+
+`--native-build` names a folder with the pinned Swift 6.3.3 toolchain under `tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64`
+and cctools' `ld` under `tools/build-cctools/ld64/src/ld/ld`: the tools `canon/stack/kit/build_xct_helper.sh` uses. `derive`
+refuses, and says why, when:
+
+- the runtime is another build ("wants iOS 26.5 (23F77); … is iOS X (Y)"), or is not a `RuntimeRoot` folder;
+- the runtime's fingerprint differs from the pin: a file is missing, extra or changed;
+- a layout needs a runtime file that is not there;
+- the SDK is another version, or the XCTest tools are missing;
+- the output folder is inside the repository, or is not empty;
+- a spec file differs from its pin, or the cache lacks a pinned package (run step 1).
+
+## 6. Time
+
+| Step | Time |
+|---|---|
+| 1. fetch | under a minute (19 MB) |
+| 2. our dylibs | about 6 minutes for the toolchain with 6 jobs, then under a minute each for fetch and build |
+| 3. derive | about as long as reading your runtime once (17 GB): about 20 minutes on a 16 GiB, 8-vCPU machine with a network disk; the trees themselves are about 340 MB |
+| 4. core | to be measured on public inputs (the release proof records it) |
+| 5. kit | a few minutes, plus one recorded launch per documented launch variant for a release kit |
+
+## 7. Checking your build against a release
+
+- `"$B"/derived/derive.json` names the release the spec was made from (`from_release`) and lists every derived file that
+  differs from that release's kit (`differs_from_release`). An empty list means that each layout and receipt you derived is
+  byte for byte the release's. The release notes list what a newer tree changes on purpose.
+- `core_public.py parity --out "$B"/core --core K` compares each core artifact with the one in K, the `core` folder of
+  a released kit. It refuses unless that kit was sealed from the series you built (the series digest the kit's
+  `stack/core.json` records). The core's own records are your build's statement; what ties your core to a release is
+  that sealed digest, or a rebuild.
+- Each folder's `derive.json` holds the sha256 of every file written there, and the runtime fingerprint they came from.
+- The kit's own content digest (`stack/KIT-VERSION.json`, `content_sha256`) and the archive's sha256 (`SHA256SUMS` of the
+  release) are what to compare with a release built from the same commit.
+  `build.sh --check-reproducible` builds twice on different CPU counts and umasks and compares the two archives.

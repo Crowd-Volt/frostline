@@ -1,5 +1,6 @@
 # canon/ci/export/WHITELIST: the files the public tree is made of. A line is a folder (ends in /), a pattern (has *) or one file;
 # there is no exclusion line, so a path is exported only if a line names it, and a line that matches no tracked file is an error.
+BUILDING.md
 CONTRIBUTING.md
 COPYING
 INSTALL.md
