@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 12:17:50 +0000
+Subject: [PATCH] fix(darlingserver): a finished checkout call is retired on a
+ live thread (D364)
+
+A Checkout replies through the server (its call no longer names its
+thread). verdict21 retired that finished call only when the thread was
+dead; an exec's checkout leaves the thread alive, so the call stayed
+active. If the process then died with the exec in flight, notifyDead
+found an active call, resumed the thread instead of releasing it, and
+the thread was never released: its duct-taped thread kept the task, the
+task context was never disposed, and the process kept its pidfd. A
+finished call that no longer names its thread is now retired on a live
+thread too; the thread's next call becomes active as before.
+---
+ src/external/darlingserver/src/thread.cpp | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index f879781..af837be 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -721,11 +721,19 @@ void DarlingServer::Thread::microthreadWorker() {
+ 	 * thread kept its Thread, duct-taped XNU thread and Checkout call (with its request Message) for the life of the
+ 	 * server: soak run 157 constructed 4,272 client threads in 5 min, checked out 4,246 and disposed 0, and
+ 	 * darlingserver's heap grew ~8 MB/min. Nothing replies to a dead thread any more, so retire its finished call here.
+-	 * Live threads are untouched: their replies deactivate their calls as before. */
++	 * Live threads are untouched: their replies deactivate their calls as before.
++	 *
++	 * Darling D364: an exec's Checkout leaves its thread alive and replies through the server too, so its finished call
++	 * stayed active on a live thread. If the process then died with that exec in flight, notifyDead found the call
++	 * active, resumed the thread instead of releasing it, and nothing ever released it: the duct-taped thread kept the
++	 * task, the task context was never disposed, and the process kept its pidfd (one server descriptor per such death).
++	 * A finished call that no longer names its thread has replied, so it is retired here on a live thread as well; the
++	 * thread's next call becomes active as before. */
+ 	{
+ 		auto self = currentThreadVar;
+ 		std::unique_lock lock(self->_rwlock);
+-		if (self->_dead && self->_activeCall && !self->_interruptedForSignal) {
++		if (self->_activeCall && !self->_interruptedForSignal &&
++		    (self->_dead || !self->_activeCall->thread())) {
+ 			self->_activeCall = nullptr;
+ 		}
+ 	}
+-- 
+2.43.0
+

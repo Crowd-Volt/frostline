@@ -24,8 +24,8 @@
  *                    listener per process, so its descriptor count (DSERVER_PID, from the run script) must not grow with them,
  *                    and it must still answer, the process that checked out included. Then several forked children each check out
  *                    a pending exec listener and die, each holding its own pipe's write end so the listener hangs up on death as a
- *                    real exec pipe does: the server's death notice and the hang-up race, and the server must survive both and
- *                    still answer a fresh check-in.
+ *                    real exec pipe does: the server's death notice and the hang-up race, and the server must survive both,
+ *                    still answer a fresh check-in, and close each dead process's descriptor (D364: at most +1 after them).
  *   exec_shared_flags  a replaced exec listener is read without waiting (D358): checkout passes a pipe's read end and keeps a
  *                    copy of it here, clears O_NONBLOCK through that copy (the server set it on the open file both share), then
  *                    checks out again while the write end stays open. The server settles the first listener on the second
@@ -398,8 +398,8 @@ int main(int argc, char** argv)
         /* Darling D358 death path: DEATHS processes each check out a pending exec listener and die. Each child holds the pipe's
          * write end, so its death closes it and the listener hangs up, as a real process's exec pipe does when it exits: the
          * server's death notice (its pidfd monitor -> Process::notifyDead) and the hang-up race, and the server must survive both
-         * and keep answering. (The descriptor bound of pending listeners is checked above, on the live process that never dies;
-         * here a dead process keeps its own pidfd until its duct-tape teardown ends, which is not a listener and not counted.) */
+         * and keep answering. Darling D364: each dead process's teardown ends and its pidfd closes, so the server ends with at
+         * most one descriptor more than before the deaths (it used to keep one per death). */
         enum { DEATHS = 8 };
         int dbefore = server_fds();
         int dfailed = 0, dexit = 0;
@@ -427,12 +427,18 @@ int main(int argc, char** argv)
         }
         usleep(600000);                 /* let the server settle the deaths (pidfd monitor, hang-ups) */
         int dafter = server_fds();
+        for (int w = 0; w < 24 && dbefore >= 0 && dafter - dbefore > 1; w++) {   /* teardown runs on a kernel microthread */
+            usleep(100000);
+            dafter = server_fds();
+        }
         int dalive = alive_elsewhere();
         int downn = alive();            /* a fresh check-in after the deaths */
         printf("ROW death deaths=%d last_exit=%d server_fds=%d->%d alive_after=%s fresh_checkin=%s\n",
                DEATHS, dexit, dbefore, dafter, word(dalive), word(downn));
         if (dfailed || dexit != 0) { printf("VERDICT exec_pending INCONCLUSIVE (a dying child could not announce a pending exec: exit=%d)\n", dexit); return 0; }
         if (dalive != 0 || downn != 0) { printf("VERDICT exec_pending FAIL (the server does not answer after processes died with a pending exec listener)\n"); return 1; }
+        if (dbefore < 0 || dafter < 0) { printf("VERDICT exec_pending INCONCLUSIVE (server descriptors unreadable after the deaths)\n"); return 0; }
+        if (dafter - dbefore > 1) { printf("VERDICT exec_pending FAIL (the server keeps a descriptor for every process that died with an exec in flight: %d -> %d)\n", dbefore, dafter); return 1; }
 
         printf("VERDICT exec_pending PASS\n");
         return 0;
