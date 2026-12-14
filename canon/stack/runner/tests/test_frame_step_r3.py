@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -83,6 +84,9 @@ class DH(B.FakeDisplayHost):
 
 class Freeze(B.Base):
     def freeze(self, opts=None, dh=None, cls=B.QuietFrameStep, rid='f1'):
+        # one fake device per take: another one still serving the control page answers this take's requests too
+        serving = [t for t in threading.enumerate() if isinstance(t, B.FakeDisplayHost) and t.is_alive() and not t.stop]
+        self.assertEqual(serving, [], 'a take starts while another fake DisplayHost still answers the control page')
         dh = dh or DH(self.frames, self.path)
         dh.start()
         self.addCleanup(setattr, dh, 'stop', True)
@@ -404,7 +408,7 @@ class Finding5StepIsOneInterval(Freeze):
     def test_split_and_combined_commands_from_the_same_origin_are_the_same_frames(self):
         offsets = []
         for rid, cmds in (('f1', [1, 2]), ('f2', [3])):
-            fs, _ = self.freeze(rid=rid)
+            fs, dh = self.freeze(rid=rid)
             b0 = self.status(rid)['b0_ns']
             got = []
             for i, n in enumerate(cmds):
@@ -412,6 +416,11 @@ class Finding5StepIsOneInterval(Freeze):
             offsets.append(got)
             self.cmd({'op': 'resume'}, 'r', rid=rid)
             fs.join(10)
+            # one device per take: f1's fake DisplayHost would answer f2's requests next to f2's own (each with its own
+            # counts), and whichever wrote last was the frame f2 read (check pool flake, 12-13)
+            dh.stop = True
+            dh.join(10)
+            self.assertFalse(dh.is_alive(), 'the take\'s fake DisplayHost did not stop')
         self.assertEqual(offsets, [[round(k * 1e9 / 60) for k in (1, 2, 3)]] * 2)
 
     def test_a_fixed_takes_frame_0_stays_at_b0(self):
