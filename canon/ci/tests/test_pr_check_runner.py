@@ -204,6 +204,39 @@ class Runner(unittest.TestCase):
         # the janitor learns which slot is the check's own: it trims the shared Go cache only while every other one is idle
         self.assertRegex(out, r'PR-CHECK janitor: stand-in --slot-dir \S+/wt --slots \d+ --own-slot 1\n')
 
+    def worktree_lock(self, slot, age):
+        """An index.lock in the runner's worktree wSLOT as a git killed in it would leave, AGE seconds old."""
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')      # makes w1 (and the others it needs)
+        self.assertEqual(rc, 0, out)
+        r = subprocess.run(['git', '-C', str(self.runner_home / 'wt' / f'w{slot}'), 'rev-parse', '--path-format=absolute',
+                            '--git-path', 'index.lock'], capture_output=True, text=True, check=True, env=self.env)
+        lock = Path(r.stdout.strip())
+        lock.touch()
+        os.utime(lock, (time.time() - age, time.time() - age))
+        return lock
+
+    def test_a_stale_index_lock_in_a_free_worktree_is_removed_and_the_check_runs(self) -> None:
+        # 12-14 check-runner2 w1: a git killed with an ended check's scope left index.lock; the next three checks got exit 97
+        lock = self.worktree_lock(1, 120)
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'worktree w1: removed a stale index\.lock \(12\d s old, nothing running in it\)')
+        self.assertFalse(lock.exists())
+        self.assertIn('worktree=w1 removed a stale index.lock', (self.runner_home / 'journal').read_text())
+
+    def test_a_young_index_lock_sets_the_worktree_aside_and_the_check_takes_another(self) -> None:
+        wt = self.runner_home / 'wt'
+        wt.mkdir()
+        (wt / 'count').write_text('2\n')
+        (wt / 'admit').write_text('2\n')
+        lock = self.worktree_lock(1, 5)
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'worktree w1 set aside for 600 s: its index\.lock is \d s old and 0 processes run in it; taking another')
+        self.assertRegex(out, r'commit \w+ \(this worktree, as it was when the check started\) in \S+/wt/w2 ')
+        self.assertTrue(lock.exists())          # a lock that may still be a live git's is never removed
+        self.assertTrue((wt / 'bad1').exists())
+
     def test_verb_catalog_input_runs_go_gate(self) -> None:
         spec = importlib.util.spec_from_file_location('pr_check_go_catalog', SRC)
         mod = importlib.util.module_from_spec(spec)
@@ -724,6 +757,13 @@ class Queue(unittest.TestCase):
         ahead, mine = self.ticket(2, 1, 'ahead'), self.ticket(2, 2, 'mine')
         self.assertTrue(self.turn(ahead).endswith('ETA ~6 min'), self.turn(ahead))     # 600 - 240 s left
         self.assertTrue(self.turn(mine).endswith('ETA ~16 min'), self.turn(mine))      # and one whole check ahead
+
+    def test_a_worktree_set_aside_is_skipped_until_its_time_is_up(self):
+        mine = self.ticket(2, 1, 'a')
+        (self.wt / 'bad1').write_text('0\n')
+        self.assertEqual(self.turn(mine, admit=2), 'GO 2')
+        os.utime(self.wt / 'bad1', (time.time() - 601, time.time() - 601))
+        self.assertEqual(self.turn(mine, admit=2), 'GO 1')
 
     def test_the_priority_follows_what_the_check_is(self):
         self.assertEqual(self.mod.check_priority({'FROSTLINE_KIT_RELEASE': 'alpha-4.38.38'}), self.mod.PRIORITY_TRAIN)

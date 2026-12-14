@@ -3137,7 +3137,16 @@ if pos is None:
     sys.exit(3)   # this check's own ticket is gone: the runner script takes its place again
 numbers = sorted({int(m[1]) for m in (re.fullmatch(r"lock([0-9]{1,2})", p.name) for p in root.glob("lock*")) if m} | set(range(1, count + 1)))
 running = [i for i in numbers if held(root / f"lock{i}")]
-free = [i for i in range(1, count + 1) if i not in running]
+
+
+def set_aside(i):   # the runner script's slot_ok found a lock it could not remove in this worktree (~/wt/badN): 600 s (BAD_SLOT_S)
+    try:
+        return time.time() - (root / f"bad{i}").stat().st_mtime < 600
+    except OSError:
+        return False
+
+
+free = [i for i in range(1, count + 1) if i not in running and not set_aside(i)]
 
 
 # The train's check (a release or canary line, priority 0) has one place past ADMIT kept for it: it never waits for a lane's check
@@ -3169,6 +3178,10 @@ names = {0: "train", 1: "post-merge", 2: "lane"}
 print("place %d of %d (%s), %d of %d running, ETA ~%d min" % (pos + 1, len(live), names.get(live[pos][0], "?"), len(running), admit,
                                                              round(ends[0] / 60)))
 """
+
+
+STALE_LOCK_S = 60    # a worktree's index.lock this old, with nothing running in the worktree, is a dead git's: the runner removes it
+BAD_SLOT_S = 600     # a worktree whose lock could not be removed is skipped this long (RUNNER_QUEUE reads ~/wt/badN with this number)
 
 
 RUNNER_SCRIPT = r'''
@@ -3223,6 +3236,35 @@ take_ticket() {
   exec 8>~/wt/queue/new-$prio-$queued_at-$id && flock -n 8 && mv ~/wt/queue/new-$prio-$queued_at-$id "$ticket"
 }
 take_ticket || refuse "its queue ticket could not be made"
+# A free worktree whose index.lock outlived its check is healed before use (check-runner2 w1, 2026-12-14 06:33:38: a check whose client
+# went away was ended, a git in that worktree was killed with the check's scope, and its lock refused the next three checks with
+# exit 97). The slot's own lock is held here, so no check runs in it: a lock older than %(stale)d s with no process inside the
+# worktree is removed and logged. Otherwise the worktree is set aside (~/wt/badN, read by the queue) and the check takes another.
+slot_ok() {
+  [ -d ~/wt/w$1 ] || return 0
+  lock=$(git -C ~/wt/w$1 rev-parse --path-format=absolute --git-path index.lock 2>/dev/null) || return 0
+  [ -e "$lock" ] || return 0
+  age=$(( $(date +%%s) - $(stat -c %%Y "$lock" 2>/dev/null || date +%%s) ))
+  inside=$(python3 -c 'import os, sys
+w = os.path.realpath(sys.argv[1])
+n = 0
+for p in os.listdir("/proc"):
+    try:
+        c = os.readlink("/proc/" + p + "/cwd") if p.isdigit() else ""
+    except OSError:
+        continue
+    n += c == w or c.startswith(w + "/")
+print(n)' ~/wt/w$1 8>&- 9>&-) || inside='an unknown number of'
+  if [ "$inside" = 0 ] && [ "$age" -ge %(stale)d ] && rm -f "$lock"; then
+    logger -t frostline-pr-check -- "worktree=w$1 removed a stale index.lock ($age s old, nothing running in the worktree)"
+    echo "PR-CHECK runner $(hostname): worktree w$1: removed a stale index.lock ($age s old, nothing running in it)"
+    return 0
+  fi
+  date +%%s > ~/wt/bad$1
+  logger -t frostline-pr-check -- "worktree=w$1 set aside for %(aside)d s: index.lock $age s old, $inside processes in the worktree"
+  echo "PR-CHECK runner $(hostname): worktree w$1 set aside for %(aside)d s: its index.lock is $age s old and $inside processes run in it; taking another"
+  return 1
+}
 said=; failed=0
 while :; do
   [ -e "$ticket" ] || take_ticket || { rm -f ~/wt/queue/new-$prio-$queued_at-$id; refuse "its queue ticket went away and could not be made again"; }
@@ -3238,7 +3280,9 @@ while :; do
     "GO "[0-9]*)
       i=${turn#GO }
       exec 9>~/wt/lock$i
-      if flock -n 9; then W=~/wt/w$i; break; fi
+      if flock -n 9; then
+        if slot_ok "$i"; then W=~/wt/w$i; break; fi
+      fi
       exec 9>&- ;;
     *)
       [ "$turn" = "$said" ] || echo "PR-CHECK runner $(hostname): queued: $turn"
@@ -3290,6 +3334,7 @@ exit $rc
 
 def runner_script():
     return RUNNER_SCRIPT % {'per': CHECK_CPUS, 'repo': RUNNER_REPO, 'out': RUNNER_OUT, 'admit_cpus': ADMIT_CPUS,
+                            'stale': STALE_LOCK_S, 'aside': BAD_SLOT_S,
                             'queue': RUNNER_QUEUE.strip('\n')}
 
 
