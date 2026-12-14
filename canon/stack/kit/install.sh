@@ -5,6 +5,7 @@
 #   sudo ./install.sh --yes                the same without the question (CI, scripts, agents)
 #   ./install.sh --check                   report only; changes nothing (no sudo needed)
 #   sudo ./install.sh --uninstall          stop the account's devices and remove its Frostline user units (INSTALL.md "Uninstall")
+#   sudo ./install.sh --devices-check      end every account's free standbys; exit 3 when any account's device is up (frostline update)
 #
 # Frostline runs as YOU. There is no service user and no sudo rule: the core is a systemd user service (lingering on) of the
 # account that installed it, its state is ~/.local/state/frostline, and its socket is $XDG_RUNTIME_DIR/frostline/core.sock. Root is
@@ -65,6 +66,7 @@ KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_F
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
+    --devices-check) MODE=devices ;;   # root 12-14: frostline update's guard alone (exit 3: devices up)
     --yes|-y) MODE=install ;;
     --uninstall) MODE=uninstall ;;   # review 16 (lab 5 r24): remove the guard units this installer wrote
     --prefix) PREFIX="$2"; shift ;;
@@ -178,6 +180,142 @@ extract_account() {
   return 1
 }
 as_account() { as_user "$ACCOUNT" XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" "$@"; }
+# root 12-13 (lab 8): a free warm-pool standby (an unclaimed one, booting or ready) runs its supervisor inside the core's own unit
+# (KillMode=process), so the hold's stop left it there and the core's restart below failed ("Job failed"), the core left down. An
+# updater from an older kit does not end them first, so the installer does, before the hold, while the core still answers: each by
+# the argv frostline_update.stop_free_standbys sends, which names its session and leaves a standby claimed meanwhile alone (the
+# unclaimed-only flag without the session would stop a real device). No front or no core answering (a fresh box, a core already
+# down): nothing to end.
+# canary lab 12-13 (4.38.37 -> 4.38.38): a refill the old kit's pool started just before the installer was still booting, and a
+# booting standby's row reads booting or launching like any device's: kits before #2897 mark it nowhere in `device list` (later
+# ones add standby: true), so its session record says it (standby set, claimed_at 0), read as the account. It was left up, the hold
+# left the core pinned dead. Now every free standby is ended, booting or ready, the list is read again after a settle (a down on an
+# old kit can start a refill, and a refill decided just before shows up late), and any other device up (a real one, a claimed
+# standby, one that would not end) refuses the install here, before the hold, with the core untouched.
+STANDBY_DOCS_PY='import json, os, sqlite3, sys
+path = os.path.join(sys.argv[1], "control-socket/tap-state.sqlite")
+if not os.path.exists(path):
+    sys.exit(0)
+db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("session_docs",)).fetchone():
+    sys.exit(0)
+for (doc,) in db.execute("SELECT doc FROM session_docs"):
+    try:
+        s = json.loads(doc)
+    except ValueError:
+        continue
+    sb = s.get("standby") if isinstance(s, dict) else None
+    if isinstance(sb, dict) and sb and not sb.get("claimed_at") and isinstance(s.get("id"), str):
+        print(s["id"])'
+# stdin: the device list; argv[1]: the unclaimed standby sessions of the records. Prints "free DEVICE SESSION" for each free standby
+# up, "up DEVICE SESSION" for each other device up (? for a name that is not a plain word: it is never put on a command line).
+FREE_STANDBYS_PY='import json, re, sys
+try:
+    rows = json.loads(sys.stdin.read().strip().splitlines()[-1]).get("devices") or []
+    if not isinstance(rows, list):
+        raise ValueError(rows)
+except Exception:   # RecursionError (a nested answer) included: never a crash
+    rows = None
+if rows is None:
+    if len(sys.argv) > 2 and sys.argv[2] == "strict":   # a member: an answer that cannot be read is a device that may be up
+        print("up ? ?")
+    sys.exit(0)
+docs = set(sys.argv[1].split()) if len(sys.argv) > 1 else set()
+word = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
+for r in rows:
+    if not isinstance(r, dict) or r.get("internal") or r.get("state") in ("ended", "failed", "orphaned"):
+        continue
+    d, s = (x if isinstance(x, str) and word(x) else None for x in (r.get("device"), r.get("session")))
+    if d and s and (r.get("standby") is True or r.get("state") == "standby" or s in docs):
+        print("free", d, s)
+    else:
+        print("up", d or "?", s or "?")'
+STANDBY_SETTLE_S=3   # between a round of downs and the next read; at most 4 rounds and one quiet read: under 20 s
+# root 12-14 (team lab, 4.38.38): a member's devices run under the same kit and in its own core, and the guard read only the
+# installing account's: an admin's update replaced the kit under a member's parked devices. Every account in the team registry
+# (/etc/frostline/team.json, the arbiter's) is read too, each as itself. guard_accounts prints "ACCOUNT UID STATE" for the account
+# the kit runs as, then for each other member with an account on this box (one without has no devices); 1 when the registry cannot
+# be read (the caller refuses: the members' devices could not be counted).
+TEAM_JSON=/etc/frostline/team.json
+TEAM_MEMBERS_PY='import json, re, sys
+word = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*").fullmatch
+for m in json.load(open(sys.argv[1]))["members"]:
+    if not (isinstance(m, str) and word(m)):
+        sys.exit("not an account name: %r" % (m,))
+    print(m)'
+guard_accounts() {
+  local members acct uid
+  printf '%s %s %s\n' "$RUN_ACCOUNT" "$RUN_UID" "$RUN_STATE"
+  [ -f "$TEAM_JSON" ] || return 0
+  members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$TEAM_JSON") || return 1
+  while IFS= read -r acct; do
+    [ -n "$acct" ] && [ "$acct" != "$RUN_ACCOUNT" ] || continue
+    uid=$(id -u -- "$acct" 2>/dev/null) || continue
+    printf '%s %s %s\n' "$acct" "$uid" "$(getent passwd "$acct" | cut -d: -f6)/.local/state/frostline"
+  done <<< "$members"
+}
+# A member's answers are its own processes' output: root reads them bounded (1 MiB, a time limit on each) and strictly (FREE_STANDBYS_PY
+# "strict": unreadable = up). A member whose list does not answer at all has devices up when the kernel says so: a populated
+# device unit (ios-linux-app-*, a parked device's runner included) or helper scope under its user manager, read as root.
+member_units_up() {   # member_units_up UID: 0 when one of the account's device units or helper scopes holds a process
+  local c
+  for c in "/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/"{ios-linux-app-,frostline-helper-}*; do
+    [ -e "$c/cgroup.events" ] || continue
+    grep -qx 'populated 0' "$c/cgroup.events" || return 0
+  done
+  return 1
+}
+device_rows() {   # device_rows ACCOUNT UID STATE [member]
+  local list docs
+  list=$(as_user "$1" XDG_RUNTIME_DIR="/run/user/$2" FROSTLINE_OUTPUT=json timeout 60 "$WRAP" device list 2>/dev/null | head -c 1048576) || list=''
+  if [ "${4:-}" = member ] && [ -z "$list" ]; then
+    if member_units_up "$2"; then echo "up ? ?"; fi
+    return 0
+  fi
+  docs=$(as_user "$1" timeout 30 python3 -I -c "$STANDBY_DOCS_PY" "$3" 2>/dev/null | head -c 65536) || docs=''   # after the list: as new
+  printf '%s\n' "$list" | python3 -I -c "$FREE_STANDBYS_PY" "$docs" ${4:+strict}
+}
+stop_free_standbys() {   # every account's free standbys ended; 1, with the devices still up named, when any account has one
+  local accounts acct uid st rows free up d s n round quiet member deadline all='' who='' shown=''
+  accounts=$(guard_accounts) || { echo "the team registry $TEAM_JSON could not be read, so the members' devices could not be counted (the core was not touched)" >&2; return 1; }
+  while read -r acct uid st <&4; do
+    round=0; quiet=1; member=member; [ "$acct" != "$RUN_ACCOUNT" ] || member=''
+    deadline=$((SECONDS + 180))   # a member's standbys: ended within 3 minutes, or left up (and refused)
+    while :; do
+      rows=$(device_rows "$acct" "$uid" "$st" $member); free=$(sed -n 's/^free //p' <<< "$rows")
+      if [ -n "$free" ] && [ "$round" -lt 4 ] && { [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ]; }; then
+        round=$((round+1)); quiet=0
+        while read -r d s; do
+          [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ] || break
+          as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device "$d" down --session "$s" --only-unclaimed || true
+        done <<< "$free"
+        sleep "$STANDBY_SETTLE_S"; continue
+      fi
+      if [ -z "$free" ] && [ "$quiet" = 0 ]; then quiet=1; sleep "$STANDBY_SETTLE_S"; continue; fi   # after a down: read once more
+      break
+    done
+    up=$(sed -n 's/^\(free\|up\) //p' <<< "$rows"); [ -n "$up" ] || continue
+    who+="${who:+, }$acct"
+    if [ "$acct" = "$RUN_ACCOUNT" ]; then all+="$up"$'\n'; else all+=$(sed "s/^/$acct:/" <<< "$up")$'\n'; fi
+  done 4<<< "$accounts"
+  [ -n "$all" ] || return 0
+  n=$(grep -c . <<< "$all")
+  while read -r d s; do shown+="${shown:+, }$d/$s"; done <<< "$(head -n 4 <<< "$all")"
+  [ "$n" -le 4 ] || shown+=" and $((n - 4)) more"
+  if [ "$n" = 1 ]; then n="1 device is"; else n="$n devices are"; fi
+  case "$who" in (*,*) who="each of $who" ;; esac
+  echo "$n up (device/session $shown): as $who run frostline down --all, then this installer again (the core was not touched)" >&2
+  return 1
+}
+# --devices-check (root 12-14): `frostline update` runs the ACTIVE kit's guard before it hands off to another kit's installer (an
+# older target's has no guard, or one that reads only its caller's devices; a rollback lands on one). It ends every account's free
+# standbys and exits 0, or 3 with the devices still up named (as the install's refusal below). It changes nothing else.
+if [ "$MODE" = devices ]; then
+  [ "$(id -u)" -eq 0 ] || { echo "install.sh: --devices-check reads every account's devices: run it with sudo" >&2; exit 2; }
+  WRAP=/usr/local/bin/frostline; RUN_ACCOUNT=$ACCOUNT; RUN_UID=$ACCOUNT_UID; RUN_STATE=$STATE
+  stop_free_standbys || exit 3
+  exit 0
+fi
 user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
 # SEC-2425-r3 MED-2 (a team box): Ubuntu's cron and at open their PAM session through common-session-noninteractive, which has no
 # pam_systemd, so a member's cron or at job ran in system.slice/cron.service: outside its own slice, its memory ceiling and user.slice's
@@ -1696,79 +1834,6 @@ CORE_HOLD_SH='set -e
 install -d -o root -g root -m 0755 /etc/frostline
 install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
 hold_core() { sh -c "$CORE_HOLD_SH" && { user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true; }; }
-# root 12-13 (lab 8): a free warm-pool standby (an unclaimed one, booting or ready) runs its supervisor inside the core's own unit
-# (KillMode=process), so the hold's stop left it there and the core's restart below failed ("Job failed"), the core left down. An
-# updater from an older kit does not end them first, so the installer does, before the hold, while the core still answers: each by
-# the argv frostline_update.stop_free_standbys sends, which names its session and leaves a standby claimed meanwhile alone (the
-# unclaimed-only flag without the session would stop a real device). No front or no core answering (a fresh box, a core already
-# down): nothing to end.
-# canary lab 12-13 (4.38.37 -> 4.38.38): a refill the old kit's pool started just before the installer was still booting, and a
-# booting standby's row reads booting or launching like any device's: kits before #2897 mark it nowhere in `device list` (later
-# ones add standby: true), so its session record says it (standby set, claimed_at 0), read as the account. It was left up, the hold
-# left the core pinned dead. Now every free standby is ended, booting or ready, the list is read again after a settle (a down on an
-# old kit can start a refill, and a refill decided just before shows up late), and any other device up (a real one, a claimed
-# standby, one that would not end) refuses the install here, before the hold, with the core untouched.
-STANDBY_DOCS_PY='import json, os, sqlite3, sys
-path = os.path.join(sys.argv[1], "control-socket/tap-state.sqlite")
-if not os.path.exists(path):
-    sys.exit(0)
-db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
-if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("session_docs",)).fetchone():
-    sys.exit(0)
-for (doc,) in db.execute("SELECT doc FROM session_docs"):
-    try:
-        s = json.loads(doc)
-    except ValueError:
-        continue
-    sb = s.get("standby") if isinstance(s, dict) else None
-    if isinstance(sb, dict) and sb and not sb.get("claimed_at") and isinstance(s.get("id"), str):
-        print(s["id"])'
-# stdin: the device list; argv[1]: the unclaimed standby sessions of the records. Prints "free DEVICE SESSION" for each free standby
-# up, "up DEVICE SESSION" for each other device up (? for a name that is not a plain word: it is never put on a command line).
-FREE_STANDBYS_PY='import json, re, sys
-try:
-    rows = json.loads(sys.stdin.read().strip().splitlines()[-1]).get("devices") or []
-except (ValueError, IndexError, AttributeError):
-    rows = []
-docs = set(sys.argv[1].split()) if len(sys.argv) > 1 else set()
-word = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
-for r in rows:
-    if not isinstance(r, dict) or r.get("internal") or r.get("state") in ("ended", "failed", "orphaned"):
-        continue
-    d, s = (x if isinstance(x, str) and word(x) else None for x in (r.get("device"), r.get("session")))
-    if d and s and (r.get("standby") is True or r.get("state") == "standby" or s in docs):
-        print("free", d, s)
-    else:
-        print("up", d or "?", s or "?")'
-STANDBY_SETTLE_S=3   # between a round of downs and the next read; at most 4 rounds and one quiet read: under 20 s
-device_rows() {
-  local list docs
-  list=$(as_user "$RUN_ACCOUNT" XDG_RUNTIME_DIR="/run/user/$RUN_UID" FROSTLINE_OUTPUT=json timeout 60 "$WRAP" device list 2>/dev/null) || list=''
-  docs=$(as_user "$RUN_ACCOUNT" python3 -I -c "$STANDBY_DOCS_PY" "$RUN_STATE" 2>/dev/null) || docs=''   # after the list: as new
-  printf '%s\n' "$list" | python3 -I -c "$FREE_STANDBYS_PY" "$docs"
-}
-stop_free_standbys() {
-  local rows free up d s n round=0 quiet=1 shown=''
-  while :; do
-    rows=$(device_rows); free=$(sed -n 's/^free //p' <<< "$rows")
-    if [ -n "$free" ] && [ "$round" -lt 4 ]; then
-      round=$((round+1)); quiet=0
-      while read -r d s; do
-        as_user "$RUN_ACCOUNT" XDG_RUNTIME_DIR="/run/user/$RUN_UID" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device "$d" down --session "$s" --only-unclaimed || true
-      done <<< "$free"
-      sleep "$STANDBY_SETTLE_S"; continue
-    fi
-    if [ -z "$free" ] && [ "$quiet" = 0 ]; then quiet=1; sleep "$STANDBY_SETTLE_S"; continue; fi   # after a down: read once more
-    break
-  done
-  up=$(sed -n 's/^\(free\|up\) //p' <<< "$rows"); [ -n "$up" ] || return 0
-  n=$(grep -c . <<< "$up")
-  while read -r d s; do shown+="${shown:+, }$d/$s"; done <<< "$(head -n 4 <<< "$up")"
-  [ "$n" -le 4 ] || shown+=" and $((n - 4)) more"
-  if [ "$n" = 1 ]; then n="1 device is"; else n="$n devices are"; fi
-  echo "$n up (device/session $shown): as $RUN_ACCOUNT run frostline down --all, then this installer again (the core was not touched)" >&2
-  return 1
-}
 # core_unit_left [failed]: 0 when the held core's unit holds no process. A process left in it (a supervisor the core started) keeps the
 # unit from starting again ("Socket service frostline-core.service already active, refusing"): the cause and the recovery are printed
 # and nothing is killed. With "failed" (its restart failed) the recovery is printed even with nothing left in it. The installer never
@@ -1977,7 +2042,7 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
   doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$RUN_STATE/frostline-agent" "$RUN_ACCOUNT" ""
 fi
 # exit 3: devices are up (the only step that refuses so; callers can tell it from a failed install, rc 1)
-if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as $RUN_ACCOUNT, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
+if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
 doit "Hold the Frostline core for the switch" hold_core
 if [ "$UPGRADE" = 1 ]; then
   if [ -f /etc/systemd/system/frostline-readahead.service ]; then

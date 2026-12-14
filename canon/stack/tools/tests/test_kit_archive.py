@@ -386,7 +386,8 @@ class KitArchive(unittest.TestCase):
 
         with patch.object(update.tempfile, 'mkdtemp', return_value=str(self.state)), \
              patch.object(update, '_root', side_effect=install) as sudo, \
-             patch.object(update, '_warm_installed', return_value={}):
+             patch.object(update, '_warm_installed', return_value={}), \
+             patch.object(update, 'refuse_devices_up', return_value=None):   # test_update.InstalledRouteDevicesUp
             self.assertTrue(update.installed_update(args, self.root / 'current')['ok'])
             sudo.assert_called_once()
 

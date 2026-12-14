@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from _scratch import scratch_dir
@@ -77,6 +78,9 @@ class Fixture(unittest.TestCase):
         self._orig = (FU._root, FU._warm_installed)
         FU._root = lambda argv, interactive, *, warm=None: self.calls.append(argv) or self.rc
         FU._warm_installed = lambda home, since, a, interactive: {'skipped': 'test'}
+        check = mock.patch.object(FU, 'refuse_devices_up', lambda home, interactive, again: None)   # test_update.py InstalledRouteDevicesUp
+        check.start()
+        self.addCleanup(check.stop)
         self.rc = 0
 
     def tearDown(self):

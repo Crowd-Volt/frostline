@@ -526,49 +526,142 @@ class StandbyStopArgv(unittest.TestCase):
         )
 
 
-class InstalledRouteStandbys(unittest.TestCase):
-    """root 12-13 (lab 8): the installed route (`update --rollback`, `update --from`) ran the installer beside a free standby, whose
-    supervisor holds the core unit: the installer failed at the core's restart ("Job failed"). It ends free standbys first."""
+class InstalledRouteDevicesUp(unittest.TestCase):
+    """root 12-14 (lab 9, 4.38.38): `update --from` runs the TARGET kit's installer, and a rollback lands on an older kit: one
+    with no devices-up guard (or one that reads only its caller's devices) replaced the kit under three parked devices and left
+    the core dead. The ACTIVE kit's installer checks every account first, as root (`--devices-check`: free standbys ended, exit 3
+    with the devices still up named); nothing is handed off while a device is up. The target here has no guard at all."""
 
-    def test_rollback_ends_a_free_standby_before_the_installer(self) -> None:
-        home = Path(scratch_dir(self.addCleanup)) / "kit"
-        prev = Path(scratch_dir(self.addCleanup)) / "prev"
-        (prev / "stack").mkdir(parents=True)
-        (prev / "stack/KIT-FILES.json").write_text("{}")
-        calls = fake_front(
-            self,
-            [
-                {
-                    "device": "a-2",
-                    "state": "standby",
-                    "internal": False,
-                    "session": "s-2",
-                },
-                {
-                    "device": "a-3",
-                    "state": "ready",
-                    "internal": False,
-                    "session": "s-3",
-                },
-            ],
-        )
+    UP = (
+        "2 devices are up (device/session a-3/s-3, m2:b-1/s-9): as each of me, m2 run frostline down --all, "
+        "then this installer again (the core was not touched)"
+    )
+
+    def setUp(self) -> None:
+        top = Path(scratch_dir(self.addCleanup))
+        self.top = top
+        kits = top / "frostline-kits"
+        self.active, prev = self.kit(kits / "b-2", "b"), self.kit(kits / "a-1", "a")
+        self.home = top / "frostline"
+        self.home.symlink_to(self.active)
+        (kits / "prev").symlink_to(prev)
+        sudo = (
+            top / "sudo"
+        )  # the real sudo is never called: this one drops -n and runs the command as the test
+        sudo.write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+        sudo.chmod(0o755)
+        self.handed: list[list[str]] = []
         for name, fake in (
-            ("previous_kit", lambda _h: (prev, True)),
-            ("_kit_label", lambda h: str(h)),
-            ("_account", lambda: "someone"),
-            ("_root", lambda argv, _i: calls.append(["installer"]) or 0),
+            ("SUDO", str(sudo)),
+            ("_account", lambda: "me"),
+            ("_root", lambda argv, _i: self.handed.append(argv) or 0),
             ("_warm_installed", lambda *_a: None),
+            ("stop_free_standbys", lambda: None),  # the installed front is never asked
         ):
             patch = unittest.mock.patch.object(FU, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
-        args = FU.argparse.Namespace(list=False, rollback=True, src=None, sha256=None)
-        self.assertTrue(FU.installed_update(args, home)["ok"])
-        self.assertEqual(
-            calls,
-            [
-                ["device", "list"],
-                ["--device", "a-2", "down", "--session", "s-2", "--only-unclaimed"],
-                ["installer"],
-            ],
+
+    def kit(self, d: Path, tag: str) -> Path:
+        (d / "stack").mkdir(parents=True)
+        (d / "stack/KIT-FILES.json").write_text(
+            json.dumps({"release": "canon " + tag, "content_sha256": tag * 64})
         )
+        (d / "install").mkdir()
+        return d
+
+    def answer(self, rc: int, said: str = "") -> Path:
+        """the active kit's installer: logs its arguments, and answers --devices-check with RC and SAID on stderr"""
+        log = self.top / "check.log"
+        (self.active / "install/install.sh").write_text(
+            f'printf "%s\\n" "$*" >> {log}\n'
+            f'case " $* " in *" --devices-check "*) printf "%s\\n" "noise" {json.dumps(said)} >&2; exit {rc} ;; esac\n'
+        )
+        return log
+
+    def guardless_target(self) -> str:
+        """a sealed kit whose installer keeps the previous kit and has no devices-up guard (4.38.37 and older)"""
+        src = Path(scratch_dir(self.addCleanup)) / "kit"
+        for rel in (
+            "bin/frostline",
+            "stack/tools/frostline.py",
+            "stack/tools/frostline_derive.py",
+        ):
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            (src / rel).write_text("#\n")
+        (src / "stack/KIT-FILES.json").write_text(
+            json.dumps({"version": "4.12.0", "content_sha256": "c" * 64})
+        )
+        (src / "stack/core.json").write_text(json.dumps({"version": "4.12.0"}))
+        (src / "install").mkdir()
+        (src / "install/install.sh").write_text(
+            '#!/bin/bash\ncase "$1" in --keep-prev) KEEP_PREV=1 ;; esac\n'
+        )
+        dest = self.top / "target.tar"
+        with tarfile.open(dest, "w") as t:
+            for p in sorted(src.rglob("*")):
+                t.add(str(p), arcname="./" + str(p.relative_to(src)), recursive=False)
+        return str(dest)
+
+    def update(self, **kw: object) -> dict[str, object]:
+        base: dict[str, object] = dict(
+            list=False,
+            rollback=False,
+            src=None,
+            sha256=None,
+            no_warm=False,
+            lab_validation=False,
+        )
+        base.update(kw)
+        return FU.installed_update(FU.argparse.Namespace(**base), self.home)
+
+    def test_an_update_to_a_guardless_kit_refuses_while_a_device_is_up(self) -> None:
+        self.answer(3, self.UP)
+        with self.assertRaises(FU.UpdateError) as e:
+            self.update(src=self.guardless_target())
+        self.assertEqual(self.handed, [])  # the target's installer never ran
+        self.assertEqual(
+            str(e.exception),
+            self.UP.replace(
+                "then this installer again (the core was not touched)",
+                "then frostline update again (nothing was changed)",
+            ),
+        )
+
+    def test_a_rollback_refuses_while_a_device_is_up(self) -> None:
+        self.answer(3, self.UP)
+        with self.assertRaises(FU.UpdateError) as e:
+            self.update(rollback=True)
+        self.assertEqual(self.handed, [])
+        self.assertIn("as each of me, m2 run frostline down --all", str(e.exception))
+        self.assertIn("then frostline update --rollback again", str(e.exception))
+        self.assertEqual(
+            e.exception.next,
+            "frostline down --all, as each account named; then frostline update --rollback",
+        )
+
+    def test_the_active_kit_checks_first_then_hands_off(self) -> None:
+        log = self.answer(0)
+        self.assertTrue(self.update(rollback=True)["ok"])
+        self.assertEqual(
+            log.read_text().splitlines()[0],
+            f"--devices-check --prefix {self.home} --user me",
+        )
+        self.assertEqual(len(self.handed), 1)
+        self.update(src=self.guardless_target())
+        self.assertEqual(
+            log.read_text().splitlines()[-1],
+            f"--devices-check --prefix {self.home} --user me",
+        )
+        self.assertEqual(len(self.handed), 2)
+        self.assertTrue(self.handed[1][1].endswith("/install.sh"))
+        self.assertNotEqual(self.handed[1][1], str(self.active / "install/install.sh"))
+
+    def test_a_check_that_cannot_run_refuses(self) -> None:
+        """fail closed: no answer from the active kit's check (sudo refused, an installer error) hands nothing off"""
+        self.answer(1, "sudo: a password is required")
+        with self.assertRaises(FU.UpdateError) as e:
+            self.update(src=self.guardless_target())
+        self.assertEqual(self.handed, [])
+        self.assertIn("could not check that every device is down", str(e.exception))
+        self.assertIn("sudo: a password is required", str(e.exception))

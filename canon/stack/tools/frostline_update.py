@@ -896,6 +896,25 @@ def _account():
     return subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
 
 
+def refuse_devices_up(home, interactive, again):
+    """root 12-14: an update hands off to the TARGET kit's installer and a rollback lands on an older kit's: one with no devices-up
+    guard, or one that reads only the caller's devices, replaced the kit under a parked device and left the core dead
+    (dead-resources-pinned; MEASURED lab 9, 4.38.38). The ACTIVE kit's installer checks first, as root, for every account in the
+    team registry (`--devices-check`: free standbys ended, exit 3 with the devices still up named); nothing is handed off otherwise."""
+    inst = os.path.join(os.path.realpath(home), 'install/install.sh')
+    command = [SUDO] + ([] if interactive else ['-n']) + ['bash', inst, '--devices-check', '--prefix', str(home), '--user', _account()]
+    p = subprocess.run(command, capture_output=True, text=True, stdin=None if interactive else subprocess.DEVNULL)
+    said = [line.strip() for line in (p.stderr or '').splitlines() if line.strip()]
+    if p.returncode == 0:
+        return
+    if p.returncode == 3 and said:
+        raise UpdateError(said[-1].replace('then this installer again (the core was not touched)',
+                                           f'then {again} again (nothing was changed)'),
+                          next=f'frostline down --all, as each account named; then {again}')
+    why = said[-1] if said else f'exit {p.returncode}'
+    raise UpdateError(f'the active kit could not check that every device is down, so nothing was changed ({why})')
+
+
 def installed_update(a, home):
     t0 = time.time()
     interactive = sys.stdin.isatty()
@@ -923,7 +942,7 @@ def installed_update(a, home):
             argv.append('--no-prewarm')
         if getattr(a, 'lab_validation', False):
             argv.append('--lab-validation')
-        stop_free_standbys()
+        refuse_devices_up(home, interactive, 'frostline update --rollback')
         if _root(argv, interactive):
             if _kit_label(home) == to:
                 raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor')
@@ -958,7 +977,7 @@ def installed_update(a, home):
             # update, lsd_system_store source=seed every time; the same apps 8.5-9 s on 4.33 with source=cache).
             argv.append('--no-prewarm')
         t1 = time.time()
-        stop_free_standbys()
+        refuse_devices_up(home, interactive, 'frostline update')
         rc = _root(argv, interactive)
         if rc:
             raise UpdateError(installer_failed_message(home, prev, frm, prev_before))

@@ -16,6 +16,11 @@ if your sudo does.
 ## What it does (installed box)
 
 1. Refuses on a bad `--sha256` or a tarball that is not a sealed Frostline kit (nothing is installed).
+   It also refuses, before any other kit's installer runs, while a device is up on this box: yours or, on a team box, any
+   member's, an idle (parked) one included. The active kit checks that, as root, for every account in the team registry;
+   free warm-pool standbys are ended first. The refusal names each device and account and the command that stops them:
+   run it as each account named, then update (or `--rollback`) again. An older target kit's installer may have no such check, so this one
+   comes first.
 2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The installer stops
    the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
    migration to versioned installs. Setup reuses the sealed iOS runtime from the shared store and keeps each account's apps and app data in `~/.local/state/frostline`.

@@ -440,10 +440,16 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         left: str = "",
         then: list[list[dict[str, object]]] | None = None,
         docs: list[dict[str, object]] | None = None,
+        team: dict[str, list[dict[str, object]] | str] | None = None,
+        units_up: bool = False,
+        registry: str | None = None,
     ) -> tuple[int, list[str], str]:
         """run the installer's call site of stop_free_standbys and the hold after it, with the account's front replaced: the
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
-        empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr)"""
+        empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
+        team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
+        "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
+        has no account on the box."""
 
         def code(name: str) -> str:
             start = pos(f"{name}='") + len(f"{name}='")
@@ -461,6 +467,19 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             for i, a in enumerate(answers):
                 Path(d, f"list{i}").write_text(a)
             Path(d, f"list{len(answers)}").write_text(left)
+            registry_file = Path(d, "team.json")
+            if team is not None:
+                registry_file.write_text(json.dumps({"members": ["me", *team]}))
+                for member, member_rows in team.items():
+                    Path(d, member).mkdir()
+                    Path(d, member, "list0").write_text(
+                        member_rows
+                        if isinstance(member_rows, str)
+                        else json.dumps({"devices": member_rows})
+                    )
+                    Path(d, member, "list1").write_text("")
+            if registry is not None:
+                registry_file.write_text(registry)
             if docs is not None:
                 (state / "control-socket").mkdir(parents=True)
                 db = sqlite3.connect(state / "control-socket/tap-state.sqlite")
@@ -475,14 +494,24 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 db.commit()
                 db.close()
             script = (
-                'as_user() { shift; while [ "${1#*=}" != "$1" ]; do shift; done\n'
+                'as_user() { a=$1; shift; while [ "${1#*=}" != "$1" ]; do shift; done\n'
+                '  if [ "$1" = timeout ] && [ "$3" = python3 ]; then shift 2; fi\n'
                 '  if [ "$1" = python3 ]; then "$@"; return; fi\n'
-                '  shift 2; echo "$*" >> "$CALLS"\n'
-                '  case "$*" in *"device list"*) n=$(cat "$DIR/n" 2>/dev/null || echo 0)\n'
-                '    if [ -e "$DIR/list$n" ]; then echo $((n + 1)) > "$DIR/n"; else n=$((n - 1)); fi; cat "$DIR/list$n" ;; esac; }\n'
+                '  L=$DIR; p=; [ "$a" = me ] || { L=$DIR/$a; p="$a: "; }\n'
+                '  shift 2; echo "$p$*" >> "$CALLS"\n'
+                '  case "$*" in *"device list"*) n=$(cat "$L/n" 2>/dev/null || echo 0)\n'
+                '    if [ -e "$L/list$n" ]; then echo $((n + 1)) > "$L/n"; else n=$((n - 1)); fi; cat "$L/list$n" ;; esac; }\n'
+                'id() { [ "$3" != gone ] && echo 2000; }\n'
+                + (
+                    "member_units_up() { true; }\n"
+                    if units_up
+                    else "member_units_up() { false; }\n"
+                )
+                + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
                 "STANDBY_SETTLE_S=0\n"
+                + shell_function("guard_accounts")
                 + shell_function("device_rows")
                 + shell_function("stop_free_standbys")
                 + site[0]
@@ -496,6 +525,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                     "PATH": os.environ["PATH"],
                     "FREE_STANDBYS_PY": code("FREE_STANDBYS_PY"),
                     "STANDBY_DOCS_PY": code("STANDBY_DOCS_PY"),
+                    "TEAM_MEMBERS_PY": code("TEAM_MEMBERS_PY"),
+                    "TEAM_JSON": str(registry_file),
                     "CALLS": str(calls),
                     "DIR": d,
                     "PREFIX": d,
@@ -628,7 +659,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
     def test_the_refusal_exits_3_and_prints_the_down_line(self) -> None:
         """the devices-up refusal leaves the installer with its own exit code (3, a failed install is 1) and the exact next step"""
         self.assertIn(
-            'DOIT_RC=3 DOIT_NEXT="as $RUN_ACCOUNT, frostline down --all, then this installer again (the core was not touched)" doit',
+            'DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit',
             INSTALL,
         )
         script = (
@@ -662,6 +693,100 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             "7 devices are up (device/session d-0/s-0, d-1/s-1, d-2/s-2, d-3/s-3 and 3 more)",
             err,
         )
+
+    def test_a_members_device_refuses_too(self) -> None:
+        """root 12-14 (team lab, 4.38.38): an admin's update replaced the kit under a member's parked devices; the guard read
+        only the admin's. Every account in the team registry is read, as itself; a member's free standby is ended as that
+        member, a member's device up refuses, named with its account"""
+        rc, calls, err = self.stop(
+            [],
+            team={
+                "m1": [{"device": "c-1", "state": "standby", "session": "s-1"}],
+                "m2": [{"device": "b-1", "state": "ready", "session": "s-9"}],
+                "gone": [{"device": "x-1", "state": "ready", "session": "s-0"}],
+            },
+        )
+        self.assertEqual(rc, 1)
+        self.assertNotIn("HOLD", calls)
+        lst = f"{self.FRONT} device list"
+        self.assertEqual(
+            calls,
+            [
+                lst,
+                f"m1: {lst}",
+                "m1: " + self.down("c-1", "s-1"),
+                f"m1: {lst}",
+                f"m1: {lst}",  # after a down, read once more
+                f"m2: {lst}",
+            ],
+        )
+        self.assertIn(
+            "1 device is up (device/session m2:b-1/s-9): as m2 run frostline down --all, then this installer again",
+            err,
+        )
+
+    def test_every_account_with_a_device_up_is_named(self) -> None:
+        rc, _, err = self.stop(
+            [{"device": "a-3", "state": "ready", "session": "s-3"}],
+            team={"m2": [{"device": "b-1", "state": "ready", "session": "s-9"}]},
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "2 devices are up (device/session a-3/s-3, m2:b-1/s-9): as each of me, m2 run frostline down --all",
+            err,
+        )
+
+    def test_a_members_answer_that_cannot_be_read_refuses(self) -> None:
+        """root 12-14: a member's answer is its own processes' output; root reads it bounded and strictly, and an answer that
+        cannot be read (not JSON, not a list, nested until the parser gives up) counts as a device that may be up"""
+        for answer in ("not json", json.dumps({"devices": {"a": 1}}), "[" * 100000):
+            rc, calls, err = self.stop([], team={"m2": answer})
+            self.assertEqual(rc, 1, answer[:20])
+            self.assertNotIn("HOLD", calls)
+            self.assertIn(
+                "1 device is up (device/session m2:?/?): as m2 run frostline down --all",
+                err,
+            )
+
+    def test_a_member_whose_list_does_not_answer_is_judged_by_its_units(self) -> None:
+        """no answer at all (a core down, a list that timed out): the kernel's view decides, a populated device unit or
+        helper scope of the member's (read as root) refusing"""
+        rc, _, err = self.stop([], team={"m2": ""}, units_up=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("m2:?/?", err)
+        rc, calls, err = self.stop([], team={"m2": ""})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(calls[-1], "HOLD")
+
+    def test_the_installing_accounts_unreadable_answer_is_as_before(self) -> None:
+        """the installing account's own list is read as before (no core answering: nothing to end); only members are strict"""
+        rc, calls, err = self.stop([], left="not json", then=[])
+        self.assertEqual(rc, 0, err)
+
+    def test_a_team_with_nothing_up_goes_on(self) -> None:
+        rc, calls, err = self.stop([], team={"m1": [], "m2": []})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(calls[-1], "HOLD")
+
+    def test_an_unreadable_registry_refuses(self) -> None:
+        for text in ("{", json.dumps({"members": ["me", "m 2;x"]})):
+            rc, calls, err = self.stop([], registry=text)
+            self.assertEqual(rc, 1, text)
+            self.assertNotIn("HOLD", calls)
+            self.assertIn("the members' devices could not be counted", err)
+
+    def test_the_devices_check_runs_before_anything_is_changed(self) -> None:
+        """`frostline update` runs the active kit's installer with --devices-check (as root) before it hands off: that mode is
+        the guard alone, dispatched before the uninstall and every step that writes"""
+        check = pos('if [ "$MODE" = devices ]; then')
+        self.assertLess(pos("stop_free_standbys() {"), check)
+        self.assertLess(check, pos('if [ "$MODE" = uninstall ]; then'))
+        body = INSTALL[check : INSTALL.index("\nfi\n", check)]
+        self.assertIn("stop_free_standbys || exit 3", body)
+        rows = shell_function("device_rows")
+        self.assertIn("head -c 1048576", rows)  # a member's answer is read bounded
+        self.assertIn("timeout 60", rows)
+        self.assertIn("RUN_ACCOUNT=$ACCOUNT", body)
 
     def test_no_core_answering_ends_nothing(self) -> None:
         rc, calls, _ = self.stop([])
