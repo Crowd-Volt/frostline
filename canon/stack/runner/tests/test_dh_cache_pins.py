@@ -630,6 +630,17 @@ class RealTable(unittest.TestCase):
             for w in words:   # secure-display: the table also pins the one word between the source's four
                 self.assertIn('0x%s' % w.lower(), text, (s['id'], w))
 
+    def test_every_island_user_places_its_island_through_dh_island(self):
+        # A hook that declares a cache island but places its own page near the image (mmap with an address hint) cannot
+        # reach a cached image: the branch range is the cache. sw_raster_pool.h did, so its pool was refused on the shared
+        # cache ("no island in range") and every draw_polygon took the emulated dispatch_apply.
+        users = {u.split()[0] for i in self.t['islands'] for u in i['users']}
+        self.assertIn('sw_raster_pool.h', users)
+        for name in users:
+            text = self.source('arm-genuine-ca/' + name)
+            self.assertIn('dh_island(', text, name)
+            self.assertNotRegex(text, r'mmap\(\s*\(void\s*\*\)\s*hint', name)
+
     def test_sw_fill_bytes_are_the_sources_bytes(self):
         text = self.source('arm-genuine-ca/sw_fill18.h')
         for s in self.t['sites']:

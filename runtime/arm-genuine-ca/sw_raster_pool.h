@@ -306,19 +306,15 @@ static int cvsw_install(const void *qcBase){
     cvsw.futex=dlsym(RTLD_DEFAULT,"__linux_futex_reterr");
     if(m==2 && cvsw_config(cpus,cvsw.futex!=NULL)){cvsw.mode=0;return EAGAIN;}
     if(m==1){cvsw.mode=1;cvsw.helpers=0;}
-    /* RX island within branch range of QuartzCore: ldr x16,#8; br x16; .quad cvsw_apply */
-    void *island=MAP_FAILED;size_t page=getpagesize();
-    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
-        uintptr_t hint=((uintptr_t)qcBase+0x400000u*i+0x3ff0000u)&~(uintptr_t)(page-1);
-        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-        if(c==MAP_FAILED)continue;
-        intptr_t d=(intptr_t)c-(intptr_t)site;
-        if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
-    }
-    if(island==MAP_FAILED){cvsw.mode=0;fprintf(stderr,"frostline-sw-raster refused: no island in range\n");return ENOMEM;}
+    /* RX island within branch range of QuartzCore: ldr x16,#8; br x16; .quad cvsw_apply. dh_island: QuartzCore in the shared
+     * cache gets the island in its proven reservation (DH_CACHE_ISLAND "sw-raster" above); an uncached QuartzCore keeps the
+     * former placement (the same page hints, 16 tries). The plain mmap placement that was here
+     * cannot land within +-128 MiB of a cached image, so on the shared cache the pool was refused ("no island in range") and
+     * every draw_polygon went through the emulated dispatch_apply. */
+    size_t page=getpagesize();
     uint32_t code[4]={0x58000050u,0xd61f0200u,0,0};void *fn=(void *)cvsw_apply;memcpy(code+2,&fn,8);
-    memcpy(island,code,16);sys_icache_invalidate(island,16);
-    if(mprotect(island,page,PROT_READ|PROT_EXEC)){cvsw.mode=0;return errno;}
+    char why[120];void *island=dh_island(qcBase,(uintptr_t)site,(uintptr_t)site,0x3ff0000u,16,code,16,why,sizeof(why));
+    if(!island){cvsw.mode=0;fprintf(stderr,"frostline-sw-raster refused: %s\n",why);return ENOMEM;}
     intptr_t delta=(intptr_t)island-(intptr_t)site;
     uintptr_t sp=(uintptr_t)site&~((uintptr_t)page-1);
     if(mprotect((void *)sp,page,PROT_READ|PROT_WRITE|PROT_EXEC)){cvsw.mode=0;return errno;}
