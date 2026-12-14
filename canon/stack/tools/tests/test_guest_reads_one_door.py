@@ -15,7 +15,7 @@ import functools
 import importlib.util
 import re
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
@@ -1100,6 +1100,195 @@ def grants(source: str) -> list[str]:
     return out
 
 
+# run.py's main makes the prefix p fresh and empty, then fills it by path (mkdir, copytree, symlink, chmod) before it hands
+# off to _generations(), which starts the first darlingserver and so the guest's first code. After that the guest can
+# plant a link or a FIFO at any name in p, so a by-path write there would follow it: every one stays above the hand-off.
+HAND_OFF = "_generations"
+PREFIX_WRITE_METHODS = frozenset(
+    {
+        "mkdir",
+        "write_text",
+        "write_bytes",
+        "symlink_to",
+        "hardlink_to",
+        "touch",
+        "unlink",
+        "rename",
+        "replace",
+        "chmod",
+        "rmdir",
+    }
+)
+PREFIX_WRITE_CALLS = frozenset(
+    {
+        "shutil.copytree",
+        "shutil.copy",
+        "shutil.copy2",
+        "shutil.copyfile",
+        "shutil.move",
+        "shutil.rmtree",
+        "os.makedirs",
+        "os.mkdir",
+        "os.symlink",
+        "os.link",
+        "os.rename",
+        "os.replace",
+        "os.unlink",
+        "os.remove",
+        "os.chmod",
+        "os.rmdir",
+        "os.mknod",
+    }
+)
+# The prefix writes this pin is for, as (call, path): the launchd root's /Volumes, the app copy, the device time zone.
+PINNED_PREFIX_WRITES = (
+    ("mkdir", "Path(prefix) / 'Volumes'"),
+    ("mkdir", "Path(prefix) / 'Volumes/SystemRoot'"),
+    ("shutil.copytree", "app_copy"),
+    ("shutil.copytree", "_tz_dst"),
+    ("mkdir", "_tz_db"),
+    ("symlink_to", "_tz_link"),
+)
+
+
+def own_nodes(fn: ast.AST) -> list[ast.AST]:
+    """fn's nodes, not those of the functions, lambdas and classes defined in it."""
+    out: list[ast.AST] = []
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        n = todo.pop()
+        if isinstance(
+            n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        ):
+            continue
+        out.append(n)
+        todo.extend(ast.iter_child_nodes(n))
+    return out
+
+
+def prefix_writes(source: str) -> tuple[list[int], list[tuple[int, str, str]]]:
+    """main's hand-off lines and its by-path writes below the prefix, as (line, call, path). A path is below the prefix
+    when it is the name prefix, or a /, .parent, Path() or os.path.join of one, or a local name assigned one."""
+    main = next(
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.FunctionDef) and n.name == "main"
+    )
+    nodes = own_nodes(main)
+    names = {"prefix"}
+
+    def below(e: ast.AST) -> bool:
+        if isinstance(e, ast.Name):
+            return e.id in names
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Div):
+            return below(e.left)
+        if isinstance(e, ast.Attribute) and e.attr == "parent":
+            return below(e.value)
+        if (
+            isinstance(e, ast.Call)
+            and e.args
+            and ast.unparse(e.func) in ("Path", "str", "os.path.join")
+        ):
+            return below(e.args[0])
+        return False
+
+    pairs: list[tuple[ast.expr, ast.expr]] = []
+    for n in nodes:
+        if isinstance(n, ast.Assign):
+            pairs += [(t, n.value) for t in n.targets]
+        elif isinstance(n, ast.For):
+            # for link, to in ((a / 'x', '...'), ...): each element binds the target
+            elts = (
+                n.iter.elts if isinstance(n.iter, (ast.Tuple, ast.List)) else [n.iter]
+            )
+            pairs += [(n.target, e) for e in elts]
+    grew = True
+    while grew:
+        grew = False
+        for t, v in pairs:
+            bound = (
+                list(zip(t.elts, v.elts, strict=False))
+                if isinstance(t, ast.Tuple) and isinstance(v, ast.Tuple)
+                else [(t, v)]
+            )
+            for a, b in bound:
+                if isinstance(a, ast.Name) and a.id not in names and below(b):
+                    names.add(a.id)
+                    grew = True
+    hand_off = sorted(
+        n.lineno
+        for n in nodes
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Name)
+        and n.func.id == HAND_OFF
+    )
+    writes = []
+    for n in nodes:
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        if (
+            isinstance(f, ast.Attribute)
+            and f.attr in PREFIX_WRITE_METHODS
+            and below(f.value)
+        ):
+            writes.append((n.lineno, f.attr, ast.unparse(f.value)))
+        elif ast.unparse(f) in PREFIX_WRITE_CALLS:
+            writes += [
+                (n.lineno, ast.unparse(f), ast.unparse(a)) for a in n.args if below(a)
+            ]
+    return hand_off, sorted(writes)
+
+
+def moved_past_hand_off(source: str, call: str, path: str) -> str:
+    """source with the statement of main that makes the pinned write (call, path) moved to just after the hand-off."""
+    tree = ast.parse(source)
+    main = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"
+    )
+
+    def makes(stmt: ast.AST, pred: Callable[[ast.Call], bool]) -> bool:
+        return any(isinstance(c, ast.Call) and pred(c) for c in ast.walk(stmt))
+
+    def is_write(c: ast.Call) -> bool:
+        f = c.func
+        if (
+            isinstance(f, ast.Attribute)
+            and f.attr == call
+            and ast.unparse(f.value) == path
+        ):
+            return True
+        return ast.unparse(f) == call and any(ast.unparse(a) == path for a in c.args)
+
+    def is_hand_off(c: ast.Call) -> bool:
+        return isinstance(c.func, ast.Name) and c.func.id == HAND_OFF
+
+    def innermost(pred: Callable[[ast.Call], bool]) -> tuple[list[ast.stmt], int]:
+        body, i = main.body, -1
+        while True:
+            hits = [k for k, s in enumerate(body) if makes(s, pred)]
+            if not hits:
+                return body, i
+            here = body[hits[0]]
+            inner = [
+                getattr(here, f)
+                for f in ("body", "orelse", "finalbody", "handlers")
+                if getattr(here, f, None)
+            ]
+            deeper = next((b for b in inner if any(makes(s, pred) for s in b)), None)
+            if deeper is None:
+                return body, hits[0]
+            body, i = deeper, -1
+
+    w_body, w_i = innermost(is_write)
+    stmt = w_body.pop(w_i)
+    if not w_body:
+        w_body.append(ast.Pass())
+    h_body, h_i = innermost(is_hand_off)
+    h_body.insert(h_i + 1, stmt)
+    return ast.unparse(tree)
+
+
 class GuestRootsOnePlace(unittest.TestCase):
     def test_run_py_grants_exactly_the_table_s_roots(self) -> None:
         table = load_policy().WRITE_ROOTS
@@ -1198,6 +1387,53 @@ class GuestReadsOneDoor(unittest.TestCase):
             *((k, why) for k, (_, why) in ALLOWED.items()),
         ]:
             self.assertRegex(why, r"^(host|checked|before): ", k)
+
+
+class PrefixFilledBeforeTheGuest(unittest.TestCase):
+    def test_main_writes_the_prefix_by_path_only_before_the_first_generation(
+        self,
+    ) -> None:
+        source = (REPO / RUNNER).read_text()
+        hand_off, writes = prefix_writes(source)
+        self.assertEqual(
+            len(hand_off), 1, f"main hands off to {HAND_OFF}() exactly once"
+        )
+        late = [w for w in writes if w[0] > hand_off[0]]
+        self.assertEqual(
+            late,
+            [],
+            f"main writes the prefix by path after {HAND_OFF}() (line {hand_off[0]}) has started the guest: move it above"
+            " the hand-off, or write through guest_write / guest_mkdir / guest_symlink",
+        )
+        found = {(call, path) for _, call, path in writes}
+        self.assertEqual(
+            [w for w in PINNED_PREFIX_WRITES if w not in found],
+            [],
+            "a pinned prefix write is no longer found",
+        )
+        # ALLOWED keeps main's guest-named file calls as "before:", which holds only above the hand-off
+        hits = [
+            h
+            for h in scan(RUNNER, source, load_policy().WRITE_ROOTS)
+            if h.key == f"{RUNNER}:main"
+        ]
+        self.assertTrue(hits)
+        self.assertEqual([(h.line, h.what) for h in hits if h.line > hand_off[0]], [])
+
+    def test_a_pinned_write_moved_past_the_hand_off_is_found(self) -> None:
+        source = (REPO / RUNNER).read_text()
+        for call, path in (
+            PINNED_PREFIX_WRITES[0],
+            PINNED_PREFIX_WRITES[2],
+            PINNED_PREFIX_WRITES[3],
+        ):
+            with self.subTest(call=call, path=path):
+                hand_off, writes = prefix_writes(
+                    moved_past_hand_off(source, call, path)
+                )
+                self.assertEqual(len(hand_off), 1)
+                late = {(c, p) for line, c, p in writes if line > hand_off[0]}
+                self.assertIn((call, path), late)
 
 
 if __name__ == "__main__":
