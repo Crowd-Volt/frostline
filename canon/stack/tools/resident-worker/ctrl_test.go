@@ -35,11 +35,7 @@ func newFixture(t *testing.T) *fixture {
 
 func newFixtureWait(t *testing.T, textWait float64) *fixture {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "flctl") // sun_path: keep it short
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := shortDir(t)
 	f := &fixture{textWait: textWait, state: filepath.Join(dir, "s"), frames: filepath.Join(dir, "frames"), key: `["test",null,1.5,1]`}
 	for _, d := range []string{f.state, f.frames} {
 		if err := os.Mkdir(d, 0o700); err != nil {

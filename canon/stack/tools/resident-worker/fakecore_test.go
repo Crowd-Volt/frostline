@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"testing"
 )
@@ -22,6 +23,19 @@ func (c *fakeCore) set(doc map[string]any) {
 	defer c.mu.Unlock()
 	c.doc = doc
 	c.rev++
+}
+
+// shortDir is a new folder for a test that binds a unix socket, short whatever TMPDIR is: the socket's path must fit
+// sun_path (107 bytes). t.TempDir does not under a check's rerun, whose TMPDIR is a device run folder
+// (/tmp/fpc-XXXXXXXX/x2005/fl-tests-XXXXXXXX/demoapp-launch/r/tests): "bind: invalid argument" (2026-12-14).
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "flsock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func startFakeCore(t *testing.T, sock string) *fakeCore {

@@ -8,8 +8,7 @@ import (
 
 // While the core is down the worker goes on with the record it read last; one it never read is unavailable, not absent.
 func TestSessionReadsHoldTheLastRecordWhileTheCoreIsDown(t *testing.T) {
-	dir := t.TempDir()
-	sock := filepath.Join(dir, "core.sock")
+	sock := filepath.Join(shortDir(t), "core.sock")
 	d := &ctrlDevice{coreSocket: sock, sessionKey: "d1"}
 	if _, err := d.readSession(); err == nil {
 		t.Fatal("a core that never answered read as a record")
@@ -46,7 +45,7 @@ func TestAStepThatCouldNotReachTheCoreIsAskedAgain(t *testing.T) {
 // box's old /run/frostline/core.sock, the worker went on with the record it held from the launch, and after a relaunch
 // every read of the screen answered "the device is switching generations" (one-person boxes up to 4.38.10).
 func TestASessionIsReadFromTheAccountsOwnCore(t *testing.T) {
-	run := t.TempDir()
+	run := shortDir(t)
 	if err := os.Mkdir(filepath.Join(run, "frostline"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,4 +57,26 @@ func TestASessionIsReadFromTheAccountsOwnCore(t *testing.T) {
 	if err != nil || got["generation"] != float64(2) {
 		t.Fatal("not the stored record:", got, err)
 	}
+}
+
+// A check's rerun runs the tests under a device run folder's TMPDIR (_scratch.run_folder_tmp), so a socket made below
+// t.TempDir passed sun_path's 107 bytes: "bind: invalid argument". The tests' sockets are bound below shortDir, whatever TMPDIR
+// is. The subtest starts under that TMPDIR (its own t.TempDir would be made there).
+func TestASocketBindsUnderTheRerunsTMPDIR(t *testing.T) {
+	rerun := filepath.Join(t.TempDir(), "fpc-ee6z0fdk", "x2005", "fl-tests-qappxdhu", "demoapp-launch", "r", "tests")
+	if err := os.MkdirAll(rerun, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", rerun)
+	t.Run("the account's own core socket", func(t *testing.T) {
+		run := shortDir(t)
+		if err := os.Mkdir(filepath.Join(run, "frostline"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(run, "frostline", "core.sock") // the longest socket path these tests make
+		if len(sock) >= 108 {
+			t.Fatalf("%d bytes, over sun_path: %s", len(sock), sock)
+		}
+		startFakeCore(t, sock)
+	})
 }
