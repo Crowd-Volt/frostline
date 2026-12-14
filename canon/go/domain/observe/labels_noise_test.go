@@ -136,3 +136,36 @@ func TestDefaultLookOnRecordedScreens(t *testing.T) {
 		}
 	}
 }
+
+// A share sheet's action row as the lab 5 resident reads it (.39, ParityLab): the cell is a button with only an identifier, its title
+// is a label inside it, its icon an image. The Mac's accessibility names the row by its title, so the default look does too; the
+// identifier stays in its own field (--id actionGroupCell still finds it) and the title is not listed a second time.
+func TestIdentifierOnlyButtonTakesItsTextAsName(t *testing.T) {
+	yes, no := true, false
+	nodes := []observe.Node{
+		{ID: 0, Parent: -1, Class: "UIActivityActionGroupCell", Identifier: "actionGroupCell", Button: true, Center: []float64{201, 704}, Frame: []float64{23, 680, 355, 48}, Hit: &yes},
+		{ID: 1, Parent: 0, Class: "_UIActivityActionCellTitleLabel", Label: "Save to Files", Identifier: "titleLabel", Center: []float64{180, 704}, Frame: []float64{38, 694, 283, 19}, Visible: &yes, Hit: &no},
+		{ID: 2, Parent: 0, Class: "UIImageView", Label: "folder", Identifier: "activityImageView", Center: []float64{353, 704}, Frame: []float64{338, 684, 30, 41}, Visible: &yes, Hit: &no},
+		{ID: 3, Parent: 0, Class: "UILabel", Label: "hidden badge", Visible: &no},
+		{ID: 4, Parent: -1, Class: "Button", Identifier: "user-icon", Button: true, Center: []float64{360, 88}, Frame: []float64{340, 70, 36, 36}, Hit: &yes},
+	}
+	got := observe.SummarizeLabels(nodes, observe.LabelOptions{Width: 402, Height: 874})
+	var row *observe.LabelRow
+	for i := range got.Labels {
+		if got.Labels[i].Identifier == "actionGroupCell" {
+			row = &got.Labels[i]
+		}
+	}
+	if row == nil || row.Label != "Save to Files" || row.Role != "button" {
+		t.Fatalf("the action row: %+v (all %+v)", row, got.Labels)
+	}
+	for _, r := range got.Labels {
+		if r.Label == "folder" || r.Label == "hidden badge" || r.Label == "actionGroupCell" || r.Label == "Save to Files" && r.Role != "button" {
+			t.Fatalf("listed %+v", r)
+		}
+	}
+	// a button with no text inside keeps its identifier as its name
+	if last := got.Labels[0]; last.Label != "user-icon" {
+		t.Fatalf("an id-only button with no text inside: %+v", got.Labels)
+	}
+}

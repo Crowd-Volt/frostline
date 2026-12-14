@@ -154,12 +154,16 @@ func SummarizeLabels(nodes []Node, opts LabelOptions) LabelSummary {
 	controls := make(map[labelKey]bool)
 	seen := make(map[labelKey]bool)
 	rows := make([]labelEntry, 0, len(nodes))
+	children := childIndex(nodes)
 	sampleLimit := labelSampleLimit
 	if opts.Limit != nil {
 		sampleLimit = max(0, *opts.Limit)
 	}
 	for i := range nodes {
 		node := orientLabelNode(&nodes[i], opts)
+		if node.Label == "" && node.Text == "" && node.Identifier != "" && kindRole(&node) == "button" {
+			node.Label = descendantText(nodes, children, node.ID, node.Identifier)
+		}
 		bar := inBar[node.Parent] || containsAny(node.Class, "NavigationBar", "TabBar", "Toolbar", "ToolBar", "AlertController")
 		inBar[node.ID] = bar
 		control := isBarControl(node.Class) || node.Button && (bar || node.Synthetic == "system-alert")
@@ -199,6 +203,41 @@ func SummarizeLabels(nodes []Node, opts LabelOptions) LabelSummary {
 		out.Examples = nil
 	}
 	return selectLabels(&out, rows, controls, opts.Limit)
+}
+
+// childIndex maps a node to its children, in tree order.
+func childIndex(nodes []Node) map[NodeID][]int {
+	children := make(map[NodeID][]int, len(nodes))
+	for i := range nodes {
+		children[nodes[i].Parent] = append(children[nodes[i].Parent], i)
+	}
+	return children
+}
+
+// descendantText names a button that has only an identifier the way the Mac's accessibility does: the visible texts inside it, in
+// tree order, joined by ", " (a share sheet's action row is "Save to Files", not its identifier actionGroupCell). Images and controls
+// inside it do not count. The identifier stays in the row's own field, so --id still finds it.
+func descendantText(nodes []Node, children map[NodeID][]int, id NodeID, identifier string) string {
+	var parts []string
+	var walk func(NodeID, int)
+	walk = func(parent NodeID, depth int) {
+		if depth > 32 {
+			return
+		}
+		for _, i := range children[parent] {
+			n := &nodes[i]
+			if n.ID == parent || n.Visible != nil && !*n.Visible {
+				continue
+			}
+			name := cmp.Or(n.Label, n.Text)
+			if name != "" && name != identifier && kindRole(n) == "text" && !strings.Contains(n.Class, "Image") {
+				parts = append(parts, name)
+			}
+			walk(n.ID, depth+1)
+		}
+	}
+	walk(id, 0)
+	return strings.Join(parts, ", ")
 }
 
 // orientLabelNode keeps source coordinates immutable while placing display
