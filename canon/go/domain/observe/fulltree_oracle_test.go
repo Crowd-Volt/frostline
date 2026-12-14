@@ -10,7 +10,7 @@ import (
 	"frostline/domain/observe"
 )
 
-// The fixtures are Python's get_tree (testdata/fulltree/record.py) run over three screens: the inputs it read and what it
+// The fixtures are Python's get_tree (testdata/fulltree/record.py) run over four screens: the inputs it read and what it
 // returned. Compose must give the same nodes in the fields callers read.
 
 //go:embed testdata/fulltree/screens.json
@@ -101,8 +101,8 @@ func TestComposeMatchesPythonGetTree(t *testing.T) {
 	if err := json.Unmarshal(screensJSON, &screens); err != nil {
 		t.Fatal(err)
 	}
-	if len(screens) != 3 {
-		t.Fatalf("want 3 recorded screens, have %d", len(screens))
+	if len(screens) != 4 {
+		t.Fatalf("want 4 recorded screens, have %d", len(screens))
 	}
 	for i := range screens {
 		screen := &screens[i]
@@ -163,9 +163,14 @@ func TestComposeMatchesPythonGetTree(t *testing.T) {
 					t.Errorf("placement %d: %+v, Python %v", p, got, want)
 				}
 			}
-			if want := screen.Expected.Occlusion; want != nil &&
-				(float64(report.Checked) != want["checked"] || float64(report.Occluded) != want["occluded"]) {
-				t.Errorf("occlusion checked %d occluded %d, Python %v", report.Checked, report.Occluded, want)
+			var occlusion map[string]any
+			if raw := report.OcclusionReply(1); raw != nil { // record.py's orientation is 1
+				if err := json.Unmarshal(raw, &occlusion); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(occlusion, screen.Expected.Occlusion) {
+				t.Errorf("hosted_occlusion %v, Python %v", occlusion, screen.Expected.Occlusion)
 			}
 		})
 	}

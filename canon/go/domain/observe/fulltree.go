@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -87,11 +88,13 @@ type Placement struct {
 // Report says what Compose did, for a caller that shows it (ui-tree) and for the tests.
 type Report struct {
 	// Placed is nil when no hosted window needed placing; Unmatched counts the windows the app did not host.
-	Placed          []Placement
-	Hosted          []HostedInfo
-	Unmatched       int
-	Checked         int
-	Occluded        int
+	Placed    []Placement
+	Hosted    []HostedInfo
+	Unmatched int
+	Checked   int
+	Occluded  int
+	// NotShown counts the keyboard nodes marked not visible because the app shows no remote view.
+	NotShown        int
 	PlaceFailed     bool
 	OcclusionFailed bool
 	OcclusionNoRead bool
@@ -99,6 +102,29 @@ type Report struct {
 	AlertAdded bool
 	// RemoteViews is how many remote views the app said it shows when the occlusion read ran.
 	RemoteViews float64
+}
+
+// OcclusionReply is the reply's hosted_occlusion as JSON, as Python's get_tree writes it, or nil when no occlusion read
+// was asked.
+func (r *Report) OcclusionReply(orientation uint8) json.RawMessage {
+	var reply map[string]any
+	switch {
+	case r.OcclusionFailed:
+		reply = map[string]any{"skipped": "no answer"}
+	case r.OcclusionNoRead && r.NotShown != 0:
+		reply = map[string]any{"skipped": "the app shows no remote view", "not_shown": r.NotShown}
+	case r.OcclusionNoRead:
+		reply = map[string]any{"skipped": "the app shows no remote view"}
+	case r.Checked != 0:
+		reply = map[string]any{"checked": r.Checked, "occluded": r.Occluded, "remote_views": PyFloat(r.RemoteViews), "orientation": orientation}
+	default:
+		return nil
+	}
+	raw, err := json.Marshal(reply)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // maxHitPoints is how many distinct centres one hit test carries.
@@ -203,7 +229,7 @@ func (r *Report) place(nodes []Node, parts *Parts) {
 // occlude marks each visible hosted node the app covers: a view service draws through a remote view in the app's own
 // hierarchy, and the app can put its own content above it. The app hit-tests each node's centre; where its topmost window
 // answers app content the node is not visible (occluded by "app"). An app that shows no remote view leaves the nodes as
-// they are.
+// they are (a sheet another process presents), except a keyboard's: see hideInputViews.
 func (r *Report) occlude(nodes []Node, parts *Parts) {
 	if parts.Hit == nil {
 		return
@@ -238,6 +264,7 @@ func (r *Report) occlude(nodes []Node, parts *Parts) {
 		return
 	case answer.RemoteViews == 0:
 		r.OcclusionNoRead = true
+		r.NotShown = hideInputViews(nodes)
 		return
 	}
 	r.RemoteViews = answer.RemoteViews
@@ -256,6 +283,34 @@ func (r *Report) occlude(nodes []Node, parts *Parts) {
 			r.Occluded++
 		}
 	}
+}
+
+// hideInputViews marks every node of a hosted window that holds a UIInputView not visible and returns how many: a custom
+// keyboard is drawn only through the app's remote keyboard view, so when the app shows none its window is not on screen
+// (#3029, MEASURED under load: the system keyboard showed while the extension's window was still screen-sized at (0,0),
+// so never placed, and its keys were listed visible at the top of the screen, where a tap typed nothing).
+func hideInputViews(nodes []Node) int {
+	type key struct {
+		pid    int32
+		window int
+	}
+	keyboards := map[key]bool{}
+	for i := range nodes {
+		if n := &nodes[i]; n.Synthetic == "hosted" && n.Class == "UIInputView" && n.WindowIndex != nil {
+			keyboards[key{n.PID, *n.WindowIndex}] = true
+		}
+	}
+	hidden := 0
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Synthetic != "hosted" || n.WindowIndex == nil || n.Visible == nil || !*n.Visible || !keyboards[key{n.PID, *n.WindowIndex}] {
+			continue
+		}
+		notShown := false
+		n.Visible = &notShown
+		hidden++
+	}
+	return hidden
 }
 
 // platter is where the alert's title sits when DisplayHost did not say.

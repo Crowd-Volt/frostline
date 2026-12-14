@@ -192,14 +192,8 @@ func addComposed(reply map[string]json.RawMessage, tree *validated.Tree, report 
 		case report.Unmatched != 0:
 			reply["hosted_placed"] = marshalOrNull(map[string]int{"unmatched": report.Unmatched})
 		}
-		switch {
-		case report.OcclusionFailed:
-			reply["hosted_occlusion"] = marshalOrNull(map[string]string{"skipped": "no answer"})
-		case report.OcclusionNoRead:
-			reply["hosted_occlusion"] = marshalOrNull(map[string]string{"skipped": "the app shows no remote view"})
-		case report.Checked != 0:
-			reply["hosted_occlusion"] = marshalOrNull(map[string]any{"checked": report.Checked, "occluded": report.Occluded,
-				"remote_views": observe.PyFloat(report.RemoteViews), "orientation": uint8(orientation)})
+		if occlusion := report.OcclusionReply(uint8(orientation)); occlusion != nil {
+			reply["hosted_occlusion"] = occlusion
 		}
 	}
 	if alert := tree.SystemAlert(); alert != nil && report.AlertAdded {
@@ -259,8 +253,11 @@ func nodeRecord(n *observe.Node, turned bool) json.RawMessage {
 		if n.HostedIndex != nil {
 			fields["hi"] = marshalOrNull(*n.HostedIndex)
 		}
+		if n.Visible != nil && !*n.Visible {
+			fields["vis"] = json.RawMessage("false")
+		}
 		if n.OccludedBy != "" {
-			fields["vis"], fields["occluded"] = json.RawMessage("false"), quoted(n.OccludedBy)
+			fields["occluded"] = quoted(n.OccludedBy)
 		}
 	}
 	return marshalOrNull(fields)

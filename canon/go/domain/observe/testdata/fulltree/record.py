@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Records the oracle for observe.Compose: Python's get_tree (canon/stack/tools/frostline_core.py) run over three screens, with the
+"""Records the oracle for observe.Compose: Python's get_tree (canon/stack/tools/frostline_core.py) run over four screens, with the
 reads it makes (the resident tree, each hosted process's tree, remotehosts, hitremote, the system-alert file) answered from the
 inputs written here. Writes screens.json: per screen the inputs and what get_tree returned.
 
-  FROSTLINE_HOME=<repo>/canon/stack FROSTLINE_STATE=<empty dir> python3 record.py > screens.json
+  TMPDIR=<empty dir> FROSTLINE_HOME=<repo>/canon/stack FROSTLINE_STATE=<the same dir> python3 record.py > screens.json
+
+(the system alert file must sit under the state root, or the guest file reader refuses it)
 
 The recorded replies have the shapes the in-app observer, FrostlineHostedTree.dylib and DisplayHost write (read from
 frostline_core.py and runtime/demoapp-launch/text_input.m). A recording from a device screen can replace any input."""
@@ -82,6 +84,35 @@ def alert_screen():
             'hosted': [], 'remotehosts': None, 'hit_rule': None, 'alert': alert}
 
 
+def keyboard_not_shown_screen():
+    """#3029: the app shows the system keyboard (no remote view) while a custom keyboard's window is still screen-sized at (0,0),
+    so never placed: its nodes are not visible. The sheet another process presents stays as it is."""
+    app = [node(0, -1, 0, 'UIWindow', f=[0, 0, 402, 874]),
+           node(1, 0, 1, 'UITextField', 'kb-field', f=[20, 120, 362, 44], field=True),
+           node(2, -1, 0, 'UIRemoteKeyboardWindow', f=[0, 0, 402, 874]),
+           node(3, 2, 1, 'UIKBKeyView', 'q', f=[3, 600, 36, 46], button=True)]
+    keyboard = [node(0, -1, 0, '_UIHostedWindow', f=[0, 0, 402, 874]),
+                node(1, 0, 1, 'UIInputView', f=[0, 0, 402, 874]),
+                node(2, 1, 2, 'UIButton', 'kb-h', f=[225.3, 58.7, 40.3, 46.3], button=True),
+                node(3, 1, 2, 'UIButton', 'kb-space', f=[103, 163.7, 96, 46.3], button=True),
+                node(4, -1, 0, '_UIHostedWindow', f=[0, 0, 402, 874]),
+                node(5, 4, 1, 'UIInputView', f=[0, 0, 402, 874]),
+                node(6, 5, 2, 'UIButton', 'kb-h', vis=False)]
+    for n in keyboard:
+        n['wi'] = 0 if n['i'] < 4 else 1
+    sheet = [node(0, -1, 0, 'UIWindow', f=[0, 0, 402, 874]),
+             node(1, 0, 1, 'UIButton', 'Done', f=[330, 62, 60, 34], button=True)]
+    for n in sheet:
+        n['wi'] = 0
+    return {'name': 'keyboard-not-shown', 'resident': {'status': 'ok', 'nodes': app, 'windows': [{'f': [0, 0, 402, 874], 'ctx': 0}]},
+            'hosted': [{'pid': 0, 'process': '/Applications/Host.app/PlugIns/Keyboard.appex/Keyboard',
+                        'reply': {'status': 'ok', 'nodes': keyboard,
+                                  'windows': [{'f': [0, 0, 402, 874], 'ctx': 5151}, {'f': [0, 0, 402, 874], 'ctx': 5152}], 'run_ms': 9}},
+                       {'pid': 0, 'process': '/System/Library/Frameworks/SafariServices.framework/SafariViewService',
+                        'reply': {'status': 'ok', 'nodes': sheet, 'windows': [{'f': [0, 0, 402, 874], 'ctx': 0}], 'run_ms': 7}}],
+            'remotehosts': {'status': 'ok', 'hosts': []}, 'hit_rule': 'no-remote-view', 'alert': None}
+
+
 def hit_answers(rule, pts):
     return [0 if rule == 'app-covers-below-y=650' and y > 650 else 1 for _, y in pts]
 
@@ -102,7 +133,7 @@ def record(screen):
             return copy.deepcopy(screen['remotehosts'])
         if verb == 'hitremote':
             pts = [tuple(float(v) for v in p.split(',')) for p in argument.split(';')]
-            reply = {'status': 'ok', 'answers': hit_answers(screen['hit_rule'], pts), 'remote_views': 1}
+            reply = {'status': 'ok', 'answers': hit_answers(screen['hit_rule'], pts), 'remote_views': 0 if screen['hit_rule'] == 'no-remote-view' else 1}
             seen['hitremote'] = {'argument': argument, 'reply': reply}
             return reply
         raise AssertionError('unexpected observer verb %r' % verb)
@@ -123,5 +154,5 @@ def record(screen):
 
 
 if __name__ == '__main__':
-    json.dump([record(s()) for s in (list_screen, sheet_screen, alert_screen)], sys.stdout, indent=1, sort_keys=True)
+    json.dump([record(s()) for s in (list_screen, sheet_screen, alert_screen, keyboard_not_shown_screen)], sys.stdout, indent=1, sort_keys=True)
     print()

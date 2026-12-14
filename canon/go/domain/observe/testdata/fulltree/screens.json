@@ -1822,5 +1822,648 @@
     }
    ]
   }
+ },
+ {
+  "alert": null,
+  "expected": {
+   "hosted": [
+    {
+     "nodes": 7,
+     "pid": 4000,
+     "process": "Keyboard",
+     "run_ms": 9
+    },
+    {
+     "nodes": 2,
+     "pid": 4001,
+     "process": "SafariViewService",
+     "run_ms": 7
+    }
+   ],
+   "hosted_occlusion": {
+    "not_shown": 6,
+    "skipped": "the app shows no remote view"
+   },
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      142.0
+     ],
+     "cls": "UITextField",
+     "d": 1,
+     "f": [
+      20,
+      120,
+      362,
+      44
+     ],
+     "field": true,
+     "i": 1,
+     "label": "kb-field",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIRemoteKeyboardWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 2,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      21.0,
+      623.0
+     ],
+     "cls": "UIKBKeyView",
+     "d": 1,
+     "f": [
+      3,
+      600,
+      36,
+      46
+     ],
+     "i": 3,
+     "label": "q",
+     "p": 2,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "_UIHostedWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "hi": 0,
+     "i": 4,
+     "p": -1,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIInputView",
+     "d": 1,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "hi": 1,
+     "i": 5,
+     "p": 4,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      245.45000000000002,
+      81.85
+     ],
+     "cls": "UIButton",
+     "d": 2,
+     "f": [
+      225.3,
+      58.7,
+      40.3,
+      46.3
+     ],
+     "hi": 2,
+     "i": 6,
+     "label": "kb-h",
+     "p": 5,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      151.0,
+      186.85
+     ],
+     "cls": "UIButton",
+     "d": 2,
+     "f": [
+      103,
+      163.7,
+      96,
+      46.3
+     ],
+     "hi": 3,
+     "i": 7,
+     "label": "kb-space",
+     "p": 5,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "_UIHostedWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "hi": 4,
+     "i": 8,
+     "p": -1,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 1
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIInputView",
+     "d": 1,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "hi": 5,
+     "i": 9,
+     "p": 8,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 1
+    },
+    {
+     "c": [
+      0.0,
+      0.0
+     ],
+     "cls": "UIButton",
+     "d": 2,
+     "f": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "hi": 6,
+     "i": 10,
+     "label": "kb-h",
+     "p": 9,
+     "pid": 4000,
+     "process": "Keyboard",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 1
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "hi": 0,
+     "i": 11,
+     "p": -1,
+     "pid": 4001,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": true,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      360.0,
+      79.0
+     ],
+     "cls": "UIButton",
+     "d": 1,
+     "f": [
+      330,
+      62,
+      60,
+      34
+     ],
+     "hi": 1,
+     "i": 12,
+     "label": "Done",
+     "p": 11,
+     "pid": 4001,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": true,
+     "wi": 0
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  },
+  "hit": {
+   "argument": "151,186.8;201,437;245.5,81.8;360,79",
+   "reply": {
+    "answers": [
+     1,
+     1,
+     1,
+     1
+    ],
+    "remote_views": 0,
+    "status": "ok"
+   }
+  },
+  "hit_rule": "no-remote-view",
+  "hosted": [
+   {
+    "pid": 4000,
+    "process": "/Applications/Host.app/PlugIns/Keyboard.appex/Keyboard",
+    "reply": {
+     "nodes": [
+      {
+       "c": [
+        201.0,
+        437.0
+       ],
+       "cls": "_UIHostedWindow",
+       "d": 0,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ],
+       "i": 0,
+       "p": -1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "c": [
+        201.0,
+        437.0
+       ],
+       "cls": "UIInputView",
+       "d": 1,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ],
+       "i": 1,
+       "p": 0,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        245.45000000000002,
+        81.85
+       ],
+       "cls": "UIButton",
+       "d": 2,
+       "f": [
+        225.3,
+        58.7,
+        40.3,
+        46.3
+       ],
+       "i": 2,
+       "label": "kb-h",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        151.0,
+        186.85
+       ],
+       "cls": "UIButton",
+       "d": 2,
+       "f": [
+        103,
+        163.7,
+        96,
+        46.3
+       ],
+       "i": 3,
+       "label": "kb-space",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "c": [
+        201.0,
+        437.0
+       ],
+       "cls": "_UIHostedWindow",
+       "d": 0,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ],
+       "i": 4,
+       "p": -1,
+       "vis": true,
+       "wi": 1
+      },
+      {
+       "c": [
+        201.0,
+        437.0
+       ],
+       "cls": "UIInputView",
+       "d": 1,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ],
+       "i": 5,
+       "p": 4,
+       "vis": true,
+       "wi": 1
+      },
+      {
+       "c": [
+        0.0,
+        0.0
+       ],
+       "cls": "UIButton",
+       "d": 2,
+       "f": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+       ],
+       "i": 6,
+       "label": "kb-h",
+       "p": 5,
+       "vis": false,
+       "wi": 1
+      }
+     ],
+     "run_ms": 9,
+     "status": "ok",
+     "windows": [
+      {
+       "ctx": 5151,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ]
+      },
+      {
+       "ctx": 5152,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "pid": 4001,
+    "process": "/System/Library/Frameworks/SafariServices.framework/SafariViewService",
+    "reply": {
+     "nodes": [
+      {
+       "c": [
+        201.0,
+        437.0
+       ],
+       "cls": "UIWindow",
+       "d": 0,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ],
+       "i": 0,
+       "p": -1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        360.0,
+        79.0
+       ],
+       "cls": "UIButton",
+       "d": 1,
+       "f": [
+        330,
+        62,
+        60,
+        34
+       ],
+       "i": 1,
+       "label": "Done",
+       "p": 0,
+       "vis": true,
+       "wi": 0
+      }
+     ],
+     "run_ms": 7,
+     "status": "ok",
+     "windows": [
+      {
+       "ctx": 0,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "name": "keyboard-not-shown",
+  "remotehosts": {
+   "hosts": [],
+   "status": "ok"
+  },
+  "resident": {
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      142.0
+     ],
+     "cls": "UITextField",
+     "d": 1,
+     "f": [
+      20,
+      120,
+      362,
+      44
+     ],
+     "field": true,
+     "i": 1,
+     "label": "kb-field",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIRemoteKeyboardWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 2,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      21.0,
+      623.0
+     ],
+     "cls": "UIKBKeyView",
+     "d": 1,
+     "f": [
+      3,
+      600,
+      36,
+      46
+     ],
+     "i": 3,
+     "label": "q",
+     "p": 2,
+     "vis": true
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  }
  }
 ]

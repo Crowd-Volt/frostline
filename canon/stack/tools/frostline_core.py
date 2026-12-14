@@ -8728,7 +8728,7 @@ def hosted_occlusion(s, r, *, deadline: float | None = None):
     browser; the browser's "Search" and "Create Document" were listed visible and topmost, so tap-label would tap the alert's backdrop).
     The app hit-tests each visible hosted node's centre (verb hitremote): where its topmost window answers app content, the node gets
     vis false and occluded 'app'. An app that shows no remote view (a sheet another process presents) leaves the nodes as they are,
-    and so does an app observer without the verb. FROSTLINE_HOSTED_OCCLUSION=0 = off."""
+    except a keyboard's: a UIInputView's window draws only through it (#3029), and so does an app observer without the verb. FROSTLINE_HOSTED_OCCLUSION=0 = off."""
     if os.environ.get('FROSTLINE_HOSTED_OCCLUSION', '1') == '0':
         return
     hn = [n for n in r.get('nodes', []) if n.get('synthetic') == 'hosted' and n.get('vis') and n.get('c')]
@@ -8748,6 +8748,11 @@ def hosted_occlusion(s, r, *, deadline: float | None = None):
         return
     if not a.get('remote_views'):
         r['hosted_occlusion'] = {'skipped': 'the app shows no remote view'}
+        kb = {(n.get('pid'), n.get('wi')) for n in r.get('nodes', []) if n.get('synthetic') == 'hosted' and n.get('cls') == 'UIInputView'}
+        if hidden := [n for n in r.get('nodes', []) if n.get('synthetic') == 'hosted' and n.get('vis') and (n.get('pid'), n.get('wi')) in kb]:
+            r['hosted_occlusion']['not_shown'] = len(hidden)
+            for n in hidden:
+                n['vis'] = False
         return
     ans = dict(zip(pts, a['answers']))
     hidden = 0
