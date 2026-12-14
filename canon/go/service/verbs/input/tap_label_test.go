@@ -262,3 +262,14 @@ func (d *anyRequest) Inject(_ context.Context, plan *model.InputPlan, id model.R
 }
 
 func (labelScreens) Backgrounded(context.Context) bool { return false }
+
+func TestTapLabelNeverPressesAControlWhoseNameOnlyContainsTheLabel(t *testing.T) {
+	b, _ := labelBox(t, []observe.Node{button(1, "SyncPlay", 361, 84), pt(2, "Home", "UILabel", 200, 84)})
+	got := b.run("a", "tap", "Play")
+	has(t, got, `"error":"not-found","message":"no visible node labelled 'Play'"`)
+	if len(b.sent) != 0 {
+		t.Fatalf("tapped %v", b.steps(0))
+	}
+	b2, _ := labelBox(t, []observe.Node{button(1, "SyncPlay", 361, 84), button(2, "Play button", 63, 148)})
+	has(t, b2.run("a", "tap", "Play"), `"tap":[63,148]`)
+}

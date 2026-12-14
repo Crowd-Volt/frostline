@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -34,6 +35,11 @@ func shown(n *Node) bool { return n.Visible != nil && *n.Visible }
 // MatchNodes returns the indexes of the visible nodes that carry label: its name, text or identifier folded equal to it, or
 // containing it with contains. "<secure field>" names the secure fields.
 func MatchNodes(nodes []Node, label string, contains bool) []int {
+	return matchNodes(nodes, label, func(name, want string) bool { return name == want || contains && strings.Contains(name, want) })
+}
+
+// matchNodes returns the indexes of the visible nodes whose folded name, text or identifier carries the folded label.
+func matchNodes(nodes []Node, label string, carries func(name, want string) bool) []int {
 	want := FoldLabel(label)
 	var hits []int
 	for i := range nodes {
@@ -51,8 +57,7 @@ func MatchNodes(nodes []Node, label string, contains bool) []int {
 			if name == "" {
 				continue
 			}
-			folded := FoldLabel(name)
-			if folded == want || contains && strings.Contains(folded, want) {
+			if carries(FoldLabel(name), want) {
 				hits = append(hits, i)
 				break
 			}
@@ -61,15 +66,39 @@ func MatchNodes(nodes []Node, label string, contains bool) []int {
 	return hits
 }
 
-// MatchWithSubstring is MatchNodes, then, when nothing matched and the label is long enough, the same as a substring (find and the
-// selectors that search a screen).
+// MatchWithSubstring is MatchNodes, then, when nothing matched and the label is long enough, the label as whole words inside a
+// longer name (find and the selectors that search a screen): "Play" finds "Play button" but never "SyncPlay" or "Display", which
+// only --contains reaches. A tap on "Play" before the item's Play button loaded used to press the header's SyncPlay.
 func MatchWithSubstring(nodes []Node, label string, contains bool) []int {
 	hits := MatchNodes(nodes, label, contains)
 	if len(hits) == 0 && !contains && utf8.RuneCountInString(FoldLabel(label)) >= SubstringMin {
-		hits = MatchNodes(nodes, label, true)
+		hits = matchNodes(nodes, label, containsWords)
 	}
 	return hits
 }
+
+// containsWords says want stands in name as whole words: no letter or digit runs on into it at either end.
+func containsWords(name, want string) bool {
+	first, size := utf8.DecodeRuneInString(want)
+	last, _ := utf8.DecodeLastRuneInString(want)
+	for from := 0; from <= len(name)-len(want); {
+		i := strings.Index(name[from:], want)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(want)
+		before, _ := utf8.DecodeLastRuneInString(name[:start])
+		after, _ := utf8.DecodeRuneInString(name[end:])
+		if (start == 0 || !wordRune(before) || !wordRune(first)) && (end == len(name) || !wordRune(after) || !wordRune(last)) {
+			return true
+		}
+		from = start + size
+	}
+	return false
+}
+
+// wordRune is a rune a word is made of: a letter or a digit.
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // VisibleNames is the names of the visible named nodes in tree order (Python's [x['label'] for x in compact(nodes)]), at most limit.
 func VisibleNames(nodes []Node, limit int) []string {

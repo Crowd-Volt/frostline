@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"frostline/domain/locator"
 	"frostline/domain/model"
@@ -151,11 +150,7 @@ func (e *expectation) feed(ctx context.Context) {
 func (e *expectation) unmet(ctx context.Context, nodes []observe.Node, deadline time.Time) []string {
 	var out []string
 	for _, v := range e.visible {
-		hits := observe.MatchNodes(nodes, v, e.contains)
-		if len(hits) == 0 && !e.contains && utf8.RuneCountInString(observe.FoldLabel(v)) >= observe.SubstringMin {
-			hits = observe.MatchNodes(nodes, v, true)
-		}
-		if len(hits) == 0 {
+		if len(observe.MatchWithSubstring(nodes, v, e.contains)) == 0 {
 			out = append(out, "visible "+observe.PyRepr(v))
 		}
 	}

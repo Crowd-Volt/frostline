@@ -30,3 +30,39 @@ func TestMatchLabelsVisibilityAndSecureNames(t *testing.T) {
 		t.Fatalf("secure placeholder: %+v", hits)
 	}
 }
+
+// A label with no exact match finds a longer name only as whole words: a tap on "Play" before the item's Play button loaded pressed
+// the header's "SyncPlay" (Streamyfin, 3 of 30 fresh logins). --contains still takes any substring.
+func TestALabelWithoutContainsFindsALongerNameOnlyAsWholeWords(t *testing.T) {
+	on := true
+	named := func(names ...string) []observe.Node {
+		out := make([]observe.Node, 0, len(names))
+		var id observe.NodeID
+		for _, name := range names {
+			id++
+			out = append(out, observe.Node{ID: id, Label: name, Visible: &on, Center: []float64{1, 2}})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		label string
+		names []string
+		want  []int
+	}{
+		{"Play", []string{"SyncPlay", "Display", "Playlist", "replay"}, nil},
+		{"Play", []string{"SyncPlay", "Play button"}, []int{1}},
+		{"Play", []string{"▶ Play", "Play, 1h 35m"}, []int{0, 1}},
+		{"Log in", []string{"Log in with email", "Login"}, []int{0}},
+		{"Play", []string{"SyncPlay", "Play"}, []int{1}},
+		{"- 1", []string{"Page - 12", "Page - 1"}, []int{1}},
+		{"Pla", []string{"Play"}, nil},
+	} {
+		got := observe.MatchWithSubstring(named(c.names...), c.label, false)
+		if len(got) != len(c.want) || len(got) != 0 && got[0] != c.want[0] || len(got) == 2 && got[1] != c.want[1] {
+			t.Errorf("%q in %q: matched %v, want %v", c.label, c.names, got, c.want)
+		}
+	}
+	if got := observe.MatchWithSubstring(named("SyncPlay"), "Play", true); len(got) != 1 {
+		t.Errorf("--contains: matched %v, want the substring", got)
+	}
+}
