@@ -100,7 +100,10 @@ class Friction2ClockAndTimers(unittest.TestCase):
             "  wait(predicate: () => unknown, options?: { timeout?: number; every?: number }): FrostlineWait;",
             types,
         )
-        self.assertIn("| { ms: number }): FrostlineWait;", types)
+        self.assertIn(
+            "| { ms: number } | { for: WaitFor; hold?: number; timeout?: number }): FrostlineWait;",
+            types,
+        )
         skill = (CANON / "docs/agent/SKILL.md").read_text()
         self.assertIn(
             "To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, "

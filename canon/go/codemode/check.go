@@ -43,8 +43,7 @@ type parameter struct {
 // workerAliases are the spellings the worker's prelude renames before a call (its alias() lines), so the check accepts
 // them: one signature each, merged with the method's own. fl.d.ts does not teach them.
 var workerAliases = map[string][]string{
-	"wait": {"label: { for: string; orAfter?: number; gone?: boolean; contains?: boolean; timeout?: number } | " +
-		"{ text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: { or_after?: number }"},
+	"wait": {"label: { text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: { or_after?: number }"},
 	"type": {"text: string, options?: { field?: string }", "options: { value: string; field?: string; into?: string }"},
 	"logs": {"options?: { since_last?: boolean }"},
 }

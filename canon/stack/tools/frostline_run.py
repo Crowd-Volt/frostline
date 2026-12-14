@@ -414,7 +414,7 @@ ARG_KEYS = {
     'tap': 'ref label text x y contains index wait scroll hold_ms settle',
     'type': 'into text submit clear via settle',
     'swipe': 'x1 y1 x2 y2 ms curve fingers hold_ms settle', 'key': 'name count hold_ms settle',
-    'wait': 'label gone contains still ms timeout or_after',
+    'wait': 'label gone contains still ms timeout or_after for hold',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image scale labels only zoom diff allLabels raw',
     'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
@@ -424,6 +424,22 @@ ARG_KEYS = {
 }
 GUEST_OPS = ('device', 'group', 'record', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock', 'each')
 BOOL_KEYS = {'settle', 'contains', 'clear', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
+
+WAIT_FOR_S, WAIT_FOR_SPARE_S = 300.0, 5.0   # wait --for's default timeout (wall s); room for the verb to answer its own timeout
+
+
+class WaitForError(ValueError):
+    """d.wait({for}) naming no condition: the script's FrostlineError, code unsupported, never a label wait (root 12-14)"""
+
+
+def wait_for_words(value: object) -> list[str]:
+    """d.wait({for}) as wait --for's words: a WaitCondition, or ["run-done", NAME] or ["file", PATH]"""
+    plain = [json.loads(name) for name in CODE.surface()['types']['WaitCondition']]
+    if (isinstance(value, str) and value in plain) or (isinstance(value, list) and len(value) == 2 and value[0] in ('run-done', 'file')
+                                                       and isinstance(value[1], str) and 0 < len(value[1]) <= 4096 and value[1].isprintable() and value[1][0] != '-'):
+        return [value] if isinstance(value, str) else list(value)
+    raise WaitForError(f'd.wait({{for}}) names no condition ({repr(value)[:80]}). for is one of {", ".join(map(json.dumps, plain))}, '
+                       '["run-done", NAME] or ["file", PATH] (not starting with -); a label is d.wait({label})')
 
 
 APPEARANCES = ('light', 'dark')
@@ -798,6 +814,11 @@ class Broker:
             return argv, name, 'action'
 
         if op == 'wait':
+            if 'for' in args:   # wait --for: a host condition; _wait_for set a timeout (wall s) that fits the run
+                hold = ['--hold', f"{_num(args['hold'], 'hold', 0, MAX_TIMEOUT_S):g}"] if args.get('hold') is not None else []
+                if hold and args['for'] != 'quiet':
+                    raise ValueError('hold goes with for: "quiet"')
+                return ['wait', '--for', *wait_for_words(args['for']), *hold, '--timeout', f"{_num(args['timeout'], 'timeout', 0, MAX_TIMEOUT_S):g}"], 'for', 'wait'
             if args.get('still'):
                 ms = _int(args['ms'], 'ms', 50, 60000) if args.get('ms') is not None else 1000
                 tmo = _num(args['timeout'], 'timeout', 0.5, 300) if args.get('timeout') is not None else 15
@@ -1474,6 +1495,20 @@ class Broker:
             append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
         return {'ok': True, 'waited_ms': ms}
 
+    def _wait_for(self, args: dict[str, Any], seq: int, started: float) -> dict[str, Any] | None:
+        """d.wait({for}): a for naming no condition is refused (code unsupported); timeout is wall seconds as in the CLI, by default its
+        300 s cut to what the run and one call have left, and a longer one is refused at once (code timeout): the script catches both."""
+        try:
+            wait_for_words(args['for'])
+        except WaitForError as error:
+            return self._reject('wait', seq, started, str(error), error='unsupported', terminal=False)
+        left = max(0.0, min(MAX_CALL_S, (self.deadline or math.inf) - time.monotonic()) - WAIT_FOR_SPARE_S)   # one inner call's wall budget
+        args.setdefault('timeout', math.floor(min(WAIT_FOR_S, left) * 10) / 10)
+        if isinstance(args['timeout'], (int, float)) and args['timeout'] > left:
+            return self._reject('wait', seq, started, f'd.wait({{for}}) with timeout {args["timeout"]:g} s would outlast the run\'s '
+                                f'{timeout_advice(self.timeout)} or a call\'s {MAX_CALL_S} s; at most {left:.0f} s', error='timeout', terminal=False)
+        return None
+
     def _typed_direct(self, spec: dict[str, Any], args: dict[str, Any]) -> tuple[str, dict[str, Any], int, dict[str, Any]] | None:
         """Adapt typed arguments to the existing bounded device handlers."""
         if spec.get('direct') == 'swipe':
@@ -1823,6 +1858,8 @@ class Broker:
                 args = args['options']
                 if typed_path == 'gesture' and isinstance(args, dict) and isinstance(args.get('plan'), str):
                     raise TypedArgsError(typed_path, 'refused plan: pass the object itself, not JSON.stringify(...); a staged file is planFile')
+                if typed_path == 'wait' and isinstance(args, dict) and 'for' in args and (refused := self._wait_for(args, seq, t0)):
+                    return refused
                 if (bad := CODE.mismatch(args, spec['args'])) is not None:
                     key, why = VERBS.shown_key(bad) if bad else 'options', spec.get('cli_only_flags', {}).get('--' + VERBS.flag_name(bad or '-'))
                     raise TypedArgsError(typed_path, f'refused {key}' + (f' (CLI only: {why})' if why else ''), [key])
@@ -1882,6 +1919,8 @@ class Broker:
                                 terminal=True, extra={'accepted': accepted} if accepted else None)
 
         max_seconds = args.get('timeout') if op == 'net_probe' else None
+        if op == 'wait' and 'for' in args:
+            max_seconds = float(args['timeout']) + WAIT_FOR_SPARE_S   # the verb answers its own timeout first
         if kind == 'look':
             if self.capture_images and (args.get('image') or args.get('zoom') is not None or args.get('diff')) and not self._image_room():
                 return self._reject(op, seq, t0, 'execute may attach at most three images', error='image-budget')

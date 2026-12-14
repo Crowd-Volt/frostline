@@ -92,7 +92,7 @@ d.record({target: "x", during: () => { d.tap("y"); }});
 d.net.probe("http://x", {timeout: 2}); d.state.list(); d.state.clear("a"); d.device.list(); d.device.list({all: true});
 d.device.openUrl("a://b", {wait: 3}); d.device.rotate("portrait"); d.test.flow("a.yaml"); d.artifacts.read("x", {range: {offset: 0}});
 d.frame.freeze(); d.frame.step({count: 1}); d.logs({source: "js"}); d.expect({visible: "a"});
-d.wait({for: "x", gone: true}); d.wait({text: "x"}); d.wait("x", {or_after: 2}); d.type("x", {field: "Email"});
+d.wait({text: "x", gone: true}); d.wait({for: "quiet", hold: 5}); d.wait({for: ["run-done", "r"]}); d.wait("x", {or_after: 2}); d.type("x", {field: "Email"});
 d.type({value: "x", field: "Email"}); d.logs({since_last: true});
 d.all().look(); d.all(["buyer"]).tap("x"); d.all([d, d.on("buyer")]).frame.step(); d.all({devices: ["buyer"]}).status();
 const group = d.all(); group.members[0].tap("y"); group.tap(1, 2); group.up("App"); group.wait({ms: 5}); group.type({value: "x", field: "Email"});

@@ -103,6 +103,7 @@ NEEDS = {
         ("wait", key): {"label": None, "still": True}
         for key in ("still", "ms", "orAfter", "whole", "region", "ignore")
     },
+    **{("wait", key): {"label": None, "for": "quiet"} for key in ("for", "hold")},
     "net probe": {"url": "https://example.test"},
     "device open-url": {"url": "https://example.test"},
     "test flow": {"file": "flow.yaml"},
@@ -140,6 +141,7 @@ BY_TYPE = {
     "Appearance": "dark",
     "TapTarget": "OK",
     "ForkEnds": "run",
+    "WaitFor": "quiet",
     "LocationAction": "route",
 }
 
@@ -240,7 +242,8 @@ MUST_STAY_CLI_ONLY = {
     "logs": "--all --run --service --launcher --cursor --since --head",
     "autopsy": "--run",
     "type": "--secret",
-    "wait": "--for",
+    # wait --for is d.wait({for}) by root's 12-14 ruling, under serve's pinned rule on the words: a pinned token waits for no run,
+    # and only an unpinned admin for a host file (test_codemode_wait_for)
     "state.clear": "--all",
     "test.xctest": "--cpus --slots --variant --same-path --same-path-rw",
     "test.flow": "--secrets --env --env-file --devices --config",

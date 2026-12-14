@@ -258,7 +258,7 @@ class GuestPrelude(unittest.TestCase):
     def test_short_forms_and_aliases(self) -> None:
         code, _, frames = self.run_guest(
             'd.tap("Save"); d.tap(120, 300); d.type("hi", {into: "Name", submit: true}); d.wait("Done", {timeout: 30});'
-            ' d.key("return"); d.type({text: "x", into: "Name", submit: false}); d.wait({for: "Done"});'
+            ' d.key("return"); d.type({text: "x", into: "Name", submit: false}); d.wait({text: "Done"});'
         )
         self.assertEqual(code, 0)
         self.assertEqual(

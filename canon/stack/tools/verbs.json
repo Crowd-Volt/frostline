@@ -293,6 +293,8 @@
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
     "ForkEnds": ["\"run\"", "\"session\""],
+    "WaitCondition": ["\"first-ui\"", "\"ready\"", "\"device-gone\"", "\"cache-ready\"", "\"background-idle\"", "\"quiet\""],
+    "WaitFor": ["WaitCondition", "string[]"],
     "Orientation": [
      "\"portrait\"",
      "\"upside-down\"",
@@ -332,7 +334,7 @@
     "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
-    "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }",
+    "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }",
     "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }",
     "interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }",
     "interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }",
@@ -4688,8 +4690,8 @@
    "agent": {
     "path": "wait",
     "fanout": true,
-    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched.",
-    "keywords": "sleep pause delay until appear disappear gone still stable settle poll",
+    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched. A host condition, as frostline wait --for: d.wait({for: \"quiet\", hold, timeout}) waits on the box, not the screen. for is \"first-ui\", \"ready\", \"device-gone\", \"cache-ready\", \"background-idle\" or \"quiet\", or [\"run-done\", NAME] (another run of yours) or [\"file\", PATH] (a host file); timeout is wall seconds, as in the CLI (default 300, cut to what the run and one 300 s call have left; a longer timeout is refused at once, code timeout), and hold (quiet only) is how many seconds in a row the box must stay quiet. A for that names no condition throws FrostlineError code unsupported with the conditions, never a label wait; a token pinned to a device cannot wait for a run, and only an unpinned admin for a host file.",
+    "keywords": "sleep pause delay until appear disappear gone still stable settle poll quiet idle ready host box condition",
     "args": [
      {"label": "string", "gone?": "boolean", "contains?": "boolean", "timeout?": "number", "new?": "boolean"},
      {
@@ -4701,7 +4703,8 @@
       "region?": "string[]",
       "ignore?": "string[]"
      },
-     {"ms": "number"}
+     {"ms": "number"},
+     {"for": "WaitFor", "hold?": "number", "timeout?": "number"}
     ],
     "reply": "FrostlineWait",
     "custom": "wait",
@@ -4721,11 +4724,9 @@
      "whole": "whole",
      "region": "region",
      "ignore": "ignore",
-     "timeout": "timeout"
-    },
-    "cli_only_flags": {
-     "--for": "waits on the box (another run, a host file, the box quiet); a script's own up, down and relaunch already wait for its device",
-     "--hold": "waits on the box (another run, a host file, the box quiet); a script's own up, down and relaunch already wait for its device"
+     "timeout": "timeout",
+     "for": "for",
+     "hold": "hold"
     }
    },
    "routes": {

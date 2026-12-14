@@ -114,7 +114,6 @@ function shaped(path, given) {
     const args = shortForm ? withLeading(path, leading, first, second) : options(path, first);
     if (path === "wait") {
         alias(path, args, "or_after", "orAfter");
-        alias(path, args, "for", "label");
         alias(path, args, "text", "label");
     }
     if (path === "type") {

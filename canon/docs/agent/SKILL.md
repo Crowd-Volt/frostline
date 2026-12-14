@@ -27,7 +27,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 
 To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar`, `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two carry more than their name:
 
-- `d.wait`: `d.wait("Home")`, `d.wait({label: "Spinner", gone: true, timeout: 20})`, `d.wait({still: true})`, `d.wait({ms: 500})` (app time; refused if it would outlast the run), `d.wait(() => cond, {timeout, every})` for a condition you compute (seconds; `.value` is the first truthy result, the timeout error's `last` the final one).
+- `d.wait`: `d.wait("Home")`, `d.wait({label: "Spinner", gone: true})`, `d.wait({still: true})`, `d.wait({ms: 500})` (app time; refused past the run's end), `d.wait(() => cond, {timeout, every})` for a condition you compute (`.value`: first truthy result; timeout error's `last`: final one), `d.wait({for: "quiet"})` (a box condition).
 - `key back` (`d.key("back")`) presses the nav bar's back button, else the edge swipe; `d.key("escape")` closes a sheet.
 Shell one-offs: `frostline help VERB`; box guides `frostline help TOPIC`, code-mode examples `frostline help first-hour`.
 
