@@ -25,7 +25,7 @@ For a React Native or Expo development build, run `frostline rn up MyApp --port 
 
 ## Rules
 
-- Piped output is one JSON object. Check `ok`; when an error has `next`, run it.
+- Piped output is one JSON object, `schema` (`frostline.<verb>/1`) first. Check `ok`; when an error has `next`, run it.
 - Never `sleep` and never loop around `look`, `status` or `pgrep`: `wait LABEL`, `tap LABEL --wait`,
   `wait --still`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|quiet [--hold S]|run-done NAME|file PATH`.
 - Do not read files under the state folder: `frostline run show`, `frostline logs --run last`, `frostline device list`, `frostline frame stats`.

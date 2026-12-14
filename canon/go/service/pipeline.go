@@ -51,6 +51,11 @@ func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut boo
 	out = s.settle(ctx, out, mut)
 	if verb.Impl == ImplGo {
 		s.answer(req, &out, said)
+		if said != nil && said.stamp != nil {
+			if err := said.stamp.Flush(); err != nil {
+				s.cfg.Log.Warn("answer not written", "verb", req.Verb, "call", req.ID, "why", err)
+			}
+		}
 		req.Stages.Add("handler", handled.Sub(began))
 		recording := time.Now()
 		if recorded = s.logCall(ctx, verb, req, &out, began); recorded != nil {
@@ -91,6 +96,7 @@ func (c *counted) Write(p []byte) (int, error) {
 // spoken is what a call wrote to its stdout and stderr, so the pipeline knows whether the caller has heard an answer.
 type spoken struct {
 	out, err *counted
+	stamp    *stamped // a --json answer's schema stamp; nil in human mode
 }
 
 // listen makes the call's streams counted ones, for a call whose caller reads its answer from them (the CLI's text reply). It
@@ -100,6 +106,10 @@ func (r *Request) listen() *spoken {
 		return nil
 	}
 	said := &spoken{out: &counted{w: r.Stdout}}
+	if r.Output == wire.OutputJSON { // each object line names its schema (replyschema.go)
+		said.stamp = newStamped(r.Stdout, string(r.Verb))
+		said.out.w = said.stamp
+	}
 	r.Stdout = said.out
 	if r.Stderr != nil {
 		said.err = &counted{w: r.Stderr}

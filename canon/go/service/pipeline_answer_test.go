@@ -23,7 +23,7 @@ func TestAFailureNobodyHeardIsAnsweredInTheCLIsWords(t *testing.T) {
 	server, req, stdout, stderr, said := answering(wire.ReplyText, wire.OutputJSON)
 	out := Reply{Code: 3, Err: &wire.Error{Code: wire.CodeStaleSession, Message: "session is stale"}}
 	server.answer(req, &out, said)
-	want := `{"cmd":"key","error":"stale-session","message":"session is stale","next":"frostline status   (the session changed), then repeat","ok":false}` + "\n"
+	want := `{"schema":"frostline.key/1","cmd":"key","error":"stale-session","message":"session is stale","next":"frostline status   (the session changed), then repeat","ok":false}` + "\n"
 	if stdout.String() != want || stderr.Len() != 0 || out.Code != 3 {
 		t.Fatalf("stdout %q, stderr %q, exit %d", stdout.String(), stderr.String(), out.Code)
 	}

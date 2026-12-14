@@ -522,6 +522,8 @@ def emit(obj, stream=None):
             if lines:
                 print('\n'.join(lines), flush=True)
         return
+    if isinstance(obj.get('cmd'), str) and 'schema' not in obj:   # a --json answer names its contract first (canon/go/service/replyschema.go)
+        obj = {'schema': 'frostline.%s/1' % obj['cmd'], **obj}
     text = json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
     print(text, file=stream or sys.stdout, flush=True)
 
