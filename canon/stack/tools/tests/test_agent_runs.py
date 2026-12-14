@@ -25,6 +25,19 @@ CASES = json.loads(
 )
 
 
+class FakeClock:
+    """the policy module's clock in a test: sleep advances it; nothing else reads it"""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += max(0.0, seconds)
+
+
 class Box:
     """the box's run folders and the call device's session record, and a `frostline` client answering run show and run list over
     them as the core does (frostline_core._run_arg and _list_runs: frostline_runs.resolve and list_runs)"""
@@ -256,23 +269,28 @@ class AScopedTokenKeepsItsDevicesRuns(unittest.TestCase):
     def test_a_lookup_slower_than_one_step_is_answered_at_the_next_step(
         self,
     ) -> None:
-        # a slow `run show` of either kind is padded to the next whole step, not answered as soon as it returns
+        # a slow `run show` of either kind is padded to the next whole step, not answered as soon as it returns; on a clock of
+        # the test's own, so a loaded machine cannot move the answer
+        clock = FakeClock()
+        self.enterContext(patch.object(AUTH, "time", clock))
         self.enterContext(patch.object(AUTH, "RUN_REFUSAL_STEP_S", 0.2))
         # setUp's stand-in
         resolve = cast("Callable[..., tuple[int, bytes, bytes]]", AUTH.run_cli)
+        lookup = [0.0]
 
         def slow(*a: object, **k: object) -> tuple[int, bytes, bytes]:
-            time.sleep(0.25)
+            clock.sleep(lookup[0])
             return resolve(*a, **k)
 
         self.enterContext(patch.object(AUTH, "run_cli", side_effect=slow))
-        for name in ("r-other", "r-gone2"):
-            t0 = time.monotonic()
-            reply = self.call("run.show", {"name": name})
-            took = time.monotonic() - t0
-            self.assertFalse(reply["ok"], reply)
-            self.assertGreaterEqual(took, 0.4, name)
-            self.assertLess(took, 0.6, name)
+        for spent, answered in ((0.05, 0.2), (0.25, 0.4), (0.45, 0.6), (0.4, 0.4)):
+            for name in ("r-other", "r-gone2"):
+                with self.subTest(spent=spent, name=name):
+                    lookup[0] = spent
+                    t0 = clock.monotonic()
+                    reply = self.call("run.show", {"name": name})
+                    self.assertFalse(reply["ok"], reply)
+                    self.assertAlmostEqual(clock.monotonic() - t0, answered, places=6)
 
     def test_its_run_list_is_its_devices_runs(self) -> None:
         listed = self.call("run.list", {})
