@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -333,7 +334,7 @@ class CoreService(unittest.TestCase):
             hold.index(f"install -o root -g root -m 0644 /dev/null {LOCK}"),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
-        stop = INSTALL[pos("hold_core() {") :].split("\n", 1)[0]
+        stop = shell_function("hold_core")
         self.assertLess(
             stop.index('sh -c "$CORE_HOLD_SH"'),
             stop.index("user_ctl stop frostline-core.socket frostline-core.service"),
@@ -383,8 +384,22 @@ class CoreService(unittest.TestCase):
         self.assertIn(
             f'doit "Release the Frostline core switch lock" rm -f {LOCK}', INSTALL
         )
-        # a refused switch (store crossing) is before the hold: it has no lock to give back (the third is uninstall's)
-        self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 3)
+        # a refused switch (store crossing) is before the hold: it has no lock to give back (the third is uninstall's). 12-14: the
+        # hold's own refusal (a process left in the stopped core's unit, before anything is switched) and install_user_units'
+        # refusal on one give it back too, with the core's socket started again
+        self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 5)
+        hold = shell_function("hold_core")
+        self.assertLess(
+            hold.index("core_jobs_settle && return 0"), hold.index(f"rm -f {LOCK}")
+        )
+        self.assertLess(
+            hold.index(f"rm -f {LOCK}"),
+            hold.index("user_ctl start frostline-core.socket"),
+        )
+        self.assertLess(
+            pos('doit "Hold the Frostline core for the switch"'),
+            pos('doit "Active kit: $PREFIX -> $KITS/$KIT_ID"'),
+        )
         uninstall = INSTALL[pos("uninstall_account() {") :]
         self.assertIn(f"rm -f {LOCK}", uninstall[: uninstall.index("\n}\n")])
 
@@ -425,6 +440,12 @@ class CoreService(unittest.TestCase):
 def shell_function(name: str) -> str:
     start = pos(f"{name}() {{")
     return INSTALL[start : INSTALL.index("\n}\n", start) + 3]
+
+
+def code_of(name: str) -> str:
+    """the text of one of the installer's NAME='...' program variables"""
+    start = pos(f"{name}='") + len(f"{name}='")
+    return INSTALL[start : INSTALL.index("'\n", start)]
 
 
 class FreeStandbysAndAPinnedCore(unittest.TestCase):
@@ -873,13 +894,221 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self,
     ) -> None:
         units = shell_function("install_user_units")
-        self.assertLess(
-            units.index("core_unit_left || return 1"),
-            units.index("rm -f /etc/frostline/core-switch.lock"),
+        left = units.index("core_unit_left || {")
+        self.assertLess(left, units.index("rm -f /etc/frostline/core-switch.lock\n"))
+        # 12-14: the refusal releases the lock and starts the core's socket again (the kit is in place, its units written)
+        self.assertIn(
+            "core_unit_left || { rm -f /etc/frostline/core-switch.lock; user_ctl start frostline-core.socket",
+            units,
         )
         self.assertIn(
             "user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }",
             units,
+        )
+
+
+class CoreJobsLeftAtTheHold(unittest.TestCase):
+    """12-14 (canary lab 9, 4.38.38): a warm start's bgcache down had the core start `_cache-kick --retention` in its own unit; the
+    switch stopped the core 0.7 s later, the job outlived it, the restart refused on it and the switch lock stayed: the core was
+    down until a reboot. The hold waits (bounded) for the unit to empty, ends the account's own `frostline.py _cache-kick` jobs
+    left in it by pidfd, and refuses anything else with the lock released and the old core's socket started again."""
+
+    def spawn(self, *argv: str) -> subprocess.Popen[bytes]:
+        p = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)", *argv],
+            stdin=subprocess.DEVNULL,
+        )
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        threading.Thread(
+            target=p.wait, daemon=True
+        ).start()  # reaped as soon as it ends: no zombie in /proc
+        return p
+
+    def hold(
+        self,
+        *procs: subprocess.Popen[bytes],
+        settle: int = 1,
+        uid: int | None = None,
+        held: bool = False,
+    ) -> tuple[int, str, str, bool]:
+        """run hold_core over a scratch cgroup tree holding PROCS -> (rc, user_ctl calls, stderr, lock left)"""
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d, "user.slice/app.slice/frostline-core.service")
+            unit.mkdir(parents=True)
+            (unit / "cgroup.procs").write_text("".join(f"{p.pid}\n" for p in procs))
+            lock = Path(d, "core-switch.lock")
+            if held:  # an earlier install that did not finish left it
+                lock.touch()
+            body = "".join(
+                shell_function(f)
+                for f in (
+                    "core_unit_pids",
+                    "core_jobs_settle",
+                    "core_unit_left",
+                    "hold_core",
+                )
+            )
+            script = (
+                'user_ctl() { echo "$*" >> "$DIR/ctl"; case "$*" in *SubState*) echo dead ;;'
+                " *ControlGroup*) echo /user.slice/app.slice/frostline-core.service ;; esac; }\n"
+                + body.replace("/sys/fs/cgroup", d).replace(
+                    "/etc/frostline/core-switch.lock", str(lock)
+                )
+                + "hold_core\n"
+            )
+            done = subprocess.run(
+                ["bash", "-uo", "pipefail", "-c", script],
+                env={
+                    "PATH": os.environ["PATH"],
+                    "DIR": d,
+                    "ACCOUNT": "me",
+                    "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
+                    "CORE_SETTLE_S": str(settle),
+                    "CORE_END_S": "5",
+                    "CORE_HOLD_SH": f"touch {lock}",
+                    "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
+                },
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            ctl = Path(d, "ctl").read_text() if Path(d, "ctl").exists() else ""
+            return done.returncode, ctl, done.stderr + done.stdout, lock.exists()
+
+    def test_the_cores_own_cache_job_left_in_its_unit_is_ended(self) -> None:
+        job = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py",
+            "_cache-kick",
+            "--retention",
+        )
+        rc, ctl, out, held = self.hold(job)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)  # the switch goes on, the core held
+        self.assertEqual(job.wait(timeout=10), -15)  # SIGTERM, by its pidfd
+        self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
+        self.assertNotIn("start frostline-core.socket", ctl)
+
+    def test_the_old_kits_page_prefetch_left_in_its_unit_is_ended(self) -> None:
+        """lab 8 12-14: a warm start's `readahead.py replay-order` outlived the prefetch stop and refused the restart"""
+        replay = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py",
+            "replay-order",
+            "/var/lib/frostline/protected/readahead",
+            "o1",
+            "v1",
+        )
+        rc, _, out, held = self.hold(replay)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(replay.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {replay.pid}", out)
+
+    def test_another_readahead_command_or_another_program_is_never_signalled(
+        self,
+    ) -> None:
+        trace = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py", "trace", "x"
+        )
+        other = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/other.py", "replay-order", "x"
+        )
+        rc, _, out, _ = self.hold(trace, other)
+        self.assertEqual(rc, 1)
+        self.assertIsNone(trace.poll())
+        self.assertIsNone(other.poll())
+        self.assertNotIn("ended the core job", out)
+
+    def test_a_job_that_ends_within_the_wait_is_not_signalled(self) -> None:
+        job = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import time; time.sleep(1)",
+                "/k/stack/tools/frostline.py",
+                "_cache-kick",
+                "--retention",
+            ]
+        )
+        threading.Thread(target=job.wait, daemon=True).start()
+        rc, _, out, held = self.hold(job, settle=20)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(job.wait(timeout=10), 0)
+        self.assertNotIn("ended the core job", out)
+
+    def test_anything_else_left_refuses_with_the_old_core_back(self) -> None:
+        other = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py", "_supervise", "s-1"
+        )
+        rc, ctl, out, held = self.hold(other)
+        self.assertEqual(rc, 1)
+        self.assertIsNone(other.poll())  # never signalled: not the core's own cache job
+        self.assertFalse(held)  # nothing was switched: the lock is released
+        self.assertIn("start frostline-core.socket", ctl)
+        self.assertIn(f"  {other.pid} ", out)
+        self.assertIn(
+            "nothing was switched: the core's switch lock is released and its socket started again",
+            out,
+        )
+
+    def test_a_cache_job_of_another_account_is_never_signalled(self) -> None:
+        """SEC-2971 F2: the account's own jobs only (every uid of the process is the account's)"""
+        job = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py",
+            "_cache-kick",
+            "--retention",
+        )
+        rc, ctl, out, held = self.hold(job, uid=os.getuid() + 1)
+        self.assertEqual(rc, 1)
+        self.assertIsNone(job.poll())
+        self.assertNotIn("ended the core job", out)
+        self.assertFalse(held)
+
+    def test_a_cache_kick_word_without_the_kits_program_is_never_signalled(
+        self,
+    ) -> None:
+        """SEC-2971 F2: `_cache-kick` must be an argument of the kit's own frostline.py"""
+        job = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/other.py", "_cache-kick", "--retention"
+        )
+        rc, _, out, _ = self.hold(job)
+        self.assertEqual(rc, 1)
+        self.assertIsNone(job.poll())
+        self.assertNotIn("ended the core job", out)
+
+    def test_a_lock_already_there_stays_on_a_refusal_and_no_core_comes_back(
+        self,
+    ) -> None:
+        """SEC-2971 F1: a lock an earlier install left (its kit may be half-switched) is kept on the hold's refusal, and the core's
+        socket is not started"""
+        other = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py", "_supervise", "s-1"
+        )
+        rc, ctl, out, held = self.hold(other, held=True)
+        self.assertEqual(rc, 1)
+        self.assertTrue(held)
+        self.assertNotIn("start frostline-core.socket", ctl)
+        self.assertIn(
+            "the core's switch lock was already there (an earlier install did not finish): it stays",
+            out,
+        )
+        self.assertIsNone(other.poll())
+
+    def test_a_lock_already_there_is_kept_when_the_hold_goes_on(self) -> None:
+        rc, _, out, held = self.hold(held=True)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+
+    def test_an_empty_unit_holds_at_once(self) -> None:
+        rc, ctl, out, held = self.hold()
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(
+            ctl.splitlines()[:2],
+            [
+                "stop frostline-core.socket frostline-core.service",
+                "show -P ControlGroup frostline-core.service",
+            ],
         )
 
 

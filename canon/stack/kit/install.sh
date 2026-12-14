@@ -1833,7 +1833,78 @@ fi
 CORE_HOLD_SH='set -e
 install -d -o root -g root -m 0755 /etc/frostline
 install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
-hold_core() { sh -c "$CORE_HOLD_SH" && { user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true; }; }
+# 12-14 (canary lab 9, 4.38.38): a warm start's bgcache up then down had the core start `_cache-kick --retention`, a detached job in the
+# core's own unit (KillMode=process), and the switch stopped the core 0.7 s later: "Unit process 10681 (python3) remains running after
+# unit stopped", the restart refused on that leftover and the switch lock stayed, so the core was down until a reboot. The kit that
+# started the job is the one being replaced (a 4.38.38 box runs this installer), so the installer deals with it: after the stop it
+# waits for the unit's cgroup to empty (CORE_SETTLE_S; the retention pass's own budget is 20 s), then ends the account's own
+# `frostline.py _cache-kick` jobs and `readahead.py replay-order` page prefetches still in it (lab 8 12-14: a warm start's replay
+# outlived "Stop runtime page prefetch" and refused the restart the same way), each by a pidfd opened before its owner and command
+# line are checked (a reused pid is
+# never signalled), and waits CORE_END_S more. Anything else left, or a job that will not end, refuses the switch before anything was
+# switched: the lock is released and the old core's socket started again, and what is left is printed with its recovery.
+CORE_SETTLE_S=30; CORE_END_S=10
+CORE_JOBS_PY='import os, signal, sys
+procs, uid = sys.argv[1], int(sys.argv[2])
+with open(procs) as f:
+    pids = [int(x) for x in f.read().split()]
+for pid in pids:
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        continue   # gone
+    try:
+        with open("/proc/%d/status" % pid) as f:   # real, effective, saved and filesystem uid: each that of the account
+            uids = next((line.split()[1:5] for line in f if line.startswith("Uid:")), [])
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            argv = f.read().split(b"\0")
+        signal.pidfd_send_signal(fd, 0)   # still the process the pidfd holds: what was read is its
+        ours = len(uids) == 4 and all(int(u) == uid for u in uids)
+        # the core own detached jobs: its cache kick (frostline.py _cache-kick) and its page prefetch (readahead.py replay-order)
+        job = any(a.endswith(b"/stack/tools/frostline.py") for a in argv) and b"_cache-kick" in argv \
+            or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and b"replay-order" in argv
+        if ours and job:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            print("ended the core job left in its unit: %d %s" % (pid, b" ".join(argv).decode(errors="replace")[:200]))
+    except OSError:
+        pass   # it ended meanwhile
+    finally:
+        os.close(fd)'
+core_unit_pids() {   # core_unit_pids CGROUP: the live processes in the core unit's cgroup
+  local p
+  for p in $(cat -- "/sys/fs/cgroup$1/cgroup.procs" 2>/dev/null); do [ ! -e "/proc/$p" ] || echo "$p"; done
+}
+core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its own cache jobs ended after CORE_SETTLE_S), else 1
+  local cg ended=0 end
+  cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
+  [ -n "$cg" ] || return 0
+  end=$((SECONDS + CORE_SETTLE_S))
+  while [ -n "$(core_unit_pids "$cg")" ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      [ "$ended" = 0 ] || return 1
+      python3 -I -c "$CORE_JOBS_PY" "/sys/fs/cgroup$cg/cgroup.procs" "$ACCOUNT_UID" || true
+      ended=1; end=$((SECONDS + CORE_END_S))
+    fi
+    sleep 0.5
+  done
+  return 0
+}
+hold_core() {
+  local held=0
+  [ ! -e /etc/frostline/core-switch.lock ] || held=1   # an earlier install that did not finish: its kit may be half-switched
+  sh -c "$CORE_HOLD_SH" || return 1
+  user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true
+  core_jobs_settle && return 0
+  core_unit_left || true   # what is left, and its recovery
+  if [ "$held" = 1 ]; then   # SEC-2971 F1: never bring a core back on that kit, nor drop the box-wide hold members' cores keep
+    echo "the core's switch lock was already there (an earlier install did not finish): it stays, and the core stays down" >&2
+    return 1
+  fi
+  rm -f /etc/frostline/core-switch.lock   # nothing was switched: the old core comes back
+  user_ctl start frostline-core.socket >/dev/null 2>&1 || true
+  echo "nothing was switched: the core's switch lock is released and its socket started again" >&2
+  return 1
+}
 # core_unit_left [failed]: 0 when the held core's unit holds no process. A process left in it (a supervisor the core started) keeps the
 # unit from starting again ("Socket service frostline-core.service already active, refusing"): the cause and the recovery are printed
 # and nothing is killed. With "failed" (its restart failed) the recovery is printed even with nothing left in it. The installer never
@@ -1850,8 +1921,8 @@ core_unit_left() {
     if [ -n "$pids" ]; then
       echo "processes left in the core's unit frostline-core.service (${sub:-unknown}) keep it from starting again:"
       for p in $pids; do echo "  $p $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)"; done
-      echo "recovery, as $ACCOUNT: the core is down, so frostline down cannot reach them; each is a device's supervisor: if it is not a"
-      echo "  device you use, end it by the pid above (kill PID), then"
+      echo "recovery, as $ACCOUNT: the core is down, so frostline down cannot reach them; each is a device's supervisor or a job of the"
+      echo "  core's: if it is not a device you use, end it by the pid above (kill PID), then"
     else echo "the core did not start again (frostline-core.service: ${sub:-unknown}); recovery, as $ACCOUNT:"; fi
     echo "  systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket"
     echo "then run this installer again (it resumes)"
@@ -2323,7 +2394,10 @@ WantedBy=default.target
   user_ctl daemon-reload || return 1
   user_ctl enable frostline-core.socket frostline-gc.timer || return 1
   if [ -f /etc/systemd/user/frostline-readahead.service ]; then user_ctl enable frostline-readahead.service || return 1; fi
-  core_unit_left || return 1   # fail closed: the lock stays, the core held
+  # A process left in the core's unit now (the hold ended the core's own jobs): the new kit is in place and its units written, so
+  # the lock is released and the core's socket started again (a core left down until a reboot helps no one); what is left and its
+  # recovery are printed (12-14).
+  core_unit_left || { rm -f /etc/frostline/core-switch.lock; user_ctl start frostline-core.socket >/dev/null 2>&1 || true; return 1; }
   rm -f /etc/frostline/core-switch.lock
   user_ctl start frostline-core.socket frostline-gc.timer || { core_unit_left failed; return 1; }
   user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }
