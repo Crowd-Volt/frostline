@@ -2,6 +2,13 @@
 """scrub_check.py: how far is the tree (and a kit) from publishable? Counts by class. REPORT ONLY: it exits 0 with hits.
 
   scrub_check.py [--ref REF] [--git-dir DIR] [--kit KIT.tar] [--words FILE] [--json] [--top N]
+  scrub_check.py --gate --kit KIT.tar [--words FILE] [--top N]
+
+--gate (2026-12-14, root: the kit-output sweep is a gate) reads only the kit and refuses it (exit 1) when any word of any kind
+is in a file's name or its bytes, text or binary alike, with .xz and .gz members unpacked first, and in every folder: notes and
+tests ship in a kit too. The list's allow literals are taken out first. release.py promote runs it on the kit it would publish,
+and a public kit build runs it on its output. The 4.38.39 kit had 143 files with a home path, 213 with the runner's old folder
+name, 34 with the handle and 27 with a lab host name, most of them in lab-built products the export never held.
 
 It reads the files of REF (default HEAD) straight from the object store, so a work tree is not needed and an edited or
 untracked file is never counted. Step 0 of a private note: a later release makes it a gate; until then
@@ -21,7 +28,11 @@ Files outside the scope are not read at all. Exit 0 = measured, 2 = could not ru
 import argparse
 import collections
 import fnmatch
+import gzip
 import json
+import lzma
+import multiprocessing
+import os
 import re
 import subprocess
 import sys
@@ -131,14 +142,92 @@ def tree_files(ref, git_dir):
 
 
 def kit_files(kit):
+    """(name, bytes) of every file in KIT: a tar, or a .tar.zst read through zstd (a release ships either)"""
+    zst = str(kit).endswith('.zst')
+    unzst = None
     try:
-        t = tarfile.open(kit)
+        if zst:
+            unzst = subprocess.Popen(['zstd', '-dcq', '--', str(kit)], stdout=subprocess.PIPE)
+            t = tarfile.open(fileobj=unzst.stdout, mode='r|')
+        else:
+            t = tarfile.open(kit)
     except (OSError, tarfile.TarError) as e:
         raise CannotRun('cannot read the kit %s: %s' % (kit, e))
-    with t:
-        for m in t:
-            if m.isfile():
-                yield m.name[2:] if m.name.startswith('./') else m.name, t.extractfile(m).read()
+    try:
+        with t:
+            for m in t:
+                if m.isfile():
+                    yield m.name[2:] if m.name.startswith('./') else m.name, t.extractfile(m).read()
+    except tarfile.TarError as e:
+        raise CannotRun('cannot read the kit %s: %s' % (kit, e))
+    finally:
+        if unzst:
+            unzst.stdout.close()
+            if unzst.wait():
+                raise CannotRun('zstd could not unpack the kit %s (rc %d)' % (kit, unzst.returncode))
+
+
+def unpacked(path, data):
+    """A member's bytes as an installer sees them: an .xz or .gz member unpacked (as it is, when it does not unpack)."""
+    try:
+        if path.endswith('.xz'):
+            return lzma.decompress(data)
+        if path.endswith('.gz'):
+            return gzip.decompress(data)
+    except (lzma.LZMAError, OSError, EOFError):
+        pass
+    return data
+
+
+_GATE = {}
+
+
+def _gate_start(names, rx, allow):
+    _GATE.update(names=names, rx=rx, allow=allow)
+
+
+def _gate_file(item):
+    """(path, bytes) -> (path, {kind: {word: n}}) for one kit member: its name and its unpacked bytes, allow literals taken out."""
+    path, data = item
+    names, rx, allow = _GATE['names'], _GATE['rx'], _GATE['allow']
+    data = unpacked(path, data)
+    found = {}
+    for text in (path.encode(), allow.sub(b'\0', data) if allow else data):
+        for m in rx.finditer(text):
+            words = found.setdefault(names[int(m.lastgroup[1:])], collections.Counter())
+            words[m.group(0)[:60].decode('utf-8', 'replace')] += 1
+    return path, found
+
+
+def gate(kit, cfg, kinds, top, jobs=None):
+    """0 when no kit member names a word of the list in its name or bytes; 1 with the files that do, most hits first."""
+    names, rx = kinds
+    literals = [a['literal'].encode() for a in cfg.get('allow', []) if a.get('literal')]
+    allow = re.compile(b'|'.join(re.escape(x) for x in literals), re.I) if literals else None
+    jobs = jobs or max(1, min(4, os.cpu_count() or 1))   # MEASURED 12-14: the 4.38.39 kit takes 378 s in one process
+    hits, files = {}, 0
+    with multiprocessing.get_context('fork').Pool(jobs, _gate_start, (names, rx, allow)) as pool:
+        for path, found in pool.imap_unordered(_gate_file, kit_files(kit), chunksize=4):
+            files += 1
+            if found:
+                hits[path] = found
+    label = Path(kit).name
+    if not hits:
+        print('SCRUB-GATE PASS %s: %d files, no word of the list in a name, text or binary' % (label, files))
+        return 0
+    kinds_total = collections.Counter()
+    for found in hits.values():
+        for kind, words in found.items():
+            kinds_total[kind] += sum(words.values())
+    print('SCRUB-GATE FAIL %s: %d of %d files carry a word of the list (%s)' % (
+        label, len(hits), files, ', '.join('%s %d' % kv for kv in kinds_total.most_common())))
+    ranked = sorted(hits.items(), key=lambda kv: (-sum(sum(w.values()) for w in kv[1].values()), kv[0]))
+    for path, found in ranked[:top]:
+        print('  %s: %s' % (path, '; '.join('%s %s' % (kind, ', '.join('%s x%d' % wn for wn in words.most_common(3)))
+                                            for kind, words in sorted(found.items()))))
+    if len(ranked) > top:
+        print('  ... and %d more files (--top N lists more)' % (len(ranked) - top))
+    return 1
 
 
 def summary(label, rep):
@@ -168,10 +257,15 @@ def main(argv=None):
     ap.add_argument('--kit', help='also scan this kit tar (every file in it is in scope)')
     ap.add_argument('--words', default=str(WORDS))
     ap.add_argument('--json', action='store_true')
-    ap.add_argument('--top', type=int, default=6, help='folders to list per class')
+    ap.add_argument('--top', type=int, default=6, help='folders to list per class (files, with --gate)')
+    ap.add_argument('--gate', action='store_true', help='refuse the --kit (exit 1) when any word is in it; the tree is not read')
     a = ap.parse_args(argv)
+    if a.gate and not a.kit:
+        ap.error('--gate needs --kit')
     try:
         cfg, kinds = load_words(a.words)
+        if a.gate:
+            return gate(a.kit, cfg, kinds, max(a.top, 1))
         out = {}
         rows, gen = tree_files(a.ref, a.git_dir)
         scoped = [r for r in rows if file_class(r[1], cfg) is not None]
