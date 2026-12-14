@@ -29,8 +29,9 @@ func (c *fakeClock) Clock() Clock {
 // fakeObserver answers reads from a script: the screen of read n is screens[min(n, last)], and the display presents one more time
 // after each read.
 type fakeObserver struct {
-	text        ports.TextReader // the OCR find --drawn asks when no match has ink
-	hitErr      error            // the hit test's failure, when it fails
+	text        ports.TextReader                                        // the OCR find --drawn asks when no match has ink
+	render      func(sample int) (pending bool, seq uint64, known bool) // the app's Metal record at a sample; nil: unreadable
+	hitErr      error                                                   // the hit test's failure, when it fails
 	hits        map[observe.NodeID]ports.Hit
 	clock       *fakeClock
 	env         map[string]string // the caller's environment
@@ -103,7 +104,13 @@ func (o *fakeObserver) ActivityRecord(context.Context) (observe.ActivityRead, bo
 	o.recordAt++
 	return record, true
 }
-func (o *fakeObserver) AnimationPending(context.Context) bool               { return false }
+func (o *fakeObserver) AnimationPending(context.Context) bool { return false }
+func (o *fakeObserver) RenderPending(context.Context) (bool, uint64, bool) {
+	if o.render == nil {
+		return false, 0, false
+	}
+	return o.render(o.frame)
+}
 func (o *fakeObserver) LastChangeAge(context.Context) (time.Duration, bool) { return o.age, o.age != 0 }
 func (o *fakeObserver) ForwardsDown(context.Context) []string               { return o.forwards }
 func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Duration) error {

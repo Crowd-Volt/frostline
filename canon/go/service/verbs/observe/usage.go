@@ -1,6 +1,8 @@
 package observeverbs
 
 import (
+	"strconv"
+
 	"frostline/schema"
 	"frostline/service"
 )
@@ -54,6 +56,13 @@ func shapeOf(a *schema.WaitArgs) (waitShape, *service.Failure) {
 		}
 	}
 	switch {
+	case forms == 0 && a.Ms != nil:
+		// `wait --ms N` alone names nothing to wait for: a script that hides this answer takes its next shot at once (the RN corpus
+		// photographed Skia's SDF scene 0 s after the tap this way and filed it as a blank render, 12-07)
+		ms := msWords(a.Ms)
+		return 0, fail("usage", "wait --ms "+ms+" alone waits for nothing and returns at once: --ms is how long the screen must hold still. "+
+			"For a fixed pause, run `sleep` in your shell; to wait until the screen holds still, add --still").
+			With("next", encode("frostline wait --still --ms "+ms+"   (until the screen holds still for "+ms+" ms), or: sleep N   (a fixed pause)"))
 	case forms == 0:
 		return 0, fail("usage", "wait what? a LABEL, --still, or --for CONDITION").With("next", encode(`frostline wait "Done" --timeout 10   (or: wait --still, wait --for ready)`))
 	case forms > 1:
@@ -64,6 +73,17 @@ func shapeOf(a *schema.WaitArgs) (waitShape, *service.Failure) {
 		return waitStill, nil
 	}
 	return waitCondition, nil
+}
+
+// msWords is --ms as the caller wrote it, for a message.
+func msWords(v *schema.NumberOrText) string {
+	switch {
+	case v.Number != nil:
+		return strconv.FormatFloat(*v.Number, 'f', -1, 64)
+	case v.Text != nil:
+		return *v.Text
+	}
+	return "N"
 }
 
 // WaitReadGated reports whether a wait call reads the screen (a label or --still) and so needs the device's owner: only --for, a host

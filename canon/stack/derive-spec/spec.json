@@ -11,14 +11,14 @@
   "runtime/receipt.template.json"
  ],
  "files": {
-  "additions-car/files/receipt.json": "60541df2b71005184bf6afa1baffa5e7047b4a02394a2cec8c760426f4de4c5e",
-  "additions-car/layout.json": "131cbe08241de260e9f35c4adf1410425320602df7d4e6c82fee6f6cdf67abc0",
-  "additions-glass/files/receipt.json": "67e90246561f8e113cf46f716fab89d6da5ebce4e7b06d0d1beabb69f902293f",
-  "additions-glass/layout.json": "b79442d2a2f2d9415cc6a67740e0f33b3a4802b1313b62b66b9f3d99dd85060e",
-  "additions-xct/files/receipt.json": "87a4f34f2e575e3c818a091487025f25a800d534f3b3fd9a0f42e1458eef1de8",
-  "additions-xct/layout.json": "21ec3d1cac6085198f05d591000c6d897a693653c00433becacfb347fd2fdbaf",
-  "additions/files/receipt.json": "c38849b4cffd1381e1665047d683e44b984b86c1871770ab3c9d92cc79bf0dd4",
-  "additions/layout.json": "e45ca1c383834f7a298256061e895906a7f6479731aa2f6e618a6032ef289290",
+  "additions-car/files/receipt.json": "32bcd887262dcd544bfb75005b387d95c4329b680db94734b8b9833ed0ba799b",
+  "additions-car/layout.json": "108df8737585c96b3104e84ca18457fb93d1e18d3579f4699d93cbc81e56f8bd",
+  "additions-glass/files/receipt.json": "eab757cc7f9c524894c2c5835824caa6df2c62530739c81974af8f2860cbce87",
+  "additions-glass/layout.json": "bee1b5a68fc7c7c2bb135eada6a8b98b5b0651c35b2869e66d84b6040bc0ed2b",
+  "additions-xct/files/receipt.json": "3b8a74f4bf2c1906b97b54c149429dc407bb728dd30f86a4a7ef1119617ff70c",
+  "additions-xct/layout.json": "2aabbec2fbd44a3135cddecab23015d6cbc2f9b607e37e51598c5f472e6e1f91",
+  "additions/files/receipt.json": "c8eedd35fd259eb8da21bd33e336b80a514e91a5046927d82e337c8dba06d354",
+  "additions/layout.json": "e58c1266f14fed04e749f9c459de58bc094f013166e6c43f9aab571b00e6f97d",
   "coreglyphs/files/receipt.json": "ec54b153abcb88f853559b28d716d829b255044bcdef9d9aee2e64c752dd00c0",
   "coreglyphs/layout.json": "6d5717ee8c76f9275a03080ef76bb16c0453a9503c3d6059c25f4c5df63cdaae",
   "extra-fonts/files/receipt.json": "987546236d8566cc20ad3b2141e0657cd28020cb35d1dbf43329ae97a75c3ab4",
@@ -27,7 +27,7 @@
   "font/layout.json": "ba6c5db4921403986935549c63977f08116bd121c300d144cd43b47313908071",
   "icu/files/receipt.json": "1530ae9ffb804011215ca9ece8e6fadda4543c770621d6f7e9521882cd210a62",
   "icu/layout.json": "67f8f049344a997c4a30f59b0e4b0c4a482cbf5cf71b140b646ff1ca5926185f",
-  "ours/libFrostlineIndiumMetal.dylib": "53df3f82e6b07170d068b61d48a5b493c631f982649e062af0e7b6125650f968",
+  "ours/libFrostlineIndiumMetal.dylib": "0b3267a6a069448e424ffd96b15864c01ae45fe8d3a0e73d47dd154ca0eaca42",
   "ours/libFrostlineNoMetalMap.dylib": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
   "ours/libFrostlineSecuritydInitGuard.dylib": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
   "ours/libFrostlineTLS19.dylib": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
@@ -64,7 +64,7 @@
    "spec": "ours/lvp_icd.json"
   },
   "resources/usr/lib/libFrostlineIndiumMetal.dylib": {
-   "sha256": "53df3f82e6b07170d068b61d48a5b493c631f982649e062af0e7b6125650f968",
+   "sha256": "0b3267a6a069448e424ffd96b15864c01ae45fe8d3a0e73d47dd154ca0eaca42",
    "spec": "ours/libFrostlineIndiumMetal.dylib"
   },
   "resources/usr/lib/libFrostlineNoMetalMap.dylib": {

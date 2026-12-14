@@ -132,6 +132,9 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 		if move.animating == nil {
 			said = fmt.Sprintf("not yet still for %g ms", ms)
 		}
+		if result.rendering {
+			said = "render work still pending (" + renderingWhy + ")"
+		}
 		out.set("note", fmt.Sprintf("%s after %g s of app time: %s", said, *orAfter, move.words(watch != nil)))
 		return r.finish(out), nil
 	}
@@ -145,14 +148,25 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 		said = fmt.Sprintf("it had been still for only %d ms when the time ran out (longest pause %d ms)", move.stillForMS, move.longestPauseMS)
 		next = fmt.Sprintf("frostline wait --still --ms %d --timeout %g", int(ms), math.Ceil(timeout+ms/1000+1))
 	}
+	if result.rendering {
+		said = "render work still pending: " + renderingWhy + ", so the screen it showed was not final"
+		next = fmt.Sprintf("frostline wait --still --ms %d --timeout %g", int(ms), math.Ceil(2*timeout+ms/1000))
+	}
 	failure := fail("timeout", fmt.Sprintf("the screen did not settle for %d ms within %.1f s of app time (%d changes): %s", int(ms), timeout,
 		result.changes, said)).With("changes", encode(result.changes)).With("why", encode("stability-timeout")).With("next", encode(next))
+	if result.rendering {
+		failure = failure.With("render_pending", encode(true))
+	}
 	moved := newObject()
 	move.fill(moved)
 	move.pauses(moved)
 	copyFields(failure, moved)
 	return r.failed(failure), nil
 }
+
+// renderingWhy is what the app's Metal record means, for a wait that ran out while it held. The record never extends a wait: a
+// guest that keeps it at 1 holds the verdict, not the deadline, and the wait ends at its own limit saying so.
+const renderingWhy = "the app's Metal layer has shader compiles or GPU work in flight"
 
 // inBackground refuses a read of an app that `device home` sent to the background: what the display shows is not the app's
 // screen, so a look, a wait or a tap judged on it would be wrong.
@@ -232,6 +246,42 @@ type stillResult struct {
 	loopMS         int
 	settled        bool
 	regional       bool
+	rendering      bool // the app's Metal layer was drawing a frame not yet on screen when the time ran out
+}
+
+// renderReader is an observer that reads the app's Metal record (the Linux observer; a fake need not).
+type renderReader interface {
+	RenderPending(ctx context.Context) (pending bool, seq uint64, known bool)
+}
+
+// renderHold is what the app's Metal record said during a wait: the app time it last saw first-frame work in flight or begun
+// (a new episode), and whether that work was still in flight at the last sample.
+type renderHold struct {
+	at      float64
+	seq     uint64
+	seen    bool
+	pending bool
+}
+
+// note reads the record at app time t. A record the host cannot read changes nothing: the pixels decide, as before.
+func (h *renderHold) note(ctx context.Context, rr renderReader, t float64) {
+	if rr == nil {
+		return
+	}
+	pending, seq, known := rr.RenderPending(ctx)
+	if !known {
+		return
+	}
+	if pending || (h.seen && seq != h.seq) {
+		h.at = t
+	}
+	h.pending, h.seq, h.seen = pending, seq, true
+}
+
+// holds says a verdict at t must wait: the app is drawing a frame that is not on screen yet, or began one less than quiet ago.
+// A screen still compiling its shaders shows its background, which looks still (RN Skia Hue, Gooey: MEASURED lab 9 12-13).
+func (h *renderHold) holds(t, quiet float64) bool {
+	return h.pending || h.at >= 0 && t-h.at < quiet
 }
 
 type stillWait struct {
@@ -253,11 +303,14 @@ func (w *stillWait) sample(ctx context.Context) (*stillResult, error) {
 	period := time.Second / sampleHz
 	var watch *observe.StillWatch
 	misses := 0
+	rr, _ := w.obs.(renderReader)
+	render := renderHold{at: -1}
 	t0 := r.clock.Now()
 	for {
 		began := r.clock.Now()
 		t := began.Sub(t0).Seconds() / n
 		count, known := w.obs.Activity(ctx) // before the capture: a frame presented during it is not missed
+		render.note(ctx, rr, t)
 		hashes, grid, err := w.obs.Tiles(ctx, w.whole)
 		switch {
 		case err != nil:
@@ -276,11 +329,13 @@ func (w *stillWait) sample(ctx context.Context) (*stillResult, error) {
 			if watch == nil {
 				watch = observe.NewStillWatch(grid, w.quiet, w.loops, w.watch, w.share, w.early)
 			}
-			if verdict := watch.FeedHashes(t, hashes); verdict != nil {
+			if verdict := watch.FeedHashes(t, hashes); verdict != nil && !render.holds(t, w.quiet) {
 				return w.verdict(watch, verdict, t, n), nil
 			}
 			if t >= w.limit {
-				return w.unsettled(watch, grid, t, n), nil
+				result := w.unsettled(watch, grid, t, n)
+				result.rendering = render.holds(t, w.quiet)
+				return result, nil
 			}
 		}
 		if watch == nil && t >= w.limit {

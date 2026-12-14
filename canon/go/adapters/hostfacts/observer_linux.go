@@ -181,6 +181,18 @@ func (o observer) AnimationPending(ctx context.Context) bool {
 	return frames.ReadAnimationPending(ctx, dir)
 }
 
+// RenderPending reads the app's Metal record (frames.ReadRenderPending): first-frame work started and not shown yet, and the count
+// of such episodes. known is false when the folder or the record cannot be read; the caller then judges the pixels alone.
+func (o observer) RenderPending(ctx context.Context) (pending bool, seq uint64, known bool) {
+	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
+	if err != nil {
+		return false, 0, false
+	}
+	defer func() { _ = dir.Close() }()
+	record, ok := frames.ReadRenderPending(ctx, dir)
+	return record.Pending, record.Seq, ok
+}
+
 func (o observer) ForwardsDown(ctx context.Context) []string {
 	if ctx.Err() != nil {
 		return nil

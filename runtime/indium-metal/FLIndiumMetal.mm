@@ -35,6 +35,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <thread>
 #include <mutex>
@@ -100,6 +101,24 @@ static int fl_present_readback = 0, fl_framestats = 0;
 static std::atomic<long> fl_draws{0}, fl_frames{0}, fl_cb_n{0};
 static std::atomic<double> fl_cb_ms{0};
 static double fl_now_ms(void) { return CACurrentMediaTime() * 1000.0; }
+// np1 wait-still: first-frame Metal work this process has started and not shown yet (fl_render_pending.h). Published for the host
+// in the display's frames folder, next to the compositor's animation-pending: `frostline wait --still` does not call a screen
+// still while it is 1 or while its episode count moves. Written only when the record changes (episodes, not frames).
+#include "fl_render_pending.h"
+static std::mutex fl_rp_m;
+static struct fl_rp fl_rp_state = { 0, 0, 0, -1e300 };
+static void fl_rp_publish_locked(void) {
+    char buf[48], tmp[64]; int n = fl_rp_format(&fl_rp_state, buf, sizeof buf);
+    snprintf(tmp, sizeof tmp, "/frames/render-pending.%d.tmp", (int)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return;   // no frames folder (not a device display): nobody reads the record
+    ssize_t w = write(fd, buf, (size_t)n); close(fd);
+    if (w != n || rename(tmp, "/frames/render-pending") != 0) unlink(tmp);
+}
+static void fl_rp_begin_work(void) { std::lock_guard<std::mutex> g(fl_rp_m); if (fl_rp_begin(&fl_rp_state, fl_now_ms())) fl_rp_publish_locked(); }
+static void fl_rp_end_work(void) { std::lock_guard<std::mutex> g(fl_rp_m); if (fl_rp_end(&fl_rp_state)) fl_rp_publish_locked(); }
+static void fl_rp_frame_shown(void) { std::lock_guard<std::mutex> g(fl_rp_m); if (fl_rp_shown(&fl_rp_state, fl_now_ms())) fl_rp_publish_locked(); }
+struct FLRenderWork { FLRenderWork() { fl_rp_begin_work(); } ~FLRenderWork() { fl_rp_end_work(); } };   // a compile or a pipeline build
 static int fl_cache_last;   // lab 3 v51: the newLibrary log's translation-cache state (0 off, 1 hit, 2 stored, 3 not stored); set under Iridium's translation lock (L3-0348)
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1159,6 +1178,7 @@ static bool fl_cb_order(void) {
         else [d present];
     }
     for (MTLCommandBufferHandler h in hs) h(self);
+    fl_rp_end_work();
     dispatch_group_leave(_done);
 }
 - (void)commit {
@@ -1168,6 +1188,7 @@ static bool fl_cb_order(void) {
         dispatch_group_enter(_done); if (!_scheduling) _scheduling = dispatch_group_create(); dispatch_group_enter(_scheduling);
         _committed = YES;
     }
+    fl_rp_begin_work();   // ended once, in fl_finish
     NSArray *used; @synchronized (self) { used = _refs.allObjects; }
     for (id r in used) if ([r isKindOfClass:[FLITexture class]]) fl_surface_refresh((FLITexture *)r);   // metal-batch 12-07
     [self fl_advance:MTLCommandBufferStatusCommitted]; _commitMs = fl_now_ms();
@@ -1485,6 +1506,7 @@ static void fl_copy_rows(uint8_t *dst, size_t dbpr, const uint8_t *src, size_t s
 @implementation FLIDrawable {
     @public FLITexture *_texture; __weak CAMetalLayer *_layer; NSUInteger _id; CFTimeInterval _presentedTime;
     NSMutableArray *_presentedHandlers; dispatch_semaphore_t _pool; BOOL _returned; FLIDrawablePool *_linear;
+    std::atomic<bool> _rpOpen;   // counted in fl_rp_state until shown or freed
 }
 + (Protocol *)fl_protocol { return @protocol(CAMetalDrawable); }
 - (id<MTLTexture>)texture { return _texture; }
@@ -1493,7 +1515,8 @@ static void fl_copy_rows(uint8_t *dst, size_t dbpr, const uint8_t *src, size_t s
 - (CFTimeInterval)presentedTime { return _presentedTime; }
 - (void)addPresentedHandler:(MTLDrawablePresentedHandler)h { @synchronized (self) { [_presentedHandlers addObject:[h copy]]; } }
 - (void)fl_return { @synchronized (self) { if (_returned) return; _returned = YES; } dispatch_semaphore_signal(_pool); }
-- (void)dealloc { if (!_returned) dispatch_semaphore_signal(_pool); }
+- (void)fl_rpClose { if (_rpOpen.exchange(false)) fl_rp_end_work(); }
+- (void)dealloc { if (!_returned) dispatch_semaphore_signal(_pool); [self fl_rpClose]; }
 static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, const uint8_t *bytes);
 - (void)fl_presentNow {
     FLITexture *t = _texture; CAMetalLayer *layer = _layer;
@@ -1571,6 +1594,8 @@ static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, const uin
         sl.contentsScale = layer.contentsScale; sl.contents = (__bridge id)show->_s;
         [CATransaction commit];
         fl_surface_shown(pool, show);
+        fl_rp_frame_shown();
+        for (FLIDrawable *d in waiting) [d fl_rpClose];
         fl_stats_main(tm - tq, fl_now_ms() - tm);
         CFTimeInterval now = CACurrentMediaTime();
         for (FLIDrawable *d in waiting) {   // the last one is the frame shown; earlier ones were replaced (presentedTime 0)
@@ -2221,6 +2246,7 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
 }
 - (id<MTLLibrary>)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o error:(NSError **)e {
     FLHIT();
+    FLRenderWork work;
     static std::atomic<long> n{0}; long k = ++n;
     const char *dir = getenv("FROSTLINE_INDIUM_MSL_CACHE"); fl_hostio *h = fl_host();
     if (!dir || !*dir || !h) {
@@ -2270,6 +2296,7 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)e {
     FLHIT();
+    FLRenderWork work;
     Indium::RenderPipelineDescriptor pd {};
     if (![(id)d.vertexFunction isKindOfClass:[FLIFunction class]] || (d.fragmentFunction && ![(id)d.fragmentFunction isKindOfClass:[FLIFunction class]])) {
         if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"pipeline functions are not from this device"); return nil;
@@ -2378,6 +2405,7 @@ static id<MTLFunction> fl_compute_function(MTLComputePipelineDescriptor *d) {
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)e {
     FLHIT();
+    FLRenderWork work;
     if (![(id)f isKindOfClass:[FLIFunction class]]) { if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"function is not from this device"); return nil; }
     if (!((FLIFunction *)f)->_f) { if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"a visible function is not a kernel"); return nil; }   // L3-0389
     std::shared_ptr<Indium::ComputePipelineState> p;
@@ -2585,6 +2613,7 @@ static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
         NSNumber *n = objc_getAssociatedObject(self, kFLIdKey); dr->_id = n.unsignedIntegerValue + 1;
         objc_setAssociatedObject(self, kFLIdKey, @(dr->_id), OBJC_ASSOCIATION_RETAIN);
     }
+    dr->_rpOpen = true; fl_rp_begin_work();   // closed when its frame is shown or the drawable is freed
     return dr;
 }
 
