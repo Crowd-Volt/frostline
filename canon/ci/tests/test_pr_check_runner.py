@@ -216,7 +216,8 @@ class Runner(unittest.TestCase):
               patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
             run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={
-                'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': '', 'FROSTLINE_GO_TEST_P': '4',
+                'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': '', 'FROSTLINE_GO_RACE_DIRS': '',
+                'FROSTLINE_GO_RACE_WHY': 'canon/stack/tools/verbs.json is an input of the whole Go gate', 'FROSTLINE_GO_TEST_P': '4',
                 **mod.GATE_LANES})
 
     def test_code_mode_input_runs_go_gate(self) -> None:
@@ -235,6 +236,8 @@ class Runner(unittest.TestCase):
                 run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'],
                                             env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': goru,
                                                  'FROSTLINE_GO_LINT_MODULES': 'stack/tools/goru-worker' if goru == '1' else '',
+                                                 'FROSTLINE_GO_RACE_DIRS': '',
+                                                 'FROSTLINE_GO_RACE_WHY': f'{changed} is an input of the whole Go gate',
                                                  'FROSTLINE_GO_TEST_P': '4', **mod.GATE_LANES})
 
     def test_clean_worktree_runs_the_exact_commit(self):

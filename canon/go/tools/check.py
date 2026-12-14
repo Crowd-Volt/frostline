@@ -264,6 +264,53 @@ def memory_headroom():
     return room
 
 
+# pr_check names the package folders a change touched (FROSTLINE_GO_RACE_DIRS, see go_race_dirs there) and why it chose (_WHY);
+# unset or empty: all.
+RACE_DIRS, RACE_WHY = 'FROSTLINE_GO_RACE_DIRS', 'FROSTLINE_GO_RACE_WHY'
+RACE_LIST = '{{.Dir}}\t{{.ImportPath}}\t{{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}\t{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}'
+# Tests that read the Go tree itself (the architecture rules, the source scans): any Go change can change what they find.
+TREE_READER = re.compile(r'"go/(?:parser|ast|build|token)"|golang\.org/x/tools/go/packages')
+# Tests that read files outside canon/go (kit files, the Python CLI they compare with) or start python3.
+OUTSIDE_READER = re.compile(r'"\.\./\.\.|"\.\.",\s*"\.\."|"python3"|kitRoot\(')
+
+
+def race_packages(named, listing, root=None):
+    """-> the import paths the race run takes for FROSTLINE_GO_RACE_DIRS=NAMED over `go list -f RACE_LIST ./...`, or None for all of
+    them: each named package; every package that imports one whose non-test files changed, at any depth (the reverse of
+    `go list -deps`, tests' imports included); the packages whose tests read the Go tree; with `outside`, those whose tests read
+    outside canon/go or start python3. A named folder that is no package (moved, or not built here) means all."""
+    if not named.strip():
+        return None
+    root = Path(root or ROOT).resolve()
+    by_dir, importers, chosen = {}, {}, set()
+    texts = {}
+    for line in listing.splitlines():
+        folder, path, imports, test_files = (line.split('\t') + ['', '', '', ''])[:4]
+        where = Path(folder).resolve()
+        by_dir[where.relative_to(root).as_posix() if where.is_relative_to(root) else folder] = path
+        texts[path] = ''.join((where / name).read_text(errors='replace') for name in test_files.split() if (where / name).is_file())
+        for imported in set(imports.split()):
+            importers.setdefault(imported, set()).add(path)
+    grow = []
+    for word in named.split():
+        if word == 'outside':
+            chosen |= {path for path, text in texts.items() if OUTSIDE_READER.search(text)}
+            continue
+        folder, _, tests_only = word.partition(':')
+        if folder not in by_dir:
+            return None
+        chosen.add(by_dir[folder])
+        if not tests_only:
+            grow.append(by_dir[folder])
+    while grow:
+        for importer in importers.get(grow.pop(), ()):
+            if importer not in chosen:
+                chosen.add(importer)
+                grow.append(importer)
+    chosen |= {path for path, text in texts.items() if TREE_READER.search(text)}
+    return sorted(chosen)
+
+
 class RaceSeconds:
     """How long each package took in the last race runs on this box, kept beside the pinned tools (race-seconds.json), so the
     next run can start the longest packages first. go test starts packages in the order it is given them, and ./... is that
@@ -570,7 +617,17 @@ def check(mode, paths=()):
         # NORACE_TESTS without it, in the side lane; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run every test under it.
         skip = ['-skip', norace_pattern(norace)] if norace else []
         seconds = RaceSeconds(cache)
-        packages = seconds.order(run('go', 'list', './...', env=tests, capture=True).split()) if seconds.known else []
+        listing = run('go', 'list', '-f', RACE_LIST, './...', env=tests, capture=True)
+        chosen = race_packages(env.get(RACE_DIRS, ''), listing)
+        total = len(listing.splitlines())
+        if chosen is None:
+            why = env.get(RACE_WHY) or ('a named folder is no package' if env.get(RACE_DIRS, '').strip() else 'no selection')
+            run.say(f'Go gate: race: full, {total} packages ({why})\n')
+        else:
+            run.say(f'Go gate: race: {len(chosen)}/{total} packages ({env.get(RACE_WHY) or "changed+importers"}: '
+                    f'{env[RACE_DIRS]}): {" ".join(chosen)}\n')
+        everything = [line.split('\t')[1] for line in listing.splitlines() if '\t' in line]
+        packages = seconds.order(everything if chosen is None else chosen) if seconds.known or chosen is not None else []
         seconds.record(run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']),
                            env=tests, tee=True))
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a

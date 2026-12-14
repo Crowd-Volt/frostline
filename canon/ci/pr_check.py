@@ -1655,6 +1655,59 @@ def go_lint_modules(paths, goru):
                     if (goru if folder == GORU_WORKER else config or any(path.startswith(folder) for path in paths)))
 
 
+# A check of a change runs the race run on the packages it changed and every package that imports them, at any depth (check.py
+# adds those), when every change under canon/go is ordinary Go source; else, and for a release and the post-merge check, on all of
+# them. MEASURED 2026-12-13 over the last 60 commits that touched canon/go: they needed a mean 61% of the race run's package seconds
+# (24 needed all), ~600 of its ~1550 CPU-s saved on a typical lane's Go change. A post-merge race red that the selection let through
+# goes in inbox/canary/ESCAPES.md with the set it chose (root, 2026-12-14).
+GO_RACE_DIRS = 'FROSTLINE_GO_RACE_DIRS'
+GO_RACE_WHY = 'FROSTLINE_GO_RACE_WHY'
+# What a //go:build line may name and leave the file in the race run's own build (linux/arm64, no tags): systems and architectures.
+GO_BUILD_WORDS = frozenset('linux darwin windows freebsd openbsd netbsd android ios unix amd64 arm64 arm 386 riscv64 wasm js '
+                           'wasip1 cgo'.split())
+
+
+def go_race_dirs(paths, repo=None):
+    """-> (FROSTLINE_GO_RACE_DIRS, why). DIRS: '' for every package, else the changed package folders under canon/go (`DIR`, or
+    `DIR:tests` when only its _test.go files changed, which nothing imports), and `outside` when a file outside canon/go other
+    than Markdown changed: Go tests read the kit's files and run its Python as their oracle, so check.py adds the packages whose
+    tests reach outside canon/go or start python3. All of them when a change under canon/go is not plain Go source (testdata,
+    embedded files, go.mod/go.sum, vendor/, the gate's own tools), a Go file is removed, has a //go:build tag beyond a system or
+    an architecture, or is generated, a test helper package changed, or another input of the gate did."""
+    if paths is None:
+        return '', 'a release, the post-merge check, or a diff git cannot name'
+    dirs, outside = {}, False
+    for path in paths:
+        if path.startswith('canon/go/'):
+            rel = path.removeprefix('canon/go/')
+            if not rel.endswith('.go') or rel.startswith(('vendor/', 'tools/')) or '/testdata/' in '/' + rel:
+                return '', f'{path} is not Go source of a package'
+            folder = rel.rsplit('/', 1)[0] if '/' in rel else '.'
+            name = folder.rsplit('/', 1)[-1]
+            if folder.startswith('test/') or name == 'fake' or (name.endswith('test') and name != 'archtest'):
+                return '', f'{path} is in a test helper package'
+            try:
+                head = (Path(repo or REPO) / path).read_text(errors='replace')[:4096]
+            except OSError:
+                return '', f'{path} was removed'
+            if re.search(r'^// Code generated .* DO NOT EDIT\.$', head, re.M):
+                return '', f'{path} is generated'
+            for tag in re.findall(r'^//go:build (.*)$', head, re.M):
+                words = set(re.findall(r'[A-Za-z0-9_.]+', tag)) - GO_BUILD_WORDS
+                if words:
+                    return '', f'{path} builds only with tag {", ".join(sorted(words))}'
+            dirs[folder] = dirs.get(folder, True) and rel.endswith('_test.go')
+        elif (path.startswith(GO_PIN_INPUTS) or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS + GO_ORACLE_INPUTS
+              or goru_input(path)):
+            return '', f'{path} is an input of the whole Go gate'
+        elif not path.endswith('.md'):
+            outside = True
+    if not dirs:
+        return '', 'no Go package changed'
+    words = [f'{d}:tests' if tests_only else d for d, tests_only in sorted(dirs.items())] + (['outside'] if outside else [])
+    return ' '.join(words), 'changed+importers'
+
+
 def go_plan(env, *, do_lint, do_tests):
     """(argv, env) for the Go gate, or None when this diff needs none. It always runs for a release
     (FROSTLINE_KIT_RELEASE) and when git cannot say what changed; go-pins, inside it, runs then too and whenever an input
@@ -1675,7 +1728,7 @@ def go_plan(env, *, do_lint, do_tests):
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
         env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0',
-        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **go_test_processes(env))
+        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **dict(zip((GO_RACE_DIRS, GO_RACE_WHY), go_race_dirs(paths))), **go_test_processes(env))
 
 
 # How many packages, and tests in each, the Go gate's race run takes at once when nothing fixes it: the CPUs shared out among the checks
