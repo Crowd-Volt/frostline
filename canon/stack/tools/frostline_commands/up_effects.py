@@ -761,6 +761,8 @@ def stage_launch(
             "embedded_js_bundle": False,
         }
         s["xct"] = x["config"]
+        if x["config"].get("mode") == "hosted":  # the host app takes the Metal rule
+            host.metal_refused(x["dir"], a.variant, "--app APP")
     elif getattr(a, "app", None):
         if (
             getattr(a, "dev", False) and not getattr(a, "standby", False)
@@ -781,6 +783,7 @@ def stage_launch(
             "version": rc.get("version"),
             "embedded_js_bundle": rc["embedded_js_bundle"],
         }
+        host.metal_refused(d, a.variant, getattr(a, "target", None) or a.app)
         try:  # lab 4 L4-0140 (§4c step 6): each `up` of a new build used to leave its staged copy and LaunchServices store forever
             if overlay_expected is None:
                 s["pruned"] = host.prune_staged(rc["bundle_id"], also_keep=(str(d),))
@@ -1246,19 +1249,14 @@ def finish_launch(
             out["warning"] = storage_warning % host.CANON
     except (OSError, ValueError):
         pass
-    # canon4.22 goal 1: the Flutter Metal rule's decision (launch.py: on, or the one-line fallback hint)
+    # canon4.22 goal 1: the Metal rule's decision (launch.py: on; an app it cannot draw was refused before boot)
     try:
         # the run folder is the device's to write: bounded, no link, no FIFO that hangs `up` (no record: no Metal/WebGL line)
         if (lo := FRU.own_text(run / "run/launch.stdout")) is None:
             raise OSError("no launch record")
-        le = FRU.own_text(run / "run/launch.stderr") or ""
         m = re.search(
             r"canon4\.22 launch: indiummetal on for this (?:Flutter|Metal) app \(([^;]*);",
             lo,
-        )
-        h = re.search(
-            r"frostline: this (?:Flutter|Metal) app launches without Metal and may draw blank \(([^\n]*)\); `frostline doctor`",
-            le,
         )
         if m:  # canon4.24: 'flutter-auto' (Flutter.framework) or 'metal-auto' (the app imports MTLCreateSystemDefaultDevice)
             out["metal"] = {
@@ -1267,12 +1265,6 @@ def finish_launch(
                 if m.group(1) == "Flutter.framework"
                 else "metal-auto",
                 "why": m.group(1)[:200],
-            }
-        elif h:
-            out["metal"] = {
-                "on": False,
-                "by": "flutter-auto",
-                "hint": h.group(1)[:200] + "; `frostline doctor` checks indium_metal",
             }
         elif re.search(r"(?:^|[+ ])indiummetal(?:$|[+ ])", s.get("variant") or ""):
             out["metal"] = {"on": True, "by": "variant"}

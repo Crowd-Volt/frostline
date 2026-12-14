@@ -123,7 +123,7 @@ def _standby_decisions(
         out["metal"] = bool(
             L.flutter_metal_auto(
                 str(probe), L.expand(recipe) if hasattr(L, "expand") else recipe
-            ).get("on")
+            ).get("need")
         )
     except Exception:  # noqa: BLE001 - unknown: refuse below rather than guess
         out["metal"] = None
@@ -509,6 +509,9 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             raise fl.Fail("no-session", "the standby names no app run yet")
         stage("session_checked")
         d, digest, rc = fl.stage_app(app)
+        fl.metal_refused(
+            d, getattr(a, "variant", None), getattr(a, "target", None) or app
+        )
         stage("app_staged")
         rules = fl._standby_rules_key()
         kept = s["standby"].get("profile_decisions") or {}

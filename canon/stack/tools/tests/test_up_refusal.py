@@ -125,7 +125,7 @@ class UpRefusal(unittest.TestCase):
         rc = dict(bundle_id='test.inert', executable='Inert', app_name='Inert.app', version=None, embedded_js_bundle=False)
         for name, result in (('_ls_prep_wait', None), ('readahead_start', stop_path), ('read_session', None), ('live_sessions', []),
                              ('preflight', 60), ('capacity_check', None), ('_launch_secrets', (None, None)),
-                             ('stage_app', (root / 'staged', 'digest', rc)), ('prune_staged', []), ('_bg_processes', []),
+                             ('stage_app', (root / 'staged', 'digest', rc)), ('metal_refused', None), ('prune_staged', []), ('_bg_processes', []),
                              ('_bg_freeze', None), ('_bg_release_if_due', None), ('_bg_retune', None),
                              ('_cache_launch_warning', None), ('allocate_cpus', (None, {'mode': 'none'}))):
             stack.enter_context(patch.object(F, name, return_value=result))

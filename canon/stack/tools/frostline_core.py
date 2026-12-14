@@ -2584,26 +2584,13 @@ def selftest_checks():
         r = FC.resources(CFG)
         return dict(r, ok=r['state_free_gb'] is None or r['state_free_gb'] >= r['min_free_gb'])
 
-    def indium_metal():   # lab 3 0249: opt-in variant indiummetal; never fails the selftest, says whether it can run
+    def indium_metal():   # lab 3 0249; first-run-metal 12-14: launch.py's metal_host, the very check `up` refuses a Metal app by
         lib = CANON.parent / 'derive/additions/files/resources/usr/lib'
-        lvp = lib / 'frostline-vulkan/libvulkan_lvp.so'
-        if not (lib / 'libFrostlineIndiumMetal.dylib').is_file() or not lvp.is_file():
+        if not (lib / 'libFrostlineIndiumMetal.dylib').is_file() or not (lib / 'frostline-vulkan/libvulkan_lvp.so').is_file():
             return {'ok': True, 'provisioned': False, 'detail': 'variant indiummetal is not in this kit'}
-        p = subprocess.run(['ldd', str(lvp)], capture_output=True, text=True, timeout=30)
-        missing = sorted({l.split()[0] for l in p.stdout.splitlines() if 'not found' in l})
-        q = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
-        if 'libLLVM.so.19.1 ' not in q.stdout:
-            missing.append('libLLVM.so.19.1 (Iridium)')
-        msl = {'usable': False, 'detail': 'flmslc is not in this kit'}   # lab 3 v46 L3-0268: newLibraryWithSource: service
-        try:
-            sys.path.insert(0, str(CANON.parent / 'frostline/runtime/indium-metal/msl'))
-            import flmsl_service
-            msl = flmsl_service.check(CANON.parent / 'frostline/runtime/indium-metal/msl', CANON.parent)
-        except Exception as e:
-            msl = {'usable': False, 'detail': repr(e)}
-        return {'ok': True, 'provisioned': True, 'usable': p.returncode == 0 and not missing, 'missing_host_libraries': missing,
-                'hint': None if not missing else 'variant indiummetal needs these host libraries: sudo apt install mesa-vulkan-drivers libllvm19',
-                'msl_source_compilation': msl}
+        h = _launch_module().metal_host(lib, CANON.parent / 'frostline/runtime/indium-metal/msl', CANON.parent)
+        return {'ok': True, 'provisioned': True, 'usable': not h['detail'], 'missing': h['detail'], 'missing_packages': h['missing'],
+                'msl_source_compilation': h['msl'] or {'usable': False, 'detail': 'flmslc is not in this kit'}}
 
     def shared_cache():   # canon4.24 (lab 3 v52 item 5): say when launches run without the shared cache (advisory: ok stays true)
         return dict(ok=True, **_shared_cache_state())
@@ -2619,12 +2606,9 @@ def selftest_checks():
         check(name, fn)
     warnings = []
     im = checks.get('indium_metal') or {}
-    msl = im.get('msl_source_compilation') or {}
-    if im.get('provisioned') and msl and not msl.get('usable'):   # lab 4 L4-0197 (ERGONOMICS-PROPOSAL #7, dogfood 4.34)
-        warnings = [{'check': 'indium_metal.msl_source_compilation', 'detail': msl.get('detail'),
-                     'message': 'run-time shader compilation is unavailable: apps that compile Metal shaders while running '
-                                '(Skia canvases, some games) come up ready but draw blank',
-                     'next': 'sudo apt install clang-19 llvm-19 llvm-19-dev'}]
+    if im.get('provisioned') and not im.get('usable'):   # lab 4 L4-0197 (dogfood 4.34); first-run-metal 12-14: up refuses them
+        warnings = [{'check': 'indium_metal', 'detail': '; '.join(im.get('missing') or []), 'next': 'sudo apt install ' + ' '.join(im.get('missing_packages') or []),
+                     'message': 'Metal is not usable here: `frostline up` refuses apps that draw with Metal (Flutter, Skia canvases, maps, games) until it is'}]
     return checks, warnings
 
 
@@ -4455,7 +4439,7 @@ def _warm_cli():
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
         app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, claim_shown=claim_shown,
-        show_to_tree=show_to_tree, hide_from_tree=hide_from_tree,
+        show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, metal_refused=metal_refused,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
@@ -10292,6 +10276,14 @@ def _metal_mismatch(device_metal_on, want_metal):
     return want_metal is True and device_metal_on is False
 
 
+def metal_refused(app_dir, variant, target, app=None):
+    """first-run-metal 12-14: refuse, before anything boots, an app launch.py's Metal rule says draws with Metal on a host that
+    cannot give it (metal_refusal: the fix), instead of a ready but blank screen. indiummetal / noindiummetal are the user's choice."""
+    if not {'indiummetal', 'noindiummetal'} & set((variant or '').split('+')) and (L := _launch_module()):
+        if r := L.metal_refusal(L.flutter_metal_auto(app_dir, L.expand(json.loads(RECIPE.read_text())), app=app)):
+            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], next=r['next'], instead='frostline up %s %s' % (target, r['or']))
+
+
 def _new_app_metal_on(L, app, recipe):
     """The Metal auto rule's decision for a fresh .app path, in the same staged layout launch.py asks for (a probe
     expanded/<app>.app). Reuses launch.py's flutter_metal_auto (canon4.33 L4-0184; never copies the rule). None on error."""
@@ -10302,7 +10294,7 @@ def _new_app_metal_on(L, app, recipe):
         (probe / 'expanded').mkdir()
         os.symlink(str(Path(app).resolve()), probe / 'expanded' / Path(app).resolve().name)
         expanded = L.expand(recipe) if hasattr(L, 'expand') else recipe   # the kit recipe names ${STATE}/...: expand before the rule
-        return bool(L.flutter_metal_auto(str(probe), expanded).get('on'))
+        return bool(L.flutter_metal_auto(str(probe), expanded).get('need'))   # need: an app the host cannot draw is refused at up
     except Exception:
         return None
     finally:

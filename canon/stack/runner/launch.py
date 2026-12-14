@@ -919,15 +919,13 @@ def main():
     # lab 3 v58 (L3-0322): an app-hosted test run takes the rule too (its host app is the app); logic runs (the xctest agent) do not
     if 'indiummetal' not in tokens and 'noindiummetal' not in tokens and args.app_directory and (not xct or xct.get('mode') == 'hosted'):   # route-exception: indiummetal
         auto = flutter_metal_auto(args.app_directory, recipe)
+        if refused := metal_refusal(auto):   # frostline up refuses it before the launch; this launch had no up in front of it
+            raise SystemExit('launch.py: %s; fix: %s' % (refused['message'], refused['next']))
         if auto.get('on'):
             tokens |= {'indiummetal'}
             metal_readahead(auto.get('warm') or [])
             kind = 'Flutter app' if auto['why'] == 'Flutter.framework' else 'Metal app'
             print('canon4.22 launch: indiummetal on for this %s (%s; noindiummetal = off)' % (kind, auto['why']), flush=True)
-        elif auto.get('flutter'):
-            kind = 'Flutter app' if auto['why'] == 'Flutter.framework' else 'Metal app'
-            print('frostline: this %s launches without Metal and may draw blank (%s); `frostline doctor` checks indium_metal'
-                  % (kind, auto['why']), file=sys.stderr, flush=True)
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
     # lab 3 v126 (screen scale phase 2): apps are told 3x (iPhone 17: 402 x 874 pt, 1206 x 2622 px) while DisplayHost presents,
     # records and screenshots at 1x; an app that draws its own frames on the GPU is told 1x (screen_scale_auto). --scale N wins.
@@ -957,8 +955,8 @@ def main():
     if ut_indium:
         metal_readahead(ut_auto.get('warm') or [])
         print('frostline test: indiummetal on for the app under test (%s; FROSTLINE_UITEST_INDIUM=0 = off)' % ut_auto['why'], flush=True)
-    elif ut_auto and ut_auto.get('flutter'):
-        print('frostline: the app under test launches without Metal and may draw blank (%s)' % ut_auto['why'], file=sys.stderr, flush=True)
+    elif refused := metal_refusal(ut_auto, 'the app under test'):
+        raise SystemExit('launch.py: %s; fix: %s' % (refused['message'], refused['next']))
     flags += ['--uitarget-indium-metal'] if ut_indium else []
     # lab 3 v51 L3-0290: the layer's shader caches persist in the state, shared by every device: Iridium's translations
     # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
@@ -1688,43 +1686,65 @@ def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):
     return bool(rule.get('on') or 'indiummetal' in tokens), rule
 
 
+# install.sh's foreground Metal step installs these; the refusal below names the ones a host lacks (first-run-metal 12-14)
+METAL_LIBRARY_PACKAGES, SHADER_COMPILER_PACKAGES = ('mesa-vulkan-drivers', 'libllvm19'), ('clang-19', 'llvm-19', 'llvm-19-dev')
+
+
+def metal_host(lib, msl_dir=None, home=None):
+    """What the host gives the layer at lib (an additions usr/lib): {'missing': apt packages, 'detail': what failed, 'msl': the
+    installed kit's run-time shader compiler check (msl_dir) or None, 'warm': host libraries the layer maps}"""
+    p = subprocess.run(['ldd', str(Path(lib) / 'frostline-vulkan/libvulkan_lvp.so')], capture_output=True, text=True, timeout=30)
+    q = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
+    detail = sorted({l.split()[0] for l in p.stdout.splitlines() if 'not found' in l}) + ([] if p.returncode == 0 else ['ldd rc %d' % p.returncode])
+    detail += [] if 'libLLVM.so.19.1 ' in q.stdout and os.environ.get('FROSTLINE_TEST_NO_HOST_VULKAN') != '1' else ['libLLVM.so.19.1']
+    warm = [l.split('=>')[1].split()[0] for l in p.stdout.splitlines() if '=>' in l and l.split('=>')[1].strip().startswith('/')]
+    warm += [l.split('=>')[1].strip() for l in q.stdout.splitlines() if 'libLLVM.so.19.1 ' in l and '=>' in l][:1]
+    out = {'missing': list(METAL_LIBRARY_PACKAGES) if detail else [], 'detail': detail, 'msl': None, 'warm': warm}
+    if msl_dir is not None and Path(msl_dir).is_dir():   # Skia canvases, ANGLE, some games: -[MTLDevice newLibraryWithSource:]
+        sys.path.insert(0, str(msl_dir))
+        import flmsl_service as FS
+        out['msl'] = m = FS.check(msl_dir, home)
+        out['missing'] += list(SHADER_COMPILER_PACKAGES) if m.get('missing') else []
+        detail += [] if m.get('usable') else ['shader compiler: %s' % (m.get('hint') or m.get('detail'))]
+    return out
+
+
 def flutter_metal_auto(app_directory, recipe, app=None):
-    """canon4.22: {'flutter': bool, 'on': bool, 'why': str}. On when the app embeds Flutter.framework, every additions tree of
-    the recipe provisions the Indium layer (run.py refuses a launch otherwise) and the host can load lavapipe (ldd) and
-    libLLVM 19 (the layer's Iridium compiler; frostline doctor's indium_metal check). Any error counts as off.
-    canon4.24 goal 2: also on when one of the app's own images imports MTLCreateSystemDefaultDevice/MTLCopyAllDevices
-    (Skia canvases, MapLibre, games, camera apps): the layer creates its device only on that first call, so an app that
-    never asks pays only the layer's load. FROSTLINE_METAL_RULE=flutter: canon4.22's Flutter-only rule (the A/B)."""
+    """canon4.22: {'need': bool, 'on': bool, 'why': str}. need = the app draws through Metal: it embeds Flutter.framework, or one
+    of its own images imports MTLCreateSystemDefaultDevice/MTLCopyAllDevices or links MapKit/Metal/SceneKit/RealityKit (canon4.24
+    goal 2: the layer creates its device only on that first call). on = need, every additions tree of the recipe provisions the
+    layer and the host gives it all it needs (metal_host). need and not on: metal_refusal (never a blank launch, 12-14).
+    FROSTLINE_METAL_RULE=flutter: canon4.22's Flutter-only rule (the A/B). Any error counts as need=False."""
     try:
         # lab 2 C180: app = one .app bundle (a UI test's app under test) instead of the receipt's expanded app
         apps = [Path(app)] if app is not None else sorted((Path(app_directory) / 'expanded').glob('*.app'))
         flutter = bool(apps) and (apps[0] / 'Frameworks/Flutter.framework/Flutter').is_file()
         users = [] if not apps or flutter or os.environ.get('FROSTLINE_METAL_RULE') == 'flutter' else metal_device_users(apps[0])
         if not flutter and not users:
-            return {'flutter': False, 'on': False, 'why': 'no Metal device use'}
+            return {'need': False, 'on': False, 'why': 'no Metal device use'}
         why = 'Flutter.framework' if flutter else 'imports MTLCreateSystemDefaultDevice or links MapKit/Metal: %s' % ', '.join(users[:3])
         trees = [recipe[k]['path'] for k in ('additions', 'additions_glass', 'additions_car') if isinstance(recipe.get(k), dict)]
         libs = [Path(t) / 'resources/usr/lib' for t in trees]   # the dir that holds receipt.json (launch asserts it)
         if not libs or any(not (l / n).is_file() for l in libs for n in FLUTTER_METAL_NEED):
-            return {'flutter': True, 'on': False, 'why': 'this kit does not provision the Indium Metal layer', 'rule': why}
-        missing = []
-        if os.environ.get('FROSTLINE_TEST_NO_HOST_VULKAN') == '1':   # canon4.22: the fallback test on a host that has the libraries
-            missing = ['libLLVM.so.19.1 (test)']
-        else:
-            p = subprocess.run(['ldd', str(libs[0] / 'frostline-vulkan/libvulkan_lvp.so')], capture_output=True, text=True, timeout=30)
-            missing = sorted({l.split()[0] for l in p.stdout.splitlines() if 'not found' in l}) + ([] if p.returncode == 0 else ['ldd rc %d' % p.returncode])
-            q = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
-            if 'libLLVM.so.19.1 ' not in q.stdout:
-                missing.append('libLLVM.so.19.1')
-        if missing:
-            return {'flutter': True, 'on': False, 'why': 'host lacks %s: sudo apt install mesa-vulkan-drivers libllvm19' % ', '.join(missing[:3])}
+            return {'need': True, 'on': False, 'why': why, 'detail': ['this kit does not provision the Indium Metal layer']}
+        host = metal_host(libs[0], *((FL_HOME / 'frostline/runtime/indium-metal/msl', FL_HOME) if INSTALLED else ()))
         # the host libraries the layer maps (~300 MB: libLLVM 20 for lavapipe, libLLVM 19 for Iridium, ICU data): read ahead
-        warm = [str(libs[0] / n) for n in FLUTTER_METAL_NEED] + [l.split('=>')[1].split()[0] for l in p.stdout.splitlines()
-                                                                 if '=>' in l and l.split('=>')[1].strip().startswith('/')]
-        warm += [l.split('=>')[1].strip() for l in q.stdout.splitlines() if 'libLLVM.so.19.1 ' in l and '=>' in l][:1]
-        return {'flutter': True, 'on': True, 'why': why, 'warm': warm}
+        return dict(host, need=True, on=not host['detail'], why=why, warm=[str(libs[0] / n) for n in FLUTTER_METAL_NEED] + host['warm'])
     except Exception as e:
-        return {'flutter': False, 'on': False, 'why': 'check failed: %r' % e}
+        return {'need': False, 'on': False, 'why': 'check failed: %r' % e}
+
+
+def metal_refusal(rule, who='this app'):
+    """{'message', 'next', 'or', 'missing'} for an app that needs Metal on a host or kit that cannot give it (the rule's need and
+    not on), else None. `or` is the explicit choice: a variant that launches it anyway."""
+    if not rule or not rule.get('need') or rule.get('on'):
+        return None
+    miss = rule.get('missing') or []
+    return {'message': '%s draws with Metal (%s) and this machine cannot run it yet: %s; launched now it would come up ready but '
+            'draw blank' % (who, rule['why'], '; '.join(rule.get('detail') or [])), 'missing': miss,
+            'next': 'sudo apt install ' + ' '.join(miss) if miss else 'frostline doctor   (indium_metal)',
+            'or': '--variant ' + ('indiummetal (Metal, but what it compiles while running stays blank)' if miss and set(miss) <= set(SHADER_COMPILER_PACKAGES)
+                                  else 'noindiummetal (no Metal: its Metal views stay blank)')}
 
 
 def metal_readahead(paths):

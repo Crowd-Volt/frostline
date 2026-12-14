@@ -180,6 +180,7 @@ class Box:
             _resolve_caller_app=lambda a, name: str(box.app),
             _checked_member_app_path=lambda a, p: p,
             stage_app=stage_app,
+            metal_refused=lambda d, variant, target: None,
             _launch_module=lambda: None,
             _standby_decisions=decisions,
             _learned_all=lambda: {},

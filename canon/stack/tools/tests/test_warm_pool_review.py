@@ -492,6 +492,7 @@ class ClaimFakes:
             phases=lambda p: {},
             RELAUNCH_MIN_REMAINING_S=60,
             own_app_run=lambda s: box.root,
+            metal_refused=lambda d, variant, target: None,
             stage_app=lambda app: (
                 str(staged),
                 "dig",

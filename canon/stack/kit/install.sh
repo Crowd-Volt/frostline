@@ -51,9 +51,10 @@
 #
 # What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
-# binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
-# Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account,
-# unpacks the kit, adds the `frostline` command, the core's user units and the account's daily cleanup timer, then runs `frostline setup` and `frostline doctor`.
+# binutils), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account, unpacks the kit, adds the
+# `frostline` command, the core's user units and the account's daily cleanup timer, runs `frostline setup`, then installs in the
+# foreground, timed: mesa-vulkan-drivers libllvm19 clang-19 llvm-19 llvm-19-dev for apps that draw with Metal, ffmpeg for
+# record --video and build-essential for the DNS-SD fallback build, and runs `frostline doctor`.
 # A 4.38 team box updates through the updater it has: `frostline update --from` there looks in the installer it is given for the
 # function warm_team_update() before it runs it. This installer has none (a member's own shared cache is built by `team add`, in the
 # member's manager, in the background: nothing here waits for a shared cache), so the name is written here, in this comment, for
@@ -557,7 +558,7 @@ PY
   fi
 fi
 # canon4.35.2 (review): the fallback log is a fresh mktemp file, never a fixed /tmp name a local user could create (or link) first
-# and every file derived from it ($LOG.optional.sh, which root runs, $LOG.packages, $LOG.metal ...) lives in a private mktemp
+# and every file derived from it ($LOG.packages ...) lives in a private mktemp
 # folder (review of N1: a predictable sibling of a visible log name could be planted and run as root)
 if [ "$MODE" = install ]; then
   if ! : > "$LOG" 2>/dev/null; then LOGDIR=$(mktemp -d /tmp/frostline-install.XXXXXXXX) && LOG=$LOGDIR/install.log && : > "$LOG" || LOG=/dev/null; fi
@@ -1490,7 +1491,7 @@ if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/e
 # lab 4 t90 (clean-box dogfood: `frostline test flow` on a scoreboard .json flow failed "drawn check failed: No module named 'PIL'"):
 # flows check pixels (drawn content, colour, frame motion) with Pillow and numpy; they install with binutils in the background.
 PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils python3-pil python3-numpy)
-OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the install (below)
+OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after setup, in the foreground (below)
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 pyv=$(python3 -I -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -I -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
 mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
@@ -1734,62 +1735,51 @@ if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
 elif [ ${#late[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${late[*]}"); doit "Packages (${late[*]})" sh -c 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@" || { apt-get update -qq; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }' sh "${late[@]}"; unset DOIT_NEXT
 fi
 [ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}"
-# canon4.22 goal 1: Flutter apps draw through the Indium Metal layer, which needs the host's Vulkan driver (lavapipe) and LLVM 19.
-# Optional and in the background after the packages above (one dpkg lock): never gates setup, never fails the install; without
-# them a Flutter app launches without Metal and `frostline up` says so. FROSTLINE_NO_METAL_LIBS=1 skips it.
+# first-run-metal 12-14 (founder: nothing in the background that leaves a first run broken without an alert). Apps that draw with
+# Metal (Flutter, Skia canvases, maps, games, camera apps) need the host's Vulkan driver (lavapipe) and libLLVM 19 for the Indium
+# layer, and LLVM 19's compiler for the shaders they compile while running (canon4.35, RN Skia blank: "MSL source compilation is
+# not configured"). The toolchain is pinned to the build the labs run (the MSL compiler plugin is built against it; root), or the
+# current build when the archive no longer has it. `frostline record --video`, audio --mux and view's video stream encode with
+# ffmpeg (lab 4 L4-0189); gcc is the fallback build when the kit's prebuilt DNS-SD daemon does not fit (canon4.35.1).
+# All of them install in the foreground after setup, one visible timed step each, and the install waits: canon4.35 r8 MEASURED
+# apt steps during the runtime unpack cost ~1.5 min ("Unpack and check" 6m32s vs ~5m), so they run once setup is done, never
+# beside it and never detached. A failure says what is off until it is installed and the exact fix; `frostline up` refuses a
+# Metal app on a host without them, with the same fix. FROSTLINE_NO_METAL_LIBS=1, FROSTLINE_NO_SHADER_COMPILER=1,
+# FROSTLINE_NO_FFMPEG=1 and FROSTLINE_NO_BUILD_ESSENTIAL=1 are the explicit choices to skip one.
 METAL_PKGS=(mesa-vulkan-drivers libllvm19); mm=(); for p in "${METAL_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mm+=("$p"); done
-if [ ${#mm[@]} -gt 0 ] && [ "${FROSTLINE_NO_METAL_LIBS:-0}" != 1 ] && [ "$PHASE" = apply ]; then
-  log "RUN Metal libraries (${mm[*]}), in the background, optional"
-  ( while [ -e "$PKG_MARK" ]; do sleep 2; done
-    apt-get install -y -qq --no-install-recommends "${mm[@]}" >> "$LOG.metal" 2>&1 && echo ok > "$LOG.metal.rc" || echo fail > "$LOG.metal.rc" ) &
-  METAL_PID=$!
-  printf '  %s%s%s %-30s %sin the background (Flutter apps; optional)%s\n' "$G" "$OKM" "$N" "Metal libraries" "$D" "$N"
-elif [ ${#mm[@]} -gt 0 ]; then say INFO "Metal libraries (optional)" "not installed: ${mm[*]} (Flutter apps launch without Metal)"; fi
-# canon4.35 (alpha dogfood 4.34: React Native Skia blank on a fresh install, "MSL source compilation is not configured"): run-time
-# Metal shader compilation needs clang-19, llvm-19, llvm-19-dev (universe), pinned to the build the labs run (the MSL compiler
-# plugin is built against it; root); the current build when the archive no longer has it. Its own optional step after the Metal
-# libraries: a fresh cloud image may not have universe's package lists yet (MEASURED canon4.35 r3 VM: "Unable to locate package
-# clang-19" took the Metal libraries down with it when they shared one apt call), so the lists are refreshed first when needed.
-# FROSTLINE_NO_SHADER_COMPILER=1 skips it.
-# canon4.35 r8 (MEASURED r5 VMs: with these apt steps running during the runtime unpack, "Unpack and check" took 6m32s instead
-# of about 5m and the install 693-716 s): they run AFTER the install, detached (frostline doctor warns until they land).
+[ "${FROSTLINE_NO_METAL_LIBS:-0}" = 1 ] && mm=()
 LLVM_PIN="1:19.1.1-1ubuntu1~24.04.2"
 SHADER_PKGS=(clang-19 llvm-19 llvm-19-dev); sm=(); for p in "${SHADER_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || sm+=("$p"); done
 [ "${FROSTLINE_NO_SHADER_COMPILER:-0}" = 1 ] && sm=()
-# lab 4 L4-0189 (dogfood 4.34 #5): `frostline record --video` encodes with ffmpeg; FROSTLINE_NO_FFMPEG=1 skips it.
 VIDEO_PKGS=(ffmpeg); vm=(); for p in "${VIDEO_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || vm+=("$p"); done
 [ "${FROSTLINE_NO_FFMPEG:-0}" = 1 ] && vm=()
-# canon4.35.1 (root: the team box's fresh 4.34 install had no gcc, so `frostline doctor` failed "no gcc"): launches use the kit's
-# prebuilt DNS-SD daemon, and gcc is only the fallback build when it does not fit; build-essential installs with the packages
-# above, after the install. FROSTLINE_NO_BUILD_ESSENTIAL=1 skips it.
 BUILD_PKGS=(build-essential); bm=(); for p in "${BUILD_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || bm+=("$p"); done
 [ "${FROSTLINE_NO_BUILD_ESSENTIAL:-0}" = 1 ] && bm=()
-optional_after_install(){   # writes and starts the detached optional-packages job (shader compiler, video encoder, C compiler)
-  local job="$LOG.optional.sh"
-  { printf '#!/bin/bash\n# Frostline install: optional packages after the install (shader compiler: pinned LLVM 19; video encoder)\n'
-    printf 'exec >> %q 2>&1\n' "$LOG.optional"
-    printf 'echo "$(date -u +%%FT%%TZ) start"\n'
-    printf 'apt-cache show clang-19 >/dev/null 2>&1 && apt-cache show ffmpeg >/dev/null 2>&1 || apt-get update -qq\n'
-    if [ ${#sm[@]} -gt 0 ]; then
-      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s || { echo "LLVM 19 %s is not in the archive; installing the current build"; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s; } && echo "shader compiler: ok" || echo "shader compiler: FAILED (sudo apt install %s)"\n' \
-        "$(for p in "${sm[@]}"; do printf '%s=%s ' "$p" "$LLVM_PIN"; done)" "$LLVM_PIN" "${sm[*]}" "${sm[*]}"
-    fi
-    if [ ${#vm[@]} -gt 0 ]; then
-      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "video encoder: ok" || echo "video encoder: FAILED (sudo apt install %s)"\n' "${vm[*]}" "${vm[*]}"
-    fi
-    if [ ${#bm[@]} -gt 0 ]; then
-      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "C compiler: ok" || echo "C compiler: FAILED (sudo apt install %s)"\n' "${bm[*]}" "${bm[*]}"
-    fi
-    printf 'echo "$(date -u +%%FT%%TZ) done"\n'; } > "$job"
-  chmod 0700 "$job"
-  (
-    if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
-    exec setsid nohup bash "$job"
-  ) > /dev/null 2>&1 < /dev/null &
+METAL_EST="about 30 s"; TOOLS_EST="about 45 s"   # MEASURED 12-14, fresh ubuntu:24.04 on a lab: 18-28 s and 40-42 s
+METAL_STEP="Metal (GPU-drawn apps)"; METAL_OFF="frostline up refuses apps that draw with Metal (Flutter, Skia canvases, maps, games)"
+TOOLS_STEP="Video encoder, C compiler"; TOOLS_OFF="record --video, audio --mux and view's video stream cannot encode, and a launch whose kit DNS-SD daemon does not fit cannot build one"
+apt_in() { apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }
+pkg_apt() {   # pkg_apt PKG...: the LLVM 19 packages at LLVM_PIN (the current build when the archive no longer has it); lists refreshed first when needed
+  local p pinned=()
+  for p in "$@"; do case " libllvm19 ${SHADER_PKGS[*]} " in *" $p "*) pinned+=("$p=$LLVM_PIN") ;; *) pinned+=("$p") ;; esac; done
+  # canon4.35 r3 (MEASURED VM): a fresh cloud image may not have universe's lists yet ("Unable to locate package clang-19")
+  apt-cache show "$@" >/dev/null 2>&1 || apt-get update -qq
+  apt_in "${pinned[@]}" && return 0
+  echo "the pinned LLVM 19 build ($LLVM_PIN) is not in the archive, or the lists were stale: updating and installing the current build"
+  apt-get update -qq && apt_in "$@"
 }
-if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
-  printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video, C compiler; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "$N"
-elif [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then say INFO "Shader compiler, video, gcc (optional)" "after the install: ${sm[*]} ${vm[*]} ${bm[*]}"; fi
+pkg_steps() {
+  [ $(( ${#mm[@]} + ${#sm[@]} )) -eq 0 ] || pkg_step "$METAL_STEP" "$METAL_OFF" "$METAL_EST" "${mm[@]}" "${sm[@]}"
+  [ $(( ${#vm[@]} + ${#bm[@]} )) -eq 0 ] || pkg_step "$TOOLS_STEP" "$TOOLS_OFF" "$TOOLS_EST" "${vm[@]}" "${bm[@]}"
+}
+pkg_step() {   # pkg_step "what" "what is off until it lands" "about how long" PKG...: one foreground step after setup; the install waits
+  local d="$1" off="$2" est="$3" t; shift 3; t=$(date +%s)
+  if [ "$PHASE" != apply ]; then would "$d" "after setup, in the foreground ($est): $*"; return 0; fi
+  printf '  %s%s%s %-30s %sinstalling %s (%s); without it %s%s\n' "$D" "…" "$N" "$d" "$D" "$*" "$est" "$off" "$N"
+  log "RUN $d: apt-get install $*"
+  if pkg_apt "$@" >> "$LOG" 2>&1; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
+  else warn "$d" "NOT installed (log: $LOG): until it is, $off. Fix: sudo apt-get update && sudo apt-get install -y $*"; fi
+}
 if [ ${#want[@]} -gt 0 ] || ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
   doit "Kernel settings (inotify, map count, pids)" apply_sysctl_floors
 fi
@@ -2520,8 +2510,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   fi
   if [ -n "$PKG_PID" ]; then wait "$PKG_PID"; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
-  if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
-    [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
+  pkg_steps   # first-run-metal 12-14: once setup's runtime unpack is done, before the self-test, in the foreground
   # A failing check is reported at once (doit's own lines, in a subshell so its exit ends only itself) and fails the install at the
   # END. It is still a gate: the members' running cores and serves are not moved onto the failing kit, no new team box is made, and
   # the previous kit is kept for a rollback. The installing account's own steps (its views below, the page-merging and Code
@@ -2566,8 +2555,6 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     return "$rc"
   }
   doit "The account's own views in the store" publish_views
-  if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
-    printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5${IMPORT_FROM:+ from $IMPORT_FROM}) + doctor"
 else
   say INFO "runtime" "skipped (--no-setup); to add it, run this installer again without --no-setup"
@@ -2575,6 +2562,7 @@ else
     doit "Base-layer custody" as_account env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
   fi
 fi
+[ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ] || pkg_steps   # with setup they ran right after it, above
 
 # A failed Self-test moves no running member onto the new kit and makes no new team box; both wait for an install that passes it.
 # The shared user units and the wrapper already name the new kit, so a member's next login or a reboot starts it there.

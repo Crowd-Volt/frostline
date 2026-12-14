@@ -82,13 +82,14 @@ class LaunchMarkers(unittest.TestCase):
         self.assertIsNone(FRU.own_text(self.d))
 
     def test_up_reads_the_markers_the_same_way(self) -> None:
-        # finish_launch's Metal and WebGL lines: no Path.read_text of the run's launch records
+        # finish_launch's Metal and WebGL lines: no Path.read_text of the run's launch records (a Metal app the host cannot
+        # draw is refused before boot, so no launch.stderr line is read for Metal any more)
         src = inspect.getsource(up_effects.finish_launch)
+        self.assertTrue(
+            'FRU.own_text(run / "run/launch.stdout")' in src,
+            "finish_launch reads launch.stdout another way",
+        )
         for name in ("launch.stdout", "launch.stderr"):
-            self.assertTrue(
-                f'FRU.own_text(run / "run/{name}")' in src,
-                f"finish_launch reads {name} another way",
-            )
             self.assertFalse(
                 f'(run / "run/{name}").read_text' in src,
                 f"finish_launch reads {name} with read_text",

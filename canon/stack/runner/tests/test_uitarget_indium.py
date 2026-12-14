@@ -12,9 +12,9 @@ spec = importlib.util.spec_from_file_location('launch_under_test', HERE.parent /
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 
-ON = {'flutter': True, 'on': True, 'why': 'imports MTLCreateSystemDefaultDevice', 'warm': []}
-NO_METAL = {'flutter': False, 'on': False, 'why': 'no Metal device use'}
-NO_LAYER = {'flutter': True, 'on': False, 'why': 'this kit does not provision the Indium Metal layer'}
+ON = {'need': True, 'on': True, 'why': 'imports MTLCreateSystemDefaultDevice', 'warm': []}
+NO_METAL = {'need': False, 'on': False, 'why': 'no Metal device use'}
+NO_LAYER = {'need': True, 'on': False, 'why': 'this kit does not provision the Indium Metal layer'}
 TARGET = {'mode': 'ui', 'ui_target': {'path': '/apps/Target.app'}}
 
 
@@ -76,14 +76,16 @@ class FlutterMetalAutoOnTarget(unittest.TestCase):
     def test_no_metal_target_is_off(self):
         with tempfile.TemporaryDirectory() as d:
             r = launch.flutter_metal_auto(None, {}, app=self.bundle(d))
-            self.assertEqual((r['on'], r['flutter']), (False, False))
+            self.assertEqual((r['on'], r['need']), (False, False))
+            self.assertIsNone(launch.metal_refusal(r))
 
     def test_flutter_target_without_layer_is_off_with_reason(self):
         with tempfile.TemporaryDirectory() as d:
             additions = Path(d) / 'add'; (additions / 'resources/usr/lib').mkdir(parents=True)   # no layer files
             r = launch.flutter_metal_auto(None, {'additions': {'path': str(additions)}}, app=self.bundle(d, flutter=True))
-            self.assertFalse(r['on'])
-            self.assertIn('does not provision', r['why'])
+            self.assertEqual((r['on'], r['need']), (False, True))
+            self.assertIn('does not provision', r['detail'][0])
+            self.assertEqual(launch.metal_refusal(r)['next'], 'frostline doctor   (indium_metal)')
 
     def test_flutter_target_host_missing_is_off(self):
         with tempfile.TemporaryDirectory() as d:
@@ -96,8 +98,43 @@ class FlutterMetalAutoOnTarget(unittest.TestCase):
             finally:
                 if old is None: os.environ.pop('FROSTLINE_TEST_NO_HOST_VULKAN')
                 else: os.environ['FROSTLINE_TEST_NO_HOST_VULKAN'] = old
-            self.assertFalse(r['on'])
-            self.assertIn('host lacks', r['why'])
+            self.assertEqual((r['on'], r['need'], r['missing']), (False, True, ['mesa-vulkan-drivers', 'libllvm19']))
+            refused = launch.metal_refusal(r, 'the app under test')
+            self.assertEqual(refused['next'], 'sudo apt install mesa-vulkan-drivers libllvm19')
+            self.assertIn('the app under test draws with Metal (Flutter.framework)', refused['message'])
+            self.assertIn('ready but draw blank', refused['message'])
+            self.assertTrue(refused['or'].startswith('--variant noindiummetal'))
+
+
+class MetalRefusal(unittest.TestCase):
+    """first-run-metal 12-14: an app the rule says needs Metal is refused with the fix, never launched blank"""
+
+    def test_only_a_need_without_on_refuses(self):
+        self.assertIsNone(launch.metal_refusal(None))
+        self.assertIsNone(launch.metal_refusal(NO_METAL))
+        self.assertIsNone(launch.metal_refusal(ON))
+
+    def test_shader_compiler_only_offers_metal_without_it(self):
+        rule = {'need': True, 'on': False, 'why': 'Flutter.framework', 'missing': list(launch.SHADER_COMPILER_PACKAGES),
+                'detail': ['shader compiler: clang-19']}
+        refused = launch.metal_refusal(rule)
+        self.assertEqual(refused['next'], 'sudo apt install clang-19 llvm-19 llvm-19-dev')
+        self.assertTrue(refused['or'].startswith('--variant indiummetal'))
+
+    def test_metal_host_names_shader_compiler_packages(self):
+        class FS:
+            @staticmethod
+            def check(msl_dir, home):
+                return {'usable': False, 'missing': ['clang-19'], 'hint': 'needs clang-19'}
+        with tempfile.TemporaryDirectory() as d:
+            import sys
+            sys.modules['flmsl_service'] = FS
+            try:
+                h = launch.metal_host(Path(d), Path(d), Path(d))
+            finally:
+                sys.modules.pop('flmsl_service')
+            self.assertEqual(h['missing'][-3:], ['clang-19', 'llvm-19', 'llvm-19-dev'])
+            self.assertIn('shader compiler: needs clang-19', h['detail'])
 
 
 if __name__ == '__main__':

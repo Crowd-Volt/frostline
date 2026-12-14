@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from _scratch import scratch_dir
 
@@ -36,7 +37,7 @@ class FakeLaunch:
         self.apps = [a.name for a in apps]
         if self.raise_:
             raise RuntimeError('boom')
-        return {'flutter': True, 'on': self.on, 'why': 'fake'}
+        return {'need': self.on, 'on': self.on, 'why': 'fake'}
 
 
 class SessionMetalTest(unittest.TestCase):
@@ -113,6 +114,45 @@ class NewAppMetalTest(unittest.TestCase):
 
     def test_error_is_none(self):
         self.assertIsNone(self.ns['_new_app_metal_on'](FakeLaunch(raise_=True), self.app, {}))
+
+
+class MetalRefusedTest(unittest.TestCase):
+    """first-run-metal 12-14: up refuses, before boot, an app launch.py's rule says needs Metal the host cannot give"""
+
+    class Fail(Exception):
+        def __init__(self, code: str, message: str, **extra: str) -> None:
+            super().__init__(message)
+            self.code, self.extra = code, extra
+
+    def setUp(self) -> None:
+        self.d = Path(scratch_dir(self.addCleanup))
+        self.ns = _load({'metal_refused'})
+        (self.d / 'core.json').write_text('{}')
+        tree = ast.parse((HERE.parent.parent / 'runner' / 'launch.py').read_text())
+        keep: list[ast.stmt] = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'metal_refusal')
+                or (isinstance(n, ast.Assign) and 'SHADER_COMPILER_PACKAGES' in ast.unparse(n))]
+        launch: dict = {}
+        exec(compile(ast.Module(body=keep, type_ignores=[]), 'launch.py', 'exec'), launch)
+        self.rule = {'need': True, 'on': False, 'why': 'Flutter.framework', 'missing': ['mesa-vulkan-drivers', 'libllvm19'],
+                     'detail': ['libLLVM.so.19.1']}
+        fake = SimpleNamespace(metal_refusal=launch['metal_refusal'], expand=lambda r: r,
+                               flutter_metal_auto=lambda d, r, app=None: self.rule)
+        self.ns.update(RECIPE=self.d / 'core.json', Fail=self.Fail, _launch_module=lambda: fake)
+
+    def test_refused_with_fix(self) -> None:
+        with self.assertRaises(self.Fail) as e:
+            self.ns['metal_refused'](str(self.d), 'device', 'Habo')
+        self.assertEqual(e.exception.code, 'unsupported')
+        self.assertIn('ready but draw blank', str(e.exception))
+        self.assertEqual(e.exception.extra['next'], 'sudo apt install mesa-vulkan-drivers libllvm19')
+        self.assertEqual(e.exception.extra['why'], 'metal')
+        self.assertTrue(e.exception.extra['instead'].startswith('frostline up Habo --variant noindiummetal'))
+
+    def test_explicit_variant_and_usable_host_launch(self) -> None:
+        self.ns['metal_refused'](str(self.d), 'device+noindiummetal', 'Habo')
+        self.ns['metal_refused'](str(self.d), 'indiummetal', 'Habo')
+        self.rule = dict(self.rule, on=True)
+        self.ns['metal_refused'](str(self.d), None, 'Habo')
 
 
 if __name__ == '__main__':

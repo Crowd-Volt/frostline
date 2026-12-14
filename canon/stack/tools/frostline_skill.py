@@ -126,7 +126,7 @@ frostline app list --json               # apps you can `up` by name
 ```
 
 - Runtime missing: the admin runs the kit installer (`sudo bash ./install-RELEASE.sh --yes`); you cannot fix it from the CLI.
-- `doctor` with `selftest.indium_metal.msl_source_compilation.usable: false`: apps that compile Metal shaders at run time draw blank. Fix is `sudo apt install clang-19 llvm-19 llvm-19-dev` (ask the user; it needs sudo).
+- `up` refused with `why: metal`: the app draws with Metal and the machine lacks part of it (`missing`). Fix is its `next` (`sudo apt install ...`; ask the user, it needs sudo); its `instead` launches it anyway with that part off.
 - `record --video` needs `ffmpeg` on PATH (`sudo apt install ffmpeg`). Without it `summary.video` is null.
 
 ## guide: trouble
