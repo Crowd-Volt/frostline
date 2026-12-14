@@ -102,8 +102,13 @@ class SeedHome(unittest.TestCase):
             f"Library/Application Support/{BID}/RCTAsyncLocalStorage_V1",
             "Documents",
             "tmp",
+            "Media",
         ):
             self.assertTrue((self.home / rel).is_dir(), rel)
+        # Photos' literal /var/mobile/Media is the saved home's Media
+        link = self.prefix / "var/mobile/Media"
+        self.assertEqual(os.readlink(link), "../../Users/runner/Media")
+        self.assertEqual(link.resolve(), (self.home / "Media").resolve())
         gp = plistlib.loads(
             (self.home / PREFS / ".GlobalPreferences.plist").read_bytes()
         )
@@ -127,6 +132,17 @@ class SeedHome(unittest.TestCase):
                 done, got = finishes(
                     lambda what=what: self.folders(ssrd=what == "Library")
                 )
+                self.assertTrue(done)
+                self.assert_outside_untouched()
+                self.assertIsInstance(got, OSError)
+
+    def test_a_link_where_the_photos_link_goes_is_not_followed(self) -> None:
+        for name in ("var", "var/mobile"):
+            with self.subTest(name=name):
+                self.setUp()
+                (self.prefix / name).parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(self.outside, self.prefix / name)
+                done, got = finishes(self.folders)
                 self.assertTrue(done)
                 self.assert_outside_untouched()
                 self.assertIsInstance(got, OSError)
