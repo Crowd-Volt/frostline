@@ -262,5 +262,135 @@ class KickAfterDown(Fixture):
         self.assertTrue(spawn.call_args.kwargs["reorder_only"])
 
 
+G1, G2 = "8" * 64, "d" * 64
+
+
+class RestaleAfterANewGeneration(Fixture):
+    """perf-blitz (MEASURED sealed 4.38.38, 12-14): an item queued under generation G1 was judged against G1 after G2 was
+    admitted, so the record the order pass had just taken for G2 looked stale and the app was launched again, with G1's
+    cache files as seeds, and its record stayed stale against G1 even after that launch."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for key in (G1, G2):
+            d = self.root / "dyld" / key
+            d.mkdir(parents=True)
+            (d / "dyld_sim_shared_cache_arm64").write_bytes(b"c")
+        self.recorded: list[tuple[str, list[str]]] = []
+
+    def record(self, name: str, key: str) -> Path:
+        """the app's order record, named for the generation it maps (the fake freshness reads it back)"""
+        rp = self.ra / (F.readahead_order_key(self.apps[name], None) + ".order.marshal")
+        rp.write_text(key)
+        return rp
+
+    def freshness(self, record: str, dyld_root: str, key: str) -> dict[str, Any]:
+        self.assertEqual(dyld_root, str(self.root / "dyld"))
+        return {"stale": None if Path(record).read_text() == key else "generation"}
+
+    def restale(
+        self, items: list[tuple[str, str]], admitted: str | None
+    ) -> list[dict[str, Any]]:
+        for name, key in items:
+            F._order_queue(self.apps[name], "", key, "generation")
+
+        def record_one(
+            me: object,
+            env: object,
+            rp: Path,
+            old: object,
+            path: Path,
+            variant: object,
+            gen_seeds: list[str],
+            *rest: object,
+            **kw: object,
+        ) -> dict[str, Any]:
+            seeds = [
+                f
+                for s in gen_seeds
+                for (f,) in F.marshal.loads(Path(s).read_bytes())["files"]
+            ]
+            self.recorded.append((str(path), seeds))
+            rp.write_text(
+                Path(seeds[0]).parent.name
+            )  # recorded against the generation of its seeds
+            return {"app": str(path), "ok": True}
+
+        with (
+            mock.patch.multiple(
+                F,
+                INSTALLED=True,
+                _admitted_shared_cache=lambda: admitted,
+                _ra=lambda: SimpleNamespace(freshness=self.freshness),
+                _bg_record_one=mock.DEFAULT,
+            ) as m,
+            mock.patch.object(F.CFG, "protected", self.root),
+        ):
+            m["_bg_record_one"].side_effect = record_one
+            return F._bg_restale(["fl"], {}) or []
+
+    def seeds(self, key: str) -> list[str]:
+        return [str(self.root / "dyld" / key / "dyld_sim_shared_cache_arm64")]
+
+    def test_an_old_generation_item_whose_record_is_current_for_the_admitted_one_is_dropped_without_a_launch(
+        self,
+    ) -> None:
+        self.record("Used", G2)  # the order pass after the build recorded it against G2
+        rows = self.restale([("Used", G1)], G2)
+        self.assertEqual(self.recorded, [])
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "app": self.apps["Used"],
+                    "variant": "",
+                    "dropped": "current",
+                    "rekeyed_from": G1[:12],
+                }
+            ],
+        )
+        self.assertEqual(F._order_stale_edit(lambda items: items), [])
+
+    def test_an_old_generation_item_still_stale_is_recorded_once_with_the_admitted_generations_seeds(
+        self,
+    ) -> None:
+        self.record("Used", G1)
+        rows = self.restale([("Used", G1)], G2)
+        self.assertEqual(self.recorded, [(self.apps["Used"], self.seeds(G2))])
+        self.assertEqual(
+            [(r["dropped"], r["now"], r["rekeyed_from"]) for r in rows],
+            [("recorded", "current", G1[:12])],
+        )
+        self.assertEqual(F._order_stale_edit(lambda items: items), [])
+
+    def test_none_items_admitted_key_items_and_no_admission_are_as_before(self) -> None:
+        self.record("Used", G2)
+        self.record("Old", G1)
+        rows = self.restale([("Never", "none"), ("Used", G2), ("Old", G1)], None)
+        # no admitted generation: each item is judged against its own key; 'none' is left to the app's next launch (L4-0140)
+        self.assertEqual(self.recorded, [])
+        self.assertEqual(
+            sorted((r["app"], r["dropped"], r.get("rekeyed_from")) for r in rows),
+            sorted(
+                [
+                    (self.apps["Used"], "current", None),
+                    (self.apps["Old"], "current", None),
+                ]
+            ),
+        )
+        self.assertEqual(
+            [x["key"] for x in F._order_stale_edit(lambda items: items)], ["none"]
+        )
+        self.recorded.clear()
+        rows = self.restale([("Used", G2)], G2)
+        self.assertEqual(self.recorded, [])
+        self.assertEqual(
+            [(r["dropped"], r.get("rekeyed_from")) for r in rows], [("current", None)]
+        )
+        self.assertEqual(
+            [x["key"] for x in F._order_stale_edit(lambda items: items)], ["none"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14260,10 +14260,8 @@ def _bg_reorder(me, env, gen_key, targets=None):
     try:
         return targets(gen_seeds) if targets else _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             gen_rec.unlink()
-        except OSError:
-            pass
 
 
 def _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds):
@@ -14513,7 +14511,9 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
 
 def _bg_restale(me, env):
     """lab 4 L4-0133: record again, on the background device, the order records foreground launches queued as stale
-    (_order_check), grouped by the generation they admitted (its cache files are eviction seeds, as in L4-0122). An item is
+    (_order_check), grouped by the generation they admitted (its cache files are eviction seeds, as in L4-0122); an item of an
+    older generation is judged and recorded against the admitted one, which the next launch maps (MEASURED 4.38.38: judged
+    against its old key, a record the order pass had just taken looked stale: one more launch, old seeds, still stale). An item is
     dropped once its record is current (here, or by a prewarm meanwhile), its app is gone, or its recording failed on its own;
     one the host kept busy or a foreground session interrupted stays queued for the next `down`."""
     env = {k: v for k, v in env.items() if k not in ('FROSTLINE_DYLD_CACHE_GENERATE', 'FROSTLINE_READAHEAD_TRACE')}
@@ -14532,7 +14532,8 @@ def _bg_restale(me, env):
 
 
 def _bg_restale_items(me, env, items, deadline):
-    rows = []
+    rows, now = [], _admitted_shared_cache()   # the generation the active kit admitted (as _kbd_target); None: items keep theirs
+    items = [dict(x, key=now, rekeyed_from=x['key'][:12]) if now and x.get('key') != now and re.fullmatch(r'[0-9a-f]{64}', str(x.get('key'))) else x for x in items]
     for key in dict.fromkeys(x.get('key') for x in items):
         if key == 'none':   # L4-0140: queued by an uncached launch; the background device maps the cache, so the app's next
             continue        # foreground launch records it (_order_fg_record), in the state it actually runs in
@@ -14548,12 +14549,11 @@ def _bg_restale_items(me, env, items, deadline):
                     continue
                 f = _ra().freshness(str(rp), str(CFG.protected / 'dyld'), key) if rp.exists() else {'stale': 'missing'}
                 if not f['stale']:
-                    out.append({'app': str(path), 'variant': variant, 'dropped': 'current'})
+                    out.append({'app': str(path), 'variant': variant, 'dropped': 'current', 'rekeyed_from': it.get('rekeyed_from')})
                     continue
-                try:
+                old = None
+                with contextlib.suppress(OSError):
                     old = rp.read_bytes()
-                except OSError:
-                    old = None
 
                 def recheck(rp=rp, key=key):   # L4-0141: current by now (the app's foreground re-record, a prewarm)?
                     f = _ra().freshness(str(rp), str(CFG.protected / 'dyld'), key) if rp.exists() else {'stale': 'missing'}
@@ -14561,7 +14561,7 @@ def _bg_restale_items(me, env, items, deadline):
                 row = _bg_record_one(me, env, rp, old, path, variant, gen_seeds, deadline, recheck=recheck)
                 after = _ra().freshness(str(rp), str(CFG.protected / 'dyld'), key) if rp.exists() else {'stale': 'missing'}
                 row = dict({k: row.get(k) for k in ('app', 'ok', 'seconds', 'coverage', 'discarded', 'skipped', 'message', 'attempt',
-                                                    'current')},
+                                                    'current')}, rekeyed_from=it.get('rekeyed_from'),
                            variant=variant, was=it.get('why'), now=after['stale'] or 'current', order_bytes=(row.get('order') or {}).get('bytes'))
                 if row.get('current'):
                     row['dropped'] = 'current'
