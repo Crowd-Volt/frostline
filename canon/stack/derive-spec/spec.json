@@ -111,7 +111,6 @@
   "derive/icu/files/receipt.json": "43950aeb15e5e2363d930fe172db1ba856f7a3eef7aa4762450d311ba6c36f32",
   "derive/icu/layout.json": "f978ec86e5f5b706dcc9852eefc0ec5c427a72626081f9f71f412bc0bb933967",
   "derive/runtime/layout.json": "ba1dcf075fd32b7660a60a99509bc615296bc371d9dd6a5ce6728ed5e4a6c0e1",
-  "derive/runtime/receipt.template.json": "3a6b7efbe11ced466146f2c9fe79c901482e26624c05be367fd22ad35307bbb4",
   "derive/textinputui/files/receipt.json": "358d8f5c57b86caf58cc8e3ec87b44d8919b8e87a70187bd8fb51850548e52e0",
   "derive/textinputui/layout.json": "be163df84277685567f742e6890386e0c1d86e0f7f312ce87ab036ddddf72c75",
   "infra/runtime-transfer/manifest.jsonl": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",

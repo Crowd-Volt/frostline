@@ -518,6 +518,19 @@ class TheCommittedSpec(unittest.TestCase):
                     sha((DI.SPEC / src["spec"]).read_bytes()), src["sha256"], rel
                 )
 
+    def test_a_file_changed_from_the_release_is_no_longer_sealed(self) -> None:
+        """spec and repin drop a changed file's sealed pin; a hand edit that names a file changed and keeps its sealed pin makes
+        every derive say it differs from the release (12-14: #2817 left derive/runtime/receipt.template.json sealed at
+        4.38.36's bytes, and the kit build from derived inputs stopped at make_kit)"""
+        spec = DI.read_spec(DI.SPEC)
+        kit = {
+            rel: "infra/" + rel
+            if rel.startswith("runtime-transfer/")
+            else "derive/" + rel
+            for rel in spec["changed_from_release"]
+        }
+        self.assertEqual(sorted(k for k in kit.values() if k in spec["sealed"]), [])
+
 
 class ThePinnedPackages(unittest.TestCase):
     def test_a_soname_link_is_read_as_the_file_it_names(self) -> None:
