@@ -81,33 +81,42 @@ func TapHeld(device string, unplayed bool) error {
 	return &TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
 }
 
-// Backgrounded refuses an input to an app that `device home` sent to the background: the display does not show it, so
-// nothing on it is the app's to act on. Nothing was sent.
-func Backgrounded(device string) error {
+// Backgrounded refuses an input to an app that `device home` sent to the background or `device lock` locked away: the display
+// does not show it, so nothing on it is the app's to act on. Nothing was sent.
+func Backgrounded(device string, hold ports.SceneHold) error {
 	command := "frostline"
 	if device != "" {
 		command += " --device " + device
+	}
+	if hold == ports.SceneLocked {
+		f := service.Fail(service.ClassBusy, "the device is locked (device lock): nothing of the app is on the screen to act on (nothing was sent)")
+		f.Next = command + " device unlock"
+		return f.WithText("why", "locked")
 	}
 	f := service.Fail(service.ClassBusy, "the app is in the background (device home): nothing of it is on the screen to act on (nothing was sent)")
 	f.Next = command + " device foreground"
 	return f.WithText("why", "background")
 }
 
-// backgrounded says `device home` holds the device's app in the background. A device whose observer cannot be opened is not:
-// the input's own path then says what is wrong with it.
-func (v *Verbs) backgrounded(ctx context.Context, device string) bool {
+// sceneHold says what holds the device's app out of sight (`device home`, `device lock`). A device whose observer cannot be
+// opened is shown: the input's own path then says what is wrong with it.
+func (v *Verbs) sceneHold(ctx context.Context, device string) ports.SceneHold {
 	if v.screens == nil {
-		return false
+		return ports.SceneShown
 	}
 	obs, err := v.screens(ctx, model.DeviceID(device))
-	return err == nil && obs != nil && obs.Backgrounded(ctx)
+	if err != nil || obs == nil {
+		return ports.SceneShown
+	}
+	return obs.Scene(ctx)
 }
 
-// foregroundOnly is target refusing a tap of an app that `device home` sent to the background, before the tap is aimed.
+// foregroundOnly is target refusing a tap of an app that `device home` or `device lock` holds out of sight, before the tap is
+// aimed.
 func (v *Verbs) foregroundOnly(target TapTarget) TapTarget {
 	return func(ctx context.Context, call *service.Request) (tapservice.Call, error) {
-		if v.backgrounded(ctx, string(call.Device)) {
-			return tapservice.Call{}, Backgrounded(string(call.Device))
+		if hold := v.sceneHold(ctx, string(call.Device)); hold != ports.SceneShown {
+			return tapservice.Call{}, Backgrounded(string(call.Device), hold)
 		}
 		return target(ctx, call)
 	}
@@ -433,8 +442,8 @@ func (v *Verbs) open(ctx context.Context, request Request, options common) (o op
 	if device.Outdated {
 		return opened{}, nil, restartFirst(string(request.Call.Device)) // before anything is asked or sent
 	}
-	if v.backgrounded(ctx, string(request.Call.Device)) {
-		return opened{}, nil, Backgrounded(string(request.Call.Device))
+	if hold := v.sceneHold(ctx, string(request.Call.Device)); hold != ports.SceneShown {
+		return opened{}, nil, Backgrounded(string(request.Call.Device), hold)
 	}
 	if options.expect != nil {
 		early, err := v.arm(ctx, request, options.expect, &device)

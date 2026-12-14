@@ -94,8 +94,8 @@ func TestSceneRequestsFollowEachOtherAndTheBackgroundIsReadBack(t *testing.T) {
 		if err != nil || state.Foreground != foreground || state.Errno != 0 {
 			t.Fatalf("request %d (foreground=%v): %+v %v", i, foreground, state, err)
 		}
-		if got := sceneBackgrounded(t.Context(), dir); got == foreground {
-			t.Fatalf("request %d: backgrounded=%v after foreground=%v", i, got, foreground)
+		if got := sceneHold(t.Context(), dir); (got == ports.SceneHome) == foreground {
+			t.Fatalf("request %d: hold=%v after foreground=%v", i, got, foreground)
 		}
 	}
 }
@@ -105,7 +105,7 @@ func TestASceneRequestCarriesTheHostsErrnoAndTimesOutWithNoHost(t *testing.T) {
 	dir, frames := sceneFrames(t)
 	fakeSceneHost(t, frames, 38)
 	state, err := askScene(t.Context(), dir, false, 5*time.Second)
-	if err != nil || state.Errno != 38 || sceneBackgrounded(t.Context(), dir) {
+	if err != nil || state.Errno != 38 || sceneHold(t.Context(), dir) != ports.SceneShown {
 		t.Fatalf("ENOSYS answer: %+v %v (a refused Home is not the background)", state, err)
 	}
 	silent, _ := sceneFrames(t)
@@ -113,5 +113,61 @@ func TestASceneRequestCarriesTheHostsErrnoAndTimesOutWithNoHost(t *testing.T) {
 	var read *ports.ReadError
 	if !errors.As(err, &read) || read.Kind != ports.ReadTimedOut {
 		t.Fatalf("no host: %v, want a timed-out read", err)
+	}
+}
+
+// device lock: the record holds only the background request it was written on. A return to the foreground (any new request)
+// makes it stale, an unlock removes it and says where the app was, and a lock of a shown app is refused (nothing is written).
+func TestTheLockRecordHoldsOnlyItsOwnBackgroundRequest(t *testing.T) {
+	t.Parallel()
+	dir, frames := sceneFrames(t)
+	fakeSceneHost(t, frames, 0)
+	if err := markLocked(t.Context(), dir, true); !errors.Is(err, errNotBackground) {
+		t.Fatalf("lock of a shown app: %v, want refused", err)
+	}
+	if _, err := askScene(t.Context(), dir, false, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := markLocked(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := sceneHold(t.Context(), dir); got != ports.SceneLocked {
+		t.Fatalf("after lock: %v", got)
+	}
+	if err := markLocked(t.Context(), dir, false); err != nil { // a second record replaces the first
+		t.Fatal(err)
+	}
+	shown, err := clearLock(t.Context(), dir)
+	if err != nil || shown || sceneHold(t.Context(), dir) != ports.SceneHome {
+		t.Fatalf("unlock: shown=%v %v, hold %v", shown, err, sceneHold(t.Context(), dir))
+	}
+	if shown, err = clearLock(t.Context(), dir); err != nil || shown {
+		t.Fatalf("second unlock: %v %v", shown, err)
+	}
+	if err = markLocked(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = askScene(t.Context(), dir, true, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = askScene(t.Context(), dir, false, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := sceneHold(t.Context(), dir); got != ports.SceneHome {
+		t.Fatalf("a lock record of an earlier request: %v, want home", got)
+	}
+}
+
+// The guest can write the lock record too: only the exact shape is one.
+func TestALockRecordOfAnotherShapeIsNone(t *testing.T) {
+	t.Parallel()
+	dir, frames := sceneFrames(t)
+	for _, line := range []string{"7", "7 2", "x 1", "-7 1", "7 1 extra", " 7 1"} {
+		if err := os.WriteFile(filepath.Join(frames, sceneLockFile), []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if seq, _, ok := readSceneLock(t.Context(), dir); ok {
+			t.Errorf("%q read as a record of %d", line, seq)
+		}
 	}
 }

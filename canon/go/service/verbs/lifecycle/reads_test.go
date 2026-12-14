@@ -529,6 +529,54 @@ func TestDeviceListMarksAPausedDevice(t *testing.T) {
 	}
 }
 
+// A device `device lock` holds is marked locked in its `device list` row and its human line; a paused device carries only the
+// paused mark (its lock is not asked), and an ended one is never asked.
+func TestDeviceListMarksALockedDevice(t *testing.T) {
+	t.Parallel()
+	rec := func(id, device, state string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"` + state + `","prefix":"/s/dn-aaaaaa/p","t_up":1000,` +
+			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	}
+	reads := psReads(t, map[string]string{"d1": rec("s1", "d1", "ready"), "d2": rec("s2", "d2", "ready"), "d3": rec("s3", "d3", "ended"),
+		"d4": rec("s4", "d4", "ready")})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	reads.Paused = func(_ context.Context, device string) bool { return device == "d4" }
+	var mu sync.Mutex
+	var asked []string
+	reads.Locked = func(_ context.Context, device string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, device)
+		return device == "d1" || device == "d4"
+	}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{"all":true}`)
+	if out, err := (&Devices{Reads: reads}).Handle(t.Context(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	locked := map[string]bool{}
+	for _, row := range reply.Devices {
+		d, _ := row["device"].(string)
+		locked[d] = row["locked"] == true
+	}
+	slices.Sort(asked)
+	if !locked["d1"] || locked["d2"] || locked["d3"] || locked["d4"] || !slices.Equal(asked, []string{"d1", "d2"}) {
+		t.Fatalf("locked %v, asked %v\n%s", locked, asked, buf.String())
+	}
+	lines := strings.Join(deviceLines(map[string]any{"devices": []map[string]any{{"device": "d1", "state": "ready", "app": "A.app", "locked": true}}}), "\n")
+	if !strings.Contains(lines, "ready (locked)") {
+		t.Fatalf("%s", lines)
+	}
+}
+
 // A warm-pool refill's standby is marked on its row from its first state (booting, launching), not only once it reads standby: an
 // idle wait that leaves standbys out of its count read a booting refill as a live device (canary-lite script-paths, lab). A claimed
 // standby is a launch again and a plain device is no standby; `live` still counts all three.

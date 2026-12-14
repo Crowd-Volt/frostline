@@ -43,6 +43,7 @@ type fakeDevice struct {
 	checkErr    error      // Check's failure: the device went away during the call
 	awaitErr    error      // AwaitPresent's failure, when it fails
 	regionsErr  error      // SceneRegions' failure, when it fails
+	lockErr     error      // MarkLocked's failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
 	windows     []string // window-context's answers in order, the last repeated; answers' one when empty
@@ -67,10 +68,12 @@ type fakeDevice struct {
 	reads       int
 	closed      int
 	scale       int64
-	errno       int // the display host's answer to a scene request
+	errno       int             // the display host's answer to a scene request
+	hold        ports.SceneHold // what the scene requests and lock records left
 	exited      bool
 	nothingSeen bool
 	sceneBlock  bool // SetForeground waits for its context to end, then fails with it
+	lockShown   bool // the lock record's "in the foreground before"
 }
 
 func (d *fakeDevice) TimeScale() int64 { return max(d.scale, 1) }
@@ -103,7 +106,31 @@ func (d *fakeDevice) SetForeground(ctx context.Context, foreground bool, _ time.
 	if d.sceneErr != nil {
 		return ports.SceneState{}, d.sceneErr
 	}
+	if d.errno == 0 {
+		d.hold = ports.SceneHome
+		if foreground {
+			d.hold = ports.SceneShown
+		}
+	}
 	return ports.SceneState{Foreground: foreground, Errno: d.errno}, nil
+}
+func (d *fakeDevice) Scene(context.Context) ports.SceneHold { return d.hold }
+func (d *fakeDevice) MarkLocked(_ context.Context, shown bool) error {
+	if d.lockErr != nil {
+		return d.lockErr
+	}
+	if d.hold != ports.SceneHome {
+		return errors.New("the app is not in the background")
+	}
+	d.hold, d.lockShown = ports.SceneLocked, shown
+	return nil
+}
+func (d *fakeDevice) ClearLock(context.Context) (bool, error) {
+	shown := d.hold == ports.SceneLocked && d.lockShown
+	if d.hold == ports.SceneLocked {
+		d.hold = ports.SceneHome
+	}
+	return shown, nil
 }
 func (d *fakeDevice) Push(ctx context.Context, bundle string, payload []byte, _ time.Duration) (ports.PushState, error) {
 	d.pushed = append(d.pushed, bundle+" "+string(payload))

@@ -56,6 +56,9 @@ func (v *Verbs) home(ctx context.Context, c *service.Request) (service.Reply, er
 		return refused, nil
 	}
 	defer device.Close()
+	if device.Scene(ctx) == ports.SceneLocked {
+		return r.failed(lockedFailure("there is no Home to go to until it is unlocked")), nil
+	}
 	if f := setScene(ctx, device, false); f != nil {
 		return r.failed(f), nil
 	}
@@ -88,6 +91,9 @@ func (v *Verbs) foreground(ctx context.Context, c *service.Request) (service.Rep
 		return refused, nil
 	}
 	defer device.Close()
+	if device.Scene(ctx) == ports.SceneLocked {
+		return r.failed(lockedFailure("the app comes back with device unlock")), nil
+	}
 	returned, f := foregroundAndWait(ctx, r.clock, device)
 	if f != nil {
 		return r.failed(f), nil

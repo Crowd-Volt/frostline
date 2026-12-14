@@ -137,7 +137,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, lock, unlock, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -348,7 +348,8 @@
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
-    "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null; paused?: { why: string; until: string | null; next?: string }; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }",
+    "interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }",
+    "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null; paused?: { why: string; until: string | null; next?: string }; /** d.device.lock() locked it: d.device.unlock() */ locked?: true; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }",
     "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }",
     "interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }",
     "interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }",
@@ -8070,6 +8071,162 @@
    "routes": {"device-foreground": {"cli": ["device", "foreground"], "scope": "drive", "pos": [], "flags": {}}},
    "guesses": [{"words": ["foreground", "resume"], "call": "d.device.foreground()"}]
   },
+  "device lock": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device lock", "help"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device lock",
+    "description": null,
+    "epilog": "examples:\n  frostline device lock   (the app sees the device lock; device unlock brings it back)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.lock",
+    "fanout": true,
+    "doc": "Lock the device, as the side button does: the app's scene goes to the background (sceneWillResignActive, didEnterBackground) and SpringBoard's lock notify names are posted (com.apple.springboard.lockstate and hasBlankedScreen to 1, then lockcomplete). There is no lock screen: look, expect, wait, taps, typing, d.device.home() and d.device.foreground() refuse until d.device.unlock(), and d.device.list() marks the device locked. Data protection is not modelled (isProtectedDataAvailable stays true, as on a Mac simulator), and the app is not suspended. Locking a locked device answers already.",
+    "keywords": "lock screen side button sleep wake lockstate lockcomplete background appstate lifecycle",
+    "args": {},
+    "reply": "FrostlineLock",
+    "route": "device-lock",
+    "overloads": [""]
+   },
+   "routes": {"device-lock": {"cli": ["device", "lock"], "scope": "drive", "pos": [], "flags": {}}},
+   "guesses": [{"words": ["lock", "sleep"], "call": "d.device.lock() then d.device.unlock()"}]
+  },
+  "device unlock": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device unlock", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device unlock",
+    "description": null,
+    "epilog": "examples:\n  frostline device unlock   (after device lock)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.unlock",
+    "fanout": true,
+    "doc": "Unlock the device after d.device.lock(): the lock notify names go back to 0 and an app that was in the foreground before the lock comes back (sceneWillEnterForeground, didBecomeActive), answering frame_returned once it presents again. An app locked from d.device.home() stays in the background. Unlocking a device that is not locked answers already.",
+    "keywords": "unlock wake lock screen lockstate foreground resume appstate lifecycle",
+    "args": {},
+    "reply": "FrostlineLock",
+    "route": "device-unlock",
+    "overloads": [""]
+   },
+   "routes": {"device-unlock": {"cli": ["device", "unlock"], "scope": "drive", "pos": [], "flags": {}}},
+   "guesses": [{"words": ["unlock", "wake"], "call": "d.device.unlock()"}]
+  },
   "device list": {
    "exposure": "namespace",
    "site": "box",
@@ -10251,7 +10408,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "shake", "home", "foreground", "lock", "unlock", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -10299,6 +10456,8 @@
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},
+      {"name": "lock", "help": "lock the device, as the side button does (device unlock ends it)", "metavar": "lock"},
+      {"name": "unlock", "help": "unlock the device after device lock", "metavar": "unlock"},
       {"name": "spawn", "help": "run one simulator command-line tool on an up device", "metavar": "spawn"},
       {
        "name": "trust",

@@ -10,6 +10,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/ports"
 	"frostline/service"
 )
 
@@ -26,8 +27,8 @@ func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *s
 	if !ok {
 		return nil, refused, false
 	}
-	if obs.Backgrounded(ctx) { // a backgrounded app keeps its tree: an expectation of it would pass on a screen nobody sees
-		return nil, r.failed(inBackground()), false
+	if hold := obs.Scene(ctx); hold != ports.SceneShown { // a backgrounded app keeps its tree: an expectation of it would pass on a screen nobody sees
+		return nil, r.failed(inBackground(hold)), false
 	}
 	geometry := obs.Geometry()
 	e = &expectation{run: r, obs: obs, visible: want.Visible, gone: want.Gone, contains: want.Contains, change: want.Change,

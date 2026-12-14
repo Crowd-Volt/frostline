@@ -1036,7 +1036,7 @@ func TestIntoARefSpendsItOnceAndDoesNotReuseItsTree(t *testing.T) {
 	}
 }
 
-func (fieldScreen) Backgrounded(context.Context) bool { return false }
+func (fieldScreen) Scene(context.Context) ports.SceneHold { return ports.SceneShown }
 
 // Typing under load (lab 8, 12-14): a web view's DOM field, empty and with no native focus mark before typing, showed no change
 // in the tree for longer than an app field's deadline on the first type of a busy device, so the call said "unverified" while

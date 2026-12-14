@@ -38,7 +38,8 @@ const (
 	oldKitNext = "frostline version   (a kit older than this command: update it)"
 )
 
-// DeviceToolNatives are `device clipboard`, `device shake`, `device push`, `device privacy`, `device home` and `device foreground`. A repeated clipboard read reads again and a repeated set leaves
+// DeviceToolNatives are `device clipboard`, `device shake`, `device push`, `device privacy`, `device home`, `device foreground`,
+// `device lock` and `device unlock`. A repeated lock or unlock answers already. A repeated clipboard read reads again and a repeated set leaves
 // the same text; a repeated shake leaves the app where the first did (its dev menu or undo prompt already up), as a repeated
 // open-url does. A repeated push delivers the same notification again, as a second identical APNs push does: the app's handler
 // sees the same payload, and nothing else on the device changes. A repeated privacy change leaves the permission as the first did.
@@ -55,6 +56,8 @@ func (v *Verbs) DeviceToolNatives() []service.Native {
 		{Name: "device home", Handle: v.home, Repeat: service.Converges},
 		{Name: "device foreground", Handle: v.foreground, Repeat: service.Converges},
 		{Name: "device posture", Handle: v.posture, Repeat: service.Converges},
+		{Name: "device lock", Handle: v.lock, Repeat: service.Converges},
+		{Name: "device unlock", Handle: v.unlock, Repeat: service.Converges},
 	}
 }
 

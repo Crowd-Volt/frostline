@@ -120,7 +120,7 @@ func TestWrongCallsRunNothing(t *testing.T) {
 	for _, tc := range []expected{
 		{name: "misspelled option", script: "d.look();\nd.tap(\"Item 3\", {expct: {visible: \"x\"}});", code: "TS2561", meant: "expect", line: 2},
 		{name: "unknown method", script: "d.tapp(\"x\")", code: "TS2551", meant: "d.tap", accepted: "d.tap(", line: 1},
-		{name: "unknown method with a near name", script: "d.lok()", code: "TS2551", meant: "d.look", accepted: "d.look(", line: 1},
+		{name: "unknown method with a near name", script: "d.lok()", code: "TS2551", meant: "d.look or d.device.lock", accepted: "d.look(", line: 1},
 		{name: "unknown namespace", script: "const s = d.forward.status()", code: "TS2339", line: 1},
 		{name: "renamed method", script: "d.tapLabel(\"x\")", code: "TS2339", meant: "d.tap", accepted: "d.tap(", line: 1},
 		{name: "a removed namespace names its successor", script: "d.motion.start()", code: "TS2339", meant: "d.record", line: 1},

@@ -89,6 +89,14 @@ type URLDevice interface {
 	Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error)
 	// SetForeground asks the display host to send the app to the background or bring it back (Observer.SetForeground).
 	SetForeground(ctx context.Context, foreground bool, wait time.Duration) (SceneState, error)
+	// Scene is Observer.Scene.
+	Scene(ctx context.Context) SceneHold
+	// MarkLocked records `device lock` on the app's current background request; shown says the app was in the foreground
+	// before the lock, so `device unlock` brings it back. An app that is not in the background by a request the host carried
+	// out is an error.
+	MarkLocked(ctx context.Context, shown bool) error
+	// ClearLock removes the lock record and says whether the app was in the foreground before the lock (false when none).
+	ClearLock(ctx context.Context) (shown bool, err error)
 	// Push hands the display host one simulated remote notification for bundle (`device push`): payload is the APNs JSON
 	// object, already checked. A host that does not answer within wait is a *ReadError.
 	Push(ctx context.Context, bundle string, payload []byte, wait time.Duration) (PushState, error)

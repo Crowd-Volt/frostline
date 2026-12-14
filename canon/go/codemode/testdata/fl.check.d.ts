@@ -86,7 +86,8 @@ interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
-interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string }; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }
+interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
+interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string }; /** d.device.lock() locked it: d.device.unlock() */ locked?: true; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }
 interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }
@@ -270,6 +271,8 @@ interface FrostlineDeviceNamespace {
   resume(options?: Record<string, never>): FrostlinePause;
   home(options?: DeviceHomeOptions): FrostlineScene;
   foreground(options?: Record<string, never>): FrostlineScene;
+  lock(options?: Record<string, never>): FrostlineLock;
+  unlock(options?: Record<string, never>): FrostlineLock;
   list(options?: DeviceListOptions): FrostlineDevices;
   types(options?: Record<string, never>): FrostlineDeviceTypes;
 }
@@ -345,6 +348,8 @@ interface FrostlineDeviceGroup {
   resume(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   home(options?: GroupDeviceHomeOptions): FrostlineGroupResult<FrostlineScene>;
   foreground(options?: Record<string, never>): FrostlineGroupResult<FrostlineScene>;
+  lock(options?: Record<string, never>): FrostlineGroupResult<FrostlineLock>;
+  unlock(options?: Record<string, never>): FrostlineGroupResult<FrostlineLock>;
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts" | "app" | "run";

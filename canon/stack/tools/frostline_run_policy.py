@@ -102,6 +102,8 @@ VERBS: dict[str, str | tuple[str, ...]] = {
     "device resume": "drive",
     "device home": "drive",
     "device foreground": "drive",
+    "device lock": "drive",
+    "device unlock": "drive",
     "device appearance": "drive",
 }
 WORD = re.compile(r"^[A-Za-z0-9._:,@+%=#() -]{1,200}$")

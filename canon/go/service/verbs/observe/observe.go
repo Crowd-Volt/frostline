@@ -103,8 +103,8 @@ func (v *Verbs) AppGone(ctx context.Context, c *service.Request, verb string) (r
 	if exited, reason := obs.AppExited(ctx); exited {
 		return r.failed(appGone("the app exited while the session stayed up", reason)), true
 	}
-	if obs.Backgrounded(ctx) {
-		return r.failed(inBackground()), true
+	if hold := obs.Scene(ctx); hold != ports.SceneShown {
+		return r.failed(inBackground(hold)), true
 	}
 	return service.Reply{}, false
 }

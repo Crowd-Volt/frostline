@@ -35,6 +35,8 @@
     "device shake": "shake the device",
     "device home": "send the app to the background",
     "device foreground": "bring the app back",
+    "device lock": "lock the device",
+    "device unlock": "unlock the device",
     "device spawn": "run one simulator tool",
     "device trust": "trust a root certificate",
     "device types": "device models and screen sizes",

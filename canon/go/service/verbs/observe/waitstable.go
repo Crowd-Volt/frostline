@@ -37,8 +37,8 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if exited, reason := obs.AppExited(ctx); exited {
 		return r.failed(appGone("the app exited while the session stayed up", reason)), nil
 	}
-	if obs.Backgrounded(ctx) {
-		return r.failed(inBackground()), nil
+	if hold := obs.Scene(ctx); hold != ports.SceneShown {
+		return r.failed(inBackground(hold)), nil
 	}
 	ms, f := r.duration(args.Ms, 1000, "stable for", false, true)
 	if f != nil {
@@ -168,9 +168,12 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 // guest that keeps it at 1 holds the verdict, not the deadline, and the wait ends at its own limit saying so.
 const renderingWhy = "the app's Metal layer has shader compiles or GPU work in flight"
 
-// inBackground refuses a read of an app that `device home` sent to the background: what the display shows is not the app's
-// screen, so a look, a wait or a tap judged on it would be wrong.
-func inBackground() *service.Failure {
+// inBackground refuses a read of an app that `device home` sent to the background or `device lock` locked away: what the
+// display shows is not the app's screen, so a look, a wait or a tap judged on it would be wrong.
+func inBackground(hold ports.SceneHold) *service.Failure {
+	if hold == ports.SceneLocked {
+		return lockedFailure("its screen is not up, so nothing of it can be read or waited for")
+	}
 	return fail("busy", "The app is in the background (device home): its screen is not up, so nothing of it can be read or waited for.").
 		With("why", encode("background")).With("next", encode(foregroundNext))
 }

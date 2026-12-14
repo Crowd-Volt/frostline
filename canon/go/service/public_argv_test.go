@@ -104,7 +104,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_ps", "_session", "app add", "app list", "app remove", "autopsy", "device appearance", "device claim", "device clipboard", "device foreground", "device home", "device keyboard", "device list", "device location", "device open-url", "device pause", "device posture", "device privacy", "device push", "device resume", "device rotate", "device shake", "device spawn", "device types", "doctor", "down", "expect", "fork", "frame", "gesture", "key", "logs", "look", "net", "record", "relaunch", "report", "state clear", "state list", "state push", "state restore", "state rm", "state save", "status", "swipe", "tap", "test", "type", "up", "version", "wait"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_ps", "_session", "app add", "app list", "app remove", "autopsy", "device appearance", "device claim", "device clipboard", "device foreground", "device home", "device keyboard", "device list", "device location", "device lock", "device open-url", "device pause", "device posture", "device privacy", "device push", "device resume", "device rotate", "device shake", "device spawn", "device types", "device unlock", "doctor", "down", "expect", "fork", "frame", "gesture", "key", "logs", "look", "net", "record", "relaunch", "report", "state clear", "state list", "state push", "state restore", "state rm", "state save", "status", "swipe", "tap", "test", "type", "up", "version", "wait"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

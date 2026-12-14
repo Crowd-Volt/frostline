@@ -127,10 +127,23 @@ type Observer interface {
 	// SetForeground asks the display host to send the app to the background (false: `device home`) or bring it back (true), and
 	// returns what the host did. A host that does not answer within wait is a *ReadError.
 	SetForeground(ctx context.Context, foreground bool, wait time.Duration) (SceneState, error)
-	// Backgrounded says the app is in the background by `device home`: its last request was the background one and the host
-	// carried it out. Anything it cannot read is foreground.
-	Backgrounded(ctx context.Context) bool
+	// Scene says what holds the app's scene out of sight: `device home` (its last request was the background one and the host
+	// carried it out), `device lock` (the same, and the core's lock record names that request), or nothing. Anything it cannot
+	// read is SceneShown.
+	Scene(ctx context.Context) SceneHold
 }
+
+// SceneHold is what keeps the app's scene from the screen.
+type SceneHold int
+
+const (
+	// SceneShown says the app is in the foreground (or the scene's state cannot be read).
+	SceneShown SceneHold = iota
+	// SceneHome says `device home` sent the app to the background.
+	SceneHome
+	// SceneLocked says `device lock` locked the device; the app is in the background until `device unlock`.
+	SceneLocked
+)
 
 // SceneState is the display host's answer to a SetForeground request.
 type SceneState struct {

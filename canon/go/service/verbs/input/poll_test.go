@@ -58,4 +58,4 @@ func TestAPollWithNoDisplayRecordPausesThePeriod(t *testing.T) {
 	}
 }
 
-func (presenter) Backgrounded(context.Context) bool { return false }
+func (presenter) Scene(context.Context) ports.SceneHold { return ports.SceneShown }

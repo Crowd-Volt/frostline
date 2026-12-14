@@ -55,6 +55,7 @@ type fakeObserver struct {
 	count      uint64
 	scale      int64
 	background bool // `device home` sent the app to the background
+	locked     bool // `device lock` holds it there
 	exited     bool
 }
 
@@ -68,7 +69,15 @@ func (o *fakeObserver) Ask(context.Context, string, string, time.Duration, bool)
 func (o *fakeObserver) SetForeground(_ context.Context, foreground bool, _ time.Duration) (ports.SceneState, error) {
 	return ports.SceneState{Foreground: foreground}, nil
 }
-func (o *fakeObserver) Backgrounded(context.Context) bool { return o.background }
+func (o *fakeObserver) Scene(context.Context) ports.SceneHold {
+	switch {
+	case o.locked:
+		return ports.SceneLocked
+	case o.background:
+		return ports.SceneHome
+	}
+	return ports.SceneShown
+}
 func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	if o.stalls > 0 {
 		o.stalls--

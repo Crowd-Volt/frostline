@@ -60,9 +60,11 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		for k, v := range extras[s.key] {
 			row[k] = v
 		}
-		if h.Paused != nil && !terminal(str(s.doc, "state")) && s.alive && s.device() != bgDevice && s.device() != lsDevice &&
-			h.Paused(ctx, s.device()) {
+		live := !terminal(str(s.doc, "state")) && s.alive && s.device() != bgDevice && s.device() != lsDevice
+		if live && h.Paused != nil && h.Paused(ctx, s.device()) {
 			row["paused"] = pausedMark(s.device())
+		} else if live && h.Locked != nil && h.Locked(ctx, s.device()) { // a paused device's frames are not read
+			row["locked"] = true
 		}
 		if k := memoryKill(s, row, h.now()); k != nil {
 			kills = append(kills, k)
@@ -438,6 +440,9 @@ func deviceLines(res map[string]any) []string {
 		}
 		if p, ok := d["paused"].(map[string]any); ok && p["next"] != nil {
 			state += " (paused)"
+		}
+		if d["locked"] == true {
+			state += " (locked)"
 		}
 		rows = append(rows, []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])})
 	}

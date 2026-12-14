@@ -339,7 +339,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Leased:  hostfacts.FramesLeased(state, uid, bridge.owners),
 		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 	}
-	lifecycle.WaitScreen, lifecycle.Reads.Capture = verbs.WaitScreen(), verbs.CaptureState
+	lifecycle.WaitScreen, lifecycle.Reads.Capture, lifecycle.Reads.Locked = verbs.WaitScreen(), verbs.CaptureState, verbs.Locked
 	verbs.Stats = lifecycle.StatsHandle()
 	family := verbs.Family()
 	asked := &webgl.Watch{Logs: verbs.Logs, Apps: hostfacts.WebGLApps{State: state, UID: uid}} // an app that asked for WebGL: `look` and `down`

@@ -15,12 +15,17 @@ import (
 
 // The display host's scene-foreground follower (runtime host_scene.m): the core publishes "<0|1> <seq>\n" in
 // sceneForegroundFile and the host answers "foreground=<0|1> seq=<seq> scene=<errno>\n" in sceneForegroundStatus once it ran
-// C106's Home path (or its return) for it.
+// C106's Home path (or its return) for it. `device lock` adds the core's own record, "<seq> <0|1>\n" in sceneLockFile: the
+// background request the lock holds, and whether the app was in the foreground before it. The display host never reads it; a
+// lock record that names any other request is stale.
 const (
 	sceneForegroundFile   = "scene-foreground"
 	sceneForegroundStatus = "scene-foreground-status"
+	sceneLockFile         = "scene-lock"
 	sceneLineMax          = 96
 )
+
+var errNotBackground = errors.New("the app is not in the background")
 
 var errSceneAnswer = errors.New("display host answered no scene-foreground status")
 
@@ -64,23 +69,99 @@ func askScene(ctx context.Context, dir *guest.Directory, foreground bool, wait t
 	}
 }
 
-func (o observer) Backgrounded(ctx context.Context) bool {
+func (o observer) Scene(ctx context.Context) ports.SceneHold {
 	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
 	if err != nil {
-		return false
+		return ports.SceneShown
 	}
 	defer func() { _ = dir.Close() }()
-	return sceneBackgrounded(ctx, dir)
+	return sceneHold(ctx, dir)
 }
 
-// sceneBackgrounded says dir's last scene request was the background one and the host answered it as done.
-func sceneBackgrounded(ctx context.Context, dir *guest.Directory) bool {
+func (o observer) MarkLocked(ctx context.Context, shown bool) error {
+	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
+	if err != nil {
+		return ClassifyRead(err)
+	}
+	defer func() { _ = dir.Close() }()
+	return markLocked(ctx, dir, shown)
+}
+
+func (o observer) ClearLock(ctx context.Context) (bool, error) {
+	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
+	if err != nil {
+		return false, ClassifyRead(err)
+	}
+	defer func() { _ = dir.Close() }()
+	return clearLock(ctx, dir)
+}
+
+// sceneHold says what holds dir's app out of sight: its last scene request was the background one and the host answered it as
+// done (SceneHome), and the lock record names that request (SceneLocked).
+func sceneHold(ctx context.Context, dir *guest.Directory) ports.SceneHold {
+	seq, ok := sceneBackground(ctx, dir)
+	if !ok {
+		return ports.SceneShown
+	}
+	if locked, _, found := readSceneLock(ctx, dir); found && locked == seq {
+		return ports.SceneLocked
+	}
+	return ports.SceneHome
+}
+
+// sceneBackground is the sequence number of dir's background request, when it is the last request and the host carried it out.
+func sceneBackground(ctx context.Context, dir *guest.Directory) (uint64, bool) {
 	want, seq, ok := readSceneRequest(ctx, dir)
 	if !ok || want != 0 {
-		return false
+		return 0, false
 	}
 	answer, ok := readSceneStatus(ctx, dir)
-	return ok && answer.seq == seq && answer.foreground == 0 && answer.errno == 0
+	return seq, ok && answer.seq == seq && answer.foreground == 0 && answer.errno == 0
+}
+
+// markLocked writes the lock record for dir's current background request.
+func markLocked(ctx context.Context, dir *guest.Directory, shown bool) error {
+	seq, ok := sceneBackground(ctx, dir)
+	if !ok {
+		return errNotBackground
+	}
+	before := 0
+	if shown {
+		before = 1
+	}
+	if err := dir.Remove(ctx, sceneLockFile); err != nil && !guest.IsMissing(err) { // a publish never replaces a name
+		return ClassifyRead(fmt.Errorf("clear the last lock record: %w", err))
+	}
+	if err := dir.Publish(ctx, sceneLockFile, fmt.Appendf(nil, "%d %d\n", seq, before)); err != nil {
+		return ClassifyRead(fmt.Errorf("publish the lock record: %w", err))
+	}
+	return nil
+}
+
+// clearLock removes dir's lock record and says whether the app was in the foreground before the lock. No record is no error.
+func clearLock(ctx context.Context, dir *guest.Directory) (bool, error) {
+	_, shown, found := readSceneLock(ctx, dir)
+	if err := dir.Remove(ctx, sceneLockFile); err != nil && !guest.IsMissing(err) {
+		return false, ClassifyRead(fmt.Errorf("remove the lock record: %w", err))
+	}
+	return found && shown, nil
+}
+
+// readSceneLock reads the lock record: "<seq> <0|1>". The guest can write the file too, so any other shape is no record.
+func readSceneLock(ctx context.Context, dir *guest.Directory) (seq uint64, shown, ok bool) {
+	line, ok := readSceneLine(ctx, dir, sceneLockFile)
+	if !ok {
+		return 0, false, false
+	}
+	s, before, found := strings.Cut(line, " ")
+	if !found || (before != "0" && before != "1") {
+		return 0, false, false
+	}
+	seq, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, false, false
+	}
+	return seq, before == "1", true
 }
 
 type sceneAnswer struct {

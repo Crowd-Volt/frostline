@@ -261,7 +261,7 @@ func (d *anyRequest) Inject(_ context.Context, plan *model.InputPlan, id model.R
 	return model.DeliveredReceipt{Receipt: receipt.Receipt}, nil
 }
 
-func (labelScreens) Backgrounded(context.Context) bool { return false }
+func (labelScreens) Scene(context.Context) ports.SceneHold { return ports.SceneShown }
 
 func TestTapLabelNeverPressesAControlWhoseNameOnlyContainsTheLabel(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{button(1, "SyncPlay", 361, 84), pt(2, "Home", "UILabel", 200, 84)})

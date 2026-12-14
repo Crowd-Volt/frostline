@@ -253,7 +253,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, lock, unlock, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -366,6 +366,18 @@ def build_parser(
             "foreground",
             help="bring the app back from device home",
             **ex("frostline device foreground   (after device home)"),
+        )
+        group.add_parser(
+            "lock",
+            help="lock the device, as the side button does (device unlock ends it)",
+            **ex(
+                "frostline device lock   (the app sees the device lock; device unlock brings it back)"
+            ),
+        )
+        group.add_parser(
+            "unlock",
+            help="unlock the device after device lock",
+            **ex("frostline device unlock   (after device lock)"),
         )
         import frostline_exec as EXEC
 

@@ -284,7 +284,12 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 	}
 }
 
-func (a *appScreen) Backgrounded(context.Context) bool { return a.background }
+func (a *appScreen) Scene(context.Context) ports.SceneHold {
+	if a.background {
+		return ports.SceneHome
+	}
+	return ports.SceneShown
+}
 
 // checkoutScreen is the team box's 12-08 screen: a full-screen sheet over a stack screen whose "Go back" stays in the tree.
 func checkoutScreen() []locator.Node {

@@ -99,7 +99,8 @@ interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
-interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string }; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }
+interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
+interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string }; /** d.device.lock() locked it: d.device.unlock() */ locked?: true; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }
 interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }
@@ -273,6 +274,12 @@ interface FrostlineDeviceNamespace {
   /** Bring the app back from d.device.home(): its scene goes to foreground YES (sceneWillEnterForeground, didBecomeActive: a JS app's AppState turns 'active'). Answers frame_returned once the app presents again. An app already in the foreground stays there. */
   foreground(): FrostlineScene;
   foreground(): FrostlineScene;
+  /** Lock the device, as the side button does: the app's scene goes to the background (sceneWillResignActive, didEnterBackground) and SpringBoard's lock notify names are posted (com.apple.springboard.lockstate and hasBlankedScreen to 1, then lockcomplete). There is no lock screen: look, expect, wait, taps, typing, d.device.home() and d.device.foreground() refuse until d.device.unlock(), and d.device.list() marks the device locked. Data protection is not modelled (isProtectedDataAvailable stays true, as on a Mac simulator), and the app is not suspended. Locking a locked device answers already. */
+  lock(): FrostlineLock;
+  lock(): FrostlineLock;
+  /** Unlock the device after d.device.lock(): the lock notify names go back to 0 and an app that was in the foreground before the lock comes back (sceneWillEnterForeground, didBecomeActive), answering frame_returned once it presents again. An app locked from d.device.home() stays in the background. Unlocking a device that is not locked answers already. */
+  unlock(): FrostlineLock;
+  unlock(): FrostlineLock;
   /** List devices available to the caller. From an agent session, only this session's devices are listed, each with role (session: its own device; started: one its runs started) and ends (session: its end stops it). A run of no session lists the devices no session owns. */
   list(options: { all?: boolean }): FrostlineDevices;
   list(options?: { all?: boolean }): FrostlineDevices;
@@ -388,6 +395,10 @@ interface FrostlineDeviceGroup {
   home(options?: { for?: number }): FrostlineGroupResult<FrostlineScene>;
   foreground(): FrostlineGroupResult<FrostlineScene>;
   foreground(): FrostlineGroupResult<FrostlineScene>;
+  lock(): FrostlineGroupResult<FrostlineLock>;
+  lock(): FrostlineGroupResult<FrostlineLock>;
+  unlock(): FrostlineGroupResult<FrostlineLock>;
+  unlock(): FrostlineGroupResult<FrostlineLock>;
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts" | "app" | "run";
