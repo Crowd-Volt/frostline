@@ -4508,11 +4508,12 @@ def up_poll_verdict(s, sid, supervisor_running):
     return 'wait'
 
 
-def supervisor_merge(sid, s, kw):
+def supervisor_merge(sid, s, kw, expect=None):
     """L4-0250: the supervisor's session update. It merges into the record as stored (never read_session()'s orphan view), and
     only while the record is still this session's: a supervisor that outlives its session must not overwrite the next one's.
-    While the core is down the write is buffered and replayed (root ruling 1). Returns True when it wrote or buffered."""
-    wrote = SS.supervisor_merge(SS.key(DEVICE), sid, kw)
+    While the core is down the write is buffered and replayed (root ruling 1), EXPECT checked at the replay. Returns True when
+    it wrote or buffered."""
+    wrote = SS.supervisor_merge(SS.key(DEVICE), sid, kw, expect)
     s.update(kw)
     with contextlib.suppress(SS.SessionStoreError):
         if (cur := read_session_raw() or {}).get('id') == sid:
@@ -4887,8 +4888,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         supervisor_merge(sid, s, {'state': 'ended', 'ended': time.time(), 'reason': 'stopped before the launch started'})
         return
 
-    def update(**kw):
-        supervisor_merge(sid, s, kw)   # L4-0250
+    def update(expect=None, **kw):
+        return supervisor_merge(sid, s, kw, expect)   # L4-0250
     recipe_sha = s['recipe_sha256']
     env = dict(os.environ, RECIPE=str(RECIPE), RECIPE_SHA=recipe_sha, OS_ACTIVITY_MODE='disable',
                CANON3_VARIANT=s['variant'], APP_SECONDS=str(s['app_seconds']), CANON3_CENSUS='0',

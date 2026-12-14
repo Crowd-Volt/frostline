@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable
@@ -47,6 +48,7 @@ NAMES = {
     "_warm_given",
     "_claim_bound_check",
     "_session_bound_end",
+    "_pool_wait_standby",
 }
 CONSTS = {
     "STANDBY_REFUSED",
@@ -54,6 +56,7 @@ CONSTS = {
     "WARM_DEFAULT_ONLY",
     "WARM_PLAIN_ONLY",
     "WARM_POOL_CLAIM_MINUTES",
+    "STANDBY_BOOTING",
 }
 
 
@@ -729,6 +732,196 @@ class SupervisorPhase(unittest.TestCase):
         self.assertFalse(ns["_standby_expire"](dict(box.session), box.run, self.update))
         self.assertFalse((box.ctl / "standby.expire").exists())
         self.assertEqual(self.updates, [])
+
+
+class ClaimWhileBooting(unittest.TestCase):
+    """perf-blitz-01 fix b: a claim is published while the standby still boots (state launching, its runner's control folder
+    made), so the runner can start the claimed app as a plain generation 1 instead of pre-starting an empty one to bind"""
+
+    def ready_after_publication(self, ns: Record, box: Box) -> None:
+        publish = ns["control_write"]
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            publish(fd, name, body)
+            box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+        ns["control_write"] = write_then_ready
+
+    def test_a_launching_standby_is_claimed_once(self) -> None:
+        box = Box(self, state="launching")
+        ns = box.ns()
+        self.ready_after_publication(ns, box)
+        out = ns["_up_warm"](warm_args())
+        self.assertTrue(out["ok"])
+        self.assertEqual([w[0] for w in box.writes], ["launching"])
+        self.assertIn("claimed_at", box.writes[0][1])
+        body = json.loads((box.ctl / "frostline-claim.req").read_text())
+        self.assertEqual(body["receipt_sha256"], "sha")
+        with self.assertRaises(Fail):  # one claim only
+            box.session.update(state="launching")
+            ns["_up_warm"](warm_args())
+
+    def test_a_flip_between_the_read_and_the_write_is_claimed_once_more(self) -> None:
+        # the supervisor writes state standby (runner's standby.ready) after the claim read the launching record
+        box = Box(self, state="launching")
+        ns = box.ns()
+        self.ready_after_publication(ns, box)
+        write = ns["write_session"]
+        flipped = []
+
+        def flip_first(s: Record, fields: object = None, expect: object = None) -> bool:
+            if not flipped:
+                flipped.append(1)
+                box.session.update(state="standby")
+                box.session["standby"]["ready_at"] = 1.0
+            return write(s, fields, expect)
+
+        ns["write_session"] = flip_first
+        self.assertTrue(ns["_up_warm"](warm_args())["ok"])
+        self.assertEqual(len(box.writes), 1)
+        state, sb = box.writes[0]
+        self.assertEqual((state, sb["ready_at"]), ("launching", 1.0))
+        self.assertIn("claimed_at", sb)
+
+    def test_pool_wait_returns_once_the_runner_has_its_control_folder(self) -> None:
+        for has_control in (True, False):
+            box = Box(self, state="launching", make_control=has_control)
+            ns = box.ns()
+            t0 = time.monotonic()
+            got = ns["_pool_wait_standby"](box.session, time.monotonic() + 0.5)
+            self.assertEqual(got["state"], "launching")
+            self.assertEqual(time.monotonic() - t0 < 0.4, has_control)
+
+    def test_an_expiry_buffered_over_a_core_restart_refuses_the_claim(self) -> None:
+        # the supervisor's expiry wrote CONTROL/standby.expire, but its record write is still queued (core down):
+        # the record reads free; the claim must fail before publication (then the pool launches plain)
+        box = Box(self)
+        (box.ctl / "standby.expire").write_text("{}")
+        with self.assertRaises(Fail) as e:
+            box.ns()["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "no-session")
+        self.assertIn("ending", str(e.exception))
+        self.assertEqual(box.writes, [])
+        self.assertFalse((box.ctl / "frostline-claim.req").exists())
+
+    def test_the_flip_waits_out_a_claim_and_follows_its_rollback(self) -> None:
+        # a claim on the launching record (no flip over it); its publication is then rolled back: the standby still flips
+        box = Box(self, state="launching")
+        box.session["standby"]["claimed_at"] = time.time()
+        (box.ctl / "standby.ready").write_text("{}")
+        stop = box.root / "stop"
+        states: list[str] = []
+
+        def update(expect: Record | None = None, **kw: object) -> bool:
+            if any(box.session.get(k) != v for k, v in (expect or {}).items()):
+                return False
+            box.session.update(json.loads(json.dumps(kw)))
+            return True
+
+        def memory(adding: float = 0.0) -> tuple[bool, Record]:
+            states.append(box.session["state"])
+            if len(states) == 1:  # the rollback, then something wakes the supervisor
+                box.session["standby"].pop("claimed_at")
+                threading.Timer(0.1, (box.ctl / "wake").touch).start()
+            elif box.session["state"] == "standby":
+                stop.write_text("down")
+            return True, {}
+
+        ns = box.ns(_pool_memory=memory)
+        self.assertFalse(
+            ns["_supervise_standby"](dict(box.session), FakeProc(), stop, update)
+        )
+        self.assertEqual(states, ["launching", "standby"])
+
+    def test_a_claim_published_before_ready_ends_at_its_own_bound(self) -> None:
+        # a claim the booting runner never took ends at the claim's --minutes, not at the standby's longer bound
+        box = Box(self, state="launching")
+        box.session["standby"].update(claimed_at=1.0, claim_bound_end=time.time() - 1)
+        updates: list[Record] = []
+
+        def update(expect: Record | None = None, **kw: object) -> bool:
+            updates.append(kw)
+            box.session.update(kw)
+            return True
+
+        stop = box.root / "stop"
+        t0 = time.time()
+        self.assertFalse(
+            box.ns()["_supervise_standby"](dict(box.session), FakeProc(), stop, update)
+        )
+        self.assertLess(time.time() - t0, 2)
+        self.assertIn({"reason": "session bound (claimed standby)"}, updates)
+        self.assertTrue(stop.exists())
+
+    def test_core_restart_mid_refill_then_claim_keeps_the_claim(self) -> None:
+        # flakes-8 (12-14) fold-in: the core restarts while a refill boots; the runner writes standby.ready, the supervisor's
+        # flip to standby is queued (SS buffer), the core comes back, `up` claims the launching record, then the queued
+        # flip replays. The replay must not write over the claim (state standby, the claim's fields gone), and the
+        # supervisor's standby phase must end on the taken claim, so the claimed launch runs to ready or to a fast failure.
+        box = Box(self, state="launching")
+        (box.ctl / "standby.ready").write_text(json.dumps({"processes": 7}))
+        core = {"up": False}
+        queued: list[tuple[Record, Record | None]] = []
+        held = json.loads(json.dumps(box.session))
+
+        def store_merge(kw: Record, expect: Record | None) -> bool:
+            if any(box.session.get(k) != v for k, v in (expect or {}).items()):
+                return False
+            box.session.update(json.loads(json.dumps(kw)))
+            return True
+
+        def flush() -> None:
+            while core["up"] and queued:
+                store_merge(*queued.pop(0))
+
+        def sup_read() -> (
+            Record
+        ):  # frostline_sessions.read: flush, then the store; the held copy while the core is down
+            flush()
+            return json.loads(json.dumps(box.session if core["up"] else held))
+
+        def sup_update(expect: Record | None = None, **kw: object) -> bool:
+            if not core["up"]:
+                queued.append((kw, expect))
+                return True
+            flush()
+            return store_merge(kw, expect)
+
+        cli = box.ns()
+        claimed: list[Record] = []
+
+        def memory(adding: float = 0.0) -> tuple[bool, Record]:
+            if (
+                queued and not claimed
+            ):  # the core is back; the supervisor's buffer is still unsent
+                core["up"] = True
+                claimed.append(cli["_up_warm"](warm_args(no_wait=True)))
+                take = threading.Timer(  # the runner takes it (fix b: before its pre-start)
+                    0.2,
+                    os.rename,
+                    (
+                        box.ctl / "frostline-claim.req",
+                        box.ctl / "frostline-claim.taken",
+                    ),
+                )
+                take.start()
+                self.addCleanup(take.join)
+            return True, {}
+
+        sup = box.ns(read_session=sup_read, _pool_memory=memory)
+        t0 = time.time()
+        got = sup["_supervise_standby"](
+            dict(box.session), FakeProc(), box.root / "stop", sup_update
+        )
+        self.assertTrue(got, "the standby phase ends on the taken claim")
+        self.assertLess(time.time() - t0, 5)
+        self.assertEqual(claimed[0]["state"], "launching")
+        self.assertEqual(queued, [], "the queued flip was sent")
+        sb = box.session["standby"]
+        self.assertEqual(box.session["state"], "launching")
+        self.assertTrue(sb.get("claimed_at") and sb.get("claim_bound_end"))
+        self.assertNotIn("ready_at", sb, "the replayed flip was refused")
+        self.assertEqual(box.session["app"]["bundle_id"], "com.example.ice")
 
 
 if __name__ == "__main__":

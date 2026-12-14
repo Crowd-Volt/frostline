@@ -357,7 +357,11 @@ def _supervisor_send(device: str, args: dict[str, Any]) -> list:
             if 0 < len(part) < len(fields)
             for f in _supervisor_send(
                 device,
-                {"doc": {k: doc[k] for k in ("id", *part) if k in doc}, "fields": part},
+                dict(
+                    args,
+                    doc={k: doc[k] for k in ("id", *part) if k in doc},
+                    fields=part,
+                ),
             )
         ]
 
@@ -372,11 +376,16 @@ def _keep(entry: tuple[str, str, dict[str, Any], bool]) -> None:
         _buffer.pop(next((i for i, e in enumerate(_buffer) if not e[3]), 0))
 
 
-def supervisor_merge(device: str, sid: str, changes: Mapping[str, Any]) -> bool:
-    """merge CHANGES while the record is still session SID; buffered while the core cannot be reached. True: all of it
-    was written or buffered; False: the record is another session's, or the store refused some of it"""
+def supervisor_merge(
+    device: str,
+    sid: str,
+    changes: Mapping[str, Any],
+    expect: Mapping[str, Any] | None = None,
+) -> bool:
+    """merge CHANGES while the record is still session SID and holds every EXPECT value (checked by the store, at a replay too);
+    buffered while the core cannot be reached. True: all of it written or buffered; False: not written, or not all of it"""
     doc = json.loads(json.dumps(dict(changes, id=sid)))
-    args = {"doc": doc, "fields": list(changes)}
+    args = {"doc": doc, "fields": list(changes), "expect": expect}
     try:
         _flush()
         took = _supervisor_send(device, args)

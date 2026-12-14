@@ -200,7 +200,7 @@ class Fallback(unittest.TestCase):
                                 device_host_start=device_host_start, standby_generation_supported=Mock(return_value=True),
                                 ptracer_for=Mock(return_value='2:42'), ptrace_policy=Mock(return_value=1),
                                 descendants=Mock(return_value=[]), standby_settle=Mock(return_value=(0, 0)),
-                                standby_wait=Mock(return_value=(claim, 'claimed')), device_generation=device_generation,
+                                standby_wait=Mock(side_effect=[(None, 'bound'), (claim, 'claimed')]), device_generation=device_generation,
                                 launch_orientation=Mock(return_value={'orientation': 4}),
                                 pid_identity=Mock(return_value=SimpleNamespace(why_refused=lambda *_: None)),
                                 relaunch_app_verify=Mock(return_value=('/claimed.app', {'bundle_id': 'claim', 'executable': 'Claim'})),

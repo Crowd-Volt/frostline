@@ -300,7 +300,6 @@ def _supervise_standby(
     bound = time.time() + float(s.get("app_seconds") or 600) + 60
     try:
         while time.time() < bound and proc.poll() is None and not stop_file.exists():
-            current = s
             if ctl is None:
                 own = fl.own_app_run(fl.read_session() or s)
                 if own is not None and (fl.R / "control" / own.name).is_dir():
@@ -313,11 +312,11 @@ def _supervise_standby(
                         ]
                     )  # lab 3 v198: devices/pool-reclaim.json
                     update(app_run=str(own))
-            if ready:
-                current = fl.read_session() or s
-                fl._claim_bound_check(current, stop_file, update)
-                if stop_file.exists():
-                    return False
+            # fix b: a claim (and its own bound) can come before ready
+            current = fl.read_session() or s
+            fl._claim_bound_check(current, stop_file, update)
+            if stop_file.exists():
+                return False
             done = fl.launch_controller_done(s)
             # an expired standby is stopped 2 s after its marker (the runner itself lives on until its DNS-SD bound)
             if done is not None or (expired is not None and time.time() - expired > 2):
@@ -334,20 +333,26 @@ def _supervise_standby(
                 if (ctl / "frostline-claim.taken").exists():
                     return True
                 if not ready and (ctl / "standby.ready").is_file():
-                    ready = True
                     try:
                         info = json.loads((ctl / "standby.ready").read_text())
                     except (OSError, ValueError):
                         info = {}
                     cur = fl.read_session() or s
-                    update(
-                        state="standby",
-                        standby=dict(
-                            cur.get("standby") or {},
-                            ready_at=time.time(),
-                            ready_s=round(time.time() - s["t_up"], 2),
-                            device_host_processes=info.get("processes"),
-                        ),
+                    # perf-blitz-01 fix b: a claim can be published while the standby boots: the flip never goes over one (the
+                    # store checks EXPECT, also when it replays this write after a core restart); a refused flip is tried again
+                    ready = (
+                        not (cur.get("standby") or {}).get("claimed_at")
+                        and update(
+                            expect={k: cur.get(k) for k in ("state", "standby")},
+                            state="standby",
+                            standby=dict(
+                                cur.get("standby") or {},
+                                ready_at=time.time(),
+                                ready_s=round(time.time() - s["t_up"], 2),
+                                device_host_processes=info.get("processes"),
+                            ),
+                        )
+                        is not False
                     )
                     expire_at = time.time() + idle_s if idle_s > 0 else None
                 pressure = None
@@ -378,8 +383,7 @@ def _supervise_standby(
             if watch is not None:
                 watch.drain()
                 due = expired + 2 if expired is not None else expire_at
-                if ready:
-                    due = fl._session_bound_end(current, due or time.time() + 5)
+                due = fl._session_bound_end(current, due or time.time() + 5)
                 watch.wait(
                     armed_timeout=5.0
                     if due is None
@@ -468,7 +472,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         if (
             s.get("dev_overlay")
             or not s.get("standby")
-            or s.get("state") != "standby"
+            or s.get("state") not in ("launching", "standby")
             or not fl.supervisor_alive(s)
             or s["standby"].get("claimed_at")
         ):
@@ -584,13 +588,12 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         cur = fl.read_session() or {}
         if (
             cur.get("id") != s["id"]
-            or cur.get("state") != "standby"
+            or cur.get("state") not in ("launching", "standby")
             or (cur.get("standby") or {}).get("claimed_at")
             or (fl.STATE / ("stop-" + s["id"])).exists()
         ):
             raise fl.Fail("no-session", "the standby is no longer free")
-        sb = dict(
-            cur.get("standby") or {},
+        claim = dict(
             claimed_at=t0,
             claim_app=str(Path(app).resolve()),
             claim_bundle_id=rc["bundle_id"],
@@ -606,9 +609,15 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             if getattr(a, "ui_timeout", None) is not None
             else fl.DEFAULT_UI_TIMEOUT,
         )  # v198 (P2-9)
-        cfd, _ctl = fl.control_dir(
-            own
-        )  # lab 3 v194 (F1): before the session flips, so a missing folder leaves the standby free
+        sb = dict(cur.get("standby") or {}, **claim)
+        # lab 3 v194 (F1): before the session flips, so a missing folder leaves the standby free. fix b: an expiry is final
+        # even while its record still reads free (its write buffered over a core restart)
+        cfd, _ctl = fl.control_dir(own)
+        if (_ctl / "standby.expire").exists():
+            os.close(cfd)
+            raise fl.Fail(
+                "no-session", "the standby is ending (idle expiry or pressure)"
+            )
         before = {
             k: cur.get(k) for k in ("state", "standby", "app_data", "app", "launch")
         }
@@ -631,12 +640,21 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         )
         try:
             # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing.
-            if not fl.write_session(
-                cur,
-                fields=("state", "standby", "app_data", "app", "launch"),
-                expect={"state": "standby"},
+            # fix b: a launching (booting) standby the supervisor flipped to standby since that read is claimed once more.
+            while not fl.write_session(
+                cur, fields=tuple(before), expect={"state": before["state"]}
             ):
-                raise fl.Fail("no-session", "the standby is no longer free")
+                again = fl.read_session() or {}
+                if (
+                    before["state"] != "launching"
+                    or again.get("id") != cur["id"]
+                    or again.get("state") != "standby"
+                    or (again.get("standby") or {}).get("claimed_at")
+                ):
+                    raise fl.Fail("no-session", "the standby is no longer free")
+                before = {k: again.get(k) for k in before}
+                sb = dict(again.get("standby") or {}, **claim)
+                cur["standby"] = sb
             fl.control_write(
                 cfd,
                 "frostline-claim.req",
@@ -1094,8 +1112,11 @@ def _pool_wait_standby(fl: ModuleType, s: dict[str, Any], deadline: float) -> Re
             or cur.get("state") not in STANDBY_BOOTING + ("standby",)
         ):
             return cur
-        if cur.get("state") == "standby":
-            return cur
+        own = cur.get("state") == "launching" and fl.own_app_run(cur)
+        if cur.get("state") == "standby" or (
+            own and (fl.R / "control" / own.name).is_dir()
+        ):
+            return cur  # fix b: a launching standby is claimed once its runner has a control folder
         time.sleep(0.1)
     return fl.read_session() or {}
 
@@ -1159,7 +1180,7 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
             if s.get("id") != warm["standby_session"]:
                 why = "the standby was replaced while booting"
             elif (
-                s.get("state") != "standby"
+                s.get("state") not in ("launching", "standby")
                 or (s.get("standby") or {}).get("claimed_at")
                 or not fl.supervisor_alive(s)
             ):
