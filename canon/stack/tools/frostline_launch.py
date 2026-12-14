@@ -571,20 +571,24 @@ def record_refusal(controller: str, refusal: ServiceRefused) -> None:
 
 
 def launch_refused(state: object, unit: object) -> dict[str, object] | None:
-    """(the core's supervisor, in its wait for the first UI) the session record's fields for a launch whose unit's supervise never
-    ran, else None. STATE is the state root and UNIT the launch unit the supervisor named and recorded: they name its controller
-    (launch_controller). Either the refusal this launcher left (record_refusal), or the unit's ExecStopPost record
-    (unit-cgroup.json) with no sign the supervise child ever existed (the service opens worker.stdout and worker.stderr in that
-    child only): no worker runs and none will (lab 7, 12-07: four refused `up`s each waited 300 s for one). A worker that ran and
-    ended is the core's own wait's to judge. A slot refusal gets the class and next step `up`'s own slot check gives
-    (go/service/verbs/lifecycle/slots.go)."""
-    if _unstarted_controller(state, unit) is None:
+    """(the core's supervisor, in its wait for the first UI) the session record's fields for a launch whose unit ended before its
+    worker completed, else None. STATE is the state root and UNIT the launch unit the supervisor named and recorded: they name its
+    controller (launch_controller). Before the supervise child started (the service opens worker.stdout and worker.stderr in that
+    child only), the refusal this launcher left (record_refusal) is the service's word (lab 7, 12-07: four refused `up`s each
+    waited 300 s for a worker). Else the unit's ExecStopPost record (unit-cgroup.json) with no completion.json: no worker runs and
+    none will (#3053, lab 2 12-14: a refused tree ended its unit with status 2 in under a second, and the device sat `launching` to
+    its 1380 s bound). A worker that completed is the core's own wait's to judge. A slot refusal gets the class and next step
+    `up`'s own slot check gives (go/service/verbs/lifecycle/slots.go)."""
+    if launch_controller(state, unit) is None or controller_has(
+        state, unit, ("completion.json",)
+    ):
         return None
+    started = _worker_started(state, unit)
 
     def read(name: str) -> object:
         return controller_json(state, unit, name)
 
-    doc = read(REFUSAL_FILE)
+    doc = None if started else read(REFUSAL_FILE)
     if isinstance(doc, dict) and isinstance(doc.get("message"), str) and doc["message"]:
         message = doc["message"][:REFUSAL_MAX]
         code = (
@@ -610,8 +614,47 @@ def launch_refused(state: object, unit: object) -> dict[str, object] | None:
         if isinstance(unit, str) and unit
         else "the launch unit's journal"
     )
-    message = f"the launch unit ended{f' ({how})' if how else ''} before its worker started ({journal} says why)"
+    said = last_diagnostic_line(
+        read_controller(state, unit, "worker.stderr", 8192, tail=True) or b"", 450
+    )  # #3053: the unit's own last words (a refused tree)
+    message = (
+        f"the launch unit ended{f' ({how})' if how else ''} before its worker {'finished' if started else 'started'}"
+        f"{f': {said}' if said else ''} ({journal} says why)"
+    )
     return {"reason": message, "refusal_code": None, **refusal_answer(message, None)}
+
+
+def last_diagnostic_line(path: str | os.PathLike[str] | bytes, cap: int) -> str | None:
+    """A bounded, scrubbed line from a failing launcher, preferring its own error over trailing chatter (PATH, or its tail's
+    bytes)."""
+    try:
+        if isinstance(path, bytes):
+            tail = path
+        else:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 8192))
+                tail = f.read()
+    except OSError:
+        return None
+    lines = [line.strip() for line in tail.splitlines() if line.strip()]
+    if not lines:
+        return None
+    line = next(
+        (
+            line
+            for line in reversed(lines)
+            if re.search(rb"(?:^|: )(?:error|blocked|refused):", line, re.I)
+        ),
+        lines[-1],
+    )  # scrub whole, cut after (canon's audit of #695, F1)
+    try:
+        import frostline_scrub as FR
+
+        line = FR.scrub_bytes(line, (), redact_ip_email=False)
+    except Exception:  # noqa: BLE001 - no scrubber, no line
+        return None
+    return line.decode("utf-8", "replace")[:cap]
 
 
 def state_root() -> str:

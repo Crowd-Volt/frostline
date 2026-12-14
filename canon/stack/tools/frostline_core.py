@@ -1724,12 +1724,14 @@ def _keep_launch_helper_logs(s, run):
 
 
 def launch_controller_done(s):
-    """canon4.10 H13: when the launch unit's worker has written completion.json, the tail of the runner's stderr (else None)."""
+    """canon4.10 H13: when the launch unit's worker has written completion.json, the tail of the runner's stderr; when the unit
+    ended before that (#3053, frostline_launch.launch_refused), why; else None."""
+    import frostline_launch as FLA
     ctl = launch_controller(s)   # SEC-2632 F1: the session's own controller, never the one RUN/run/launch.stdout names
     try:
         done = json.loads(controller_file(s, 'completion.json'))
     except (ValueError, TypeError):
-        return None
+        return (FLA.launch_refused(FLA.state_root(), s.get('unit')) or {}).get('reason')
     if ctl is None:
         return None
     if not isinstance(done, dict):
@@ -1745,11 +1747,11 @@ def launch_controller_done(s):
             return '%s: %s (%s/result.json)%s' % (ended, res['error'][:600], app_run,
                                                   '; its own last line: ' + helper if helper else '')
     stderr = ctl / 'app.stderr'
-    line = _last_diagnostic_line(controller_file(s, 'app.stderr', 8192, tail=True) or b'', 450)
+    line = FLA.last_diagnostic_line(controller_file(s, 'app.stderr', 8192, tail=True) or b'', 450)
     return '%s%s (%s)' % (ended, ': ' + line if line else '', stderr if line else ctl / 'completion.json')
 
 
-def end_refused_launch(s, proc, update):   # lab 7 12-07: a unit that ended before its worker ran (a refused spawn) fails now
+def end_refused_launch(s, proc, update):   # lab 7 12-07, #3053: a unit that ended before its worker completed fails now
     import frostline_launch as FLA
     if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'))) is None:   # SEC-2632 F1: the unit this supervisor named
         return False
@@ -6574,32 +6576,8 @@ def native_raw_orphans(remove=False):
 
 
 def launcher_last_line(run, cap=300):
-    return _last_diagnostic_line(Path(run) / 'run' / 'launch.stderr', cap)
-
-
-def _last_diagnostic_line(path, cap):
-    """A bounded, scrubbed line from a failing launcher, preferring its own error over trailing chatter (PATH, or its tail's bytes)."""
-    try:
-        if isinstance(path, bytes):
-            tail = path
-        else:
-            with path.open('rb') as f:
-                f.seek(0, 2)
-                f.seek(max(0, f.tell() - 8192))
-                tail = f.read()
-    except OSError:
-        return None
-    lines = [l.strip() for l in tail.splitlines() if l.strip()]
-    if not lines:
-        return None
-    line = next((line for line in reversed(lines) if re.search(rb'(?:^|: )(?:error|blocked|refused):', line, re.I)),
-                lines[-1])   # scrub whole, cut after (canon's audit of #695, F1)
-    try:
-        import frostline_scrub as FR
-        line = FR.scrub_bytes(line, (), redact_ip_email=False)
-    except Exception:   # noqa: BLE001 - no scrubber, no line
-        return None
-    return line.decode('utf-8', 'replace')[:cap]
+    import frostline_launch as FLA
+    return FLA.last_diagnostic_line(Path(run) / 'run' / 'launch.stderr', cap)
 
 
 def _forward_dir(device_dir=None):

@@ -158,13 +158,27 @@ class LaunchRefused(Run):
             f"journalctl --user -u {UNIT} says why", got["reason"]
         )  # the unit's name, not the controller's
 
-    def test_a_worker_that_ran_is_the_waits_to_judge(self) -> None:
-        # REV-2297 #2: a worker that ran can end without completion.json (an exception, an app that died in dyld): the existing
-        # first-UI wait reports it (app exited before first UI, with the loader's line), not this check
+    def test_a_worker_that_completed_is_the_waits_to_judge(self) -> None:
+        # REV-2297 #2: a worker that wrote completion.json (an app that died in dyld) is reported by the first-UI wait (app exited
+        # before first UI, with the loader's line), not this check
         self.unit_ended()
-        for started in ("worker.stderr", "worker.stdout", "completion.json"):
+        (self.ctl / "worker.stderr").write_text("")
+        (self.ctl / "completion.json").write_text("{}")
+        self.assertIsNone(FLA.launch_refused(self.rundir, UNIT))
+
+    def test_a_unit_that_ended_before_its_worker_finished_is_a_failed_launch(
+        self,
+    ) -> None:
+        # #3053: the unit's supervise ran (the service opened worker.stdout and worker.stderr) and the unit ended at once with
+        # status 2 (its tree was refused, #3052): no completion.json comes, so nothing but the bound ended the wait
+        self.unit_ended()
+        for started in ("worker.stderr", "worker.stdout"):
             (self.ctl / started).write_text("")
-            self.assertIsNone(FLA.launch_refused(self.rundir, UNIT), started)
+            self.assertIn(
+                "the launch unit ended (service result exit-code, exit status 2) before its worker finished",
+                self.refused()["reason"],
+                started,
+            )
             (self.ctl / started).unlink()
 
     def test_a_worker_cannot_write_a_refusal_of_its_own(self) -> None:
@@ -355,6 +369,49 @@ class Supervisor(Run):
         self.assertFalse(ended)
         self.assertEqual(updates, [])
         stop.assert_not_called()
+
+    TREE_REFUSED = "frostline-launch: refused: Refused: bind /var/lib/frostline/machine.json: No such file or directory"
+
+    def exit_at_once(self) -> None:
+        """#3053 as lab 2 saw it (12-14, #3052): the supervise ran, its tree was refused, the unit ended with status 2"""
+        (self.ctl / "worker.stdout").write_text("")
+        (self.ctl / "worker.stderr").write_text(self.TREE_REFUSED + "\n")
+        self.unit_ended()
+
+    def test_a_unit_that_exits_at_once_fails_with_its_status_and_stderr(
+        self,
+    ) -> None:
+        self.exit_at_once()
+        ended, updates, stop = self.end()
+        self.assertTrue(ended)
+        self.assertEqual([u["state"] for u in updates], ["failing", "failed"])
+        self.assertIn("exit status 2", updates[0]["reason"])
+        self.assertIn(
+            "bind /var/lib/frostline/machine.json: No such file or directory",
+            updates[0]["reason"],
+        )
+        stop.assert_called_once()
+
+    def test_an_early_unit_exit_surfaces_in_well_under_five_seconds(self) -> None:
+        # the unit ends 0.3 s in; the first-UI wait looks at every turn (0.25 s), so the bound (1380 s) never ends it
+        later = threading.Timer(0.3, self.exit_at_once)
+        later.start()
+        self.addCleanup(later.cancel)
+        start = time.monotonic()
+        ended = False
+        while time.monotonic() - start < 5 and not ended:
+            ended = self.end()[0]
+            time.sleep(0.25)
+        self.assertTrue(ended)
+
+    def test_a_standby_sees_the_early_unit_exit_as_its_launchs_end(self) -> None:
+        # the standby wait and `up --warm`'s claim ask launch_controller_done whether the launch ended
+        self.exit_at_once()
+        with mock.patch.dict(os.environ, {"FROSTLINE_STATE": str(self.rundir)}):
+            done = core.launch_controller_done({"id": "s1", "unit": UNIT})
+        assert done is not None
+        self.assertIn("exit status 2", done)
+        self.assertIn("No such file or directory", done)
 
     def test_the_refusal_surfaces_in_well_under_five_seconds(self) -> None:
         # the arbiter refuses within 1-4 s of `up`; the supervisor looks at every turn of its first-UI wait (0.25 s)
