@@ -52,6 +52,9 @@ PASS = (sys.executable, '-c', 'import sys; sys.exit(0)')
 FAIL = (sys.executable, '-c', 'import sys; sys.exit(3)')
 # a gate that changes the darlingserver it was given (its last argument) and still exits 0
 TAMPER = (sys.executable, '-c', 'import sys; open(sys.argv[-1], "ab").write(b"x")')
+# a guest-probes gate that writes the argv it was given to the file named by RECORD_ARGV
+RECORD_ARGV = (sys.executable, '-c', 'import json, os, sys; open(os.environ["RECORD_ARGV"], "w").write(json.dumps(sys.argv[1:]))')
+LANE = json.loads((REPO / 'runtime/arm-hello/hello.lock.json').read_text())['compiler']
 
 
 def sha(p: Path) -> str:
@@ -135,12 +138,17 @@ class PublicFixture(unittest.TestCase, Gates):
             'link_root': {'libSystem_sha256': sha(self.link / 'usr/lib/libSystem.B.dylib')}}))
         self.inputs = self.tmp / 'inputs.json'
         self.inputs.write_text(json.dumps({'patches': [{'name': '0001', 'sha256': 'f' * 64}]}))
+        # the native-build folder the caller names: the lock's clang, ld and SDK under it
+        self.native = self.tmp / 'native'
+        for key in ('clang', 'ld', 'sdk'):
+            (self.native / LANE[key]).parent.mkdir(parents=True, exist_ok=True)
+            (self.native / LANE[key]).write_bytes(b'')
         patcher = mock.patch.object(cp, 'check_rows', lambda art: None)   # Mach-O rows have their own tests
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def record(self):
-        return cp.record(self.out, self.link, self.inputs)
+        return cp.record(self.out, self.link, self.native, self.inputs)
 
     def entry(self, release=None, not_a_release=False):
         return seal.core_entry(self.out / 'core.json', release, not_a_release, self.tree)
@@ -487,19 +495,44 @@ class Passed(PublicFixture):
         said = {'passed': True, 'capabilities': [], 'diagnostic_receipt': '', 'core_public': ''}
         quiet = (contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()))
         with mock.patch.object(cp, 'record', return_value=said) as rec, quiet[0], quiet[1]:
-            self.assertEqual(cp.main(['record', '--out', str(self.out), '--link-root', str(self.link)]), 0)
+            self.assertEqual(cp.main(['record', '--out', str(self.out), '--link-root', str(self.link),
+                                      '--native-build', str(self.native)]), 0)
             with self.assertRaises(SystemExit):
-                cp.main(['record', '--out', str(self.out), '--link-root', str(self.link), '--passed'])
-        self.assertEqual(rec.call_args.args, (self.out.resolve(), self.link))
+                cp.main(['record', '--out', str(self.out), '--link-root', str(self.link), '--native-build',
+                         str(self.native), '--passed'])
+        self.assertEqual(rec.call_args.args, (self.out.resolve(), self.link, self.native.resolve()))
+
+    def test_the_command_line_needs_the_native_build(self) -> None:
+        """record takes the compiler lane's root from its caller: without --native-build argparse refuses"""
+        quiet = (contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()))
+        said = {'passed': True, 'capabilities': [], 'diagnostic_receipt': '', 'core_public': ''}
+        with mock.patch.object(cp, 'record', return_value=said) as rec, quiet[0], quiet[1], self.assertRaises(SystemExit) as e:
+            cp.main(['record', '--out', str(self.out), '--link-root', str(self.link)])
+        self.assertEqual(e.exception.code, 2)
+        rec.assert_not_called()
+
+    def test_a_folder_without_the_lane_tools_is_refused_before_the_gates(self) -> None:
+        empty = self.tmp / 'not-native'
+        empty.mkdir()
+        with self.gates(guest=FAIL), self.assertRaisesRegex(cp.Refused, 'not a native-build folder'):
+            cp.record(self.out, self.link, empty, self.inputs)
+        self.assertEqual(self.written(), [])
+
+    def test_the_guest_probes_compile_with_the_callers_native_build(self) -> None:
+        argv = self.tmp / 'guest-argv.json'
+        with mock.patch.dict(os.environ, {'RECORD_ARGV': str(argv)}), self.gates(guest=RECORD_ARGV):
+            self.record()
+        got = json.loads(argv.read_text())
+        self.assertEqual(got[1:], [str(self.link.resolve()), str(self.out / 'gates/guest-probes'), str(self.native)])
 
     def test_record_always_runs_the_guest_probes(self) -> None:
         # the public writer passes its link runtime: no skipped gate can count
         calls = []
         real = cr.gates
 
-        def spy(tree, build, runtime_root, evidence):
+        def spy(tree, build, runtime_root, evidence, native_build):
             calls.append(runtime_root)
-            return real(tree, build, runtime_root, evidence)
+            return real(tree, build, runtime_root, evidence, native_build)
         with mock.patch.object(cr, 'gates', spy), self.gates():
             self.record()
         self.assertEqual(calls, [self.link.resolve()])
@@ -509,6 +542,22 @@ class Passed(PublicFixture):
         self.assertFalse(cr.passed([{'name': 'guest-probes', 'skipped': 'x'}]))
         self.assertFalse(cr.passed([{'name': 'a', 'exit': 0}, {'name': 'b', 'exit': 1}]))
         self.assertTrue(cr.passed([{'name': 'a', 'exit': 0}]))
+
+
+class GuestProbeLane(unittest.TestCase):
+    """the guest probes' compiler lane is the caller's native-build folder: arm-hello's lane_path joins the lock's relative
+    tool paths to the folder it is given, and run_guest_probes.py takes that folder as an argument"""
+
+    def test_lane_path_joins_the_lock_paths_to_the_callers_folder(self) -> None:
+        hello = load('hello_lane_under_test', REPO / 'runtime/arm-hello/hello.py')
+        for key in ('clang', 'ld', 'sdk'):
+            self.assertEqual(hello.lane_path('/elsewhere/native', key), '/elsewhere/native/' + LANE[key])
+
+    def test_run_guest_probes_needs_the_native_build(self) -> None:
+        r = subprocess.run([sys.executable, '-B', str(DARLING / 'tests/run_guest_probes.py'), 'core.json', 'RuntimeRoot',
+                            'evidence'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('native_build', r.stderr)
 
 
 class OneWriter(PublicFixture):
@@ -526,7 +575,7 @@ class OneWriter(PublicFixture):
         with self.gates():
             lab = cr.write(owner, {'kind': cr.KIND, 'passed': True, 'build': {'label': 'o2', 'artifacts': {
                 rel: cr.artifact(f, str(f)) for rel, f in files.items()}}}, {'name': 'frostline-canon3'}, tree,
-                self.link, owner, system_link=cr.system_link_inputs(platform, libsystem, str))
+                self.link, owner, native_build=self.native, system_link=cr.system_link_inputs(platform, libsystem, str))
             pub = self.record()
         for key in self.SHARED:
             self.assertEqual(lab[key], pub[key], key)

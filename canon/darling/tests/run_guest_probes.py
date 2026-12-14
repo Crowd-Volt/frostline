@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run the Darling regression Mach-O fixtures with the just-built native core."""
+"""Run the Darling regression Mach-O fixtures with the just-built native core.
+
+  run_guest_probes.py CORE_RECEIPT RUNTIME_ROOT EVIDENCE NATIVE_BUILD [--apple-cache DIR] [--only NAME...]
+
+NATIVE_BUILD is the native-build folder the probes compile with: arm-hello's hello.lock.json names the clang, ld and SDK
+under it."""
 
 import argparse
 import contextlib
@@ -108,20 +113,20 @@ def started_server(hello, work, build, prefix, environment):
         yield server
 
 
-def run_probe(hello, build, runtime, work, name, extra_environment):
+def run_probe(hello, native, build, runtime, work, name, extra_environment):
     print(f"Darling guest probe {name}: running", flush=True)
     work.mkdir()
     source, server_environment, guest_environment = VARIANTS.get(name, (name, {}, {}))
     obj = work / f"{name}.o"
     executable = work / name
-    sdk = hello.lane_path("sdk")
+    sdk = hello.lane_path(native, "sdk")
     lane = hello.LOCK["compiler"]
     subprocess.run([
-        hello.lane_path("clang"), "-target", lane["target"], "-isysroot", sdk,
+        hello.lane_path(native, "clang"), "-target", lane["target"], "-isysroot", sdk,
         "-Wno-deprecated-declarations", "-O2", "-c", str(HERE / f"{source}.c"), "-o", str(obj),
     ], check=True)
     subprocess.run([
-        hello.lane_path("ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
+        hello.lane_path(native, "ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
         lane["deployment_target"], lane["sdk_version"], "-syslibroot", sdk,
         "-undefined", "error", "-twolevel_namespace", str(obj), "-o", str(executable), "-lSystem",
     ], check=True)
@@ -186,11 +191,13 @@ def main():
     parser.add_argument("core_receipt", type=Path)
     parser.add_argument("runtime_root", type=Path)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("native_build", type=Path, help="the native-build folder: the compiler lane's root")
     parser.add_argument("--apple-cache", type=Path)
     parser.add_argument("--only", nargs="+", choices=PROBES, help="run just these probes (diagnosis; the build gate runs all)")
     args = parser.parse_args()
     probes = tuple(args.only) if args.only else PROBES
     hello = load_hello()
+    native = str(args.native_build.resolve(strict=True))
     build = json.loads(args.core_receipt.read_text())["build"]
     runtime = {"runtime_root": str(args.runtime_root.resolve(strict=True))}
     environment = {}
@@ -208,7 +215,7 @@ def main():
         try:
             for name in probes:
                 try:
-                    run_probe(hello, build, runtime, work / name, name, environment)
+                    run_probe(hello, native, build, runtime, work / name, name, environment)
                 except (RuntimeError, subprocess.CalledProcessError) as error:
                     print(f"Darling guest probe {name}: FAIL {error}", flush=True)
                     failed.append(name)

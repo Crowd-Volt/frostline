@@ -6,8 +6,10 @@
   core_public.py compose --out D [--fork F] [--series-at REF]
                                                          D/replay (base_replay), D/series (git), D/src/{base,canon}
   core_public.py build --out D --link-root R [--jobs N]  two CMake builds, the link-root relink, D/artifacts, D/build.json
-  core_public.py record --out D --link-root R            the gates on D/artifacts, then D/core.json, D/fastloop-build-receipt.json
-                                                         and D/core-public.json: D is the kit inputs' `core` folder
+  core_public.py record --out D --link-root R --native-build N
+                                                         the gates on D/artifacts (the guest probes compile with N's clang, ld
+                                                         and SDK), then D/core.json, D/fastloop-build-receipt.json and
+                                                         D/core-public.json: D is the kit inputs' `core` folder
   core_public.py parity --out D --core K                 D/parity.json: each artifact against the sealed core's in K/artifacts,
                                                          refused unless K's kit was sealed from this series (kit_matches)
 
@@ -79,6 +81,8 @@ CORE_JSON = REPO / 'canon/stack/core.json'
 SERIES_AT = HERE / 'series-at.json'
 SUPERSEDED_JSON = HERE / 'superseded.json'
 WQ_INPUTS = REPO / 'runtime/arm-workqueue/inputs.json'
+# the guest probes' compiler lane: clang, ld and the SDK, each relative to the native-build folder record is given
+HELLO_LOCK = REPO / 'runtime/arm-hello/hello.lock.json'
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / 'runtime/arm-bootstrap'))
 import base_replay  # noqa: E402
@@ -810,9 +814,10 @@ def portable(path: Path, out: Path, link_root: Path) -> str:
     raise Refused(f'{path} is neither in {out} nor in the link runtime')
 
 
-def record(out: Path, link_root: Path, inputs: Path = WQ_INPUTS) -> dict:
+def record(out: Path, link_root: Path, native_build: Path, inputs: Path = WQ_INPUTS) -> dict:
     """OUT/core.json, OUT/fastloop-build-receipt.json and OUT/core-public.json for the core compose and build made in OUT,
-    written by core_record.write after its gates pass on OUT/artifacts. -> core.json's record"""
+    written by core_record.write after its gates pass on OUT/artifacts. NATIVE_BUILD: the native-build folder the guest
+    probes compile with. -> core.json's record"""
     have = [n for n in RECORDS if (out / n).exists()]
     if have:
         raise Refused(f'{out} already has {", ".join(have)}: a record is written once, by the gates of its own run')
@@ -822,6 +827,11 @@ def record(out: Path, link_root: Path, inputs: Path = WQ_INPUTS) -> dict:
     except OSError as e:
         raise Refused(f'{out} has no compose.json and build.json ({e.strerror}): run compose and build first') from None
     link_root = link_root.resolve(strict=True)
+    lane = json.loads(HELLO_LOCK.read_text())['compiler']
+    missing = [lane[k] for k in ('clang', 'ld', 'sdk') if not (native_build / lane[k]).exists()]
+    if missing:
+        raise Refused(f'{native_build} is not a native-build folder: it has no {", ".join(missing)} (the guest probes compile '
+                      'with them)')
     libsystem = link_root / 'usr/lib/libSystem.B.dylib'
     if not libsystem.is_file() or sha(libsystem) != built['link_root']['libSystem_sha256']:
         raise Refused(f'{link_root} is not the runtime the build linked against (its libSystem.B.dylib differs)')
@@ -861,8 +871,8 @@ def record(out: Path, link_root: Path, inputs: Path = WQ_INPUTS) -> dict:
     system_link = core_record.system_link_inputs(out / 'build' / 'canon' / PLATFORM, libsystem,
                                                  lambda p: portable(Path(p), out, link_root))
     try:
-        return core_record.write(out, core, receipt, tree, link_root, out / 'gates', system_link=system_link,
-                                 bind={'core-public.json': public})
+        return core_record.write(out, core, receipt, tree, link_root, out / 'gates', native_build=native_build,
+                                 system_link=system_link, bind={'core-public.json': public})
     except core_record.GateFailed as e:
         raise Refused(f'{e}: no record written') from None
 
@@ -1005,6 +1015,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser('record')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--link-root', type=Path, required=True, help='the RuntimeRoot build linked against (the guest probes run on it)')
+    p.add_argument('--native-build', type=Path, required=True,
+                   help="the native-build folder: the Swift 6.3.3 clang, cctools ld and iPhoneSimulator SDK the guest probes "
+                        "compile with (runtime/arm-hello/hello.lock.json's compiler paths, under it)")
     p = sub.add_parser('parity')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--core', type=Path, required=True)
@@ -1033,7 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({k: v['sha256'][:12] for k, v in r['artifacts'].items()}))
             return 0
         if a.cmd == 'record':
-            r = record(a.out.resolve(), a.link_root)
+            r = record(a.out.resolve(), a.link_root, a.native_build.resolve())
             print(json.dumps({'passed': r['passed'], 'capabilities': r['capabilities'],
                               'diagnostic_receipt': r['diagnostic_receipt'], 'core_public': r['core_public']}))
             return 0

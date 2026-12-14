@@ -3,7 +3,10 @@
 dyld_sim, which loads the pinned iOS 26.5 runtime closure. Unprivileged throughout.
 
     python3 -I hello.py run --build-label L --host-profile {default,experimental-darwin23}
-                            --tpidrro-emulation {off,experimental-tpidrro-fault-emulation}
+                            --tpidrro-emulation {off,experimental-tpidrro-fault-emulation} --native-build DIR
+
+DIR is the native-build folder, the compiler lane's root: hello.lock.json "compiler" names the clang, ld
+and SDK under it.
 
 The host profile is the Darwin identity Darling reports (hello.lock.json host_profiles); the machine
 is Linux, and the result records it. default answers kern.osrelease with 20.6.0, which the runtime's
@@ -389,26 +392,27 @@ def verify_runtime(run):
             "manifest": load_manifest(rt["transfer"], receipt)}
 
 
-def verify_lane():
-    """The native-build compiler lane, by the tree digests its lock pins."""
+def verify_lane(native):
+    """The native-build compiler lane under NATIVE (the caller's native-build folder), by the tree digests its lock pins."""
     lane = LOCK["compiler"]
     lock = read_json(os.path.join(NATIVE, "inputs.lock.json"))
     setup = load_module("native_build_setup", os.path.join(NATIVE, "setup-linux.py"))
     trees = {}
     for key, rel in lane["trees"].items():
-        got = setup.tree_digest(os.path.join(lane["root"], rel))
+        got = setup.tree_digest(os.path.join(native, rel))
         if got["sha256"] != lock[key]:
             raise Refused("compiler lane %s is %s, native-build pins %s" % (rel, got["sha256"], lock[key]))
         trees[key] = dict(got, path=rel)
     versions = {}
-    for name, argv in (("clang", [lane_path("clang"), "--version"]), ("ld64", [lane_path("ld"), "-v"])):
+    for name, argv in (("clang", [lane_path(native, "clang"), "--version"]), ("ld64", [lane_path(native, "ld"), "-v"])):
         res = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         versions[name] = res.stdout.decode("utf-8", "replace").splitlines()[:2]
     return {"trees": trees, "versions": versions, "target": lane["target"]}
 
 
-def lane_path(key):
-    return os.path.join(LOCK["compiler"]["root"], LOCK["compiler"][key])
+def lane_path(native, key):
+    """hello.lock.json's compiler KEY (clang, ld, sdk) under NATIVE, the native-build folder the caller names"""
+    return os.path.join(native, LOCK["compiler"][key])
 
 
 # ---- fixtures -----------------------------------------------------------------------------------
@@ -484,15 +488,15 @@ def mutation_only_in_worker_result(base_lines, mutant_lines):
         and function_of(base_lines, i) == "_worker" for i in changed)
 
 
-def build_fixture(run, name, worker_result, source="hello.c"):
+def build_fixture(native, run, name, worker_result, source="hello.c"):
     lane = LOCK["compiler"]
     src = os.path.join(HERE, "fixtures", source)
     obj, out = os.path.join(run, name + ".o"), os.path.join(run, name)
     defines = [] if worker_result is None else ["-DHELLO_WORKER_RESULT=%d" % worker_result]
-    compile_argv = limits() + [lane_path("clang"), "-target", lane["target"], "-isysroot", lane_path("sdk"), "-O2"] + \
+    compile_argv = limits() + [lane_path(native, "clang"), "-target", lane["target"], "-isysroot", lane_path(native, "sdk"), "-O2"] + \
         defines + ["-c", src, "-o", obj]
-    link_argv = limits() + [lane_path("ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
-                            lane["deployment_target"], lane["sdk_version"], "-syslibroot", lane_path("sdk"),
+    link_argv = limits() + [lane_path(native, "ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
+                            lane["deployment_target"], lane["sdk_version"], "-syslibroot", lane_path(native, "sdk"),
                             "-undefined", "error", "-twolevel_namespace", obj, "-o", out, "-lSystem"]
     steps = []
     for step, argv in (("compile", compile_argv), ("link", link_argv)):
@@ -1552,6 +1556,7 @@ def main():
     r.add_argument("--build-label", required=True)
     r.add_argument("--host-profile", required=True, choices=PROFILES)
     r.add_argument("--tpidrro-emulation", required=True, choices=EMULATION_MODES)
+    r.add_argument("--native-build", required=True, help="the native-build folder: the compiler lane's root")
     args = ap.parse_args()
     selected, emulation = args.host_profile, args.tpidrro_emulation
     emulated = emulation != "off"
@@ -1591,13 +1596,14 @@ def main():
         runtime = verify_runtime(run)
         result["runtime"] = {k: v for k, v in runtime.items() if k != "manifest"}
         result["runtime"]["manifest_entries"] = len(runtime["manifest"])
-        result["compiler_lane"] = verify_lane()
-        base = build_fixture(run, "hello", None)
-        mutant = build_fixture(run, "hello-43", 43)
+        native = os.path.realpath(args.native_build)
+        result["compiler_lane"] = dict(verify_lane(native), root=native)
+        base = build_fixture(native, run, "hello", None)
+        mutant = build_fixture(native, run, "hello-43", 43)
         result["fixtures"] = {"hello": base, "hello-43": mutant}
         if emulated:
-            result["fixtures"]["tls"] = tls = build_fixture(run, "tls", None, "tls.c")
-            result["fixtures"]["fault"] = fault = build_fixture(run, "fault", None, "fault.c")
+            result["fixtures"]["tls"] = tls = build_fixture(native, run, "tls", None, "tls.c")
+            result["fixtures"]["fault"] = fault = build_fixture(native, run, "fault", None, "fault.c")
         macos_path = os.path.join(run, "hello-macos")
         relabel_platform(base["path"], macos_path, 1)
         macos = {"name": "hello-macos", "path": macos_path, "info": describe_fixture(macos_path)}

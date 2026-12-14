@@ -118,7 +118,8 @@ python3 runtime/arm-bootstrap/core_build.py toolchain
 python3 runtime/arm-bootstrap/core_build.py deps
 python3 canon/darling/core_public.py compose --source "$ARM_BOOTSTRAP_PRIVATE"/src/darling-pub --out "$B"/core
 python3 canon/darling/core_public.py build  --out "$B"/core --link-root RUNTIME
-python3 canon/darling/core_public.py record --out "$B"/core --link-root RUNTIME   # the gates, then the core's records
+python3 canon/darling/core_public.py record --out "$B"/core --link-root RUNTIME \
+  --native-build "$B"/native   # the gates, then the core's records
 
 # 5. The inputs file, then the kit
 python3 canon/stack/kit/kit_inputs.py write "$B"/inputs.json runtime=RUNTIME sdk=SDK xct=build \
@@ -153,6 +154,11 @@ refuses, and says why, when:
 - the SDK is another version, or the XCTest tools are missing;
 - the output folder is inside the repository, or is not empty;
 - a spec file differs from its pin, or the cache lacks a pinned package (run step 1).
+
+`core_public.py record` takes the same folder as `--native-build`: its guest probes compile with the clang, ld and SDK that
+`runtime/arm-hello/hello.lock.json`'s `compiler` names under it (`tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang`,
+`tools/cctools/bin/arm64-apple-darwin-ld`, `.local/apple/sdk/iPhoneSimulator.sdk`). It refuses a folder without them before
+any gate runs.
 
 ## 6. Time
 

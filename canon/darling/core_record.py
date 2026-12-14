@@ -27,8 +27,8 @@ KERNEL = 'src/external/xnu/darling/src/libsystem_kernel/'
 LIBKQ = 'src/external/libkqueue/'
 SERVER = 'src/external/darlingserver/'
 SRVBIN = SERVER + 'darlingserver'
-# the gates, in order. A probe gets ({'build': ...} as a file, the link runtime, its evidence folder); the safety test gets
-# the Darling tree and the darlingserver to test.
+# the gates, in order. A probe gets ({'build': ...} as a file, the link runtime, its evidence folder, the native-build folder
+# it compiles with); the safety test gets the Darling tree and the darlingserver to test.
 GUEST_PROBES = (sys.executable, '-B', str(HERE / 'tests/run_guest_probes.py'))
 DSERVER_SAFETY = ('bash', str(HERE / 'tests/run_dserver_safety_test.sh'))
 # capability -> every (tree file, text) it needs: run.py and launch.py read them from core.json
@@ -106,9 +106,10 @@ def unchanged(artifacts: dict, when: str) -> None:
             raise GateFailed(f'{rel} changed {when}: the record names other bytes than the gates ran')
 
 
-def gates(tree: Path, build: dict, runtime_root: Path | None, evidence: Path) -> list[dict]:
+def gates(tree: Path, build: dict, runtime_root: Path | None, evidence: Path, native_build: Path) -> list[dict]:
     """run the gates on BUILD's artifacts (absolute paths) -> [{name, exit} | {name, skipped}]; raise GateFailed on a
-    failure. Without RUNTIME_ROOT (an unlinked diagnostic core) the guest probes are recorded as skipped."""
+    failure. The guest probes compile with NATIVE_BUILD, the caller's native-build folder (the compiler lane's root).
+    Without RUNTIME_ROOT (an unlinked diagnostic core) the guest probes are recorded as skipped."""
     evidence.mkdir(parents=True, exist_ok=True)
     unchanged(build['artifacts'], 'before the gates')
     results = []
@@ -127,7 +128,8 @@ def gates(tree: Path, build: dict, runtime_root: Path | None, evidence: Path) ->
         probe = evidence / 'guest-probe-core.json'
         probe.write_text(json.dumps({'build': build}, indent=2))
         try:
-            gate('guest-probes', [*GUEST_PROBES, str(probe), str(runtime_root), str(evidence / 'guest-probes')])
+            gate('guest-probes', [*GUEST_PROBES, str(probe), str(runtime_root), str(evidence / 'guest-probes'),
+                                  str(native_build)])
         finally:
             probe.unlink()
     # Darling D289-D291, D295: raw RPC calls this core's darlingserver must survive, a fresh server per scenario
@@ -142,13 +144,13 @@ def passed(results: list[dict]) -> bool:
     return bool(ran) and all(r['exit'] == 0 for r in ran)
 
 
-def write(out: Path, core: dict, receipt: dict, tree: Path, runtime_root: Path | None, evidence: Path,
-          system_link: dict | None = None, bind: dict[str, dict] | None = None) -> dict:
+def write(out: Path, core: dict, receipt: dict, tree: Path, runtime_root: Path | None, evidence: Path, *,
+          native_build: Path, system_link: dict | None = None, bind: dict[str, dict] | None = None) -> dict:
     """gate CORE's build.artifacts (paths absolute or relative to OUT), then write OUT/fastloop-build-receipt.json and
-    OUT/core.json. BIND: other records ({file name: record}) written first, each bound in core.json by its sha256 under
+    OUT/core.json. NATIVE_BUILD: the native-build folder the guest probes compile with, named by the caller. BIND: other records ({file name: record}) written first, each bound in core.json by its sha256 under
     the file's stem ('core-public.json' -> core['core_public']). -> core"""
     arts = core['build']['artifacts']
-    results = gates(tree, {**core['build'], 'artifacts': resolved(arts, out)}, runtime_root, evidence)
+    results = gates(tree, {**core['build'], 'artifacts': resolved(arts, out)}, runtime_root, evidence, native_build)
     core.update(kind=KIND, passed=passed(results),
                 capabilities=sorted(set(core.get('capabilities') or []) | set(capabilities(tree))))
     if system_link is not None:

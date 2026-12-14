@@ -13,7 +13,10 @@ fastloop o2 build plan:
   * emulation_dyld (VARIANT_DYLD) units are compiled as a compile check only: dyld and the firstpass
     library embed them, but no validated core has ever swapped those, so neither does canon3.
 
-  build_canon3.py <owner-dir>
+  build_canon3.py <owner-dir> <native-build>
+
+<native-build> is the lab's native-build folder: the guest probes compile with its clang, ld and SDK
+(runtime/arm-hello/hello.lock.json's compiler paths, under it).
 """
 import concurrent.futures, json, os, shlex, shutil, subprocess, sys
 # canon4.12: ld64 writes each object's mtime into the debug map (N_OSO); zero it so a relinked artifact (libsystem_pthread,
@@ -30,6 +33,7 @@ H84 = Path('/run/ios-linux-lab-1000/arm-workqueue/src/darling-wq-h84')
 BASE = Path('/run/ios-linux-lab-1000/fastloop-speed/o2')
 O2SRC = BASE / 'source'
 owner = Path(sys.argv[1]).resolve()
+native_build = Path(sys.argv[2]).resolve(strict=True)
 # lab 3 v84 (L3-0415): a core linked without FROSTLINE_SYSTEM_LINK_ROOT keeps libsystem_kernel's flat-namespace calloc and
 # os_unfair_lock binds (-U); the simulator cache builder then refuses the image ("Could not find dependency libsystem_kernel"),
 # the cache is never admitted and VectorKit maps get CommonLibrary 0 bytes (red maps). MEASURED lab 3 v83: core-v83a.
@@ -464,7 +468,7 @@ receipt = {
 }
 # the gates (guest probes against the link runtime, the darlingserver safety test) run on the artifacts before either record
 # exists, so a core that fails one is never published (core_record.py, the writer core_public.py record shares)
-core_record.write(owner, core, receipt, T, system_link_root, owner, system_link=system_link)
+core_record.write(owner, core, receipt, T, system_link_root, owner, native_build=native_build, system_link=system_link)
 print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
 print('  libsystem_kernel', sha(art / 'libsystem_kernel.dylib'), 'darlingserver', sha(art / 'darlingserver'))
 print('  recompiled', len(compiles), 'compile-checked', len(checks))
