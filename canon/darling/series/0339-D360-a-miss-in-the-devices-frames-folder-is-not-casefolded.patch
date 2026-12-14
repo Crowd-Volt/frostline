@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 12:00:00 +0000
+Subject: [PATCH] perf(vchroot): a miss in the device's frames folder is not
+ casefolded (D360)
+
+D273 casefolds a missing name by listing its whole parent folder. The device's own <root>/frames folder holds only names
+Frostline writes by their exact case, its readers poll for names not written yet, and it grows over a device's life:
+each miss listed every entry (MEASURED on the host: ~1.3 us per entry, 8-9 ms a miss at 6,600 entries). A name missing
+directly in <root>/frames is now ENOENT without the listing, as on Linux. The folder is matched by the path the kernel
+gives for the open directory (/proc/self/fd), never by the spelling asked for: frames/../x, frames2, a link named
+frames to another folder, a folder named frames deeper down and a folder inside frames all list as before, and a case
+variant (Frames) still folds to the real folder first. When the readback fails, the folder is listed as before. A case variant of an existing name inside frames is no longer
+folded. D273, D274 and D349 are unchanged.
+
+---
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -310,15 +310,48 @@ static int vchroot_lstat(const char* path, stat_t* st)
+ #endif
+ }
+ 
++#ifdef FROSTLINE_VCHROOT_TEST
++int vchroot_test_casefold_scans; // D360: folders listed for a case-insensitive match
++int vchroot_test_fail_readback; // D360: the /proc/self/fd readback fails
++#endif
++
+ // Exact names are looked up first. Scan this directory only after ENOENT.
+ bool vchroot_casefold_component(int dfd, char* name)
+ {
+ 	if (!icase_enabled)
+ 		return false;
++	char entries[4096];
++	// D360: the device's own mailbox, <prefix>/frames, holds only names Frostline writes in their exact case, and its
++	// readers poll for names not written yet (a text command, a shot request): each miss listed the whole folder, ~1.3 us
++	// per entry (8-9 ms at 6.6k entries). A miss there is ENOENT, as on Linux. The folder is matched by the path the kernel
++	// gives for DFD (/proc/self/fd), the directory reached after every link and "..", never by the spelling asked for:
++	// "frames/../x", "frames2", a link named frames to another folder or a case variant that folds to it all resolve to
++	// what they are. A failed readback lists as before. entries is the readback's buffer: the frame grows only by fdpath
++	// (4192 -> 4240 bytes at -O2; it runs inside a stat).
++#ifndef TEST
++	if (prefix_path_len == -1)
++		init_vchroot_path();
++#endif
++	if (prefix_path_len > 0)
++	{
++		static const char frames[] = "/frames";
++		char fdpath[48];
++		__simple_sprintf(fdpath, "/proc/self/fd/%d", dfd);
++		int got = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, fdpath, entries, sizeof(entries) - 1);
++#ifdef FROSTLINE_VCHROOT_TEST
++		if (vchroot_test_fail_readback)
++			got = -LINUX_ENOENT;
++#endif
++		if (got == prefix_path_len + (int)sizeof(frames) - 1 && strncmp(entries, prefix_path, prefix_path_len) == 0 &&
++		    strncmp(entries + prefix_path_len, frames, sizeof(frames) - 1) == 0)
++			return false;
++	}
++#ifdef FROSTLINE_VCHROOT_TEST
++	vchroot_test_casefold_scans++;
++#endif
+ 	int scan = LINUX_SYSCALL(__NR_openat, dfd, ".", LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
+ 	if (scan < 0)
+ 		return false;
+-	char entries[4096];
+ 	int len;
+ 	bool found = false;
+ 	while (!found && (len = LINUX_SYSCALL(__NR_getdents64, scan, entries, sizeof(entries))) > 0) {
+-- 
+2.43.0
