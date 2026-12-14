@@ -1081,6 +1081,59 @@ class ResourceViewTests(unittest.TestCase):
         self.assertTrue((view / app / 'Plugin.dylib').is_symlink())
         resource_view.after(record)
 
+    def preference_bundles_layer(self):
+        """A layer with Settings pane bundles: directly in PreferenceBundles, in one of its grouping folders (Privacy), with a
+        bundle nested in a pane bundle, and an unrelated layer-only bundle elsewhere."""
+        layer = self.work / 'layer'
+        panes = ('System/Library/PreferenceBundles/KeyboardSettings.bundle',
+                 'System/Library/PreferenceBundles/Privacy/HealthPrivacySettings.bundle',
+                 'System/Cryptexes/App/System/Library/PreferenceBundles/SafariSettings.bundle')
+        self.pane_code = b'\xcf\xfa\xed\xfe' + bytes(8) + (8).to_bytes(4, 'little') + bytes(resource_view.VIEW_COPY_MAX)
+        for pane in panes:
+            name = PurePosixPath(pane).name.split('.')[0]
+            write(layer / pane / name, self.pane_code, 0o555)
+            for leaf in ('Info.plist', 'en.lproj/Localizable.strings', 'Inner.bundle/Info.plist'):
+                write(layer / pane / leaf, ('SYNTHETIC LAYER ' + pane + '/' + leaf).encode())
+        alias = 'System/Library/PreferenceBundles/SafariSettings.bundle'   # the runtime's link into the App cryptex
+        (layer / alias).symlink_to('../../../System/Cryptexes/App/System/Library/PreferenceBundles/SafariSettings.bundle')
+        other = 'System/Library/Other/Elsewhere.bundle'
+        write(layer / other / 'Info.plist', b'SYNTHETIC ELSEWHERE PLIST')
+        entries = {}
+        for parent, dirs, files in os.walk(layer):
+            for name in dirs + files:
+                path = os.path.join(parent, name)
+                relative = os.path.relpath(path, layer)
+                entries[relative] = (('l', os.readlink(path)) if os.path.islink(path) else
+                                     ('d', None) if name in dirs else ('f', None))
+        return layer, {'root': str(layer), 'entries': entries}, panes + (alias,), other
+
+    def test_settings_pane_bundles_are_real_directories_inside_the_view(self):
+        """Settings derives a pane's plugin location from the pane bundle's own folder as NSBundle reports it, with symlinks
+        resolved, and puts the simulator root in front of any folder outside it. A pane bundle that is a link into the layer
+        resolved outside the root, the root went in front a second time and every lazily loaded General pane (Keyboard,
+        Fonts, Language & Region, Dictionary) showed the controller error view. A pane bundle, and the folders above it, are
+        real view directories, so the folder stays inside the root on one mount and on two; nothing else changes."""
+        layer, base_layer, panes, other = self.preference_bundles_layer()
+        for record in (resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer),
+                       self.split_mount_view(base_layer)):
+            view = Path(record['view_root'])
+            for pane in panes:
+                bundle = view / pane
+                name = PurePosixPath(pane).name.split('.')[0]
+                real = Path(os.path.realpath(bundle))
+                self.assertTrue(real.is_relative_to(view), (pane, real))   # the folder NSBundle reports stays in the root
+                self.assertTrue(real.is_dir() and not real.is_symlink(), pane)
+                self.assertFalse((real / 'Info.plist').is_symlink(), pane)
+                self.assertEqual((real / 'Info.plist').read_bytes(), (layer / pane / 'Info.plist').read_bytes())
+                code = real / name   # the image -[NSBundle classNamed:] checks: a regular file at its view path
+                self.assertFalse(code.is_symlink(), pane)
+                self.assertEqual(code.read_bytes(), self.pane_code)
+                self.assertEqual(stat.S_IMODE(code.stat().st_mode), 0o555)
+                self.assertTrue((real / 'Inner.bundle').is_symlink(), pane)
+            self.assertTrue((view / panes[-1]).is_symlink())   # the runtime's own link, kept, now resolving inside the view
+            self.assertTrue((view / other).is_symlink() or (view / PurePosixPath(other).parent).is_symlink())
+            resource_view.after(record)
+
 
 if __name__ == '__main__':
     unittest.main()

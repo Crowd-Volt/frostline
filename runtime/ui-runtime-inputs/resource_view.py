@@ -545,6 +545,24 @@ ASSET_DATA_ON = os.environ.get('FROSTLINE_VIEW_ASSET_DATA', '1') != '0'   # lab 
 INROOT_LINKS_ON = os.environ.get('FROSTLINE_VIEW_INROOT_LINKS', '1') != '0'   # lab 2 C181 (composed links to merged bundles)
 
 
+# Settings pane bundles (PR #2983): NSBundle resolves a linked pane bundle into the layer, outside the simulator root, so
+# PreferencesExtended doubled the root ("pluginDoesNotExist") and -[NSBundle classNamed:] refused code behind a host escape:
+# pane bundles and their folders are real view directories and their Mach-O files hard links, else checked copies.
+PANE_ROOTS = ('System/Library/PreferenceBundles', 'System/Cryptexes/App/System/Library/PreferenceBundles',
+              'System/Cryptexes/OS/System/Library/PreferenceBundles')
+PANE_BUNDLES_ON = os.environ.get('FROSTLINE_VIEW_PREF_BUNDLES', '1') != '0'
+
+
+def _pane_bundle(rel):   # a .bundle below a PANE_ROOTS folder with no .bundle between
+    return rel.endswith('.bundle') and any(rel.startswith(t + '/') and not any(
+        p.endswith('.bundle') for p in PurePosixPath(rel[len(t) + 1:]).parent.parts) for t in PANE_ROOTS)
+
+
+def _pane_code(rel, source):   # a Mach-O file directly in a Settings pane bundle
+    with open(source, 'rb') as f:
+        return PANE_BUNDLES_ON and _pane_bundle(_parent(rel)) and f.read(4) in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
+
+
 def _extension_host_executable(plan, rel):
     """rel is the executable of a framework under a scan root that carries app extensions. LaunchServices registers a
     framework's PlugIns/Extensions only when that executable is a regular Mach-O at its view path (MEASURED: a host escape,
@@ -712,6 +730,10 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
                 expand.add(rel)
                 if rel != 'System/Library/CoreImage':
                     hardlink_dirs.add(rel)
+    for rel in (r for r, (kind, _) in entries.items() if PANE_BUNDLES_ON and kind == 'd' and _pane_bundle(r)):   # PANE_ROOTS
+        hardlink_dirs.add(rel)
+        expand.update(str(p) for p in PurePosixPath(rel).parents if str(p) != '.')
+        expand.add(rel)
     ls_dirs = set()
     if ls_bundles:   # lab 2 L2-LS-0019
         for rel, (kind, target) in entries.items():
@@ -900,7 +922,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     raise
                 # A program runs from its view path, its process's bundle: behind an escape link it ran from the layer, which
                 # LaunchServices has no bundle for (SafariViewService got no Safari container and crashed; no app extensions).
-                if not (_copy_layer_file(rel, m.st_size) or _process_executable(source) or _extension_host_executable(plan, rel)):
+                if not (_copy_layer_file(rel, m.st_size) or _process_executable(source) or _extension_host_executable(plan, rel)
+                        or _pane_code(rel, source)):
                     # canon4.26 P193: the layer as a read-only image would make every bundle file a copy (MEASURED: 7,296 files,
                     # 2.43 GB per view, more than a 14 GB CI disk has left). Only the files a scanner lstat()s or CoreFoundation
                     # reads as bundle metadata (plists, strings, anything <= 64 KiB: 5,338 files, 37 MB) and asset catalogs are
