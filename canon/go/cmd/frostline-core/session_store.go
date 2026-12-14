@@ -13,14 +13,14 @@ import (
 	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
-// sessionHandler wires the internal verb _session (service/verbs/lifecycle) to the core's store.
-func sessionHandler(store lifecycleverbs.Store, state string) service.Handler {
-	return (&lifecycleverbs.Session{Store: store, State: state, Gone: replaceable(service.HostBootID())}).Handle
+// sessionHandler wires _session (service/verbs/lifecycle) to the core's store and launch boost.
+func sessionHandler(store lifecycleverbs.Store, state string, boost ports.LaunchBoost) service.Handler {
+	return (&lifecycleverbs.Session{Store: store, State: state, Gone: replaceable(service.HostBootID()), Boost: boost}).Handle
 }
 
 // replaceable reports whether a new session may take the slot of a stored record that is not over. Only `up` publishes a
-// new id, and it holds the device lock that it hands to its supervisor, so a record that never named one is a dead up's;
-// a record with a supervisor is judged as reconcile judges it.
+// new id, holding the device lock it hands to its supervisor: a record that never named one is a dead up's; one that did
+// is judged as reconcile judges it.
 func replaceable(bootID string) func([]byte) bool {
 	return func(doc []byte) bool {
 		var r service.SessionRecord
@@ -31,7 +31,7 @@ func replaceable(bootID string) func([]byte) bool {
 	}
 }
 
-// orphaned is why a stored record that is not over is orphaned, as a stop reads it (service.Judge), "" while it lives.
+// orphaned is why a stored record not over is orphaned as a stop reads it (service.Judge), "" while it lives.
 func orphaned(runs func(int, uint64) bool, bootID string) func([]byte) string {
 	return func(doc []byte) string {
 		var r service.SessionRecord
@@ -45,7 +45,7 @@ func orphaned(runs func(int, uint64) bool, bootID string) func([]byte) string {
 	}
 }
 
-// runSessions is the store's copy of a session's record under its run.
+// runSessions is the store's copy of a session's record in its run.
 func runSessions(store *sqlite.Store) func(context.Context, string) ([]byte, bool, error) {
 	return func(ctx context.Context, sid string) ([]byte, bool, error) {
 		return store.RunDoc(ctx, sid, ports.RunSession)

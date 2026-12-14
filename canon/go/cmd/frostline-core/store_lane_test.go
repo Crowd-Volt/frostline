@@ -24,7 +24,7 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	b := newBoxWith(t, time.Second, map[string]service.Handler{
-		"_session": sessionHandler(owners, t.TempDir()),
+		"_session": sessionHandler(owners, t.TempDir(), nil),
 		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			select {
 			case <-release:

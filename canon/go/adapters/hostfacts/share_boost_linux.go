@@ -54,10 +54,11 @@ type BoostBook interface {
 // BoostOutcome is what one boost did, for the core's journal (one line per share launch).
 type BoostOutcome struct {
 	Device, Session, Unit string
-	// WhyNot is why the device was not boosted: "switch off", "not share", "no token: ...", "no record" ("" when it was).
+	// WhyNot is why the device was not boosted: "switch off", "not share", "standby" (an unclaimed warm-pool standby), "no
+	// token: ...", "no record" ("" when it was).
 	WhyNot string
-	// EndedBy is what ended a boost: "ready", "cap", a terminal state, "replaced" (another session took the device), "gone" or
-	// "stopped" (the core is stopping).
+	// EndedBy is what ended a boost: "ready", "cap", a terminal state, "replaced" (another session took the device), "gone",
+	// "unclaimed" (a claim taken back) or "stopped" (the core is stopping).
 	EndedBy string
 	// Widened is the number of threads the boost moved onto the host CPUs.
 	Widened int
@@ -210,7 +211,7 @@ func (b *ShareBoost) Begin(device string) {
 		b.mu.Lock()
 		delete(b.active, device)
 		b.mu.Unlock()
-		if out.WhyNot != "not share" && out.WhyNot != "already booted" { // an up of a running device boosts nothing new
+		if !out.newBoot() { // an up of a running device, or a standby's own boot, boosts nothing new
 			slog.Info("share launch boost", "device", out.Device, "session", out.Session, "granted", out.Granted, //nolint:gosec // the core's own record
 				"why_not", out.WhyNot, "ended_by", out.EndedBy, "held_s", out.Held.Seconds(), "weight", out.Weight, "widened", out.Widened)
 		}
@@ -231,10 +232,20 @@ type boostField struct {
 	Weight  bool    `json:"weight"`
 }
 
+// newBoot is whether the boost looked at a launch's boot: not a device that is not share, already past its boot, or an unclaimed
+// standby (whose claim, a boot, is boosted on its own).
+func (o *BoostOutcome) newBoot() bool {
+	switch o.WhyNot {
+	case "not share", "already booted", "standby":
+		return false
+	}
+	return true
+}
+
 // keep files the outcome in the launch's own session record (a merge that writes nothing once another session has the device).
-// A device that is not share, or already past its boot, has nothing to say.
+// A look that saw no launch's boot (newBoot) has nothing to say.
 func (b *ShareBoost) keep(parent context.Context, out *BoostOutcome) {
-	if out.WhyNot == "not share" || out.WhyNot == "already booted" {
+	if !out.newBoot() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
@@ -256,11 +267,12 @@ func (b *ShareBoost) keep(parent context.Context, out *BoostOutcome) {
 
 // boostRecord is what the boost reads of a session record.
 type boostRecord struct { //nolint:govet // read order
-	ID     string `json:"id"`
-	State  string `json:"state"`
-	Unit   string `json:"unit"`
-	CPUs   []int  `json:"cpus"`
-	Budget struct {
+	ID      string          `json:"id"`
+	State   string          `json:"state"`
+	Unit    string          `json:"unit"`
+	Standby json.RawMessage `json:"standby"` // a warm-pool standby's (absent, null or false for any other launch)
+	CPUs    []int           `json:"cpus"`
+	Budget  struct {
 		Mode      string `json:"mode"`
 		Dedicated string `json:"dedicated"`
 	} `json:"cpu_budget"`
@@ -274,6 +286,18 @@ func (r *boostRecord) over() bool {
 		return true
 	}
 	return false
+}
+
+// unclaimed is a warm-pool standby that no `up` has claimed (frostline_warm_pool: claimed_at is written by the claim): the pool's
+// background boot, never boosted. Its claim is a launch like any other, boosted from the claim on (the _session merge that
+// publishes it calls Begin).
+func (r *boostRecord) unclaimed() bool {
+	var sb map[string]any
+	if json.Unmarshal(r.Standby, &sb) != nil || len(sb) == 0 {
+		return false
+	}
+	at, _ := sb["claimed_at"].(float64)
+	return at == 0
 }
 
 // gone is a session that holds nothing any more (its CPUs are free).
@@ -354,6 +378,14 @@ func (l *boostLook) step(ctx context.Context) (bool, error) {
 			out.WhyNot = "booted before a token was asked for"
 		}
 		out.EndedBy = rec.State
+		return true, nil
+	}
+	if rec.unclaimed() {
+		if l.hold == nil {
+			out.WhyNot = "standby"
+		} else {
+			out.EndedBy = "unclaimed" // the claim was taken back (_up_warm's rollback): a free standby again
+		}
 		return true, nil
 	}
 	l.seen = true

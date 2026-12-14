@@ -825,3 +825,75 @@ func TestShareBoostReadNoteGuards(t *testing.T) {
 		t.Error("a note was read through a link")
 	}
 }
+
+// setStandby files a warm-pool standby's record in state: unclaimed while claimedAt is 0 (its standby names no claimed_at, as the
+// pool's `up --standby` writes it), else claimed at that time (frostline_warm_pool._up_warm's publication).
+func (b *boostBook) setStandby(state string, claimedAt float64) {
+	claim := ""
+	if claimedAt > 0 {
+		claim = fmt.Sprintf(`,"claimed_at":%v`, claimedAt)
+	}
+	b.setDoc([]byte(fmt.Sprintf(`{"id":"s1","state":%q,"unit":%q,"cpus":null,"cpu_budget":{"mode":"share"},"standby":{"idle_s":1800%s}}`,
+		state, strings.TrimSuffix(burstUnit, ".service"), claim)))
+}
+
+// An unclaimed standby is background work the pool boots ahead of an up: it is never boosted, in any state before its claim, and
+// nothing is filed in its record (the claim's boost files its own).
+func TestShareBoostNeverBoostsAnUnclaimedStandby(t *testing.T) {
+	for _, state := range []string{"booting", "launching", "standby"} {
+		t.Run(state, func(t *testing.T) {
+			f := newBoostFixture(t)
+			f.book.setStandby(state, 0)
+			f.boost.Begin("d1")
+			if o := f.outcome(t); o.WhyNot != "standby" || o.Granted {
+				t.Fatalf("outcome %+v", o)
+			}
+			if asked, _ := f.leases.counts(); asked != 0 {
+				t.Fatal("an unclaimed standby asked for a token")
+			}
+			if f.weightNow(t) != "100" || f.affinity(t) != f.block() {
+				t.Fatal("an unclaimed standby's unit was changed")
+			}
+			if got := f.book.boost(t); got != nil {
+				t.Fatalf("the standby's record has a boost field %+v", got)
+			}
+		})
+	}
+}
+
+// A claimed standby boots its claimed app as a plain launch boots: the boost holds it from the claim until ready, and files the
+// same boost field.
+func TestShareBoostHoldsAClaimUntilReady(t *testing.T) {
+	f := newBoostFixture(t)
+	f.book.setStandby("launching", 1.7e9)
+	f.boost.Begin("d1")
+	until(t, "the device on every host CPU", func() bool { return f.affinity(t) == f.host })
+	if got := f.weightNow(t); got != shareBoostWeight {
+		t.Fatalf("cpu.weight during the claim = %s, want %s", got, shareBoostWeight)
+	}
+	f.book.setStandby("ready", 1.7e9)
+	if o := f.outcome(t); !o.Granted || o.EndedBy != "ready" || o.Session != "s1" {
+		t.Fatalf("outcome %+v", o)
+	}
+	block := f.block()
+	f.putBack(t, &block)
+	waitBoostField(t, f.book, func(got *boostField) bool { return got.Granted && got.EndedBy == "ready" })
+}
+
+// A claim taken back (its record unclaimed again: _up_warm's rollback when its request could not be written) ends the boost at
+// once and puts the unit back: the standby it is again is never boosted.
+func TestShareBoostEndsWhenAClaimIsTakenBack(t *testing.T) {
+	f := newBoostFixture(t)
+	f.book.setStandby("launching", 1.7e9)
+	f.boost.Begin("d1")
+	until(t, "the device on every host CPU", func() bool { return f.affinity(t) == f.host })
+	f.book.setStandby("launching", 0)
+	if o := f.outcome(t); !o.Granted || o.EndedBy != "unclaimed" {
+		t.Fatalf("outcome %+v", o)
+	}
+	block := f.block()
+	f.putBack(t, &block)
+	if asked, released := f.leases.counts(); asked != 1 || released != 1 {
+		t.Fatalf("leases asked %d, released %d; want 1 and 1", asked, released)
+	}
+}

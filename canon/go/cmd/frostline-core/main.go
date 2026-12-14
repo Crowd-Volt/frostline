@@ -110,7 +110,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		}
 		return service.NotStarted(err)
 	case err != nil && res.Code == 0:
-		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
+		// The CLI said success but its output did not all arrive (or leave): not a success.
 		cut := service.Fail(service.ClassInternal, "the command's output was cut off: "+err.Error())
 		cut.Started, cut.Effect = true, wire.EffectUnknown
 		return cut.Outcome()
@@ -428,7 +428,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
-			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign))}},
+			internal("_session", sessionHandler(store, state, boost)), internal("_enroll", enrollHandler(store, member, sign))}},
 		observations(bridge, home, state, uid, deps),
 		deps.Family(),
 	}

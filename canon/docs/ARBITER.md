@@ -255,6 +255,11 @@ one member's, never all crowd onto the CPUs apps are otherwise kept off. Weight 
 * **When the 12 s start.** The boost's 12 s run from the `up`'s launch, not from the app unit's start: a slow phase before the unit
   exists (an uploaded app's install) takes from them. It ends at `ready`, or as soon as the session is failing, stopping,
   interrupted or over.
+* **A warm claim is a launch; a standby is not.** The pool's standby boots unboosted while no `up` has claimed it (background work
+  must not take CPU from live devices). The claim's launch is boosted from the moment the runtime publishes it (the `_session`
+  merge that writes `standby.claimed_at`) until the claimed app is ready, under the same token, cap and `boost` field as a plain
+  launch; a claim taken back ends it. A claim refused before it is published writes no claim, and the plain launch that follows
+  has its own boost.
 * **Fair across accounts.** An account refused a token counts as waiting from its first
   refusal for 24 s (twice the lease); a later refusal keeps that time. An account that held a token within the same 24 s gives way
   only to an account refused before it was (to any waiting account when it waits for none), and waits itself, so two accounts that

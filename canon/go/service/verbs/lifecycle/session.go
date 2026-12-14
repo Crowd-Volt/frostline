@@ -59,7 +59,9 @@ type Session struct {
 	Store Store
 	// Gone reports whether a stored record that is not over is dead all the same (service.Judge), so a new session may
 	// replace it.
-	Gone  func(stored []byte) bool
+	Gone func(stored []byte) bool
+	// Boost is the share launch boost (nil: none): told of the device whose warm-pool standby a merge claims (claimPublished).
+	Boost ports.LaunchBoost
 	lists map[string]*pendingList // the unsent pages of lists in progress, by cursor
 	// State is the state folder: runs/ID under it receives the projections.
 	State string
@@ -186,9 +188,13 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if json.Unmarshal([]byte(deref(args.Fields)), &fields) != nil {
 			return nil, fmt.Errorf("%w: --fields is a JSON list of names", errSessionUsage)
 		}
+		claims := h.Boost != nil && h.claimPublished(ctx, key, doc, fields)
 		wrote, rev, err := h.merge(ctx, key, doc, fields, expect, own)
 		if err != nil {
 			return nil, err
+		}
+		if wrote && claims {
+			h.Boost.Begin(key)
 		}
 		return map[string]any{"wrote": wrote, "rev": rev}, nil
 	case "list", "live":
@@ -221,6 +227,22 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		return map[string]any{"wrote": true}, nil
 	}
 	return nil, errSessionUsage
+}
+
+// claimPublished is whether a merge of doc's fields claims the warm-pool standby the record at key holds: it writes a standby
+// with a claimed_at over a record whose standby has none (frostline_warm_pool._up_warm's publication). The claimed launch starts
+// here: the `up` that claims it answers only once the claimed app is ready, so its own Begin reads a record past its boot. A
+// refused claim writes no claimed_at and falls back to a plain launch, whose up tells the boost as before.
+func (h *Session) claimPublished(ctx context.Context, key string, doc []byte, fields []string) bool {
+	type standby struct {
+		Standby json.RawMessage `json:"standby"`
+	}
+	var next, was standby
+	if !slices.Contains(fields, "standby") || json.Unmarshal(doc, &next) != nil || claimedAt(next.Standby) == 0 {
+		return false
+	}
+	stored, _, found, err := h.Store.Session(ctx, key)
+	return err == nil && found && json.Unmarshal(stored, &was) == nil && given(was.Standby) && claimedAt(was.Standby) == 0
 }
 
 // Changed is closed at the next change to the session record at key: what a wait on a record reads it again on.
