@@ -655,7 +655,9 @@ class LabCore(PublicFixture):
             arts[rel] = {'path': str(self.lab / name), 'sha256': sha(self.lab / name)}
         (self.lab / cr.RECEIPT).write_text(json.dumps({'kind': cr.KIND, 'passed': True, 'gates': []}))
         self.core = {'name': 'frostline-canon3', 'kind': cr.KIND, 'passed': True, 'diagnostic_receipt': sha(self.lab / cr.RECEIPT),
-                     'build': {'label': 'o2', 'artifacts': arts}, 'darling_tree': {'head': 'a' * 40, 'base': 'b' * 40, 'series': []}}
+                     'build': {'label': 'o2', 'artifacts': arts}, 'darling_tree': {'head': 'a' * 40, 'base': 'b' * 40, 'series': []},
+                     # build_canon3 starts from the o2 base record (fastloop-speed/o2/core.json), which carries the workqueue inputs
+                     'inputs': {'patches': ['0001-x.patch']}}
         self.write()
 
     def write(self, core=None, receipt=None) -> None:
@@ -672,18 +674,27 @@ class LabCore(PublicFixture):
         with self.assertRaisesRegex(SystemExit, 'this is a lab core'):
             seal.core_entry(self.lab / 'core.json', '9.9.9', series_tree=self.tree)
 
+    def test_a_lab_core_from_the_o2_base_record_keeps_its_inputs_and_stays_a_lab_core(self) -> None:
+        """12-14: `inputs` comes from the o2 base record on the lab route, so it is no public evidence; with it or without it a
+        lab core seals, and other inputs than the tree's are not checked for a lab core (as before #2866)"""
+        for inputs in ({'patches': ['0001-x.patch']}, {}, None):
+            with self.subTest(inputs=inputs):
+                core = dict(self.core, inputs=inputs) if inputs is not None else {k: v for k, v in self.core.items() if k != 'inputs'}
+                self.write(core)
+                self.assertEqual(self.problems(), [])
+                self.assertEqual(seal.core_route(core, {}, self.lab), ('lab', None))
+
     def test_a_lab_recipe_has_no_series_problem(self) -> None:
         entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
         self.assertEqual(seal.series_problems({'core': entry, 'darling_tree': {}}), [])
         self.assertTrue(seal.series_problems({'core': dict(entry, route='public'), 'darling_tree': {}}))
 
     def test_any_public_evidence_without_the_route_is_refused(self) -> None:
-        """F3: core-public.json, core_public, inputs, the public label, the receipt's route, a relative path, a series account"""
+        """F3: core-public.json, core_public, the public label, the receipt's route, a relative path, a series account"""
         rel = next(iter(self.core['build']['artifacts']))
         cases = {
             'core-public.json': (self.core, lambda: (self.lab / 'core-public.json').write_text('{}')),
             'core_public': (dict(self.core, core_public='0' * 64), None),
-            'inputs': (dict(self.core, inputs={}), None),
             "label 'core-public'": (dict(self.core, build=dict(self.core['build'], label='core-public')), None),
             'a relative artifact path': (dict(self.core, build=dict(self.core['build'], artifacts=dict(
                 self.core['build']['artifacts'], **{rel: dict(self.core['build']['artifacts'][rel], path='artifacts/x')}))), None),

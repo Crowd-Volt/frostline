@@ -487,13 +487,14 @@ RELEASE_CLAIM = 'release claim, not verified against a published digest'
 
 def public_evidence(core, receipt, folder):
     """what in a core record says it came from core_public.py record, whatever its build.route says: deleting the route
-    never makes a public core a lab core"""
+    never makes a public core a lab core. Only fields the lab route never writes count: `inputs` is not one, because
+    build_canon3 starts its core.json from the o2 base record (fastloop-speed/o2/core.json), which carries the workqueue
+    inputs; counting it refused every lab core (12-14, lab 3 build red on 9100df6ed after #2866)"""
     arts = (core.get('build') or {}).get('artifacts') or {}
     tree = core.get('darling_tree') or {}
     return [why for why, seen in (
         ('core-public.json', (Path(folder) / 'core-public.json').exists() or os.path.islink(Path(folder) / 'core-public.json')),
         ('core_public', 'core_public' in core),
-        ('inputs', 'inputs' in core),
         ("label 'core-public'", (core.get('build') or {}).get('label') == 'core-public'),
         ("the receipt's route", receipt.get('route') is not None),
         ('a relative artifact path', any(not Path(str(a.get('path'))).is_absolute() for a in arts.values())),
