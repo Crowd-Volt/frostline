@@ -19,6 +19,17 @@
  *   debug_list_enosys   debug_list_processes must answer -ENOSYS (D261): the debug lists are built only with
  *                    DSERVER_EXTENDED_DEBUG, which no shipping core sets. A core that answers it (code 0) was built with
  *                    extended debug on, where a long list blocks the server's thread in write().
+ *   exec_pending     exec listeners that never hang up (D358): one process checks out 128 times, each with a pipe's read end
+ *                    whose write end stays open here, the last 16 announcing a Darling image. The server keeps one pending
+ *                    listener per process, so its descriptor count (DSERVER_PID, from the run script) must not grow with them,
+ *                    and it must still answer, the process that checked out included. Then several forked children each check out
+ *                    a pending exec listener and die, each holding its own pipe's write end so the listener hangs up on death as a
+ *                    real exec pipe does: the server's death notice and the hang-up race, and the server must survive both and
+ *                    still answer a fresh check-in.
+ *   exec_shared_flags  a replaced exec listener is read without waiting (D358): checkout passes a pipe's read end and keeps a
+ *                    copy of it here, clears O_NONBLOCK through that copy (the server set it on the open file both share), then
+ *                    checks out again while the write end stays open. The server settles the first listener on the second
+ *                    checkout; it must answer that checkout, and a fresh check-in within 1 s.
  * Usage: dserver_safety_probe SCENARIO PREFIX */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -31,10 +42,12 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <dirent.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -163,6 +176,22 @@ static int alive_elsewhere(void)
     pthread_create(&th, NULL, alive_thread, &c);
     pthread_join(th, NULL);
     return c;
+}
+
+/* the server's open descriptors (DSERVER_PID names it), or -1 */
+static int server_fds(void)
+{
+    const char* pid = getenv("DSERVER_PID");
+    if (!pid || !*pid) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%s/fd", pid);
+    DIR* d = opendir(path);
+    if (!d) return -1;
+    int n = 0;
+    struct dirent* e;
+    while ((e = readdir(d))) n += e->d_name[0] != '.';
+    closedir(d);
+    return n;
 }
 
 int main(int argc, char** argv)
@@ -331,6 +360,115 @@ int main(int argc, char** argv)
             return 1;
         }
         printf("VERDICT debug_list_enosys PASS\n");
+        return 0;
+    }
+    if (strcmp(scenario, "exec_pending") == 0) {
+        enum { LISTENERS = 128, MACHO = 16 };   /* the last MACHO announce a Darling image: each one replaced counts as failed */
+        int ends[LISTENERS];
+        int before = -1, co = 0, sent = 0;
+        for (int i = 0; i < LISTENERS; i++) {
+            int p[2];
+            if (pipe2(p, O_CLOEXEC) != 0) { perror("pipe2"); return 2; }
+            dserver_rpc_call_checkout_t k;
+            memset(&k, 0, sizeof k);
+            hdr(&k.header, dserver_callnum_checkout);
+            k.body.exec_listener_pipe = 0;
+            k.body.executing_macho = i >= LISTENERS - MACHO;
+            char reply[64];
+            co = call_fd(s, &k, sizeof k, reply, sizeof reply, p[0]);
+            close(p[0]);
+            ends[i] = p[1];   /* never closed until the end: the listener never hangs up */
+            if (co != 0) break;
+            sent++;
+            if (i == 0) before = server_fds();
+        }
+        usleep(300000);
+        int after = server_fds();
+        int a = alive_elsewhere();
+        int own = alive();   /* the process that checked out still gets answers */
+        printf("ROW checkouts=%d macho=%d last=%s server_fds_first=%d server_fds_last=%d alive_after=%s own_after=%s\n", sent, MACHO, word(co), before, after, word(a), word(own));
+        for (int i = 0; i < sent; i++) close(ends[i]);
+        usleep(300000);
+        int a2 = alive_elsewhere();
+        printf("ROW hung_up alive_after=%s server_fds=%d\n", word(a2), server_fds());
+        if (sent != LISTENERS || before < 0 || after < 0) { printf("VERDICT exec_pending INCONCLUSIVE (checkouts=%d last=%s fds=%d/%d)\n", sent, word(co), before, after); return 0; }
+        if (a != 0 || a2 != 0 || own != 0) { printf("VERDICT exec_pending FAIL (the server does not answer after pending exec listeners)\n"); return 1; }
+        if (after - before > 8) { printf("VERDICT exec_pending FAIL (the server keeps a descriptor for every pending exec listener: %d -> %d)\n", before, after); return 1; }
+
+        /* Darling D358 death path: DEATHS processes each check out a pending exec listener and die. Each child holds the pipe's
+         * write end, so its death closes it and the listener hangs up, as a real process's exec pipe does when it exits: the
+         * server's death notice (its pidfd monitor -> Process::notifyDead) and the hang-up race, and the server must survive both
+         * and keep answering. (The descriptor bound of pending listeners is checked above, on the live process that never dies;
+         * here a dead process keeps its own pidfd until its duct-tape teardown ends, which is not a listener and not counted.) */
+        enum { DEATHS = 8 };
+        int dbefore = server_fds();
+        int dfailed = 0, dexit = 0;
+        for (int i = 0; i < DEATHS; i++) {
+            int dp[2];
+            if (pipe2(dp, 0) != 0) { dfailed = 1; break; }
+            pid_t kid = fork();
+            if (kid == 0) {
+                int cs = sock_new();
+                if (checkin(cs) != 0) _exit(3);
+                dserver_rpc_call_checkout_t k2;
+                memset(&k2, 0, sizeof k2);
+                hdr(&k2.header, dserver_callnum_checkout);
+                k2.body.exec_listener_pipe = 0;
+                k2.body.executing_macho = true;
+                char rep2[64];
+                int c2 = call_fd(cs, &k2, sizeof k2, rep2, sizeof rep2, dp[0]);
+                _exit(c2 == 0 ? 0 : 4); /* die with the exec listener pending; the child's write end closes, so it hangs up */
+            }
+            close(dp[0]);
+            close(dp[1]);               /* the parent holds neither end: the listener hangs up when the child's end closes on death */
+            int st = 0;
+            if (kid < 0 || waitpid(kid, &st, 0) != kid || !WIFEXITED(st)) { dfailed = 1; break; }
+            if (WEXITSTATUS(st) != 0) dexit = WEXITSTATUS(st);
+        }
+        usleep(600000);                 /* let the server settle the deaths (pidfd monitor, hang-ups) */
+        int dafter = server_fds();
+        int dalive = alive_elsewhere();
+        int downn = alive();            /* a fresh check-in after the deaths */
+        printf("ROW death deaths=%d last_exit=%d server_fds=%d->%d alive_after=%s fresh_checkin=%s\n",
+               DEATHS, dexit, dbefore, dafter, word(dalive), word(downn));
+        if (dfailed || dexit != 0) { printf("VERDICT exec_pending INCONCLUSIVE (a dying child could not announce a pending exec: exit=%d)\n", dexit); return 0; }
+        if (dalive != 0 || downn != 0) { printf("VERDICT exec_pending FAIL (the server does not answer after processes died with a pending exec listener)\n"); return 1; }
+
+        printf("VERDICT exec_pending PASS\n");
+        return 0;
+    }
+    if (strcmp(scenario, "exec_shared_flags") == 0) {
+        int p[2], q[2];
+        if (pipe2(p, O_CLOEXEC) != 0 || pipe2(q, O_CLOEXEC) != 0) { perror("pipe2"); return 2; }
+        int copy = dup(p[0]);
+        if (copy < 0) { perror("dup"); return 2; }
+        dserver_rpc_call_checkout_t k;
+        memset(&k, 0, sizeof k);
+        hdr(&k.header, dserver_callnum_checkout);
+        k.body.exec_listener_pipe = 0;
+        k.body.executing_macho = false;
+        char reply[64];
+        int co1 = call_fd(s, &k, sizeof k, reply, sizeof reply, p[0]);
+        close(p[0]);
+        int set_by_server = (fcntl(copy, F_GETFL) & O_NONBLOCK) != 0;
+        int flags = fcntl(copy, F_GETFL);
+        int cleared = flags >= 0 && fcntl(copy, F_SETFL, flags & ~O_NONBLOCK) == 0 && !(fcntl(copy, F_GETFL) & O_NONBLOCK);
+        hdr(&k.header, dserver_callnum_checkout);
+        int co2 = call_fd(s, &k, sizeof k, reply, sizeof reply, q[0]);
+        close(q[0]);
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        int a = alive_elsewhere();
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        long alive_ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+        printf("ROW first_checkout=%s nonblock_set_by_server=%d nonblock_cleared=%d second_checkout=%s alive_after=%s alive_ms=%ld\n",
+               word(co1), set_by_server, cleared, word(co2), word(a), alive_ms);
+        close(p[1]);                    /* a server that waits on the first pipe wakes here */
+        close(q[1]);
+        close(copy);
+        if (co1 != 0 || !cleared) { printf("VERDICT exec_shared_flags INCONCLUSIVE (first checkout %s, O_NONBLOCK cleared %d)\n", word(co1), cleared); return 0; }
+        if (co2 != 0 || a != 0 || alive_ms >= 1000) { printf("VERDICT exec_shared_flags FAIL (the server waits on a replaced exec listener)\n"); return 1; }
+        printf("VERDICT exec_shared_flags PASS\n");
         return 0;
     }
     fprintf(stderr, "unknown scenario %s\n", scenario);

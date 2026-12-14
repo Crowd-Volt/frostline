@@ -1,7 +1,7 @@
 #!/bin/bash
-# D289-D292, D305, D356, D261: raw RPC calls the server must survive. A fresh darlingserver (--unprivileged-prefix, no namespace, no launchd; it
+# D289-D292, D305, D356, D358, D261: raw RPC calls the server must survive. A fresh darlingserver (--unprivileged-prefix, no namespace, no launchd; it
 # refuses root) per scenario, the tree's generated rpc.h for the call layouts.
-#   [SCENARIOS="interrupt_exit sigprocess exec_checkin parked_call exec_unreadable debug_list_enosys"] run_dserver_safety_test.sh DARLING_TREE DARLINGSERVER
+#   [SCENARIOS="interrupt_exit sigprocess exec_checkin parked_call exec_unreadable exec_pending exec_shared_flags debug_list_enosys"] run_dserver_safety_test.sh DARLING_TREE DARLINGSERVER
 #                                                                exit 0 = every scenario held (INCONCLUSIVE counts as held, loudly)
 # Runs only the processes it starts. Needs a darlingserver built for this host (the lab's arm64 core build).
 set -u
@@ -13,11 +13,11 @@ src="$tree/src/external/darlingserver"
 python3 -B "$src/scripts/generate-rpc-wrappers.py" "$w/gen/include/darlingserver/rpc.h" "$w/gen/internal-include/darlingserver/rpc.internal.h" "$w/gen/src/rpc.c" '"../include/darlingserver/rpc.h"' || exit 2
 gcc -O1 -Wall -Wno-attributes -pthread -I"$w/gen/include" -I"$src/include" -o "$w/probe" "$here/dserver_safety_probe.c" || exit 2
 fail=0
-for scenario in ${SCENARIOS:-interrupt_exit sigprocess exec_checkin parked_call exec_unreadable debug_list_enosys}; do
+for scenario in ${SCENARIOS:-interrupt_exit sigprocess exec_checkin parked_call exec_unreadable exec_pending exec_shared_flags debug_list_enosys}; do
     mkdir -p "$w/pfx-$scenario"; ulimit -c 0
     "$ds" --unprivileged-prefix "$w/pfx-$scenario" > "$w/server-$scenario.log" 2>&1 & s=$!
     for i in $(seq 1 100); do [ -S "$w/pfx-$scenario/.darlingserver.sock" ] && break; sleep 0.1; done
-    timeout 120 "$w/probe" "$scenario" "$w/pfx-$scenario"; rc=$?
+    DSERVER_PID=$s timeout 120 "$w/probe" "$scenario" "$w/pfx-$scenario"; rc=$?
     kill $s 2>/dev/null; wait $s 2>/dev/null
     if [ $rc != 0 ]; then
         fail=1; echo "FAIL scenario $scenario rc=$rc; server log tail:"; tail -5 "$w/server-$scenario.log"
@@ -27,6 +27,17 @@ for scenario in ${SCENARIOS:-interrupt_exit sigprocess exec_checkin parked_call 
         if [ "$unreadable" != 2 ] || [ "$caught" != 0 ]; then
             fail=1; echo "FAIL scenario $scenario: listener lines $unreadable (want 2), callback lines $caught (want 0)"
         fi
+    elif [ "$scenario" = exec_pending ]; then
+        # D358: each replaced listener is settled by the next checkout (bounded lines: the first 8, then powers of two)
+        replaced=$(grep -c 'd358-exec-listener-replaced' "$w/server-$scenario.log")
+        if [ "$replaced" -lt 8 ]; then
+            fail=1; echo "FAIL scenario $scenario: replaced-listener lines $replaced (want at least 8)"
+        fi
+    elif [ "$scenario" = exec_shared_flags ]; then
+        # D358: the replaced listener was read without waiting: EAGAIN (11), its write end still open
+        if ! grep -q 'd358-exec-listener-replaced .*result=-1 errno=11 ' "$w/server-$scenario.log"; then
+            fail=1; echo "FAIL scenario $scenario: no replaced-listener line with EAGAIN"
+        fi
     fi
 done
-[ $fail = 0 ] && echo "PASS darlingserver survives the raw calls of D289-D292, D305 and D356, and the debug lists are off (D261)" || exit 1
+[ $fail = 0 ] && echo "PASS darlingserver survives the raw calls of D289-D292, D305, D356 and D358, and the debug lists are off (D261)" || exit 1

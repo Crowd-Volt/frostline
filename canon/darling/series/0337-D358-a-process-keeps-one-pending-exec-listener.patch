@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 19:54:21 +0000
+Subject: [PATCH] fix(darlingserver): a process keeps one pending exec listener
+ (D358)
+
+A checkout with an exec pipe left its listener watched until the pipe
+hung up, so a process could leave any number of them behind. Now a
+process has at most one pending exec listener. A new checkout comes from
+the image that is still running, so the listener it replaces is settled
+then: its pipe is read once (end of file is an exec that already went
+through to a Darling image; a byte, or a write end still open, is an
+exec that did not happen, and an announced Darling exec counts as
+failed), it is removed, and one bounded line is logged
+(d358-exec-listener-replaced). A process that dies takes its pending
+listener with it. Only the code that takes a listener out of its process
+handles its outcome, so the hang-up callback and a replacement never
+both do. One taken out between the checkout's exchange and its add is
+removed again once added.
+
+Both reads of an exec pipe use preadv2 with RWF_NOWAIT. The O_NONBLOCK
+the checkout sets is a flag of the open file the process shares with
+the server, so the process can clear it again; RWF_NOWAIT holds for the
+one read whatever that flag says, and a write end still open gives
+EAGAIN.
+---
+ .../darlingserver/process.hpp                 | 11 ++++
+ src/external/darlingserver/src/call.cpp       | 63 +++++++++++++++++--
+ src/external/darlingserver/src/process.cpp    | 40 ++++++++++++
+ 3 files changed, 108 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 52efaab..26b1f93 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -100,6 +100,10 @@ namespace DarlingServer {
+ 		// execs announced at checkout and not yet completed by the new image's main-thread check-in or by a failure report
+ 		// (see noteExecCheckout)
+ 		unsigned int _execsInFlight = 0;
++		// Darling D358: the exec listener of this process's pending checkout (at most one), and whether that exec replaces the
++		// image with a Darling one
++		std::shared_ptr<Monitor> _execListener;
++		bool _execListenerReplacing = false;
+ 		std::unordered_map<uintptr_t, std::shared_ptr<Kqchan>> _kqchannels;
+ 		std::unordered_map<uintptr_t, std::weak_ptr<Kqchan::Process>> _listeningKqchannels;
+ 		dtape_semaphore_t* _dtapeForkWaitSemaphore;
+@@ -187,6 +191,13 @@ namespace DarlingServer {
+ 		void noteExecCheckout();
+ 		// an execve announced by noteExecCheckout() failed (its exec pipe got the failure byte)
+ 		void noteExecFailed();
++		// Darling D358: makes LISTENER this process's one pending exec listener and hands back the one it replaces (null if
++		// none), with that one's REPLACING in *oldReplacing. A dead process keeps none: *kept is false
++		std::shared_ptr<Monitor> exchangeExecListener(std::shared_ptr<Monitor> listener, bool replacing, bool* oldReplacing, bool* kept);
++		// Darling D358: takes LISTENER out if it is still the pending one; only the caller that takes it out handles its outcome
++		bool takeExecListener(const Monitor* listener);
++		// Darling D358: whether LISTENER is still the pending one
++		bool isExecListener(const Monitor* listener);
+ 
+ 		void registerKqchan(std::shared_ptr<Kqchan> kqchan);
+ 		size_t kqchanCount() const;
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 5dd7c1e..eee2804 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -633,10 +633,7 @@ void DarlingServer::Call::Checkout::processCall() {
+ 						}
+ 
+ 						std::weak_ptr<Process> weakProcess = process;
+-						// Darling D356: a descriptor epoll refuses (a regular file, an O_PATH descriptor) is a failed checkout: the
+-						// exec recorded above is undone and the client gets the error
+-						try {
+-						Server::sharedInstance().addMonitor(std::make_shared<Monitor>(fd, Monitor::Event::HangUp, false, true, [fd, weakProcess, replacingWithDarlingProcess](std::shared_ptr<Monitor> monitor, Monitor::Event events) {
++						auto listener = std::make_shared<Monitor>(fd, Monitor::Event::HangUp, false, true, [fd, weakProcess, replacingWithDarlingProcess](std::shared_ptr<Monitor> monitor, Monitor::Event events) {
+ 							Server::sharedInstance().removeMonitor(monitor);
+ 
+ 							auto process = weakProcess.lock();
+@@ -646,8 +643,17 @@ void DarlingServer::Call::Checkout::processCall() {
+ 								return;
+ 							}
+ 
++							// Darling D358: a later checkout of this process, or its death, may have taken this listener already;
++							// then that one handled it
++							if (!process->takeExecListener(monitor.get())) {
++								return;
++							}
++
++							// Darling D358: never waits either; a writer reopened after the hang-up gives EAGAIN, an exec that did
++							// not go through
+ 							char tmp;
+-							int result = read(fd->fd(), &tmp, sizeof(tmp));
++							struct iovec byte = { &tmp, sizeof(tmp) };
++							ssize_t result = preadv2(fd->fd(), &byte, 1, -1, RWF_NOWAIT);
+ 
+ 							if (result < 0) {
+ 								// Darling D356: the descriptor is the client's; one that cannot be read (not a pipe's read end)
+@@ -679,8 +685,53 @@ void DarlingServer::Call::Checkout::processCall() {
+ 									process->noteExecFailed();
+ 								}
+ 							}
+-						}));
++						});
++
++						// Darling D358: a process has at most one pending exec listener. A new checkout comes from the image that
++						// is still running, so the listener it replaces is settled here: its pipe is read once (end of file is an
++						// exec that already went through to a Darling image, which is the one calling now; a byte, or a write end
++						// still open, is an exec that did not happen) and it is removed, so one that never hangs up is not kept.
++						// The read never waits: O_NONBLOCK, set above, belongs to the open file the process shares and can clear
++						// again, so RWF_NOWAIT asks for it on this read alone (EAGAIN: the write end is still open).
++						bool oldReplacing = false;
++						bool kept = false;
++						if (auto old = process->exchangeExecListener(listener, replacingWithDarlingProcess, &oldReplacing, &kept)) {
++							try {
++								Server::sharedInstance().removeMonitor(old);
++							} catch (const std::system_error&) {
++							}
++							char tmp;
++							struct iovec oldByte = { &tmp, sizeof(tmp) };
++							ssize_t oldResult = preadv2(old->fd()->fd(), &oldByte, 1, -1, RWF_NOWAIT);
++							int oldErrno = oldResult < 0 ? errno : 0;
++							static unsigned d358n;
++							unsigned n = ++d358n;
++							if (n <= 8 || !(n & (n - 1))) {
++								dprintf(2, "darlingserver: d358-exec-listener-replaced pid=%d result=%zd errno=%d n=%u\n", process->id(), oldResult, oldErrno, n);
++							}
++							if (oldResult != 0 && oldReplacing) {
++								process->noteExecFailed();
++							}
++						}
++
++						// Darling D356: a descriptor epoll refuses (a regular file, an O_PATH descriptor) is a failed checkout: the
++						// exec recorded above is undone and the client gets the error
++						try {
++							if (!kept) {
++								// the process died meanwhile: nothing is left to tell about its exec
++								throw std::system_error(ESRCH, std::generic_category(), "process died before its exec listener was watched");
++							}
++							Server::sharedInstance().addMonitor(listener);
++							// Darling D358: whoever took it out between the exchange and the add (the process's death, another
++							// checkout) has settled it and found it not yet watched, so it is removed here
++							if (!process->isExecListener(listener.get())) {
++								try {
++									Server::sharedInstance().removeMonitor(listener);
++								} catch (const std::system_error&) {
++								}
++							}
+ 						} catch (const std::system_error& e) {
++							process->takeExecListener(listener.get());
+ 							if (replacingWithDarlingProcess) {
+ 								process->noteExecFailed();
+ 							}
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 0ddcf4e..22ff776 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -20,6 +20,7 @@
+ #include <darlingserver/process.hpp>
+ #include <darlingserver/registry.hpp>
+ #include <darlingserver/identity.hpp>
++#include <darlingserver/server.hpp>   // Darling D358: notifyDead removes a pending exec listener
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ #include <sys/uio.h>
+@@ -586,6 +587,33 @@ void DarlingServer::Process::noteExecCheckout() {
+ 	++_execsInFlight;
+ };
+ 
++std::shared_ptr<DarlingServer::Monitor> DarlingServer::Process::exchangeExecListener(std::shared_ptr<Monitor> listener, bool replacing, bool* oldReplacing, bool* kept) {
++	std::unique_lock lock(_rwlock);
++	*kept = !_dead;
++	if (_dead) {
++		return nullptr;
++	}
++	auto old = std::move(_execListener);
++	*oldReplacing = _execListenerReplacing;
++	_execListener = std::move(listener);
++	_execListenerReplacing = replacing;
++	return old;
++};
++
++bool DarlingServer::Process::takeExecListener(const Monitor* listener) {
++	std::unique_lock lock(_rwlock);
++	if (!_execListener || _execListener.get() != listener) {
++		return false;
++	}
++	_execListener.reset();
++	return true;
++};
++
++bool DarlingServer::Process::isExecListener(const Monitor* listener) {
++	std::shared_lock lock(_rwlock);
++	return _execListener.get() == listener;
++};
++
+ void DarlingServer::Process::noteExecFailed() {
+ 	std::unique_lock lock(_rwlock);
+ 
+@@ -985,6 +1013,7 @@ uintptr_t DarlingServer::Process::getNextRegion(uintptr_t address) const {
+ 
+ void DarlingServer::Process::notifyDead() {
+ 	decltype(_threads) threads;
++	std::shared_ptr<Monitor> execListener;
+ 	{
+ 		std::unique_lock lock(_rwlock);
+ 		if (_dead) {
+@@ -997,6 +1026,17 @@ void DarlingServer::Process::notifyDead() {
+ 
+ 		// clear out all kqchannels we own
+ 		_kqchannels.clear();
++
++		// Darling D358: a dead process's pending exec listener goes with it
++		execListener = std::move(_execListener);
++	}
++
++	if (execListener) {
++		try {
++			Server::sharedInstance().removeMonitor(execListener);
++		} catch (const std::system_error&) {
++			// the descriptor is the server's own (FD); a refusal here leaves nothing to undo
++		}
+ 	}
+ 
+ 	// keep ourselves alive until the duct-taped context is done
+-- 
+2.43.0
+
