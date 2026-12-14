@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -177,7 +178,7 @@ class _Fl(unittest.TestCase):
         import frostline_core as FL
         self.FL = FL
         self.p = [mock.patch.object(FL, 'host_cpus', lambda: list(range(8))), mock.patch.object(FL, 'DEVICE', 'd9'),
-                  mock.patch.object(FL, '_mem_available_gb', lambda: 20.0), mock.patch.object(FL, '_mem_total_gb', lambda: 31.3),
+                  mock.patch.object(FL, '_mem_available_gb', lambda: 20.0),
                   mock.patch.object(FL.FC, 'team_box', lambda unreadable=True: False), mock.patch.dict(os.environ, {}, clear=False)]
         for x in self.p:
             x.start()
@@ -201,66 +202,204 @@ class _Fl(unittest.TestCase):
 
 
 class CapacityRefusal(_Fl):
-    def test_under_budget_passes(self):
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(11)):
-            b = self.FL.capacity_check()
-        self.assertEqual(b['max_devices'], 12)   # 8 CPUs, 31 GiB: 1.5 devices per CPU
+    """DESIGN-density-6-admission PR 3: the core's `_admit` decides (the count, the memory floor, the start pace, the CPU knee);
+    the runtime refuses at once only for what no wait fixes soon (memory, the administrator's count) and waits in line on the rest."""
 
-    def test_default_is_one_and_a_half_per_cpu_up_to_what_memory_holds(self) -> None:
-        # min(floor(1.5 x CPUs), floor((GiB - 2) / 1.5)), at least 1
-        for cpus, gib, limit, source in ((8, 31.3, 12, 'cpus'), (4, 15.6, 6, 'cpus'), (16, 62.8, 24, 'cpus'), (8, 15.6, 9, 'memory'),
-                                         (16, 15.6, 9, 'memory'), (8, 7.7, 3, 'memory'), (2, 7.7, 3, 'cpus'), (2, 3.4, 1, 'memory'), (1, 31.3, 1, 'cpus'),
-                                         (3, 31.3, 4, 'cpus'), (8, 1.0, 1, 'memory')):
-            with mock.patch.object(self.FL, 'host_cpus', return_value=list(range(cpus))), \
-                    mock.patch.object(self.FL, '_mem_total_gb', return_value=gib):
-                b = self.FL.device_budget()
-            self.assertEqual((b['max_devices'], b['max_from']), (limit, source), (cpus, gib))
+    ADMIT_ARGS = frozenset(a['name'] for a in json.loads((TOOLS / 'verbs.json').read_text())['operations']['_admit']['args'])
 
-    def test_the_per_cpu_setting_takes_1x_or_2x_and_memory_still_caps_it(self) -> None:
-        # root 12-12: FROSTLINE_MAX_DEVICES=2x is two devices a CPU, 1x one; any other ratio is the 1.5 default
-        for env, gib, limit, source in (('2x', 31.3, 16, 'cpus'), ('1x', 31.3, 8, 'cpus'), ('1.5x', 31.3, 12, 'cpus'),
-                                        ('2x', 15.6, 9, 'memory'), ('3x', 31.3, 12, 'cpus'), ('0.5x', 31.3, 12, 'cpus')):
-            with mock.patch.dict(os.environ, {'FROSTLINE_MAX_DEVICES': env}), mock.patch.object(self.FL, '_mem_total_gb', return_value=gib):
-                b = self.FL.device_budget()
-            self.assertEqual((b['max_devices'], b['max_from']), (limit, source), (env, gib))
+    def admit(self, *answers: str | dict | OSError | None):
+        """the core's `_admit` answers, in turn (the last repeats): None admits, a reason waits, a dict is the reply as sent, an
+        OSError is raised; the calls' args are in self.asked"""
+        import frostline_corecall as CC
+        self.asked, seq = [], list(answers)
 
-    def test_status_reports_the_device_cap_it_enforces(self) -> None:
-        # DESIGN-limits-usage L4: `status` config.resources carries device_budget's cap and its source, not a second formula
-        with mock.patch.object(self.FL, 'host_cpus', return_value=list(range(16))), \
-                mock.patch.object(self.FL, '_mem_total_gb', return_value=15.6):
-            r = self.FL.cmd_status_config()['resources']
-        self.assertEqual((r['max_devices'], r['max_from']), (9, 'memory'))
+        def call(verb: str, args: dict, store: str, what: str) -> dict:
+            self.assertEqual(verb, '_admit')
+            self.assertLessEqual(set(args), self.ADMIT_ARGS)   # lab 8 12-14: the core refuses an argument the catalog does not name
+            self.asked.append(args)
+            r = seq.pop(0) if len(seq) > 1 else seq[0]
+            if isinstance(r, OSError):
+                raise r
+            if isinstance(r, dict):
+                return r
+            return {'ok': True, 'admit': True} if r is None else {'ok': True, 'admit': False, 'reason': r, 'why': 'held by ' + r}
+        return mock.patch.object(CC, 'core_call', call)
 
-    def test_a_box_full_by_its_memory_says_so(self):
-        with mock.patch.object(self.FL, '_mem_total_gb', lambda: 7.7), \
+    def test_the_core_decides_and_names_the_app(self) -> None:
+        app = {'bundle_id': 'org.example.app', 'receipt_sha256': 'a' * 64}
+        with self.admit(None), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(11)):
+            b = self.FL.capacity_check(app=app)
+            self.assertIsNone(b['admit'])
+            self.FL.capacity_check()
+        self.assertEqual(self.asked, [{'for_device': self.FL.DEVICE, 'bundle': 'org.example.app', 'build': 'a' * 64}, {'for_device': self.FL.DEVICE}])
+
+    def test_memory_and_the_count_refuse_at_once_with_holders(self) -> None:
+        for reason in ('memory', 'devices'):
+            with self.admit(reason), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):
+                t0 = time.monotonic()
+                with self.assertRaises(self.FL.Fail) as e:
+                    self.FL.capacity_check()
+                self.assertLess(time.monotonic() - t0, 1)
+            f = e.exception
+            self.assertEqual((f.kind, self.FL.EXIT['full']), ('full', 4))
+            self.assertIn('held by ' + reason, f.message)
+            self.assertEqual((f.extra['limit']['name'], len(f.extra['holders'])), (reason, 12))
+            self.assertEqual(f.extra['next'], f.extra['next_options'][0])   # L4-0254: one command; the alternatives in next_options
+            self.assertTrue(any('frostline device list' in n for n in f.extra['next_options']))
+            self.assertNotIn('raise', f.extra)   # no 1x/1.5x/2x knob to raise any more
+
+    def test_the_cpu_knee_and_the_start_pace_wait_never_refuse_at_once(self) -> None:
+        for reason in ('cpu', 'starting'):
+            with self.admit(reason), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+                self.assertEqual(self.FL.capacity_check()['admit']['reason'], reason)   # the early check lets it on to the line
+                with self.assertRaises(self.FL.Fail):
+                    self.FL.capacity_check(hard=False)
+
+    def test_an_up_waits_in_line_then_starts(self) -> None:
+        with self.admit('starting', 'cpu', None), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), \
+                mock.patch.object(self.FL.time, 'sleep') as slept:
+            self.FL.admit_wait()
+        self.assertEqual((len(self.asked), slept.call_count), (3, 2))   # SEC-3049 F4: the ask that admits is the answer
+        self.assertTrue(all(x.get('hold') for x in self.asked))   # an admitted up keeps its place in the core (the burst race)
+
+    def test_a_burst_of_20_ups_is_granted_in_waves_none_refused(self) -> None:
+        """§9d: 20 ups at once on a box with room for 4 active devices, each running briefly: all 20 start, in waves, never
+        more than 4 at once, and none is refused (the deadline refusal is the only failure path)"""
+        import frostline_corecall as CC
+        lock, live, granted, peak, refused = threading.Lock(), {}, [], [0], []
+        nap = time.sleep
+
+        def call(verb: str, args: dict, store: str, what: str) -> dict:
+            with lock:
+                now, me = time.monotonic(), threading.current_thread().name
+                for k in [k for k, end in live.items() if end <= now and k != me]:
+                    del live[k]
+                if me not in live and len(live) >= 4:
+                    return {'ok': True, 'admit': False, 'reason': 'cpu', 'why': 'over the knee'}
+                if me not in live:
+                    live[me] = now + 0.05   # the device runs 50 ms, then goes down
+                    granted.append(me)
+                peak[0] = max(peak[0], len(live))
+                return {'ok': True, 'admit': True}
+
+        def up() -> None:
+            try:
+                self.FL.admit_wait()
+            except self.FL.Fail as e:
+                refused.append(e.message)
+
+        with mock.patch.object(CC, 'core_call', call), mock.patch.object(self.FL, '_sessions_reserving', list), \
+                mock.patch.object(self.FL.time, 'sleep', lambda _s: nap(0.005)):
+            ups = [threading.Thread(target=up) for _ in range(20)]
+            for t in ups:
+                t.start()
+            for t in ups:
+                t.join(30)
+        self.assertEqual((refused, len(set(granted))), ([], 20))
+        self.assertLessEqual(peak[0], 4)   # waves: never past the room, however slowly the threads run
+
+    def test_the_line_has_a_deadline_and_says_what_held_it(self) -> None:
+        clock = iter(range(0, 10000, 100))
+        with self.admit('cpu'), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), \
+                mock.patch.object(self.FL.time, 'sleep'), mock.patch.object(self.FL.time, 'monotonic', lambda: next(clock)):
+            with self.assertRaises(self.FL.Fail) as e:
+                self.FL.admit_wait(wait_s=250)
+        self.assertRegex(e.exception.message, r'held by cpu \(waited \d+ s in line\)')
+        self.assertEqual(e.exception.extra['limit']['name'], 'cpu')
+        self.assertEqual(self.FL.ADMIT_WAIT_MAX_S, 1800)   # §9c: at most 1800 s whatever the caller asks
+
+    def test_a_core_that_cannot_answer_admits(self) -> None:
+        import frostline_corecall as CC
+        with mock.patch.object(CC, 'core_call', side_effect=CC.CoreCallError(5, 'no core')), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+            self.assertIsNone(self.FL.capacity_check(hard=False)['admit'])
+
+    def test_a_core_that_refuses_the_call_stops_the_up(self) -> None:
+        """lab 8 12-14: the core refused a misnamed argument and the up admitted on it, so no up ever waited in line"""
+        import frostline_corecall as CC
+        refused = CC.CoreCallError(5, 'the load reader refused admit: unknown field')
+        refused.wire_code = 'usage'
+        with mock.patch.object(CC, 'core_call', side_effect=refused), \
                 mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
             with self.assertRaises(self.FL.Fail) as e:
-                self.FL.capacity_check()
-        self.assertIn('takes 3 devices (its memory)', e.exception.message)
+                self.FL.capacity_check(hard=False)
+        self.assertEqual((e.exception.kind, e.exception.message), ('internal', str(refused)))
 
-    def test_full_box_refused_at_once_with_holders(self):
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):   # d1-d13 less this call's own d9
-            t0 = time.monotonic()
+    @staticmethod
+    def unanswered(cause: OSError) -> OSError:
+        import frostline_corecall as CC
+        e = CC.CoreCallError(5, f'the load reader (frostline-core) did not answer: {cause}')
+        e.__cause__ = cause
+        return e
+
+    def test_a_reply_that_is_no_decision_stops_the_up(self) -> None:
+        """SEC-3049 P1/F3: only `admit: true` starts; a reply without a decision was an admit"""
+        for reply in ({}, {'ok': True}, {'ok': True, 'admit': None, 'reason': None}, {'ok': True, 'admit': False}):
+            with self.subTest(reply=reply), self.admit(reply), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+                with self.assertRaises(self.FL.Fail) as e:
+                    self.FL.capacity_check(hard=False)
+                self.assertEqual(e.exception.kind, 'internal')
+
+    def test_a_core_that_does_not_answer_leaves_the_box_its_own_memory_floor(self) -> None:
+        """SEC-3049 P2/F1: a timeout (and a core that is not there) admitted with no memory floor at all; main's floor decides"""
+        for cause in (TimeoutError('timed out'), ConnectionRefusedError(111, 'refused'), FileNotFoundError(2, 'no socket')):
+            with self.subTest(cause=cause), self.admit(self.unanswered(cause)), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+                with mock.patch.object(self.FL, '_mem_available_gb', lambda: 0.1), self.assertRaises(self.FL.Fail) as e:
+                    self.FL.capacity_check(evict=False)   # the check under CPUS.lock
+                self.assertEqual((e.exception.kind, e.exception.extra['limit']['name']), ('full', 'memory'))
+                self.assertIn('did not answer', e.exception.message)
+                self.assertIsNone(self.FL.capacity_check(evict=False)['admit'])   # 20 GB free: the floor lets it start
+
+    def test_a_core_that_does_not_answer_still_keeps_the_administrators_count(self) -> None:
+        """SEC-3049 D2: main enforced FROSTLINE_MAX_DEVICES itself; the no-answer fallback keeps it"""
+        os.environ['FROSTLINE_MAX_DEVICES'] = '3'
+        with self.admit(self.unanswered(TimeoutError('timed out'))), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
             with self.assertRaises(self.FL.Fail) as e:
-                self.FL.capacity_check()
-            self.assertLess(time.monotonic() - t0, 1)
-        f = e.exception
-        self.assertEqual(f.kind, 'full')
-        self.assertEqual(self.FL.EXIT['full'], 4)
-        self.assertEqual(len(f.extra['holders']), 12)
-        self.assertIsInstance(f.extra['next'], str)   # L4-0254: one command; the alternatives in next_options
-        self.assertEqual(f.extra['next'], f.extra['next_options'][0])
-        self.assertTrue(any('frostline device list' in n for n in f.extra['next_options']))
-        self.assertIn('takes 12 devices (8 CPUs at 1.5 a CPU)', f.message)
-        # the refusal names the limit it hit and how an administrator raises it
-        self.assertEqual(f.extra['limit'], {'name': 'devices', 'scope': 'box', 'value': 12, 'used': 12})
-        self.assertIn('FROSTLINE_MAX_DEVICES=2x', f.extra['raise'])
+                self.FL.capacity_check(evict=False)
+            self.assertEqual((e.exception.kind, e.exception.extra['limit']['name'], e.exception.extra['limit']['value']), ('full', 'devices', 3))
+        with self.admit(self.unanswered(TimeoutError('timed out'))), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(2)):
+            self.assertIsNone(self.FL.capacity_check(evict=False)['admit'])
+
+    def test_an_unanswered_ask_in_line_waits_and_asks_again(self) -> None:
+        """SEC-3049 P3/F1: one reset in line admitted at once"""
+        with self.admit('cpu', self.unanswered(ConnectionResetError(104, 'reset')), 'cpu', None), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), \
+                mock.patch.object(self.FL, '_mem_available_gb', lambda: 0.1), mock.patch.object(self.FL.time, 'sleep') as slept:
+            self.FL.admit_wait()
+        self.assertEqual((len(self.asked), slept.call_count), (4, 3))   # the core's admit decides, not the floor (0.1 GB)
+
+    def test_an_admitted_up_is_not_asked_again(self) -> None:
+        """SEC-3049 P4/F4: cpu, admit, cpu refused `full` with the line's 600 s left"""
+        with self.admit('cpu', None, 'cpu'), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), \
+                mock.patch.object(self.FL.time, 'sleep'):
+            self.assertIsNone(self.FL.admit_wait()['admit'])
+        self.assertEqual(len(self.asked), 2)
+
+    def test_the_box_pressure_alone_delays_a_start_at_most_a_minute_with_a_warning(self) -> None:
+        """root's SEC-3049 F5 ruling: a CPU hog on the box (any account's) with the caller's own demand low never refuses; the
+        up waits at most PRESSURE_WAIT_S, then starts with one warning line naming the pressure"""
+        import io
+        clock = iter(range(0, 10000, 7))
+        err = io.StringIO()
+        with self.admit({'ok': True, 'admit': False, 'reason': 'pressure', 'why': 'psi cpu some 97.00 (knee 83.00)'}), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), mock.patch.object(self.FL.time, 'sleep'), \
+                mock.patch.object(self.FL.time, 'monotonic', lambda: next(clock)), mock.patch.object(self.FL.sys, 'stderr', err):
+            b = self.FL.admit_wait()
+        self.assertEqual(b['admit']['reason'], 'pressure')
+        self.assertLessEqual(len(self.asked), self.FL.PRESSURE_WAIT_S // 7 + 2)   # a minute, not the line's 600 s
+        self.assertEqual(self.FL.PRESSURE_WAIT_S, 60)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn('psi cpu some 97', lines[0])
+        with self.admit({'ok': True, 'admit': False, 'reason': 'pressure', 'why': 'psi'}), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+            self.assertEqual(self.FL.capacity_check(hard=False)['admit']['reason'], 'pressure')   # nor at the line's end
 
     def test_full_box_human_output_has_one_next_line(self):
         # lab 4 L4-0254 (4.36 review): the human renderer printed next as a Python list ("['frostline ...', ...]")
         import frostline_human as H
         import frostline_ui as UIM
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):   # d1-d13 less this call's own d9
+        with self.admit('memory'), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):
             with self.assertRaises(self.FL.Fail) as e:
                 self.FL.capacity_check()
         f = e.exception
@@ -270,37 +409,36 @@ class CapacityRefusal(_Fl):
         self.assertEqual(sum('Next:' in x for x in lines), 1)
         self.assertTrue(any(('Or:' in x or 'Next:' in x) and 'frostline device list' in x for x in lines), text)
 
-
-    def test_low_memory_refused(self):
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(1)), \
-                mock.patch.object(self.FL, '_mem_available_gb', lambda: 1.2):
-            with self.assertRaises(self.FL.Fail) as e:
-                self.FL.capacity_check()
-        self.assertIn('memory', e.exception.message)
-        self.assertEqual((e.exception.extra['limit']['name'], e.exception.extra['limit']['used']), ('memory', 1.2))
-        self.assertNotIn('raise', e.exception.extra)   # free memory is raised by stopping something, which next says
+    def test_status_reports_only_the_administrators_count(self) -> None:
+        # DESIGN-limits-usage L4: `status` config.resources carries the cap `up` enforces: no fixed count without FROSTLINE_MAX_DEVICES
+        r = self.FL.cmd_status_config()['resources']
+        self.assertEqual((r['max_devices'], r['max_from']), (None, 'load'))
+        for env, want in (('7', (7, 'FROSTLINE_MAX_DEVICES')), ('1.5x', (None, 'load')), ('2x', (None, 'load'))):
+            with mock.patch.dict(os.environ, {'FROSTLINE_MAX_DEVICES': env}):
+                b = self.FL.device_budget()
+            self.assertEqual((b['max_devices'], b['max_from']), want, env)
 
     def test_a_team_box_leaves_memory_to_the_share_check(self) -> None:
         # DESIGN-team-mem F1: on a team box MemAvailable is low while a borrower fills it; an owner's device inside its share must
-        # reach the namespace service's share check (frostline_arbiter.check_room), which decides. The device count still holds.
+        # reach the namespace service's share check (frostline_arbiter.check_room), which decides. The CPU knee still holds.
         # SEC-2510-12 MED-1 / REV-2510-12 N1: the core hands that check its own figure for the device (FROSTLINE_ADMIT_RESERVE, the
         # unit's supervise --reserve): the device's need, its own devices still starting, and its build; tagged when uncached.
         os.environ.pop('FROSTLINE_ADMIT_RESERVE', None)
         with mock.patch.object(self.FL.FC, 'team_box', lambda unreadable=True: True), \
-                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(2)), \
-                mock.patch.object(self.FL, '_mem_available_gb', lambda: 1.2):
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(2)), self.admit('memory'):
             with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
                     mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64):
-                self.assertEqual(self.FL.capacity_check()['mem_available_gb'], 1.2)
+                self.assertIsNone(self.FL.capacity_check(hard=False)['admit'])
                 self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], str(4 << 30))   # 1.5 + 1.0 + 2 x 0.75 GiB
             with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
                     mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None):
                 self.FL.capacity_check()
                 self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], f'{int(8.5 * 2**30)}:uncached')   # 2.5 + 1.0 + 2 x 2.5
-            with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(13)):   # d1-d13 less this call's own d9
-                with self.assertRaises(self.FL.Fail) as e:
-                    self.FL.capacity_check()
-        self.assertIn('takes 12 devices (8 CPUs at 1.5 a CPU)', e.exception.message)
+        with mock.patch.object(self.FL.FC, 'team_box', lambda unreadable=True: True), self.admit('cpu'), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+            with self.assertRaises(self.FL.Fail) as e:
+                self.FL.capacity_check(hard=False)
+        self.assertEqual(e.exception.extra['limit']['name'], 'cpu')
 
     def test_a_namespace_record_that_cannot_be_read_keeps_the_cores_memory_test(self) -> None:
         # SEC-2510-12 LOW-1: on a box of one account a corrupt record read "team" and turned off its only memory gate
@@ -316,8 +454,8 @@ class CapacityRefusal(_Fl):
             with mock.patch.object(FCONF, 'Path', at):
                 self.assertTrue(team_box())   # a stricter check on a team box still fails closed
                 self.assertFalse(team_box(unreadable=False))
-        with mock.patch.object(self.FL.FC, 'team_box', lambda unreadable=True: unreadable), \
-                mock.patch.object(self.FL, '_mem_available_gb', lambda: 1.2):
+        with mock.patch.object(self.FL.FC, 'team_box', lambda unreadable=True: unreadable), self.admit('memory'), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(1)):
             with self.assertRaises(self.FL.Fail) as e:
                 self.FL.capacity_check()
         self.assertEqual(e.exception.extra['limit']['name'], 'memory')
@@ -328,100 +466,33 @@ class CapacityRefusal(_Fl):
             x['state'] = 'launching'
         return ss
 
-    def test_devices_still_starting_reserve_their_memory(self) -> None:
-        # BUG-cache-build-under-load: a burst of `up`s all saw 30 GB free at admission, before any of them had used memory
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(5)), \
-                mock.patch.object(self.FL, '_mem_available_gb', lambda: 6.0):
-            with self.assertRaises(self.FL.Fail) as e:
-                self.FL.capacity_check()   # 6.0 - 5 x 0.75 = 2.25 < 1.5 + 1.0 (a cached device still starting reserves 0.75)
-        self.assertIn('after what 5 starting devices will take', e.exception.message)
-        self.assertEqual(e.exception.extra['limit']['name'], 'memory')
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(5)), \
-                mock.patch.object(self.FL, '_mem_available_gb', lambda: 6.0):
-            self.assertEqual(self.FL.capacity_check()['ram_coming_gb'], 0)   # ready devices already show in MemAvailable
-
-    def test_a_launch_without_the_shared_cache_is_counted_as_uncached(self) -> None:
-        # MEASURED lab 10: 2.27-2.31 GB a device uncached, 0.59-0.63 GB cached; 16 uncached launches thrashed a 31 GB box
-        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
-                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(7)):
-            with mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64):
-                self.assertEqual(self.FL.capacity_check()['device_ram_gb'], self.FL.DEVICE_RAM_GB)   # 20 - 7 x 0.75 = 14.75
-            with mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None):
-                with self.assertRaises(self.FL.Fail) as e:
-                    self.FL.capacity_check()   # 20 - 7 x 2.5 = 2.5 < 2.5 + 1.0
-                self.assertFalse(e.exception.extra['next'].startswith('frostline wait'))   # no build runs: nothing to wait for
-                with mock.patch.object(self.FL, '_bg_building', lambda: True), mock.patch.object(self.FL, '_mem_available_gb', lambda: 26.0), \
-                        mock.patch.object(self.FL.SS, 'read', lambda d: {'unit': 'bg', 'state': 'ready'}), mock.patch.object(self.FL, 'supervisor_alive', lambda s: True), \
-                        mock.patch.object(self.FL, '_unit_gb', lambda s: 0.0):
-                    with self.assertRaises(self.FL.Fail) as e:
-                        self.FL.capacity_check()   # 26 - 7 x 2.5 - 6 (a build that has taken nothing yet) = 2.5
-        f = e.exception
-        self.assertIn('a device without the shared cache needs about 3.5 GB', f.message)
-        self.assertTrue(f.extra['next'].startswith('frostline wait --for cache-ready'), f.extra['next'])
-        self.assertEqual(f.extra['budget']['device_ram_gb'], self.FL.UNCACHED_DEVICE_RAM_GB)
-
-    def test_a_running_shared_cache_build_reserves_only_what_its_unit_has_not_taken(self) -> None:
-        # REV-2322-opus 1: what the build holds already shows in MemAvailable; at its peak it reserves almost nothing more
-        build = {'unit': 'bgcache-unit', 'state': 'ready'}
-        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64), \
-                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(2)), \
-                mock.patch.object(self.FL, '_mem_available_gb', lambda: 8.0), mock.patch.object(self.FL.SS, 'read', lambda d: build), \
-                mock.patch.object(self.FL, 'supervisor_alive', lambda s: True):
-            with mock.patch.object(self.FL, '_bg_building', lambda: False):
-                self.FL.capacity_check()
-            with mock.patch.object(self.FL, '_bg_building', lambda: True):
-                with mock.patch.object(self.FL, '_unit_gb', lambda s: 1.0), mock.patch.object(self.FL, '_mem_available_gb', lambda: 7.0):
-                    with self.assertRaises(self.FL.Fail) as e:
-                        self.FL.capacity_check()   # 7 - (6 - 1) = 2 < 1.5 + 1.0
-                self.assertIn('after what the shared-cache build will take', e.exception.message)
-                with mock.patch.object(self.FL, '_unit_gb', lambda s: 5.4):
-                    self.assertAlmostEqual(self.FL.capacity_check()['ram_coming_gb'], 0.6)   # at its peak
-                with mock.patch.object(self.FL.SS, 'read', lambda d: {'state': 'booting'}):   # waiting its turn: no unit yet
-                    self.assertEqual(self.FL.capacity_check()['ram_coming_gb'], 0.0)
-
-    def test_unit_memory_is_anon_and_shmem_and_a_dead_build_reserves_nothing(self) -> None:
-        # REV-2322-opus r2 2 and 3: page cache still counts as MemAvailable; a build whose supervisor is gone holds nothing
+    def test_unit_memory_is_anon_and_shmem(self) -> None:
+        # REV-2322-opus r2 2: page cache still counts as MemAvailable (a team box's reserve counts what a unit has not taken yet)
         d = Path(self.td.name) / 'bg.service'
         d.mkdir()
         (d / 'memory.stat').write_text('anon 1073741824\nfile 4294967296\nshmem 536870912\n')
         with mock.patch.object(self.FL.FC, '_unit_cgroup_dir', lambda: Path(self.td.name)):
             self.assertAlmostEqual(self.FL._unit_gb({'unit': 'bg'}), 1.5)
             self.assertEqual(self.FL._unit_gb({'unit': 'gone'}), 0.0)
-        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64), \
-                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(2)), mock.patch.object(self.FL, '_bg_building', lambda: True), \
-                mock.patch.object(self.FL.SS, 'read', lambda d: {'unit': 'bg', 'state': 'ready'}), mock.patch.object(self.FL, 'supervisor_alive', lambda s: False):
-            self.assertEqual(self.FL.capacity_check()['ram_coming_gb'], 0.0)
-
-    def test_a_starting_device_reserves_only_what_it_has_not_taken(self) -> None:
-        # REV-2322-opus 3: an uncached device near its first screen already holds most of its 2.5 GB
-        ss = self.booting(7)
-        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
-                mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None), mock.patch.object(self.FL, '_sessions_reserving', lambda: ss):
-            with mock.patch.object(self.FL, '_unit_gb', lambda s: 2.0):
-                b = self.FL.capacity_check()   # 20 - 7 x 0.5 = 16.5
-            self.assertAlmostEqual(b['ram_coming_gb'], 3.5)
-            self.assertEqual(self.FL._holders()[0]['mem_gb'], 0.0)   # outside a launch unit: nothing held yet
 
     def test_the_lab_route_counts_no_cache_and_no_build(self) -> None:
         with mock.patch.object(self.FL, 'INSTALLED', False), \
                 mock.patch.object(self.FL, '_admitted_shared_cache', side_effect=AssertionError('read')), \
                 mock.patch.object(self.FL, '_bg_building', side_effect=AssertionError('read')), \
-                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), self.admit(None):
             self.assertEqual(self.FL.capacity_check()['device_ram_gb'], self.FL.DEVICE_RAM_GB)
 
-    def test_env_override_and_internal_devices_ignored(self):
-        os.environ['FROSTLINE_MAX_DEVICES'] = '7'
-        ss = self.sessions(6)
-        ss.append((Path(self.td.name) / 'bg.json', {'device': self.FL.BG_DEVICE, 'state': 'ready', 't_up': 0}))
-        with mock.patch.object(self.FL, '_sessions_reserving', lambda: ss):
-            self.assertEqual(self.FL.capacity_check()['max_devices'], 7)
-        os.environ.pop('FROSTLINE_MAX_DEVICES')
+    def test_internal_devices_are_never_checked(self) -> None:
+        for d in (self.FL.BG_DEVICE, self.FL.LS_DEVICE):
+            with mock.patch.object(self.FL, 'DEVICE', d), self.admit('memory'):
+                self.assertIsNone(self.FL.capacity_check())
 
     def test_checked_in_up_before_and_under_the_cpu_lock(self):
         src = (TOOLS / 'frostline_commands/up_effects.py').read_text()
         # lab 3 v197: the early check may stop warm-pool standbys first; the one under CPUS.lock never does
-        self.assertRegex(src, r'host\.capacity_check\(\s*evict=not getattr\(a, "standby", False\)')
+        self.assertRegex(src, r'(?s)host\.admit_wait\(.{0,200}?evict=not getattr\(a, "standby", False\)')
         lock = src.index("fcntl.LOCK_EX", src.index("cpu_fd = os.open"))
+        self.assertLess(src.index("host.admit_wait("), lock)   # the line is waited in before the count's lock, never under it
         cap = src.index("evict=False", lock)
         self.assertLess(cap, src.index("host.allocate_cpus", lock))
         self.assertRegex(src[lock:cap + len("evict=False")], r'host\.capacity_check\(\s*evict=False')

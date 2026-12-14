@@ -12,47 +12,50 @@ func dev(name string, cores float64) UnitSample {
 	return UnitSample{Unit: Unit{Device: name, Name: "u-" + name, Role: RoleDevice}, Cores: cores, AnonBytes: 500 * mib}
 }
 
-// The A/B's two sides of the knee, as the readout reads them: 12 active devices at PSI 74 and busy 0.94 are under it on 8 vCPUs;
-// 16 at PSI 86 and busy 0.98 are over it on both live guards.
+// The knee A/B's two sides, as the readout reads them: 12 active devices at PSI 80 (busy 0.97, no guard) are under it on 8
+// vCPUs; 14 at PSI 86 are over it on both guards.
 func TestTheABArmsSitEitherSideOfTheKnee(t *testing.T) {
-	var twelve, sixteen []UnitSample
-	for i := range 16 {
+	var twelve, fourteen []UnitSample
+	for i := range 14 {
 		d := dev(string(rune('a'+i)), 0.44)
 		if i < 12 {
 			twelve = append(twelve, d)
 		}
-		sixteen = append(sixteen, d)
+		fourteen = append(fourteen, d)
 	}
-	under := Assess(&Sample{Host: host(0.935, 74, 19.2), Units: twelve})
-	if !under.UnderKnee || under.ActiveN != 12 || under.KneeCores != 9.6 || under.DemandCores != 9.48 || under.MeasuredCores != 5.28 {
+	under := Assess(&Sample{Host: host(0.97, 80, 19.4), Units: twelve})
+	if !under.UnderKnee || under.ActiveN != 12 || under.KneeCores != 10.96 || under.DemandCores != 9.48 || under.MeasuredCores != 5.28 {
 		t.Fatalf("12 active: %+v", under)
 	}
-	over := Assess(&Sample{Host: host(0.98, 86, 16), Units: sixteen})
-	if over.UnderKnee {
-		t.Fatalf("16 active read as under the knee: %+v", over.Guards)
+	over := Assess(&Sample{Host: host(0.98, 86, 17.6), Units: fourteen})
+	if over.UnderKnee || len(over.Guards) != 2 {
+		t.Fatalf("14 active read as under the knee: %+v", over.Guards)
 	}
-	for _, g := range over.Guards { // 16 x 0.79 = 12.64 cores asked of 9.6, though the units used only 7.04
+	for _, g := range over.Guards { // 14 x 0.79 = 11.06 cores asked of 10.96, though the units used only 6.16
 		if !g.Over {
-			t.Errorf("guard %s not over at 16 active: %+v", g.Name, g)
+			t.Errorf("guard %s not over at 14 active: %+v", g.Name, g)
 		}
 	}
 }
 
-// A live guard is over at its knee value itself; the demand may reach its own.
+// A live guard is over at its knee value itself; the demand may reach its own. Busy alone never holds a device.
 func TestAGuardIsOverAtItsLimitTheDemandIsNot(t *testing.T) {
-	at := Assess(&Sample{Host: host(KneeBusy, KneePSISome, 20)})
-	if at.UnderKnee || !at.Guards[1].Over || !at.Guards[2].Over {
-		t.Fatalf("at the live limits: %+v", at.Guards)
+	at := Assess(&Sample{Host: host(0.5, KneePSISome, 20)})
+	if at.UnderKnee || !at.Guards[1].Over {
+		t.Fatalf("at the live limit: %+v", at.Guards)
+	}
+	if busy := Assess(&Sample{Host: host(1, KneePSISome-1, 20)}); !busy.UnderKnee {
+		t.Fatalf("a busy box under the PSI knee: %+v", busy.Guards)
 	}
 	var full []UnitSample
-	for i := range 12 { // 12 x 0.79 = 9.48 of 9.6: under; a 13th asks 10.27
+	for i := range 13 { // 13 x 0.79 = 10.27 of 10.96: under; a 14th asks 11.06
 		full = append(full, dev(string(rune('a'+i)), 0.3))
 	}
 	if edge := Assess(&Sample{Host: host(0.5, 10, 20), Units: full}); edge.Guards[0].Over || !edge.UnderKnee {
-		t.Fatalf("12 active on 8 vCPUs: %+v", edge.Guards[0])
+		t.Fatalf("13 active on 8 vCPUs: %+v", edge.Guards[0])
 	}
-	if past := Assess(&Sample{Host: host(0.5, 10, 20), Units: append(full, dev("m", 0.3))}); !past.Guards[0].Over {
-		t.Fatalf("13 active on 8 vCPUs: %+v", past.Guards[0])
+	if past := Assess(&Sample{Host: host(0.5, 10, 20), Units: append(full, dev("n", 0.3))}); !past.Guards[0].Over {
+		t.Fatalf("14 active on 8 vCPUs: %+v", past.Guards[0])
 	}
 }
 
@@ -81,7 +84,7 @@ func TestBackgroundCountsMemoryReserveNotCPU(t *testing.T) {
 	if r.BgReserve != 3*gib { // the build holds 2 of its 5 GiB; the pass already holds more than its 1.6
 		t.Fatalf("background reserve %d, want %d", r.BgReserve, int64(3*gib))
 	}
-	wantReserve := int64(6984) * mib // 0.22 of 31 GiB, to the MiB
+	wantReserve := int64(8397) * mib // 2 GiB + 0.2 of 31 GiB, to the MiB
 	if r.MemReserve != wantReserve || r.MemHeadroom != 28*gib-wantReserve-3*gib {
 		t.Fatalf("reserve %d headroom %d", r.MemReserve, r.MemHeadroom)
 	}

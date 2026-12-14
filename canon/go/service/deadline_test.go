@@ -119,3 +119,30 @@ func TestADownGetsItsOwnTimeout(t *testing.T) {
 		}
 	}
 }
+
+// DESIGN-density-6-admission §9c: an `up` may wait in the box's own line (--queue S, else 600 s) and, with --queue S, a team
+// box's line after it; its call does not end first at the verb's default. A caller's own --deadline stays its bound.
+func TestAnUpGetsItsWaitInLine(t *testing.T) {
+	cat := catalog(t)
+	short := 300.0
+	verb := Verb{Name: "up", Impl: ImplGo, Guard: Guard{DefaultDeadlineS: &short}}
+	for _, c := range []struct {
+		raw  string
+		ms   int64
+		want time.Duration
+	}{
+		{`{}`, 0, 900 * time.Second},
+		{`{"queue":100}`, 0, 500 * time.Second},
+		{`{"queue":5000}`, 0, 3900 * time.Second},
+		{`{}`, 5000, 5 * time.Second},
+	} {
+		args, err := SchemaDecoder(cat, "up")([]byte(c.raw))
+		if err != nil || args == nil {
+			t.Fatalf("%s: %v", c.raw, err)
+		}
+		start := time.Unix(123, 0)
+		if got := awaitedDeadline(start, c.ms, &verb, args, func() model.TimeScale { return 1 }).Sub(start); got != c.want {
+			t.Fatalf("%s, %d ms: %s, want %s", c.raw, c.ms, got, c.want)
+		}
+	}
+}

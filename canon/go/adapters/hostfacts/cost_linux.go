@@ -210,6 +210,16 @@ func (t *CostTracker) Annotate(ctx context.Context, s *load.Sample) {
 	}
 }
 
+// Price is what one active device of key costs, from the book (the prior for a key it has never seen, or an ill-formed one).
+func (t *CostTracker) Price(ctx context.Context, key load.Key) load.Prediction {
+	if !costBundleRE.MatchString(key.Bundle) || !costBuildRE.MatchString(key.Build) {
+		return load.Predict(key, load.Figures{}, load.Basis{})
+	}
+	kept, _ := t.Book.AppCosts(ctx, key.Bundle)
+	own, basis := load.BasisFrom(key, kept)
+	return load.Predict(key, own, basis)
+}
+
 func (t *CostTracker) now() time.Time {
 	if t.Now != nil {
 		return t.Now()

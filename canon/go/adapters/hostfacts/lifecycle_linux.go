@@ -134,6 +134,14 @@ func (l *Lifecycle) Start(ctx context.Context) {
 	}
 }
 
+// Price implements ports.AppPricer: the cost model's prediction for one active device of key (the prior without a book).
+func (l *Lifecycle) Price(ctx context.Context, key load.Key) load.Prediction {
+	if l.Costs == nil {
+		return load.Predict(key, load.Figures{}, load.Basis{})
+	}
+	return l.Costs.Price(ctx, key)
+}
+
 // LoadSample implements ports.LoadSampler: the box and the account's own launch units over LoadWindow.
 func (l *Lifecycle) LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error) {
 	r := &LoadReader{Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits

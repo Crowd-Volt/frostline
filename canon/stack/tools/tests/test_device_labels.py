@@ -116,6 +116,28 @@ class LaunchLabels(unittest.TestCase):
             up_effects.launch(argparse.Namespace(label="rt1"), host)
         stage.assert_not_called()
 
+    def test_the_wait_in_line_moves_the_readiness_deadline(self) -> None:
+        # DESIGN-density-6-admission §9c: the seconds an up waited in the box's line are not its launch's own time
+        host = mock.Mock(RUNS=self.tmp / "runs")
+        intent = up_effects.LaunchIntent(None, None, None, 50.0, 0, None, {}, {})
+        reservation = up_effects.Reservation(0, None, 0, None, None, None, None, 100.0)
+        seen: list[float] = []
+
+        def stage(
+            _a: object, _h: object, i: up_effects.LaunchIntent, *_: object, **__: object
+        ) -> None:
+            seen.append(i.deadline)
+            raise RuntimeError("staged")
+
+        with (
+            mock.patch.object(up_effects, "configure_launch", return_value=intent),
+            mock.patch.object(up_effects, "reserve_launch", return_value=reservation),
+            mock.patch.object(up_effects, "stage_launch", stage),
+            self.assertRaisesRegex(RuntimeError, "staged"),
+        ):
+            up_effects.launch(argparse.Namespace(name="take", minutes=10), host)
+        self.assertEqual(seen, [150.0])
+
     def test_stage_failure_unlinks_pending_launch_secrets(self) -> None:
         secret = self.tmp / "launch.json"
         secret.write_text("{}")

@@ -128,7 +128,7 @@ func TestThePauseGateOverTheCatalogRefusesByDefault(t *testing.T) {
 	slices.Sort(passing)
 	// every verb a paused device still answers, the ones that name no device's session (exempt) too: a verb added to the catalog
 	// lands outside this list, so the gate refuses it until someone decides otherwise and writes it here
-	want := []string{"_blob", "_cache-build", "_cache-kick", "_enroll", "_evidence", "_forward-agent", "_forward-ended", "_ls-prep", "_order-check",
+	want := []string{"_admit", "_blob", "_cache-build", "_cache-kick", "_enroll", "_evidence", "_forward-agent", "_forward-ended", "_ls-prep", "_order-check",
 		"_ps", "_read-run", "_runtime", "_scrub", "_session", "_supervise", "_views-gc", "_warm-wait", "app add", "app list", "app remove", "artifacts",
 		"autopsy", "device claim", "device list", "device pause", "device resume", "device trust", "device types", "device untrust", "doctor", "down",
 		"gc", "help", "logs", "mcp", "report", "run", "setup", "state list", "state rm", "status", "token", "update", "version"}

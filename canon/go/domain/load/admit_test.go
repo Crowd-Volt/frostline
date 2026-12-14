@@ -1,0 +1,169 @@
+package load
+
+import (
+	"strings"
+	"testing"
+)
+
+// box is an 8-vCPU, 31 GiB host with n active devices, each with an app prediction of perDevice cores asked.
+func box(n int, perDevice float64) Sample {
+	s := Sample{Host: Host{VCPUs: 8, MemTotal: 31 * gib, MemAvailable: 24 * gib, CPUSome: 40, Busy: 0.6}}
+	for i := 0; i < n; i++ {
+		s.Units = append(s.Units, UnitSample{
+			Unit:      Unit{Device: "d", Name: "u", Role: RoleDevice},
+			Minute:    &Minute{Active: true},
+			Predicted: &Prediction{Source: FromApp, DemandCores: perDevice},
+		})
+	}
+	return s
+}
+
+// want is one more device of cores asked and 1 GiB of anon.
+func want(cores float64) *Want {
+	return &Want{Predicted: Prediction{DemandCores: cores, AnonBytes: gib}}
+}
+
+func TestAdmitStartsUnderTheKnee(t *testing.T) {
+	s := box(4, 0.8)
+	d := Admit(&s, want(0.8))
+	if !d.Admit || d.Reason != "" {
+		t.Fatalf("4 devices of 0.8 on 8 vCPUs: want admit, got %+v", d)
+	}
+	if d.Readout.ReadoutOnly {
+		t.Fatal("an admission readout is not readout-only")
+	}
+}
+
+func TestAdmitWaitsForCPUPastTheKnee(t *testing.T) {
+	knee := KneeDemandPerVCPU * 8
+	n := int(knee / 0.8) // devices of 0.8 that fit under the knee
+	s := box(n, 0.8)
+	d := Admit(&s, want(0.8))
+	if d.Admit || d.Reason != ReasonCPU {
+		t.Fatalf("%d devices of 0.8 + one more over %.2f: want cpu, got %+v", n, knee, d)
+	}
+	if !strings.Contains(d.Why, "over the knee") {
+		t.Fatalf("why names the knee: %q", d.Why)
+	}
+}
+
+// The box's pressure over its knee while the account's own demand is under it is pressure, never cpu: any process on the
+// box raises it, so it may only delay a start. Own demand over the knee stays cpu whatever the pressure.
+func TestBoxPressureAloneIsPressureNotCPU(t *testing.T) {
+	s := box(1, 0.8)
+	s.Host.CPUSome = KneePSISome
+	d := Admit(&s, want(0.8))
+	if d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, "psi cpu some") {
+		t.Fatalf("PSI at the knee, own demand low: want pressure naming psi, got %+v", d)
+	}
+	s = box(13, 0.8) // 13 x 0.8 + 0.8 asked = 11.2 cores, over the knee of 10.96
+	s.Host.CPUSome = KneePSISome
+	if d := Admit(&s, want(0.8)); d.Reason != ReasonCPU {
+		t.Fatalf("own demand over the knee under pressure: want cpu, got %+v", d)
+	}
+}
+
+func TestAdmitMemoryFloorComesFirst(t *testing.T) {
+	s := box(1, 0.8)
+	s.Host.CPUSome = 99 // CPU is over too: memory is the reason, since no CPU wait frees memory
+	s.Host.MemAvailable = MemReserve(s.Host.MemTotal) + gib/2
+	d := Admit(&s, want(0.8))
+	if d.Admit || d.Reason != ReasonMemory {
+		t.Fatalf("half a GiB over the reserve for a 1 GiB device: want memory, got %+v", d)
+	}
+}
+
+func TestAdmitCountsMemoryStillComing(t *testing.T) {
+	s := box(1, 0.8)
+	s.Host.MemAvailable = MemReserve(s.Host.MemTotal) + 3*gib
+	w := want(0.8)
+	if d := Admit(&s, w); !d.Admit {
+		t.Fatalf("3 GiB over the reserve for 1 GiB: want admit, got %+v", d)
+	}
+	w.Coming = 5 * gib / 2 // a starting device will still take 2.5 GiB
+	if d := Admit(&s, w); d.Admit || d.Reason != ReasonMemory {
+		t.Fatalf("with 2.5 GiB still coming: want memory, got %+v", d)
+	}
+}
+
+func TestAdmitReservesALiveBuild(t *testing.T) {
+	s := box(1, 0.8)
+	s.Host.MemAvailable = MemReserve(s.Host.MemTotal) + 4*gib
+	s.Units = append(s.Units, UnitSample{Unit: Unit{Device: BackgroundDevice, Name: "b", Role: RoleBuild}, AnonBytes: gib})
+	d := Admit(&s, want(0.8))
+	if d.Admit || d.Reason != ReasonMemory {
+		t.Fatalf("a build holding 1 of its %d GiB reserve leaves 0 GiB: want memory, got %+v", BuildReserve/gib, d)
+	}
+}
+
+func TestAdmitPacesStarts(t *testing.T) {
+	s := box(0, 0.8)
+	w := want(0.8)
+	w.Starting = StartPace(8)
+	if d := Admit(&s, w); d.Admit || d.Reason != ReasonStarting {
+		t.Fatalf("%d starting on 8 vCPUs: want starting, got %+v", w.Starting, d)
+	}
+	w.Starting--
+	if d := Admit(&s, w); !d.Admit {
+		t.Fatalf("%d starting: want admit, got %+v", w.Starting, d)
+	}
+}
+
+func TestStartPace(t *testing.T) {
+	for vcpus, want := range map[int]int{1: 2, 4: 2, 8: 2, 16: 4, 64: 16} {
+		if got := StartPace(vcpus); got != want {
+			t.Errorf("StartPace(%d) = %d, want %d", vcpus, got, want)
+		}
+	}
+}
+
+func TestAdmitOperatorCount(t *testing.T) {
+	s := box(2, 0.1)
+	w := want(0.1)
+	w.Devices, w.Cap = 2, 2
+	if d := Admit(&s, w); d.Admit || d.Reason != ReasonCount || !strings.Contains(d.Why, "FROSTLINE_MAX_DEVICES=2") {
+		t.Fatalf("2 of a cap of 2 up: want devices, got %+v", d)
+	}
+	w.Cap = 0
+	if d := Admit(&s, w); !d.Admit {
+		t.Fatalf("no cap: want admit, got %+v", d)
+	}
+}
+
+// Idle devices ask almost nothing: many more of them fit than active ones, up to the memory floor.
+func TestAdmitIdleDevicesFitPastTheActiveKnee(t *testing.T) {
+	s := box(0, 0)
+	for i := 0; i < 30; i++ {
+		s.Units = append(s.Units, UnitSample{Unit: Unit{Device: "i", Name: "u", Role: RoleDevice}, Minute: &Minute{}})
+	}
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("30 idle devices: want admit, got %+v", d)
+	}
+}
+
+func TestMemReserveScalesWithRAM(t *testing.T) {
+	if got := MemReserve(31 * gib); got < 8*gib || got > 9*gib/1 {
+		t.Errorf("31 GiB box: reserve %.2f GiB, want 2 + 0.2 x 31 = 8.2", gibs(got))
+	}
+	if got := MemReserve(16 * gib); got < 5*gib || got > 11*gib/2 {
+		t.Errorf("16 GiB box: reserve %.2f GiB, want 2 + 0.2 x 16 = 5.2", gibs(got))
+	}
+}
+
+// Devices admitted but not written yet (Pending) count as starting, against the count, the memory and the knee.
+func TestPendingDevicesCountAsStarting(t *testing.T) {
+	s := box(0, 0)
+	if w := want(0.8); func() bool { w.Pending = 2; return Admit(&s, w).Reason != ReasonStarting }() {
+		t.Fatal("2 pending on 8 vCPUs: want the start pace")
+	}
+	if w := want(0.8); func() bool { w.Pending, w.Cap = 1, 1; return Admit(&s, w).Reason != ReasonCount }() {
+		t.Fatal("1 pending under FROSTLINE_MAX_DEVICES=1: want the count")
+	}
+	free := Assess(&s).MemHeadroom
+	if w := want(0.8); func() bool { w.Pending, w.PendingAnon = 1, free; return Admit(&s, w).Reason != ReasonMemory }() {
+		t.Fatal("pending memory filling the headroom: want memory")
+	}
+	if w := want(0.8); func() bool { w.Pending, w.PendingCores = 1, 10.5; return Admit(&s, w).Reason != ReasonCPU }() {
+		t.Fatal("pending demand 10.5 + 0.8 over the knee 10.96: want cpu")
+	}
+}

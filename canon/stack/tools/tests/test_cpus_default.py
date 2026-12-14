@@ -225,7 +225,7 @@ class UpDefault(unittest.TestCase):
             host = fake_host(
                 DEVICE="d1",
                 AGENT_ROOT=Path(td),
-                capacity_check=lambda evict: None,
+                capacity_check=lambda evict, app=None: None,
                 allocate_cpus=lambda want, slots: (
                     seen.append(want) or ([0, 1], {"mode": want, "pool_cpus": 1})
                 ),

@@ -232,7 +232,6 @@ class Box:
             FC=SimpleNamespace(
                 _etc=lambda name: None, team_box=lambda unreadable=True: box.team
             ),
-            _mem_total_gb=lambda: box.mem_total,
             _arbiter_status=lambda: box.arbiter,
             read_session=lambda: box.read(),
             write_session=write_session,

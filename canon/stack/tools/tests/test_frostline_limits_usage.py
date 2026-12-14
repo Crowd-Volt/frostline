@@ -247,7 +247,9 @@ class TeamSlots(Extension):
             ["status"],
             {
                 "ok": True,
-                "config": {"resources": {"max_devices": 8, "max_from": "cpus"}},
+                "config": {
+                    "resources": {"max_devices": 8, "max_from": "FROSTLINE_MAX_DEVICES"}
+                },
             },
         )
         self.answer(["device", "list"], {"ok": True, "live": 6})
@@ -269,7 +271,7 @@ class TeamSlots(Extension):
             [
                 ("box", 4, 4, "box_slots in /etc/frostline/team.json"),
                 ("account", 6, 6, "your slots in /etc/frostline/team.json"),
-                ("core", 8, 6, "the box's CPUs"),
+                ("core", 8, 6, "FROSTLINE_MAX_DEVICES"),
             ],
         )
         self.assertEqual(
@@ -285,7 +287,7 @@ class TeamSlots(Extension):
         self.assertIn(
             "6 devices for your account (your slots in /etc/frostline/team.json)", text
         )
-        self.assertIn("8 devices for your core (the box's CPUs)", text)
+        self.assertIn("8 devices for your core (FROSTLINE_MAX_DEVICES)", text)
         self.assertNotIn("8 devices on this box", text)
 
     def test_a_personal_box_keeps_the_cores_cap_as_the_boxs(self) -> None:
@@ -299,7 +301,9 @@ class TeamSlots(Extension):
             ["status"],
             {
                 "ok": True,
-                "config": {"resources": {"max_devices": 8, "max_from": "cpus"}},
+                "config": {
+                    "resources": {"max_devices": 8, "max_from": "FROSTLINE_MAX_DEVICES"}
+                },
             },
         )
         self.answer(["device", "list"], {"ok": True, "live": 0})
@@ -317,7 +321,9 @@ class Limits(Extension):
             ["status"],
             {
                 "ok": True,
-                "config": {"resources": {"max_devices": 8, "max_from": "cpus"}},
+                "config": {
+                    "resources": {"max_devices": 8, "max_from": "FROSTLINE_MAX_DEVICES"}
+                },
             },
         )
         self.answer(
@@ -342,7 +348,7 @@ class Limits(Extension):
             sorted(self.calls()), ["device list", "status"]
         )  # two reads, nothing recomputed
         text = self.run_ext("frostline_limits.py").stdout
-        self.assertIn("8 devices on this box (the box's CPUs)", text)
+        self.assertIn("8 devices on this box (FROSTLINE_MAX_DEVICES)", text)
         self.assertIn("10 calls at once for your account", text)
         self.assertIn("ALPHA-KNOWN-ISSUES.md", text)
 

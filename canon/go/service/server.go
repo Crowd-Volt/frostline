@@ -1100,16 +1100,24 @@ func conditionWaitTimeout(args Args) (time.Duration, bool) {
 	return time.Duration(min(s, float64(wire.MaxDeadline)/1000) * float64(time.Second)), true
 }
 
-// upQueueMax is the longest an `up --queue S` waits in line for a team box's device slot (the service clamps S to it too).
-const upQueueMax = 1800
+// upQueueMax is the longest an `up --queue S` waits in one line (the service clamps S to it too); upLineDefault is how long an
+// `up` without --queue waits in the box's own line (DESIGN-density-6-admission §9c; frostline_core.ADMIT_WAIT_S).
+const (
+	upQueueMax    = 1800
+	upLineDefault = 600
+)
 
-// upQueueWait is the wait in line an `up --queue S` may spend before its launch starts.
+// upQueueWait is the wait in line an `up` may spend before its launch starts: the box's own line while it is at its CPU knee
+// or start pace (--queue S, else upLineDefault), then, with --queue S, a team box's line for a device slot (S again).
 func upQueueWait(args Args) (time.Duration, bool) {
 	u, ok := TypedArguments(args).(*schema.UpArgs)
-	if !ok || u == nil || u.Queue == nil || *u.Queue <= 0 {
+	if !ok || u == nil {
 		return 0, false
 	}
-	return time.Duration(min(*u.Queue, upQueueMax)) * time.Second, true
+	if u.Queue == nil || *u.Queue <= 0 {
+		return upLineDefault * time.Second, true
+	}
+	return 2 * time.Duration(min(*u.Queue, upQueueMax)) * time.Second, true
 }
 
 // downGrace is the room a `down --timeout S` call gets past S for the steps around the waits (the last check of `--all`).

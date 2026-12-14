@@ -71,7 +71,7 @@ class UpOverADeadSupervisor(unittest.TestCase):
             _ls_prep_wait=lambda *_a, **_k: None,
             _bg_stop_recording=lambda: None,
             readahead_start=lambda _a: None,
-            capacity_check=lambda **_k: None,
+            capacity_check=lambda *_a, **_k: None,
             preflight=self.preflight,
             live_sessions=lambda: [],
             _run_up_preparation=lambda *_a, **_k: ready,
@@ -139,7 +139,9 @@ class UpOverADeadSupervisor(unittest.TestCase):
 
     def up(self) -> up_effects.Reservation:
         args = argparse.Namespace(no_wait=False, standby=False, _pool=None, _locks=[])
-        intent = mock.Mock(overlay_expected=None, deadline=float("inf"))
+        intent = up_effects.LaunchIntent(
+            None, None, None, float("inf"), 0, None, {}, {}
+        )
         got = up_effects.reserve_launch(args, F.CommandHost(vars(F)), intent)
         while args._locks:
             os.close(args._locks.pop())
@@ -203,7 +205,9 @@ class UpOverADeadSupervisor(unittest.TestCase):
 
     def launch(self) -> None:
         """`up` as every in-process caller runs it, to its first refusal"""
-        intent = mock.Mock(overlay_expected=None, deadline=float("inf"))
+        intent = up_effects.LaunchIntent(
+            None, None, None, float("inf"), 0, None, {}, {}
+        )
         args = argparse.Namespace(no_wait=False, standby=False, _pool=None)
         with (
             mock.patch.multiple(F, IN_RUN=False, create=True),

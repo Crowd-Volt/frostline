@@ -3250,7 +3250,7 @@ RAM_RESERVE_GB = 1.0
 UNCACHED_DEVICE_RAM_GB = 2.5   # BUG-cache-build-under-load, MEASURED lab 10 (Wikipedia): 2.27-2.31 GB a device uncached, 0.59-0.63 cached
 CACHED_BOOT_RAM_GB = 0.75      # what a cached device still starting reserves (0.59-0.63 GB measured; DEVICE_RAM_GB keeps room for heavy apps)
 BUILD_RAM_GB = 6.0             # ... and a shared-cache build: MemAvailable 11.5 -> 6.1 GB at the builder's peak beside 8 devices
-DEVICES_PER_CPU = 1.5   # MEASURED kit 4.38.36, 8 vCPUs: 8 devices 13.6 flow steps/s, 12 devices 16.9-17.2, 16 devices 17.7 (levels off)
+ADMIT_WAIT_S, ADMIT_WAIT_MAX_S, PRESSURE_WAIT_S = 600, 1800, 60   # DESIGN-density-6-admission §9c: how long an up waits in line by default, and at most; SEC-3049 F5: for the box's pressure alone
 BOOTING_STATES = ('booting', 'launching', 'launch-pending', 'relaunching')   # domain/lifecycle/document.go, before the first UI
 
 
@@ -3264,23 +3264,13 @@ def _mem_available_gb():
     return None
 
 
-def _mem_total_gb():
-    return os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 1073741824
-
-
 def device_budget():
-    """lab 4 L4-0245: how many devices this box takes. FROSTLINE_MAX_DEVICES=N, else DEVICES_PER_CPU per allowed CPU (FROSTLINE_MAX_DEVICES=1x or 2x
-    sets 1 or 2), no more than fit memory at DEVICE_RAM_GB each after 2 GiB (8 CPUs / 31 GiB: 12). Admission also needs DEVICE_RAM_GB + RAM_RESERVE_GB free."""
-    ncpu, env = len(host_cpus()), os.environ.get('FROSTLINE_MAX_DEVICES', '')
-    per_cpu = float(env[:-1]) if re.fullmatch(r'(1|1\.5|2)x', env) else DEVICES_PER_CPU
-    cap, fits = max(1, int(per_cpu * ncpu)), max(1, int((_mem_total_gb() - 2) // DEVICE_RAM_GB))
-    limit, source = min(cap, fits), 'cpus' if cap <= fits else 'memory'
-    if env.isdigit() and int(env) > 0:
-        limit, source = int(env), 'FROSTLINE_MAX_DEVICES'
+    """DESIGN-density-6-admission PR 3: a new device's memory figures (a team box's arbiter reads them); the count, the memory
+    floor and the CPU knee are the core's `_admit`. max_devices is only the administrator's FROSTLINE_MAX_DEVICES=N (None: none)."""
+    env = os.environ.get('FROSTLINE_MAX_DEVICES', '')
     per = UNCACHED_DEVICE_RAM_GB if INSTALLED and not _admitted_shared_cache() else DEVICE_RAM_GB   # this kit's cache not admitted: uncached
-    return {'cpus': ncpu, 'devices_per_cpu': per_cpu, 'max_devices': limit, 'max_from': source, 'device_ram_gb': per,
-            'ram_needed_gb': per + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
-
+    return {'max_devices': int(env) if env.isdigit() and int(env) > 0 else None, 'max_from': 'FROSTLINE_MAX_DEVICES' if env.isdigit() else 'load',
+            'device_ram_gb': per, 'ram_needed_gb': per + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
 
 def _holders():
     """live user devices (not the internal background ones): device, app, state, since, owner (team boxes: the ownership store)"""
@@ -3307,28 +3297,38 @@ def _unit_gb(s):   # the GB session S's launch unit holds now (anon + shmem: pag
     return 0.0
 
 
-def _capacity_why(b, held):
-    if len(held) >= b['max_devices']:
-        source = {'cpus': '%d CPUs at %g a CPU' % (b['cpus'], b['devices_per_cpu']), 'memory': 'its memory'}.get(b['max_from'], b['max_from'])
-        return 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], source, len(held))
-    if b['mem_available_gb'] is None:
-        return None
-    # BUG-cache-build-under-load: starting devices (one by one under devices/CPUS.lock) and a build reserve what their units have not taken
-    booting = [h for h in held if h.get('state') in BOOTING_STATES]
+def _admit(app=None, hold=False):
+    """DESIGN-density-6-admission PR 3: the core's `_admit` for this device (priced by APP): None to start, else (reason, why). A
+    team box's memory is its arbiter's (frostline_arbiter.inside_room). SEC-3049: only `admit: true` starts (F3); a core that is not
+    there is ('absent', ...) and one that gave no answer this time ('unanswered', ...): the caller's floor or line decides (F1). A
+    refusal or a reply that is no decision stops the up (lab 8 12-14: a misnamed argument was refused, and admitting on it hid that)."""
+    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {})}, **({'bundle': app['bundle_id'], 'build': app['receipt_sha256']} if app and app.get('receipt_sha256') else {}))
+    try:
+        r = __import__('frostline_corecall').core_call('_admit', args, 'the load reader', 'admit')
+    except OSError as e:
+        if not getattr(e, 'unreachable', True) or e.errno == __import__('errno').EPROTO or isinstance(e.__cause__, ValueError):
+            raise Fail('internal', str(e)) from e
+        return ('absent' if isinstance(e.__cause__, (FileNotFoundError, ConnectionRefusedError)) else 'unanswered', str(e))
+    if r.get('admit') is not True and (r.get('admit') is not False or not r.get('reason')):
+        raise Fail('internal', 'the load reader gave no decision: %s' % json.dumps(r)[:200])
+    return None if r['admit'] or (r['reason'] == 'memory' and FC.team_box(unreadable=False)) else (r['reason'], r.get('why'))
+
+
+def _capacity_why(b, held, app=None, hard=False, hold=False, line=False):   # why one more device waits (None: it starts); HARD: only memory and the count; LINE: no answer waits
     bs = (SS.read(BG_DEVICE) or {}) if INSTALLED and _bg_building() else {}
+    booting = [h for h in held if h.get('state') in BOOTING_STATES]
     per = b['device_ram_gb'] if b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB else CACHED_BOOT_RAM_GB
     build = max(0.0, BUILD_RAM_GB - _unit_gb(bs)) if bs.get('unit') and bs.get('state') not in ('ended', 'failed') and supervisor_alive(bs) else 0.0
-    b['ram_coming_gb'] = coming = sum(max(0.0, per - h.get('mem_gb', 0.0)) for h in booting) + build
+    coming = sum(max(0.0, per - h.get('mem_gb', 0.0)) for h in booting) + build
     if FC.team_box(unreadable=False):   # DESIGN-team-mem F1: MemAvailable is a borrower's while one fills the box; the namespace service decides
         os.environ['FROSTLINE_ADMIT_RESERVE'] = '%d%s' % ((b['ram_needed_gb'] + coming) * 2**30, ':uncached' * (per == UNCACHED_DEVICE_RAM_GB))
-        return None     # with this figure and what lowering the borrowers' ceilings gives back (frostline_arbiter.inside_room)
-    if b['mem_available_gb'] - coming >= b['ram_needed_gb']:
-        return None
-    what = ' and '.join(x for x in ('%d starting devices' % len(booting) if booting else '', 'the shared-cache build' if build else '') if x)
-    why = 'only %.1f GB of memory is free' % max(0.0, b['mem_available_gb'] - coming) + (' after what %s will take' % what if coming else '')
-    return why + ('; a device without the shared cache needs about %.1f GB' if b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB else
-                  '; a device needs about %.1f GB') % b['ram_needed_gb']
-
+    got = _admit(app, hold)   # HOLD: an admitted up keeps its place in the core until its session is written
+    if got and got[0] in ('absent', 'unanswered') and not (line and got[0] == 'unanswered'):   # SEC-3049 F1: no decision: the box's own memory floor (main's)
+        free = None if b['mem_available_gb'] is None or FC.team_box(unreadable=False) else b['mem_available_gb'] - coming
+        got = ('devices', "the administrator's FROSTLINE_MAX_DEVICES=%d devices are up (%s)" % (b['max_devices'], got[1])) if b['max_devices'] and len(held) >= b['max_devices'] else \
+            ('memory', 'only %.1f GB of memory is free and a device needs about %.1f GB (%s)' % (max(0.0, free), b['ram_needed_gb'], got[1])) if free is not None and free < b['ram_needed_gb'] else None   # SEC-3049 D2: main's count too
+    b['admit'] = {'reason': got[0], 'why': got[1]} if got else None
+    return got[1] if got and got[0] != 'pressure' and (not hard or got[0] in ('memory', 'devices')) else None   # F5: the box's pressure alone never refuses
 
 def _arbiter_status():   # root 12-13: a team box's `slot.status` for this member (its slots and memory share count its free standbys)
     return (__import__('frostline_memshare').slot_status() or {}) if FC.team_box(unreadable=False) else {}
@@ -3341,38 +3341,53 @@ def _room_why():   # what keeps a real up out that a free pool standby's end giv
 
 def _pool_slot_why():   # root 12-13: a refill never takes the box's last device slot, nor a team member's, nor boots a standby uncached
     b, st, n = device_budget(), _arbiter_status(), len(_holders())
-    return ('the box holds %d devices and a standby leaves one free' % b['max_devices'] if n + 2 > b['max_devices'] else
+    return ('the box holds %d devices and a standby leaves one free' % b['max_devices'] if b['max_devices'] and n + 2 > b['max_devices'] else
             "the shared cache is not admitted: a standby would take an uncached device's memory" if b.get('device_ram_gb', DEVICE_RAM_GB) > DEVICE_RAM_GB else
             'the arbiter would leave this member or the box no device slot beside a standby' if st.get('free') is False or
             st.get('held', 0) + 2 > st.get('slots', 4096) or st.get('box_held', 0) + 2 > st.get('box_slots', 4096) else None)
 
 
-def capacity_check(evict=True):
-    """lab 4 L4-0245: refuse a new device at once when the box is full (CPU budget or free RAM), naming who holds which device
-    and how to free one, instead of starting a device that then starves (t80: a 4th device that never reached home in 300 s).
-    lab 3 v197: free warm-pool standbys yield first (EVICT; a standby's own boot never evicts another)."""
+def capacity_check(evict=True, app=None, hard=True, hold=False, line=False):
+    """lab 4 L4-0245 / DESIGN-density-6-admission PR 3: refuse at once for memory or the administrator's count (HARD=False: any
+    reason), naming who holds which device. lab 3 v197: free warm-pool standbys yield first (EVICT; never for a standby's own boot)."""
     if not DEVICE or DEVICE in (BG_DEVICE, LS_DEVICE):
         return None
-    b = device_budget()
-    held = _holders()
-    why = _capacity_why(b, held)
-    if evict and any(h.get('pool') for h in held) and (asked := why or _room_why()):   # root 12-13: or a team box's arbiter
+    b, held = device_budget(), _holders()
+    why = _capacity_why(b, held, app, hard, hold, line)
+    if evict and any(h.get('pool') for h in held) and (asked := why or (b.get('admit') or {}).get('why') or _room_why()):   # root 12-13: or a team box's arbiter
         evicted = _pool_evict_for_capacity(asked)   # the standbys yield themselves (their own supervisors); none is stopped here
         if evicted:
             b, held = device_budget(), _holders()
-            why = _capacity_why(b, held)
+            why = _capacity_why(b, held, app, hard, hold, line)
             b['pool_yielded'] = evicted   # lab 3 v198 (REVIEW-1266 P1-1/P3): how many, never whose
     if why is None:
         return b
-    lim = {'name': 'devices', 'scope': 'box', 'value': b['max_devices'], 'used': len(held)} if len(held) >= b['max_devices'] else {'name': 'memory', 'scope': 'box', 'value': b['ram_needed_gb'], 'used': b['mem_available_gb']}
+    reason = (b.get('admit') or {}).get('reason', 'memory')
+    lim = {'name': reason, 'scope': 'box', 'value': b['max_devices'] if reason == 'devices' else None, 'used': len(held)}
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
     nxt = [_next_down(h) for h in held][:1]
-    if lim['name'] == 'memory' and b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
+    if reason == 'memory' and b.get('device_ram_gb') == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
         nxt.insert(0, 'frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of the memory)')
-    nxt += ['frostline device list   (who holds what)'] + ([] if lim['name'] == 'memory' else ['an administrator sets FROSTLINE_MAX_DEVICES=2x (two devices a CPU, still within memory) or =N for the Frostline service (systemctl --user edit frostline-core, then systemctl --user restart frostline-core)'])
+    nxt += ['frostline device list   (who holds what)']
     # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal; the alternatives go in next_options
-    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim, **({} if lim['name'] == 'memory' else {'raise': nxt[-1]}))
+    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim)
 
+
+def admit_wait(app=None, wait_s=None, evict=True):
+    """DESIGN-density-6-admission §9c: wait in line up to WAIT_S (--queue, else ADMIT_WAIT_S; at most ADMIT_WAIT_MAX_S), then refuse saying what held it.
+    SEC-3049: the ask that admits is the answer (F4); no answer waits and asks again (F1); the box's pressure alone waits at most PRESSURE_WAIT_S (F5)."""
+    t0, limit = time.monotonic(), min(int(wait_s or ADMIT_WAIT_S), ADMIT_WAIT_MAX_S)
+    while (w := ((b := capacity_check(evict, app, hold=True, line=True)) or {}).get('admit')) and time.monotonic() - t0 < (min(limit, PRESSURE_WAIT_S) if w['reason'] == 'pressure' else limit):   # memory and the count refuse at once
+        time.sleep(2)
+    if w and w['reason'] == 'pressure':
+        print('frostline up: starting under the box\'s CPU pressure after %d s in line: %s' % (time.monotonic() - t0, w['why']), file=sys.stderr, flush=True)
+    if not w or w['reason'] == 'pressure':
+        return b
+    try:
+        return capacity_check(evict, app, hard=False, hold=True)
+    except Fail as e:
+        e.message += ' (waited %d s in line)' % (time.monotonic() - t0)
+        raise
 
 CPU_LIST_RX = re.compile(r'[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*')
 

@@ -22,11 +22,16 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if s, ok := host.(interface{ Start(ctx context.Context) }); ok { // work the host starts with the core (it must not block)
 		atStart = s.Start
 	}
+	var price func(ctx context.Context, key load.Key) load.Prediction
+	if p, ok := host.(ports.AppPricer); ok { // a host that keeps the per-app cost model prices a device before it starts
+		price = p.Price
+	}
 	var sample func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
 		sample = l.LoadSample
 	}
 	return &Reads{
+		Price:       price,
 		Load:        sample,
 		atStart:     atStart,
 		AppSeen:     seen,
@@ -159,7 +164,7 @@ func (d *Deps) Family() service.Family {
 	devices := &Devices{Reads: reads}
 	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), Spawn{test}.Native(), Keyboard{test}.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
 		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
-		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
+		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
 		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)

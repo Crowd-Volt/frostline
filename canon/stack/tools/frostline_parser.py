@@ -18,6 +18,7 @@ _REGISTERED_NAMES = {
     "CLAIM": "claim",
     "EVIDENCE": "_evidence",
     "PS": "_ps",
+    "ADMIT": "_admit",
 }
 
 
@@ -94,6 +95,7 @@ def build_parser(
             "CLAIM",
             "EVIDENCE",
             "PS",
+            "ADMIT",
         ):
             from frostline_commands import interactive_specs as specs
         else:
@@ -248,6 +250,7 @@ def build_parser(
 
     registered("DOWN")
     registered("PS")
+    registered("ADMIT")
     registered("VERSION")
     registered("STATUS")
     if wanted("device"):

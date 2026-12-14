@@ -48,6 +48,12 @@ type LoadSampler interface {
 	LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error)
 }
 
+// AppPricer is a host that keeps the per-app cost model (DESIGN-density-6-admission PR 2): what one active device of an app
+// costs, for admission to price a device before it starts.
+type AppPricer interface {
+	Price(ctx context.Context, key load.Key) load.Prediction
+}
+
 // WebGLSettings is each app's saved WebGL setting, by bundle id.
 type WebGLSettings interface {
 	// WebGLSetting is the app's setting; found is false for an app with none.

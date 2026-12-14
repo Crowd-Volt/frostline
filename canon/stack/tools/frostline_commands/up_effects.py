@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -111,6 +111,7 @@ class Reservation:
     ls_wait: object
     bg_stopped: object
     ns_prune: object
+    waited_s: float = 0.0  # in the box's line (DESIGN-density-6-admission §9c): not the launch's own time
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +219,7 @@ def launch(a: argparse.Namespace, host: Host) -> Launched | Result:
     a._pending_launch_secrets = None
     try:
         reservation = reserve_launch(a, host, intent)
+        intent = replace(intent, deadline=intent.deadline + reservation.waited_s)
         with _label_lock(label, host) as label_fd:
             staged = stage_launch(a, host, intent, reservation, label_fd=label_fd)
             proc, cache_warning = start_supervisor(a, host, intent, reservation, staged)
@@ -537,9 +539,12 @@ def reserve_launch(
         a._locks.append(lock_fd)
     if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
         host.clear_dead_session(host.read_session())
-    host.capacity_check(
-        evict=not getattr(a, "standby", False)
-    )  # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
+    waited = time.monotonic()
+    host.admit_wait(  # lab 4 L4-0245 / DESIGN-density-6-admission: wait in line (checked again under CPUS.lock below)
+        None, getattr(a, "queue", None), evict=not getattr(a, "standby", False)
+    )
+    waited = time.monotonic() - waited
+    up_deadline += waited  # the wait in line is not the launch's own time (the call's deadline has room for it)
     free_gb = host.preflight()
     if (
         host.DEVICE and host.DEVICE != host.BG_DEVICE
@@ -591,7 +596,7 @@ def reserve_launch(
         )  # tooling lane: the first file that differs
         raise host.Fail("verify", msg, output=(v.stdout + v.stderr)[-600:], **extra)
     return Reservation(
-        lock_fd, host_fd, free_gb, trace_stop, ls_wait, bg_stopped, ns_prune
+        lock_fd, host_fd, free_gb, trace_stop, ls_wait, bg_stopped, ns_prune, waited
     )
 
 
@@ -933,7 +938,7 @@ def publish_session(
         if cpu_fd is not None:
             fcntl.flock(cpu_fd, fcntl.LOCK_EX)
         if want:
-            host.capacity_check(evict=False)
+            host.capacity_check(evict=False, app=s.get("app"))
             cpus, s["cpu_budget"] = host.allocate_cpus(want, slots)
             if cpus is not None:
                 s["cpus"] = cpus

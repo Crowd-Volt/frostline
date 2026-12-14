@@ -7,6 +7,7 @@ import frostline_human as H
 
 from .defaults import EXPECT_TIMEOUT_S as EXPECT_TIMEOUT_S
 from .host import Host
+from .interactive_specs import ADMIT as ADMIT
 from .interactive_specs import BLOB as BLOB
 from .interactive_specs import CLAIM as CLAIM
 from .interactive_specs import ENROLL as ENROLL
@@ -192,7 +193,7 @@ RECORD = Command[RecordArgs, Host, Result](
 
 
 CAPTURE_COMMANDS = (RECORD,)
-QUEUE_HELP = "a team box whose device slots are full: wait in line up to S seconds for one (default 600, at most 1800) instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
+QUEUE_HELP = "wait in line up to S seconds (default 600, at most 1800): while the box is at its CPU knee or start pace (an up without --queue waits 600 s there too), and on a team box whose device slots are full, for one, instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
 
 
 # Conditions
@@ -777,7 +778,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
 )
 
 
-HOST_READS_COMMANDS = (APPS, VERSION, DEVICES, DEVICE_TYPES, PS, GC, DOCTOR)
+HOST_READS_COMMANDS = (APPS, VERSION, DEVICES, DEVICE_TYPES, PS, ADMIT, GC, DOCTOR)
 
 
 # Input

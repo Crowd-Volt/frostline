@@ -292,6 +292,24 @@ PS = Command[PsArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class AdmitArgs:
+    bundle: str | None = flag(None, "--bundle")
+    build: str | None = flag(None, "--build")
+    for_device: str | None = flag(None, "--for")
+    hold: bool = flag(False, "--hold", action="store_true")
+
+
+# DESIGN-density-6-admission: may one more device start now (the box's load, the device priced by its app). `up` asks it
+# (frostline_core._admit); served natively by frostline-core (service/verbs/lifecycle admit.go); no person types it.
+ADMIT = Command[AdmitArgs, Host, Result | None](
+    name="_admit",
+    args_type=AdmitArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER)),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceArgs:
     name: str | None = flag(None, "name")
 
@@ -314,5 +332,6 @@ COMMANDS = {
         SESSION,
         EVIDENCE,
         PS,
+        ADMIT,
     )
 }

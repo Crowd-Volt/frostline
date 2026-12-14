@@ -69,6 +69,7 @@ IO_WHEN = {
 # custody check reads the catalog's "reach" (service/custody.go): device, session (an agent session's a-ID device), run, snapshot,
 # snapshot-or-device, every, none.
 REACHES = {
+    "_admit": {"bundle": "none", "build": "none", "for_device": "none"},
     "_blob": {"action": "none", "sha": "none"},
     "_cache-build": {"app": "none", "variant": "none", "why": "none"},
     "_cache-kick": {"app": "none"},

@@ -34,7 +34,7 @@ func (h *Doctor) addLoad(ctx context.Context, res map[string]any) {
 
 // loadUnits are the live sessions' launch units with their role: the runtime's own background device is the shared-cache
 // build (session bgcache-*) or one of its passes; LaunchServices prep is a pass; every other device is the account's.
-func (h *Doctor) loadUnits(ctx context.Context, all []*stored) []load.Unit {
+func (r *Reads) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 	var out []load.Unit
 	for _, s := range all {
 		unit := str(s.doc, "unit")
@@ -42,7 +42,7 @@ func (h *Doctor) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 			continue
 		}
 		u := load.Unit{Device: s.device(), Name: unit, Role: load.RoleOf(s.device(), str(s.doc, "id"))}
-		u.Paused = u.Role == load.RoleDevice && h.Paused != nil && h.Paused(ctx, u.Device)
+		u.Paused = u.Role == load.RoleDevice && r.Paused != nil && r.Paused(ctx, u.Device)
 		out = append(out, u)
 	}
 	return out
@@ -50,9 +50,9 @@ func (h *Doctor) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 
 // loadLine is the readout as doctor's row says it.
 func loadLine(r *load.Readout) string {
-	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee; psi cpu some %.0f (knee %.0f); busy %.2f (knee %.2f); %.1f GiB available, %.1f GiB headroom over the reserve",
+	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee; psi cpu some %.0f (knee %.0f); busy %.2f; %.1f GiB available, %.1f GiB headroom over the reserve",
 		r.ActiveN, r.IdleN, r.PausedN, r.BackgroundN, r.DemandCores, r.KneeCores, r.Host.CPUSome, load.KneePSISome, r.Host.Busy,
-		load.KneeBusy, gibOf(r.Host.MemAvailable), gibOf(r.MemHeadroom))
+		gibOf(r.Host.MemAvailable), gibOf(r.MemHeadroom))
 	if r.ActiveN > 0 {
 		line += fmt.Sprintf("; %d of %d active devices priced from their app's own figures, the rest from the prior", r.ModelledN, r.ActiveN)
 	}

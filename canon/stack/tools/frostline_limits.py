@@ -25,12 +25,9 @@ from frostline_memshare import pressure_lines, slot_status, team_share  # noqa: 
 
 CLI_TIMEOUT_S = 60
 OTHER = "every other limit, and how to raise it: the Limits table in ALPHA-KNOWN-ISSUES.md (the kit's docs folder)"
-DEVICE_SOURCES = {
-    "cpus": "the box's CPUs",
-    "memory": "the box's memory",
-    "FROSTLINE_MAX_DEVICES": "FROSTLINE_MAX_DEVICES",
-}
-DEVICES_RAISE = "an administrator sets FROSTLINE_MAX_DEVICES=2x (two a CPU) or =N on the core's unit (systemctl --user edit frostline-core)"
+DEVICE_SOURCES = {"FROSTLINE_MAX_DEVICES": "FROSTLINE_MAX_DEVICES"}
+# DESIGN-density-6-admission PR 3: without it there is no fixed count; the box admits by its measured load and memory
+DEVICES_RAISE = "an administrator raises or removes FROSTLINE_MAX_DEVICES=N on the core's unit (systemctl --user edit frostline-core)"
 TEAM_FILE = "/etc/frostline/team.json"
 BOX_SLOTS_RAISE = "an administrator: sudo frostline team box --slots N"
 MEMBER_SLOTS_RAISE = "an administrator: sudo frostline team set NAME --slots N"

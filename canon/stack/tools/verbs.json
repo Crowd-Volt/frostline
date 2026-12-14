@@ -55,6 +55,7 @@
      "artifacts",
      "down",
      "_ps",
+     "_admit",
      "version",
      "status",
      "device",
@@ -1273,7 +1274,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": "a team box whose device slots are full: wait in line up to S seconds for one (default 600, at most 1800) instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP",
+     "help": "wait in line up to S seconds (default 600, at most 1800): while the box is at its CPU knee or start pace (an up without --queue waits 600 s there too), and on a team box whose device slots are full, for one, instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP",
      "metavar": "S",
      "const": 600,
      "reach": "none"
@@ -12288,6 +12289,124 @@
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
      {"title": "options", "description": null, "members": [0, 2]}
+    ],
+    "mutex": []
+   }
+  },
+  "_admit": {
+   "exposure": "cli-only",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "exempt",
+    "screen": false,
+    "shared_box": "runtime/admin",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": []
+   },
+   "authz": {"reads": ["open", "resolved"], "diagnostic": true},
+   "kit": [
+    "frostline.py",
+    "frostline_commands/host.py",
+    "frostline_commands/host_reads.py",
+    "frostline_commands/schema.py",
+    "frostline_core.py",
+    "frostline_guard.py",
+    "frostline_human.py",
+    "frostline_parser.py"
+   ],
+   "policy": null,
+   "skill": false,
+   "cli_only": "the core's own step; no caller names it",
+   "not_in_skill": "Internal entry point.",
+   "core_role": "store",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "bundle",
+     "flags": ["--bundle"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "build",
+     "flags": ["--build"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "for_device",
+     "flags": ["--for"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "hold",
+     "flags": ["--hold"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline _admit",
+    "description": null,
+    "epilog": null,
+    "usage": null,
+    "formatter": "HelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4]}
     ],
     "mutex": []
    }

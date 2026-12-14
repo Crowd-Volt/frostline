@@ -12,25 +12,40 @@ import (
 // p95, so the knee can be derived again on other hardware.
 //
 // MEASURED (lab, 8 vCPUs / 31 GiB, 4.38.38 + the /frames bound + D360, fresh devices, half ParityLab and half Bluesky, all
-// looping, ABCCBA, n=2 per arm, 300 s windows, 0 failures in every arm):
+// looping, ABCCBA, n=2 per arm, 300 s windows, 0 failures in every arm), counting device CPU used:
 //
 //	N   steps/h/vCPU  PL p95 ms  Bsky p95 ms  PSI cpu some avg10  box busy
 //	8   ~6,560        ~1,130     ~1,510       47                  0.79
 //	12  ~8,130        ~1,310     ~1,670-1,760 74                  0.94
 //	16  ~8,310        ~1,520     ~1,900-1,940 86                  0.98
 //
-// 8 -> 12 gave +25 % throughput for p95 +11-16 %; 12 -> 16 gave +2 % for another +14-16 %. An active device asked ~0.79 core
-// (0.58 in its unit, ~0.2 of host work), so 12 of them ask ~9.5 cores of 8: 1.2x. PSI cpu full stayed 0 at every N.
+// The knee is set in the model's own unit, cores asked (each active device's predicted demand, PR 2's per-app model), from
+// a second A/B (lab, same box and apps, 4.38.38 + PR 1 + PR 2, N = 8 10 12 14 14 12 10 8, 300 s windows, 0 failures in all
+// 8 arms; medians of the two arms per N; demand and PSI are the doctor readout every 20 s with all N active):
+//
+//	N   steps/h/vCPU  PL p95 ms     Bsky p95 ms   cores asked  PSI cpu some avg10  box busy (1 s)
+//	8   6,170-6,235   1,257-1,264   1,617-1,622   7.52         56-58               0.67-0.92
+//	10  6,752-6,944   1,384-1,409   1,730-1,734   9.0-9.35     71-73               0.80-0.99
+//	12  7,177-7,411   1,493-1,523   1,823-1,855   10.26-10.5   80                  0.31-1.00
+//	14  7,488-7,603   1,619-1,640   1,926-1,973   11.41-11.62  86                  0.97-0.99
+//
+// Throughput never fell (+3.5 % from 12 to 14), so the bend is p95's: ParityLab's crosses 1.25x N=8's (1,576 ms) between 12
+// (1.20x) and 14 (1.29x), at N ~ 13.1 by linear interpolation, where cores asked read ~11.0 (1.37 x 8) and PSI ~83.5.
+// Admission adds the new device's prediction (~0.85 core for these apps) to what the box asks: with 11 up (~9.8, INFERRED
+// between 10 and 12) the 12th fits; with 12 up (~10.4) a 13th does not. PSI cpu full stayed 0 at every N. Busy is not a
+// guard: in 1 s samples it read 0.99 at N=10 and its median 0.97-0.98 from 12 to 14 while throughput still rose.
 const (
-	// KneeDemandPerVCPU is the active demand, in cores per vCPU, at the knee.
-	KneeDemandPerVCPU = 1.2
-	// KneePSISome is box PSI cpu some avg10 (percent) at the knee: over it, admission (PR 3) waits.
-	KneePSISome = 75.0
-	// KneeBusy is the box's busy CPU share at the knee: past it, a device added no work.
-	KneeBusy = 0.94
-	// MemReserveFrac is the share of RAM kept free. MEASURED (lab, 31 GiB): the box stalled ~15 s once MemAvailable fell
-	// through ~7 GiB (0.22) while the shared cache built beside 8 uncached devices, and 3 flows failed.
-	MemReserveFrac = 0.22
+	// KneeDemandPerVCPU is the demand, in cores asked per vCPU, at the knee.
+	KneeDemandPerVCPU = 1.37
+	// KneePSISome is box PSI cpu some avg10 (percent) at the knee: over it, admission waits.
+	KneePSISome = 83.0
+	// MemReserveFloor and MemReserveFrac set the memory kept free: MemReserveFloor plus MemReserveFrac of RAM (MemReserve).
+	// MEASURED (lab, 31 GiB, the shared cache building beside 8 uncached devices, MemAvailable sampled every 2 s): the last
+	// normal sample was at 7.07 GiB; the sampler then stalled 10 s after 5.82 GiB and 15 s after 4.60 GiB, and devices failed
+	// at ~4.2 GiB. 2 GiB + 0.2 x 31 = 8.2 GiB keeps 1.1 GiB above the last normal sample (0.22 x RAM, 6.8 GiB, did not). The
+	// floor keeps a small box's reserve from shrinking with its RAM: 5.2 GiB on 16 GiB (INFERRED until measured on one).
+	MemReserveFloor = 2 * gib
+	MemReserveFrac  = 0.2
 	// ActiveCores is the use, in cores over the sample window, from which a device reads as active. MEASURED: idle 0.02,
 	// active 0.58-0.70.
 	ActiveCores = 0.10
@@ -192,13 +207,12 @@ func Assess(s *Sample) Readout {
 	r.Guards = []Guard{
 		guard("demand cores", r.DemandCores, r.KneeCores, false),
 		guard("psi cpu some avg10", s.Host.CPUSome, KneePSISome, true),
-		guard("busy", s.Host.Busy, KneeBusy, true),
 	}
 	r.UnderKnee = true
 	for _, g := range r.Guards {
 		r.UnderKnee = r.UnderKnee && !g.Over
 	}
-	r.MemReserve = roundMiB(MemReserveFrac * float64(s.Host.MemTotal))
+	r.MemReserve = MemReserve(s.Host.MemTotal)
 	r.MemHeadroom = s.Host.MemAvailable - r.MemReserve - r.BgReserve
 	return r
 }
@@ -241,6 +255,10 @@ func activity(u *UnitSample) Activity {
 	}
 }
 
+// CountsCPU says whether the readout counts this unit's demand now: it reads active (its last measured minute, else this
+// window). A device that started a moment ago may not yet, so admission adds its prediction itself.
+func (u *UnitSample) CountsCPU() bool { return activity(u) == Active }
+
 // demand is what one active device asks: its prediction, else the prior.
 func demand(u *UnitSample) float64 {
 	if u.Predicted != nil {
@@ -263,6 +281,11 @@ func guard(name string, value, limit float64, strict bool) Guard {
 		over = value >= limit
 	}
 	return Guard{Name: name, Value: round2(value), Limit: limit, Over: over}
+}
+
+// MemReserve is the memory a box of memTotal bytes keeps free: MemReserveFloor plus MemReserveFrac of it.
+func MemReserve(memTotal int64) int64 {
+	return roundMiB(MemReserveFloor + MemReserveFrac*float64(memTotal))
 }
 
 func round2(x float64) float64 { return math.Round(x*100) / 100 }
