@@ -242,7 +242,7 @@ func TestVersion2TapsAreLoggedDedupedAndTombstoned(t *testing.T) {
 	tap := func(id int, rid, ep string, g float64) map[string]any {
 		return callV2(t, f, id, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0, "rid": rid, "epoch": ep, "generation": g})
 	}
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
 	if r := tap(3, "intent-1", epoch, gen); r["result"] == nil {
 		t.Fatal(r)
 	}
@@ -296,7 +296,7 @@ func TestAPlanThatMayHaveBeenWrittenIsSeenWithoutReceipt(t *testing.T) {
 	f.start(t)
 	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
 	// the plan is written, but the injector's answer is not an outcome: the tap fails after the plan may have run
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": 7})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": 7})
 	tap := callV2(t, f, 2, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0, "rid": "i", "epoch": r["epoch"], "generation": r["generation"]})
 	if e, ok := tap["error"].(map[string]any); !ok || e["code"] != "outcome-unknown" {
 		t.Fatal(tap) // published, then no usable answer: the caller cannot know what was sent
@@ -312,7 +312,7 @@ func TestAVersion2TapIsPublishedOnceEvenOnAnAbort(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
 	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "abort"})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "abort"})
 	tap := callV2(t, f, 2, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0, "rid": "once", "epoch": r["epoch"], "generation": r["generation"]})
 	e, ok := tap["error"].(map[string]any)
 	if !ok || e["code"] != "outcome-unknown" || e["data"].(map[string]any)["guest_status"] != "abort" {

@@ -328,7 +328,7 @@ func TestAPanicUnderAMailboxLockReleasesIt(t *testing.T) {
 	if r := call(t, c, 1, "tap", map[string]any{"x": 1, "y": 1, "hold_ms": 0}); r["error"] == nil {
 		t.Fatal(r)
 	}
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
 	start := time.Now()
 	if r := call(t, c, 2, "tap", map[string]any{"x": 1, "y": 1, "hold_ms": 0}); r["result"] == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("the lock stayed held: %v after %v", r, time.Since(start))

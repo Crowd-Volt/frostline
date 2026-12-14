@@ -37,7 +37,7 @@ func TestAPlanIsPublishedOnceAndItsStepsReachTheMailbox(t *testing.T) {
 	for range 500 {
 		steps = append(steps, step(2, 10, 20, 8)...)
 	}
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
 	got := callPlan(t, f, 2, planParams("swipe-1", r["epoch"], r["generation"], 5000, steps))
 	if res, ok := got["result"].(map[string]any); !ok || res["injector"] != "done" || res["plan"] != 1.0 {
 		t.Fatal(got)

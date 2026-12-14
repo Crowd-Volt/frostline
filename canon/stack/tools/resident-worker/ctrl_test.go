@@ -197,24 +197,39 @@ func rawCallWithin(t *testing.T, c net.Conn, b []byte, within time.Duration) map
 	return out
 }
 
-// answer plays the guest: it waits for request and writes response with body.
+// answer plays the guest: until the test ends it waits for request, then writes response with body. Its goroutine never
+// touches t (a t.Errorf after the test returned panics the whole binary): the test's cleanup stops it, waits for it, and
+// reports from the test's own goroutine a request the server never published, unless the test already failed.
 func answer(t *testing.T, dir, request, response string, body any) {
 	t.Helper()
-	end := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, request)); err == nil {
-			break
-		}
-		if time.Now().After(end) {
-			t.Errorf("the server did not publish %s", request)
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
 	}
-	b, _ := json.Marshal(body)
-	tmp := filepath.Join(dir, response+".tmp")
-	_ = os.WriteFile(tmp, b, 0o600)
-	_ = os.Rename(tmp, filepath.Join(dir, response))
+	stop, answered := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		for {
+			if _, err := os.Stat(filepath.Join(dir, request)); err == nil {
+				tmp := filepath.Join(dir, response+".tmp")
+				_ = os.WriteFile(tmp, b, 0o600)
+				_ = os.Rename(tmp, filepath.Join(dir, response))
+				answered <- true
+				return
+			}
+			select {
+			case <-stop:
+				answered <- false
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		if !<-answered && !t.Failed() {
+			t.Errorf("the server did not publish %s", request)
+		}
+	})
 }
 
 func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
@@ -224,7 +239,7 @@ func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
 	if r := call(t, c, 1, "ping", map[string]any{}); r["result"].(map[string]any)["session"] != f.key {
 		t.Fatalf("%v", r)
 	}
-	go answer(t, f.frames, "frostline-text-cmd-1.txt", "frostline-text-result-1.json", map[string]any{"status": "ok", "nodes": []any{}})
+	answer(t, f.frames, "frostline-text-cmd-1.txt", "frostline-text-result-1.json", map[string]any{"status": "ok", "nodes": []any{}})
 	r := call(t, c, 2, "tree", map[string]any{"all_nodes": true, "hit": true})
 	if res, ok := r["result"].(map[string]any); !ok || res["status"] != "ok" {
 		t.Fatalf("%v", r)
@@ -233,7 +248,7 @@ func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
 	if string(b) != "tree\nall hit" {
 		t.Fatalf("command %q", b)
 	}
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})
 	r = call(t, c, 3, "tap", map[string]any{"x": 10, "y": 20.5, "hold_ms": 80})
 	res, ok := r["result"].(map[string]any)
 	if !ok || res["plan"] != 1.0 || res["injector"] != "done" {
@@ -317,7 +332,7 @@ func TestTheSessionAndGenerationAreCheckedEveryCall(t *testing.T) {
 	}
 	// it has: the new directory is pinned and served
 	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames, "generation": 2})
-	go answer(t, f.frames, "frostline-text-cmd-1.txt", "frostline-text-result-1.json", map[string]any{"status": "ok"})
+	answer(t, f.frames, "frostline-text-cmd-1.txt", "frostline-text-result-1.json", map[string]any{"status": "ok"})
 	if r := call(t, c, 4, "tree", map[string]any{"all_nodes": false, "hit": false}); r["result"] == nil {
 		t.Fatalf("%v", r)
 	}
@@ -348,13 +363,13 @@ func TestGuestRepliesAreCheckedAndBounded(t *testing.T) {
 	}
 	// occupied names are skipped (2 has a .taken); a guest-shaped observer result (nodes not objects) is refused
 	_ = os.WriteFile(filepath.Join(f.frames, "frostline-text-cmd-2.taken"), nil, 0o600)
-	go answer(t, f.frames, "frostline-text-cmd-3.txt", "frostline-text-result-3.json", map[string]any{"status": "ok", "nodes": []any{1, 2}})
+	answer(t, f.frames, "frostline-text-cmd-3.txt", "frostline-text-result-3.json", map[string]any{"status": "ok", "nodes": []any{1, 2}})
 	r = call(t, c, 2, "tree", map[string]any{"all_nodes": false, "hit": false})
 	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "internal" {
 		t.Fatalf("%v", r)
 	}
 	// an injector result without a usable status is not an outcome
-	go answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": 7})
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": 7})
 	r = call(t, c, 3, "tap", map[string]any{"x": 1, "y": 1, "hold_ms": 0})
 	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "device-failed" {
 		t.Fatalf("%v", r)
