@@ -1,6 +1,7 @@
 """`relaunch --app`'s step 8 compares a new build's needs (services, WebKit bridge, view services) with what the session STARTED
-with, since the device host keeps those for the whole session. A session that started with a WebKit app, switched to a plain
-app, may switch back: the check reads the start (up_decisions, kept from the first switch), not the app running now."""
+with, since the device host keeps those for the whole session. A session that started with a WebKit build of its app, relaunched
+with a plain build of the same app, may go back: the check reads the start (up_decisions, kept from the first relaunch), not the
+build running now. Every build here has the session's bundle id (`relaunch --app` takes only builds of the session's own app)."""
 
 import ast
 import json
@@ -8,11 +9,13 @@ import os
 import shutil
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent
+BID = "b.app"  # every build below is a build of the session's one app
 
 
 class Fail(Exception):
@@ -49,7 +52,8 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             n
             for n in tree.body
             if isinstance(n, ast.FunctionDef)
-            and n.name in ("_relaunch_stage_locked", "_relaunch_after")
+            and n.name
+            in ("_relaunch_stage_locked", "_relaunch_after", "_relaunch_same_app")
         ]
         self.ns: dict[str, Any] = {
             "os": os,
@@ -60,6 +64,9 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "CANON": self.d,
             "_device_host": lambda s: True,
             "_resolve_caller_app": lambda a, app: app,
+            "H": SimpleNamespace(
+                read_app_plist=lambda app: {"CFBundleIdentifier": BID}
+            ),
             "unreadable_why": lambda app: None,
             "_launch_module": lambda: FakeLaunch,
             "_metal_mismatch": lambda *a: False,
@@ -95,7 +102,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         rc = {
             "app": str(app),
             "app_name": Path(app).name,
-            "bundle_id": "b." + Path(app).stem,
+            "bundle_id": BID,
             "executable": Path(app).stem,
             "embedded_js_bundle": None,
         }
@@ -110,10 +117,13 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         staged = self.ns["_relaunch_stage_locked"](dict(self.session), a)
         self.ns["_relaunch_after"](dict(self.session), staged)
 
-    def test_a_webkit_session_may_switch_to_a_plain_app_and_back(self) -> None:
+    def test_a_webkit_build_may_give_way_to_a_plain_build_and_back(self) -> None:
         web, plain = self.app("WebHost"), self.app("Plain")
         slot, *_ = self.stage(web)  # as `up` staged the app it started with
-        self.session = {"variant": "device", "app": {"dir": str(slot)}}
+        self.session = {
+            "variant": "device",
+            "app": {"dir": str(slot), "bundle_id": BID},
+        }
         self.relaunch(plain)  # a need that went away is fine
         self.assertEqual(self.session["app"]["dir"], str(self.store / "slot-Plain"))
         self.relaunch(web)  # back to the start app: the bridge has run all along
@@ -123,7 +133,10 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
     def test_a_plain_session_still_refuses_a_webkit_app(self) -> None:
         plain, web = self.app("Plain"), self.app("WebHost")
         slot, *_ = self.stage(plain)
-        self.session = {"variant": "device", "app": {"dir": str(slot)}}
+        self.session = {
+            "variant": "device",
+            "app": {"dir": str(slot), "bundle_id": BID},
+        }
         with self.assertRaises(Fail) as refused:
             self.relaunch(web)
         self.assertIn("did not start with (webkit: WebKit)", str(refused.exception))

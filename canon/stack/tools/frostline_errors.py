@@ -433,7 +433,7 @@ ERROR_CLASSES = frozenset((
     'usage', 'timeout', 'permission', 'scope', 'busy', 'full', 'not-found', 'unsupported', 'no-first-frame', 'no-session', 'verify', 'gone', 'stage', 'publication',
     'expectation', 'occluded', 'launch-failed', 'ownership', 'no-effect', 'invalid-result', 'filtered', 'test-failed', 'cleanup', 'no-json',
     'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'selection-changed', 'not-drawn',
-    'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
+    'metal-mismatch', 'app-differs', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
     'internal', 'audit', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
     'not-hittable', 'device-failed', 'evidence-unavailable', 'tool-failed', 'script-error', 'cpu-limit', 'image-budget', 'scheme-not-registered',
     'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',

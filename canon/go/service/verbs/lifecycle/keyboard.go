@@ -122,9 +122,9 @@ func notAvailable(id string, available []string) string {
 		strings.Join(available, ", ") + ". " + otherApp
 }
 
-// otherApp is how a keyboard of another app gets on the device: the device registers the keyboards of each app it runs.
-const otherApp = "For another app's keyboard, in a session started with up --dev: frostline relaunch --app THAT_APP, " +
-	"device keyboard add ID, then relaunch --app back to the app under test"
+// otherApp says why a keyboard of another app is not on the device: the device registers the keyboards of the app it runs, and
+// relaunch --app takes only new builds of the session's own app.
+const otherApp = "A keyboard of another app is not on this device: relaunch --app takes only new builds of this session's app"
 
 // deviceTool runs one of the device's own tools (argv[0] and its words) in the launch tree of the up device whose prefix is tree,
 // as `device spawn` does, and answers what it printed and its exit status.

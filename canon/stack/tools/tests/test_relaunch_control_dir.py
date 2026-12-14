@@ -58,7 +58,7 @@ class RelaunchControlDir(unittest.TestCase):
         )
         args = RelaunchArgs(app="registered-demo")
         slot = self.r / "slot"
-        receipt = {"app_name": app.name}
+        receipt = {"app_name": app.name, "bundle_id": "example.app"}
         with (
             mock.patch.object(F.H, "app_install_lock") as lock,
             mock.patch.object(F, "_device_host", return_value=True),
@@ -77,7 +77,9 @@ class RelaunchControlDir(unittest.TestCase):
                 return str(app)
 
             resolve.side_effect = find_app
-            result = F._relaunch_stage({}, args)
+            result = F._relaunch_stage(
+                {"app": {"bundle_id": "example.app"}}, args
+            )  # a build of its own app
         lock.assert_called_once_with(F.CFG, shared=True)
         stage.assert_called_once_with(str(app))
         assert result is not None

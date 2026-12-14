@@ -141,8 +141,8 @@ func TestKeyboardAddRefusesAnIDThatIsNotAnInstalledKeyboard(t *testing.T) {
 		want    string
 		plugins []string
 	}{
-		{"Its keyboards (of the apps this session ran): dev.frostline.typelab.keyboard. For another app's keyboard", []string{typelabKeyboard}},
-		{"have no keyboard extension. For another app's keyboard, in a session started with up --dev: frostline relaunch --app THAT_APP", nil},
+		{"Its keyboards (of the apps this session ran): dev.frostline.typelab.keyboard. A keyboard of another app", []string{typelabKeyboard}},
+		{"have no keyboard extension. A keyboard of another app is not on this device: relaunch --app takes only new builds", nil},
 	} {
 		dev := &keyboardDevice{plugins: tc.plugins}
 		s := keyboardStage(t, dev)

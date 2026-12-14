@@ -234,7 +234,7 @@ KEY_ALIASES = {'arrowleft': 'left', 'arrowright': 'right', 'arrowup': 'up', 'arr
                'super': 'cmd', 'lctrl': 'ctrl', 'lshift': 'shift', 'lalt': 'alt', 'lcmd': 'cmd', 'ret': 'return'}
 EXIT = {'ok': 0, 'error': 1, 'session': 3, 'stale-session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
         'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'flow-header-missing': 2, 'flow-invalid': 2, 'unsupported': 12, 'no-first-frame': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
-        'metal-mismatch': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
+        'metal-mismatch': 1, 'app-differs': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated
         'still': 17,   # lab 5 r6: a recording in which the screen never changed (canon4.37.5: 15 not-navigated, 16 expectation)
         'no-effect': 18,   # lab 5 r6: --strict on an input verb whose action changed nothing (16 expectation, 17 still recording)
@@ -308,6 +308,7 @@ NEXT_BY_KIND = {
     'tool-failed': 'frostline doctor   (a host tool failed or is missing)',
     'internal': 'frostline report --out /tmp   (a bundle to attach)',
     'stale-ref': 'frostline look --only buttons   (or use the fresh @eN~sG refs returned in rows)',
+    'app-differs': 'frostline down, then frostline up APP   (relaunch --app takes a new build of the same app)',
 }
 
 
@@ -10329,6 +10330,19 @@ def _relaunch_stage(s, a) -> dict[str, Any] | None:
         return _relaunch_stage_locked(s, a) if a.app else None
 
 
+def _relaunch_same_app(s, bundle_id, app) -> None:
+    """`relaunch --app` takes a new build of the session's own app: the device keeps the app's saved data, home and caches,
+    which belong to that bundle id. A build of another app, one whose id cannot be read, or any build in a session that
+    recorded no app id is refused with app-differs; that app starts with its own `frostline up` (its path shell-quoted)."""
+    cur = (s.get('app') or {}).get('bundle_id')
+    if not cur or bundle_id != cur:
+        said = ('this session runs %s and relaunch --app takes a new build of that same app' % cur if cur else
+                'this session recorded no app id, so relaunch --app has no app to take a new build of')
+        raise Fail('app-differs', '%s; %s (bundle id %s) starts with its own up' % (said, shlex.quote(str(app)), bundle_id or 'unreadable'),
+                   bundle_id=bundle_id, session_bundle_id=cur, needs='down + up',
+                   next='frostline down; frostline up %s' % shlex.quote(str(app)))
+
+
 def _relaunch_stage_locked(s, a):
     """lab 4 L4-0140 (contract §4c steps 1, 3, 5, 8): `relaunch --app PATH` restages PATH into the device's live slot (hard links
     for unchanged entries) and hands the runner its receipt; refused, never silently ignored, when the session cannot run it."""
@@ -10344,6 +10358,7 @@ def _relaunch_stage_locked(s, a):
         if why:
             raise Fail('usage', why)
         raise Fail('usage', '--app must be a .app directory (with Info.plist)')
+    _relaunch_same_app(s, (H.read_app_plist(Path(app)) or {}).get('CFBundleIdentifier'), app)
     # step 8: what launch.py decided once per `up` from the bundle. A need the running build did not have (a File Provider
     # extension: the services; a WebKit or view-service link: the bridge) means a full `down` + `up`; a need that went away does not.
     cur = s.get('app') or {}
@@ -10384,6 +10399,7 @@ def _relaunch_stage_locked(s, a):
                    'device started without it; the switch would leave the app with its own no-Metal alert',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
     slot, digest, rc, stats = _stage_live(app)
+    _relaunch_same_app(s, rc.get('bundle_id'), app)   # the staged build's own id, read once more before the tree is shown it
     show_to_tree(s, [('apps', slot.name)] if slot.parent == APPS else [])
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats,
