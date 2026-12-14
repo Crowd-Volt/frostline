@@ -806,6 +806,18 @@ func TestKeysStillLandingAreWaitedForNotRetyped(t *testing.T) {
 	holds(t, g, "x0123456789", 0)
 }
 
+// #2960 (lab 7, 4.38.39, ten CPU hogs on eight CPUs): the first read after typing already held the start of the text (10 of 20
+// characters), and the starved app then stopped for longer than a native field's still window. The check judged it at 1.8 s
+// and retyped while the other keys were still landing, so the field could not be cleared. Keys of this call that are still
+// arriving show on the first read as well as between two reads.
+func TestKeysThatStopRightAfterTheFirstReadAreWaitedFor(t *testing.T) {
+	f := field("x")
+	f.drip, f.pauseAt = true, 1
+	got := typeBox(t, f).run("one", "type", "0123456789", "--via", "hid")
+	has(t, got, `"injector":"done","ok":true,"check":"ok"`)
+	holds(t, f, "x0123456789", 0)
+}
+
 func TestLostKeysAreRetypedAndOnlyTheyAreDeleted(t *testing.T) {
 	for _, c := range []struct{ earlier, want string }{{"old ", "old appear"}, {"", "appear"}} {
 		f := field(c.earlier)

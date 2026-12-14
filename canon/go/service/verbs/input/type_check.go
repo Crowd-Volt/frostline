@@ -235,7 +235,11 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 				value, _ := after.Get(verdict.Field)
 				limit = settleDeadline(verdict.Field, value, length)
 				if !haveLast || value.Text != last.Text {
-					if haveLast && landing(before, verdict.Field, last, value, text) {
+					prev := last
+					if !haveLast { // the first read: against what the field held before typing (#2960: a starved app showed half
+						prev, _ = before.Get(verdict.Field) // the text at once, then nothing for longer than checkStill)
+					}
+					if landing(before, verdict.Field, prev, value, text) {
 						landed = true
 					}
 					last, haveLast, since = value, true, t.now()
