@@ -99,6 +99,8 @@ var (
 	rxAbortReason = py(`darling:\s+abort-reason\s+kind=(\S+)(?:\s+pid=(\d{1,18}))?\s+ns=(\d{1,18})\s+code=(\S+)\s+flags=(\S+)\s+reason=(.*)$`)
 	rxFlAbort     = py(`frostline-abort\s+pid=(\d{1,18})\s+caller=(\S+)(?:\s+frames=(\S+))?`)
 	rxServerDied  = py(`^frostline-server-died pid=(\d{1,18}) status=(-?\d{1,18}) signal=(\S+) generation=\d{1,18} t=[0-9.]+s teardown=(True|False)$`)
+	// D367 (#3039): the runner's copy, made at the server's death, of darlingserver's own d187-fatal-signal line, or line=none
+	rxServerFatal = py(`^frostline-server-fatal pid=(\d{1,18}) (?:sig=(\d{1,3}) code=(-?\d{1,10}) addr=0x([0-9a-f]{1,16}) sender_pid=(\d{1,10}) tid=(\d{1,10}) thread=(main|worker|unknown)|line=none)$`)
 	rxDaemonSpawn = py(`^linux-display\s+daemon-spawn\s+tag=(\S+)\s+pid=(\d{1,18})`)
 	rxDaemonReap  = py(`^linux-display\s+daemon-reaped\s+idx=(\d{1,18})\s+(?:tag=(\S+)\s+)?waited=(-?\d{1,18})\s+status=([0-9a-fA-F]{1,16})`)
 	rxLdFatal     = py(`linux-display\s+fatal\s+(\S+?)(?:=(-?\d{1,18}))?\s*$`)

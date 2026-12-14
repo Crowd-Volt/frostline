@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 14:39:26 +0000
+Subject: [PATCH] fix(darlingserver): a fatal signal on a worker thread is
+ logged and names its thread (D367)
+
+What: every darlingserver work-queue worker (the threads that run the microthreads) takes its own alternate signal stack, with
+a guard page below it, the first time Server::_worker runs work on it, and releases it when the thread ends. The fatal-signal
+line (D187/D202) now ends with the thread that took the signal, tid=<Linux tid> thread=main|worker, and gives sender_pid
+only for a signal a process sent (si_code <= 0; for a fault si_pid overlays si_addr). The --unprivileged-prefix branch of
+main, the one Frostline starts every device's server with, installs the handler too (DARLINGSERVER_NO_FATAL_LOG still
+turns it off). SIGTERM, the runner's normal stop, leaves the handler's set: it ends the server by its default action and
+writes no "fatal" line.
+
+Why: sigaltstack is per thread, and D187 gave one only to the main thread. A worker whose stack ran out could not run the
+handler: the kernel ended darlingserver with no line, so a death on a worker left no signal code, fault address or thread
+(#3039: three darlingservers died SIGSEGV on relaunch with nothing past the wait status). The thread in the line tells a
+death on a worker from one on the epoll loop. And the --unprivileged-prefix branch returned before D187's installer ran,
+so the servers Frostline runs had no fatal-signal handler on any thread (lab 7, sealed 4.38.38: SigCgt has only signal
+33, and a SIGSEGV left no line).
+
+Evidence: host probe run_dserver_fatal_altstack_test.sh (the tree's fatal-signal code cut out of darlingserver.cpp): on a
+tree without this change a worker's stack overflow ends the process by SIGSEGV with no line; with it the line names the
+worker. A SIGSEGV sent to one worker names that worker, its sender and si_code SI_TKILL; 200 short-lived workers leave
+no alternate stack behind; a worker's alternate stack has a no-access guard page below it; SIGTERM ends the process with
+no line.
+Origin: ours (#3039).
+---
+ .../darlingserver/src/darlingserver.cpp       | 62 ++++++++++++++++++-
+ src/external/darlingserver/src/server.cpp     |  3 +
+ 2 files changed, 63 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/src/darlingserver.cpp b/src/external/darlingserver/src/darlingserver.cpp
+index a4f2ad3..3739314 100644
+--- a/src/external/darlingserver/src/darlingserver.cpp
++++ b/src/external/darlingserver/src/darlingserver.cpp
+@@ -516,6 +516,8 @@ static size_t dserver_fmt_u(char* p, unsigned long long v, int base) {
+ 	return n;
+ }
+ static size_t dserver_fmt_s(char* p, const char* s) { size_t n = 0; while (s[n]) { p[n] = s[n]; n++; } return n; }
++/* D367 (#3039): the line also names the thread that took the signal (its Linux tid, and whether it is the main thread or a
++ * work-queue worker, which also runs the microthreads), so a death on a worker is told apart from one on the epoll loop. */
+ static void dserver_fatal_signal(int sig, siginfo_t* info, void* ctx) {
+ 	(void)ctx;
+ 	char buf[192]; size_t n = 0;
+@@ -528,7 +530,12 @@ static void dserver_fatal_signal(int sig, siginfo_t* info, void* ctx) {
+ 	n += dserver_fmt_s(buf + n, " addr=0x");
+ 	n += dserver_fmt_u(buf + n, (unsigned long long)(uintptr_t)(info ? info->si_addr : NULL), 16);
+ 	n += dserver_fmt_s(buf + n, " sender_pid=");
+-	n += dserver_fmt_u(buf + n, (unsigned)(info ? info->si_pid : 0), 10);
++	// D367: si_pid is the sender only for a signal a process sent (si_code <= 0); for a fault it overlays si_addr
++	n += dserver_fmt_u(buf + n, (unsigned)(info && info->si_code <= 0 ? info->si_pid : 0), 10);
++	long tid = syscall(SYS_gettid);
++	n += dserver_fmt_s(buf + n, " tid=");
++	n += dserver_fmt_u(buf + n, (unsigned long long)(tid > 0 ? tid : 0), 10);
++	n += dserver_fmt_s(buf + n, tid == (long)getpid() ? " thread=main" : " thread=worker");
+ 	buf[n++] = '\n';
+ 	ssize_t w = write(2, buf, n); (void)w;
+ 	if (dserver_fatal_backtrace) {
+@@ -539,7 +546,9 @@ static void dserver_fatal_signal(int sig, siginfo_t* info, void* ctx) {
+ 	signal(sig, SIG_DFL);
+ 	raise(sig);
+ }
++static int dserver_fatal_log_installed = 0;
+ static void dserver_install_fatal_signal_log(void) {
++	dserver_fatal_log_installed = 1;   // set before the server (and so any worker thread) exists
+ 	static char altstack[64 * 1024];
+ 	stack_t ss = {};
+ 	ss.ss_sp = altstack;
+@@ -555,11 +564,56 @@ static void dserver_install_fatal_signal_log(void) {
+ 	sa.sa_sigaction = dserver_fatal_signal;
+ 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+ 	sigemptyset(&sa.sa_mask);
+-	for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGTERM, SIGHUP, SIGINT, SIGQUIT }) {
++	// D367 (SEC-3056 F5): not SIGTERM, the runner's normal stop: it keeps its default action and writes no "fatal" line
++	for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGHUP, SIGINT, SIGQUIT }) {
+ 		sigaction(sig, &sa, NULL);
+ 	}
+ }
+ 
++/* D367 (#3039): sigaltstack is per thread, and only the main thread had one (above). A fatal signal that a work-queue
++ * worker (which also runs the microthreads) took because its stack was exhausted could not run the handler at all: the
++ * kernel ended darlingserver with no line. Server::_worker calls this before each work item: the first call on a thread
++ * gives it its own alternate stack, with a guard page below it; the stack is released when that worker thread ends
++ * (a temporary worker ends after 15 s without work). */
++namespace {
++	struct DserverWorkerAltStack {
++		void* map = MAP_FAILED;
++		size_t len = 0;
++		DserverWorkerAltStack() {
++			long page = sysconf(_SC_PAGESIZE);
++			size_t guard = page > 0 ? (size_t)page : 4096, size = 64 * 1024;
++			len = guard + size;
++			map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
++			if (map == MAP_FAILED) {
++				return;
++			}
++			stack_t ss = {};
++			ss.ss_sp = (char*)map + guard;
++			ss.ss_size = size;
++			if (mprotect(map, guard, PROT_NONE) != 0 || sigaltstack(&ss, NULL) != 0) {
++				munmap(map, len);
++				map = MAP_FAILED;
++			}
++		}
++		~DserverWorkerAltStack() {
++			if (map == MAP_FAILED) {
++				return;
++			}
++			stack_t ss = {};
++			ss.ss_flags = SS_DISABLE;
++			sigaltstack(&ss, NULL);
++			munmap(map, len);
++		}
++	};
++}
++void dserver_worker_fatal_altstack(void) {
++	if (!dserver_fatal_log_installed) {
++		return;
++	}
++	static thread_local DserverWorkerAltStack altstack;
++	(void)altstack;
++}
++
+ int main(int argc, char** argv) {
+ 	const char* prefix = NULL;
+ 	uid_t originalUID = -1;
+@@ -588,6 +642,10 @@ int main(int argc, char** argv) {
+ 			fprintf(stderr, "darlingserver: --unprivileged-prefix refuses root credentials\n");
+ 			exit(1);
+ 		}
++		// D367 (#3039): this is how Frostline starts every device's server, so D187's fatal-signal line belongs here too
++		if (!getenv("DARLINGSERVER_NO_FATAL_LOG")) {
++			dserver_install_fatal_signal_log();
++		}
+ 		auto server = new DarlingServer::Server(argv[2]);
+ 		server->start();
+ 		std::cerr << "Server exited main loop!" << std::endl;
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index c56d9df..9762c62 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -1159,7 +1159,10 @@ std::string DarlingServer::Server::prefix() const {
+ 	return _prefix;
+ };
+ 
++void dserver_worker_fatal_altstack(void);   // D367 (#3039): darlingserver.cpp
++
+ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
++	dserver_worker_fatal_altstack();   // D367: this worker's own alternate stack for the fatal-signal handler
+ 	thread->doWork();
+ };
+ 
+-- 
+2.43.0
+

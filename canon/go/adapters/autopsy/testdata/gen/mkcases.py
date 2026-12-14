@@ -235,6 +235,20 @@ ctlcase("controller-limit-hits", lines(
 ctlcase("controller-cgroup-oom", cgroup={"memory.events": "low 0\nhigh 0\nmax 3\noom 2\noom_kill 2\n", "pids.events": "max 0\n"})
 ctlcase("controller-cgroup-pids", cgroup={"memory.events": "oom_kill 0\n", "pids.events": "max 5\n"})
 ctlcase("controller-cgroup-garbage", cgroup={"memory.events": "oom_kill x\noom_kill -3\n", "pids.events": 7})
+# D367 (#3039): the runner's copy of darlingserver's own fatal-signal line, made at its death, names the thread, fault address or sender
+ctlcase("controller-server-fatal-worker", app_stderr="frostline-server-died pid=7 status=-11 signal=SIGSEGV generation=2 t=46.9s teardown=False\n"
+        "frostline-server-fatal pid=7 sig=11 code=1 addr=0x838 sender_pid=0 tid=812 thread=worker\n")
+ctlcase("controller-server-fatal-sent", app_stderr="frostline-server-died pid=7 status=-11 signal=SIGSEGV generation=2 t=46.9s teardown=False\n"
+        "frostline-server-fatal pid=7 sig=11 code=-6 addr=0x3e9 sender_pid=4242 tid=812 thread=worker\n")
+ctlcase("controller-server-fatal-none", app_stderr="frostline-server-died pid=7 status=-6 signal=SIGABRT generation=1 t=3.0s teardown=False\n"
+        "frostline-server-fatal pid=7 line=none\n")
+# SEC-3056 F2: a queued signal's sender pid is the sender's own choice; F4: a line for another signal is not this death's
+ctlcase("controller-server-fatal-queued", app_stderr="frostline-server-died pid=7 status=-11 signal=SIGSEGV generation=2 t=46.9s teardown=False\n"
+        "frostline-server-fatal pid=7 sig=11 code=-1 addr=0x3e9 sender_pid=4242 tid=812 thread=worker\n")
+ctlcase("controller-server-fatal-other-sig", app_stderr="frostline-server-died pid=7 status=-6 signal=SIGABRT generation=2 t=46.9s teardown=False\n"
+        "frostline-server-fatal pid=7 sig=11 code=1 addr=0x838 sender_pid=0 tid=812 thread=worker\n")
+ctlcase("controller-server-fatal-other-pid", app_stderr="frostline-server-died pid=7 status=-11 signal=SIGSEGV generation=1 t=3.0s teardown=False\n"
+        "frostline-server-fatal pid=8 sig=11 code=1 addr=0x838 sender_pid=0 tid=812 thread=worker\n")
 ctlcase("controller-bad-name", ctl_files={}, files={"run/launch.stdout": json.dumps({"controller": "@STATE@/controller-runs/other", "installed": True}) + "\n"})
 
 case("exit-trace-codes", {"stderr.log": lines(

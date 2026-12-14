@@ -93,10 +93,17 @@ func deliberate() map[string]string {
 	// SEC-2595-delta D3: with no record, a failed stage line is named in the summary and the hints as the app-writable log's claim, and a
 	// SIGKILL is no sign of an app fault
 	const stage = "a bootstrap-stage image line never decides the verdict, and with no host record it is shown as the log's claim; Python's engine took DisplayHost's end from it"
+	// D367 (#3039): the runner's frostline-server-fatal line (darlingserver's own fatal-signal line, copied at its death) adds the signal
+	// code, fault address and thread to a darlingserver death; Python had no such line
+	const fatal = "a darlingserver death carries the code, fault address or sender and thread of the runner's frostline-server-fatal line"
 	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason,
 		"missing-and-partial-artifacts-graceful-01": nul, "lines-crlf-and-binary": nul}
 	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
 		out[c] = long
+	}
+	for _, c := range []string{"controller-server-fatal-worker", "controller-server-fatal-sent", "controller-server-fatal-none",
+		"controller-server-fatal-other-pid", "controller-server-fatal-queued", "controller-server-fatal-other-sig"} {
+		out[c] = fatal
 	}
 	// density-5 (REPRO cv-openlink-exit: autopsy said ok on a scan that was cut, and the app had aborted in the part it did not read):
 	// scan_cut says where the scan stopped reading and why, and a run whose scan was cut is unknown, never ok

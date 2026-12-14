@@ -215,6 +215,34 @@ func symbolizeAbort(ab *abortEvent, syms *symbolTable, s scrubber) []value {
 
 func hexAddr(n uint64) string { return "0x" + strconv.FormatUint(n, 16) }
 
+// fatalDetail is what the runner's frostline-server-fatal line adds to a darlingserver death (D367, #3039): the words after "died
+// (SIGSEGV)", and the fault address and thread for the verdict; empty without such a line. The words say the line is the server's
+// log's, and name a sender only where the kernel
+// filled it in (F2: SI_USER 0, SI_TKILL -6; a queued signal's si_pid is the sender's choice)
+func (d *serverDeath) fatalDetail() (detail string, faultAddr, thread value) {
+	f := d.fatal
+	switch {
+	case f == nil:
+		return "", nil, nil
+	case !f.wrote:
+		return "; it wrote no fatal-signal line", nil, nil
+	}
+	thread = NewObj("tid", f.tid, "name", f.thread, "index", nil)
+	detail = fmt.Sprintf("; its log names its %s thread (tid %d)", f.thread, f.tid)
+	switch {
+	case f.code > 0:
+		faultAddr = hexAddr(f.addr)
+		detail += ", fault address " + hexAddr(f.addr)
+	case f.code == 0 || f.code == -6:
+		if f.senderPID > 0 {
+			detail += fmt.Sprintf(", sent by pid %d", f.senderPID)
+		}
+	default:
+		detail += ", sent by a queued signal (sender not verified)"
+	}
+	return detail, faultAddr, thread
+}
+
 // buildVerdict is _build_verdict_and_hints: the death, in the order of what is most certain, then the layer to look at.
 func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 	ev := in.ev
@@ -393,8 +421,16 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			signal = NewObj("number", number, "name", d.signal, "code", nil)
 		}
 		v.cite(d.file, d.line, fmt.Sprintf("darlingserver died (%s)", how))
-		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("darlingserver died (%s) during the run.", how),
-			"signal", signal, "exit_code", d.exitState, "faulting_process", processObj("darlingserver", d.pid, "darlingserver"))
+		// D367 (#3039): darlingserver's own fatal-signal line, as the runner copied it at the death: where, on which thread, who sent it
+		detail, faultAddr, thread := d.fatalDetail()
+		if f := d.fatal; f != nil && f.wrote {
+			if o, ok := signal.(*Obj); ok {
+				o.Set("code", f.code)
+			}
+		}
+		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("darlingserver died (%s) during the run%s.", how, detail),
+			"signal", signal, "exit_code", d.exitState, "fault_address", faultAddr, "faulting_process", processObj("darlingserver", d.pid, "darlingserver"),
+			"faulting_thread", thread)
 
 	case len(ev.loops) > 0:
 		l := ev.loops[0]

@@ -1,0 +1,17 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "controller_state": "@STATE@"
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "controller-server-fatal-other-pid",
+ "run": "run-001",
+ "subst": [
+  "run-001/run/launch.stdout"
+ ],
+ "symlinks": [],
+ "via": "analyze"
+}

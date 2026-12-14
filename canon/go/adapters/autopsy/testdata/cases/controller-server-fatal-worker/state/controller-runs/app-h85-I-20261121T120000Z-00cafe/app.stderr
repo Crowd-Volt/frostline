@@ -1,0 +1,2 @@
+frostline-server-died pid=7 status=-11 signal=SIGSEGV generation=2 t=46.9s teardown=False
+frostline-server-fatal pid=7 sig=11 code=1 addr=0x838 sender_pid=0 tid=812 thread=worker

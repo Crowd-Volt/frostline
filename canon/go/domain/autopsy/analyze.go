@@ -726,7 +726,10 @@ func (e *evidence) daemonLoops() {
 		if d.hasSignal && d.signal != "" {
 			how = d.signal
 		}
-		e.addAnomaly("daemon_crash_loop", d.file, d.line, fmt.Sprintf("darlingserver died (%s)", how),
+		// D367: the fault line's detail is here too: a verdict an app crash after the server's death decides (the app's next server
+		// call traps) would otherwise drop it
+		detail, _, _ := d.fatalDetail()
+		e.addAnomaly("daemon_crash_loop", d.file, d.line, fmt.Sprintf("darlingserver died (%s)%s", how, detail),
 			&anomalyArgs{process: "darlingserver", code: how, hasCode: true})
 	}
 }

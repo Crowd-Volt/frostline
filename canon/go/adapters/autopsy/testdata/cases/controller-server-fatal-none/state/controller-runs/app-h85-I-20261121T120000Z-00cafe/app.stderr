@@ -1,0 +1,2 @@
+frostline-server-died pid=7 status=-6 signal=SIGABRT generation=1 t=3.0s teardown=False
+frostline-server-fatal pid=7 line=none

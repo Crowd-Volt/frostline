@@ -59,6 +59,7 @@ probes=(
     run_mig_object_guard_test.py
     run_proc_peer_stat_test.sh
     run_tpidrro_cached_reprotect_test.sh
+    run_dserver_fatal_altstack_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

@@ -144,11 +144,21 @@ type loopReap struct {
 }
 
 type serverDeath struct {
+	fatal          *serverFatal
 	signal         string
 	file           string
 	pid, exitState int64
 	line           int
 	hasSignal      bool
+}
+
+// serverFatal is the runner's frostline-server-fatal line for that death (D367): what darlingserver's own fatal-signal handler wrote,
+// copied at its death, or wrote is false (line=none: the server ended by a signal and wrote no such line)
+type serverFatal struct {
+	thread                    string
+	sig, code, senderPID, tid int64
+	addr                      uint64
+	wrote                     bool
 }
 
 type daemonLoop struct {
@@ -376,6 +386,17 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 				d.signal, d.hasSignal = m[3], true
 			}
 			e.serverDeath = d
+		}
+		if m := rxServerFatal.FindStringSubmatch(rawLine); len(m) > 7 && e.serverDeath != nil && e.serverDeath.pid == atoi64(m[1]) {
+			f := &serverFatal{}
+			if m[2] != "" {
+				addr, _ := strconv.ParseUint(m[4], 16, 64)
+				f = &serverFatal{wrote: true, sig: atoi64(m[2]), code: atoi64(m[3]), addr: addr, senderPID: atoi64(m[5]), tid: atoi64(m[6]), thread: m[7]}
+			}
+			// SEC-3056 F4: a line for another signal than the death's is not this death's (the runner already checks)
+			if n, ok := signalNumbers[e.serverDeath.signal]; !f.wrote || ok && n == f.sig {
+				e.serverDeath.fatal = f
+			}
 		}
 	}
 	inState := st.curSig != nil || st.curLLDB != nil || st.curGDB != nil || st.curCrash != nil

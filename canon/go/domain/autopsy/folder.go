@@ -653,7 +653,7 @@ var lifecycleMarks = [][]byte{
 	[]byte("frostline-abort"), []byte("libc++abi:"), []byte("Terminating app due to uncaught exception"), []byte("Fatal error:"),
 	[]byte("Assertion failed:"), []byte("Unhandled JS Exception"), []byte("EXC_BAD_"), []byte("EXC_CRASH"), []byte("EXC_BREAKPOINT"),
 	[]byte("launched actual-child"), []byte("real-child"), []byte("linux-display fatal"),
-	[]byte("native-fault"), []byte("abort-reason"), []byte("exit-trace"), []byte("frostline-server-died"), []byte(limits.Mark),
+	[]byte("native-fault"), []byte("abort-reason"), []byte("exit-trace"), []byte("frostline-server-died"), []byte("frostline-server-fatal"), []byte(limits.Mark),
 	// the other single-line death evidence a verdict is made from (rxFatalText, rxJSFatal, the daemons' spawn and reap lines): a long
 	// log's sampled middle is no cut only while every such line is read. A debugger's or crash report's multi-line trace is not one
 	// (a separate file, read whole up to maxFileBytes).
