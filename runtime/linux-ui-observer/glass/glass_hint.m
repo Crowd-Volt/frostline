@@ -398,9 +398,13 @@ static CGRect gh_panel(CGRect r) {
     gh_panel_rect(gh_turn, gh_scene.width, gh_scene.height, &x, &y, &w, &h);
     return CGRectMake(x, y, w, h);
 }
+/* The corner radii take the scene's turn even in a panel-hosted window (gh_turn 1): its rects are already panel points, but the
+ * radii are read in the layer's own axes, which UIKit turns with the scene inside the keyboard window. native-parity-1 12-14
+ * (MEASURED lab 4, Moonlight landscape, 3x native look vs the Mac golden): the keyboard's top-right and bottom-left corners had
+ * swapped radii (54.25 at the top right, 27 at the bottom left). */
 static void gh_corner_fmt(NSMutableString *out, gh_corner c) {
     if (!gh_corner_any(c)) { [out appendString:@" -1 -1 -1 -1 0 -\n"]; return; }
-    gh_panel_corners(gh_turn, c.r);
+    gh_panel_corners(gh_scene_turn, c.r);
     [out appendFormat:@" %.2f %.2f %.2f %.2f %d %c\n", c.r[0], c.r[1], c.r[2], c.r[3], c.cont, c.src];
 }
 
