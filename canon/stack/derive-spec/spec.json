@@ -17,11 +17,6 @@
   "font/layout.json": "ba6c5db4921403986935549c63977f08116bd121c300d144cd43b47313908071",
   "icu/files/receipt.json": "1530ae9ffb804011215ca9ece8e6fadda4543c770621d6f7e9521882cd210a62",
   "icu/layout.json": "67f8f049344a997c4a30f59b0e4b0c4a482cbf5cf71b140b646ff1ca5926185f",
-  "ours/libFrostlineIndiumMetal.dylib": "0b3267a6a069448e424ffd96b15864c01ae45fe8d3a0e73d47dd154ca0eaca42",
-  "ours/libFrostlineNoMetalMap.dylib": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
-  "ours/libFrostlineSecuritydInitGuard.dylib": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
-  "ours/libFrostlineTLS19.dylib": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
-  "ours/libnetwork.dylib": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391",
   "ours/lvp_icd.json": "40832555c02d6a8a6e2de18b64123fdb80dff92e7d019757dd43654180b59f49",
   "runtime-transfer/manifest.jsonl": "9885ef4ae92aee24e52b01cb9accc628c67ee8b942243f1570ef977b2c5d93e1",
   "runtime-transfer/receipt.json": "1aeb7459ee6744d12393c9a0c04d9361c0091324e4f29130ce0ada174931c7c9",
@@ -30,7 +25,7 @@
   "textinputui/files/receipt.json": "85c214c6035d097690d95b5d38ee2472a20c09ba29ab6024f656cbe39961b766",
   "textinputui/layout.json": "76ddcdf5aaec1c8d7d81fe02251bd49ac1a378e0a3968ba1446a658541f618ef"
  },
- "format": "frostline-derive-spec-1",
+ "format": "frostline-derive-spec-2",
  "from_release": "canon4.38.39",
  "inventory_rows": 727770,
  "ours": {
@@ -54,24 +49,24 @@
    "spec": "ours/lvp_icd.json"
   },
   "resources/usr/lib/libFrostlineIndiumMetal.dylib": {
-   "sha256": "0b3267a6a069448e424ffd96b15864c01ae45fe8d3a0e73d47dd154ca0eaca42",
-   "spec": "ours/libFrostlineIndiumMetal.dylib"
+   "build": "libFrostlineIndiumMetal.dylib",
+   "sha256": "0b3267a6a069448e424ffd96b15864c01ae45fe8d3a0e73d47dd154ca0eaca42"
   },
   "resources/usr/lib/libFrostlineNoMetalMap.dylib": {
-   "sha256": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
-   "spec": "ours/libFrostlineNoMetalMap.dylib"
+   "build": "libFrostlineNoMetalMap.dylib",
+   "sha256": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506"
   },
   "resources/usr/lib/libFrostlineSecuritydInitGuard.dylib": {
-   "sha256": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
-   "spec": "ours/libFrostlineSecuritydInitGuard.dylib"
+   "build": "libFrostlineSecuritydInitGuard.dylib",
+   "sha256": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584"
   },
   "resources/usr/lib/libFrostlineTLS19.dylib": {
-   "sha256": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
-   "spec": "ours/libFrostlineTLS19.dylib"
+   "build": "libFrostlineTLS19.dylib",
+   "sha256": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9"
   },
   "resources/usr/lib/libnetwork.dylib": {
-   "sha256": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391",
-   "spec": "ours/libnetwork.dylib"
+   "build": "libnetwork.dylib",
+   "sha256": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391"
   }
  },
  "packages": {

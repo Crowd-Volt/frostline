@@ -285,9 +285,11 @@ def digests(indium_git: Path, repo: Path = REPO) -> dict[str, str]:
 
 
 def pins(repo: Path = REPO) -> dict[str, str]:
-    files = json.loads(BO.read_regular(repo / SPEC))["files"]
+    """each dylib's pin: spec.json's `ours` entry that names it ({"build": NAME, "sha256": PIN})"""
+    ours = json.loads(BO.read_regular(repo / SPEC))["ours"]
+    by_name = {src["build"]: src["sha256"] for src in ours.values() if "build" in src}
     lock = json.loads(BO.read_regular(repo / LOCK))
-    return {name: files.get(f"ours/{name}", "") for name in lock["dylibs"]}
+    return {name: by_name.get(name, "") for name in lock["dylibs"]}
 
 
 def check(indium_git: Path, repo: Path = REPO) -> list[str]:

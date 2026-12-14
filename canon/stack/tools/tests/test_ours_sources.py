@@ -103,6 +103,16 @@ diff --git a/src/a.cpp b/src/a.cpp
 INDIUM, GUARD, STUB = "libI.dylib", "libG.dylib", "libS.dylib"
 
 
+def spec_of(pins: dict[str, str]) -> dict:
+    """a derive spec (format 2) pinning each dylib by sha256: {"ours/NAME": PIN} as spec.json's `ours` entries"""
+    return {
+        "ours": {
+            f"resources/usr/lib/{k[5:]}": {"build": k[5:], "sha256": v}
+            for k, v in pins.items()
+        }
+    }
+
+
 class Digest(unittest.TestCase):
     def setUp(self) -> None:
         t = tempfile.TemporaryDirectory()
@@ -204,7 +214,7 @@ class Digest(unittest.TestCase):
             f"ours/{n}": c * 32
             for n, c in ((INDIUM, "ab"), (GUARD, "cd"), (STUB, "ef"))
         }
-        (spec / "spec.json").write_text(json.dumps({"files": pins}))
+        (spec / "spec.json").write_text(json.dumps(spec_of(pins)))
         record = self.tree / "canon/stack/kit/ours-sources.json"
         record.write_text(
             json.dumps(
@@ -226,7 +236,7 @@ class Digest(unittest.TestCase):
         pins[f"ours/{INDIUM}"] = (
             "12" * 32
         )  # a re-pin with no record of what it was built from
-        (spec / "spec.json").write_text(json.dumps({"files": pins}))
+        (spec / "spec.json").write_text(json.dumps(spec_of(pins)))
         self.assertRegex(
             " ".join(IS.check(self.indium, self.tree)),
             "after a lab re-pin, run .*ours_sources.py record",
@@ -240,7 +250,7 @@ class Digest(unittest.TestCase):
             f"ours/{n}": c * 32
             for n, c in ((INDIUM, "ab"), (GUARD, "cd"), (STUB, "ef"))
         }
-        (spec / "spec.json").write_text(json.dumps({"files": pins}))
+        (spec / "spec.json").write_text(json.dumps(spec_of(pins)))
         (self.tree / "canon/stack/kit/ours-sources.json").write_text(
             json.dumps(
                 {

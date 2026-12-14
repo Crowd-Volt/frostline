@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Frostline's own dylibs of the kit (canon/stack/derive-spec/ours) from this tree, every input pinned by content.
+"""Build Frostline's own dylibs of the kit from this tree, every input pinned by content (the derive spec pins each by sha256).
 
   build_ours.py toolchain --work DIR [--jobs N]
   build_ours.py fetch     --work DIR

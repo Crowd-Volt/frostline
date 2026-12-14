@@ -134,7 +134,7 @@ class Fixture:
         ours = {
             "resources/Library/Frostline/cap.plist": {"tree": CAP, "sha256": sha(cap)},
             "resources/usr/lib/libFrostlineX.dylib": {
-                "spec": "ours/libFrostlineX.dylib",
+                "build": "libFrostlineX.dylib",
                 "sha256": sha(self.lib),
             },
             "resources/usr/lib/v/libx.so": {
@@ -143,7 +143,6 @@ class Fixture:
                 "sha256": sha(b"ELF lib"),
             },
         }
-        self.write("ours/libFrostlineX.dylib", self.lib)
         sealed = {}
         for name in DI.TREES:
             src = (
@@ -309,8 +308,16 @@ class Fixture:
     def row(self) -> dict:
         return {"build": BUILD, "version": VERSION, "inventory_sha256": self.pin}
 
+    def built(self) -> Path:
+        """build_ours.py's out folder holding the pinned dylib (the spec carries none)"""
+        folder = self.top / "built-pinned"
+        if not folder.is_dir():
+            ours_build(folder, {"libFrostlineX.dylib": self.lib})
+        return folder
+
     def derive(self, out: Path | None = None, **kw: object) -> dict:
         args: dict[str, object] = dict(
+            ours=self.built(),
             runtime=self.runtime,
             out=out or self.top / "out",
             cache=self.cache,
@@ -587,10 +594,13 @@ class OurDylibs(unittest.TestCase):
     def tree_file(self, out: Path, rel: str) -> bytes:
         return (out / DI.TREES["additions"] / "files" / rel).read_bytes()
 
-    def test_without_ours_the_pins_are_used_and_the_record_says_pinned(self) -> None:
-        top = self.f.derive()
-        self.assertEqual(top["ours"]["source"], DI.PINNED)
-        self.assertEqual(top["ours"]["files"][self.TREE]["from"], "pinned")
+    def test_without_ours_derive_refuses_the_spec_carries_no_dylib(self) -> None:
+        with self.assertRaisesRegex(
+            DI.Refused, "carries no copy: build them .*build_ours.py.* --ours DIR/out"
+        ):
+            self.f.derive(ours=None)
+        self.assertFalse((self.top / "out/derive.json").exists())
+        self.assertEqual(list(self.f.spec.rglob("*.dylib")), [])
 
     def test_a_build_equal_to_the_pins_is_taken_and_recorded_as_built(self) -> None:
         b = ours_build(self.top / "b", {"libFrostlineX.dylib": self.f.lib})
@@ -652,7 +662,7 @@ class OurDylibs(unittest.TestCase):
 
     def test_not_release_without_ours_is_refused(self) -> None:
         with self.assertRaisesRegex(DI.Refused, "needs --ours"):
-            self.f.derive(ours_not_release=True)
+            self.f.derive(ours=None, ours_not_release=True)
 
     def test_a_dylib_the_build_lacks_is_refused_not_taken_from_the_pins(self) -> None:
         b = ours_build(self.top / "b", {})
@@ -675,11 +685,11 @@ class OurDylibs(unittest.TestCase):
         with self.assertRaisesRegex(DI.Refused, "carries a layer stamp"):
             self.f.derive(ours=b, ours_not_release=True)
 
-    def test_a_pinned_derive_marks_every_folder_pinned(self) -> None:
+    def test_a_build_equal_to_the_pins_marks_every_folder_built_equal(self) -> None:
         top = self.f.derive()
         for folder in top["folders"]:
             rec = json.loads((self.top / "out" / folder / "derive.json").read_text())
-            self.assertEqual(rec["ours"], DI.PINNED, folder)
+            self.assertEqual(rec["ours"], DI.BUILT_EQUAL, folder)
 
     def test_a_file_changed_after_its_record_is_refused(self) -> None:
         b = ours_build(self.top / "b", {"libFrostlineX.dylib": self.f.lib})
@@ -746,7 +756,7 @@ class SpecRepinFollowsTheRelease(unittest.TestCase):
         lib.write_bytes(self.shipped)
         self.old = {
             self.LIB: {
-                "spec": "ours/libFrostlineX.dylib",
+                "build": "libFrostlineX.dylib",
                 "sha256": sha(b"the last release's"),
             }
         }
@@ -757,15 +767,35 @@ class SpecRepinFollowsTheRelease(unittest.TestCase):
 
     def test_the_pin_follows_a_release_its_sources_build(self) -> None:
         spec = self.spec(self.shipped)
-        self.assertEqual(spec["ours"][self.LIB]["sha256"], sha(self.shipped))
         self.assertEqual(
-            (self.out / "ours/libFrostlineX.dylib").read_bytes(), self.shipped
+            spec["ours"][self.LIB],
+            {"build": "libFrostlineX.dylib", "sha256": sha(self.shipped)},
         )
+        self.assertEqual(
+            list(self.out.rglob("*.dylib")),
+            [],
+            "the spec pins the dylib, it carries no copy",
+        )
+        self.assertEqual(spec["format"], DI.SPEC_FORMAT)
         self.assertEqual(
             self.old[self.LIB]["sha256"],
             sha(b"the last release's"),
             "the old table is not edited",
         )
+
+    def test_a_binary_the_old_table_carries_as_a_spec_file_is_refused(self) -> None:
+        """SEC-2933 F2: a carried file is judged by its bytes, so a dylib the table still names as `spec` is refused"""
+        self.shipped = b"\xcf\xfa\xed\xfe the release's dylib"
+        (self.sealed / "derive/additions/files" / self.LIB).write_bytes(self.shipped)
+        self.old[self.LIB] = {
+            "spec": "ours/libFrostlineX.dylib",
+            "sha256": sha(self.shipped),
+        }
+        with self.assertRaisesRegex(
+            DI.Refused, "is a binary: the spec carries text only"
+        ):
+            self.spec(self.shipped)
+        self.assertFalse((self.out / "ours/libFrostlineX.dylib").exists())
 
     def test_a_release_whose_sources_build_other_bytes_is_refused(self) -> None:
         with self.assertRaisesRegex(DI.Refused, "its sources build"):
@@ -790,16 +820,85 @@ class RepinFromTheBuild(unittest.TestCase):
         self.spec_dir = self.top / "derive-spec"
         shutil.copytree(DI.SPEC, self.spec_dir)
         self.spec = DI.read_spec(self.spec_dir)
+        # the spec carries no dylib: stand-in bytes for a build, first re-pinned so that it is "the pinned build"
         self.pinned = {
-            rel.rsplit("/", 1)[1]: (self.spec_dir / src["spec"]).read_bytes()
-            for rel, src in self.spec["ours"].items()
-            if rel.endswith(".dylib")
+            src["build"]: b"a build of " + src["build"].encode()
+            for src in self.spec["ours"].values()
+            if "build" in src
         }
+        DI.repin(self.spec_dir, ours_build(self.top / "first", self.pinned))
+        self.spec = DI.read_spec(self.spec_dir)
         self.indium = "libFrostlineIndiumMetal.dylib"
         self.new = self.pinned[self.indium] + b"another build"
 
     def build(self, name: str, **change: bytes) -> Path:
         return ours_build(self.top / name, dict(self.pinned, **change))
+
+    def test_the_committed_spec_carries_no_dylib(self) -> None:
+        self.assertEqual(sorted(p.name for p in DI.SPEC.rglob("*.dylib")), [])
+        binaries = sorted(
+            str(p)
+            for p in DI.SPEC.rglob("*")
+            if p.is_file() and DI.binary(p.read_bytes())
+        )
+        self.assertEqual(
+            binaries, [], "the derive spec carries text only, whatever a file is named"
+        )
+        spec = DI.read_spec(DI.SPEC)
+        self.assertEqual(spec["format"], DI.SPEC_FORMAT)
+        dylibs = {r: s for r, s in spec["ours"].items() if r.endswith(".dylib")}
+        self.assertEqual(len(dylibs), 5)
+        for rel, src in dylibs.items():
+            self.assertEqual(set(src), {"build", "sha256"}, rel)
+            self.assertEqual(src["build"], rel.rsplit("/", 1)[1])
+        self.assertFalse([r for r in spec["files"] if r.endswith(".dylib")])
+
+    def test_a_format_1_spec_is_refused(self) -> None:
+        raw = json.loads((self.spec_dir / "spec.json").read_text())
+        raw["format"] = "frostline-derive-spec-1"
+        (self.spec_dir / "spec.json").write_text(json.dumps(raw))
+        with self.assertRaisesRegex(
+            DI.Refused, "format 'frostline-derive-spec-1', this script reads"
+        ):
+            DI.read_spec(self.spec_dir)
+
+    def test_a_mach_o_under_any_name_is_refused(self) -> None:
+        """SEC-2933 F2 (M9): a Mach-O pinned in `files` and named as a `spec` source, without .dylib in its name"""
+        committed = (self.spec_dir / "spec.json").read_text()
+        for magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"text, then a \0"):
+            raw = json.loads(committed)
+            data = (
+                magic + b" a built file"
+            )  # no NUL past the magic: the magic alone says binary
+            (self.spec_dir / "ours/libFrostlineExtra").write_bytes(data)
+            raw["files"]["ours/libFrostlineExtra"] = sha(data)
+            raw["ours"]["resources/usr/lib/libFrostlineExtra"] = {
+                "spec": "ours/libFrostlineExtra",
+                "sha256": sha(data),
+            }
+            (self.spec_dir / "spec.json").write_text(json.dumps(raw))
+            with self.assertRaisesRegex(
+                DI.Refused, "derive spec file ours/libFrostlineExtra is a binary"
+            ):
+                DI.read_spec(self.spec_dir)
+
+    def test_a_built_dylib_is_never_read_from_the_spec(self) -> None:
+        """the second line behind derive's --ours refusal: a `build` entry with no build is refused, not read"""
+        rel = "resources/usr/lib/" + self.indium
+        with self.assertRaisesRegex(DI.Refused, "is built, not carried"):
+            DI.ours_bytes(self.spec, self.spec_dir, self.top, rel)
+
+    def test_a_format_2_spec_that_carries_a_dylib_is_refused(self) -> None:
+        raw = json.loads((self.spec_dir / "spec.json").read_text())
+        raw["ours"]["resources/usr/lib/" + self.indium] = {
+            "spec": "ours/" + self.indium,
+            "sha256": "ab" * 32,
+        }
+        (self.spec_dir / "spec.json").write_text(json.dumps(raw))
+        with self.assertRaisesRegex(
+            DI.Refused, "come from spec files spec.json does not pin"
+        ):
+            DI.read_spec(self.spec_dir)
 
     def test_the_changed_dylib_is_repinned_everywhere_it_is_listed(self) -> None:
         b = self.build("b", **{self.indium: self.new})
