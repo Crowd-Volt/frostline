@@ -136,6 +136,12 @@ func (d *displayHost) publish(served uint64) {
 // captureCall sends a v2 frame.capture on the fixture's shared connection and returns the reply and any descriptor.
 func captureCall(t *testing.T, f *fixture, id int, params map[string]any) (map[string]any, int) {
 	t.Helper()
+	return captureCallWithin(t, f, id, params, 10*time.Second)
+}
+
+// captureCallWithin is captureCall with the client's own deadline for the whole round trip: nil when it passes.
+func captureCallWithin(t *testing.T, f *fixture, id int, params map[string]any, within time.Duration) (map[string]any, int) {
+	t.Helper()
 	b, err := frame(map[string]any{"jsonrpc": "2.0", "id": id, "method": "frame.capture", "params": params, "v": 2}, ctrlMaxRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +150,7 @@ func captureCall(t *testing.T, f *fixture, id int, params map[string]any) (map[s
 		f.conn = f.dial(t)
 	}
 	c := f.conn.(*net.UnixConn)
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(within))
 	if _, err := c.Write(b); err != nil {
 		return nil, -1
 	}
@@ -308,7 +314,16 @@ func TestCaptureRefusesAFrameOfTheWrongSizeOrKind(t *testing.T) {
 	}
 }
 
+// Nothing here is decided by the host's load: the capture's waits for the fake DisplayHost (a frame for each request, a copy
+// to end) are held open by captureWaitOver until it has answered, and the connection's idle timeout and the client's
+// deadline are hang guards of minutes. Only the overlapped copies decide the answers.
 func TestATornCopyIsRetriedOnceThenRefused(t *testing.T) {
+	const guard = 2 * time.Minute
+	hang := time.Now().Add(guard)
+	oldOver, oldIdle := captureWaitOver, ctrlIdleTimeout
+	t.Cleanup(func() { captureWaitOver, ctrlIdleTimeout = oldOver, oldIdle }) // runs after the fixture's server has stopped
+	captureWaitOver = func(time.Time) bool { return !time.Now().Before(hang) }
+	ctrlIdleTimeout = guard
 	f := newFixture(t)
 	f.start(t)
 	dh := startDisplayHost(t, f.frames, 402*874*4)
@@ -319,13 +334,13 @@ func TestATornCopyIsRetriedOnceThenRefused(t *testing.T) {
 		}
 	}
 	p := capParams(t, f, 2000)
-	r, fd := captureCall(t, f, 2, p)
+	r, fd := captureCallWithin(t, f, 2, p, guard)
 	if fd < 0 || r["result"] == nil {
 		t.Fatalf("the retry did not deliver: %v", r)
 	}
 	_ = syscall.Close(fd)
 	captureHook = func(int) { dh.raster(bytes.Repeat([]byte{0xee}, 402*874*4)) } // every copy overlapped
-	r, fd = captureCall(t, f, 3, p)
+	r, fd = captureCallWithin(t, f, 3, p, guard)
 	if fd >= 0 {
 		t.Fatal("a torn frame was delivered")
 	}

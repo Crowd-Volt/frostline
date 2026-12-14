@@ -40,6 +40,11 @@ var (
 	captureHook     func(attempt int) // tests: runs after the copy's first bracket read, before the copy
 )
 
+// captureWaitOver reports whether a capture's wait for DisplayHost (a copy to end, a coherent record, a request's frame, a
+// native answer) due by until has ended: at until. A variable only so that a test can hold the wait open until its fake
+// DisplayHost has acted, so the answer it checks is about a known state whatever the host's load.
+var captureWaitOver = func(until time.Time) bool { return !time.Now().Before(until) }
+
 // demandCheck is the page's check word: the same mix as frostline_demand.check and DisplayHost's fldemand_check.
 func demandCheck(w0, want, beat uint64) uint64 {
 	h := uint64(0xCBF29CE484222325)
@@ -125,7 +130,7 @@ func evenPresentSeq(fr string, until time.Time, cancelled func() bool) (uint64, 
 		if seq&1 == 0 {
 			return seq, true
 		}
-		if cancelled() || !time.Now().Before(until) {
+		if cancelled() || captureWaitOver(until) {
 			return 0, false
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -284,7 +289,7 @@ func awaitFrame(fr string, until time.Time, cancelled func() bool) (uint64, uint
 		switch {
 		case cancelled():
 			return 0, 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
-		case !now.Before(until):
+		case captureWaitOver(until):
 			return 0, 0, cfail("timeout", "DisplayHost did not draw the requested frame in time; no older frame is returned",
 				map[string]any{"request": mine})
 		}
@@ -395,7 +400,7 @@ func coherentServed(fr string, t0, until time.Time, cancelled func() bool, what 
 		switch {
 		case cancelled():
 			return 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
-		case torn && !now.Before(until):
+		case torn && captureWaitOver(until):
 			return 0, unavailable("DisplayHost's activity record never read coherently; " + what)
 		case !torn && now.Sub(t0) >= captureNoRecord:
 			return 0, cfail("not-found", "DisplayHost has published no activity record (nothing drawn yet)",
@@ -521,7 +526,7 @@ func (d *ctrlDevice) captureNative(fr string, gen, scale int, wait time.Duration
 			if cancelled() {
 				return cfail("no-session", "the device control server is stopping; no frame was taken", nil)
 			}
-			if !time.Now().Before(until) {
+			if captureWaitOver(until) {
 				return cfail("timeout", "DisplayHost did not answer the native capture in time; no older frame is returned",
 					map[string]any{"request": nonce})
 			}

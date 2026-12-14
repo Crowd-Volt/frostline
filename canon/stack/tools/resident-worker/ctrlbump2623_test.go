@@ -117,6 +117,12 @@ func TestAPageWeCreateIsBumpedUnderItsLock(t *testing.T) {
 	}
 }
 
+// raceWait is the lock wait of a racer in TestCapturesRacingToMakeThePageAllRequest: a hang guard, not a bound. Each
+// racer holds the page's lock for a few syscalls, but a starved check can freeze the whole test process for seconds while
+// one racer holds it; a racer that wakes after its wait has passed tries the lock once more and, still held by the frozen
+// holder, gives up (a capture whose own time is up, which is not what this test is about).
+const raceWait = time.Minute
+
 // Without hooks: captures racing to make the page all make a request, each its own.
 func TestCapturesRacingToMakeThePageAllRequest(t *testing.T) {
 	const racers = 4
@@ -128,7 +134,7 @@ func TestCapturesRacingToMakeThePageAllRequest(t *testing.T) {
 		for i := range racers {
 			wg.Go(func() {
 				<-start
-				w, ok := bumpWant(fr, 10, bumpWait)
+				w, ok := bumpWant(fr, 10, raceWait)
 				if !ok {
 					w = 0
 				}

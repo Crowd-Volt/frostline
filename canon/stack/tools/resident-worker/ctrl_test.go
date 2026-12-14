@@ -172,7 +172,13 @@ func call(t *testing.T, c net.Conn, id int, method string, params any) map[strin
 
 func rawCall(t *testing.T, c net.Conn, b []byte) map[string]any {
 	t.Helper()
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	return rawCallWithin(t, c, b, 10*time.Second)
+}
+
+// rawCallWithin is rawCall with the client's own deadline for the whole round trip: nil when it passes.
+func rawCallWithin(t *testing.T, c net.Conn, b []byte, within time.Duration) map[string]any {
+	t.Helper()
+	_ = c.SetDeadline(time.Now().Add(within))
 	if _, err := c.Write(b); err != nil {
 		return nil
 	}
@@ -621,6 +627,10 @@ func TestPresentWaitEndsOnTheTickWriteNotOnAPoll(t *testing.T) {
 	}
 }
 
+// Without display.tick the wait polls the page. The count changes only after the wait's first sample (the sampler itself
+// bumps the page once that sample is taken), so the wait can answer the new count only by sampling again: by polling. A
+// wait starved past its 1000 ms timeout between those two samples answers nil and is repeated with the next count; a wait
+// that does not poll fails every attempt.
 func TestPresentWaitWithoutATickFilePollsAsBefore(t *testing.T) {
 	f := newFixture(t)
 	page := make([]byte, 256)
@@ -628,26 +638,66 @@ func TestPresentWaitWithoutATickFilePollsAsBefore(t *testing.T) {
 	binary.LittleEndian.PutUint32(page[196:], 1)
 	binary.LittleEndian.PutUint64(page[208:], 10)
 	presentPath := filepath.Join(f.frames, "display.present")
-	_ = os.WriteFile(presentPath, page, 0o600)
-	f.start(t) // no display.tick: an older DisplayHost
-	got := make(chan any, 1)
-	go func() {
-		r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 1000})
-		got <- r["result"].(map[string]any)["count"]
-	}()
-	time.Sleep(150 * time.Millisecond)
-	pg, _ := os.OpenFile(presentPath, os.O_RDWR, 0)
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], 12)
-	_, _ = pg.WriteAt(b[:], 208)
-	_ = pg.Close()
-	select {
-	case c := <-got:
-		if c != 12.0 {
-			t.Fatalf("count %v", c)
+	if err := os.WriteFile(presentPath, page, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// no display.tick: an older DisplayHost
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
+		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": 402.0, "screen_h": 874.0, "app_scale": 3.0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.dev = dev
+	t.Cleanup(dev.close)
+	var bumpTo atomic.Uint64 // nonzero: after the next sample, write this count into the page
+	var samples atomic.Int64
+	f.serve(t, dev.dispatch, func() (uint64, bool) {
+		samples.Add(1)
+		n, ok := dev.sample()
+		if c := bumpTo.Swap(0); c != 0 {
+			pg, err := os.OpenFile(presentPath, os.O_RDWR, 0)
+			if err != nil {
+				t.Errorf("bump: %v", err)
+				return n, ok
+			}
+			var b [8]byte
+			binary.LittleEndian.PutUint64(b[:], c)
+			_, _ = pg.WriteAt(b[:], 208)
+			_ = pg.Close()
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the polling wait did not see the new count")
+		return n, ok
+	}, dev.tickWatch)
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		count := uint64(8 + attempt*2) // the page holds 10, then each starved attempt's bump: 12, 14
+		before := samples.Load()
+		bumpTo.Store(count + 2)
+		got := make(chan any, 1)
+		go func() {
+			r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": count, "timeout_ms": 1000})
+			res, _ := r["result"].(map[string]any)
+			if res == nil {
+				t.Errorf("%v", r)
+			}
+			got <- res["count"]
+		}()
+		var c any
+		select {
+		case c = <-got:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the wait outlived its timeout")
+		}
+		n := samples.Load() - before
+		if c == float64(count+2) && n >= 2 {
+			return
+		}
+		if c != nil {
+			t.Fatalf("count %v after %d samples, want %d after the second", c, n, count+2)
+		}
+		if attempt == attempts {
+			t.Fatalf("no count after %d samples, %d times: the wait without a tick file did not poll", n, attempts)
+		}
+		t.Logf("attempt %d: no count after %d samples (starved?)", attempt, n)
 	}
 }
 

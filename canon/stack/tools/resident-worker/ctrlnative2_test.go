@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,7 +65,13 @@ func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 }
 
 // F3: an answer file that is there but not a valid answer ends the call at once as device-failed, never a timeout.
+//
+// "At once" is counted in the capture's own wait checks, not in wall time: captureWaitOver holds the wait open until the fake
+// host has planted the file, and after that counts the checks. The check that first sees the plant may come just before the
+// read that finds the file; any later check means the wait went on with a bad answer there (the real clock decides it then,
+// at the 3 s timeout). The connection's idle timeout and the client's deadline are hang guards of minutes.
 func TestABadNativeAnswerFileFailsFast(t *testing.T) {
+	const guard = 2 * time.Minute
 	cases := map[string]func(path string){
 		"duplicate keys": func(p string) { _ = os.WriteFile(p, []byte(`{"ok":false,"ok":true,"w":402,"h":874}`), 0o600) },
 		"malformed":      func(p string) { _ = os.WriteFile(p, []byte(`{"ok":true,`), 0o600) },
@@ -75,19 +82,32 @@ func TestABadNativeAnswerFileFailsFast(t *testing.T) {
 		},
 		"fifo": func(p string) { _ = syscall.Mkfifo(p, 0o600) },
 	}
+	oldOver, oldIdle := captureWaitOver, ctrlIdleTimeout
+	t.Cleanup(func() { captureWaitOver, ctrlIdleTimeout = oldOver, oldIdle }) // runs after every case's server has stopped
+	ctrlIdleTimeout = guard
 	for name, plant := range cases {
 		t.Run(name, func(t *testing.T) {
+			var planted atomic.Bool
+			var after atomic.Int64 // wait checks made once the file was there
+			hang := time.Now().Add(guard)
+			captureWaitOver = func(until time.Time) bool {
+				if !planted.Load() {
+					return !time.Now().Before(hang)
+				}
+				after.Add(1)
+				return oldOver(until)
+			}
 			f := newFixture(t)
 			f.start(t)
 			startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
 				plant(filepath.Join(f.frames, fmt.Sprintf("frostline-native-shot-%d.json", n)))
+				planted.Store(true)
 				return nil, nil, n
 			})
-			start := time.Now()
-			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 3000))
+			r, fd := captureCallWithin(t, f, 2, nativeParams(t, f, 1, 3000), guard)
 			capErr(t, r, fd, "device-failed", "native-answer")
-			if time.Since(start) > time.Second {
-				t.Fatalf("took %v: a bad answer must not wait for the timeout", time.Since(start))
+			if n := after.Load(); n > 1 {
+				t.Fatalf("the wait was checked %d times after the bad answer was there: a bad answer must not wait for the timeout", n)
 			}
 		})
 	}

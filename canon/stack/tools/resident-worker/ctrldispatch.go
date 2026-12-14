@@ -717,7 +717,7 @@ func (d *ctrlDevice) awaitText(fr, result string, n int64, verb string, deadline
 	if deadline.Before(until) {
 		until = deadline
 	}
-	for time.Now().Before(until) {
+	for !textWaitOver(until) {
 		if out, err := receipt(result, textReceiptLimit); err == nil {
 			return out, nil
 		}
@@ -734,6 +734,11 @@ func (d *ctrlDevice) awaitText(fr, result string, n int64, verb string, deadline
 	}
 	return nil, cfail("timeout", fmt.Sprintf("no observer result for text command %d (%s): %s", n, verb, stall.why), data)
 }
+
+// textWaitOver reports whether the wait for an observer answer due by until has ended: at until. A variable only so that a
+// test can also hold the wait open until its fake observer has claimed or marked the command, so the timeout answer it
+// checks is about a known state whatever the host's load.
+var textWaitOver = func(until time.Time) bool { return !time.Now().Before(until) }
 
 // textStallInfo is why observer command n has no answer (frostline_core.text_cmd_stall; soak 11-25): the in-app observer
 // claims a command (.taken), runs it on the app's main queue and marks the moment it starts (.started, queued_ms), then

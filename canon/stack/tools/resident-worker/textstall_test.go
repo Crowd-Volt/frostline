@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -12,34 +15,75 @@ import (
 
 // soak 11-25: a timed-out ui-tree read was nearly always still queued on the app's main thread (median queue 3.3 s, the walk
 // 0.13 s). The timeout answer now says which of three things happened, from the observer's own marks.
+//
+// Nothing here is decided by the host's load. The fake observer claims (and marks) whichever command the call publishes,
+// and textWaitOver holds the wait past its 0.4 s until the observer has acted or given up, so each answer is about a known
+// state. The observer gives up only when the call has already answered (it never published), so a held wait always has an
+// observer to release it. The client's deadline and the server's idle timeout are hang guards of minutes, not seconds: a
+// starved check is slow, not wrong. waited_ms is at least the 0.4 s timeout (the code waits that long) and at most the
+// call's own round trip as the client measured it.
 func TestATextTimeoutSaysWhereTheTimeWent(t *testing.T) {
+	const guard = 2 * time.Minute
+	var observed atomic.Bool // the fake observer has done what this case needs, or given up
+	oldOver, oldIdle := textWaitOver, ctrlIdleTimeout
+	t.Cleanup(func() { textWaitOver, ctrlIdleTimeout = oldOver, oldIdle }) // runs after the fixture's server has stopped
+	textWaitOver = func(until time.Time) bool {
+		if !observed.Load() {
+			time.Sleep(time.Millisecond)
+			return false
+		}
+		return oldOver(until)
+	}
+	ctrlIdleTimeout = guard // the connection waits between cases however long a starved client takes
 	f := newFixtureWait(t, 0.4)
 	f.start(t)
 	c := f.dial(t)
 	call(t, c, 1, "ping", map[string]any{})
 
-	claim := func(n string, marker string) {
-		end := time.Now().Add(5 * time.Second)
-		for time.Now().Before(end) {
-			if _, err := os.Stat(filepath.Join(f.frames, "frostline-text-cmd-"+n+".txt")); err == nil {
-				break
+	// published is the newest command file numbered above after, or 0.
+	published := func(after int64) int64 {
+		entries, _ := os.ReadDir(f.frames)
+		newest := int64(0)
+		for _, e := range entries {
+			var n int64
+			if _, err := fmt.Sscanf(e.Name(), "frostline-text-cmd-%d.txt", &n); err == nil && n > after && n > newest {
+				newest = n
 			}
-			time.Sleep(2 * time.Millisecond)
 		}
-		if err := os.Rename(filepath.Join(f.frames, "frostline-text-cmd-"+n+".txt"), filepath.Join(f.frames, "frostline-text-cmd-"+n+".taken")); err != nil {
-			t.Errorf("claim %s: %v", n, err)
-			return
+		return newest
+	}
+	// claim is the observer for one call: it claims the first command published above after and writes the marker, then
+	// releases the wait. It stops when answered closes (the call ended with nothing to claim). It reports the number it
+	// claimed, or 0 and why not.
+	type claimed struct {
+		n   int64
+		err error
+	}
+	claim := func(after int64, marker string, answered <-chan struct{}) claimed {
+		defer observed.Store(true) // never leave the wait held
+		var n int64
+		for n = published(after); n == 0; n = published(after) {
+			select {
+			case <-answered:
+				return claimed{err: errors.New("the call answered before a command was published")}
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+		base := filepath.Join(f.frames, fmt.Sprintf("frostline-text-cmd-%d", n))
+		if err := os.Rename(base+".txt", base+".taken"); err != nil {
+			return claimed{n, err}
 		}
 		if marker != "" {
-			if err := os.WriteFile(filepath.Join(f.frames, "frostline-text-cmd-"+n+".started"), []byte(marker), 0o600); err != nil {
-				t.Errorf("mark %s: %v", n, err)
+			if err := os.WriteFile(base+".started", []byte(marker), 0o600); err != nil {
+				return claimed{n, err}
 			}
 		}
+		return claimed{n: n}
 	}
 	id := 1
+	last := int64(0) // the previous case's command
 	for _, tc := range []struct {
 		name     string
-		n        string
 		marker   string
 		claimed  bool
 		state    string
@@ -48,37 +92,61 @@ func TestATextTimeoutSaysWhereTheTimeWent(t *testing.T) {
 		wantText []string
 		queuedMS any
 	}{
-		{"nobody picked the command up", "1", "", false, "no-pickup", false, false, []string{"did not pick it up", "not running"}, nil},
-		{"claimed, never started: the main thread has not started it", "2", "", true, "queued", true, false, []string{"the app's main thread has not started the read after", "(busy or blocked)"}, nil},
-		{"started after a long queue and not finished", "3", `{"queued_ms":4800}` + "\n", true, "walking", true, true, []string{"started after 4.8 s in the main-thread queue", "has not finished walking the tree"}, 4800.0},
-		{"started with a marker that says nothing usable", "4", `{"queued_ms":"soon"}`, true, "walking", true, true, []string{"has not finished walking the tree"}, nil},
-		{"claimed, never started, and the one before it started", "5", "", true, "queued", true, false, []string{"has not started the read after"}, nil},
-		{"claimed and never started twice in a row: blocked", "6", "", true, "blocked", true, false, []string{"has not started this read or the one before it (blocked)"}, nil},
+		{"nobody picked the command up", "", false, "no-pickup", false, false, []string{"did not pick it up", "not running"}, nil},
+		{"claimed, never started: the main thread has not started it", "", true, "queued", true, false, []string{"the app's main thread has not started the read after", "(busy or blocked)"}, nil},
+		{"started after a long queue and not finished", `{"queued_ms":4800}` + "\n", true, "walking", true, true, []string{"started after 4.8 s in the main-thread queue", "has not finished walking the tree"}, 4800.0},
+		{"started with a marker that says nothing usable", `{"queued_ms":"soon"}`, true, "walking", true, true, []string{"has not finished walking the tree"}, nil},
+		{"claimed, never started, and the one before it started", "", true, "queued", true, false, []string{"has not started the read after"}, nil},
+		{"claimed and never started twice in a row: blocked", "", true, "blocked", true, false, []string{"has not started this read or the one before it (blocked)"}, nil},
 	} {
+		observed.Store(!tc.claimed) // nobody to wait for: the wait ends at its timeout
+		answered := make(chan struct{})
+		var observer sync.WaitGroup
+		var cl claimed
 		if tc.claimed {
-			go claim(tc.n, tc.marker)
+			observer.Add(1)
+			go func() { defer observer.Done(); cl = claim(last, tc.marker, answered) }()
 		}
 		id++
-		r := call(t, c, id, "tree", map[string]any{"all_nodes": false, "hit": false})
+		req, err := frame(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := time.Now()
+		r := rawCallWithin(t, c, req, guard)
+		took := time.Since(sent)
+		close(answered)
+		observer.Wait() // the observer is done before anything below can end the test
+		if cl.err != nil {
+			t.Fatalf("%s: the observer, command %d: %v", tc.name, cl.n, cl.err)
+		}
 		e, ok := r["error"].(map[string]any)
 		if !ok || e["code"] != "timeout" {
 			t.Fatalf("%s: %v", tc.name, r)
 		}
+		data, _ := e["data"].(map[string]any)
+		n, _ := data["text_cmd"].(float64)
+		if tc.claimed && int64(n) != cl.n {
+			t.Fatalf("%s: the answer is about command %v, the observer claimed %d", tc.name, data["text_cmd"], cl.n)
+		}
+		if int64(n) != last+1 {
+			t.Errorf("%s: command %v follows command %d", tc.name, data["text_cmd"], last)
+		}
+		last = int64(n)
 		msg, _ := e["message"].(string)
 		for _, want := range tc.wantText {
 			if !strings.Contains(msg, want) {
 				t.Errorf("%s: message %q lacks %q", tc.name, msg, want)
 			}
 		}
-		data, _ := e["data"].(map[string]any)
 		if data["read_state"] != tc.state || data["taken"] != tc.taken || data["started"] != tc.started {
 			t.Errorf("%s: data %v", tc.name, data)
 		}
 		if data["queued_ms"] != tc.queuedMS {
 			t.Errorf("%s: queued_ms %v, want %v", tc.name, data["queued_ms"], tc.queuedMS)
 		}
-		if w, _ := data["waited_ms"].(float64); w < 300 || w > 3000 {
-			t.Errorf("%s: waited_ms %v", tc.name, data["waited_ms"])
+		if w, _ := data["waited_ms"].(float64); w < 400 || w > float64(took.Milliseconds()) {
+			t.Errorf("%s: waited_ms %v, the call took %v", tc.name, data["waited_ms"], took)
 		}
 		if strings.Contains(msg, "CPU") {
 			t.Errorf("%s: nothing measures the host's load, but the message says so: %q", tc.name, msg)
