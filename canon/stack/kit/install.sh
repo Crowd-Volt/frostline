@@ -1895,7 +1895,7 @@ hold_core() {
   sh -c "$CORE_HOLD_SH" || return 1
   user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true
   core_jobs_settle && return 0
-  core_unit_left || true   # what is left, and its recovery
+  if [ "$held" = 1 ]; then core_unit_left held || true; else core_unit_left || true; fi   # what is left, and its recovery
   if [ "$held" = 1 ]; then   # SEC-2971 F1: never bring a core back on that kit, nor drop the box-wide hold members' cores keep
     echo "the core's switch lock was already there (an earlier install did not finish): it stays, and the core stays down" >&2
     return 1
@@ -1905,9 +1905,10 @@ hold_core() {
   echo "nothing was switched: the core's switch lock is released and its socket started again" >&2
   return 1
 }
-# core_unit_left [failed]: 0 when the held core's unit holds no process. A process left in it (a supervisor the core started) keeps the
+# core_unit_left [failed|held]: 0 when the held core's unit holds no process. A process left in it (a supervisor the core started) keeps the
 # unit from starting again ("Socket service frostline-core.service already active, refusing"): the cause and the recovery are printed
-# and nothing is killed. With "failed" (its restart failed) the recovery is printed even with nothing left in it. The installer never
+# and nothing is killed. With "failed" (its restart failed) the recovery is printed even with nothing left in it. With "held" (the
+# switch lock stays: an earlier install did not finish) the recovery is the installer again: no start runs while the lock is there. The installer never
 # runs the fd store clean itself, even with the cgroup empty: the store holds the core's control channels to the supervisors of devices
 # up in their own units (FileDescriptorStorePreserve=yes), handed back at the next start, and a held core with devices up sits in
 # dead-resources-pinned normally; a clean drops those channels, which is the account's call.
@@ -1924,8 +1925,13 @@ core_unit_left() {
       echo "recovery, as $ACCOUNT: the core is down, so frostline down cannot reach them; each is a device's supervisor or a job of the"
       echo "  core's: if it is not a device you use, end it by the pid above (kill PID), then"
     else echo "the core did not start again (frostline-core.service: ${sub:-unknown}); recovery, as $ACCOUNT:"; fi
-    echo "  systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket"
-    echo "then run this installer again (it resumes)"
+    if [ "${1:-}" = held ]; then
+      echo "  run this installer again: the core's switch lock stays until an install finishes, and no start of"\
+" frostline-core.socket or .service runs while it is there"
+    else
+      echo "  systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket"
+      echo "then run this installer again (it resumes)"
+    fi
   } >&2
   return 1
 }

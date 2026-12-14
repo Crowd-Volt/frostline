@@ -1114,6 +1114,26 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         )
         self.assertIsNone(other.poll())
 
+    def test_a_kept_lock_names_rerunning_the_installer_not_starting_the_socket(
+        self,
+    ) -> None:
+        """12-14 (lab 7, #2971 proof): while the switch lock stays, both units' ConditionPathExists=! refuse every start, so the
+        old recovery's "start frostline-core.socket" brought nothing back: the printed step is to end what is left and run the
+        installer again"""
+        other = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py", "_supervise", "s-1"
+        )
+        rc, _, out, held = self.hold(other, held=True)
+        self.assertEqual((rc, held), (1, True))
+        self.assertIn("end it by the pid above (kill PID), then", out)
+        self.assertIn(
+            "run this installer again: the core's switch lock stays until an install finishes, and no start of"
+            " frostline-core.socket or .service runs while it is there",
+            out,
+        )
+        self.assertNotIn("start frostline-core.socket", out)
+        self.assertNotIn("clean --what=fdstore", out)
+
     def test_a_lock_already_there_is_kept_when_the_hold_goes_on(self) -> None:
         rc, _, out, held = self.hold(held=True)
         self.assertEqual(rc, 0, out)
