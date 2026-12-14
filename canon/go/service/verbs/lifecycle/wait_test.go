@@ -170,11 +170,12 @@ func TestWaitQuietHoldsUntilTheBoxStaysQuiet(t *testing.T) {
 	t.Parallel()
 	steps := map[string]map[string]json.RawMessage{"background": {
 		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`), "shared_cache": json.RawMessage(`{}`),
-		"ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+		"ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`), "standbys": json.RawMessage(`1`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
 	o, obj, text := r.run(t, `{"cond":["quiet"],"hold":3,"timeout":60}`)
 	seen, _ := obj["seen"].(map[string]any)
-	if o.Err != nil || obj["ok"] != true || seen["quiet"] != true || seen["held_s"].(float64) < 3 || seen["hold_s"] != 3.0 { //nolint:forcetypeassert // a test reads the JSON it asked for
+	// an unclaimed standby is not a device up (#3015): the box is quiet, and the wait names the standby it left out
+	if o.Err != nil || obj["ok"] != true || seen["quiet"] != true || seen["held_s"].(float64) < 3 || seen["hold_s"] != 3.0 || seen["standbys"] != 1.0 { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
 	}
 	setBackground(steps, "devices_up", json.RawMessage(`2`))

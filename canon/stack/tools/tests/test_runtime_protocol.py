@@ -340,6 +340,22 @@ class State(unittest.TestCase):
         self.assertEqual(out["stop"]["why"], "no-session-record")
         self.assertEqual(host_reads.STATE_METHODS["state.stats"], {"seconds"})
 
+    def test_the_background_read_counts_an_unclaimed_standby_apart(self) -> None:
+        """#3015: an unclaimed warm-pool standby (`_ps` marks its row standby: true, booting or ready) is not a device up for
+        `wait --for quiet`; it is counted as a standby. A claimed standby and a plain device are devices up; the host's own are neither."""
+        import frostline_sessions as S
+
+        rows = [
+            {"device": "p1", "state": "launching", "standby": True},
+            {"device": "p2", "state": "standby", "standby": True},
+            {"device": "c1", "state": "ready"},
+            {"device": "d1", "state": "ready"},
+            {"device": "_bg", "state": "ready", "internal": True},
+        ]
+        with mock.patch.object(S, "ps", return_value={"devices": rows, "leftover": []}):
+            out, _ = ask("state", "state.background", {})
+        self.assertEqual((out["devices_up"], out["standbys"]), (2, 2))
+
     def test_a_question_with_a_field_of_no_question_or_no_such_question_is_refused(
         self,
     ) -> None:

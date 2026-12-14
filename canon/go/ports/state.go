@@ -36,12 +36,13 @@ type DoctorQuery struct{}
 
 // Background is what the runtime knows of the box's shared-cache job: the job and the shared cache as documents the runtime names
 // (`wait` reads them field by field and `status` shows them), whether the cache is admitted (nil on the lab route, which has none)
-// and how many devices are up.
+// and how many devices are up. An unclaimed warm-pool standby is no device up: Standbys counts those apart.
 type Background struct {
 	Ready     *bool
 	Job       json.RawMessage
 	Cache     json.RawMessage
 	DevicesUp int
+	Standbys  int
 }
 
 // RunEnd is a run's end as the runtime sees it. Stop is set, and nothing else, when the end can no longer be seen (the run has no

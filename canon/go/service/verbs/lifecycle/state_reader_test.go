@@ -30,6 +30,7 @@ func (f stepReader) Background(_ context.Context, _ ports.RunAs) (ports.Backgrou
 	out := ports.Background{Job: obj["background"], Cache: obj["shared_cache"]}
 	_ = json.Unmarshal(obj["ready"], &out.Ready)
 	_ = json.Unmarshal(obj["devices_up"], &out.DevicesUp)
+	_ = json.Unmarshal(obj["standbys"], &out.Standbys)
 	return out, nil
 }
 

@@ -623,3 +623,32 @@ func TestDeviceListMarksAnUnclaimedStandbyInEveryLiveState(t *testing.T) {
 		t.Fatalf("standby marks %v, want %v", marks, want)
 	}
 }
+
+// `_ps` marks an unclaimed warm-pool standby's row by the same rule as the device list, from its first state, so the background read
+// can leave it out of its count of devices up (#3015: `wait --for quiet` read a refill standby as "1 device(s) up"). A claimed standby
+// is the user's device again and a plain device is no standby.
+func TestPsTableMarksAnUnclaimedStandbyInEveryLiveState(t *testing.T) {
+	rec := func(id, device, state, extra string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"` + state + `","prefix":"/s/dn-` + device + `/p","t_up":1000,` +
+			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5` + extra + `}`
+	}
+	h := &Ps{Reads: psReads(t, map[string]string{
+		"p1": rec("pool-1", "p1", "launching", `,"standby":{"pool":"default"},"_pool":{"name":"default"}`),
+		"p2": rec("pool-2", "p2", "standby", `,"standby":{"claimed_at":0}`),
+		"c1": rec("pool-3", "c1", "ready", `,"standby":{"claimed_at":1050,"claim_bundle_id":"com.example.app"}`),
+		"d1": rec("s1", "d1", "ready", ""),
+	})}
+	all, err := h.load(context.Background())
+	if err != nil || len(all) != 4 {
+		t.Fatalf("load %v %d", err, len(all))
+	}
+	rows, _ := h.table(all, nil, 1100)
+	marks := map[any]any{}
+	for _, row := range rows {
+		marks[row["device"]] = row["standby"]
+	}
+	want := map[any]any{"p1": true, "p2": true, "c1": nil, "d1": nil}
+	if fmt.Sprint(marks) != fmt.Sprint(want) {
+		t.Fatalf("standby marks %v, want %v", marks, want)
+	}
+}

@@ -12,7 +12,7 @@ import (
 func TestAStateQuestionIsOneTypedRequest(t *testing.T) {
 	cli := &recorder{answers: []string{`{"app_pid":77}`, `{"app_pid":null}`, `{"done":false,"seen":{"run":"r1","state":"ready","cause":null,"up_s":12.0}}`,
 		`{"stop":{"message":"no record","why":"no-session-record"},"run":"r1"}`,
-		`{"background":{"job":null,"running":false,"queued":false},"shared_cache":{"background":"done"},"ready":true,"devices_up":2}`,
+		`{"background":{"job":null,"running":false,"queued":false},"shared_cache":{"background":"done"},"ready":true,"devices_up":2,"standbys":1}`,
 		`{"ok":true,"cmd":"_runtime","ms":3,"seconds":2.5,"processes":[]}`}}
 	r := Runtime{CLI: cli}
 	as := ports.RunAs{Device: "a1", RunOwnerOnly: true}
@@ -31,7 +31,7 @@ func TestAStateQuestionIsOneTypedRequest(t *testing.T) {
 		t.Fatalf("%+v %v", end, err)
 	}
 	bg, err := r.Background(t.Context(), as)
-	if err != nil || bg.Ready == nil || !*bg.Ready || bg.DevicesUp != 2 || string(bg.Cache) != `{"background":"done"}` {
+	if err != nil || bg.Ready == nil || !*bg.Ready || bg.DevicesUp != 2 || bg.Standbys != 1 || string(bg.Cache) != `{"background":"done"}` {
 		t.Fatalf("%+v %v", bg, err)
 	}
 	if doc, err := r.Stats(t.Context(), as, 2.5); err != nil || string(doc["seconds"]) != "2.5" || string(doc["ok"]) != "true" || doc["cmd"] != nil || doc["ms"] != nil { // ok is the answer's own

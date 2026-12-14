@@ -665,6 +665,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 		}
 		done, held := r.quiet.update(len(busy) == 0, r.h.clock())
 		rep.seen.set("devices_up", int(up))
+		rep.seen.set("standbys", got.Standbys) // unclaimed warm-pool standbys: not devices up (#3015)
 		rep.seen.set("quiet", len(busy) == 0)
 		rep.seen.set("held_s", held)
 		rep.seen.set("hold_s", r.quiet.holdS)

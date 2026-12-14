@@ -36,7 +36,10 @@ func (r Runtime) Background(ctx context.Context, as ports.RunAs) (ports.Backgrou
 	if err := field(obj, "ready", &out.Ready); err != nil {
 		return ports.Background{}, err
 	}
-	return out, field(obj, "devices_up", &out.DevicesUp)
+	if err := field(obj, "devices_up", &out.DevicesUp); err != nil {
+		return ports.Background{}, err
+	}
+	return out, field(obj, "standbys", &out.Standbys)
 }
 
 // AppPID implements ports.Reader.

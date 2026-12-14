@@ -55,11 +55,10 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     if method == "state.status":
         return status.extras(H)
     if method == "state.background":
-        sc = H._shared_cache_state()
-        r = dict(
-            background=H._background_state(), shared_cache=sc, ready=H._cache_ready(sc)
-        )
-        return dict(r, devices_up=len(S.live(include_internal=False)))
+        sc, live = H._shared_cache_state(), S.live(include_internal=False)
+        sb = sum(1 for d in live if d.get("standby"))  # unclaimed pool standby (#3015)
+        r = dict(background=H._background_state(), shared_cache=sc)
+        return dict(r, ready=H._cache_ready(sc), devices_up=len(live) - sb, standbys=sb)
     if method == "state.app-pid":
         s = H.read_session()
         alive = bool(s) and H.supervisor_alive(s)

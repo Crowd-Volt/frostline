@@ -207,6 +207,9 @@ func (h *Ps) table(live []*stored, procs []lifecycle.DeviceProc, now float64) ([
 		if dname == bgDevice || dname == lsDevice {
 			row["internal"] = true
 		}
+		if unclaimedStandby(s.doc, s.alive) { // the device list's mark (devices.go): the background read counts it apart from devices up
+			row["standby"] = true
+		}
 		devices = append(devices, row)
 	}
 	prefixes := make([]string, 0, len(byPrefix))
