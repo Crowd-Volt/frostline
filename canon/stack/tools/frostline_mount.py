@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -89,61 +90,171 @@ def is_view_target(p, state):
 
 SHOWN = {'apps': 'frostline-apps', 'appdata': 'appdata'}   # a device's own view of these containers: STATE/dn-*/v/<kind>/<name>
 SHOWN_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}')
+DEVICE_CACHES = ('.frostline-indium',)   # appdata.DEVICE_CACHES: a device's own cache beside its stores (an app's are in its store)
+LOCK_NAME = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,199})\.lock')   # appdata.store_lock's file for the store named in it
+
+
+def appdata_entry(name: str) -> tuple[str, str, str | None] | None:
+    """`DEVICE/ENTRY` -> (device, entry, the store a lock file belongs to or None), or None for anything else. A device's tree is
+    shown one store (a plain name), the device's Indium cache and a store's lock file, never the device folder itself."""
+    parts = name.split('/')
+    if len(parts) != 2 or not SHOWN_NAME.fullmatch(parts[0]):
+        return None
+    if SHOWN_NAME.fullmatch(parts[1]) or parts[1] in DEVICE_CACHES:
+        return parts[0], parts[1], None
+    lock = LOCK_NAME.fullmatch(parts[1])
+    return (parts[0], parts[1], lock[1]) if lock else None
 
 
 def is_shown(p: Path, state: Path) -> bool:
-    """STATE/dn-<8 hex>/v/<apps|appdata>/<name>: where the host shows one entry of a shared container to one device"""
-    return (len(p.parts) == len(state.parts) + 4 and p.parents[3] == state and bool(HEX8.fullmatch(p.parents[2].name))
-            and p.parents[1].name == 'v' and p.parent.name in SHOWN and bool(SHOWN_NAME.fullmatch(p.name)))
+    """STATE/dn-<8 hex>/v/apps/<name> or STATE/dn-<8 hex>/v/appdata/<device>/<entry>: where the host shows one entry of a shared
+    container to one device"""
+    n = len(p.parts) - len(state.parts)
+    if n not in (4, 5) or p.parents[n - 1] != state or not HEX8.fullmatch(p.parents[n - 2].name) or p.parents[n - 3].name != 'v':
+        return False
+    if n == 4:
+        return p.parent.name == 'apps' and bool(SHOWN_NAME.fullmatch(p.name))
+    return p.parents[1].name == 'appdata' and appdata_entry(f'{p.parent.name}/{p.name}') is not None
 
 
 def show(kind: str, name: str, device: str, state: Path, uid: int) -> int:
-    """`show apps|appdata NAME dn-XXXXXXXX`: bind STATE/frostline-apps/NAME (read-only) or STATE/appdata/NAME (the device's saved
-    data, writable) onto STATE/dn-XXXXXXXX/v/<kind>/NAME, made empty here if absent. A device tree shows its dn-*/v/<kind> as the
-    container, so a mount made here after the tree started appears in it (the bind of a slave mount is a slave). Only the account
-    itself (no root helper: the folders are made as the caller)."""
+    """`show apps NAME dn-XXXXXXXX`: bind STATE/frostline-apps/NAME (read-only) onto STATE/dn-XXXXXXXX/v/apps/NAME.
+    `show appdata DEVICE/ENTRY dn-XXXXXXXX` (appdata_entry): bind one entry of the device's saved data (writable) onto
+    STATE/dn-XXXXXXXX/v/appdata/DEVICE/ENTRY, under a plain folder made here: a store, a device cache, or the lock file of a store
+    already shown there. Each target is made empty here if absent. A device tree shows its dn-*/v/<kind> as the container, so a
+    mount made here after the tree started appears in it (the bind of a slave mount is a slave). Only the account itself (no root
+    helper: the folders are made as the caller)."""
     if os.geteuid() != uid:
         refuse('show runs as the account only')
-    if kind not in SHOWN or not SHOWN_NAME.fullmatch(name) or not HEX8.fullmatch(device):
-        refuse(f'show {kind!r} {name!r} {device!r}: not apps|appdata NAME dn-<8 hex>')
+    entry = appdata_entry(name) if kind == 'appdata' else None
+    if (kind not in SHOWN or not HEX8.fullmatch(device) or (kind == 'apps' and not SHOWN_NAME.fullmatch(name))
+            or (kind == 'appdata' and entry is None)):
+        refuse(f'show {kind!r} {name!r} {device!r}: not apps NAME or appdata DEVICE/ENTRY, dn-<8 hex>')
+    folders, leaf, store = ('v', kind), name, None
+    source = state / SHOWN[kind]
+    if entry is not None:
+        folders, leaf, store = ('v', kind, entry[0]), entry[1], entry[2]
+        source = source / entry[0]
     with contextlib.ExitStack() as stack:
-        sfd = open_walk(state, state / SHOWN[kind] / name, uid)
+        pfd = open_walk(state, source, uid)
+        stack.callback(os.close, pfd)
+        try:
+            sfd = os.open(leaf, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC if store else DIRF, dir_fd=pfd)
+        except OSError as e:
+            refuse(f'{SHOWN[kind]}/{name}: {e.strerror} (a link or not a {"file" if store else "directory"})')
         stack.callback(os.close, sfd)
+        held = os.fstat(sfd)
+        if (store and not stat.S_ISREG(held.st_mode)) or held.st_uid != uid:
+            refuse(f'{SHOWN[kind]}/{name} is not a {"file" if store else "directory"} owned by uid {uid}')
         fd = open_walk(state, state / device, uid)
         stack.callback(os.close, fd)
-        parent = fd
-        for part in ('v', kind, name):
+        for part in folders:
             with contextlib.suppress(FileExistsError):
                 os.mkdir(part, 0o700, dir_fd=fd)
-            parent, fd = fd, os.open(part, DIRF, dir_fd=fd)
+            fd = os.open(part, DIRF, dir_fd=fd)
             stack.callback(os.close, fd)
             if os.fstat(fd).st_uid != uid:
                 refuse(f'{part} is not a directory owned by uid {uid}')
-        if fd_is_mount_root(fd):
-            held, wanted = os.fstat(fd), os.fstat(sfd)
-            if (held.st_dev, held.st_ino) == (wanted.st_dev, wanted.st_ino):
-                return 0   # already shown
-            # only show puts a mount here, so it is an earlier show of NAME whose folder has since been replaced (relaunch --app
-            # swaps the live slot by rename): detach it and show the folder NAME is now; processes keep what they hold open
-            rc = umount_fd(fd)
-            if rc:
-                return rc
-            fd = os.open(name, DIRF, dir_fd=parent)   # the folder below the detached mount
-            stack.callback(os.close, fd)
-            if fd_is_mount_root(fd):
-                refuse(f'{device}/v/{kind}/{name} holds another mount')
-        if os.listdir(fd):
-            refuse(f'{device}/v/{kind}/{name} is not empty')
-        if kind == 'apps':
-            rc = bind_ro_fd(sfd, fd)
-            if rc is None:
-                refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed for a read-only view)')
+        if entry is not None and fd_is_mount_root(fd):
+            refuse(f'{device}/v/{kind}/{entry[0]} holds another mount')   # the device folder is a plain folder, never shown whole
+        if store:
+            return show_file(device, name, pfd, sfd, fd, store)
+        return show_dir(kind, name, device, sfd, fd, leaf, stack)
+
+
+def same_file(a: int, b: int) -> bool:
+    x, y = os.fstat(a), os.fstat(b)
+    return (x.st_dev, x.st_ino) == (y.st_dev, y.st_ino)
+
+
+def show_dir(kind: str, name: str, device: str, sfd: int, vfd: int, leaf: str, stack: contextlib.ExitStack) -> int:
+    """bind the directory on sfd onto VFD/LEAF (made empty here)"""
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(leaf, 0o700, dir_fd=vfd)
+    fd = os.open(leaf, DIRF, dir_fd=vfd)
+    stack.callback(os.close, fd)
+    if os.fstat(fd).st_uid != os.geteuid():
+        refuse(f'{leaf} is not a directory owned by uid {os.geteuid()}')
+    if fd_is_mount_root(fd):
+        if same_file(fd, sfd):
+            return 0   # already shown
+        # only show puts a mount here, so it is an earlier show of NAME whose folder has since been replaced (relaunch --app
+        # swaps the live slot by rename, a clear renames a store aside): detach it and show the folder NAME is now; processes
+        # keep what they hold open
+        rc = umount_fd(fd)
+        if rc:
             return rc
-        L = libc()
-        if L.mount(f'/proc/self/fd/{sfd}'.encode(), f'/proc/self/fd/{fd}'.encode(), None, MS_BIND, None) != 0:
-            print(f'frostline_mount: show: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
-            return 32
-        return 0
+        fd = os.open(leaf, DIRF, dir_fd=vfd)   # the folder below the detached mount
+        stack.callback(os.close, fd)
+        if fd_is_mount_root(fd):
+            refuse(f'{device}/v/{kind}/{name} holds another mount')
+    if os.listdir(fd):
+        refuse(f'{device}/v/{kind}/{name} is not empty')
+    if kind == 'apps':
+        rc = bind_ro_fd(sfd, fd)
+        if rc is None:
+            refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed for a read-only view)')
+        return rc
+    return bind_fd(sfd, fd)
+
+
+def show_file(device: str, name: str, pfd: int, sfd: int, vfd: int, store: str) -> int:
+    """bind the lock file on sfd onto VFD/.STORE.lock (made empty here), only while STORE itself is shown in VFD"""
+    try:
+        shown, src = os.open(store, DIRF, dir_fd=vfd), os.open(store, DIRF, dir_fd=pfd)
+    except OSError:
+        refuse(f'{device}/v/appdata/{name}: its store {store} is not shown')
+    try:
+        if not fd_is_mount_root(shown) or not same_file(shown, src):
+            refuse(f'{device}/v/appdata/{name}: its store {store} is not shown')
+    finally:
+        os.close(shown)
+        os.close(src)
+    leaf = name.split('/')[1]
+    with contextlib.suppress(FileExistsError):
+        os.close(os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=vfd))
+    try:
+        fd = os.open(leaf, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=vfd)
+    except OSError as e:
+        refuse(f'{device}/v/appdata/{name}: {e.strerror}')
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            refuse(f'{device}/v/appdata/{name} is not a file owned by uid {os.geteuid()}')
+        if mnt_id(fd) != mnt_id(vfd):
+            if same_file(fd, sfd):
+                return 0   # already shown
+            refuse(f'{device}/v/appdata/{name} holds another mount')   # a lock file outlives its store: never replaced
+        if st.st_size:
+            refuse(f'{device}/v/appdata/{name} is not empty')
+        return bind_fd(sfd, fd)
+    finally:
+        os.close(fd)
+
+
+def bind_fd(sfd: int, tfd: int) -> int:
+    """a plain (writable) bind of what sfd is open on onto what tfd is open on, both through /proc/self/fd"""
+    if libc().mount(f'/proc/self/fd/{sfd}'.encode(), f'/proc/self/fd/{tfd}'.encode(), None, MS_BIND, None) != 0:
+        print(f'frostline_mount: show: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
+        return 32
+    return 0
+
+
+def umount_file(state: Path, path: Path, uid: int) -> int:
+    """unmount the file bind at PATH (opened below its checked folder without following a link) if it is one"""
+    pfd = open_walk(state, path.parent, uid)
+    try:
+        fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=pfd)
+    except OSError as e:
+        os.close(pfd)
+        refuse(f'{path}: {e.strerror}')
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            refuse(f'{path} is not a file')
+        return umount_fd(fd) if mnt_id(fd) != mnt_id(pfd) else 0
+    finally:
+        os.close(fd)
+        os.close(pfd)
 
 
 def is_mountpoint(p):
@@ -631,6 +742,8 @@ def mount_verb(argv: list[str], state: Path, uid: int, gid: int) -> int:
         path = canonical(argv[-1])
         if not (is_prefix(path, state) or is_view_target(path, state) or is_shown(path, state)):
             refuse('%s is not a frostline prefix or view mount point' % path)
+        if os.path.isfile(path) and is_shown(path, state):
+            return umount_file(state, path, uid)   # a store's lock file shown to a device
         if not os.path.isdir(path):
             return 0
         fd = open_walk(state, path, uid)   # a mount on the target is crossed: fd is that mount's root

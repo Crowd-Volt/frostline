@@ -129,7 +129,7 @@ class ControlDir(unittest.TestCase):
         self.assertNotIn("os.listdir(base)", src)
         self.assertNotIn("time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2)", src)
         launch_src = (Path(__file__).resolve().parent.parent / 'launch.py').read_text()
-        self.assertIn("flags += ['--run-name', prepare_run(FL_STATE)]", launch_src)
+        self.assertIn("run_name = prepare_run(FL_STATE)\n    flags += ['--run-name', run_name]", launch_src)
 
 
 if __name__ == '__main__':

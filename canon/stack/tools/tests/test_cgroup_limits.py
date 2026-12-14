@@ -850,7 +850,7 @@ class LaunchExecStopPost(unittest.TestCase):
             shown = []
             ns['show_entry'] = lambda kind, name, dn: shown.append((kind, name, dn))
             ns['tree_grant'](state, ['--run-name', 'r1', '--device-data', str(state / 'appdata/d3')], prefix, ctl, None, None)
-            self.assertEqual(shown, [('appdata', 'd3', 'dn-12345678')])
+            self.assertEqual(shown, [('appdata', 'd3/.frostline-indium', 'dn-12345678')])
             # frostline test's run config: its folder under STATE/runs is the device's own (12-14: every XCTest launch read
             # FileNotFoundError at run.py app_launch_receipt once the tree showed only its own state)
             xct = ['--run-name', 'r1', '--xct', str(state / 'runs/t1.test/config-0.json')]
@@ -862,6 +862,72 @@ class LaunchExecStopPost(unittest.TestCase):
             named = ['--run-name', 'r1', '--trust-roots', str(state / 'frostline-agent/devices/d1/trust/roots')]
             grant, _ = ns['tree_grant'](state, named, prefix, ctl, None, None)
             self.assertFalse([e for e in grant if e['path'].startswith('trust')])
+
+    def test_a_tree_is_shown_its_own_store_its_lock_and_the_device_cache_only(self) -> None:
+        """of the device folder appdata/<device> a launch's tree is shown only its own store (the app's own caches in it), that
+        store's lock file and the device's Indium cache, each made on the host first; never the device folder, which holds the
+        other apps' stores"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            (state / 'appdata/d1/com.b').mkdir(parents=True)
+            ns = self._launch_ns(root / 'kit', state, lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, '', ''))
+            prefix = state / 'dn-12345678/p'
+            prefix.mkdir(parents=True)
+            shown = []
+            ns['show_entry'] = lambda kind, name, dn: shown.append((kind, name, dn))
+            data = state / 'appdata/d1'
+            argv = ['--run-name', 'r1', '--device-data', str(data), '--app-data-store', str(data / 'com.a'),
+                    '--geo-cache-dir', str(data / 'com.a/geo-cache')]
+            grant, _ = ns['tree_grant'](state, argv, prefix, state / 'controller-runs/c1', None, None)
+            names = [name for kind, name, dn in shown if kind == 'appdata' and dn == 'dn-12345678']
+            self.assertEqual(len(names), len(shown))
+            self.assertEqual(sorted(names), ['d1/.com.a.lock', 'd1/.frostline-indium', 'd1/com.a'])
+            self.assertLess(names.index('d1/com.a'), names.index('d1/.com.a.lock'))   # a lock is shown beside its shown store
+            self.assertFalse([e for e in grant if e['path'].startswith('appdata/')])
+            self.assertTrue((data / '.com.a.lock').is_file())
+            for d in ('com.a', '.frostline-indium'):
+                self.assertTrue((data / d).is_dir() and not (data / d).is_symlink(), d)
+            self.assertFalse((data / '.frostline-geo').exists())   # no device-wide map cache is made
+            self.assertEqual(oct((data / 'com.a').stat().st_mode & 0o777), '0o700')
+            # a store that is a link is refused before anything of it is shown
+            (data / 'com.c').symlink_to('com.b')
+            shown.clear()
+            with self.assertRaises(SystemExit):
+                ns['tree_grant'](state, ['--run-name', 'r1', '--app-data-store', str(data / 'com.c')], prefix,
+                                 state / 'controller-runs/c1', None, None)
+            self.assertEqual(shown, [])
+
+    def test_each_app_s_tree_reaches_only_its_own_map_and_trust_caches(self) -> None:
+        """two apps on one device: each launch's tree is shown its own store, where its own caches are, and never another app's
+        caches or the old device-wide folder; the app's next launch reaches its own again"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            data = state / 'appdata/d1'
+            for where, text in (('com.a/geo-cache/trustd/valid.sqlite3', 'a'), ('.frostline-geo/trustd/valid.sqlite3', 'old')):
+                (data / where).parent.mkdir(parents=True)
+                (data / where).write_text(text)
+            ns = self._launch_ns(root / 'kit', state, lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, '', ''))
+            prefix = state / 'dn-12345678/p'
+            prefix.mkdir(parents=True)
+
+            def reached(bundle: str) -> set[str]:
+                """the cache files a launch of BUNDLE on d1 can reach through what its tree is shown of appdata"""
+                shown = []
+                ns['show_entry'] = lambda kind, name, dn: shown.append((kind, name))
+                argv = ['--run-name', 'r1', '--device-data', str(data), '--app-data-store', str(data / bundle),
+                        '--geo-cache-dir', str(data / bundle / 'geo-cache')]
+                grant, _ = ns['tree_grant'](state, argv, prefix, state / 'controller-runs/c1', None, None)
+                self.assertFalse([e for e in grant if e['path'].startswith('appdata/')])
+                files = set()
+                for kind, name in shown:
+                    top = state / kind / name
+                    files |= {p.read_text() for p in top.rglob('*') if p.is_file()} if top.is_dir() else set()
+                return files
+
+            self.assertEqual(reached('com.b'), set())
+            self.assertEqual(reached('com.a'), {'a'})
 
     def test_installed_launch_pins_view_targets_in_supervisor_argv(self) -> None:
         import hashlib

@@ -287,7 +287,9 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     """-> (grant, env): what the device's tree shows of the state besides the shared content (frostline_nsd SHARED_STATE), made
     and shown here on the host before the tree starts: its own namespace folder, controller, run folders and time page, DNS-SD
     build, identifiers, launch secrets (their own folder), a solo launch's trust roots, stable simulator root, MSL request folder, a spare build namespace for a view-cache miss,
-    and the staged app and saved data through its own view of frostline-apps and appdata (dn-*/v; a claim shows more later), and a test's run config folder (STATE/runs/<name>.test). The namespace service checks each entry and takes the grant from this launch's supervise only."""
+    and the staged app, its own saved-data store (its own caches inside) and the device's Indium cache through its own view of
+    frostline-apps and appdata (dn-*/v; a claim shows more later), and a test's run config folder (STATE/runs/<name>.test).
+    The namespace service checks each entry and takes the grant from this launch's supervise only."""
     import secrets
     state, ns = Path(state), Path(prefix).parent
     rel = lambda p: str(Path(p).relative_to(state))   # noqa: E731
@@ -319,11 +321,24 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     app = flag_value(argv, '--app-directory')
     if app and Path(app).parent == state / 'frostline-apps':
         show_entry('apps', Path(app).name, ns.name)
-    for path in (flag_value(argv, '--device-data'), flag_value(argv, '--app-data-store'), flag_value(argv, '--geo-cache-dir')):
+    # of the device's saved data only this launch's own store (with the app's own caches in it, appdata.geo_cache) and its lock
+    # file, and the device's Indium cache: never the device folder, which holds every other app's store and caches
+    # (dn-*/v/appdata/<device> is a plain folder of these binds)
+    import appdata
+    shown = []
+    for flag in ('--device-data', '--app-data-store'):
+        path = flag_value(argv, flag)
         parts = Path(path).relative_to(state).parts if path and Path(path).is_relative_to(state / 'appdata') else ()
-        if len(parts) >= 2:
-            private_dir(state / 'appdata' / parts[1], 'device data folder', mode=False)   # core-made: the account's mode
-            show_entry('appdata', parts[1], ns.name)
+        names = ['%s/%s' % (parts[1], c) for c in appdata.DEVICE_CACHES] if len(parts) >= 2 else []
+        if flag == '--app-data-store' and len(parts) == 3:
+            names = appdata.store_shown(state.joinpath(*parts)) + names
+        shown += [n for n in names if n not in shown]
+    for name in shown:
+        try:
+            appdata.prepare_shown(state / 'appdata', name)
+        except (OSError, ValueError) as e:
+            raise SystemExit('frostline: the device data %s: %s' % (name, e)) from None
+        show_entry('appdata', name, ns.name)
     if msl_cache:
         private_dir(ns / 'msl-req', 'MSL request folder')
         grant.append({'kind': 'dir', 'path': rel(Path(msl_cache) / 'req'), 'from': ns.name + '/msl-req'})
@@ -344,6 +359,17 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     home = 'protected/views/.ns-' + ns.name[3:]
     grant.append({'kind': 'dir', 'path': spare, 'from': home})
     return grant, {'FROSTLINE_VIEW_BUILD_NS': str(state / spare), 'FROSTLINE_VIEW_BUILD_HOME': str(state / home)}
+
+
+def geo_cache_flags(state, run_name, stored, env):
+    """lab 2 t147: the runner's --geo-cache-dir, where geod's and trustd's caches are kept: a launch with saved data (STORED) uses
+    the app's own folder in its store (FROSTLINE_GEO_CACHE_DIR, frostline up); a device launch without it (a test, --ephemeral, a
+    standby before its claim) gets a throwaway folder of its own in its host-owned control folder, never seeded from or saved to
+    any store, which run.sh removes when the launch ends. A build device or an overlay (no FROSTLINE_DEVICE_DATA) keeps none."""
+    geo = env.get('FROSTLINE_GEO_CACHE_DIR') if stored else None
+    if not geo and env.get('FROSTLINE_DEVICE_DATA'):
+        geo = str(Path(state) / 'control' / run_name / 'geo-cache')
+    return ['--geo-cache-dir', geo] if geo else []
 
 
 def prepare_run(state):
@@ -1336,11 +1362,9 @@ def main():
     flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
     # canon4.25 goal 1: the app's saved data on this device (frostline up; run.sh saves it back when the launch ends)
     app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
-    if app_data and not overlay_requested and args.app_directory and not args.xct:   # route-exception: app_data
+    stored = bool(app_data and not overlay_requested and args.app_directory and not args.xct)   # route-exception: app_data
+    if stored:
         flags += ['--app-data-store', app_data]
-    geo = os.environ.get('FROSTLINE_GEO_CACHE_DIR')   # lab 2 t147: the device's geod cache (up and test alike)
-    if geo and not overlay_requested:
-        flags += ['--geo-cache-dir', geo]
     flags += launch_secrets_flags(os.environ)
     flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
@@ -1358,7 +1382,9 @@ def main():
     if args.app_directory:
         assert args.app_receipt_sha256 and sha(Path(args.app_directory) / 'receipt.json') == args.app_receipt_sha256, 'app receipt differs'
         flags += ['--app-receipt-sha256', args.app_receipt_sha256]
-    flags += ['--run-name', prepare_run(FL_STATE)]   # both routes: the runner only checks what the host made
+    run_name = prepare_run(FL_STATE)
+    flags += ['--run-name', run_name]   # both routes: the runner only checks what the host made
+    flags += [] if overlay_requested else geo_cache_flags(FL_STATE, run_name, stored, os.environ)
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
                      " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"

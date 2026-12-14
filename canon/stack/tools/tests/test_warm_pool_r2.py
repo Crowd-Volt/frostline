@@ -277,6 +277,88 @@ class Claim(unittest.TestCase):
             box.session.get("app_data")
         )  # the hold on the claimed app's data store goes with it
 
+    def tree(self, events: list[str]) -> Record:
+        """fake show/hide: what the standby's tree is shown now, and the order of record writes and shows"""
+        shown: set[tuple[str, str]] = set()
+
+        def show(s: Record, entries: list[tuple[str, str]]) -> None:
+            events.append("show")
+            shown.update(entries)
+
+        def hide(s: Record, entries: list[tuple[str, str]]) -> None:
+            events.append("hide")
+            shown.difference_update(entries)
+
+        return {
+            "shown": shown,
+            "claim_shown": lambda d, store: [
+                ("apps", "staged"),
+                ("appdata", "dev/com.example.ice"),
+                ("appdata", "dev/.com.example.ice.lock"),
+            ],
+            "show_to_tree": show,
+            "hide_from_tree": hide,
+        }
+
+    def test_a_claim_shows_the_tree_its_app_and_store_only_after_the_record_is_its_own(
+        self,
+    ) -> None:
+        box, events = Box(self), []
+        fakes = self.tree(events)
+        shown = fakes.pop("shown")
+        ns = box.ns(**fakes)
+        write = ns["write_session"]
+
+        def write_logged(
+            s: Record,
+            fields: tuple[str, ...] | None = None,
+            expect: Record | None = None,
+        ) -> bool:
+            events.append("write")
+            return write(s, fields=fields, expect=expect)
+
+        ns["write_session"] = write_logged
+        real_write = ns["control_write"]
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            events.append("request")
+            real_write(fd, name, body)
+            box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+        ns["control_write"] = write_then_ready
+        self.assertTrue(ns["_up_warm"](warm_args())["ok"])
+        self.assertEqual(events[:3], ["write", "show", "request"])
+        self.assertEqual(len(shown), 3)
+
+    def test_a_standby_no_longer_free_is_shown_nothing(self) -> None:
+        box, events = Box(self), []
+        fakes = self.tree(events)
+        shown = fakes.pop("shown")
+        ns = box.ns(**fakes)
+        # taken meanwhile
+        ns["write_session"] = lambda s, fields=None, expect=None: False
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertEqual(e.exception.kind, "no-session")
+        self.assertEqual(shown, set())
+        self.assertNotIn("show", events)
+
+    def test_a_request_that_cannot_be_written_leaves_nothing_shown(self) -> None:
+        box, events = Box(self), []
+        fakes = self.tree(events)
+        shown = fakes.pop("shown")
+        ns = box.ns(**fakes)
+
+        def broken(fd: int, name: str, body: Record) -> None:
+            raise OSError("disk full")
+
+        ns["control_write"] = broken
+        with self.assertRaises(OSError):
+            ns["_up_warm"](warm_args())
+        self.assertEqual(shown, set())
+        self.assertEqual(events, ["show", "hide"])
+        self.assertEqual(box.session["state"], "standby")
+
     def test_claim_writes_one_request_and_flips_once(self) -> None:
         box = Box(self)
         ns = box.ns()

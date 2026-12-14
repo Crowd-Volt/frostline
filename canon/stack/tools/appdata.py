@@ -17,7 +17,8 @@ can write PREFIX); a periodic save that gets the lock after it (or once run.sh w
 home; the next save (and the runner's restore) takes home.old back instead of losing it.
 
 PREFIX/Users/runner is copied to STORE/home.new, which then replaces STORE/home (the old tree is moved aside first, so a reader
-sees the old or the new tree, never half of one); STORE/meta.json records when and how much. tmp/ is not kept (CoreSimulator
+sees the old or the new tree, never half of one); STORE/meta.json records when and how much (its bytes count the app's own
+caches in STORE/geo-cache too: the store's size is all the app keeps). tmp/ is not kept (CoreSimulator
 clears it at boot), nor sockets, FIFOs or device nodes. Nothing is saved when PREFIX/.frostline-appdata.json is missing (the
 runner never got to restore) or says the restore was skipped (the saved tree stays as it was rather than being replaced by a
 fresh home). One JSON line on stdout.
@@ -156,6 +157,79 @@ def store_lock(store, *, shared=False):
     with open(store.parent / ('.%s.lock' % store.name), 'a') as lk:
         fcntl.flock(lk, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
+
+
+DEVICE_CACHES = ('.frostline-indium',)   # the device's own cache beside its stores (frostline_mount): its Indium shader cache
+GEO_CACHE = 'geo-cache'   # the app's own map and trust caches inside its store (the runner's --geo-cache-dir; run.py APP_GEO_CACHE)
+
+
+def geo_cache(store: str | os.PathLike) -> Path:
+    """the folder that keeps one app's geod, GeoServices and trustd caches on one device: inside the app's own store, so it is shown
+    to the app's tree with the store, counted in the store's size, and goes with the store when its data is cleared"""
+    return Path(store) / GEO_CACHE
+
+
+OLD_DEVICE_CACHE = '.frostline-geo'   # the device-wide map and trust cache before each app kept its own: read by nothing
+
+
+def retire_device_cache(device: str | os.PathLike) -> bool:
+    """remove the device's old shared map and trust cache, the exact path DEVICE/OLD_DEVICE_CACHE, which no launch reads (each
+    app's own cache starts empty and never takes from it). Only a real directory of this account goes (lstat: a link, a file or
+    another owner's folder at the name is left as it is); rmtree removes by descriptor and follows no link inside. Called from
+    the device's down and gc retention pass (frostline_gc.retire_old_device_caches). True when it was removed."""
+    old = Path(device) / OLD_DEVICE_CACHE
+    try:
+        st = old.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        return False
+    shutil.rmtree(old, ignore_errors=True)
+    return not os.path.lexists(old)
+
+
+def cache_bytes(store: str | os.PathLike) -> int:
+    """what the store's GEO_CACHE holds, counted as a save counts the home: each entry ENTRY_COST and each file's size. Walked
+    without following a link (a link at the folder's own name counts nothing)."""
+    total = 0
+    with contextlib.suppress(FileNotFoundError):   # an app that kept no cache
+        for _, dirs, files, dfd in os.fwalk(geo_cache(store), follow_symlinks=False):
+            total += ENTRY_COST * (len(dirs) + len(files))
+            for name in files:
+                with contextlib.suppress(OSError):
+                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    total += st.st_size if stat.S_ISREG(st.st_mode) else 0
+    return total
+
+
+def store_shown(store: str | os.PathLike) -> list[str]:
+    """the names under appdata/ a device's tree is shown for the store appdata/DEVICE/BUNDLE: the store and its store_lock file,
+    in that order (frostline_mount shows a lock only beside its shown store); never the device folder"""
+    store = Path(store)
+    return [f'{store.parent.name}/{store.name}', f'{store.parent.name}/.{store.name}.lock']
+
+
+def prepare_shown(root: str | os.PathLike, name: str) -> None:
+    """make ROOT/NAME (DEVICE/ENTRY: from store_shown, or a DEVICE_CACHES folder) on the host before it is shown to a device: the
+    device folder, a store and a cache as folders of this user (0700 when made here), a lock file as store_lock makes it. Raises
+    OSError or ValueError for a link or anything else."""
+    device, entry = name.split('/')
+    uid, path = os.getuid(), Path(root) / device
+    lock = entry.startswith('.') and entry.endswith('.lock')
+
+    def check(p: Path, kind: int) -> None:
+        st = os.lstat(p)
+        if stat.S_IFMT(st.st_mode) != kind or st.st_uid != uid:
+            raise ValueError(f'{p} is not a {"file" if kind == stat.S_IFREG else "directory"} of this user')
+
+    for p in (path, path / entry) if not lock else (path,):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(p, 0o700)
+        check(p, stat.S_IFDIR)
+    if lock:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        os.close(os.open(path / entry, flags, 0o666))   # open(..., 'a'), never through a link or into a FIFO
+        check(path / entry, stat.S_IFREG)
 
 
 class ForkError(Exception):
@@ -308,6 +382,8 @@ def _save_home(home: int, store: Path, t0: float) -> dict:
     os.rename(new, store / 'home')
     if old.exists():
         shutil.rmtree(old, ignore_errors=True)
+    # the store's size is the app's: its saved home and its own caches (geo_cache), which the runner kept up to date until now
+    counts['bytes'] += cache_bytes(store)
     meta = dict(counts, saved_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), seconds=round(time.monotonic() - t0, 3))
     tmp = store / '.meta.json.tmp'
     tmp.write_text(json.dumps(meta) + '\n')

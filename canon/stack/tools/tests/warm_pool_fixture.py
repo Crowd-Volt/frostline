@@ -46,6 +46,7 @@ def load(
     # the host's show of a claim's app and saved data to the standby's tree: test_mount_show's and test_warm_pool_claim's subject
     namespace.setdefault("claim_shown", lambda *_a: [])
     namespace.setdefault("show_to_tree", lambda *_a: None)
+    namespace.setdefault("hide_from_tree", lambda *_a: None)
     namespace.setdefault("__file__", str(source))
     for path in (source, source.with_name("frostline_warm_pool.py")):
         tree = ast.parse(path.read_text())

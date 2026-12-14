@@ -120,10 +120,12 @@ def private_root(state: str | Path, session: dict) -> Path:
 
 def session_mounts(ns: Path, mounted: set[str]) -> list[Path]:
     """The mounts a session's launch made in its namespace folder, outermost first: the prefix (its view below it is detached with
-    it), else the view alone, and what the host showed the device's tree under v/ (frostline_mount show)."""
+    it), else the view alone, and what the host showed the device's tree under v/ (frostline_mount show: v/apps/NAME and
+    v/appdata/DEVICE/ENTRY)."""
     prefix = ns / 'p'
     out = [prefix] if str(prefix) in mounted else [prefix / 'runtime-resources'] if str(prefix / 'runtime-resources') in mounted else []
-    return out + sorted(Path(m) for m in mounted if Path(m).parent.parent == ns / 'v')
+    shown = lambda m: Path(m).parent.parent == ns / 'v' or Path(m).parent.parent == ns / 'v' / 'appdata'   # noqa: E731
+    return out + sorted(Path(m) for m in mounted if shown(m))
 
 
 def has_mounts(state: str | Path, session: dict) -> bool:

@@ -512,6 +512,7 @@
    },
    "authz": {"stops_settle": true},
    "kit": [
+    "appdata.py",
     "frostline.py",
     "frostline_commands/host.py",
     "frostline_commands/schema.py",
@@ -1958,7 +1959,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "start from the launch-time app data (Maestro clearState)",
+     "help": "start from the launch-time app data (Maestro clearState): erases this app's saved data, but the running device keeps this app's system caches (map tiles, trust database); for a cold device use frostline up --clear-state",
      "metavar": null,
      "const": true,
      "reach": "none"

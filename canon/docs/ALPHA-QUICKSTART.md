@@ -196,6 +196,8 @@ animation as it runs, `record` and `d.record` need no freezing. From another mac
 
 **Clean state.** `frostline up MyApp --clear-state` (or `relaunch --clear-state`) erases the app's saved data and
 keychain items first (add `--keep-keychain` to keep the keychain). Saved data otherwise survives `down` and `up`.
+`relaunch --clear-state` keeps the running device's system caches of the same app (map tiles, the trust database); use
+`up --clear-state` for a cold device.
 
 **Devices.** On a team box your plain `up` uses your own device. `--device NAME`, or `export FROSTLINE_DEVICE=NAME`,
 picks another of yours. If two or more of yours are up, name one.

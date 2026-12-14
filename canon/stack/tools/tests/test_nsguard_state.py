@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
@@ -114,6 +115,48 @@ class ConfineState(unittest.TestCase):
             got["owned"],
             {n: [True, "0o700"] for n in ("", "appdata", "protected/time-pages")},
         )
+
+    def test_a_tree_shown_one_store_reaches_that_store_only(self) -> None:
+        """a device's tree is shown only its app's own saved data: of appdata/d1 the store com.a (its own caches in it), its
+        lock file and the device's Indium cache; another app's store and caches on the same device are not there"""
+        if subprocess.run(
+            [*UNSHARE, "true"], capture_output=True, timeout=5
+        ).returncode:
+            self.skipTest("unprivileged mount namespaces are unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            res = subprocess.run(
+                [*UNSHARE, sys.executable, "-B", str(SCRIPT), tmp, "store"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        got = json.loads(res.stdout)
+        self.assertEqual(
+            got["shown"], [0, 0, 0, 2]
+        )  # the old device-wide geo folder is never shown
+        self.assertEqual(got["appdata"], ["d1"])
+        self.assertEqual(
+            got["device"],
+            [".com.a.lock", ".frostline-indium", "com.a"],
+        )
+        self.assertEqual(
+            got["other"],
+            {
+                "stat": "ENOENT",
+                "open": "ENOENT",
+                "list": "ENOENT",
+                "lock": "ENOENT",
+                "caches": "ENOENT",
+            },
+        )
+        self.assertEqual(got["own"], {"read": "A", "write": "ok", "lock": "ok"})
+        self.assertEqual(got["caches"], ["a", "ok", "ok"])
+        # a claim's store, shown after the tree started
+        self.assertEqual(got["late"], "L")
+        # the writes are the store's and the caches' own
+        self.assertEqual(got["outer"], ["x", "g", "i"])
+        self.assertEqual(got["old_geo"], "kept as it was")
 
     def test_a_missing_required_entry_refuses_and_a_link_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -359,5 +402,150 @@ def probe(tmp: str) -> None:
     sys.exit(0 if status == 0 else 1)
 
 
+def probe_store(tmp: str) -> None:
+    import errno
+
+    sys.path.insert(0, str(HELPER.parent))
+    import fcntl
+
+    import frostline_mount as fm
+
+    lc = ng.libc()
+    state = os.path.join(tmp, "state")
+    os.mkdir(state)
+    ng.check_errno(
+        lc.mount(b"outer", state.encode(), b"tmpfs", 0, b"mode=0755"), "outer state"
+    )
+    ng.check_errno(
+        lc.mount(b"none", state.encode(), None, ng.MS_REC | (1 << 20), None),
+        "make shared",
+    )  # MS_SHARED
+    for d in (
+        "dn-0000000a/p",
+        "appdata/d1/com.a",
+        "appdata/d1/com.b",
+        "appdata/d1/com.late",
+        "appdata/d1/com.a/geo-cache",
+        "appdata/d1/com.b/geo-cache",
+        "appdata/d1/.frostline-geo",
+        "appdata/d1/.frostline-indium",
+    ):
+        os.makedirs(os.path.join(state, d))
+    for name, text in (
+        ("com.a/home", "A"),
+        ("com.b/secret", "B"),
+        ("com.a/geo-cache/marker", "a"),
+        ("com.b/geo-cache/marker", "b"),
+        (".frostline-geo/marker", "old"),
+        ("com.late/home", "L"),
+        (".com.a.lock", ""),
+        (".com.b.lock", ""),
+        (".com.late.lock", ""),
+    ):
+        Path(state, "appdata/d1", name).write_text(text)
+
+    def verb(*argv: str) -> int:
+        try:
+            return int(
+                fm.mount_verb(list(argv), Path(state), os.getuid(), os.getgid()) or 0
+            )
+        except SystemExit as stop:
+            return int(stop.code or 0)
+
+    shown = [
+        verb("show", "appdata", "d1/" + name, "dn-0000000a")
+        for name in ("com.a", ".com.a.lock", ".frostline-indium", ".frostline-geo")
+    ]
+
+    def err(fn: Callable[[], object]) -> str:
+        try:
+            fn()
+            return "ok"
+        except OSError as error:
+            return errno.errorcode[error.errno or 0]
+
+    go_r, go_w = os.pipe()
+    done_r, done_w = os.pipe()
+    out_r, out_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ng.check_errno(lc.unshare(ng.CLONE_NEWNS), "unshare")
+            ng.check_errno(
+                lc.mount(b"none", b"/", None, ng.MS_REC | ng.MS_SLAVE, None), "rslave"
+            )
+            ng.confine_state(
+                lc,
+                state,
+                os.getuid(),
+                [
+                    ("dir", ("dn-0000000a",), True),
+                    ("dir", ("appdata",), True, ("dn-0000000a", "v", "appdata")),
+                ],
+            )
+            d1 = os.path.join(state, "appdata", "d1")
+            got: dict = {
+                "shown": shown,
+                "appdata": sorted(os.listdir(os.path.join(state, "appdata"))),
+                "device": sorted(os.listdir(d1)),
+            }
+            got["other"] = {
+                "stat": err(lambda: os.stat(os.path.join(d1, "com.b"))),
+                "open": err(lambda: open(os.path.join(d1, "com.b/secret")).close()),
+                "list": err(lambda: os.listdir(os.path.join(d1, "com.b"))),
+                "lock": err(
+                    lambda: os.open(os.path.join(d1, ".com.b.lock"), os.O_RDWR)
+                ),
+                "caches": err(
+                    lambda: open(os.path.join(d1, "com.b/geo-cache/marker")).close()
+                ),
+            }
+
+            def lock() -> None:
+                fd = os.open(os.path.join(d1, ".com.a.lock"), os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                finally:
+                    os.close(fd)
+
+            got["own"] = {
+                "read": Path(d1, "com.a/home").read_text(),
+                "write": err(lambda: Path(d1, "com.a/new").write_text("x")),
+                "lock": err(lock),
+            }
+            got["caches"] = [
+                Path(d1, "com.a/geo-cache/marker").read_text(),
+                err(lambda: Path(d1, "com.a/geo-cache/t").write_text("g")),
+                err(lambda: Path(d1, ".frostline-indium/t").write_text("i")),
+            ]
+            os.write(go_w, b"1")
+            os.read(done_r, 1)  # the outer namespace showed com.late
+            got["late"] = Path(d1, "com.late/home").read_text()
+            os.write(out_w, json.dumps(got).encode())
+            os._exit(0)
+        except BaseException as error:  # noqa: BLE001
+            os.write(out_w, json.dumps({"error": repr(error)}).encode())
+            os._exit(1)
+    os.close(go_w)
+    os.close(out_w)
+    os.read(go_r, 1)
+    verb("show", "appdata", "d1/com.late", "dn-0000000a")
+    os.write(done_w, b"1")
+    _, status = os.waitpid(pid, 0)
+    got = json.loads(os.read(out_r, 1 << 16))
+    data = os.path.join(state, "appdata/d1")
+    got["outer"] = [
+        Path(data, rel).read_text()
+        for rel in ("com.a/new", "com.a/geo-cache/t", ".frostline-indium/t")
+    ]
+    old = sorted(os.listdir(os.path.join(data, ".frostline-geo")))
+    got["old_geo"] = "kept as it was" if old == ["marker"] else old
+    print(json.dumps(got))
+    sys.exit(0 if status == 0 else 1)
+
+
 if __name__ == "__main__":
-    probe(sys.argv[1])
+    if sys.argv[2:] == ["store"]:
+        probe_store(sys.argv[1])
+    else:
+        probe(sys.argv[1])

@@ -62,7 +62,7 @@ def _runner_geo_caches():
 
 
 class GeoDeviceCacheTest(unittest.TestCase):
-    """geod's caches and trustd's database are kept per device: a cleared app's, or a test's, first map launch is warm."""
+    """geod's caches and trustd's database are kept per app on each device (in its store): its next map launch is warm."""
     def setUp(self) -> None:
         self.d = Path(tempfile.mkdtemp())
         self.geo = _runner_geo_caches()
@@ -95,7 +95,7 @@ class GeoDeviceCacheTest(unittest.TestCase):
         return db
 
     def test_refresh_seed_and_newer(self) -> None:
-        dev = self.d / 'appdata/default/.frostline-geo'
+        dev = self.d / 'appdata/default/com.example.app/geo-cache'
         ua, ub = self.d / 'pa/Users/runner', self.d / 'pb/Users/runner'
         ua.mkdir(parents=True)
         ub.mkdir(parents=True)
@@ -112,7 +112,7 @@ class GeoDeviceCacheTest(unittest.TestCase):
         self.assertEqual((dev / 'GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg1')
         self.assertEqual(self.geo(ua, dev, seed=False)['GeoServices'], 0)   # nothing newer: nothing copied
         self.assertFalse((ub / 'Library/Caches/GeoServices').exists())      # a refresh never copies into a home
-        r = self.geo(ub, dev)   # a home without them (a cleared or new app, a test) gets the device's copy
+        r = self.geo(ub, dev)   # the app's next home without them gets its own saved copy
         self.assertEqual((r['GeoServices'], r['trustd']), (2, 1))
         self.assertEqual((ub / 'Library/Caches/GeoServices/Resources/style.styl').read_bytes(), b'st')
         self.assertEqual(self.geo(ub, dev, seed=False)['GeoServices'], 0)   # a seeded copy is not copied back

@@ -809,6 +809,22 @@ def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collecti
             'deferred': len(items) - len(removed) - len(refused)}
 
 
+def retire_old_device_caches(appdata_root: str | os.PathLike, live_devices: Collection[str]) -> list[str]:
+    """the old device-wide map and trust cache (appdata.OLD_DEVICE_CACHE) of each device folder under APPDATA_ROOT that no live
+    session uses: read by nothing since each app keeps its own. Only that exact path in each folder (appdata.retire_device_cache);
+    never raises. -> the device folders it was removed from"""
+    import appdata
+    out = []
+    with contextlib.suppress(OSError):
+        for e in os.scandir(appdata_root):
+            if e.name.startswith('.') or not e.is_dir(follow_symlinks=False) or e.name.rsplit('@', 1)[-1] in live_devices:
+                continue
+            with contextlib.suppress(OSError):
+                if appdata.retire_device_cache(e.path):
+                    out.append(e.name)
+    return out
+
+
 def auto_settings(env: Mapping[str, str] | None = None) -> dict:
     """the automatic bounds: FROSTLINE_RUNS_MAX_GB (4), FROSTLINE_RUNS_MAX_AGE_H (24); 0 turns one off; FROSTLINE_GC_AUTO=0 all of it"""
     source: Mapping[str, str] = os.environ if env is None else env
@@ -899,9 +915,11 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
 
             if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
                 deferred += work(_age_items([r for r in rows if 'at' in r], protected, pin_names, cfg['older_than_h'], cfg['keep'], now))
-            sdata = reclaim_session_data(appdata_root, {*live_devices, *open_session_devices(state_dir)}, SESSION_DATA_IDLE_H, now, t_end,
-                                         clock, pin_names) if appdata_root else {}
+            held_devices = {*live_devices, *open_session_devices(state_dir)} if appdata_root else set()
+            sdata = reclaim_session_data(appdata_root, held_devices, SESSION_DATA_IDLE_H, now, t_end, clock, pin_names) if appdata_root else {}
             deferred += sdata.get('deferred', 0)
+            if appdata_root and (retired := retire_old_device_caches(appdata_root, held_devices)):   # each app keeps its own now
+                out['old_device_caches'] = retired[:50]
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
                 deferred += work(_cap_items([r for r in rows if 'at' in r], protected, pin_names, cfg['max_bytes'], cfg['keep'], now, t_end,

@@ -82,52 +82,71 @@ class PollVerdict(unittest.TestCase):
 
 
 class ClaimShowsItsOwnEntries(unittest.TestCase):
-    """a claim shows the standby's tree the staged app and the saved data's device folder, under its own dn-*/v, before the
-    claim is written (frostline_core claim_shown + show_to_tree, asked of the namespace service); a refused show fails it"""
+    """a claim shows the standby's tree the staged app and the app's own saved-data store with its lock file (never the
+    device folder), under its own dn-*/v, before the claim is written (frostline_core claim_shown + show_to_tree, asked of
+    the namespace service); a refused show fails it and detaches what it showed"""
 
     def setUp(self) -> None:
-        root = Path("/st")
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "appdata/default/com.other").mkdir(parents=True)
         self.ns = load(
             Path(__file__).resolve().parent.parent / "frostline_core.py",
-            {"claim_shown", "show_to_tree"},
+            {"claim_shown", "show_to_tree", "hide_from_tree"},
             set(),
             {
-                "APPS": root / "frostline-apps",
-                "APP_DATA": root / "appdata",
+                "APPS": self.root / "frostline-apps",
+                "APP_DATA": self.root / "appdata",
                 "Fail": Fail,
                 "Path": Path,
             },
         )
 
-    def show(self, s: dict, shown: list, rc: int = 0) -> list:
+    def show(self, s: dict, shown: list, rc: int = 0, fail_at: int = -1) -> list:
         from unittest import mock
 
         import frostline_launch
 
-        calls = []
+        calls = self.calls = []
 
         def ask(argv: list) -> tuple:
             calls.append(argv)
-            return rc, "refused: test"
+            refused = argv[0] == "show" and (fail_at < 0 or len(calls) == fail_at + 1)
+            return (rc if refused else 0), "refused: test"
 
         with mock.patch.object(frostline_launch, "mount_request", ask):
             self.ns["show_to_tree"](s, shown)
         return calls
 
-    def test_the_app_and_the_saved_datas_device_are_shown_to_the_standbys_own_namespace(
+    def test_the_app_and_the_apps_own_store_are_shown_to_the_standbys_own_namespace(
         self,
     ) -> None:
         shown = self.ns["claim_shown"](
-            Path("/st/frostline-apps/a1b2"), Path("/st/appdata/default/com.example.app")
+            self.root / "frostline-apps/a1b2", self.root / "appdata/default/com.example.app"
         )
-        self.assertEqual(shown, [("apps", "a1b2"), ("appdata", "default")])
+        self.assertEqual(
+            shown,
+            [
+                ("apps", "a1b2"),
+                ("appdata", "default/com.example.app"),
+                ("appdata", "default/.com.example.app.lock"),
+            ],
+        )
         self.assertEqual(
             self.show({"prefix": "/st/dn-0123abcd/p"}, shown),
             [
                 ["show", "apps", "a1b2", "dn-0123abcd"],
-                ["show", "appdata", "default", "dn-0123abcd"],
+                ["show", "appdata", "default/com.example.app", "dn-0123abcd"],
+                ["show", "appdata", "default/.com.example.app.lock", "dn-0123abcd"],
             ],
         )
+        # made on the host before the show: the store a folder, its lock a file
+        data = self.root / "appdata/default"
+        self.assertTrue((data / "com.example.app").is_dir())
+        self.assertTrue((data / ".com.example.app.lock").is_file())
 
     def test_nothing_outside_the_two_containers_is_shown(self) -> None:
         self.assertEqual(
@@ -142,6 +161,30 @@ class ClaimShowsItsOwnEntries(unittest.TestCase):
         with self.assertRaises(Fail) as got:
             self.show({"prefix": "/st/dn-0123abcd/p"}, [("apps", "a1b2")], rc=32)
         self.assertEqual(got.exception.kind, "launch-failed")
+
+    def test_a_refused_show_detaches_what_it_showed_before(self) -> None:
+        shown = self.ns["claim_shown"](
+            self.root / "frostline-apps/a1b2", self.root / "appdata/default/com.example.app"
+        )
+        with self.assertRaises(Fail):
+            self.show({"prefix": "/st/dn-0123abcd/p"}, shown, rc=32, fail_at=2)
+        self.assertEqual(
+            self.calls[3:],
+            [
+                ["umount", "/st/dn-0123abcd/v/appdata/default/com.example.app"],
+                ["umount", "/st/dn-0123abcd/v/apps/a1b2"],
+            ],
+        )
+
+    def test_a_store_that_is_a_link_is_not_shown(self) -> None:
+        (self.root / "appdata/default/com.link").symlink_to("com.other")
+        with self.assertRaises(Fail) as got:
+            self.show(
+                {"prefix": "/st/dn-0123abcd/p"},
+                self.ns["claim_shown"](None, self.root / "appdata/default/com.link"),
+            )
+        self.assertEqual(got.exception.kind, "launch-failed")
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == '__main__':

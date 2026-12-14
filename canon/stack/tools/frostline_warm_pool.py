@@ -581,8 +581,6 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     )
                 )
         stage("app_data")
-        fl.show_to_tree(s, fl.claim_shown(d, store))
-        stage("show")
         info = fl.H.app_info(app) or {}
         stage("app_info")
         cur = fl.read_session() or {}
@@ -638,6 +636,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "embedded_js_bundle": rc["embedded_js_bundle"],
             },
         )
+        entries, shown = fl.claim_shown(d, store), []
         try:
             # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing.
             # fix b: a launching (booting) standby the supervisor flipped to standby since that read is claimed once more.
@@ -655,6 +654,10 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 before = {k: again.get(k) for k in before}
                 sb = dict(again.get("standby") or {}, **claim)
                 cur["standby"] = sb
+            # the claim's app and store are shown to the standby's tree only once the claim is its own, before the request
+            fl.show_to_tree(s, entries)
+            shown = entries
+            stage("show")
             fl.control_write(
                 cfd,
                 "frostline-claim.req",
@@ -678,6 +681,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     and os.path.samestat(os.fstat(cfd), _ctl.stat())
                 )
             if unpublished:
+                # what the claim showed goes too (a failed show detached its own)
+                fl.hide_from_tree(s, shown)
                 back = fl.read_session() or {}
                 if back.get("id") == cur.get("id") and back.get("state") == "launching":
                     back.update(before)

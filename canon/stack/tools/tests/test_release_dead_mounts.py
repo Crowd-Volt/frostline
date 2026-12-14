@@ -58,6 +58,14 @@ class ReleaseDeadMountsTests(unittest.TestCase):
         )
         self.assertEqual(self.release([data]), [["helper", "umount", str(data)]])
 
+    def test_a_shown_store_and_its_lock_go_with_the_prefix(self) -> None:
+        ns = self.prefix.parent
+        store, lock = ns / "v/appdata/d1/com.a", ns / "v/appdata/d1/.com.a.lock"
+        self.assertEqual(
+            self.release([self.prefix, store, lock, ns / "v/appdata/d1/com.a/x"]),
+            [["helper", "umount", str(m)] for m in (self.prefix, lock, store)],
+        )
+
     def test_only_what_is_mounted_is_unmounted(self) -> None:
         self.assertEqual(self.release([]), [])
         self.assertEqual(

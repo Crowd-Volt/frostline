@@ -8,6 +8,7 @@ import shutil
 import stat
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 from _scratch import scratch_dir
@@ -91,6 +92,21 @@ class DataClearTest(unittest.TestCase):
         self.assertEqual(out['keychain'], 'removed')
         self.assertFalse(store.exists())
 
+    def test_clear_takes_the_app_s_own_caches_and_leaves_the_others(self) -> None:
+        # the app's map and trust caches are in its store (appdata.geo_cache): a clear erases them with the rest, as erasing an
+        # app's data on a simulator removes its caches; another app's on the same device stay
+        store, other = self.d / 'appdata/default/com.example.app', self.d / 'appdata/default/com.example.other'
+        for s in (store, other):
+            _seed_home(s)
+            (s / 'geo-cache/trustd').mkdir(parents=True)
+            (s / 'geo-cache/trustd/valid.sqlite3').write_text('valid')
+        for keychain in (False, True):
+            with self.subTest(keychain=keychain):
+                (store / 'geo-cache/trustd').mkdir(parents=True, exist_ok=True)
+                self.assertTrue(self.ns['app_data_clear'](store, keychain=keychain)['cleared'])
+                self.assertFalse((store / 'geo-cache').exists())
+                self.assertEqual((other / 'geo-cache/trustd/valid.sqlite3').read_text(), 'valid')
+
     def test_no_saved_data(self):
         out = self.ns['app_data_clear'](self.d / 'appdata/default/com.missing')
         self.assertFalse(out['cleared'])
@@ -168,3 +184,53 @@ class DataClearTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RelaunchClearShowsTheNewStore(unittest.TestCase):
+    """a relaunch --clear-state renames the store aside on the host: the device's tree is shown the store now at its name
+    before the relaunch is asked for, so the new generation's saves land in it"""
+
+    def test_the_cleared_store_is_shown_again_before_the_request(self) -> None:
+        import time as time_mod
+        from types import SimpleNamespace
+        from typing import cast
+
+        from frostline_commands import lifecycle
+
+        class Asked(Exception):
+            pass
+
+        events: list[tuple] = []
+        store = '/st/appdata/d1/com.example.app'
+        s = {'id': 's1', 'prefix': '/st/dn-0123abcd/p', 'app_data': {'store': store}}
+
+        def control_write(fd: int, name: str, body: dict) -> None:
+            events.append(('request', name))
+            raise Asked
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host = SimpleNamespace(
+                _generation=lambda fr: 1,
+                app_pid=lambda s: 42,
+                time=time_mod,
+                G=None,
+                control_dir=lambda run: (os.open(tmp, os.O_RDONLY), Path(tmp)),
+                read_session=lambda: dict(s),
+                write_session=lambda cur, fields=None, expect=None: True,
+                RELAUNCH_DEFAULT_RESET=set(),
+                _clear_keychain=lambda a: True,
+                app_data_clear=lambda p, **k: events.append(('clear', str(p))) or {'cleared': True},
+                claim_shown=lambda d, p: [('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')]
+                if d is None and str(p) == store else [('wrong', str(d))],
+                show_to_tree=lambda sess, shown: events.append(('show', sess['prefix'], *shown)),
+                control_write=control_write,
+            )
+            run = lifecycle._RelaunchRun(s, Path(tmp))
+            relaunch = cast(Callable[..., object], lifecycle._relaunch)
+            with self.assertRaises(Asked):
+                relaunch(host, s, SimpleNamespace(clear_state=True, app=None), Path(tmp), Path(tmp), run)
+        self.assertEqual(events, [
+            ('clear', store),
+            ('show', '/st/dn-0123abcd/p', ('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')),
+            ('request', 'frostline-relaunch-2.req'),
+        ])

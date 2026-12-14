@@ -656,6 +656,8 @@ def _relaunch(
             keychain=host._clear_keychain(a),
             force=False,
         )
+        # the clear renamed the store aside: the device's tree is shown the store now at its name
+        host.show_to_tree(s, host.claim_shown(None, Path(s["app_data"]["store"])))
     phase: dict = run.phase
     cfd, ctl = host.control_dir(app_run)
     run.req = req  # before the write: a request that was never written is told apart by its missing .taken

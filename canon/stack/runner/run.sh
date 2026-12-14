@@ -64,6 +64,13 @@ control_dir(){
   [ -d "$R/control/$name" ] && [ ! -L "$R/control/$name" ] || return 1
   printf '%s\n' "$R/control/$name"
 }
+# a launch without saved data kept geod's and trustd's caches in a throwaway folder of its own control folder (launch.py
+# geo_cache_flags): it goes when the launch ends, a real folder only (rm does not follow a link inside it)
+drop_launch_geo_cache(){
+  local ctl
+  ctl=$(control_dir) || return 0
+  if [ -d "$ctl/geo-cache" ] && [ ! -L "$ctl/geo-cache" ]; then rm -rf -- "$ctl/geo-cache"; fi
+}
 cleanup_launch_storage(){
   type stop_front >/dev/null 2>&1 && stop_front
   # lab 4 L4-0052/0053 STOPGAP: the read-only generation view the runner bind-mounted at the prefix (exact path only);
@@ -76,9 +83,11 @@ cleanup_launch_storage(){
     python3 -B "$STACK/tools/appdata.py" save "$PREFIX" "$FROSTLINE_APP_DATA_STORE" ${SAVE_CTL:+--control "$SAVE_CTL"} \
       > "$RUN/appdata-save.json" 2>&1 || true
   fi
+  drop_launch_geo_cache
   if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi
   # what the host showed the device's tree of frostline-apps and appdata (launch.py tree_grant, a claim): before the prune
-  for shown in "$R/$NS"/v/apps/* "$R/$NS"/v/appdata/*; do
+  # (a device's saved data is shown one store, its lock and the device's caches inside a plain folder per device)
+  for shown in "$R/$NS"/v/apps/* "$R/$NS"/v/appdata/*/* "$R/$NS"/v/appdata/*/.[!.]*; do
     if mountpoint -q -- "$shown" 2>/dev/null; then do_umount "$shown"; fi
   done
   # lab 4 L4-0095 (canon4.12 r18; replaces r16's block, same order): remove this launch's namespace and DNS-SD build output.

@@ -22,6 +22,7 @@
   frostline key back                                       tap the visible back control (+ edge swipe if the pop stalls)
   frostline test flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
   frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
+                                                           (--clear-state erases the app's saved data, not the running device's map and trust caches)
   frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
   frostline doctor                                         check this machine (the kit, namespace service, systemd --user, CPUs, disk)
   frostline device list                                        every device's session and CPU budget (lab 4 L4-0097/L4-0100)
@@ -4452,7 +4453,7 @@ def _warm_cli():
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
         app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, claim_shown=claim_shown,
-        show_to_tree=show_to_tree,
+        show_to_tree=show_to_tree, hide_from_tree=hide_from_tree,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
@@ -10413,27 +10414,54 @@ def _relaunch_stage_locked(s, a):
 
 def claim_shown(app_dir, store) -> list[tuple[str, str]]:
     """what a standby's tree is shown for a claim, as launch.tree_grant shows it for a plain up: the staged app (in APPS) and the
-    device folder holding its saved data (in APP_DATA)"""
+    app's own saved-data store with its lock file (in APP_DATA; never the device folder, which holds other apps' stores)"""
+    import appdata
     shown = []
     if app_dir is not None and Path(app_dir).parent == APPS:
         shown.append(('apps', Path(app_dir).name))
     if store is not None and Path(store).parent.parent == APP_DATA:
-        shown.append(('appdata', Path(store).parent.name))
+        shown += [('appdata', name) for name in appdata.store_shown(store)]
     return shown
 
 
 def show_to_tree(s, shown) -> None:
     """Show each (kind, name) of SHOWN to the session's tree under its own dn-*/v (frostline_mount show, asked of the namespace
-    service; a show over an older bind of the same name replaces it). The tree sees only its own state: a claim, and the live
-    slot a relaunch --app swapped by rename, are shown before the runner uses them."""
+    service; a show over an older bind of the same name replaces it); an appdata entry is made on the host first. The tree sees
+    only its own state: a claim, and the live slot a relaunch --app swapped by rename, are shown before the runner uses them.
+    A failed show detaches what this call showed before it."""
     prefix = s.get('prefix')
     if not prefix or not shown:
         return
+    import appdata
     import frostline_launch
-    for kind, name in shown:
-        rc, err = frostline_launch.mount_request(['show', kind, name, Path(prefix).parent.name])
-        if rc:
-            raise Fail('launch-failed', 'cannot show %s %s to the device: %s' % (kind, name, err.strip()[-300:]))
+    done: list[tuple[str, str]] = []
+    try:
+        for kind, name in shown:
+            try:
+                if kind == 'appdata':
+                    appdata.prepare_shown(APP_DATA, name)
+            except (OSError, ValueError) as e:
+                raise Fail('launch-failed', 'cannot show %s %s to the device: %s' % (kind, name, e)) from None
+            rc, err = frostline_launch.mount_request(['show', kind, name, Path(prefix).parent.name])
+            if rc:
+                raise Fail('launch-failed', 'cannot show %s %s to the device: %s' % (kind, name, err.strip()[-300:]))
+            done.append((kind, name))
+    except BaseException:
+        hide_from_tree(s, done)
+        raise
+
+
+def hide_from_tree(s, shown) -> None:
+    """Detach from the session's tree what show_to_tree showed it (last first, frostline_mount umount asked of the namespace
+    service). Best effort: run.sh's teardown detaches whatever is left under dn-*/v."""
+    prefix = s.get('prefix')
+    if not prefix:
+        return
+    import frostline_launch
+    view = Path(prefix).parent / 'v'
+    for kind, name in reversed(shown):
+        with contextlib.suppress(Exception):
+            frostline_launch.mount_request(['umount', str(view / kind / name)])
 
 
 def _relaunch_after(s, staged):

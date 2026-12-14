@@ -1374,7 +1374,10 @@ class RelaunchArgs:
         False,
         "--clear-state",
         action="store_true",
-        help="start from the launch-time app data (Maestro clearState)",
+        help=(
+            "start from the launch-time app data (Maestro clearState): erases this app's saved data, but the running "
+            "device keeps this app's system caches (map tiles, trust database); for a cold device use frostline up --clear-state"
+        ),
     )
     app: str | None = flag(
         None,
