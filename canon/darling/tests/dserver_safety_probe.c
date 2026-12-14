@@ -16,6 +16,9 @@
  *   exec_unreadable  an exec listener the server cannot read (D356): checkout passes a pipe's WRITE end, then both ends close here, so
  *                    the server's copy reports an error and its read fails. Once with executing_macho false, once true: the exec
  *                    counts as failed, and the server answers a fresh check-in after each.
+ *   debug_list_enosys   debug_list_processes must answer -ENOSYS (D261): the debug lists are built only with
+ *                    DSERVER_EXTENDED_DEBUG, which no shipping core sets. A core that answers it (code 0) was built with
+ *                    extended debug on, where a long list blocks the server's thread in write().
  * Usage: dserver_safety_probe SCENARIO PREFIX */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -313,6 +316,21 @@ int main(int argc, char** argv)
             if (a != 0) { printf("VERDICT exec_unreadable FAIL (the server does not answer after an exec listener it cannot read)\n"); return 1; }
         }
         printf("VERDICT exec_unreadable PASS\n");
+        return 0;
+    }
+    if (strcmp(scenario, "debug_list_enosys") == 0) {
+        dserver_rpc_call_debug_list_processes_t c;
+        memset(&c, 0, sizeof c);
+        hdr(&c.header, dserver_callnum_debug_list_processes);
+        dserver_rpc_reply_debug_list_processes_t r;
+        memset(&r, 0, sizeof r);
+        int code = call(s, &c, sizeof c, &r, sizeof r);
+        printf("ROW debug_list_processes=%s\n", word(code));
+        if (code != -ENOSYS) {
+            printf("VERDICT debug_list_enosys FAIL (the debug lists are enabled: this core was built with DSERVER_EXTENDED_DEBUG)\n");
+            return 1;
+        }
+        printf("VERDICT debug_list_enosys PASS\n");
         return 0;
     }
     fprintf(stderr, "unknown scenario %s\n", scenario);
