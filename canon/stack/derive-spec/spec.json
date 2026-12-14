@@ -1,24 +1,14 @@
 {
- "changed_from_release": [
-  "additions-car/files/receipt.json",
-  "additions-car/layout.json",
-  "additions-glass/files/receipt.json",
-  "additions-glass/layout.json",
-  "additions-xct/files/receipt.json",
-  "additions-xct/layout.json",
-  "additions/files/receipt.json",
-  "additions/layout.json",
-  "runtime/receipt.template.json"
- ],
+ "changed_from_release": [],
  "files": {
   "additions-car/files/receipt.json": "32bcd887262dcd544bfb75005b387d95c4329b680db94734b8b9833ed0ba799b",
-  "additions-car/layout.json": "108df8737585c96b3104e84ca18457fb93d1e18d3579f4699d93cbc81e56f8bd",
+  "additions-car/layout.json": "a66979093245622cf6eb40ed60327acc8142f6de5c924b845015d54e8fbf01bc",
   "additions-glass/files/receipt.json": "eab757cc7f9c524894c2c5835824caa6df2c62530739c81974af8f2860cbce87",
-  "additions-glass/layout.json": "bee1b5a68fc7c7c2bb135eada6a8b98b5b0651c35b2869e66d84b6040bc0ed2b",
+  "additions-glass/layout.json": "2feec12bbba87b144de7226e22f5ae877a24f3bc659aba3e6061b8c22878b908",
   "additions-xct/files/receipt.json": "3b8a74f4bf2c1906b97b54c149429dc407bb728dd30f86a4a7ef1119617ff70c",
-  "additions-xct/layout.json": "2aabbec2fbd44a3135cddecab23015d6cbc2f9b607e37e51598c5f472e6e1f91",
+  "additions-xct/layout.json": "2f309b0a88d7e3b5adf629fb6685cb0ecc8f3cd5e37a9751a8764c26da7a5462",
   "additions/files/receipt.json": "c8eedd35fd259eb8da21bd33e336b80a514e91a5046927d82e337c8dba06d354",
-  "additions/layout.json": "e58c1266f14fed04e749f9c459de58bc094f013166e6c43f9aab571b00e6f97d",
+  "additions/layout.json": "6557ad6d4c6766545a66df84c59b1ee569227030f6f19857e23e469078064a77",
   "coreglyphs/files/receipt.json": "ec54b153abcb88f853559b28d716d829b255044bcdef9d9aee2e64c752dd00c0",
   "coreglyphs/layout.json": "6d5717ee8c76f9275a03080ef76bb16c0453a9503c3d6059c25f4c5df63cdaae",
   "extra-fonts/files/receipt.json": "987546236d8566cc20ad3b2141e0657cd28020cb35d1dbf43329ae97a75c3ab4",
@@ -41,7 +31,7 @@
   "textinputui/layout.json": "76ddcdf5aaec1c8d7d81fe02251bd49ac1a378e0a3968ba1446a658541f618ef"
  },
  "format": "frostline-derive-spec-1",
- "from_release": "canon4.38.36",
+ "from_release": "canon4.38.39",
  "inventory_rows": 727770,
  "ours": {
   "resources/Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist": {
@@ -102,6 +92,14 @@
  },
  "runtime_build": "23F77",
  "sealed": {
+  "derive/additions-car/files/receipt.json": "313e00335a6733cc92a0c0d2703c4cd762c0cff48f730e290dcd2bc55d0592d8",
+  "derive/additions-car/layout.json": "3c00c206e4e8695e0b41d9820973960f0b1638f518256201892ed5fa34f879dc",
+  "derive/additions-glass/files/receipt.json": "8e9a7e2e3ae3e43a098b1e5604c08c352985366a1210c4add74a25a6cc4a1b4d",
+  "derive/additions-glass/layout.json": "4e4e8516458e4e3cbcfdc8ad8da8d66566007470bc79d808889f8cb65b4400c0",
+  "derive/additions-xct/files/receipt.json": "b8f92cffc971d5c53f5f994bbdfb881b6d173486a3fbf4fc6a23d765cd09b3c7",
+  "derive/additions-xct/layout.json": "7a87d3c8fa27e3e8f22486c3bdbf7831ca88f740736ec3629e757c05da5000ce",
+  "derive/additions/files/receipt.json": "f851e9308f69f79afd07ebfdcd06e0056476a55d6fb0029ada231b2cdc3a8792",
+  "derive/additions/layout.json": "a20e600b3037b1b4fd7c09f7f3d963043261eec972e44562f36ce46450355aef",
   "derive/coreglyphs/files/receipt.json": "c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965b",
   "derive/coreglyphs/layout.json": "6825f84e056fca2702b311611519527df03dff016ce36dd9039bdca9b09ef156",
   "derive/extra-fonts/files/receipt.json": "7213f4e8ec6d5dd8a0124d014fd622c1e2319f647d1e48e42af9d69ce08d4039",
@@ -111,6 +109,7 @@
   "derive/icu/files/receipt.json": "43950aeb15e5e2363d930fe172db1ba856f7a3eef7aa4762450d311ba6c36f32",
   "derive/icu/layout.json": "f978ec86e5f5b706dcc9852eefc0ec5c427a72626081f9f71f412bc0bb933967",
   "derive/runtime/layout.json": "ba1dcf075fd32b7660a60a99509bc615296bc371d9dd6a5ce6728ed5e4a6c0e1",
+  "derive/runtime/receipt.template.json": "aec86696ce94b9f59494c2b359b092157b7868df79d666d900292d39e7d4fc26",
   "derive/textinputui/files/receipt.json": "358d8f5c57b86caf58cc8e3ec87b44d8919b8e87a70187bd8fb51850548e52e0",
   "derive/textinputui/layout.json": "be163df84277685567f742e6890386e0c1d86e0f7f312ce87ab036ddddf72c75",
   "infra/runtime-transfer/manifest.jsonl": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",
