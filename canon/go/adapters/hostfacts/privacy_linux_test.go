@@ -43,10 +43,11 @@ func TestPrivacyStatusReadsOnlyTheHostsExactLine(t *testing.T) {
 // request it read goes on the channel it returns.
 func fakePrivacyHost(t *testing.T, frames, outcome, service string) <-chan string {
 	t.Helper()
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
+	done, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(done); <-stopped }) // joined: nothing of it runs after the test (a t.Error then panics under -race)
 	got := make(chan string, 8)
 	go func() {
+		defer close(stopped)
 		seen := ""
 		for {
 			select {
@@ -59,7 +60,11 @@ func fakePrivacyHost(t *testing.T, frames, outcome, service string) <-chan strin
 				continue
 			}
 			seen = string(raw)
-			got <- seen
+			select {
+			case got <- seen:
+			case <-done:
+				return
+			}
 			seq, _, _ := strings.Cut(seen, "\n")
 			line := fmt.Sprintf("seq=%s outcome=%s service=%s\n", seq, outcome, service)
 			stage := filepath.Join(frames, ".privacy")
@@ -123,9 +128,10 @@ func TestTheLongestPrivacyAnswerIsRead(t *testing.T) {
 // plantOnEachRequest runs plant with the seq of each new request the core publishes at frames/request, until the test ends.
 func plantOnEachRequest(t *testing.T, frames, request string, plant func(seq string)) {
 	t.Helper()
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
+	done, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(done); <-stopped }) // joined: nothing of it runs after the test (a t.Error then panics under -race)
 	go func() {
+		defer close(stopped)
 		seen := ""
 		for {
 			select {

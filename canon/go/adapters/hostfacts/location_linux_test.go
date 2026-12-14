@@ -61,10 +61,11 @@ func TestLocationStatusReadsOnlyTheHostsExactLine(t *testing.T) {
 // request it read goes on the channel it returns.
 func fakeLocationHost(t *testing.T, frames, outcome string) <-chan string {
 	t.Helper()
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
+	done, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(done); <-stopped }) // joined: nothing of it runs after the test (a t.Error then panics under -race)
 	got := make(chan string, 8)
 	go func() {
+		defer close(stopped)
 		seen := ""
 		for {
 			select {
@@ -77,7 +78,11 @@ func fakeLocationHost(t *testing.T, frames, outcome string) <-chan string {
 				continue
 			}
 			seen = string(raw)
-			got <- seen
+			select {
+			case got <- seen:
+			case <-done:
+				return
+			}
 			seq, rest, _ := strings.Cut(seen, "\n")
 			line := fmt.Sprintf("seq=%s outcome=%s points=%d\n", seq, outcome, strings.Count(rest, "\n")-1)
 			stage := filepath.Join(frames, ".location")
