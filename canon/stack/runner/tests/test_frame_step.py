@@ -493,11 +493,19 @@ class TakeTests(Base):
                     go.write_text('')
                     return
                 time.sleep(0.002)
+        class SlowAfterPaused(QuietFrameStep):
+            # check pool 12-14 ("0.0 not greater than 0.0"): a busy box stalled the take between writing `paused` and starting
+            # its wait clock, so the go file written 0.2 s after `paused` was already there and the wait read 0.0. Scripted here.
+            def _status(self, **kw):
+                super()._status(**kw)
+                if kw.get('state') == 'paused':
+                    time.sleep(0.3)
         threading.Thread(target=driver, daemon=True).start()
-        reply, _ = self.take({'frames': 4, 'pause_at': 1, 'resume': 'go'}, rid='g')
+        reply, _ = self.take({'frames': 4, 'pause_at': 1, 'resume': 'go'}, cls=SlowAfterPaused, rid='g')
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(resumed_early, [], 'the plan resumed the take')
-        self.assertGreater(reply['pause_wait_s'], 0.0)
+        # the wait is timed from before `paused` is written: it covers the whole time a client saw the take paused
+        self.assertGreaterEqual(reply['pause_wait_s'], 0.2)
         self.assertNotIn('pause_timed_out', reply)
 
     def test_b0_sits_at_the_asked_phase_of_the_apps_vsync_grid(self):
