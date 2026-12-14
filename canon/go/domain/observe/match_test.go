@@ -66,3 +66,23 @@ func TestALabelWithoutContainsFindsALongerNameOnlyAsWholeWords(t *testing.T) {
 		t.Errorf("--contains: matched %v, want the substring", got)
 	}
 }
+
+// An icon button named only by its identifier keeps its camel-case words: "Settings" finds "settingsButton", "Play" finds
+// "playButton", while a label spelled the same way ("SyncPlay") stays one word.
+func TestAnIdentifiersCamelCaseHumpsAreWords(t *testing.T) {
+	on := true
+	ids := []observe.Node{
+		{ID: 1, Identifier: "settingsButton", Visible: &on, Center: []float64{1, 2}},
+		{ID: 2, Identifier: "syncPlayOpen", Visible: &on, Center: []float64{1, 2}},
+		{ID: 3, Label: "SyncPlay", Visible: &on, Center: []float64{1, 2}},
+	}
+	if got := observe.MatchWithSubstring(ids, "Settings", false); len(got) != 1 || got[0] != 0 {
+		t.Errorf("Settings: matched %v, want the settingsButton identifier", got)
+	}
+	if got := observe.MatchWithSubstring(ids, "Play", false); len(got) != 1 || got[0] != 1 {
+		t.Errorf("Play: matched %v, want only the syncPlayOpen identifier, never the SyncPlay label", got)
+	}
+	if got := observe.MatchWithSubstring(ids[2:], "Play", false); len(got) != 0 {
+		t.Errorf("Play in the label SyncPlay: matched %v", got)
+	}
+}

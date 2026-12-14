@@ -35,11 +35,14 @@ func shown(n *Node) bool { return n.Visible != nil && *n.Visible }
 // MatchNodes returns the indexes of the visible nodes that carry label: its name, text or identifier folded equal to it, or
 // containing it with contains. "<secure field>" names the secure fields.
 func MatchNodes(nodes []Node, label string, contains bool) []int {
-	return matchNodes(nodes, label, func(name, want string) bool { return name == want || contains && strings.Contains(name, want) })
+	return matchNodes(nodes, label, func(raw, want string, _ bool) bool {
+		name := FoldLabel(raw)
+		return name == want || contains && strings.Contains(name, want)
+	})
 }
 
-// matchNodes returns the indexes of the visible nodes whose folded name, text or identifier carries the folded label.
-func matchNodes(nodes []Node, label string, carries func(name, want string) bool) []int {
+// matchNodes returns the indexes of the visible nodes whose name, text or identifier (id true) carries the folded label.
+func matchNodes(nodes []Node, label string, carries func(raw, want string, id bool) bool) []int {
 	want := FoldLabel(label)
 	var hits []int
 	for i := range nodes {
@@ -53,11 +56,11 @@ func matchNodes(nodes []Node, label string, carries func(name, want string) bool
 			}
 			continue
 		}
-		for _, name := range [...]string{n.Label, n.Text, n.Identifier} {
+		for k, name := range [...]string{n.Label, n.Text, n.Identifier} {
 			if name == "" {
 				continue
 			}
-			if carries(FoldLabel(name), want) {
+			if carries(name, want, k == 2) {
 				hits = append(hits, i)
 				break
 			}
@@ -68,13 +71,33 @@ func matchNodes(nodes []Node, label string, carries func(name, want string) bool
 
 // MatchWithSubstring is MatchNodes, then, when nothing matched and the label is long enough, the label as whole words inside a
 // longer name (find and the selectors that search a screen): "Play" finds "Play button" but never "SyncPlay" or "Display", which
-// only --contains reaches. A tap on "Play" before the item's Play button loaded used to press the header's SyncPlay.
+// only --contains reaches. A tap on "Play" before the item's Play button loaded used to press the header's SyncPlay. An identifier's
+// camel-case humps are words too: "Settings" finds an icon button identified only as "settingsButton".
 func MatchWithSubstring(nodes []Node, label string, contains bool) []int {
 	hits := MatchNodes(nodes, label, contains)
 	if len(hits) == 0 && !contains && utf8.RuneCountInString(FoldLabel(label)) >= SubstringMin {
-		hits = matchNodes(nodes, label, containsWords)
+		hits = matchNodes(nodes, label, func(raw, want string, id bool) bool {
+			if id {
+				raw = humps(raw)
+			}
+			return containsWords(FoldLabel(raw), want)
+		})
 	}
 	return hits
+}
+
+// humps spaces an identifier's camel case into words: "settingsButton" is "settings Button".
+func humps(id string) string {
+	var out strings.Builder
+	var prev rune
+	for _, r := range id {
+		if unicode.IsUpper(r) && (unicode.IsLower(prev) || unicode.IsDigit(prev)) {
+			out.WriteByte(' ')
+		}
+		out.WriteRune(r)
+		prev = r
+	}
+	return out.String()
 }
 
 // containsWords says want stands in name as whole words: no letter or digit runs on into it at either end.
