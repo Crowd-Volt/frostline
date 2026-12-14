@@ -66,8 +66,8 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
 
 
 def _park_L(channel: int) -> dict:
-    return {'device': SimpleNamespace(pid=1, channel=SimpleNamespace(fileno=lambda: channel)), 'start': 0.0,
-            'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=['x'], exec_dir='/x', prefix='/p'),
+    return {'device': SimpleNamespace(pid=1, returncode=None, _pidfd=None, channel=SimpleNamespace(fileno=lambda: channel)), 'start': 0.0,
+            'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2, returncode=None, _pidfd=None), argv=['x'], exec_dir='/x', prefix='/p'),
             'proc': SimpleNamespace(pid=3, ticks=0, gen=1)}
 
 
@@ -172,6 +172,102 @@ class ParkState(unittest.TestCase):
                 '--runtime-receipt', 'b' * 64]
         self.assertEqual([args(base).no_park, args(base + ['--no-park']).no_park], [False, True])
 
+    def test_an_adopted_child_takes_popen_s_signals(self) -> None:
+        """after a resume a carried Popen is an AdoptedChild: every Popen call the runner makes on a child works on it, through
+        the pidfd the park carried, which closes when the child is reaped"""
+        from unittest.mock import patch
+        FR = self.m._resident_module_any()
+        for name in ('poll', 'wait', 'send_signal', 'terminate', 'kill'):
+            self.assertTrue(callable(getattr(FR.AdoptedChild, name, None)), name)
+        for stop, sig in (('terminate', 15), ('kill', 9), ('send_signal', 2)):
+            child = subprocess.Popen(['sleep', '30'])
+            self.addCleanup(lambda c=child: c.poll() is None and (c.kill(), c.wait()))
+            fd = os.pidfd_open(child.pid)
+            adopted = FR.AdoptedChild(child.pid, pidfd=fd)
+            getattr(adopted, stop)(*((sig,) if stop == 'send_signal' else ()))
+            self.assertEqual(adopted.wait(timeout=10), -sig, stop)
+            self.assertRaises(OSError, os.fstat, fd)   # closed on reap
+            with patch.object(FR.signal, 'pidfd_send_signal') as sent, patch.object(FR.os, 'kill') as kill:
+                adopted.send_signal(15)   # ended: nothing is signalled
+            sent.assert_not_called()
+            kill.assert_not_called()
+
+    def test_an_adopted_child_never_signals_a_reused_pid(self) -> None:
+        """the pidfd pins the process the park carried: when it has been reaped and its number names another process (a
+        live child of this process here, as a reuse would), at adoption or after, that process is never signalled or reaped"""
+        FR = self.m._resident_module_any()
+        gone = subprocess.Popen(['true'])
+        fd = os.pidfd_open(gone.pid)   # opened at the park, while it was unreaped
+        gone.wait(timeout=10)   # reaped elsewhere: the adopted object does not know
+        other = subprocess.Popen(['sleep', '30'])
+        self.addCleanup(lambda: other.poll() is None and (other.kill(), other.wait()))
+        adopted = FR.AdoptedChild(other.pid, pidfd=fd)   # the number names the other process at adoption
+        adopted.terminate()
+        adopted.kill()
+        self.assertEqual(adopted.poll(), 0)
+        self.assertRaises(OSError, os.fstat, fd)
+        time.sleep(0.3)
+        self.assertIsNone(other.poll(), 'the process now at the number was signalled or reaped')
+
+    def test_a_child_with_no_pidfd_is_never_signalled(self) -> None:
+        """adopted without a pidfd from the park, a child is polled and waited for, and a signal is refused with one line"""
+        import contextlib
+        FR = self.m._resident_module_any()
+        other = subprocess.Popen(['sleep', '30'])
+        self.addCleanup(lambda: other.poll() is None and (other.kill(), other.wait()))
+        adopted = FR.AdoptedChild(other.pid)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            adopted.terminate()
+            adopted.kill()
+            adopted.send_signal(2)
+        self.assertIsNone(adopted.poll())
+        time.sleep(0.3)
+        self.assertIsNone(other.poll(), 'an unverified PID was signalled')
+        self.assertEqual(err.getvalue().count('refused: no pidfd from the park pins it'), 1, err.getvalue())
+
+    def test_the_park_carries_only_its_pidfds_and_none_stays_open(self) -> None:
+        """a park makes only the pidfds it carries inheritable (one per live, verified child); the runner adopts each, and each
+        closes when its child is reaped: the runner's open fds come back to what they were"""
+        m = self.m
+        FR = m._resident_module_any()
+
+        def fds() -> dict[int, bool]:
+            return {int(n): os.get_inheritable(int(n)) for n in os.listdir('/proc/self/fd') if self._fd_alive(int(n))}
+        before = fds()
+        live, plain = subprocess.Popen(['sleep', '30']), subprocess.Popen(['sleep', '30'])
+        for c in (live, plain):
+            self.addCleanup(lambda c=c: c.poll() is None and (c.kill(), c.wait()))
+        verified = FR.AdoptedChild(plain.pid, pidfd=os.pidfd_open(plain.pid))
+        unverified = FR.AdoptedChild(live.pid)
+        reaped = FR.AdoptedChild(1, returncode=-9)
+        m._PARK_PIDFDS.clear()
+        data = handover(m, {'S': {'kids': [live, verified, unverified, reaped]}, 'sleepers': []})
+        carried = list(m._PARK_PIDFDS)
+        self.assertEqual(len(carried), 2, 'one per live verified child: the Popen and the adopted one with a pidfd')
+        new = {fd: inh for fd, inh in fds().items() if fd not in before}
+        self.assertEqual({fd for fd, inh in new.items() if inh}, set(carried), 'only the carried pidfds lose CLOEXEC')
+        m._PARK_PIDFDS.clear()   # the exec hands them to the resumed image, which adopts them
+        kids = m._park_unpickle(data)['S']['kids']
+        self.assertEqual([k._pidfd for k in kids[:2]], carried)
+        self.assertEqual([k._pidfd for k in kids[2:]], [None, None])
+        self.assertFalse([fd for fd in carried if os.get_inheritable(fd)], 'adopted pidfds are private again')
+        for k in kids[:2]:
+            k.kill()
+            self.assertEqual(k.wait(timeout=10), -9)
+        verified.poll()   # the original's own pidfd closes too: its child was reaped through the copy
+        live.wait(timeout=10)
+        plain.wait(timeout=10)
+        self.assertEqual(fds(), before)
+
+    @staticmethod
+    def _fd_alive(fd: int) -> bool:
+        try:
+            os.fstat(fd)
+            return True
+        except OSError:
+            return False
+
     def test_round_trip_keeps_identity_children_and_revoke(self):
         m = self.m
         record = {'steps': [], 'runtime_base_layer_cache': {'background': {'state': 'deferred'}}}
@@ -244,8 +340,8 @@ class ParkState(unittest.TestCase):
                 return 'stayed'
 
         S = {'record': {}, 'run': tmp, 'control': tmp, 'prefix': tmp, 'args': argparse.Namespace(seconds=60), 'save': lambda: None}
-        L = {'device': SimpleNamespace(pid=1, channel=SimpleNamespace(fileno=lambda: r)), 'start': 0.0,
-             'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=['x'], exec_dir='/x', prefix='/p'),
+        L = {'device': SimpleNamespace(pid=1, returncode=None, _pidfd=None, channel=SimpleNamespace(fileno=lambda: r)), 'start': 0.0,
+             'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2, returncode=None, _pidfd=None), argv=['x'], exec_dir='/x', prefix='/p'),
              'proc': SimpleNamespace(pid=3, ticks=0, gen=1)}
         for _ in range(2):
             self.assertEqual(m._runner_park(S, L, Worker(), [], grace=5.0), 'stayed')
@@ -406,8 +502,8 @@ class ParkState(unittest.TestCase):
 
         S = {'record': {}, 'run': Path(tmp), 'control': tmp, 'prefix': tmp, 'args': argparse.Namespace(seconds=60), 'save': lambda: None,
              'runner_lock': lock}
-        L = {'device': SimpleNamespace(pid=1, channel=SimpleNamespace(fileno=lambda: r)), 'start': 0.0,
-             'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=['x'], exec_dir='/x', prefix='/p'),
+        L = {'device': SimpleNamespace(pid=1, returncode=None, _pidfd=None, channel=SimpleNamespace(fileno=lambda: r)), 'start': 0.0,
+             'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2, returncode=None, _pidfd=None), argv=['x'], exec_dir='/x', prefix='/p'),
              'proc': SimpleNamespace(pid=3, ticks=0, gen=1)}
         self.assertEqual(m._runner_park(S, L, Worker(), [], grace=5.0), 'stayed')
         self.assertTrue(seen['lock'], 'inheritable across the exec')
@@ -748,8 +844,9 @@ state = {
     'sleepers': [], 'S': S, 'L': L,
     'loaded': {n: (p, d) for n, (p, d, _) in m._LOADED.items()}, 'verdicts': None,
     'gen': {'pid': gen.pid, 'ticks': ticks, 'gen': 1},
-    'device': {'pid': dev.pid, 'fd': mine.fileno()},
-    'kept': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix)},
+    'device': {'pid': dev.pid, 'fd': mine.fileno(), 'pidfd': m.park_pidfd(dev)},
+    'kept': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix),
+             'pidfd': m.park_pidfd(kept)},
     'self_sha256': m.sha(os.environ['T_RUNPY']),
 }
 if os.environ.get('T_GRACE'):

@@ -411,13 +411,16 @@ class ServerLog(GuestTree):
 
     def test_a_kept_servers_log_is_reopened_by_guest_log(self) -> None:
         log = self.run_dir / "server.log"
-        resident = SimpleNamespace(AdoptedChild=lambda pid: SimpleNamespace(pid=pid))
+        resident = SimpleNamespace(
+            AdoptedChild=lambda pid, pidfd: SimpleNamespace(pid=pid, pidfd=pidfd)
+        )
         h = SimpleNamespace(Server=type("Server", (), {}))
         kept = {
             "exec_dir": str(self.run_dir),
             "prefix": str(self.prefix),
             "argv": ["darlingserver"],
             "pid": 1,
+            "pidfd": None,
         }
         for plant in (None, self.plant_link, self.plant_fifo, self.plant_hard_link):
             with self.subTest(plant=plant and plant.__name__):

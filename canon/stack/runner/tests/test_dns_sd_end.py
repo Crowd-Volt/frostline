@@ -70,6 +70,18 @@ class DnsSdEnd(unittest.TestCase):
         self.assertNotIn('early_stop', record['dns_sd'])
         self.assertTrue(record['dns_sd']['lifecycle_complete'])
 
+    def test_a_helper_adopted_across_a_park_is_stopped_too(self):
+        """a runner that parked and resumed holds the helper as frostline_resident.AdoptedChild, not a Popen: the same stop"""
+        resident = load(ROOT / 'canon/stack/tools/frostline_resident.py')
+        proc, record = self.helper(120)
+        adopted = resident.AdoptedChild(proc.pid, pidfd=os.pidfd_open(proc.pid))   # the pidfd the park carried
+        t0 = time.monotonic()
+        runner.dns_sd_end(adopted, record)
+        self.assertLess(time.monotonic() - t0, 10, 'the adopted helper is stopped, not waited out')
+        self.assertEqual(record['dns_sd']['early_stop'], {'serve_pid': proc.pid, 'sigterm': 'serve'})
+        self.assertEqual(record['dns_sd']['exit'], 0)
+        self.assertEqual(json.loads(Path(record['dns_sd']['result']['path']).read_text())['ended'], 'sigterm')
+
     def test_the_stop_signals_its_own_child_and_reads_no_proc(self):
         """D314: the hold serve.py parks in is non-dumpable, so the tree's hidepid /proc hides it: the runner reads none of it and
         signals its own child, whose SIGTERM path stops mdnsd and writes result.json"""

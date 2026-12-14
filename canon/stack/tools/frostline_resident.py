@@ -8,9 +8,11 @@ record for the end of life.
 
 Design: a private note (go-device-worker lane, 2026-11-21).
 """
+import contextlib
 import hashlib
 import json
 import os
+import signal
 import stat
 import sys
 from pathlib import Path
@@ -202,7 +204,6 @@ def park(personality, record, resume_argv, extra_argv=(), tools_dir=None, log=No
         except (OSError, ValueError):
             pass
     argv = [str(path), personality, *extra_argv, '--handoff-fd', str(mfd), '--handoff-sha256', digest, '--', *resume_argv]
-    import signal
     if hold:
         signal.pthread_sigmask(signal.SIG_BLOCK, hold)
     try:
@@ -217,35 +218,79 @@ def park(personality, record, resume_argv, extra_argv=(), tools_dir=None, log=No
 
 def unhold(*signals):
     """After a resume, with this process's handlers installed again: unblock signals held across the Go->Python exec."""
-    import signal
     signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
 
 
 class AdoptedChild:
-    """A child this PID started before an exec (Popen is gone): poll/wait/returncode with Popen's conventions."""
-    def __init__(self, pid):
-        self.pid, self.returncode, self.args = pid, None, ['pid', str(pid)]
+    """A child this PID started before an exec (Popen is gone): poll/wait/send_signal/terminate/kill/returncode with Popen's
+    conventions, so code that held the Popen before a park runs the same after the resume. pidfd: one the park opened while
+    the child was still unreaped and carried over the exec; it pins that process, so the child is reaped through it and
+    signalled only through it, never by the PID number (another process's once this one has been reaped). Without one the
+    child is adopted to poll and wait, and a signal is refused: nothing verifies who holds the number now."""
+    def __init__(self, pid, pidfd: int | None = None, returncode: int | None = None):
+        self.pid, self.returncode, self.args, self._pidfd, self._refused = pid, returncode, ['pid', str(pid)], pidfd, False
+        if pidfd is not None:
+            os.set_inheritable(pidfd, False)
+            if returncode is not None:
+                self._ended(returncode)
 
-    def _status(self, status):
-        self.returncode = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
-        return self.returncode
+    def send_signal(self, sig: int) -> None:   # as Popen: nothing once it has ended
+        if self.poll() is not None:
+            return
+        if self._pidfd is None:
+            if not self._refused:   # once per child: bounded
+                self._refused = True
+                print(f'{NAME}: signal {int(sig)} to pid {self.pid} refused: no pidfd from the park pins it', file=sys.stderr)
+            return
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(self._pidfd, sig)
 
-    def poll(self):
+    def terminate(self) -> None:
+        self.send_signal(signal.SIGTERM)
+
+    def kill(self) -> None:
+        self.send_signal(signal.SIGKILL)
+
+    def _ended(self, code: int) -> int:
+        self.returncode = code
+        if self._pidfd is not None:
+            os.close(self._pidfd)
+            self._pidfd = None
+        return code
+
+    def poll(self, block: bool = False):
         if self.returncode is not None:
             return self.returncode
+        flags = os.WEXITED | (0 if block else os.WNOHANG)
         try:
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
-        except ChildProcessError:
-            self.returncode = 0 if self.returncode is None else self.returncode
-            return self.returncode
-        return self._status(status) if pid == self.pid else None
+            if self._pidfd is not None:
+                info = os.waitid(os.P_PIDFD, self._pidfd, flags)
+            else:
+                info = os.waitid(os.P_PID, self.pid, flags)
+        except ChildProcessError:   # reaped elsewhere, or not this process's child
+            return self._ended(0)
+        if info is None or info.si_pid == 0:
+            return None
+        return self._ended(info.si_status if info.si_code == os.CLD_EXITED else -info.si_status)
 
     def wait(self, timeout=None):
         import select
         import subprocess
         import time
-        if self.poll() is not None:
-            return self.returncode
+        if timeout is None:
+            return self.poll(block=True)
+        end = time.monotonic() + max(0.0, float(timeout))
+        while self.poll() is None:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                raise subprocess.TimeoutExpired(['pid', str(self.pid)], timeout)
+            if self._pidfd is not None:
+                p = select.poll()
+                p.register(self._pidfd, select.POLLIN)
+                p.poll(max(1, int(min(rem, 1.0) * 1000)))
+            else:
+                time.sleep(min(rem, 0.05))
+        return self.returncode
         if timeout is None:
             try:
                 _, status = os.waitpid(self.pid, 0)
@@ -253,22 +298,14 @@ class AdoptedChild:
             except ChildProcessError:
                 return self.poll()
         end = time.monotonic() + max(0.0, float(timeout))
-        try:
-            pfd = os.pidfd_open(self.pid)
-        except OSError:
-            pfd = None
-        try:
-            while self.poll() is None:
-                rem = end - time.monotonic()
-                if rem <= 0:
-                    raise subprocess.TimeoutExpired(['pid', str(self.pid)], timeout)
-                if pfd is not None:
-                    p = select.poll()
-                    p.register(pfd, select.POLLIN)
-                    p.poll(max(1, int(min(rem, 1.0) * 1000)))
-                else:
-                    time.sleep(min(rem, 0.05))
-            return self.returncode
-        finally:
-            if pfd is not None:
-                os.close(pfd)
+        while self.poll() is None:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                raise subprocess.TimeoutExpired(['pid', str(self.pid)], timeout)
+            if self._pidfd is not None:
+                p = select.poll()
+                p.register(self._pidfd, select.POLLIN)
+                p.poll(max(1, int(min(rem, 1.0) * 1000)))
+            else:
+                time.sleep(min(rem, 0.05))
+        return self.returncode
