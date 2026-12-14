@@ -616,6 +616,40 @@ class Queue(unittest.TestCase):
                            capture_output=True, text=True, timeout=30, check=True)
         return r.stdout.strip()
 
+    def test_a_ticket_being_made_is_never_taken_for_one_that_went_away(self):
+        # 12-14: a waiter's pass removed `PRIO-NS-ID.new` in the moment before its maker locked it; the maker's rename then failed
+        # and the check died with exit 97. Only an exact PRIO-NS-ID name is a ticket; the runner script makes it as new-...
+        making = [self.wt / 'queue' / name for name in ('new-2-300-20261214T011340-3812601-a085b70606b3',
+                                                        '2-300-20261214T011340-3812601-a085b70606b3.new')]
+        for path in making:
+            path.touch()
+        lane = self.ticket(2, 100, '20261214T005350-3733106-0fdad443ff34')
+        self.assertEqual(self.turn(lane), 'GO 1')
+        self.assertTrue(all(p.exists() for p in making), [p.name for p in making if not p.exists()])
+        self.assertIn('new-$prio-$queued_at-$id', self.mod.RUNNER_SCRIPT)
+        self.assertNotIn('"$ticket.new"', self.mod.RUNNER_SCRIPT)
+
+    def test_the_admit_file_is_read_on_every_pass_and_held_to_the_worktrees(self):
+        self.hold(self.wt / 'lock1')
+        self.hold(self.wt / 'lock2')
+        first = self.ticket(2, 100, 'a')
+        self.assertRegex(self.turn(first, admit=2), r'^place 1 of 1 \(lane\), 2 of 2 running')
+        (self.wt / 'admit').write_text('3\n')            # raised while the check waits: its next pass takes it
+        self.assertEqual(self.turn(first, admit=2), 'GO 3')
+        (self.wt / 'admit').write_text('9\n')            # never more than the worktrees
+        self.hold(self.wt / 'lock3')
+        self.assertEqual(self.turn(first, admit=2, count=4), 'GO 4')
+        self.hold(self.wt / 'lock4')
+        self.assertRegex(self.turn(first, admit=2, count=4), r'4 of 4 running')
+        (self.wt / 'admit').write_text('x\n')            # unreadable: the number the check started with
+        self.assertRegex(self.turn(first, admit=2, count=4), r'4 of 2 running')
+
+    def test_a_check_whose_ticket_is_gone_is_told_so(self):
+        gone = self.wt / 'queue' / '2-100-x'
+        r = subprocess.run([sys.executable, '-c', self.mod.RUNNER_QUEUE, str(gone), '1', '4'], capture_output=True, text=True,
+                           timeout=30)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (3, '', ''))
+
     def test_the_trains_check_goes_first_then_a_post_merge_check_then_lanes_in_arrival_order(self):
         lane1 = self.ticket(2, 100, 'lane-a')
         lane2 = self.ticket(2, 200, 'lane-b')
@@ -733,6 +767,26 @@ class QueueThroughTheRunner(unittest.TestCase):
         self.clients.append(later)
         self.assertIn('place 1 of 1 (lane)', self.queued(later))
         self.busy.close()
+        out, _ = later.communicate(timeout=120)
+        self.assertEqual(later.returncode, 0, out)
+
+    def test_a_waiting_check_whose_ticket_is_removed_takes_its_place_again_and_runs(self):
+        lane = self.start()
+        self.clients.append(lane)
+        self.queued(lane)
+        (ticket,) = (self.wt / 'queue').iterdir()
+        later = self.start()
+        self.clients.append(later)
+        self.assertIn('place 2 of 2 (lane)', self.queued(later))
+        ticket.unlink()                                  # as an older waiter's pass did to a ticket it misread
+        deadline = time.time() + 30
+        while not ticket.exists() and time.time() < deadline:
+            time.sleep(0.2)
+        self.assertTrue(ticket.exists(), 'the waiting check did not take its place again')
+        self.busy.close()
+        out, _ = lane.communicate(timeout=120)
+        self.assertEqual(lane.returncode, 0, out)        # it kept its place: first in, first out
+        self.assertIsNone(later.poll())
         out, _ = later.communicate(timeout=120)
         self.assertEqual(later.returncode, 0, out)
 

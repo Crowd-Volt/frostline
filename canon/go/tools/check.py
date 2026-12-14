@@ -2,6 +2,8 @@
 """Run the Go gate with pinned, cached tools on Linux and macOS."""
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -152,6 +154,12 @@ def toolchain(cache):
     return install(cache, f'go{GO}-{host}', url, CHECKSUMS[host][0], 'go') / 'bin'
 
 
+# How long a lint step waits for another golangci-lint run on the box (Steps.lint_lock): a whole lint of every module took
+# 41-86 s on the check pool (2026-12-13), so 20 minutes is several of them queued.
+GOLANGCI_LOCK_WAIT_S = 1200
+LOCK_POLL_S = 1
+
+
 class Steps:
     """Runs the gate's commands. With `buffered`, several run at once: each command's output is kept in a file and printed
     in one block when it ends, so the logs of two lanes never interleave. After a failure no further step starts."""
@@ -164,6 +172,40 @@ class Steps:
     def __call__(self, *args, env, capture=False, cwd=None, tee=False):
         """Run one step. `capture`: return its output and print it only on a failure. `tee`: print it as a buffered step does
         (in one block when it ends) and return it too."""
+        if Path(str(args[0])).name == 'golangci-lint' and args[1:2] == ('run',) and not self.failed.is_set():
+            with self.lint_lock(env, " ".join(map(str, args))):
+                return self.step(args[0], 'run', '--allow-parallel-runners', *args[2:], env=env, capture=capture, cwd=cwd, tee=tee)
+        return self.step(*args, env=env, capture=capture, cwd=cwd, tee=tee)
+
+    @contextlib.contextmanager
+    def lint_lock(self, env, line):
+        """golangci-lint's own lock, $TMPDIR/golangci-lint.lock as golangci-lint takes it, held while this run lints. Alone,
+        golangci-lint exits 3 at once when another run on the box holds it ("parallel golangci-lint is running", 12-13/14: lanes'
+        --lint failed whenever two linted together). Wait for it, at most GOLANGCI_LOCK_WAIT_S, saying so every minute; then
+        golangci-lint runs with --allow-parallel-runners, the lock being this run's."""
+        path = Path(env.get('TMPDIR') or tempfile.gettempdir()) / 'golangci-lint.lock'
+        with open(path, 'a') as held:
+            t0, next_say = time.monotonic(), 0.0
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
+                waited = time.monotonic() - t0
+                if waited >= GOLANGCI_LOCK_WAIT_S:
+                    self.failed.set()
+                    self.say(f'Go gate: FAIL {waited:.0f}s: {line}: another golangci-lint run on this box held {path} for '
+                             f'{GOLANGCI_LOCK_WAIT_S} s; run the check again when it is done\n')
+                    raise subprocess.CalledProcessError(3, line)
+                if waited >= next_say:
+                    self.say(f'Go gate: another golangci-lint run on this box holds {path}; waiting for it ({waited:.0f} s of '
+                             f'at most {GOLANGCI_LOCK_WAIT_S} s)\n')
+                    next_say += 60
+                time.sleep(LOCK_POLL_S)
+            yield
+
+    def step(self, *args, env, capture=False, cwd=None, tee=False):
         line = " ".join(map(str, args)) + (f' (in {cwd})' if cwd else '')
         if self.failed.is_set():
             raise Skipped(line)

@@ -2966,9 +2966,12 @@ def select_runner(hosts):
     return host, min(range(load.slots), key=lambda i: load.depths[i]) + 1, load
 
 
-# How many full checks a runner runs at once: one per ADMIT_CPUS CPUs (a ~/wt/admit file sets another number); the others wait in
-# its queue (RUNNER_QUEUE). A full check uses 2900-3800 CPU-s (MEASURED 2026-12-13 on the 16-CPU pool runner): with five at once
-# every one of them crawled, and the release train's check waited 2731 s behind lane checks (12-13, .38).
+# How many full checks a runner runs at once: one per ADMIT_CPUS CPUs (a ~/wt/admit file sets another number, read again on every
+# pass of the queue); the others wait in its queue (RUNNER_QUEUE). A full check uses 2900-3800 CPU-s. MEASURED on the 16-CPU pool
+# runner: the same tree alone 588 s, 2 at once 741-815 s, 3 at once 715-897 s (12-13, a quiet box); but under the evening's real
+# mix (12-14 02:35-04:00Z) 3 at once took 1509-1568 s each where 2 had taken 867-1022 s, no more checks an hour (7.0 against 7.6),
+# and the race run hit go test's 10 minute timeout in five packages. With five or six at once every check crawled and the release
+# train's check waited 2731 s behind lane checks (12-13). 16 CPUs: 2; 8 CPUs: 1 (its admit file says 2).
 ADMIT_CPUS = 8
 # Who goes first when several wait: the release train's check (FROSTLINE_KIT_RELEASE names a release), then a post-merge check
 # (FROSTLINE_KIT_RELEASE=1), then every other check; in arrival order within each.
@@ -2991,6 +2994,10 @@ import fcntl, heapq, os, re, statistics, sys, time
 from pathlib import Path
 mine, admit, count = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 root = mine.parent.parent
+try:   # the operator's number, read on every pass so that a change reaches the checks already waiting
+    admit = min(count, max(1, int((root / "admit").read_text().split()[0])))
+except (OSError, ValueError, IndexError):
+    pass
 
 
 def held(path):
@@ -3009,7 +3016,7 @@ def held(path):
 
 live = []
 for ticket in mine.parent.iterdir():
-    m = re.fullmatch(r"([0-9])-([0-9]{1,25})-(.+)", ticket.name)
+    m = re.fullmatch(r"([0-9])-([0-9]{1,25})-([0-9A-Za-z_-]{1,80})", ticket.name)   # a ticket being made (new-...) is not one
     if not m:
         continue
     if ticket == mine or held(ticket):
@@ -3017,7 +3024,9 @@ for ticket in mine.parent.iterdir():
     else:
         ticket.unlink(missing_ok=True)
 live.sort()
-pos = next(i for i, t in enumerate(live) if t[2] == mine)
+pos = next((i for i, t in enumerate(live) if t[2] == mine), None)
+if pos is None:
+    sys.exit(3)   # this check's own ticket is gone: the runner script takes its place again
 numbers = sorted({int(m[1]) for m in (re.fullmatch(r"lock([0-9]{1,2})", p.name) for p in root.glob("lock*")) if m} | set(range(1, count + 1)))
 running = [i for i in numbers if held(root / f"lock{i}")]
 free = [i for i in range(1, count + 1) if i not in running]
@@ -3089,10 +3098,24 @@ PRCHECKQUEUE
 )
 mkdir -p ~/wt/queue
 ticket=~/wt/queue/$prio-$queued_at-$id
-exec 8>"$ticket.new"; flock -n 8 || exit 97; mv "$ticket.new" "$ticket" || exit 97
-said=
+# Made under a name the queue never reads, locked, then renamed: a waiter's pass removes every ticket nothing holds, and the old
+# PRIO-NS-ID.new name was read as a ticket in the moment before its lock, so the rename failed and the check died with exit 97
+# (2026-12-14, check-runner2 with 8 waiting). A ticket removed under a waiter is taken again with the same place.
+take_ticket() {
+  exec 8>~/wt/queue/new-$prio-$queued_at-$id && flock -n 8 && mv ~/wt/queue/new-$prio-$queued_at-$id "$ticket"
+}
+take_ticket || exit 97
+said=; failed=0
 while :; do
-  turn=$(python3 -c "$QUEUE" "$ticket" "$admit" "$n" 8>&-) || { rm -f "$ticket"; exit 97; }
+  [ -e "$ticket" ] || take_ticket || { rm -f ~/wt/queue/new-$prio-$queued_at-$id; exit 97; }
+  if ! turn=$(python3 -c "$QUEUE" "$ticket" "$admit" "$n" 8>&-); then
+    failed=$((failed + 1))
+    [ "$failed" -lt 5 ] || { rm -f "$ticket"; exit 97; }
+    echo "PR-CHECK runner $(hostname): queued: the queue could not be read ($failed of 5), trying again"
+    sleep 2
+    continue
+  fi
+  failed=0
   case "$turn" in
     "GO "[0-9]*)
       i=${turn#GO }

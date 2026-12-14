@@ -5,10 +5,12 @@ changed, on a release and when git cannot say what changed; the gate overlaps th
 lanes each other only with memory and CPUs to spare (else go-pins alone runs beside the others); a failing step in one lane fails the gate and no further step starts; nothing the gate
 started outlives the check; and only a documentation change that nothing in a suite reads leaves that suite out."""
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -638,6 +640,46 @@ class Gate(unittest.TestCase):
         self.assertEqual(args[-1], './...')
         self.assertEqual((cache / 'race-seconds.json').read_text(), '{not json')
         self.assertEqual(sorted(p.name for p in cache.iterdir() if 'race-seconds' in p.name), ['race-seconds.json'])
+
+    def fake_lint(self):
+        lint = self.tmp / 'bin' / 'golangci-lint'
+        lint.parent.mkdir(exist_ok=True)
+        lint.write_text('#!/bin/sh\necho "lint ran with: $*"\n')
+        lint.chmod(0o755)
+        lock = self.tmp / 'lockdir'
+        lock.mkdir(exist_ok=True)
+        return lint, dict(os.environ, TMPDIR=str(lock)), lock / 'golangci-lint.lock'
+
+    def test_a_lint_step_waits_for_another_runs_golangci_lock_then_lints(self):
+        # golangci-lint alone exits 3 at once when another run holds $TMPDIR/golangci-lint.lock (12-14)
+        self.G.ROOT = self.tmp
+        lint, env, path = self.fake_lint()
+        other = open(path, 'a')
+        fcntl.flock(other, fcntl.LOCK_EX)
+        threading.Timer(1.5, other.close).start()      # the other run ends
+        out = io.StringIO()
+        with mock.patch.object(self.G, 'LOCK_POLL_S', 0.1), contextlib.redirect_stdout(out):
+            got = self.G.Steps(buffered=True)(lint, 'run', './...', env=env)
+        self.assertEqual(got, 'lint ran with: run --allow-parallel-runners ./...\n')
+        self.assertIn(f'Go gate: another golangci-lint run on this box holds {path}; waiting for it (0 s of at most 1200 s)', out.getvalue())
+        with open(path, 'a') as again:                  # released when the step ended
+            fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_lint_step_gives_up_after_its_bound_and_says_why(self):
+        self.G.ROOT = self.tmp
+        lint, env, path = self.fake_lint()
+        other = open(path, 'a')
+        self.addCleanup(other.close)
+        fcntl.flock(other, fcntl.LOCK_EX)
+        steps, out = self.G.Steps(), io.StringIO()
+        with mock.patch.object(self.G, 'LOCK_POLL_S', 0.1), mock.patch.object(self.G, 'GOLANGCI_LOCK_WAIT_S', 1), \
+                contextlib.redirect_stdout(out), self.assertRaises(subprocess.CalledProcessError) as raised:
+            steps(lint, 'run', './...', env=env)
+        self.assertEqual(raised.exception.returncode, 3)
+        self.assertRegex(out.getvalue(), rf'Go gate: FAIL \d+s: {re.escape(str(lint))} run \./\.\.\.: another golangci-lint run on this '
+                                         rf'box held {re.escape(str(path))} for 1 s; run the check again when it is done')
+        self.assertNotIn('lint ran', out.getvalue())
+        self.assertTrue(steps.failed.is_set())
 
     def test_a_teed_step_prints_its_output_in_one_block_and_returns_it(self):
         self.G.ROOT = self.tmp
