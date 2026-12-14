@@ -106,6 +106,9 @@ type URLDevice interface {
 	// Location sets the device's simulated location (`device location`): "set" one point, "route" the points one every apart
 	// (already spaced by the core), or "clear" with none. A host that does not answer within wait is a *ReadError.
 	Location(ctx context.Context, change string, points []Coordinate, every, wait time.Duration) (LocationState, error)
+	// ContinueActivity asks the display host to hand bundle's scene a browsing-web user activity for link, as a device does for a
+	// universal link (`device open-url`). A host that does not answer within wait is a *ReadError.
+	ContinueActivity(ctx context.Context, bundle, link string, wait time.Duration) (ActivityState, error)
 	// SceneRegions hands the display host one scene-region spec for the app's scenes (`device posture`; "" removes them) and
 	// returns the host's answer to it. A host that does not answer within wait is a *ReadError.
 	SceneRegions(ctx context.Context, spec string, wait time.Duration) (RegionsState, error)
@@ -138,4 +141,29 @@ type ProbeFacts interface {
 	AdminOrigins(ctx context.Context) map[string]struct{}
 	// OwnTailnet is this box's own tailnet addresses. An error means they cannot be read, and then no probe runs.
 	OwnTailnet(ctx context.Context) ([]string, error)
+}
+
+// ActivityState is the display host's answer to a ContinueActivity request.
+type ActivityState struct {
+	// Outcome is one word: "sent" (the app's scene was handed the activity), "not-running" (no app of that bundle runs on the
+	// device), "unsupported" (the runtime has no activity-continuation action), "failed" or "malformed". It is the device's own
+	// report: a test asserts what the app then shows, not only this.
+	Outcome string
+}
+
+// AppClaims keeps the universal-link domains each installed app's observer reported, so `device open-url` can tell which app a
+// link opens in when more than one claims its host. A row is the app's claim about itself, already checked for shape.
+type AppClaims interface {
+	// Record keeps the entries the app of bundle reported, over what it had.
+	Record(ctx context.Context, bundle string, entries []string) error
+	// Installed is every app of the registry by bundle id: when it was filed, and the entries it reported since (nil: none since
+	// it was filed, so its claim is not known).
+	Installed(ctx context.Context) ([]InstalledClaim, error)
+}
+
+// InstalledClaim is one registry app's recorded universal-link entries.
+type InstalledClaim struct {
+	Installed time.Time
+	Bundle    string
+	Entries   []string
 }

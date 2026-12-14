@@ -416,7 +416,7 @@ ARG_KEYS = {
     'swipe': 'x1 y1 x2 y2 ms curve fingers hold_ms settle', 'key': 'name count hold_ms settle',
     'wait': 'label gone contains still ms timeout or_after for hold',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image scale labels only zoom diff allLabels raw',
-    'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
+    'device_open_url': 'url wait noUniversal', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
     'up': 'app minutes appearance clearState requires queue', 'down': '', 'relaunch': 'clearState',
     'device_list': 'all', 'device_rotate': 'orientation',
@@ -912,7 +912,7 @@ class Broker:
         if op == 'device_open_url':
             url = _url(args, 4096)
             wait = ['--wait', '%g' % _num(args['wait'], 'wait', 0.1, 20)] if 'wait' in args else []
-            return ['device', 'open-url', *wait, url], '', 'action'
+            return ['device', 'open-url', *wait, *(['--no-universal'] if _flag(args, 'noUniversal') else []), url], '', 'action'
 
         if op == 'net_probe':
             url = _url(args, 300)   # what the URL may be (HTTP(S), no credentials, which hosts) is the core's to judge: frostline net probe

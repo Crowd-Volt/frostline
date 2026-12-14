@@ -183,6 +183,21 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	web := isWebURL(url)
 	live := device.Session()
 	session := &live
+	var notUniversal string // why an https link is not a universal link of the app, for the reply ("" when it was not asked)
+	if web && observe.LinkScheme(url) == "https" && session.BundleID != safariBundle {
+		if args.NoUniversal != nil && *args.NoUniversal {
+			notUniversal = "--no-universal"
+		} else {
+			target := v.universalLink(ctx, device, session, url)
+			if target.elsewhere != nil {
+				return r.failed(target.elsewhere), nil
+			}
+			if target.why == "" || target.conflict {
+				return v.continueActivity(ctx, r, device, session, url, &target, wait, args.InlinePng != nil && *args.InlinePng), nil
+			}
+			notUniversal = target.why
+		}
+	}
 	if web {
 		var switched *service.Failure
 		if device, session, switched = v.inSafari(ctx, c, r, device, session, url); switched != nil {
@@ -227,12 +242,126 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(readFailure(err)), nil
 	}
 	out := newObject().set("ok", true).set("delivered", true).set("scheme", scheme)
+	if notUniversal != "" {
+		out.set("universal_link", false).set("universal_why", notUniversal)
+	}
 	if frame == nil {
 		out.set("frame", nil).set("next", "frostline expect --visible LABEL   (opened; no new frame yet, so check the destination)")
 	} else {
 		out.set("frame", frame)
 	}
 	return r.finish(out), nil
+}
+
+// universalTarget is where an https link goes as a universal link: the app on the screen with the entry that matched, or a
+// refusal (only another app claims it), or Safari, and why. conflict says why reports another app's claim on a link the screen's
+// app kept, not a missing claim.
+type universalTarget struct {
+	why       string
+	elsewhere *service.Failure
+	link      observe.AppLink
+	conflict  bool
+}
+
+// applinksAnswerMax bounds the observer's applinks answer before it is parsed: AppLinksMax entries of AppLinkEntryMax bytes, their
+// quotes and commas, and the status around them.
+const applinksAnswerMax = observe.AppLinksMax*(observe.AppLinkEntryMax+8) + 256
+
+// universalLink asks the app's observer for the app's associated domains, records them, and matches the link against them and
+// against every installed app whose claim is recorded (observe.UniversalApp). Each list is the app's own unverified word (no site
+// association file is fetched), bounded and checked for shape (observe.AppLinks): another app's claim never takes the link from
+// the app on the screen, and is only reported.
+func (v *Verbs) universalLink(ctx context.Context, device ports.URLDevice, session *ports.URLSession, url string) universalTarget {
+	reply, err := device.Ask(ctx, "applinks", "", urlAskTimeout, true)
+	var answer struct {
+		Status   string   `json:"status"`
+		Applinks []string `json:"applinks"`
+	}
+	if err != nil || len(reply) > applinksAnswerMax || json.Unmarshal(reply, &answer) != nil || answer.Status != "ok" {
+		return universalTarget{why: "the app's observer did not report its associated domains (a kit before universal links)"}
+	}
+	links := observe.AppLinks(answer.Applinks)
+	apps := []observe.AppClaim{{Bundle: session.BundleID, Links: links}}
+	if v.Claims != nil {
+		entries := make([]string, len(links))
+		for i, l := range links {
+			entries[i] = l.Entry
+		}
+		_ = v.Claims.Record(ctx, session.BundleID, entries) // unrecorded, this app's claim is only unknown to the next app's link
+		installed, listErr := v.Claims.Installed(ctx)
+		if listErr != nil {
+			installed = nil // the registry cannot be read: the app on the screen decides alone
+		}
+		for _, app := range installed {
+			switch {
+			case app.Bundle == session.BundleID:
+				apps[0].Installed = app.Installed
+			case app.Entries != nil:
+				apps = append(apps, observe.AppClaim{Bundle: app.Bundle, Installed: app.Installed, Links: observe.AppLinks(app.Entries)})
+			}
+		}
+	}
+	link, claimed, rival, rivalEntry := observe.UniversalApp(url, apps)
+	other := ""
+	if rival > 0 {
+		other = fmt.Sprintf("%s also claims this link (%s), an unverified claim: Frostline trusts each app's own entitlement and "+
+			"fetches no site association file", apps[rival].Bundle, rivalEntry.Entry)
+	}
+	switch {
+	case claimed:
+		return universalTarget{link: link, why: other, conflict: other != ""}
+	case rival > 0:
+		return universalTarget{elsewhere: fail("usage", "The app on the screen does not claim this link. "+other+", so it opens in "+
+			"no app.").With("delivered", encode(false)).With("universal_link", encode(false)).With("universal_why", encode(other)).
+			With("universal_app", encode(apps[rival].Bundle)).With("applink", encode(rivalEntry.Entry)).
+			With("next", encode("frostline device open-url --no-universal URL   (Safari)"))}
+	case len(links) == 0:
+		return universalTarget{why: "the app declares no applinks: associated domain"}
+	}
+	return universalTarget{why: "no applinks: entry of the app matches this link's host and port"}
+}
+
+// continueActivity opens an https link in the app as a universal link: the display host hands the app's scene a browsing-web
+// user activity for it, as a device does once it verified the domain (Frostline fetches no apple-app-site-association file,
+// trusting the app's own entitlement). The reply is open-url's, with universal_link and the entry that matched.
+func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDevice, session *ports.URLSession, url string, target *universalTarget, wait float64, inline bool) service.Reply {
+	link := target.link
+	if exited, reason := device.AppExited(ctx); exited {
+		return r.failed(urlAppGone(session, reason))
+	}
+	before, haveBefore := device.Presented(ctx)
+	state, err := device.ContinueActivity(ctx, session.BundleID, url, urlAskTimeout)
+	if err != nil {
+		return r.failed(readFailure(err).With("delivered", encode(nil)).With("universal_link", encode(true)))
+	}
+	if state.Outcome != "sent" {
+		message, next := "The display host did not hand the link to the app ("+state.Outcome+").", "frostline device open-url --no-universal URL   (Safari)"
+		switch state.Outcome {
+		case "unsupported":
+			message = "The installed iOS runtime has no activity-continuation action, so a universal link cannot be delivered."
+		case "not-running":
+			message, next = "The app is not running on the device.", "frostline relaunch"
+		}
+		return r.failed(fail("unsupported", message).With("delivered", encode(false)).With("universal_link", encode(true)).
+			With("applink", encode(link.Entry)).With("outcome", encode(state.Outcome)).With("next", encode(next)))
+	}
+	frame := v.frameAfter(ctx, device, before, haveBefore, false, wait, inline)
+	if exited, reason := device.AppExited(ctx); frame == nil && exited {
+		return r.failed(urlAppGone(session, reason))
+	}
+	if err := device.Check(ctx); err != nil {
+		return r.failed(readFailure(err))
+	}
+	out := newObject().set("ok", true).set("delivered", true).set("scheme", "https").set("universal_link", true).set("applink", link.Entry)
+	if target.why != "" {
+		out.set("universal_why", target.why) // another installed app claims the link too, and this one won it
+	}
+	if frame == nil {
+		out.set("frame", nil).set("next", "frostline expect --visible LABEL   (handed to the app; no new frame yet, so check the destination)")
+	} else {
+		out.set("frame", frame)
+	}
+	return r.finish(out)
 }
 
 // inSafari moves a web link to Safari when the foreground app is not a browser and registers no web scheme: the foreground

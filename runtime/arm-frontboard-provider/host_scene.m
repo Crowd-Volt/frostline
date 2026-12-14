@@ -1544,7 +1544,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
  * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
@@ -2219,6 +2219,108 @@ static double CVLocationMeters(cv_location_point a,cv_location_point b) {
             CVWriteFramesStatus("/frames/.location-status.tmp","/frames/location-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-location watching %s\n",CV_LOCATION_FILE);
+    });
+}
+/* device open-url, universal links (steal-land-1): an https link the app claims (applinks:) reaches it as a device hands one over
+ * once the domain is verified: a browsing-web NSUserActivity in a UIActivityContinuationAction, sent to the app's scene like the
+ * UIOpenURLAction above, and UIKit calls scene:continueUserActivity: / application:continueUserActivity:restorationHandler:. No
+ * apple-app-site-association file is fetched (swcd is not hosted): the core matched the link against the app's own entitlement.
+ * The core writes "<seq>\n<bundle id>\n<https link>\n" (tmp then rename) to CV_ACTIVITY_FILE; this host answers
+ * "seq=<seq> outcome=<word>\n" in /frames/activity-status: sent, not-running (no app scene), unsupported (the runtime has no
+ * activity-continuation action), failed or malformed. The action is built as UIKit builds it (MEASURED lab 9, 4.38.38:
+ * +[UISActivityContinuationAction buildWithUserActivity:completion:], whose completion ran at once in the app, settings 5 = the
+ * activity type, 6 = the update time, 7 = userActivityData); if the completion does not run within a second, the same three
+ * settings are set on the action by hand from -[NSUserActivity _createUserActivityDataWithSaving:options:error:]. Any process in
+ * the device can write the request (DisplayHost and the apps share one uid), so the link goes only to the app scene the display
+ * shows, and the status is the device's own report. A file already there when the watch starts is not carried out. */
+#define CV_ACTIVITY_FILE "/frames/activity-request"
+#define CV_ACTIVITY_MAX 4400
+/* "<digits>\n<bundle id>\n<https URL>\n" within CV_ACTIVITY_MAX bytes, or 0; the URL has no whitespace or control byte */
+static int CVReadActivity(int fd,unsigned long long *seq,char *bundle,size_t bundleSize,char *link,size_t linkSize) {
+    static char b[CV_ACTIVITY_MAX+1]; size_t n=0; ssize_t r;
+    while (n<CV_ACTIVITY_MAX && (r=read(fd,b+n,CV_ACTIVITY_MAX-n))>0) n+=(size_t)r;
+    char extra; int more=n==CV_ACTIVITY_MAX && read(fd,&extra,1)>0;
+    if (more || !n || b[n-1]!='\n') return 0;
+    b[n-1]=0;
+    char *nl=strchr(b,'\n'); if (!nl || nl==b) return 0;
+    for (char *c=b; c<nl; c++) if (*c<'0' || *c>'9') return 0;
+    errno=0; unsigned long long v=strtoull(b,NULL,10); if (errno) return 0;
+    char *id=nl+1, *nl2=strchr(id,'\n'); if (!nl2 || nl2==id || (size_t)(nl2-id)>=bundleSize) return 0;
+    for (char *c=id; c<nl2; c++) if (!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-')) return 0;
+    if (*id=='.' || *id=='-') return 0;
+    char *u=nl2+1; size_t len=strlen(u);
+    if (!len || len>=linkSize || strncmp(u,"https://",8)) return 0;
+    for (char *c=u; *c; c++) if ((unsigned char)*c<=' ' || *c==0x7f) return 0;
+    memcpy(bundle,id,(size_t)(nl2-id)); bundle[nl2-id]=0;
+    memcpy(link,u,len+1); *seq=v;
+    return 1;
+}
+/* the continuation action for a browsing-web activity with url, or nil (and *why the reason) */
+static id CVActivityAction(NSURL *url,const char **why) {
+    Class A=NSClassFromString(@"UIActivityContinuationAction"), M=NSClassFromString(@"BSMutableSettings");
+    if (!A) { *why="unsupported"; return nil; }
+    NSUserActivity *activity=[[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
+    activity.webpageURL=url;
+    __block id built=nil;
+    SEL build=sel_registerName("buildWithUserActivity:completion:");
+    if ([A respondsToSelector:build]) {
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        void (^completion)(id)=^(id action) { @synchronized(done) { built=action; } dispatch_semaphore_signal(done); };
+        ((void (*)(id,SEL,id,id))objc_msgSend)((id)A,build,activity,completion);
+        if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))) fprintf(stderr,"frostline-activity build did not complete\n");
+        @synchronized(done) { if (built) return built; }
+    }
+    SEL makeData=sel_registerName("_createUserActivityDataWithSaving:options:error:"), init=sel_registerName("initWithInfo:responder:");
+    if (!M || ![activity respondsToSelector:makeData] || ![A instancesRespondToSelector:init]) { *why="unsupported"; return nil; }
+    NSError *error=nil;
+    NSData *data=((id (*)(id,SEL,BOOL,id,NSError **))objc_msgSend)(activity,makeData,NO,nil,&error);
+    if (![data isKindOfClass:NSData.class]) { *why="failed"; fprintf(stderr,"frostline-activity no data error=%s\n",error.description.UTF8String ?: "-"); return nil; }
+    id info=[M new];
+    ((void (*)(id,SEL,id,NSUInteger))objc_msgSend)(info,sel_registerName("setObject:forSetting:"),NSUserActivityTypeBrowsingWeb,5);
+    ((void (*)(id,SEL,id,NSUInteger))objc_msgSend)(info,sel_registerName("setObject:forSetting:"),[NSDate date],6);
+    ((void (*)(id,SEL,id,NSUInteger))objc_msgSend)(info,sel_registerName("setObject:forSetting:"),data,7);
+    return ((id (*)(id,SEL,id,id))objc_msgSend)([A alloc],init,info,nil);
+}
+- (void)followActivity {
+    const char *e=getenv("FROSTLINE_LIVE_ACTIVITY");
+    if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-activity off\n"); return; }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.activity",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_ACTIVITY_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickActivity,"activity-request",^{
+            /* one open and the seen check on that same file; O_NONBLOCK + S_ISREG: a FIFO or device cannot hang the follower */
+            int fd=open(CV_ACTIVITY_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
+            struct stat st; if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            static char bundle[256], link[CV_ACTIVITY_MAX];
+            unsigned long long seq=0; const char *outcome="malformed";
+            int got=CVReadActivity(fd,&seq,bundle,sizeof bundle,link,sizeof link); close(fd);
+            if (got) @autoreleasepool {
+                @try {
+                    NSURL *url=[NSURL URLWithString:@(link)];
+                    /* the app scene the display shows now (display.c: the provider's open-url target), as notifications reach it */
+                    int (*send)(void *)=(int (*)(void *))dlsym(RTLD_DEFAULT,"cv_display_send_scene_actions");
+                    if (!url || ![url.scheme.lowercaseString isEqualToString:@"https"] || !url.host.length) outcome="malformed";
+                    else if (!send) outcome="unsupported";
+                    else {
+                        const char *why="failed";
+                        id action=CVActivityAction(url,&why);
+                        if (!action) outcome=why;
+                        else {
+                            int sent=send((__bridge void *)[NSSet setWithObject:action]);
+                            outcome=!sent ? "sent" : sent==EAGAIN ? "not-running" : "failed";
+                        }
+                    }
+                } @catch (id thrown) { outcome="failed"; }
+            }
+            fprintf(stderr,"frostline-activity seq=%llu bundle=%s outcome=%s\n",seq,got ? bundle : "-",outcome);   /* never the link */
+            char line[64]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s\n",seq,outcome);
+            CVWriteFramesStatus("/frames/.activity-status.tmp","/frames/activity-status",line,n,sizeof line);
+        });
+        fprintf(stderr,"frostline-activity watching %s\n",CV_ACTIVITY_FILE);
     });
 }
 - (void)applyPendingSceneRegions {
@@ -3021,6 +3123,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"push-request")) CVSceneFileKick(&cvSceneKickPush);
     else if (!strcmp(name,"privacy-request")) CVSceneFileKick(&cvSceneKickPrivacy);
     else if (!strcmp(name,"location-request")) CVSceneFileKick(&cvSceneKickLocation);
+    else if (!strcmp(name,"activity-request")) CVSceneFileKick(&cvSceneKickActivity);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -3030,7 +3133,7 @@ static void *CVFramesWatchRun(void *unused) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
             CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
-            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation);
+            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

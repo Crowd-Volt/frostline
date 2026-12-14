@@ -21,7 +21,7 @@ class RunTypes(unittest.TestCase):
     def test_diagnostic_declarations_have_typed_arguments_and_replies(self) -> None:
         declaration = DECLARATIONS
         for call in (
-            "openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl",
+            "openUrl(options: { url: string; wait?: number; noUniversal?: boolean }): FrostlineOpenUrl",
             'probe(options: { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string }): FrostlineProbe',
             'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs',
             "autopsy(): FrostlineAutopsy",

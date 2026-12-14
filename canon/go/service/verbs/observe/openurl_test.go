@@ -44,11 +44,13 @@ type fakeDevice struct {
 	awaitErr    error      // AwaitPresent's failure, when it fails
 	regionsErr  error      // SceneRegions' failure, when it fails
 	lockErr     error      // MarkLocked's failure, when it fails
+	activityErr error      // ContinueActivity's failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
 	windows     []string // window-context's answers in order, the last repeated; answers' one when empty
 	observed    map[string]bool
 	session     ports.URLSession
+	activity    ports.ActivityState // the display host's answer to an activity request
 	scenes      []bool              // each SetForeground's request, in order
 	pushed      []string            // each Push's bundle and payload, in order
 	push        ports.PushState     // the display host's answer to a push
@@ -62,6 +64,7 @@ type fakeDevice struct {
 	retargeted  []uint32          // each RetargetInput's context, in order
 	abortReason string            // the abort's reason the supervisor recorded with the exit
 	asked       []string
+	activities  []string           // each ContinueActivity's bundle and link, in order
 	specs       []string           // each SceneRegions spec, in order
 	regions     ports.RegionsState // the display host's answer to a scene-region request (Spec: the request's)
 	awaitBlock  time.Duration      // how long AwaitPresent takes, unless its context ends first
@@ -183,6 +186,13 @@ func (d *fakeDevice) SceneRegions(ctx context.Context, spec string, _ time.Durat
 	answer.Spec = spec
 	return answer, d.regionsErr
 }
+func (d *fakeDevice) ContinueActivity(ctx context.Context, bundle, link string, _ time.Duration) (ports.ActivityState, error) {
+	d.activities = append(d.activities, bundle+" "+link)
+	if err := ctx.Err(); err != nil {
+		return ports.ActivityState{}, err
+	}
+	return d.activity, d.activityErr
+}
 func (d *fakeDevice) RetargetInput(ctx context.Context, contextID uint32) error {
 	if err := ctx.Err(); err != nil { // the input lock is not waited for on a done context
 		return err
@@ -248,7 +258,8 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string
 type netRig struct {
 	ctx       context.Context // the call's context (nil: the test's)
 	stdin     io.Reader
-	input     *os.File // the file the front sent with the call (an in-file argument)
+	claims    ports.AppClaims // the installed apps' recorded universal-link domains (nil: none kept)
+	input     *os.File        // the file the front sent with the call (an in-file argument)
 	first     *fakeDevice
 	second    *fakeDevice
 	facts     *fakeFacts
@@ -300,7 +311,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 	if r.input != nil {
 		call.InputFile, call.InputKind = r.input, wire.FDInFile
 	}
-	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser,
+	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser, Claims: r.claims,
 		Report: fakeReport{types: r.types},
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
@@ -686,7 +697,7 @@ func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	rig := newRig(toy)
 	rig.second, rig.browser.next = safari, "s2"
 	got := rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`)
-	if !got.flag("ok") || len(rig.browser.switched) != 1 || rig.browser.switched[0] != "s1" || len(toy.asked) != 0 || len(safari.asked) != 1 || toy.closed == 0 {
+	if !got.flag("ok") || len(rig.browser.switched) != 1 || rig.browser.switched[0] != "s1" || !slices.Equal(toy.asked, []string{"applinks "}) || len(safari.asked) != 1 || toy.closed == 0 {
 		t.Fatalf("answer %s (switched %v, toy %v, safari %v)", got.stdout, rig.browser.switched, toy.asked, safari.asked)
 	}
 	if !slices.Equal(rig.browser.lineage[0], []string{"s1", "s0"}) { // the caller's `down --session s1` (or s0) stops Safari
@@ -696,7 +707,7 @@ func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	toy2 := appDevice()
 	toy2.session.Schemes = []string{"https", "toy"}
 	rig2 := newRig(toy2)
-	if got = rig2.serve(t, "device open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig2.browser.switched) != 0 || len(toy2.asked) != 1 {
+	if got = rig2.serve(t, "device open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig2.browser.switched) != 0 || !slices.Equal(toy2.asked, []string{"applinks ", "open-url https://example.test/page"}) {
 		t.Fatalf("an app that takes https: %s", got.stdout)
 	}
 }

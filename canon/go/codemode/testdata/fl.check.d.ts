@@ -79,7 +79,7 @@ interface FrostlineNetStatus extends FrostlineResult { address?: string; forward
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
-interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
+interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; universal_link?: boolean; applink?: string; universal_why?: string; next?: string }
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
@@ -137,8 +137,8 @@ type DeviceRotateArguments = { orientation: Orientation };
 type DevicePostureArguments = { state: Posture };
 type DeviceAppearanceArguments = { style: Appearance; wait?: number };
 type DeviceAppearanceOptions = { wait?: number };
-type DeviceOpenUrlArguments = { url: string; wait?: number };
-type DeviceOpenUrlOptions = { wait?: number };
+type DeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
+type DeviceOpenUrlOptions = { wait?: number; noUniversal?: boolean };
 type DeviceClipboardOptions = { set?: string };
 type DevicePushOptions = { bundle: string; payload: string };
 type DeviceKeyboardArguments = { change: KeyboardAction; id?: string };
@@ -181,8 +181,8 @@ type GroupDeviceRotateArguments = { orientation: Orientation };
 type GroupDevicePostureArguments = { state: Posture };
 type GroupDeviceAppearanceArguments = { style: Appearance; wait?: number };
 type GroupDeviceAppearanceOptions = { wait?: number };
-type GroupDeviceOpenUrlArguments = { url: string; wait?: number };
-type GroupDeviceOpenUrlOptions = { wait?: number };
+type GroupDeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
+type GroupDeviceOpenUrlOptions = { wait?: number; noUniversal?: boolean };
 type GroupDeviceClipboardOptions = { set?: string };
 type GroupDevicePushOptions = { bundle: string; payload: string };
 type GroupDeviceKeyboardArguments = { change: KeyboardAction; id?: string };

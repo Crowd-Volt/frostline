@@ -286,6 +286,11 @@ def build_parser(
             help="wait up to S s (0.1-20; default 4) for a new frame",
         )
         link.add_argument("--inline-png", action="store_true", help=argparse.SUPPRESS)
+        link.add_argument(
+            "--no-universal",
+            action="store_true",
+            help="open an https link in Safari even when the app claims its domain (applinks:)",
+        )
         clip = group.add_parser(
             "clipboard",
             help="read the device's clipboard, or put text on it",

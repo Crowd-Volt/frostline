@@ -64,6 +64,9 @@ type Verbs struct {
 	Forwards ports.ForwardHost
 	Probe    ports.ProbeFacts
 	Browser  Browser
+	// Claims keeps each installed app's universal-link domains, for open-url to tell which app a link opens in when more than
+	// one claims it (nil: the app on the screen decides alone).
+	Claims ports.AppClaims
 	// Media reaches a live device's observer for status's capture state and frame stepping (nil: this core cannot).
 	Media ports.MediaOpener
 	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).

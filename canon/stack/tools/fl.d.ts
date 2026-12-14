@@ -92,7 +92,7 @@ interface FrostlineNetStatus extends FrostlineResult { address?: string; forward
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
-interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
+interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; universal_link?: boolean; applink?: string; universal_why?: string; next?: string }
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
@@ -245,9 +245,9 @@ interface FrostlineDeviceNamespace {
   /** Set the device’s light or dark appearance. */
   appearance(options: { style: Appearance; wait?: number }): FrostlineEnvironment;
   appearance(style: Appearance, options?: { wait?: number }): FrostlineEnvironment;
-  /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. */
-  openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
-  openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
+  /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. An https link whose host the app claims (an applinks: associated domain) opens in the app as a universal link (universal_link: true, applink: the entry); otherwise it opens in Safari and universal_why says why. Frostline trusts an app's own entitlement and fetches no site association file, so another installed app's claim never takes a link from the app on the screen; universal_why names it. When only another app claims the link, nothing opens: the error names it (universal_app) and noUniversal opens Safari. noUniversal: true always uses Safari. */
+  openUrl(options: { url: string; wait?: number; noUniversal?: boolean }): FrostlineOpenUrl;
+  openUrl(url: string, options?: { wait?: number; noUniversal?: boolean }): FrostlineOpenUrl;
   /** Read the device's clipboard (the pasteboard the app copies to and pastes from): d.device.clipboard() answers its text (at most 64 KiB; truncated says it was cut), types and change_count. d.device.clipboard({set: "123456"}) puts text there for the app to paste (at most 8000 bytes; "" empties it); the reply never repeats the text. */
   clipboard(options: { set?: string }): FrostlineClipboard;
   clipboard(options?: { set?: string }): FrostlineClipboard;
@@ -377,8 +377,8 @@ interface FrostlineDeviceGroup {
   posture(state: Posture): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(options: { style: Appearance; wait?: number }): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(style: Appearance, options?: { wait?: number }): FrostlineGroupResult<FrostlineEnvironment>;
-  openUrl(options: { url: string; wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
-  openUrl(url: string, options?: { wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
+  openUrl(options: { url: string; wait?: number; noUniversal?: boolean }): FrostlineGroupResult<FrostlineOpenUrl>;
+  openUrl(url: string, options?: { wait?: number; noUniversal?: boolean }): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   push(options: { bundle: string; payload: string }): FrostlineGroupResult<FrostlinePush>;
