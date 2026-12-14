@@ -2,6 +2,7 @@
 
 No private tree, no kit and no network is read. Key-shaped and e-mail-shaped strings are built at run time by joining
 pieces, so this file holds nothing a secret scanner could mistake for a real one."""
+import ast
 import base64
 import collections
 import contextlib
@@ -1300,6 +1301,33 @@ class TestPrCheck(unittest.TestCase):
         with tempfile.TemporaryDirectory() as logs:
             r = ex.check_pr_check(out, None, 'none', logs, slot=False)
         self.assertEqual(r['status'], 'NOT RUN')
+
+
+class TestCanaryRefs(Fixture):
+    """canary_dispatch.sh pushes refs/canary/build-green/SHA to the private origin (12-13). The public export carries none: it
+    never pushes, and its folder is a fresh repository whose one ref is its own commit (check_repo refuses any other)."""
+
+    def test_export_py_has_no_push_of_its_own(self):
+        tree = ast.parse((HERE.parent / 'export.py').read_text())
+        words = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        # a publish step that pushes must refuse refs/canary/* first, and this test must then check that refusal
+        self.assertEqual(words & {'push', 'send-pack', '--mirror', 'refs/canary/'}, set())
+
+    def test_the_private_canary_refs_never_reach_the_export(self):
+        sha = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+        git(self.repo, 'update-ref', 'refs/canary/build-green/' + sha, sha)
+        self.assertEqual(self.export('pub/a.txt\ntop.md\n', ['--report']), 0)
+        out = self.root / 'out'
+        refs = git(out, 'for-each-ref', '--format=%(refname)').decode().split()
+        self.assertEqual(len(refs), 1, refs)
+        self.assertFalse([r for r in refs if r.startswith('refs/canary/')], refs)
+        rep = json.loads((self.root / 'out.json').read_text())
+        self.assertEqual({c['check']: c['status'] for c in rep['checks']}['repo'], 'PASS')
+        # a canary ref added to the export folder fails the repo check
+        git(out, 'update-ref', 'refs/canary/build-green/x', 'HEAD')
+        got = ex.check_repo(out, ex.ls_tree(['git', '-C', str(out)], 'HEAD'), GENV)
+        self.assertEqual(got['status'], 'FAIL')
+        self.assertIn('more than one ref', [f['what'] for f in got['findings']])
 
 
 if __name__ == '__main__':
