@@ -653,6 +653,21 @@ class Queue(unittest.TestCase):
                            timeout=30)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (3, '', ''))
 
+    def test_the_trains_check_has_a_place_past_admit_and_the_others_count_it_as_running(self):
+        self.hold(self.wt / 'lock1')
+        train = self.ticket(0, 400, 'train')
+        lane = self.ticket(2, 100, 'lane')
+        self.assertRegex(self.turn(lane, admit=1), r'^place 2 of 2 \(lane\), 1 of 1 running')
+        self.assertEqual(self.turn(train, admit=1), 'GO 2')          # a lane's check runs: the train's does not wait for it
+        train.unlink()
+        self.held[1].close()
+        self.hold(self.wt / 'lock2')                                 # the train's check runs in w2
+        self.held[0].close()                                         # the lane's check in w1 ends
+        self.assertEqual(self.turn(lane, admit=2), 'GO 1')           # one lane's check beside the train's, ADMIT in all
+        self.hold(self.wt / 'lock1')
+        later = self.ticket(2, 200, 'later')
+        self.assertRegex(self.turn(later, admit=2), r'2 of 2 running')
+
     def test_the_trains_check_goes_first_then_a_post_merge_check_then_lanes_in_arrival_order(self):
         lane1 = self.ticket(2, 100, 'lane-a')
         lane2 = self.ticket(2, 200, 'lane-b')
@@ -737,19 +752,18 @@ class QueueThroughTheRunner(unittest.TestCase):
     def tickets(self):
         return sorted(p.name.split('-')[0] for p in (self.wt / 'queue').iterdir())
 
-    def test_a_train_check_that_arrives_later_runs_before_a_lane_check_that_waited(self):
+    def test_a_train_check_that_arrives_later_runs_at_once_and_a_lane_check_that_waited_runs_after_it(self):
         lane = self.start()
         self.clients.append(lane)
         self.assertIn('place 1 of 1 (lane)', self.queued(lane))
         train = self.start(FROSTLINE_KIT_RELEASE='alpha-4.38.38')
         self.clients.append(train)
-        self.assertIn('place 1 of 2 (train)', self.queued(train))
-        self.assertEqual(self.tickets(), ['0', '2'])
-        self.busy.close()                                # the running check ends
-        out, _ = train.communicate(timeout=120)
+        out, _ = train.communicate(timeout=120)          # its kept place: it runs beside the check that was running
         self.assertEqual(train.returncode, 0, out)
         self.assertIn('PR-CHECK tests PASS suite=s', out)
-        self.assertIsNone(lane.poll(), 'the lane check must wait for the train check, one at a time')
+        self.assertNotIn(': queued: ', out)
+        self.assertIsNone(lane.poll(), 'the lane check must wait for the running one')
+        self.busy.close()                                # the running check ends
         out, _ = lane.communicate(timeout=120)
         self.assertEqual(lane.returncode, 0, out)
         self.assertEqual(self.tickets(), [])
@@ -792,6 +806,16 @@ class QueueThroughTheRunner(unittest.TestCase):
         self.assertIsNone(later.poll())
         out, _ = later.communicate(timeout=120)
         self.assertEqual(later.returncode, 0, out)
+
+    def test_a_worktree_that_cannot_be_set_up_is_refused_by_its_step(self):
+        self.busy.close()
+        for i in (1, 2):
+            (self.wt / f'w{i}').mkdir()                  # a folder, not a worktree of the runner's repository: checkout fails
+        client = self.start()
+        self.clients.append(client)
+        out, _ = client.communicate(timeout=120)
+        self.assertNotEqual(client.returncode, 0, out)
+        self.assertIn('refused: worktree w1: git checkout failed', out)
 
     def test_a_running_check_whose_client_dies_frees_its_worktree(self):
         self.busy.close()

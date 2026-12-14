@@ -3083,6 +3083,14 @@ if pos is None:
 numbers = sorted({int(m[1]) for m in (re.fullmatch(r"lock([0-9]{1,2})", p.name) for p in root.glob("lock*")) if m} | set(range(1, count + 1)))
 running = [i for i in numbers if held(root / f"lock{i}")]
 free = [i for i in range(1, count + 1) if i not in running]
+
+
+# The train's check (a release or canary line, priority 0) has one place past ADMIT kept for it: it never waits for a lane's check
+# to end. The others count it among the running, so the runner settles at the train's check and ADMIT - 1 others (2026-12-14: main
+# canary 2fcf1f9a5 went red at its check stage on check-runner2 at load 51 on 16 CPUs; the 06:00Z train's check, beside one lane's,
+# passed in 697 s).
+if live[pos][0] == 0:
+    admit += 1
 if pos < admit - len(running) and pos < len(free):
     print("GO", free[pos])
     sys.exit()
@@ -3112,8 +3120,10 @@ RUNNER_SCRIPT = r'''
 set -u; umask 002
 exec 3<&0
 id=$1; preferred=$2; prio=$3; shift 3
-case "$prio" in [0-2]) ;; *) exit 97 ;; esac
-cd ~ || exit 97
+# every refusal says why: the client shows only this output and the exit status
+refuse() { echo "PR-CHECK runner $(hostname): refused: $1"; exit 97; }
+case "$prio" in [0-2]) ;; *) refuse "priority '$prio' is not 0, 1 or 2" ;; esac
+cd ~ || refuse "no home directory"
 # Keep a separate heartbeat, including while a busy runner is waiting for its worktree.
 (
   trap 'kill "${timer:-}" 2>/dev/null; exit' TERM
@@ -3130,20 +3140,20 @@ mkdir -p ~/wt
 W=
 # one check at a time per %(per)d CPUs (CHECK_CPUS); a ~/wt/count file sets another number
 if [ -f ~/wt/count ]; then
-  read -r n < ~/wt/count || exit 97
+  read -r n < ~/wt/count || refuse "~/wt/count could not be read"
 else
-  n=$(python3 -c 'import os; print(max(1, len(os.sched_getaffinity(0)) // %(per)d))') || exit 97
+  n=$(python3 -c 'import os; print(max(1, len(os.sched_getaffinity(0)) // %(per)d))') || refuse "python3 could not count the CPUs"
 fi
-case "$n" in [1-9]|1[0-6]) ;; *) exit 97 ;; esac
+case "$n" in [1-9]|1[0-6]) ;; *) refuse "worktree count '$n' is not 1 to 16" ;; esac
 queued_at=$(date +%%s%%N)
 # at most $admit checks at once (ADMIT_CPUS; a ~/wt/admit file sets another number); the others wait in ~/wt/queue (RUNNER_QUEUE),
 # holding their ticket's lock and no CPU. A check whose client goes away while it waits (fd 3 at end of file) leaves the queue.
 if [ -f ~/wt/admit ]; then
-  read -r admit < ~/wt/admit || exit 97
+  read -r admit < ~/wt/admit || refuse "~/wt/admit could not be read (one number and a newline)"
 else
-  admit=$(python3 -c 'import os; print(max(1, len(os.sched_getaffinity(0)) // %(admit_cpus)d))') || exit 97
+  admit=$(python3 -c 'import os; print(max(1, len(os.sched_getaffinity(0)) // %(admit_cpus)d))') || refuse "python3 could not count the CPUs"
 fi
-case "$admit" in [1-9]|1[0-6]) ;; *) exit 97 ;; esac
+case "$admit" in [1-9]|1[0-6]) ;; *) refuse "admit '$admit' is not 1 to 16" ;; esac
 [ "$admit" -le "$n" ] || admit=$n
 QUEUE=$(cat <<'PRCHECKQUEUE'
 %(queue)s
@@ -3157,13 +3167,13 @@ ticket=~/wt/queue/$prio-$queued_at-$id
 take_ticket() {
   exec 8>~/wt/queue/new-$prio-$queued_at-$id && flock -n 8 && mv ~/wt/queue/new-$prio-$queued_at-$id "$ticket"
 }
-take_ticket || exit 97
+take_ticket || refuse "its queue ticket could not be made"
 said=; failed=0
 while :; do
-  [ -e "$ticket" ] || take_ticket || { rm -f ~/wt/queue/new-$prio-$queued_at-$id; exit 97; }
+  [ -e "$ticket" ] || take_ticket || { rm -f ~/wt/queue/new-$prio-$queued_at-$id; refuse "its queue ticket went away and could not be made again"; }
   if ! turn=$(python3 -c "$QUEUE" "$ticket" "$admit" "$n" 8>&-); then
     failed=$((failed + 1))
-    [ "$failed" -lt 5 ] || { rm -f "$ticket"; exit 97; }
+    [ "$failed" -lt 5 ] || { rm -f "$ticket"; refuse "the queue could not be read 5 times running"; }
     echo "PR-CHECK runner $(hostname): queued: the queue could not be read ($failed of 5), trying again"
     sleep 2
     continue
@@ -3190,9 +3200,12 @@ date +%%s > ~/wt/started$i
 wait_ms=$(( ($(date +%%s%%N) - queued_at) / 1000000 ))
 queue_record="job=$id worktree=w$i wait_ms=$wait_ms"
 logger -t frostline-pr-check -- "$queue_record"
-[ -d "$W" ] || git -C %(repo)s worktree add -q --detach "$W" "refs/check/$id" || exit 97
-cd "$W" || exit 97
-git checkout -q -f --detach "refs/check/$id" && git clean -q -ffdx && mkdir -p %(out)s || exit 97
+# a worktree that cannot be set up says which step failed (git's own words are just above)
+[ -d "$W" ] || git -C %(repo)s worktree add -q --detach "$W" "refs/check/$id" || refuse "worktree w$i: git worktree add failed"
+cd "$W" || refuse "worktree w$i: cd failed"
+git checkout -q -f --detach "refs/check/$id" || refuse "worktree w$i: git checkout failed"
+git clean -q -ffdx || refuse "worktree w$i: git clean failed"
+mkdir -p %(out)s || refuse "worktree w$i: mkdir %(out)s failed"
 git -C %(repo)s update-ref -d "refs/check/$id"
 echo "PR-CHECK runner $(hostname): commit $(git rev-parse HEAD) (this worktree, as it was when the check started) in $W"
 # This user's temporary entries older than a day that nothing holds, and the Go build cache over its cap, go before each check.
