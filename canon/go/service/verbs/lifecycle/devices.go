@@ -194,8 +194,6 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	app := any(nil)
 	if a, ok := s.doc["app"].(map[string]any); ok && str(a, "app_name") != "" {
 		app = str(a, "app_name")
-	} else if str(s.doc, "id") != "" {
-		app = "demoapp"
 	}
 	profile := "warm"
 	for _, v := range strings.Split(str(s.doc, "variant"), "+") {

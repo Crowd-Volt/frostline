@@ -154,6 +154,8 @@ func TestDeviceTypesMatchPythonOracle(t *testing.T) {
 //     forged value could only mislabel a row.
 //   - live counts the caller's devices only. Python counted the internal bgcache too (the recorded cases' 2 is now 1), and
 //     `limits` set that count against the core's device cap, which counts no internal device (lab 9, #2297).
+//   - a session that records no app has app null, as ps answers. Python named one app for it, the fixture app of the
+//     days when the runner launched only that one.
 func TestDevicesMatchPythonOracle(t *testing.T) {
 	var o struct {
 		Sessions map[string]json.RawMessage `json:"sessions"`

@@ -35,7 +35,7 @@
      "state": "ready"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "bgcache",
      "device_type": {
@@ -63,7 +63,7 @@
      "state": "ready"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "d2",
      "device_type": {
@@ -87,7 +87,7 @@
      "state": "failed"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "d3",
      "device_type": {
@@ -146,7 +146,7 @@
      "state": "ready"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "bgcache",
      "device_type": {
@@ -174,7 +174,7 @@
      "state": "ready"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "d2",
      "device_type": {
@@ -198,7 +198,7 @@
      "state": "failed"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "d3",
      "device_type": {
@@ -257,7 +257,7 @@
      "state": "ready"
     },
     {
-     "app": "demoapp",
+     "app": null,
      "cpu_budget": null,
      "device": "d3",
      "device_type": {
