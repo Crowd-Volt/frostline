@@ -33,6 +33,9 @@ type labelScreens struct { //nolint:govet // read order
 	// bar is the status bar's height in points.
 	bar     float64
 	pending bool
+	// moving is how many more reads of the tiles see the whole display change.
+	moving    int
+	tileReads uint32
 }
 
 func yes() *bool { v := true; return &v }
@@ -81,9 +84,17 @@ func (l *labelScreens) AwaitPresent(context.Context, uint64, time.Duration) erro
 	return nil
 }
 
-// Tiles is a display that never moves.
+// Tiles is a display that moves on its first `moving` reads, and never after.
 func (l *labelScreens) Tiles(context.Context, bool) (observe.Hashes, observe.Grid, error) {
-	return observe.Hashes{Tiles: make([]uint32, observe.TileColumns*observe.TileRows)}, observe.Grid{Width: 402, Height: 874, StartRow: 54}, nil
+	tiles := make([]uint32, observe.TileColumns*observe.TileRows)
+	if l.moving > 0 {
+		l.moving--
+		l.tileReads++
+		for i := range tiles {
+			tiles[i] = l.tileReads
+		}
+	}
+	return observe.Hashes{Tiles: tiles}, observe.Grid{Width: 402, Height: 874, StartRow: 54}, nil
 }
 
 func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {
@@ -216,6 +227,41 @@ func TestTapLabelWaitsForTheScreenToSettleAndTapsTheNodeWhereItWentToRest(t *tes
 	l3.byRead = l.byRead
 	l3.still, l3.pending = time.Second, true
 	has(t, b3.run("c", "tap", "Done"), `"tap":[100,560]`)
+}
+
+func TestTapLabelCountsTheTimeTheDisplayWasAlreadyStillTowardsItsQuiet(t *testing.T) {
+	// The display has drawn nothing for a while, but QuartzCore still says an animation runs (one that no longer draws): the
+	// watch of the target's tiles takes that time as quiet already passed and looks only for its three fresh frames. The test's
+	// clock moves a millisecond on every read, so each wait is a band.
+	waited := func(still time.Duration, moving int) int64 {
+		t.Helper()
+		b, l := labelBox(t, []observe.Node{button(1, "Done", 100, 600)})
+		l.still, l.pending, l.moving = still, true, moving
+		got := b.run("a", "tap", "Done")
+		has(t, got, `"tap":[100,600]`)
+		settle, ok := got.reply["settle"].(map[string]any)
+		if !ok || settle["stable"] != true {
+			t.Fatalf("no stable settle in %s", got.raw)
+		}
+		ms, _ := settle["waited_ms"].(float64)
+		return int64(ms)
+	}
+	for _, c := range []struct {
+		why      string
+		still    time.Duration
+		moving   int
+		min, max int64
+	}{
+		{"still for a second: only the fresh look", time.Second, 0, 50, 70},
+		{"still for 100 ms: the quarter second is reached 150 ms later", 100 * time.Millisecond, 0, 150, 175},
+		{"an age the display cannot tell counts for nothing", -1, 0, 250, 280},
+		// the target changes on the samples at 50, 100 and 150 ms (back to the still frame): a whole quarter second after that
+		{"a move in the watch restarts the quarter second", time.Second, 3, 400, 430},
+	} {
+		if got := waited(c.still, c.moving); got < c.min || got > c.max {
+			t.Errorf("%s: waited %d ms, want %d..%d", c.why, got, c.min, c.max)
+		}
+	}
 }
 
 func TestTapLabelRefusesWhileAFrameStepTakeHoldsTheClock(t *testing.T) {

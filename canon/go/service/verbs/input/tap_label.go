@@ -70,6 +70,9 @@ const (
 	// screen must be still, both in app time.
 	labelSettle = 1.5
 	labelQuiet  = 0.25
+	// labelFresh is the least a tap by label watches the screen under its target, in app seconds, however long the display had been
+	// still before: three frames, so an animation committed just before the tap shows its first frames.
+	labelFresh = 0.05
 	// A match no touch reaches is looked at again for this long, at least, in app seconds.
 	coveredWait = 2.0
 	coveredPoll = 500 * time.Millisecond
@@ -331,7 +334,8 @@ type stillness struct {
 }
 
 // holdStill waits until the screen under the node has stopped moving, at most labelSettle of app time: a tap on a sheet that still
-// slides would land where the target was.
+// slides would land where the target was. The time the display had already been still when the watch began counts towards
+// labelQuiet (an animation QuartzCore still runs without drawing does not restart it), but the watch lasts labelFresh at least.
 func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness {
 	scale := float64(r.o.scale())
 	began := r.verbs.now()
@@ -350,8 +354,13 @@ func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness
 					target = nil
 				}
 				watch = observe.NewStillWatch(grid, labelQuiet, false, target, 0, false)
+				// The display's own record says how long nothing on it has changed (read after these tiles, so no older than they
+				// are): the first sample stands for that whole time. A device whose clock is not the host's cannot tell it.
+				if age, told := r.obs.LastChangeAge(ctx); told && age > 0 {
+					watch.Feed(t-min(age.Seconds(), labelQuiet), hashes.Tiles)
+				}
 			}
-			if verdict := watch.Feed(t, hashes.Tiles); verdict != nil {
+			if verdict := watch.Feed(t, hashes.Tiles); verdict != nil && (t >= labelFresh || !verdict.Still) {
 				yes := verdict.Still
 				return stillness{waitedMS: r.wallMS(began), stable: &yes}
 			}
