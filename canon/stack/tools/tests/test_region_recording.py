@@ -477,6 +477,12 @@ def analyze_cli(folder: Path, *words: str) -> dict[str, Any]:
     return json.loads(done.stdout)
 
 
+# every test here runs its script through the contained worker: a checkout without a built one (FROSTLINE_TEST_GORU, which
+# pr_check sets) skips them, as test_goru_containment does, instead of failing each on "frostline-goru is missing"
+@unittest.skipUnless(
+    os.getenv("FROSTLINE_TEST_GORU") and _worker(),
+    "requires a built frostline-goru worker",
+)
 class RecordBridge(unittest.TestCase):
     def setUp(self) -> None:
         # a take reserves room in the token's area: here a ledger, a spool and a disk floor of this test's own. The box's
