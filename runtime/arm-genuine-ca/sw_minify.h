@@ -6,8 +6,15 @@
  * CA::OGL::SWContext::draw_elements takes its span sampler from a table of 29 texture formats x 16 variants (affine 1,
  * clamp 2, tile 4, linear 8). For the 8-bit formats this replaces each entry: a span that steps 1.5 texels or more per pixel
  * is sampled k x k times (k = the step, 2..4) through QuartzCore's own nearest sampler of the same format, clamped, and
- * averaged in linear light on premultiplied pixels; any other span runs the genuine function unchanged. At app scale 3 the
- * 9 samples are exactly the pixel's 3x3 block. Shapes, borders and shadows are already coverage anti-aliased by CA.
+ * the k x k premultiplied words are averaged byte by byte; any other span runs the genuine function unchanged. At app
+ * scale 3 the 9 samples are exactly the pixel's 3x3 block. Shapes, borders and shadows are already coverage anti-aliased by CA.
+ * Bytes, not linear light: QuartzCore blends in the stored (gamma) values, and a byte average commutes with that blend, so
+ * contents flattened before they are minified (a raster cache, an offscreen group, a snapshot: opaque text on its background)
+ * come out exactly as the same layers drawn one by one. MEASURED (guest-door, ParityLab tab switch, 1x frame against the
+ * native 3x render of the same screen): with a linear-light average the incoming pane's text was drawn from opaque taps (text
+ * on its background) at 78 % of its ink (the 3x render's linear 3x3 mean, max 2 levels off) until the transition's last commit,
+ * then from its transparent glyph layer at full ink (the 3x render's byte 3x3 mean, max 2 levels off): one late present ~350 ms
+ * after the last motion. The Mac capture reduced to 1x by the scorer (PIL, byte values) is a byte average too.
  * A sampler sees only its own row's step, so the taps down a pixel assume the same scale on both axes: contents stretched
  * unevenly are filtered by their horizontal step.
  * The table is pinned entry by entry; any mismatch leaves QuartzCore unchanged (one log line). */
@@ -26,55 +33,16 @@
 /* (sampler data, pixel count, output words, extra): the signature of CA::OGL::SW::image_sampler */
 typedef void (*cvmin_fn)(void *, uint32_t, uint32_t *, uint32_t);
 
-static uint16_t cvmin_linear[256];          /* sRGB byte -> linear, 0..65535 */
-static uint8_t cvmin_srgb[65536];           /* linear 0..65535 -> sRGB byte */
-static uint16_t cvmin_premul[256][256];     /* [alpha][premultiplied sRGB byte] -> premultiplied linear, 0..65535 */
-
-static double cvmin_decode(double s) { return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4); }
-
-/* once, before the first span */
-static inline void cvmin_tables(void) {
-    if (cvmin_linear[255]) return;
-    for (int i = 0; i < 65536; i++) {
-        double l = i / 65535.0, s = l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - 0.055;
-        cvmin_srgb[i] = (uint8_t)(s * 255 + 0.5);
-    }
-    for (int a = 1; a < 256; a++)
-        for (int c = 0; c <= a; c++) cvmin_premul[a][c] = (uint16_t)(cvmin_decode(c / (double)a) * (a / 255.0) * 65535 + 0.5);
-    for (int i = 255; i >= 0; i--) cvmin_linear[i] = (uint16_t)(cvmin_decode(i / 255.0) * 65535 + 0.5);
-}
-
-/* the four bytes averaged as they are: for words whose colour exceeds their alpha (additive contents), which have no
- * straight colour to linearise */
-static inline uint32_t cvmin_bytes(const uint32_t *taps, unsigned n, unsigned x) {
+/* one pixel from its n taps (tap k at taps[k * CVMIN_CHUNK + x]): each byte of the premultiplied word is the taps' mean */
+static inline uint32_t cvmin_pixel(const uint32_t *taps, unsigned n, unsigned x) {
+    uint32_t first = taps[x], differ = 0;
+    for (unsigned k = 1; k < n; k++) differ |= taps[k * CVMIN_CHUNK + x] ^ first;
+    if (!differ) return first;   /* flat: keep the exact bytes */
     uint32_t out = 0;
     for (int c = 0; c < 32; c += 8) {
         uint32_t sum = n / 2;
         for (unsigned k = 0; k < n; k++) sum += (taps[k * CVMIN_CHUNK + x] >> c) & 255;
         out |= (sum / n) << c;
-    }
-    return out;
-}
-
-/* one pixel from its n taps (tap k at taps[k * CVMIN_CHUNK + x]): alpha is the mean, colour the alpha-weighted linear mean */
-static inline uint32_t cvmin_pixel(const uint32_t *taps, unsigned n, unsigned x) {
-    uint32_t first = taps[x], differ = 0;
-    for (unsigned k = 1; k < n; k++) differ |= taps[k * CVMIN_CHUNK + x] ^ first;
-    if (!differ) return first;   /* flat: keep the exact bytes */
-    uint32_t sum[3] = {0, 0, 0}, alpha = 0;
-    for (unsigned k = 0; k < n; k++) {
-        uint32_t v = taps[k * CVMIN_CHUNK + x], a = v >> 24;
-        if ((v & 255) > a || ((v >> 8) & 255) > a || ((v >> 16) & 255) > a) return cvmin_bytes(taps, n, x);
-        if (a == 255) for (int c = 0; c < 3; c++) sum[c] += cvmin_linear[(v >> (8 * c)) & 255];
-        else if (a) for (int c = 0; c < 3; c++) sum[c] += cvmin_premul[a][(v >> (8 * c)) & 255];
-        alpha += a;
-    }
-    if (!alpha) return 0;
-    uint32_t a = (alpha + n / 2) / n, out = a << 24;
-    for (int c = 0; c < 3; c++) {
-        uint32_t u = alpha == 255 * n ? (sum[c] + n / 2) / n : (uint32_t)(((uint64_t)sum[c] * 255 + alpha / 2) / alpha);
-        uint32_t s = cvmin_srgb[u > 65535 ? 65535 : u];
-        out |= (alpha == 255 * n ? s : (s * a + 127) / 255) << (8 * c);
     }
     return out;
 }
@@ -223,7 +191,6 @@ static int cvmin_install(const void *qcBase) {
                 return EPROTO;
             }
         }
-    cvmin_tables();
     size_t page = getpagesize();
     uintptr_t lo = (uintptr_t)t & ~(uintptr_t)(page - 1), hi = ((uintptr_t)(t + CVMIN_FORMATS * 16) + page - 1) & ~(uintptr_t)(page - 1);
     if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE)) return errno;
@@ -233,7 +200,7 @@ static int cvmin_install(const void *qcBase) {
             t[cvmin_format[r] * 16 + i] = (uintptr_t)cvmin_wrap[r][i];
         }
     if (mprotect((void *)lo, hi - lo, PROT_READ)) return errno;
-    fprintf(stderr, "MEASURED frostline-sw-minify installed (minified 8-bit samples are area averages in linear light) provider=%d\n", getpid());
+    fprintf(stderr, "MEASURED frostline-sw-minify installed (minified 8-bit samples are area averages of their premultiplied bytes) provider=%d\n", getpid());
     return 0;
 }
 #endif

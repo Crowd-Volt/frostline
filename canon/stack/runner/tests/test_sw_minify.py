@@ -1,7 +1,8 @@
 """runtime/arm-genuine-ca/sw_minify.h: the area filter for minified image samples, on the Linux host.
 
 The header is compiled with stand-ins for the dyld-cache helpers. A fake nearest sampler over a known texture plays
-QuartzCore's: the filter must average exactly the pixel's 3x3 (2x2) block in linear light on premultiplied words, leave
+QuartzCore's: the filter must average exactly the pixel's 3x3 (2x2) block byte by byte on premultiplied words (so a
+flattened image minifies to what its layers do one by one), leave
 spans that are not minified to the genuine function, tap only through clamped samplers, put the sampler data back, and
 swap the table only when every pinned entry matches.
 """
@@ -18,39 +19,20 @@ GEOMETRY = ROOT / 'runtime/arm-display/screen_geometry.h'
 CC = shutil.which('cc')
 
 
-def decode(v):
-    s = v / 255
-    return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
-
-
-def encode(linear):
-    s = linear * 12.92 if linear <= 0.0031308 else 1.055 * linear ** (1 / 2.4) - 0.055
-    return int(s * 255 + 0.5)
-
-
 def argb(a, r, g, b):
     return a << 24 | r << 16 | g << 8 | b
 
 
 def area(words):
-    """the expected pixel, computed apart from the header: mean alpha, alpha-weighted linear colour at 16 bits"""
-    if len(set(words)) == 1:
-        return words[0]
-    n, alphas = len(words), [w >> 24 for w in words]
-    if any((w >> shift) & 255 > w >> 24 for w in words for shift in (0, 8, 16)):   # additive: bytes as they are
-        return sum((sum((w >> shift) & 255 for w in words) + n // 2) // n << shift for shift in (0, 8, 16, 24))
-    total = sum(alphas)
-    if not total:
-        return 0
-    alpha = (total + n // 2) // n
-    out = alpha << 24
-    for shift in (0, 8, 16):
-        light = sum(int(decode(((w >> shift) & 255) * 255 / a) * (a / 255) * 65535 + 0.5) for w, a in zip(words, alphas) if a)
-        if total == 255 * n:
-            out |= encode((light + n // 2) // n / 65535) << shift
-        else:
-            out |= (encode(min(65535, (light * 255 + total // 2) // total) / 65535) * alpha + 127) // 255 << shift
-    return out
+    """the expected pixel, computed apart from the header: each byte of the premultiplied words is their rounded mean"""
+    n = len(words)
+    return sum((sum((w >> shift) & 255 for w in words) + n // 2) // n << shift for shift in (0, 8, 16, 24))
+
+
+def over(top, bottom):
+    """premultiplied source-over in stored byte values, as QuartzCore blends"""
+    keep = 255 - (top >> 24)
+    return sum(min(255, ((top >> s) & 255) + (((bottom >> s) & 255) * keep + 127) // 255) << s for s in (0, 8, 16, 24))
 
 
 FIXTURE = r'''
@@ -102,7 +84,6 @@ static int span(int argc, char **argv) {
     const tex_t *tp = &tex; memcpy(sd, &tp, sizeof tp);
     for (int i = 0; i < 4; i++) { uint32_t v = (uint32_t)strtol(argv[4 + i], 0, 0); memcpy(sd + 0x34 + 4 * i, &v, 4); }
     unsigned char before[sizeof sd]; memcpy(before, sd, sizeof sd);
-    cvmin_tables();
     out[n] = 0x11223344u;
     cvmin_span(fake_row, idx, sd, n, out, 0);
     for (uint32_t i = 0; i < n; i++) printf("%08x ", out[i]);
@@ -185,15 +166,15 @@ class SwMinifyTest(unittest.TestCase):
         self.assertEqual(out, [area(b) for b in self.blocks(rows, n)])
         return out
 
-    def test_three_by_three_block_is_averaged_in_linear_light(self):
+    def test_three_by_three_block_is_averaged_byte_by_byte(self):
         rows = [[WHITE, WHITE, WHITE, argb(255, 10, 200, 30), WHITE, BLACK],
                 [BLACK, BLACK, BLACK, WHITE, argb(255, 90, 90, 90), BLACK],
                 [BLACK, BLACK, BLACK, BLACK, BLACK, argb(255, 1, 2, 3)]]
         out = self.filtered(rows, 3)
-        self.assertEqual(out[0], argb(255, 156, 156, 156))   # a third of the light, not 85 (a third of the code value)
+        self.assertEqual(out[0], argb(255, 85, 85, 85))   # a third of the stored value, as QuartzCore blends
 
     def test_two_by_two_at_scale_two(self):
-        self.assertEqual(self.filtered([[BLACK, WHITE], [WHITE, BLACK]], 2), [argb(255, 188, 188, 188)])
+        self.assertEqual(self.filtered([[BLACK, WHITE], [WHITE, BLACK]], 2), [argb(255, 128, 128, 128)])
 
     def test_premultiplied_coverage(self):
         black_text = [[BLACK, CLEAR, CLEAR], [CLEAR, BLACK, CLEAR], [CLEAR, CLEAR, BLACK]]
@@ -203,6 +184,22 @@ class SwMinifyTest(unittest.TestCase):
         half = argb(128, 128, 0, 0)
         self.filtered([[half, half, CLEAR], [WHITE, CLEAR, half], [CLEAR, BLACK, half]], 3)
         self.assertEqual(self.filtered([[CLEAR] * 3] * 3, 3), [CLEAR])
+
+    def test_flattened_text_minifies_like_its_layers_drawn_one_by_one(self):
+        """a transition's raster cache or offscreen group holds text already blended on its background: minified, it must
+        give the pixels the glyph layer gives when it is minified and then blended (MEASURED: a linear-light average drew the
+        flattened text at 78 % of its ink until the transition's last commit, then the glyph layer at full ink)"""
+        cover = [0, 40, 255, 255, 128, 0, 200, 255, 16]
+        for ink, paper in ((argb(255, 0, 0, 0), WHITE), (argb(255, 20, 40, 200), argb(255, 250, 240, 230)),
+                           (argb(255, 255, 255, 255), argb(255, 30, 30, 30))):
+            glyphs = [[((ink >> s & 255) * a + 127) // 255 << s for s in (0, 8, 16)] for a in cover]
+            glyphs = [g[0] | g[1] | g[2] | a << 24 for g, a in zip(glyphs, cover)]
+            layer = self.filtered([glyphs[0:3], glyphs[3:6], glyphs[6:9]], 3)[0]
+            flat = [over(g, paper) for g in glyphs]
+            cached = self.filtered([flat[0:3], flat[3:6], flat[6:9]], 3)[0]
+            want = over(layer, paper)
+            for s in (0, 8, 16, 24):
+                self.assertLessEqual(abs((cached >> s & 255) - (want >> s & 255)), 1, (hex(ink), hex(cached), hex(want)))
 
     def test_flat_blocks_keep_their_bytes(self):
         for value in (argb(255, 1, 127, 254), argb(3, 2, 1, 3), argb(200, 13, 77, 199)):
