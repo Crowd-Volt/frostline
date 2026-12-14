@@ -39,6 +39,11 @@ type appScreen struct { //nolint:govet // read order
 	covered    map[string]ports.Hit
 	coveredIDs map[observe.NodeID]ports.Hit
 	hitAsks    int
+	// coverAsks, when set, is how many hit tests see covered and coveredIDs: a screen still sliding in over the one it replaces.
+	coverAsks int
+	// pushed, when set, is the screen a tap just before back pushed: the first read still sees screens[0], later reads before
+	// any input see it.
+	pushed []locator.Node
 	// firstAfter and lastAfter are the host times of the first and the last read after the first input.
 	firstAfter, lastAfter time.Time
 }
@@ -56,16 +61,22 @@ func guestNodes(nodes []locator.Node) []observe.Node {
 	return out
 }
 
-func (a *appScreen) screen() []locator.Node { return a.screens[min(a.sent(), len(a.screens)-1)] }
+func (a *appScreen) screen() []locator.Node {
+	if a.pushed != nil && a.sent() == 0 && a.reads > 1 {
+		return a.pushed
+	}
+	return a.screens[min(a.sent(), len(a.screens)-1)]
+}
 
 func (a *appScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
 	a.hitAsks++
 	out := map[observe.NodeID]ports.Hit{}
 	nodes := a.screen()
+	moving := a.coverAsks == 0 || a.hitAsks <= a.coverAsks
 	for _, id := range ids {
-		if h, ok := a.coveredIDs[id]; ok {
+		if h, ok := a.coveredIDs[id]; ok && moving {
 			out[id] = h
-		} else if h, ok := a.covered[nodes[id-1].Label]; ok {
+		} else if h, ok := a.covered[nodes[id-1].Label]; ok && moving {
 			out[id] = h
 		} else {
 			out[id] = ports.Hit{Hit: yes()}
@@ -313,7 +324,7 @@ func TestABackControlUnderASheetSendsNothingAndNamesTheSheet(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{checkoutScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()}}
 	got := b.run("one", "key", "back")
-	if got.outcome.Code == 0 || len(b.sent) != 0 || got.outcome.Started || b.app.hitAsks != 1 {
+	if got.outcome.Code == 0 || len(b.sent) != 0 || got.outcome.Started || b.app.hitAsks != 2 {
 		t.Fatalf("%+v %+v, %d plans, %d hit tests, %s", got.outcome, got.outcome.Err, len(b.sent), b.app.hitAsks, got.raw)
 	}
 	for _, want := range []string{`"ok":false`, `"cmd":"key"`, `"error":"occluded"`, `"navigation_inputs":0`, `"how":"nav-back"`,
@@ -596,4 +607,35 @@ func TestABackBetweenDepthsOfANavigationControllerBelowTheTitleZoneWentBack(t *t
 		t.Fatalf("an unchanged depth answered %+v %s", got.outcome, got.raw)
 	}
 	has(t, got, `"error":"not-navigated"`)
+}
+
+// density-6 (12-14): under load, `back` right after a tap that pushed Bluesky's Create account was refused as "covered by
+// RCTViewComponentView": the hit test ran while the new screen still slid in over the old one (11 of 18 devices). A cover is
+// judged again once the display is quiet; a control a touch then reaches is tapped, and a cover that stays is still refused
+// (TestABackControlUnderASheetSendsNothingAndNamesTheSheet).
+func TestACoverSeenMidTransitionIsJudgedAgainOnceTheScreenIsQuiet(t *testing.T) {
+	b := newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{checkoutScreen(), generalScreen()}, covered: map[string]ports.Hit{"Go back": underSheet()},
+		coverAsks: 1}
+	got := b.run("one", "key", "back")
+	if got.outcome.Code != 0 || len(b.sent) != 1 || b.app.hitAsks != 2 {
+		t.Fatalf("%+v %+v, %d plans, %d hit tests, %s", got.outcome, got.outcome.Err, len(b.sent), b.app.hitAsks, got.raw)
+	}
+	has(t, got, `"ok":true`)
+}
+
+// density-6 (12-14, MEASURED lab 8): the other face of the same race. Back read the screen before the pushed one arrived, found
+// no back control and swiped from the edge; the push then arriving read as navigation, so back "passed" and left the app on
+// Create account (14 of 72 flow runs). With no back control on the first read, back reads again once the display is quiet.
+func TestABackReadBeforeThePushedScreenArrivedReadsItAgain(t *testing.T) {
+	b := newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{generalScreen(), generalScreen()}, pushed: aboutScreen()}
+	got := b.run("one", "key", "back")
+	if got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("%+v %+v, %d plans, %s", got.outcome, got.outcome.Err, len(b.sent), got.raw)
+	}
+	has(t, got, `"ok":true`)
+	if strings.Contains(got.raw, `"how":"edge-swipe"`) {
+		t.Fatalf("swiped from the edge on the screen the push replaced: %s", got.raw)
+	}
 }

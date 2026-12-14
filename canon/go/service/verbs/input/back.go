@@ -485,7 +485,19 @@ func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	if err != nil {
 		return readFailed(ctx, o, err, false)
 	}
+	millisecond := time.Duration(o.scale()) * h.verbs.millisecond
 	choice, covered := reachBack(ctx, obs, &before)
+	if covered != nil && !force || choice == nil && covered == nil {
+		// Right after a tap that pushes a screen, the push may still be on its way: a screen sliding in lies over the one it
+		// replaces, so a hit test names it as the cover, and a read before it arrives has no back control, so an edge swipe
+		// would go out and the push arriving would read as navigation (density-6, Bluesky's Create account under load: 4 and
+		// 14 of 72 flow runs on lab 8). Read again once the display is quiet; a cover that stays is real.
+		(&stepBack{obs: obs, millisecond: millisecond}).quiet(ctx, true)
+		if before, err = obs.Read(ctx, false); err != nil {
+			return readFailed(ctx, o, err, false)
+		}
+		choice, covered = reachBack(ctx, obs, &before)
+	}
 	if covered != nil && !force {
 		call.Stages.Add("back_read", time.Since(mark))
 		return Reply{}, coveredBack(&before, covered, call.Origin != wire.OriginCodeMode && call.Origin != wire.OriginMCP)
@@ -497,7 +509,7 @@ func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	step := &stepBack{obs: obs, was: locator.NavOf(before.Locator), millisecond: time.Duration(o.scale()) * h.verbs.millisecond}
+	step := &stepBack{obs: obs, was: locator.NavOf(before.Locator), millisecond: millisecond}
 	if tiles, _, tileErr := obs.Tiles(ctx, false); tileErr == nil {
 		step.tiles = tiles.Tiles
 	}

@@ -41,10 +41,8 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     n, r = host.send_plan(s, [host.step(host.STEP_DEVICE_ORIENTATION, arg=d)])
     expect = d if 1 <= d <= 4 else 0  # #2612: interface = device, as in UIKit
     ts = host.session_time_scale(s)
-    after, deadline = (
-        before,
-        time.time() + (ROTATE_WAIT_S if expect else 0.5) * ts,
-    )  # face up/down keep the interface
+    # face up/down keep the interface
+    after, deadline = before, time.time() + (ROTATE_WAIT_S if expect else 0.5) * ts
     while True:
         after = host.scene_orientation(s)
         if after == expect or time.time() >= deadline:
@@ -71,21 +69,11 @@ def pinch(a: argparse.Namespace, host: Host) -> Result:
     if not (0.05 <= a.scale <= 20):
         raise host.Fail("usage", "scale must be in 0.05..20")
     sz = host.screen_size(s)
-    o = host.scene_orientation(
-        s
-    )  # lab 2 C119: the centre in interface points (the finger axis turns with the display)
-    a.ms = int(
-        round(
-            host.dur(
-                a.ms,
-                "pinch duration",
-                "ms",
-                16,
-                host.SWIPE_MAX_MS,
-                n=host.session_time_scale(s),
-            )
-        )
-    )
+    # lab 2 C119: the centre in interface points (the finger axis turns with the display)
+    o = host.scene_orientation(s)
+    ts = host.session_time_scale(s)
+    dur = host.dur(a.ms, "pinch duration", "ms", 16, host.SWIPE_MAX_MS, n=ts)
+    a.ms = int(round(dur))
     x, y, target = host.action_point(s, a, "pinch")
     plan = host.plan_pinch(
         *host.to_display(o, x, y, size=sz),
@@ -95,9 +83,7 @@ def pinch(a: argparse.Namespace, host: Host) -> Result:
         {1: 0, 2: 180, 3: 90, 4: -90}[o],
         size=sz,
     )
-    n, r = host.send_plan(
-        s, plan, timeout=10 + a.ms / 1000.0 * host.session_time_scale(s)
-    )
+    n, r = host.send_plan(s, plan, timeout=10 + a.ms / 1000.0 * ts)
     return {
         "ok": host.FRAME.plan_done(r),
         "center": [x, y],
@@ -138,8 +124,22 @@ def back(a: argparse.Namespace, host: Host) -> Result:
     labels) that swipe popped a second screen. A pop that starts on the tap and completes only on the next input
     (drive.py, lab 3 canon1/2) now gets a non-navigating input: a tap on the status bar (at most scroll-to-top)."""
     s = host.live_session()
-    nodes = host.get_tree(s).get("nodes", [])
-    hit, kind = host.back_choice(s, nodes)
+    # density-6: a push sliding in hides its back control or lies over it: read again when quiet
+    for quiet in (False, True):
+        nodes = host.get_tree(s).get("nodes", [])
+        try:
+            hit, kind = host.back_choice(s, nodes)
+        except host.Fail as e:
+            if quiet or e.kind != "occluded":
+                raise
+            hit = None
+        if hit or quiet:
+            break
+        end, last, at = time.time() + 3.0, host.present_count(s), time.time()
+        while last is not None and time.time() < min(end, at + host.BACK_QUIET_S):
+            time.sleep(host.BACK_SAMPLE_S)
+            if (cur := host.present_count(s)) != last:
+                last, at = cur, time.time()
     hits = [hit] if hit else []
     before_nodes = nodes
     # active-density r7: the activity signal (prepared CA updates that damaged the screen), never a frame

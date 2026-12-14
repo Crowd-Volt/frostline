@@ -141,6 +141,30 @@ class Covered(unittest.TestCase):
         self.assertEqual((out['tap'], sent[0]), ([60, 500], (60, 500)))
 
 
+class MidPush(unittest.TestCase):
+    """density-6 (12-14, lab 8 under render load): `back` right after a tap that pushes a screen read the push mid-slide. The
+    new screen's back control was off screen (an edge swipe went out; the push arriving read as navigation, a false pass) or
+    under the screen it replaces (refused as covered). With no back control a touch reaches, back reads again once quiet."""
+
+    def test_a_back_read_before_the_push_arrived_reads_it_again(self) -> None:
+        root, pushed, sent = [TITLE_GENERAL] + ROWS, [dict(BACK), TITLE_ABOUT] + ROWS, []
+        with mock.patch.object(F, 'plan_swipe', lambda *a, **k: 'swipe'), mock.patch.object(F, 'scene_orientation', lambda s: 1):
+            out = run_back([root, pushed, root], [FRAME_A, FRAME_B], sent=sent)
+        self.assertEqual(sent, [(30, 75)])
+        self.assertNotEqual(out['how'], 'edge-swipe')
+
+    def test_a_cover_seen_mid_slide_is_judged_again(self) -> None:
+        asks, sent = [], []
+
+        def sliding(s: object, nodes: list, cands: list) -> None:
+            asks.append(1)
+            for n in cands:
+                n.update(hit=False, hit_by=9) if len(asks) == 1 else n.update(hit=True)
+        pushed = [dict(BACK), TITLE_ABOUT, SHEET]
+        out = run_back([pushed, [dict(BACK), TITLE_ABOUT] + ROWS, [TITLE_GENERAL] + ROWS], [FRAME_A, FRAME_B], hit=sliding, sent=sent)
+        self.assertEqual((out['tap'], sent, len(asks)), ([30, 75], [(30, 75)], 2))
+
+
 def push_pop(depth: int, scroll: float = 0, receipt: str = '') -> list:
     """ParityLab's push-pop screen at DEPTH (Wave2Nav.swift): a UINavigationController with large titles under the app's own
     Home/Reset header, so its bar and back control sit below the title zone. UIKit names the bar after its top item's title.
