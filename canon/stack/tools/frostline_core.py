@@ -11112,27 +11112,32 @@ def _last_present_age(s):
         return None
 
 
-def _ready_to_tap(s, timeout, same=None):
+def _ready_to_tap(s, timeout, same=None, region=None, keep=None):
+    """region (lazy tap): quiet in that box alone, no animation running (guard a); keep['raw']: the last frame seen, else None"""
+    if keep is not None:
+        keep['raw'] = None
     age = _last_present_age(s)
-    if age is not None and age >= TAP_QUIET_S:
+    if age is not None and age >= TAP_QUIET_S and (region is None or not animation_pending(s)):   # guard a: a starved animation
         return {'waited': False}
     try:   # p-flow-tap-2: the last update was broad (a transition): the retry below
         motion = age is not None and _broad_redraw(screen_activity(s), screen_size(s))
     except Exception:   # noqa: BLE001 - no record: no motion
         motion = False
-    t0, evidence = time.monotonic(), {}
-    quiet = flow_settle(s, int(TAP_QUIET_S * 1000), timeout, evidence=evidence, same=same)
+    t0, evidence = time.monotonic(), ({'keep_raw': None} if keep is not None else {})
+    quiet = flow_settle(s, int(TAP_QUIET_S * 1000), timeout, evidence=evidence, **({'same': same} if region is None else {'region': region}))
     # p-flow-tap-ready (CI 47911902061, step 195): pixels quiet for 250 ms while QuartzCore still runs an animation is a
     # transition starved of frames (a pop under CPU load), not a settled screen; a tap then is dropped. As `tap --text` (Go
     # quietWait): the activity wait holds on the animation, a caret's blink (its flag stays on) passing once it is seen.
-    held = quiet and 'masked' not in evidence and animation_pending(s)
+    held = region is None and quiet and 'masked' not in evidence and animation_pending(s)
+    if keep is not None and quiet and not held:   # the frame before a hold is no base for the tap's first effect
+        keep['raw'] = evidence.pop('keep_raw', None)
     if held:
         evidence = {}
         quiet = _flow_settle_activity(s, int(TAP_QUIET_S * 1000), max(0.0, t0 + timeout - time.monotonic()), evidence=evidence)
     out = {'waited': True, 'wait_s': round(time.monotonic() - t0, 3), 'quiet': bool(quiet),
            'last_present_s': None if age is None else round(age, 3)}
     # the screen still drew when the wait gave up: what the tap's settle then sees is not the tap's (the retry below)
-    return dict(out, **({'held_for_animation': True} if held else {}),
+    return dict(out, **({'held_for_animation': True} if held else {}), **({'anim_wait_ms': evidence['anim_wait_ms']} if 'anim_wait_ms' in evidence else {}),
                 **({'moving': True} if not quiet and evidence.get('reason') == 'content-changed' else {}),
                 **({'motion': True} if motion else {}))
 
@@ -11523,10 +11528,87 @@ def _ui_generation(s):
         return None
 
 
-def _settle_after_flow_tap(s, state):
+# lazy tap (perf-blitz 12-13): a flow tapOn answers at its first visible effect, its settle left pending; the next tapOn waits
+# only on its target's box, other steps and the flow end pay the settle first. FROSTLINE_FLOW_LAZY_TAP=0: the old tap. Guards:
+# (a) the box wait also waits out a running animation and needs the target's frame in two reads; (b) asserts answer twice; (c) below.
+FLOW_LAZY_EXEMPT = frozenset(('tapOn', 'assertVisible', 'assertNotVisible', 'extendedWaitUntil'))
+FLOW_TARGET_PAD = 8   # points around the next target's frame that its ready wait watches
+FLOW_TAP_SETTLE_S = 3.0   # a tap settle's limit (flow_settle's default), counted from the tap
+FLOW_FAILURE_SETTLE_S = 1.0   # guard c: the most a failed flow waits for a still screen before its failure screenshot
+
+
+def _failure_frame(s: "LegacySession", state: "dict[str, Any]", failure: "dict[str, Any]") -> "bytes | None":
+    """the failure screenshot; guard c: with lazy taps on, after FLOW_TAP_QUIET_MS of quiet, at most FLOW_FAILURE_SETTLE_S"""
+    settled, t0 = None, time.monotonic()
+    if flow_lazy_tap_on(state):
+        try:
+            settled = {'quiet': bool(flow_settle(s, FLOW_TAP_QUIET_MS, FLOW_FAILURE_SETTLE_S, evidence={}, same=_pixel_seed(s, state)))}
+        except Exception:   # noqa: BLE001 - no settle (a session without frames): the picture is still taken
+            settled = {'quiet': False}
+        settled['ms'] = round((time.monotonic() - t0) * 1000)
+    raw = frame_bytes(s)
+    if raw and settled:   # no picture, no key (a failure's next reads which keys it has)
+        failure['screenshot_settled'] = settled
+    return raw
+
+
+def _pixel_seed(s, state):
+    """the content the last settle left (sha, since), in this app generation only"""
+    pf = state.get('_pixel_floor') or (None, None, None)
+    return pf[1:] if pf[0] is not None and pf[1] and pf[2] is not None and pf[0] == _ui_generation(s) else None
+
+
+def flow_lazy_tap_on(state):
+    return (os.environ.get('FROSTLINE_FLOW_LAZY_TAP', '1') != '0' and not state.get('strict') and not state.get('observe')
+            and not flow_settle_legacy(state))
+
+
+def _target_region(s, nd):
+    """the target's frame padded by FLOW_TARGET_PAD, clipped to the content; None when rotated, unknown, thin or half the content"""
+    f = nd.get('f') if isinstance(nd, dict) else None
+    if not f or len(f) < 4 or scene_orientation(s) != 1:
+        return None
+    sw, sh = screen_size(s)
+    x0, y0 = max(0, int(math.floor(f[0] - FLOW_TARGET_PAD))), max(STATUS_ROWS, int(math.floor(f[1] - FLOW_TARGET_PAD)))
+    x1, y1 = min(sw, int(math.ceil(f[0] + f[2] + FLOW_TARGET_PAD))), min(sh, int(math.ceil(f[1] + f[3] + FLOW_TARGET_PAD)))
+    if x1 - x0 < 4 or y1 - y0 < 4 or (x1 - x0) * (y1 - y0) * 2 >= sw * (sh - STATUS_ROWS):
+        return None
+    return (x0, y0, x1, y1)
+
+
+def _frame_moved(a, b):
+    fa, fb = (a or {}).get('f'), (b or {}).get('f')
+    return not fa or not fb or len(fa) < 4 or len(fb) < 4 or any(abs(float(p) - float(q)) > 1.0 for p, q in zip(fa[:4], fb[:4]))
+
+
+def _pay_pending_settle(s, state):
+    """finish a pending lazy tap settle within that tap's limit, seeded by its first effect's content; None when none pending"""
+    p = state.pop('_pending_settle', None)
+    if p is None or s is None:
+        return None
+    (gen, sent, sha, since), t0, now_gen, evidence = p, time.monotonic(), _ui_generation(s), {}
+    if gen is not None and gen != now_gen:
+        return {'paid_ms': 0, 'skipped': 'another app generation'}
+    left, same = sent + FLOW_TAP_SETTLE_S - t0, ((sha, since) if gen is not None and sha and since is not None else None)
+    ok = left > 0 and flow_settle(s, FLOW_TAP_QUIET_MS, left, evidence=evidence, same=same)
+    counts = evidence.get('counts')
+    if ok and counts and not any(counts.get(kind) for kind in ('missing', 'torn', 'restart')):
+        state['_pixel_floor'] = (now_gen, evidence.get('last_sha'), evidence.get('quiet_since'))
+    return {'paid_ms': round((time.monotonic() - t0) * 1000), 'quiet': bool(ok)}
+
+
+def _settle_after_flow_tap(s, state, effect=None):
+    """effect (lazy tap): {'base', 'region'}; return at the first effect (effect['s']), the settle pending; none: the full settle"""
+    state.pop('_pending_settle', None)
     sent = time.monotonic()
     evidence = {}
-    if flow_settle(s, evidence=evidence) if flow_settle_legacy(state) else flow_settle(s, FLOW_TAP_QUIET_MS, evidence=evidence, min_s=FLOW_FIRST_CHANGE_S):
+    lazy = effect is not None and not flow_settle_legacy(state)
+    if flow_settle(s, evidence=evidence) if flow_settle_legacy(state) else flow_settle(
+            s, FLOW_TAP_QUIET_MS, evidence=evidence, min_s=FLOW_FIRST_CHANGE_S, **({'first_effect': effect} if lazy else {})):
+        if lazy and evidence.get('reason') == 'first-effect' and 's' in effect:
+            state.pop('_pixel_floor', None)   # the screen is moving: the content the last settle left proves nothing now
+            state['_pending_settle'] = (_ui_generation(s), sent, evidence.get('last_sha'), evidence.get('quiet_since'))
+            return True
         counts = evidence.get('counts')
         if counts and not any(counts.get(kind) for kind in ('missing', 'torn', 'restart')):
             state['_settle_floor'] = (_ui_generation(s), sent)
@@ -11562,9 +11644,11 @@ def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evid
                 trace: bool = False, clock: "FlowClock | None" = None,
                 frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
                 read: "collections.abc.Callable[[], dict[str, Any] | None] | None" = None,
-                quiet_floor: "float | None" = None, min_s: float = 0.0, same: "tuple[str, float] | None" = None) -> bool:
+                quiet_floor: "float | None" = None, min_s: float = 0.0, same: "tuple[str, float] | None" = None,
+                region: "tuple[int, int, int, int] | None" = None, first_effect: "dict[str, Any] | None" = None) -> bool:
     """True once the screen was quiet for `ms` (with min_s: after its first change, or min_s with none); a timeout is nonfatal (False).
     same: (content sha, instant) of a screen proven quiet since then; a first frame with that content counts that quiet (pixels only).
+    region, first_effect: the lazy flow tap (pixels only; see _flow_settle_pixels).
 
     active-density r7: the same mechanism as a tap's settle. The wait samples frames (one requested frame per poll, at most
     2 * SETTLE_PIXEL_HZ a second, so nothing is drawn before it, between polls or after it) and applies the caret/loop mask to them
@@ -11574,11 +11658,13 @@ def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evid
     real_clock = clock is None   # a clock the caller injects is a test's: its settle never samples frames of a real device
     clock = time if clock is None else clock
     if frame is not None:
-        return bool(_flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=frame, quiet_floor=quiet_floor, min_s=min_s, same=same))
+        return bool(_flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=frame, quiet_floor=quiet_floor, min_s=min_s, same=same,
+                                        region=region, first_effect=first_effect))
     if read is None and real_clock and settle_pixels_on():
         start = clock.monotonic()
         got = _flow_settle_pixels(s, ms, timeout, evidence=evidence, trace=trace, clock=clock, frame=_settle_flow_frame,
-                                  quiet_floor=quiet_floor, poll_s=1.0 / SETTLE_PIXEL_HZ, give_up_after=_FLOW_FRAME_GIVE_UP, min_s=min_s, same=same)
+                                  quiet_floor=quiet_floor, poll_s=1.0 / SETTLE_PIXEL_HZ, give_up_after=_FLOW_FRAME_GIVE_UP, min_s=min_s, same=same,
+                                  region=region, first_effect=first_effect)
         if got is not None:
             return got
         timeout = max(0.0, timeout - (clock.monotonic() - start))
@@ -11655,12 +11741,26 @@ def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.
     return settled
 
 
+def _region_sha(raw: bytes, sw: int, region: "tuple[int, int, int, int] | None") -> str:
+    """the content sha of one box of a raw RGBA frame (display points), else of the content below the status rows"""
+    if region is None:
+        return hashlib.sha256(raw[STATUS_ROWS * sw * 4:]).hexdigest()
+    x0, y0, x1, y1 = region
+    row = sw * 4
+    return hashlib.sha256(b''.join(raw[y * row + x0 * 4:y * row + x1 * 4] for y in range(y0, y1))).hexdigest()
+
+
 def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
                         trace: bool = False, clock: "FlowClock | None" = None,
                         frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
                         quiet_floor: "float | None" = None, poll_s: float = .05, give_up_after: "int | None" = None, min_s: float = 0.0,
-                        same: "tuple[str, float] | None" = None) -> "bool | None":
+                        same: "tuple[str, float] | None" = None, region: "tuple[int, int, int, int] | None" = None,
+                        first_effect: "dict[str, Any] | None" = None) -> "bool | None":
     """Return a bool for sampled raw-RGBA quiet; timeout remains nonfatal.
+
+    Lazy flow tap: region (x0, y0, x1, y1 points) is the quiet of that box alone (no whole-screen seed). first_effect {'base',
+    'region'}: True (reason 'first-effect', first_effect['s']) at the first sample that differs from the base, a blink aside.
+    An evidence key 'keep_raw' gets the last valid raw frame (the caller pops it).
 
     Clock and sampler overrides are local to this call. The cache-build
     watchdog also uses the module clock, so replacing it in tests can advance
@@ -11686,6 +11786,14 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
     sw, sh = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
     fb, row_bytes = sw * sh * 4, sw * 4
     mask, masked, prev_raw, seeded, unanswered = None, 0, None, None, 0
+    if region is not None:
+        quiet_floor = same = None   # whole-screen seeds say nothing of one box
+    eff_box, eff_raw = (first_effect.get('region'), first_effect.get('base')) if first_effect is not None else (None, None)
+    eff_raw = eff_raw if eff_raw is not None and len(eff_raw) == fb else None
+    eff_base, effect_at = (_region_sha(eff_raw, sw, eff_box) if eff_raw is not None else None), None
+    # guard a: a box wait honours the animation flag; a caret keeps it on, so a blink proven anywhere (wmask) lets the wait end only
+    # once the rest of the screen was quiet `ms` too (other_at: its last other change). held_at: when the box alone was ready.
+    wmask = whole_last = other_at = held_at = None
     while clock.monotonic() < deadline:
         begin, wall_begin = clock.monotonic(), (clock.time() if trace else None)
         raw, meta = sample(s)
@@ -11711,7 +11819,19 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
                 last = since = previous = None
             if last is None:
                 prev_raw = None
-            cur = content_sha(raw, w=sw) if 'content_sha' in globals() else hashlib.sha256(raw[STATUS_ROWS * row_bytes:]).hexdigest()
+            cur = (_region_sha(raw, sw, region) if region is not None else
+                   content_sha(raw, w=sw) if 'content_sha' in globals() else hashlib.sha256(raw[STATUS_ROWS * row_bytes:]).hexdigest())
+            if region is not None:   # guard a: a change anywhere is a blink or other motion
+                whole = _region_sha(raw, sw, None)
+                changed = whole_last is not None and whole != whole_last
+                wbox = _blink_box(wmask, _flow_change_bounds(prev_raw, raw, size=(sw, sh))) if changed and use_mask and prev_raw is not None else None
+                wmask, other_at, whole_last = wbox or wmask, (now if changed and wbox is None else other_at), whole
+            if first_effect is not None:   # the tap's first visible effect against the pre-tap frame
+                eff = _region_sha(raw, sw, eff_box)
+                if eff_base is None:
+                    eff_base, eff_raw = eff, raw
+                elif eff != eff_base and _blink_box(None, _flow_change_bounds(eff_raw, raw, size=(sw, sh))) is None:
+                    effect_at = now
             if last is None or cur != last:
                 box = (_blink_box(mask, _flow_change_bounds(prev_raw, raw, size=(sw, sh)))
                        if use_mask and last is not None and prev_raw is not None else None)
@@ -11742,7 +11862,11 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
             last = cur
             previous = raw if trace else None
             settled = (quiet >= ms / 1000.0 and now <= deadline and (not min_s or counts['changes'] > 0 or now - start >= min_s)
-                       and (pending_at is None or mask is not None or now - pending_at >= ms / 1000.0))   # a proven blink may end it, as in the activity path
+                       and (pending_at is None or now - pending_at >= ms / 1000.0 or   # a proven blink may end it, as in the activity path
+                            (mask is not None if region is None else wmask is not None and (other_at is None or now - other_at >= ms / 1000.0))))
+            if region is not None and held_at is None and not settled and quiet >= ms / 1000.0 and now <= deadline:
+                held_at = now   # the box was quiet; QuartzCore's running animation holds the tap
+            settled = settled or effect_at is not None
         else:
             unanswered = unanswered + 1 if meta.get('quality') in ('render-unanswered', 'metadata-unavailable', 'missing', 'unavailable') else 0
             if give_up_after and unanswered >= give_up_after:
@@ -11756,8 +11880,8 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
             if len(records) < 128:
                 rgb = None
                 if valid:
-                    region = raw[STATUS_ROWS * row_bytes:]
-                    rgb = hashlib.sha256(region[0::4] + region[1::4] + region[2::4]).hexdigest()
+                    content = raw[STATUS_ROWS * row_bytes:]
+                    rgb = hashlib.sha256(content[0::4] + content[1::4] + content[2::4]).hexdigest()
                 record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=clock.time(), elapsed=now-start,
                               full_rgba_sha256=hashlib.sha256(raw).hexdigest() if valid else None,
                               status_rgba_sha256=hashlib.sha256(raw[:STATUS_ROWS*row_bytes]).hexdigest() if valid else None,
@@ -11778,14 +11902,22 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
         left = max(ms / 1000.0 - quiet, min_s - (now - start) if min_s and not counts['changes'] else 0.0, ms / 1000.0 -
                    (now - pending_at) if pending_at is not None and mask is None else 0.0) - (now - begin) if since is not None else poll_s
         clock.sleep(max(0, min(poll_s, max(left, poll_s / 2), deadline - clock.monotonic())))
-    reason = ('quiet' if settled else 'capture-unavailable' if counts['missing'] or counts['torn'] or counts['restart']
+    reason = ('first-effect' if effect_at is not None else 'quiet' if settled else 'capture-unavailable' if counts['missing'] or counts['torn'] or counts['restart']
               else 'content-changed' if counts['changes'] else 'deadline')
+    if first_effect is not None and effect_at is not None:
+        first_effect['s'] = effect_at - start
     if evidence is not None:
         evidence.update(reason=reason, achieved_quiet_ms=round(best*1000, 3),
                         final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change, last_sha=last, quiet_since=since,
                         elapsed=clock.monotonic()-start, counts=counts,
-                        region=[0, STATUS_ROWS, sw, sh], source=meta,
+                        region=list(region) if region is not None else [0, STATUS_ROWS, sw, sh], source=meta,
                         quiet_ms=ms, timeout_ms=timeout*1000)
+        if 'keep_raw' in evidence:
+            evidence['keep_raw'] = prev_raw
+        if held_at is not None:
+            evidence['anim_wait_ms'] = round((clock.monotonic() - held_at) * 1000)
+        if wmask is not None:
+            evidence['masked_outside'] = list(wmask)
         if seeded is not None:
             evidence['quiet_seeded_s'] = round(start - seeded, 3) if seeded < start else 0.0
         if mask is not None:
@@ -12049,6 +12181,15 @@ FOCUS_KEEPING_STEPS = frozenset(('inputText', 'eraseText', 'assertVisible', 'ass
 def flow_step(s, st, out_dir, state):
     """one step; with `flow --strict` (lab 5 r7) an input step after which the screen's pixels are the same fails as
     no-effect instead of passing: the tap that landed on nothing stops the flow at its own row, not three steps later"""
+    paid = (_pay_pending_settle(s or state.get('session'), state)   # lazy tap: other steps act on a settled screen
+            if state.get('_pending_settle') and st['cmd'] not in FLOW_LAZY_EXEMPT else None)
+    out = _flow_step_strict(s, st, out_dir, state)
+    if paid and isinstance(out, dict):
+        out['paid_settle'] = paid
+    return out
+
+
+def _flow_step_strict(s, st, out_dir, state):
     if not state.get('strict') or st['cmd'] not in FLOW_STRICT_ACTIONS or (isinstance(st['arg'], dict) and st['arg'].get('optional')):
         return _note_field_cls(_flow_step(s, st, out_dir, state), state)
     try:
@@ -12196,7 +12337,9 @@ def _flow_step(s, st, out_dir, state):
         r = flow_stop_recording(state)
         return {'frames': r.get('frames'), 'out': r.get('out'), 'video': r.get('video')}
     if cmd == 'tapOn':
-        if 'point' in arg:
+        lazy = flow_lazy_tap_on(state)
+        if 'point' in arg:   # lazy tap: a point tap has no ready wait to guard it: it pays a pending settle and settles in full
+            paid = _pay_pending_settle(s, state)
             x, y = flow_point(arg['point'], state, size=screen_size(s))
             focused = False
             if state.get('strict') and not arg.get('optional') and not arg.get('allowOccluded'):
@@ -12205,7 +12348,7 @@ def _flow_step(s, st, out_dir, state):
                 focused = nd is not None and flow_field_already_focused(s, nd)
             send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
             _settle_after_flow_tap(s, state)
-            out = {'tap': [round(x, 1), round(y, 1)]}
+            out = {'tap': [round(x, 1), round(y, 1)], 'lazy': False, **({'paid_settle': paid} if paid else {})}
             if focused:
                 out['_already_focused'] = True
             return out
@@ -12214,14 +12357,38 @@ def _flow_step(s, st, out_dir, state):
             raise StepFailed('no visible element matches %s within %.0f s; visible: %s'
                              % (flow_diagnostic(state, {k: v for k, v in arg.items() if k in ('text', 'id', 'index')}), FLOW_LOOKUP_S,
                                 flow_diagnostic(state, [x['label'] for x in compact(nodes)][:40])))
-        ready = None
+        ready, scope, paid, target, keep, frame_reads = None, None, None, None, ({} if lazy else None), None
+        t_ready = time.monotonic()
         if not _transient_target(nd, nodes):
-            pf = state.get('_pixel_floor') or (None, None, None)   # the last tap's settled content, in this app generation only
-            same = pf[1:] if pf[0] is not None and pf[1] and pf[2] is not None and pf[0] == _ui_generation(s) else None
-            ready = _ready_to_tap(s, float(arg.get('waitToSettleTimeoutMs', 2000)) / 1000.0, same=same)
-            if ready['waited']:
-                nodes = get_tree(s).get('nodes', [])
-                nd = _refind(nodes, arg, nd)
+            timeout = float(arg.get('waitToSettleTimeoutMs', 2000)) / 1000.0
+            pend = state.get('_pending_settle')
+            # lazy tap: a settle pending in this app generation: 250 ms of quiet in this target's own box
+            region = _target_region(s, nd) if lazy and pend and pend[0] is not None and pend[0] == _ui_generation(s) else None
+            if region is not None:
+                ready, scope = _ready_to_tap(s, timeout, region=region, keep=keep), 'target'
+                if not ready['waited']:
+                    state.pop('_pending_settle', None)   # the whole screen was quiet 250 ms: that settle is over
+                    scope = 'screen'
+                else:   # guard a: the target's frame must also hold (1 pt) where it was found and in two tree reads after the wait
+                    nodes = get_tree(s).get('nodes', [])
+                    again = _refind(nodes, arg, None)
+                    frame_reads = 1 if ready['quiet'] and not _frame_moved(nd, again) else 0
+                    if frame_reads and not _frame_moved(again, again2 := _refind(later := get_tree(s).get('nodes', []), arg, None)):
+                        frame_reads, nodes, again = 2, later, again2
+                    if frame_reads < 2:   # not still there, or it moved: the whole screen decides
+                        target = dict(ready, moved=_frame_moved(nd, again) or frame_reads == 1, frame_stable_reads=frame_reads)
+                        ready, scope, region = None, None, None
+                    nd = again or nd
+            if ready is None:
+                paid = _pay_pending_settle(s, state)
+                ready, scope = _ready_to_tap(s, max(0.0, timeout - (time.monotonic() - t_ready)) if target else timeout,
+                                             same=_pixel_seed(s, state), keep=keep), 'screen'
+                if ready['waited']:
+                    nodes = get_tree(s).get('nodes', [])
+                    nd = _refind(nodes, arg, nd)
+        else:
+            paid = _pay_pending_settle(s, state)
+        ready_ms = round((time.monotonic() - t_ready) * 1000)
         nd, nodes, uncovered_s = flow_uncovered(s, arg, nd, nodes, state)   # lab 5 r8: never the keyboard instead of the element
         x, y = nd['c']
         focused = (state.get('strict') and not arg.get('optional')
@@ -12233,15 +12400,22 @@ def _flow_step(s, st, out_dir, state):
                 before = DEMAND.ActivityWatch(lambda: screen_activity(s), size=screen_size(s)).feed(time.monotonic())
             except Exception:   # noqa: BLE001 - no record to compare: no retry, as before
                 before = None
+        # lazy tap: answer at the first effect unless the screen still drew when the ready wait gave up
+        effect = ({'base': (keep or {}).get('raw'), 'region': region if scope == 'target' else None}
+                  if lazy and not (ready and (ready.get('moving') or ready.get('quiet') is False)) else None)
         send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
-        settled = _settle_after_flow_tap(s, state)
-        out = {'tap': [x, y], 'element': describe(nd)}
+        settled = _settle_after_flow_tap(s, state, effect)
+        out = {'tap': [x, y], 'element': describe(nd), 'lazy': bool(effect and 's' in effect), 'ready_scope': scope, 'ready_ms': ready_ms}
+        out.update((k, v) for k, v in (('first_effect_ms', round(effect['s'] * 1000) if out['lazy'] else None), ('ready_frame_stable_reads', frame_reads),
+                                       ('anim_wait_ms', (ready or {}).get('anim_wait_ms')), ('ready_target', target), ('paid_settle', paid)) if v is not None)
         if focused:
             out['_already_focused'] = True
         if ready and ready['waited']:
             out['ready'] = ready
         if uncovered_s is not None:
             out['waited_for_keyboard_s'] = uncovered_s
+        if out['lazy']:   # a visible change after a quiet ready wait: today's retry would not fire (its record changed too)
+            return out
         # lab 4 t85: Maestro's tapOn defaults retryTapIfNoChange to true: when the hierarchy is the same after the
         # tap settles, it taps once more. A button that becomes enabled a moment after its input is filled (a script-driven app
         # "Text me a code") ignores the first tap; Maestro's retry is what makes such flows pass on iOS. Our tree has
@@ -12262,7 +12436,8 @@ def _flow_step(s, st, out_dir, state):
             # p-flow-tap-ready: a tap sent while the screen still drew (a transition) may be dropped, and the transition's last
             # frames are not the tap's: once it came to rest the tree decides alone (Maestro's rule). A screen that never rests
             # (a video) keeps the guard, so a checkbox with no state in the tree is never tapped twice.
-            moving = bool(ready and ready.get('moving')) and settled
+            # lazy tap: a target-local ready proved only its box still, as a tap sent while the screen drew: the tree decides
+            moving = bool(ready and (ready.get('moving') or scope == 'target')) and settled
             unchanged = before.base is not None and (moving or not before.changed and not before.restarts)
             if unchanged and _tree_signature(after) == _tree_signature(nodes):
                 again, _ = flow_find(s, arg, 0)
@@ -12293,12 +12468,16 @@ def _flow_step(s, st, out_dir, state):
         seen = False
         trace = {'reads': 0, 'changes': [], 'last': None}
         tw = TreeWait(s, 0.3)
+        # lazy tap guard b: with a settle pending, an answer counts only when the next tree read, taken at once, gives it again
+        # (the same frame within 1 pt; absent again): one read, not the earlier tap's remaining settle; within this step's timeout
+        confirm, prev, prev_tree, force, forced_late = bool(state.get('_pending_settle')), None, None, False, False
         # ci-proof-01: a read still queued behind the app's main thread (a cold launch of a large script bundle
         # keeps it busy for 10+ s) is "not visible yet": Maestro keeps polling until the timeout. Before, the observer's
         # first 10 s stall failed a 45 s extendedWaitUntil at 10 s. A stalled read can end up to its 10 s past the step.
         while True:
             try:
-                nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
+                tree = tw.read(True) if force else tw.last() if time.time() >= deadline else tw.read()
+                nodes = tree.get('nodes', [])
             except Fail as e:
                 if e.kind != 'timeout' or 'text_cmd' not in e.extra:
                     raise
@@ -12316,10 +12495,18 @@ def _flow_step(s, st, out_dir, state):
             if key != trace['last']:   # p-flow-tap-2: when the matches changed (app s; the first 7 and the latest), for a failure's detail
                 trace['changes'][7:], trace['last'] = [dict(describe(hits[0]) if hits else {}, t=round((time.time() - started) / scale, 2), n=len(hits))], key
             seen = seen or bool(hits)
-            if bool(hits) == want and (appear_by is None or seen):
+            ok, was_forced, force = bool(hits) == want and (appear_by is None or seen), force, False
+            if confirm:   # a tree TreeWait hands back again (no present, the deadline's last()) is no second read
+                stable = ok and prev is not None and tree is not prev_tree and not (want and _frame_moved(prev, hits[0]))
+                prev, prev_tree, reread, ok = (hits[0] if want else {}) if ok else None, tree, ok and not stable, ok and stable
+                if reread and not was_forced and not forced_late:   # at once (a moving one waits the pause); past the deadline, once
+                    force, forced_late = True, time.time() >= deadline
+                    continue
+            if ok:
+                settled = {'settled_by': 'frame-stable' if want else 'absent-twice'} if confirm else {}
                 if want:
-                    return {'matched': [describe(h) for h in hits[:3]]}
-                return {'absent': True, 'seen': True} if appear_by is not None else {'absent': True}
+                    return dict({'matched': [describe(h) for h in hits[:3]]}, **settled)
+                return dict({'absent': True, 'seen': True} if appear_by is not None else {'absent': True}, **settled)
             if appear_by is not None and not seen and time.time() >= appear_by:
                 target = flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')})
                 raise StepFailed('extendedWaitUntil %s did not appear within %.1f app s' % (target, (appear_by - started) / scale))
@@ -12911,6 +13098,9 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     except _FlowStop as stop:
         failed = stop.row
     finally:
+        if runner.state.get('_pending_settle'):   # lazy tap: the flow ends on a settled screen, as when every tap settled in full
+            with contextlib.suppress(Exception):
+                runner.state['_end_paid'] = _pay_pending_settle(runner.state.get('session'), runner.state)
         try:
             if header.get('onFlowComplete') and not runner.state.get('launch_failed'):
                 try:
@@ -12942,7 +13132,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
         s1 = None
         try:
             s1 = live_session(need_ready=False)
-            raw = frame_bytes(s1)
+            raw = _failure_frame(s1, runner.state, failure)
             if raw:
                 png = png_bytes(raw)
                 if not save_evidence(out_dir / 'failure.png', png, failure, 'the failure screenshot'):
