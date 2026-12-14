@@ -1691,7 +1691,7 @@ def plan(entries, structs, gen, aliases=None):
                 e['air'].append(dict(kind='render_target_in', ty=llvm_type(ty), loc=gen.ev(an['color'] or '0'), tname=metal_name(ty), name=p['name']))
                 e['bind'].append(('direct', idx))
             else:
-                # lab 3 v131: point_coord (a point sprite's [0,1] coordinate; Iridium 0050 reads air.point_coord): DemoApp's map-3d stars
+                # lab 3 v131: point_coord (a point sprite's [0,1] coordinate; Iridium 0050 reads air.point_coord): an app's map-3d stars
                 # webgl lane: ANGLE's vertex functions take [[base_instance]] (gl_InstanceID = instance_id - base_instance) and
                 # [[base_vertex]]; its fragment functions [[sample_mask]] (coverage in: AIR air.sample_mask_in) and [[sample_id]]
                 builtin = next((k for k in ('vertex_id', 'instance_id', 'base_instance', 'base_vertex', 'front_facing', 'position',
@@ -2084,7 +2084,7 @@ _TBITS = {'half': 16, 'float': 32, 'double': 64, 'i8': 8, 'i16': 16, 'i32': 32, 
 def wide_int_lanes(ir):
     """lab 3 v131: LLVM's InstCombine reads neighbouring lanes of a vector as one wide integer: `bitcast <4 x float> %v to i128`,
     `lshr i128 %w, 32`, `trunc i128 %s to i64`, `bitcast i64 %t to <2 x float>` (lanes 1-2; a shader that uses `v.y` and `v.z`
-    of one loaded float4: DemoApp's map-3d stars). Iridium has no 128-bit integers (`unsupported integer constant width
+    of one loaded float4: an app's map-3d stars). Iridium has no 128-bit integers (`unsupported integer constant width
     128`), so the whole function was left out. Rewritten as the lane extract it is: shufflevector / extractelement of %v."""
     lines = ir.split('\n')
     defs = {}
@@ -2147,7 +2147,7 @@ def wide_int_lanes(ir):
     return '\n'.join(l for i, l in enumerate(lines) if i not in drop)
 
 # lab 3 v131: no memset/memcpy formed from loops. O2's loop-idiom pass turns a zeroing loop over a device buffer
-# (`for (i < n) bins[i] = 0u`, DemoApp's globe_select) into llvm.memset.p1 with a run-time length, which Iridium
+# (`for (i < n) bins[i] = 0u`, an app's globe_select) into llvm.memset.p1 with a run-time length, which Iridium
 # cannot translate (the whole entry point was left out); a shader gains nothing from it. Copies of fixed-size locals
 # that clang itself emits stay memcpy/memset (Iridium 0049 lowers those).
 NO_LOOP_IDIOM = ['-disable-loop-idiom-memset', '-disable-loop-idiom-memcpy']

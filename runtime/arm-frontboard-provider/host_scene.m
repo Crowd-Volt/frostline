@@ -184,7 +184,7 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
  * reason is cleared CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S after the client settings first carry a layer (the app's first
  * commit), or CV_LAUNCH_ACTIVATE_FALLBACK_S after the client finished creating the scene, whichever comes first.
  * FROSTLINE_SCENE_LAUNCH_ACTIVE=1 restores the old form (scene active from creation). canon4.25 r4: outside the
- * ARM_GENUINE_CA_FIRST_FRAME_RETRY block, which builds without that flag (lab DemoApp route) do not define. */
+ * ARM_GENUINE_CA_FIRST_FRAME_RETRY block, which builds without that flag (the baseline lab route) do not define. */
 #define CV_LAUNCH_DEACTIVATION_REASONS (1ull<<5)
 #define CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S 0.05
 #define CV_LAUNCH_ACTIVATE_FALLBACK_S 3.0
@@ -481,7 +481,7 @@ static NSData *peerAudit(id connection) {
 /* Inbound message adapter ABI. Each owner is checked in its pinned image via an
  * anchor class already hash-pinned at init: BoardServices 2ab610ba
  * (BSServiceConnection) and BaseBoard e4c4e2f5 (BSAuditToken). Offsets/types are
- * from demoapp-bs-diff-completion-sol metadata. No direct IMP call is made. */
+ * from the BoardServices/BaseBoard class-dump diff metadata. No direct IMP call is made. */
 typedef struct { const char *owner, *selector, *types, *anchor; uintptr_t offset; } CVPinnedMethod;
 static const CVPinnedMethod CVAdapterPins[]={
     {"_BSServiceConnectionConfiguration","setMessageHandler:","v24@0:8@?16","BSServiceConnection",0x14eac},

@@ -518,7 +518,7 @@ static void gh_elements(CALayer *l, CALayer *root, CALayer *backdrop, NSMutableS
         if (source && source.hidden) return;
         CALayer *p = source ? (GH_PL(source) ?: source) : (GH_PL(l) ?: l);
         CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
-        /* lab 2 glass phase N: an element parked off-screen (MEASURED DemoApp Map tab: a 5-element group with two elements at
+        /* lab 2 glass phase N: an element parked off-screen (MEASURED an RN app Map tab: a 5-element group with two elements at
          * x -4080 / -4028) is not drawn and must not take one of the group's shape slots (the on-screen back plate was dropped) */
         CGRect scr = CGRectInset((GH_PL(root) ?: root).bounds, -64, -64);
         if (r.size.width > 0.5 && r.size.height > 0.5 && CGRectIntersectsRect(r, scr)) {
@@ -1100,7 +1100,7 @@ static void gh_glyphs(CALayer *root, double t) {
  * sets it to nil while it has one (setImage:, setSelectedImage:, also on UITab); each kept image is logged as
  * "frostline-tab-guard". File /Users/runner/tmp/frostline-tab-guard-off opts out.
  * STOPGAP (lab 2 glass phase N, audit rank 2/6 row 0014/P86): it ignores an app's own setImage:nil, which is legitimate in other apps.
- * MEASURED phase N DemoApp run cvN1: 25 sets seen, 0 kept. Removal plan: fix the lost socket read under the request burst
+ * MEASURED phase N RN app run N1: 25 sets seen, 0 kept. Removal plan: fix the lost socket read under the request burst
  * (Darling networking), then delete this guard; until then it only acts when the app clears an image it already has. */
 static IMP gh_tab_orig[4]; static int gh_tab_kept, gh_tab_seen, gh_tab_off = -1;
 static BOOL gh_tab_guard_on(void) {

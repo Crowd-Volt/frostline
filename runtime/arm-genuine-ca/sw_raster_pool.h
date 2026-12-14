@@ -61,7 +61,7 @@ static struct {
     /* ONE word per job: generation (24 bits) | n (20 bits) | next index (20 bits). A claim is a CAS on this word, so it
      * can only take an index below its own job's n; fn/ctx of that job cannot be replaced before the claimed iteration
      * is counted in done (the caller waits for done == n). Keeping n in a separate word let a helper pair a stale
-     * counter with the next job's n (MEASURED: one SIGSEGV in SW::scanline on a pool helper, lab 4 DemoApp run). */
+     * counter with the next job's n (MEASURED: one SIGSEGV in SW::scanline on a pool helper, lab 4 RN app run). */
     _Atomic uint64_t ctr;
     uint64_t jobGen; cvsw_fn_t fn; void *ctx;
     _Atomic size_t done; _Atomic int busy, sleepers;

@@ -3,7 +3,7 @@
 
 This file is only the entry point, kept small so that it costs nothing to compile on every call: the wrapper runs it as a
 script with `python3 -B` (the kit is read-only and root's), and a script is compiled from source each time, as is every module
-it imports. Before (MEASURED lab-clean2, 4.37.9.1 tools): 169 ms median for `--version`, of which about 55 ms was compiling
+it imports. Before (MEASURED on a clean lab, 4.37.9.1 tools): 169 ms median for `--version`, of which about 55 ms was compiling
 the client (25 ms) and its modules. Here the client and its modules are imported from a bytecode cache the caller owns:
 
     /var/tmp/frostline-pyc-UID/KEY/      exactly 0700 and UID's own at both levels (a folder anyone else made, one with any other

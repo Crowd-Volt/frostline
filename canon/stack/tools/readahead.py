@@ -163,7 +163,7 @@ def present(pids):
 
 
 # coldstart: a record that names st_dev replays nothing after a boot that enumerates the disks in another order (MEASURED
-# lab-board1: sda/sdb flipped on about half the boots; the replay read 0 bytes, skipped ~2,400 files, and the first start took
+# a board lab: sda/sdb flipped on about half the boots; the replay read 0 bytes, skipped ~2,400 files, and the first start took
 # 74-81 s against 38-46 s). What a record stores names the file system through the shared verdicts.device_token (the UUID-derived
 # statfs id on ext4, btrfs and f2fs), as its 64-bit integer because the record validators take integers only; elsewhere it stays the
 # device number. boot_replay compares content identity without the device (_same_file) and needs none of this.

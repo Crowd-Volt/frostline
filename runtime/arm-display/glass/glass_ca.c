@@ -755,7 +755,7 @@ int cv_glass_hint_refresh(void) {
 
 /* ---- per-instance state, keyed by the matched shape position ---- */
 /* lab 3 0185: also keyed by the pass's backdrop upsample factor k. CA renders a glass group in more than one pass per frame
- * (MEASURED DemoApp home: bolt pill at backdrop scale 0.25 and 1.0 alternately; the tab bar over two different backdrop
+ * (MEASURED an RN app home: pill at backdrop scale 0.25 and 1.0 alternately; the tab bar over two different backdrop
  * compositions), and one shared luma state made the face follow whichever pass was measured last. */
 typedef struct { float cx, cy, w, h; int k; fg_state st; uint64_t last; } fg_slot;
 static fg_slot fg_slots[24];
@@ -1086,7 +1086,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             dd += 1000;   /* a group with the h-sized short side wins */
         }
         /* lab 2 glass phase N: between near-equal candidates (within 2 pt), the group with more shapes wins: a multi-element backdrop
-         * group (MEASURED DemoApp Map tab: back + search pill + filter in one capture) over a view-level hint of one of its shapes */
+         * group (MEASURED an RN app Map tab: back + search pill + filter in one capture) over a view-level hint of one of its shapes */
         /* lab 2 t140 (MEASURED Wikipedia Explore -> account -> Settings, NavProbe): two bars with the same backdrop rect (0,62 402x54),
          * the presenting screen's (a circle + a capsule) covered by the presented one's (only a tinted Done). CA renders only the
          * visible one (one capture per frame), and "more shapes wins" gave it the covered bar's shapes: empty white pills, no tint.
@@ -1177,7 +1177,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         }
         /* lab 2 glass phase N: the tint is the group's own matrix: SwiftUI's "T" (at the layers' opacity) or UIKit's backdrop-aware
          * vibrantColorMatrix (G flag 1); either at the matrix's own alpha gain (row a, column a: 0.3 for UIKit's tint, 1 for SwiftUI's).
-         * Replaces the fixed DemoApp tint matrix (rgba(82,82,82,0.3)) of phases B-M. */
+         * Replaces the fixed single-app tint matrix (rgba(82,82,82,0.3)) of phases B-M. */
         if (g->ktint) ktint_m = g->Mk;
         if (g->tintm) { tint_m = g->Mt; tint_op = g->tint_op * g->Mt[18]; tint_g = g; }
         else if (ktint_m) { tint_m = ktint_m; tint_op = ktint_m[18]; }
@@ -1521,7 +1521,7 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
         fg_native_gauss(filter, ctx, surfaces[0], offsets && offsets[0] > 0 ? offsets[0] : 1.f)) return;
     /* lab 2 t138: the blur and the filter's colour matrix (cm, CA::ColorMatrix 4x5) drawn here, into the filter output seeded from
      * the capture as variableBlur does, sigma = inputRadius in the backdrop's pixels. CA's software gaussian spread the selected tab
-     * pill's colour ~20 pt past the poster edge under it as a flat cast (MEASURED DemoApp home, 3x native, content-matched with the
+     * pill's colour ~20 pt past the poster edge under it as a flat cast (MEASURED an RN app home, 3x native, content-matched with the
      * iOS 26.5 sim: pill right half (61,55,55) -> (62,59,60), sim (61,59,60); R-G 30 pt right of the edge 6 -> 2, sim 1). */
     if (surfaces && surfaces[0] && filter && ctx) {
         fg_load_hints(fg_now());

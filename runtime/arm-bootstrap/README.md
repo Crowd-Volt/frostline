@@ -152,7 +152,7 @@ taskset -c 2,3 prlimit --as=12884901888 -- nice -n 10 python3 -I static_gate.py 
 ## Mac-off replay
 
 `controller.py` replays the Linux side from a controller host such as
-dev-box, from a clean Git checkout, with the Mac off. It sends the
+the controller host, from a clean Git checkout, with the Mac off. It sends the
 checkout's commit to the ARM box as a Git bundle (fresh `tool/<commit>`
 checkout), then over SSH with agent forwarding off it re-verifies the
 extracted subset against its pinned receipt, builds the core targets from a

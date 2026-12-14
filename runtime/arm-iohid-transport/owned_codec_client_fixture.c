@@ -381,7 +381,7 @@ static int provider(const char *mldr, const char *sock, const char *prefix, cons
      "\"region_size\":%llu,\"alias_header_matched\":%s,\"head\":%u,\"tail\":%u,\"bound_audit_words\":%s,\"generation\":%llu,"
      "\"refusals\":%u,\"notifications\":%u,\"notification_timeouts\":%u,\"notification_limit_observed\":false,"
      "\"notification_consumed_observed\":false,\"scratch_queue_ready\":%s,\"events_published\":%u,\"publish_supported\":true,"
-     "\"actual_input\":false,\"ui_passed\":false,\"Demoapp_success\":false}",
+     "\"actual_input\":false,\"ui_passed\":false}",
      status, registry_requests, registry_refusals, state.opened ? "true" : "false", state.queue_created ? "true" : "false",
      state.starts, state.stops, state.retired ? "true" : "false", state.client_type, state.capacity,
      (unsigned long long)state.region_size, state.alias_header_matched ? "true" : "false", state.head, state.tail, w,

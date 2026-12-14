@@ -223,9 +223,9 @@ for t, tt in F:
             w(f"FLMSL_INLINE {T} {f}({T} x, {T} y, {T} z) {{ return __air_{f}_{K}(x, y, z); }}")
         if n == 1:
             # lab 3 v131: by the bits, not `x != x` (-cl-fast-relaxed-math may fold a NaN test to false); vector forms and
-            # isfinite (DemoApp's venue-pack look: select(c, 0, isnan(c)) on float3). float is the only computed real type.
+            # isfinite (an app's look shader: select(c, 0, isnan(c)) on float3). float is the only computed real type.
             w("// lab 3 v131: by the bits, not `x != x`: clang compiles with -cl-fast-relaxed-math, which may fold a NaN test to false.")
-            w("// Vector forms (bool2/3/4) and isfinite added (DemoApp's venue-pack look shader: select(c, 0, isnan(c)) on float3).")
+            w("// Vector forms (bool2/3/4) and isfinite added (an app's look shader: select(c, 0, isnan(c)) on float3).")
             w(f"FLMSL_INLINE bool isnan({S} x) {{ return (__builtin_bit_cast(uint, x) & 0x7fffffffu) > 0x7f800000u; }}")
             w(f"FLMSL_INLINE bool isinf({S} x) {{ return (__builtin_bit_cast(uint, x) & 0x7fffffffu) == 0x7f800000u; }}")
             w(f"FLMSL_INLINE bool isfinite({S} x) {{ return (__builtin_bit_cast(uint, x) & 0x7fffffffu) < 0x7f800000u; }}")
@@ -323,7 +323,7 @@ for t in ("short", "ushort"):
 w("#endif")
 # lab 3 v131: MSL ctz / clz / popcount. 32-bit lanes use clang's builtins (llvm.cttz / ctlz / ctpop, Iridium 0057); 8-bit lanes
 # widen, 64-bit lanes split into halves; a zero input gives the lane width. 16-bit types are left out, as for reverse_bits.
-w("// lab 3 v131: MSL 4.1 section 6.4 ctz / clz / popcount (DemoApp's globe effect calls ctz). 32-bit lanes use clang's")
+w("// lab 3 v131: MSL 4.1 section 6.4 ctz / clz / popcount (an app's globe effect calls ctz). 32-bit lanes use clang's")
 w("// builtins (llvm.cttz / ctlz / ctpop, translated by Iridium 0057); 8-bit lanes widen, 64-bit lanes split into halves.")
 w("// A zero input gives the lane width, as MSL defines. 16-bit types are left out, as for reverse_bits (short may be int).")
 w("FLMSL_INLINE uint __flmsl_ctz32(uint x) { return x ? (uint)__builtin_ctz(x) : 32u; }")
@@ -774,7 +774,7 @@ if HALF_IS_FLOAT:
         w(f"template<> struct vtr<hstore{n}> {{ static constexpr int n = {n}; typedef float e; static constexpr bool vec = true; }};")
         w(f"template<class V> FLMSL_INLINE V cvt(hstore{n} a) {{ float{n} v = a; return __builtin_convertvector(v, V); }}")
     w("// lab 3 v131: packed_halfN storage in buffer structs: N 16-bit halves, alignment 2 (Metal's packed layout). packed_halfN")
-    w("// is packed_floatN in compute code; a struct field of it took 4N bytes, so DemoApp's MoonShadowInstance was 44 bytes")
+    w("// is packed_floatN in compute code; a struct field of it took 4N bytes, so an app's instance struct was 44 bytes")
     w("// instead of Metal's 32 and instances[i] read past the buffer (a fault in llvmpipe's vertex fetch).")
     for n in (2, 3, 4):
         comps = 'xyzw'[:n]
@@ -794,7 +794,7 @@ if HALF_IS_FLOAT:
         w(f"template<class V> FLMSL_INLINE V cvt(phstore{n} a) {{ float{n} v = a; return __builtin_convertvector(v, V); }}")
     w("// lab 3 v131: 16-bit storage behind buffer pointers. short/ushort are computed as 32-bit (SHORT_IS_INT), so a")
     w("// `device const ushort *grid` was read with a 4-byte stride: wrong values, and past the buffer at large indices")
-    w("// (DemoApp's venue-pack look reads a ushort light grid). flmslc retypes such pointers and references to these.")
+    w("// (an app's look shader reads a ushort light grid). flmslc retypes such pointers and references to these.")
     for name, st, ct in (("u16store", "uint16_t", "uint"), ("s16store", "int16_t", "int")):
         w(f"struct {name} {{ {st} v; {name}() = default; {name}(const {name}&) = default; {name}& operator=(const {name}&) = default;"
           f" FLMSL_INLINE {name}(const __constant {name}& o) : v(o.v) {{}} FLMSL_INLINE operator {ct}() const {{ return v; }}"

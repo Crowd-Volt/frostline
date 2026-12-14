@@ -1,6 +1,6 @@
 """Sealed read-only base layer of a genuine iOS simulator RuntimeRoot (a pinned runtime build) for the resource view.
 
-The composed runtime the resource view links to is a DemoApp load closure (3,178 of 727,863 manifest entries).
+The composed runtime the resource view links to is one RN app's load closure (3,178 of 727,863 manifest entries).
 A base layer is any subset of the genuine RuntimeRoot (the wave-1 dependency closure today, the complete runtime
 later) laid out at its manifest-relative paths under DIR/RuntimeRoot. Every entry is checked against the pinned full
 manifest of its runtime build (MANIFESTS, from the runtime descriptors: the decompressed manifest.jsonl sha256 per

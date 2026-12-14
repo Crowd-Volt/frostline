@@ -364,7 +364,7 @@ MAX_FRAME_BYTES = 2000 * 3000 * 4   # the largest size frostline_devices accepts
 FRESH_EVERY_S = 0.5   # active-density r7: before the first UI frame, at most this often one render of the current tree is asked for
 last_fresh = 0.0
 # active density r2: after the first UI frame, one loop pass per LOOP_MIN_S at most. Every write to the run's stderr.log wakes
-# the watch (IN_MODIFY), and DisplayHost and the app write many short lines while a device animates: MEASURED (lab-parity2,
+# the watch (IN_MODIFY), and DisplayHost and the app write many short lines while a device animates: MEASURED (a parity lab,
 # 4.37.11 + #1169/#1170, strace -c of a device's monitor over 4 Server List/Close tap pairs, 14 s): 2,198 polls, 12,428 reads,
 # 2,354 timeline writes (a bootstrap-count row per stderr chunk), ~0.11 core of the device's tap budget. Each pass still
 # reads everything written since the last one, so no line, marker or frame change is lost; they are seen up to LOOP_MIN_S

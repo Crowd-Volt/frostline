@@ -761,7 +761,7 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
 
     /* 4 luma adaptation: measure at 4 Hz, quantize to 1/31 (floor), ease over 250 ms.
      * lab 3 0185: a new quantized level becomes the target only when two consecutive measurements agree (250 ms
-     * persistence). A backdrop whose mean luma sits on a 1/31 boundary (MEASURED DemoApp home, l3-352/l3-356 dumps:
+     * persistence). A backdrop whose mean luma sits on a 1/31 boundary (MEASURED an RN app home, l3-352/l3-356 dumps:
      * L 0.0323 <-> 0.0645 on an unchanged screen) otherwise flips the whole face by one level at 4 Hz. */
     float Y = (float)(ysum / ns);
     if (fg_cpu_freeze && st->used) goto luma_done;   /* lab 4 L4-0086: a same-frame comparison render holds the state */

@@ -434,7 +434,7 @@ static NSString *ns_uns_string(NSString *key) {
  * banner is shown. A tap on the banner sends the scene a genuine UINotificationResponseAction with the default-action
  * UNNotificationResponse (the app's delegate gets didReceiveNotificationResponse). Delivered notifications are listed. */
 /* Weak fallbacks: DisplayHost links display.c (scene actions), runningboard_stub.m (application list) and system_alert.m (banner)
- * only in some launch routes (MEASURED: the DemoApp route has no RunningBoard stub); the real definitions override these. */
+ * only in some launch routes (MEASURED: the baseline lab route has no RunningBoard stub); the real definitions override these. */
 __attribute__((weak)) int cv_display_send_scene_actions(void *actions) { (void)actions; return ENOSYS; }
 __attribute__((weak)) NSArray *cv_runningboard_application_bundles(void) { return nil; }   /* nil: unknown, treated as foreground */
 __attribute__((weak)) void cv_system_banner_show(NSDictionary *info, double seconds, void (^tap)(void)) { (void)info; (void)seconds; (void)tap; }

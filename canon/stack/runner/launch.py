@@ -556,7 +556,7 @@ def main():
                         'diagnostic: "nosecd" omits --securityd-daemon')
     parser.add_argument('--census', action='store_true', help='lab validation: link the read-only task_threads census')
     parser.add_argument('--app-directory', help='lab 2 wave 1 (H11): a generic app input (DIR/receipt.json + DIR/expanded/<Name>.app, '
-                        'written by `frostline up --app`) instead of the DemoApp product of the baseline argv')
+                        'written by `frostline up --app`) instead of the lab product of the baseline argv')
     parser.add_argument('--app-receipt-sha256', help='with --app-directory: sha256 of DIR/receipt.json')
     parser.add_argument('--app-argument', action='append', default=[], help='initial argument passed to the app; repeat in order')
     parser.add_argument('--xct', help='canon4.9 H11 frostline test: XCTest run config (JSON); the XCTest runner and additions-xct')
@@ -775,7 +775,7 @@ def main():
         # defaultConfig] -> _LSContextInitReturningError, which aborts the daemon when com.apple.lsd.mapdb is not there (MEASURED
         # lab 2 t26 ss3, daemondiag crash-info; status 0x86). It died before checking in com.apple.sharing.sharesheet, so the app's
         # synchronous ShareSheet call to that name never got an answer and its main thread stayed blocked (lab 4 TRIAGE #24,
-        # canon4.16 DemoApp core step 7). With the LS half: the sheet with Copy, 0 faults (ss-lsd2). nolsd = without it.
+        # canon4.16 test app core step 7). With the LS half: the sheet with Copy, 0 faults (ss-lsd2). nolsd = without it.
         if 'nolsd' not in tokens:
             tokens |= {'lsd', 'extkit', 'demand'}
         # lab 2 C101: the file coordination service (filecoordinationd, com.apple.FileCoordination) on the default route too, as
@@ -964,9 +964,9 @@ def main():
     # the device's own data an app may write; it persists across launches as the device's data
     # does (the launch namespace dn-*/p is a tmpfs gone at teardown) and a launch without a named device has none. Habo,
     # lab 3 (M): newLibrary 1.39 s -> 3 ms, first frame readback 0.78 -> 0.05 s. noshadercache = off (translate every launch).
-    # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
+    # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the Skia CPU canvas (skia_raster_bg.mm, pinned to one app build) is
     # retired as the default: with the layer on it stands aside for the layer's device, which now draws those Skia canvases (MEASURED
-    # installed route, DemoApp home: the header glow and chevron on the layer as with the CPU canvas, top-band mean 38.9-44.1
+    # installed route, the test app home: the header glow and chevron on the layer as with the CPU canvas, top-band mean 38.9-44.1
     # vs 41.6-46.5 over 4 frames each).
     flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
     # canon4.12 B15 (generic since #1334): the deferred-content stacks the kit's shipped extensions name (frostline_markers.py);
@@ -1035,7 +1035,7 @@ def main():
     pcfg = FC.resolve(export=False)
     flags += ['--compile-cache', str(pcfg.protected / 'cc' if overlay_requested else FC.protected_dir(pcfg, 'cc'))]
     flags += ['--verdict-cache', str(pcfg.protected / 'verdicts' if overlay_requested else FC.protected_dir(pcfg, 'verdicts'))]
-    # canon4.33 (build stream, lab-build: UI tests did not run from an installed client, whose sudo kept none of the switches): a UI
+    # canon4.33 (build stream, a build lab: UI tests did not run from an installed client, whose sudo kept none of the switches): a UI
     # test (an XCTRunner host with an app under test, IsUITestBundle) turns on what it needs itself: the UI-test target job (C108),
     # the app's second scene (C123) and the hosted tree (C96). The caller's FROSTLINE_UITEST_TARGET_JOB / _APP_SCENE (either form)
     # and the nohostedtree token still override; these are defaults, not requirements.
@@ -1093,7 +1093,7 @@ def main():
         flags += ['--standby-claim']
     # canon4.8 H10 (lab 2 wave 1b P77 interface, token rtbase): the sealed genuine RuntimeRoot base layer below the
     # composed runtime (frostline setup's RuntimeRoot, the kit build inputs' `runtime`). Default ON for generic apps, opt-in
-    # (rtbase) for DemoApp, which needs nothing from it and would pay ~20 s of launch time; nortbase = off.
+    # (rtbase) for the baseline product, which needs nothing from it and would pay ~20 s of launch time; nortbase = off.
     if 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or args.app_directory):
         rb = recipe['runtime_base']
         assert sha(Path(rb['path']) / 'receipt.json') == rb['receipt_sha256'], 'runtime base layer receipt differs from the recipe'
@@ -1117,7 +1117,7 @@ def main():
     else:
         assert 'rtbase' not in tokens, 'VARIANT rtbase but the recipe names no runtime base (frostline setup)'
     # canon4.11 H13: app group container lookups are answered for every --app launch (the interpose only serves lookups the
-    # app makes; entitled apps need them, others never call it); noappgroup = off; DemoApp keeps opt-in appgroup
+    # app makes; entitled apps need them, others never call it); noappgroup = off; the baseline product keeps opt-in appgroup
     flags += ['--app-group-containers'] if 'appgroup' in tokens or (args.app_directory and not args.xct and 'noappgroup' not in tokens) else []   # route-exception: appgroup
     # canon4.12 (lab 2 0036, opt-in STOPGAPs): sharesheet = in-process UIActivityViewController + extension registry (needs the
     # runtime base layer, on for every --app launch); sharingd = the genuine sharingd for the share-sheet services (experimental)
@@ -1205,7 +1205,7 @@ def main():
     flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens else []
     # lab 2 C44 (prewarm): hosted demand jobs started without waiting for their first lookup (launchd semantics
     # unchanged). filecoordinationd at arming: warm before the first coordinated read (MEASURED lab 2 t11: CompatProbe
-    # fs.handle-replace-coordinate cold 590 ms -> 133 ms; DemoApp read-back waited ~470 ms for its check-in). lsd at arming
+    # fs.handle-replace-coordinate cold 590 ms -> 133 ms; a test app read-back waited ~470 ms for its check-in). lsd at arming
     # was an opt-in: the launch waits on lsd's boot via the registration, but starting it early gave no first-UI gain with notifyd.
     if jobs and 'demand' in tokens:
         # lab 2 C101: filecoordinationd at arming with the services only (on the default route it is a plain demand job)
@@ -1321,7 +1321,7 @@ def main():
         (['--device-locale-force'] if device_locale_force else [])   # lab 4 t92
     flags += ['--device-timezone', device_timezone] if device_timezone else []   # lab 5 r11
     # canon4.10 H12: lab 3 verdict25 (P89-P94) is on by default for generic apps and XCTest runs, as lab 3 runs them
-    # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); DemoApp keeps its validated
+    # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); the baseline product keeps its validated
     # path; nol3v25 = off.
     if 'nol3v25' not in tokens and (args.app_directory or args.xct):
         flags += ['--hid-tolerant-connections', '--host-system-cf', '--first-frame-retry']
@@ -1334,7 +1334,7 @@ def main():
         flags += [] if 'norbstub' in tokens else ['--runningboard-stub']
     # canon4.11 H13 (lab 3 verdict27, xct_drive7.sh XCT_TCCD/XCT_MCDEF/XCT_FBACT default 1): fresh-device answers for generic
     # apps and XCTest runs: the tccd stub (P112), ManagedConfiguration's effective settings from the genuine defaults (P117,
-    # needs the base layer: P116 serves the MC bundle) and tolerant client scene actions (P113). DemoApp keeps its validated
+    # needs the base layer: P116 serves the MC bundle) and tolerant client scene actions (P113). The baseline product keeps its validated
     # path; nol3v27 = all off; notccd = the stub off.
     if 'nol3v27' not in tokens and (args.app_directory or args.xct):
         flags += [] if 'notccd' in tokens or 'tccdjob' in tokens else ['--tccd-stub']   # lab 2 C22: the genuine tccd job replaces the stub
@@ -1405,7 +1405,7 @@ def main():
     # canon4.9 H11: generic apps (frostline up --app) get the car additions by default: without the genuine 23F77 CoreUI
     # DesignLibrary .car repositories UIKit's system colours (labelColor, secondaryLabel, systemBlue ...) resolve to clear, so
     # SwiftUI text, placeholders, SF Symbols and typed text draw invisibly (MEASURED: Ice Cubes c4.8-w-ic vs c4.9-ic-car2).
-    # DemoApp keeps its validated additions-glass.
+    # The baseline product keeps its validated additions-glass.
     if args.app_directory and not xct and 'additions_car' in recipe:   # route-exception: car; lab 2 wave 1: + the genuine 23F77 CoreUI DesignLibrary .car repositories
         pick = recipe['additions_car']
     additions_dir, additions_sha = pick['path'], pick['receipt_sha256']
@@ -1419,7 +1419,7 @@ def main():
         worker = worker.replace(marker, swap + marker, 1)
         launcher['WORKER_SOURCE'] = worker
         print('canon4.6 launch: app_seconds=%d variant=%s census=%s additions=%s app=%s flags=%s' % (
-            args.app_seconds, args.variant or '-', args.census, additions_sha[:8], args.app_directory or 'demoapp', flags), flush=True)
+            args.app_seconds, args.variant or '-', args.census, additions_sha[:8], args.app_directory or 'baseline', flags), flush=True)
 
         sys.argv = [
             'launcher.py',
@@ -1613,7 +1613,7 @@ def screen_scale_auto(app):
         return 1, 'whole-screen GPU canvas: Flutter.framework'
     own = [x for x in _bundle_execs(app) if x.parent == app]
     # lab 3 v128: an app on a deferred-content script stack (frostline_markers.py) draws with UIKit; its OpenGLES link is a
-    # module's view (a GL view module in DemoApp and Streamyfin, MEASURED). DemoApp at 3x: the core flow (share sheet)
+    # module's view (a GL view module in two test apps, Streamyfin one of them, MEASURED). The other at 3x: the core flow (share sheet)
     # 2/2, first UI 9.2-11.2 s vs 9.2 s at 1x, 0 faults.
     import frostline_markers
     stack_classes = tuple(c.encode() for e in frostline_markers.load(FL_HOME if INSTALLED else Path(__file__).resolve().parents[2])

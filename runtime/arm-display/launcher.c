@@ -299,7 +299,7 @@ static long daemon_spawn(int idx) {
       /* lab 4 L4-0005 (canon P164): cfprefsd is the preferences daemon itself; it never runs CF's in-process direct mode. */
       if(!strcmp(tag,"cfprefsd"))denv_unset(&e,"__CFPREFERENCES_AVOID_DAEMON");
       /* w3-fixes r6: an application job (a UI test's app under test) uses the genuine cfprefsd, as the app child of `up` does
-       * (LINUX_CHILD_CFPREFS_DAEMON, below). MEASURED lab-m1 (4.37.13, `frostline test`): cfprefsd ran, but the app under test
+       * (LINUX_CHILD_CFPREFS_DAEMON, below). MEASURED on a lab (4.37.13, `frostline test`): cfprefsd ran, but the app under test
        * had __CFPREFERENCES_AVOID_DAEMON=1, so its UserDefaults lived in the process (direct mode) until a sync and a SIGKILL ~4 s
        * after a write lost them (the restore probe's flake); on iOS cfprefsd owns the write and survives the app. */
       if(daemon_tag_is_top_app(tag)){ const char *cp=denv_get(&e,"LINUX_CHILD_CFPREFS_DAEMON");
@@ -1541,7 +1541,7 @@ int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  ld_stamp_init();
  /* fix-1215: an image this launcher re-executed (the uncached retry below) starts with an unnamed environment entry under
-  * Darling (MEASURED lab-p1: one "" entry in both DisplayHost images after the execv), and env_restore refuses that entry
+  * Darling (MEASURED on a lab: one "" entry in both DisplayHost images after the execv), and env_restore refuses that entry
   * (EINVAL: "early-children restore failed 22"). getenv can never see such an entry and nothing should pass it on: drop it. */
  { size_t w=0,dropped=0;
    for(size_t r=0;environ[r];r++){ if(environ[r][0]&&environ[r][0]!='=')environ[w++]=environ[r]; else dropped++; }

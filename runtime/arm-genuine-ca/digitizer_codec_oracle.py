@@ -24,11 +24,11 @@ def check_digitizer_codec(rows, record, require, fixture_sha256):
             ctl['sender_service_registered'] is False and ctl['UIKit_ready'] is False and ctl['events']==2,
             'controller nonce/scope binding differs')
     for x in rows:
-        for k in ('actual_input','ui_passed','presentation_passed','Demoapp_success','source_registered','UIKit_ready'):
+        for k in ('actual_input','ui_passed','presentation_passed','source_registered','UIKit_ready'):
             if k in x: require(x[k] is False, 'scope credit forbidden: '+k)
     for role in ('provider','client'):
         require(one(role,'digitizer-identity')['fixture_sha256']==fixture_sha256,'fixture identity differs')
-    for obj,keys in [(one('provider','final'),('actual_input','ui_passed','presentation_passed','Demoapp_success','source_registered','UIKit_ready')), (one('client','final'),('actual_input','source_registered','UIKit_ready'))]:
+    for obj,keys in [(one('provider','final'),('actual_input','ui_passed','presentation_passed','source_registered','UIKit_ready')), (one('client','final'),('actual_input','source_registered','UIKit_ready'))]:
         require(all(obj[k] is False for k in keys),'required explicit false scope flags missing')
     scratch, registered=one('provider','scratch-queue'),one('provider','serializer-registered')
     launched, exe=one('provider','client-exec'),one('client','exec')

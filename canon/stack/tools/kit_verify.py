@@ -30,7 +30,7 @@ STAT_CACHE = STATE / 'protected' / 'kit-verify' / 'stat.json'
 
 
 # coldstart: the stat record names the file system, not the device number. A reboot that enumerates the disks in another order
-# renumbers st_dev (MEASURED lab-board1: 4 of 8 boots), which re-hashed all 1,308 kit files (188 MB) on the first start.
+# renumbers st_dev (MEASURED on a board lab: 4 of 8 boots), which re-hashed all 1,308 kit files (188 MB) on the first start.
 # The naming is the statfs f_fsid of ext2/3/4, btrfs and f2fs (derived from the file system's UUID); any other file system keeps
 # the device number. This is a copy of ui-runtime-inputs/verdicts.py device_token on purpose: the verifier must not execute a kit
 # file before it has checked every kit file (verdicts.py included), so it stays stdlib-only and loads nothing from the kit.

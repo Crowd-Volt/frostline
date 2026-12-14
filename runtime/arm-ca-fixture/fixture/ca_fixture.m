@@ -35,7 +35,7 @@ static NSString *digest(NSData *data) {
 }
 static void event(NSString *stage, NSDictionary *details) {
     NSMutableDictionary *d = [@{@"sequence": @(sequence++), @"stage": stage,
-        @"scope": @"independent_fixture_not_demoapp_ui",
+        @"scope": @"independent_fixture_not_app_ui",
         @"source_sha256": @CV_SOURCE_SHA256} mutableCopy];
     [d addEntriesFromDictionary:details];
     NSData *j = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingSortedKeys error:NULL];

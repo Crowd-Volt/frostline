@@ -200,7 +200,7 @@ DH_FN int dh_is_cached(const void *base) {
 }
 
 /* fix-1215 (review P1 "rewrite masks"): the cache builder's three rewrites of a guarded code window, by exact encoding and
- * proven by their target, never by a bit mask alone. MEASURED fix-1215 on lab-p1, 23F77 cache 480d4fe9: in the 13 guarded
+ * proven by their target, never by a bit mask alone. MEASURED fix-1215 on a lab, 23F77 cache 480d4fe9: in the 13 guarded
  * windows the only changed words are ADRP Xd and LDR Xt,[Xn,#imm] pairs; over the whole __text of the seven images, verified
  * pairs explain every changed word that has its ADRP in reach, and 1 of ~30k pairs (FrontBoardServices +0x5ff74, outside
  * any window) loads another slot (a coalesced GOT entry): that one is refused, as everything else is.

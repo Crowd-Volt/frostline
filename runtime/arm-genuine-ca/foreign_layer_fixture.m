@@ -479,7 +479,7 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
     if(row(@{@"role":@"provider",@"stage":@"final",@"producer_exit":@(status),@"registry_requests":@(registryRequests),
         @"registry_audit_refusals":@(registryRefusals),@"production_attach_enotsup":@(attachRefused),
         @"two_changed_foreign_fixture_frames_passed":@(passed),
-        @"foreign_attachment_supported_in_production":@NO,@"presentation_passed":@NO,@"Demoapp_success":@NO}))return 74;
+        @"foreign_attachment_supported_in_production":@NO,@"presentation_passed":@NO}))return 74;
     return passed?0:65;
 }
 int main(int argc,char **argv) {

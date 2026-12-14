@@ -23,7 +23,7 @@ def _clock(t):
 def _app_name(s):
     app = (s or {}).get('app') or {}
     # the name `frostline up` takes: the added app's folder name (apps/Hello.app -> Hello), not its display name
-    # (MEASURED on lab-clean1: display "helloswiftui", added as "Hello")
+    # (MEASURED on a clean lab: display "helloswiftui", added as "Hello")
     src = os.path.basename(str(app.get('source') or '').rstrip('/'))
     n = src if src.endswith('.app') else (app.get('app_name') or app.get('display') or '')
     return n[:-4] if n.endswith('.app') else n

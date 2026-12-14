@@ -132,7 +132,7 @@ static struct {
      * presented pixels MEMO_STREAK times in a row is not rendered again for MEMO_PERIODS frame periods; its damage is carried,
      * any other damage renders at once, and a due carry makes the pacing clock render it */
     uint64_t memoRenderNS,memoSkips;
-    /* L4-0089: the memo keeps CVDMG_MEMO boxes, each with its own streak (MEASURED, DemoApp home at rest: about 31 renders/s,
+    /* L4-0089: the memo keeps CVDMG_MEMO boxes, each with its own streak (MEASURED, an RN app home at rest: about 31 renders/s,
      * 19/s reproducing the presented pixels, interleaved with a visible 12 fps animation in another box, so the single-box
      * streak never reached 4: 9-13 holds in 15 s). memoRenderNS above is the entry last held or rendered (the pacing clock). */
 #define CVDMG_MEMO 4
@@ -209,7 +209,7 @@ static void cvdmg_union(void *slot,const void *fullShape) {
  * whole-frame rule) a clipped snapshot that runs an animation keeps QuartzCore's final shape of that update (Update+0x10 after
  * the render: the requested box plus whatever the update's own preparation added for animated layers) instead of forcing the
  * whole frame, and the damage query no longer turns a running animation into whole-frame damage. MEASURED (the former
- * full-render verifier, time locked): DemoApp home 1,932 and event page 1,877 clipped frames, 0 mismatches, 221 and 29 of them with a running
+ * full-render verifier, time locked): an RN app home 1,932 and detail page 1,877 clipped frames, 0 mismatches, 221 and 29 of them with a running
  * animation; the final shape widened the kept rows 15 times in each. */
 /* lab 4 L4-0094 animation clock. The pacing clock rendered on commits, on two settle ticks after a changed frame and on a 1 s
  * fallback, so a server-side animation that runs without commits (the blinking text caret, UIActivityIndicatorView,
@@ -624,8 +624,8 @@ static inline int cvNRecGateWants(int wasOn,int on,uint64_t frames,uint64_t fail
  * restores the relative schedule (A/B). canon4.12 r18: the L4-0071 no-op hold applies on the grid path as on the relative one. */
 /* canon4.12: input-active window. The HID injector (same image) calls cv_gca_pacing_input() when it starts a plan and after
  * every published event; until the window ends every tick renders, as a device keeps its refresh up during interaction.
- * MEASURED (DemoApp, damage pacing): with an idle display a `type` plan took 3.5-8.4 s and lost keys (field "artb" for
- * "demoevent"), taps and edge swipes went unanswered (soak priced cycles 19/27 vs 32/33); every app and DisplayHost thread was
+ * MEASURED (an RN app, damage pacing): with an idle display a `type` plan took 3.5-8.4 s and lost keys (field "abcd" for
+ * "abcdef"), taps and edge swipes went unanswered (soak priced cycles 19/27 vs 32/33); every app and DisplayHost thread was
  * asleep mid-plan (stall snapshots), i.e. each event waited for some other wakeup, which the 60 Hz clock always provided
  * (nopace: type 0.77 s). INFERRED: a lost wakeup on Darling's IPC path; this window is the generic mitigation until that is
  * found, not a fix of it. FROSTLINE_INPUT_ACTIVE_MS=0 disables it. */
@@ -2548,7 +2548,7 @@ static void *cvCommitProbe(void *unused){
     BOOL heartbeat=now-_pcLastRenderNS>=1000000000ull;
     if(rest && heartbeat && now-_pcLastRenderNS<beatNS)_pcRestBeats++;
     BOOL want=mode==1 || damage || broke || glassRedraw || _pcSettle>0 || now-_pcLastRenderNS>=beatNS || now<cvInputUntilNS;   /* canon4.12: input window */
-    /* L4-0071: seeds that keep moving while every render reproduces the same pixels (MEASURED: a DemoApp event page
+    /* L4-0071: seeds that keep moving while every render reproduces the same pixels (MEASURED: an RN app detail page
      * commits ~360 times/s at rest, DisplayHost rendered 53 frames/s and 8/s differed). After FROSTLINE_PACING_NOOP_STREAK
      * (default 4) unchanged damage renders in a row, render at most every FROSTLINE_PACING_NOOP_MS (default 4 periods)
      * until a render changes pixels again; the damage stays pending (the seed baseline is not advanced), so the next

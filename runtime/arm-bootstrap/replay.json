@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "note": "lab paths and pins for controller.py; receipts are pinned by hash, the extracted subset is re-verified against its receipt on every run",
- "arm_host": "rowan-ios-arm-box",
+ "arm_host": "arm-lab-host",
  "private": "/home/user/work/ios-linux-lab/arm-bootstrap",
  "fork": "/home/user/work/ios-linux-lab/arm64-bootstrap/src/darling-arm64",
  "subset": {

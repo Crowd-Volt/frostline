@@ -224,14 +224,14 @@ struct ResourceHelpers : PassInfoMixin<ResourceHelpers> {
    SmallPtrSet<Type*,16> seen;
    // lab 3 v131: any by-value aggregate, not only one holding a resource. A struct passed by value to a helper that stays
    // out of line is copied through memory (a memcpy into a byte array SROA cannot split), which Iridium refuses as a
-   // reinterpreted local (DemoApp's venue-pack look: lookKept(LookOut s, ...) with the stage-in struct).
+   // reinterpreted local (an app's look shader: lookKept(LookOut s, ...) with the stage-in struct).
    for (Argument& argument:function.args()) if (argument.hasByValAttr())
     resource |= containsResource(argument.getParamByValType(),seen) || argument.getParamByValType()->isAggregateType();
    if (!resource) continue;
    if (marked.insert(&function).second) work.push_back(&function);
   }
   // lab 3 v131: a resource record passed by reference. A helper that takes a pointer to a local record holding a
-  // texture or sampler (DemoApp's globe effect: `const GlobeTextures& t` into computeTile / shadeSurface / skyColor)
+  // texture or sampler (an app's globe effect: `const GlobeTextures& t` into computeTile / shadeSurface / skyColor)
   // reads the handles back from memory; out of line, the sampler's provenance is lost (the null-sampler fallback, then
   // Iridium refuses "sampler phi" and "pointer comparison"). Such callees inline too: a pointer operand that leads to an
   // alloca of a resource record, or to an argument already found to carry one, marks the callee (to a fixed point).
@@ -434,7 +434,7 @@ struct DepthComparisonResults : PassInfoMixin<DepthComparisonResults> {
 }  // namespace
 
 // lab 3 v131: SROA can leave a byte-array local ([N x i8]) that holds several typed fields and is read across them (a
-// <4 x float> load over a float, a float and an i32: DemoApp's venue-pack look fragments). Vulkan's logical SPIR-V has no
+// <4 x float> load over a float, a float and an i32: an app's look shader fragments). Vulkan's logical SPIR-V has no
 // byte-addressed private memory, so Iridium refused ("store reinterprets a local object"). When every access is a
 // constant-offset, 4-byte aligned load or store of 32-bit scalars or vectors, the local becomes [N/4 x i32]: each store
 // writes its words (bitcast), each load reads and bitcasts them back. SROA afterwards usually removes the array.

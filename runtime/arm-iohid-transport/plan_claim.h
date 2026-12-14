@@ -1,6 +1,6 @@
 /* plan_claim.h: the input-plan claim (iohid_touch_injector.m claim_plan) as Linux probes relative to a held /frames descriptor.
  *
- * MEASURED (lab-parity2, canon 4.37.11, Bark, 2026-11-21): under Darling a path lookup whose last component does not exist
+ * MEASURED (a lab, canon 4.37.11, Bark, 2026-11-21): under Darling a path lookup whose last component does not exist
  * re-reads its whole parent directory (an openat of the directory and getdents64 to its end, then the miss). claim_plan polls
  * three names that are almost always absent (.cancel, .taken, then the rename of .bin), so every idle poll read /frames, which
  * holds ~700 entries ten minutes into a session (bootstrap evidence, ui-tree files), five times: ~450 full directory reads/s at

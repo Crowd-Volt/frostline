@@ -78,15 +78,15 @@ SOURCES = {'genuine_ca_output.m': '8f4acdc3dc97b1970338830c5bd53dfdea4c527648e2d
 HID_INIT_SOURCES = {'arm-genuine-ca/owned_hid_init_client_fixture.c': 'c51d147c86612be66c99e0fa8f71db817cdb2b27b41652cbf72b70384281f335', 'arm-genuine-ca/owned_source_init_probe.c': '25207c5e132f90cb2d8ceb15ff1fa14417152ccb144d8988a5a1fc6c5da73581', 'arm-genuine-ca/owned_source_init_probe.h': '53badf2943c53189dde865c7e3f6b2ef09a56b83eb27a9f476b4997f000cb873', 'arm-genuine-ca/hid_init_control.h': 'e8aef47d7eade374b97cee4d3e58abcb159c48dad6aea04745a9023cab701985', 'arm-genuine-ca/hid_init_oracle.py': '9ee1fb826e42d293e70dceb05e0a05a0421fac304c9089c35d20f0724979d09b'}
 FIXTURES = {'genuine-hid-init': ('owned_hid_init_client_fixture.c', 'c51d147c86612be66c99e0fa8f71db817cdb2b27b41652cbf72b70384281f335'),
             'provider-buffer': ('provider_buffer_fixture.m', '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87'),
-            'foreign-two-process': ('foreign_layer_fixture.m', 'edb10bce9f6939774a8cbfd7baad9fa5bdfc10f51cf994f32789a353b6813de3'),
-            'first-hosted-frame': ('first_hosted_frame_fixture.m', '2160aff508da369d64679378bdba15589bfe5c610e673f76c926eef53d0f2264'),
-            'later-hosted-frame': ('later_hosted_frame_fixture.m', '9bbb85a957715d9589c7482534ff80800c49140dfd6f446e469602333d64086c'),
-            'current-scene-snapshot': ('current_scene_snapshot_fixture.m', '4db19ac76d5733e4eb92477c2516cf28c07c4bb660f2406e976087d1ace1327b'),
-            'iohid-owned-client': ('owned_client_fixture.c', '3029b5880400a9ccdf40b0f4cd521de0f8e0b68b6903709e5be0240b0a0f34e9'),
-            'iohid-notification-client': ('owned_notification_client_fixture.c', '395a0612bd920057c593c8274feec7be2802f537a1935b5913b8d0bf701033a6'),
-            'iohid-digitizer-codec-client': ('owned_digitizer_codec_client_fixture.c', 'e1ff1d5d80146a07ca4202a7ca4c5950d3894ffd2e827351d5e8569fccef71ea'),
-            'iohid-codec-client': ('owned_codec_client_fixture.c', 'c450bd429274f45faac8b5b09d1235d10c8b24c66911ac55c2a8f7595dae9c63'),
-            'owned-portrait-compositor': ('owned_portrait_compositor_fixture.m', '44da412f21b4c3977b1b20f14d349e45624632b6bbfcf6cbe5168a181d5ba123')}
+            'foreign-two-process': ('foreign_layer_fixture.m', 'dbbe76c30c912dd2df52dd2ab5022ae87fb41854e1bd2fe7ff1c34b90d459371'),
+            'first-hosted-frame': ('first_hosted_frame_fixture.m', '2f22f6424711184e8f2b87c3acf14663d64065f542201ee68a0b97ab9c4ac62a'),
+            'later-hosted-frame': ('later_hosted_frame_fixture.m', '4f9490e0267144efa640d3650370351ff0779ab478470bf6d85816271393da00'),
+            'current-scene-snapshot': ('current_scene_snapshot_fixture.m', 'e9539c7d5383a4ac46d7a1446d54a323027533a69d386a4747f52b586976936a'),
+            'iohid-owned-client': ('owned_client_fixture.c', 'ed2c696a47c3005165572af7c481c29e8ce6cecf1c4f2d3079a7a66f76c741e7'),
+            'iohid-notification-client': ('owned_notification_client_fixture.c', 'd73e0669db60a45008374a7a5335ac32fb8f5c8f6ce2abaae488f441efacf7ad'),
+            'iohid-digitizer-codec-client': ('owned_digitizer_codec_client_fixture.c', 'a017083110a1a5492f88820c960bb57c65e7b367e70ced9f1970c5133e6f7532'),
+            'iohid-codec-client': ('owned_codec_client_fixture.c', 'df815db1fa86252d3210c8be8c66a36bd66978895e9b2836b4cf7698cbac8b1d'),
+            'owned-portrait-compositor': ('owned_portrait_compositor_fixture.m', '63dca5171d2a17003cc47c97e67059c7ad84931e26ef1ef0c237542b3841bf4e')}
 # The owned portrait compositor fixture also needs its policy and controlled fixture data.
 PORTRAIT_SOURCES = {'owned_portrait_policy.h': 'd863d85a349f6faaf27feefb3f21654bd0cfaa5e3f0a4624a087482e7ce51166',
                     'owned_portrait_fixture_data.h': '50e399d443bf21bf68247c31f760556d3d2e0ae4d5d78688c77f799042013a52'}
@@ -97,16 +97,16 @@ PORTRAIT_ORACLES = {0: ('590d140f13d7c4fac61d0745e2ece4e5afc4ce50af80f4a8470f5fc
                     3: ('590d140f13d7c4fac61d0745e2ece4e5afc4ce50af80f4a8470f5fcf00495101', '4ab589b8423c13f8f33994356d5b696d9b3b56d968e1939f2088c53b5149e6cf')}
 PORTRAIT_LEVELS = {0: 0, 1: 10, 2: 1000}
 # The owned IOHID transport fixture compiles only these C sources (no CA module).
-IOHID_SOURCES = {'arm-iohid-transport/owned_notification_client_fixture.c': '395a0612bd920057c593c8274feec7be2802f537a1935b5913b8d0bf701033a6',
-                 'arm-iohid-transport/owned_client_fixture.c': '3029b5880400a9ccdf40b0f4cd521de0f8e0b68b6903709e5be0240b0a0f34e9',
+IOHID_SOURCES = {'arm-iohid-transport/owned_notification_client_fixture.c': 'd73e0669db60a45008374a7a5335ac32fb8f5c8f6ce2abaae488f441efacf7ad',
+                 'arm-iohid-transport/owned_client_fixture.c': 'ed2c696a47c3005165572af7c481c29e8ce6cecf1c4f2d3079a7a66f76c741e7',
                  'arm-iohid-transport/iohid_transport.c': '5b44a8915ca838c09aead18f20f6db2e5a72a755ee7c1223a9d32efb3104782c',
                  'arm-iohid-transport/iohid_transport.h': '5ccbf670bdc764237de64c2ab07a56d8a360a6e99ad33bde854a07f96e234288',
                  'arm-iohid-transport/iohid_ring.h': '9392edc0fdafb51605defccbee0323c01c470d7eac8a5d19e0c39e36572da090',
                  'arm-iohid-transport/iohid_scratch_serializer.c': '9153eb6dc51ec32c8a616a0422c334bbf64533d6dd67b4cdc4c73c3c260d53fd',
                  'arm-iohid-transport/iohid_scratch_serializer.h': '03bd464f7f77844b5bf5a5b30880ed21ef38682b7982293b4da50ad5276454f7'}
-CODEC_SOURCES = {'arm-iohid-transport/owned_codec_client_fixture.c': 'c450bd429274f45faac8b5b09d1235d10c8b24c66911ac55c2a8f7595dae9c63',
+CODEC_SOURCES = {'arm-iohid-transport/owned_codec_client_fixture.c': 'df815db1fa86252d3210c8be8c66a36bd66978895e9b2836b4cf7698cbac8b1d',
                  'arm-iohid-transport/iohid_codec_payload.h': '38af4648f5fbba36d79f52990577de35e1e645a57e955d8e28b6a14cf90b8459'}
-DIGITIZER_CODEC_SOURCES = {'arm-iohid-transport/owned_digitizer_codec_client_fixture.c': 'e1ff1d5d80146a07ca4202a7ca4c5950d3894ffd2e827351d5e8569fccef71ea', 'arm-iohid-transport/iohid_digitizer_snapshot.h': '43a0e5732e48732c39a22726128350ab570ef52834365f69f364657d44714ff9', 'arm-iohid-transport/iohid_codec_payload.h': '38af4648f5fbba36d79f52990577de35e1e645a57e955d8e28b6a14cf90b8459', 'arm-genuine-ca/digitizer_codec_oracle.py': '29035f3babae23be858b6c42182c16860791ca9c708bba8140e992f25a397db2'}
+DIGITIZER_CODEC_SOURCES = {'arm-iohid-transport/owned_digitizer_codec_client_fixture.c': 'a017083110a1a5492f88820c960bb57c65e7b367e70ced9f1970c5133e6f7532', 'arm-iohid-transport/iohid_digitizer_snapshot.h': '43a0e5732e48732c39a22726128350ab570ef52834365f69f364657d44714ff9', 'arm-iohid-transport/iohid_codec_payload.h': '38af4648f5fbba36d79f52990577de35e1e645a57e955d8e28b6a14cf90b8459', 'arm-genuine-ca/digitizer_codec_oracle.py': '6111e7bf87036ebb23adc345863127bdc8bb63a14bc88362ae50b4280d0edbc9'}
 # Existing Linux child exec and bootstrap registry code the foreign fixture reuses unchanged.
 FOREIGN_REUSED = {'arm-display/bootstrap_wire.h': '1db9c181ea510576ec37307075031ff7a323bb25ed7a94ea7d3849efcab22662',
                   'arm-display/linux_child.c': '9da6f5a2ed83842dd51a7e6f4c2c537c7d3f8416d4ba699b9e64987022cda15f'}
@@ -119,7 +119,7 @@ ORACLES = {0: ('d8d8c8b3a38088b93be4fbcf02aa9ef2b7383eb267ad56f2bf79e6d47afe4a39
 FINAL = {'fixture_passed': True, 'presentation_passed': False, 'foreign_attachment_supported': False, 'unchanged_refused': True}
 FOREIGN_FINAL = {'role': 'provider', 'stage': 'final', 'producer_exit': 0, 'registry_audit_refusals': 0, 'production_attach_enotsup': True,
                  'two_changed_foreign_fixture_frames_passed': True, 'foreign_attachment_supported_in_production': False,
-                 'presentation_passed': False, 'Demoapp_success': False}
+                 'presentation_passed': False}
 
 
 def main():
@@ -512,7 +512,7 @@ def check_iohid_codec(rows, record, require):
             final['opened'] is True and final['queue_created'] is True and final['starts'] == 1 and
             final['retired'] is True and final['scratch_queue_ready'] is True and final['publish_supported'] is True and
             final['events_published'] == final['notifications'] == 1 and final['actual_input'] is False and
-            final['ui_passed'] is False and final['Demoapp_success'] is False and client_final['actual_input'] is False,
+            final['ui_passed'] is False and client_final['actual_input'] is False,
             'actual client/provider finals differ')
     require(retired['reason'] in ('child-exited', 'client-connection-no-senders') and
             retired['generation'] == 1 and retired['opens'] == retired['starts'] == retired['notifications'] == 1,
@@ -638,7 +638,7 @@ def check_first_hosted(rows, record, prefix, require, sha, ref, sources, later=F
             'first-hosted claims exceeded measured scope')
     require(final['producer_exit'] == 0 and final['registry_requests'] >= 1 and final['registry_audit_refusals'] == 0 and
             final['production_attach_enotsup'] is True and final[name + '_fixture_passed'] is True and
-            final['presentation_passed'] is False and final['Demoapp_success'] is False, 'first-hosted final differs')
+            final['presentation_passed'] is False, 'first-hosted final differs')
     copies = [copy]
     if later:
         ready1, next_ = rows[5:7]
@@ -730,7 +730,7 @@ def check_current_snapshot(rows, record, prefix, require, sha, ref, sources, ret
             copy1['legacy_next_refused'] is True, 'current unchanged/retirement contract differs')
     require(final['producer_exit'] == 0 and final['registry_requests'] >= 1 and final['registry_audit_refusals'] == 0 and
             final['production_attach_enotsup'] is True and final['current_scene_snapshot_fixture_passed'] is True and
-            final['retirement_case'] == retirement and final['presentation_passed'] is False and final['Demoapp_success'] is False,
+            final['retirement_case'] == retirement and final['presentation_passed'] is False,
             'current final differs')
     destination = prefix / 'frames/current-scene-snapshot.rgba'
     require(destination.is_file() and not destination.is_symlink() and destination.stat().st_size == 4096 and
@@ -798,7 +798,7 @@ def check_owned_portrait(rows, record, prefix, require, sha, ref, sources):
     require(final['producer_exit'] == 0 and final['registry_audit_refusals'] == 0 and final['production_attach_enotsup'] is True and
             final['owned_portrait_compositor_v1_fixture_passed'] is True and final['four_phases_only'] is True and
             final['retirement_no_revival'] is True and final['lease_calls'] == final['copy_calls'] == 4 and
-            final['presentation_passed'] is False and final['Demoapp_success'] is False, 'owned portrait final differs')
+            final['presentation_passed'] is False, 'owned portrait final differs')
     destination = prefix / 'frames/owned-portrait-compositor-v1.rgba'
     require(destination.is_file() and not destination.is_symlink() and destination.stat().st_size == 4096 and
             sha(destination) == PORTRAIT_ORACLES[3][1], 'owned portrait destination differs from final A-again RGBA')

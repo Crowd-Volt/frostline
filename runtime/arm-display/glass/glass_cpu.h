@@ -124,12 +124,12 @@ typedef struct {
     float pm_chan_n, pm_sigk_n;
     /* lab 2 t138: QuartzCore's gaussianBlur filter (a CABackdropLayer's blur, e.g. the selected tab pill: gaussianBlur 2 + its colour
      * matrix) is drawn here (fg_gauss_rect) instead of by CA's software blur, whose output spreads colour ~20 pt past an edge as a flat
-     * cast (MEASURED, DemoApp home pill over a purple poster: right half R-G 6, Apple 1). gauss_self < 0.5 hands it back to CA;
+     * cast (MEASURED, an RN app home pill over a purple poster: right half R-G 6, Apple 1). gauss_self < 0.5 hands it back to CA;
      * gauss_k scales sigma (sigma = gauss_k x inputRadius). File keys "gaussself", "gaussk". */
     float gauss_self, gauss_k;
     /* lab 2 glass phase P: cap on the chroma gain of the face's luma lift (0 = off). The lift (levels on the luma, chroma following)
      * multiplies the backdrop chroma by Y'/Y, about x3 over a near-black backdrop, where the content-matched iOS 26.5 sim draws
-     * near-neutral glass (MEASURED: DemoApp event discs R-B +1 over a +3 page; phase N +5/+6). Over the parity probe's bright
+     * near-neutral glass (MEASURED: an RN app's discs R-B +1 over a +3 page; phase N +5/+6). Over the parity probe's bright
      * backdrops the sim does keep chroma gains up to about 2 (cap 1 costs +0.24 mean, cap 2 0.00 on the 90 fit cases). */
     float ch_cap;
     float native_highlight;   /* Phase Q: 0 restores legacy rim for paired P/Q captures. */

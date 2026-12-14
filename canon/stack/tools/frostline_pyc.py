@@ -2,7 +2,7 @@
 any account) and the service-side CLI (bin/frostline, which imports frostline.py: cv-ci r4).
 
 A script is compiled from source on every run, as is every module it imports when the kit is read-only (`python3 -B`). For
-frostline.py (21.5k lines) that is 0.23-0.38 s of CPU per call (MEASURED dev-box, cv-ci r4). Here the modules are imported from
+frostline.py (21.5k lines) that is 0.23-0.38 s of CPU per call (MEASURED on a controller host, CI r4). Here the modules are imported from
 a cache the caller owns:
 
     /var/tmp/frostline-pyc-UID/KEY/      exactly 0700 and UID's own at both levels (a folder anyone else made, one with any other

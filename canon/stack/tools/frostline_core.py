@@ -3440,7 +3440,7 @@ def allocate_cpus(want, slots):
         shared = [c for c in host if c not in dedicated]   # every other host CPU (none dedicated: the runner's default list)
         if dedicated and not shared:
             raise Fail('full', '--cpus share: every host CPU is dedicated to a --cpus N device (%s); --cpus all shares them' % cpu_text(dedicated))
-        # density-5 R3: a device that starts alone gets the runner's default list (the host's reserved CPUs: best-effort at start, not a guarantee); beside other devices every CPU (DemoApp at 8 devices ran 9 % slower on the default list), and share devices still on that list move onto them. Nothing narrows a re-pinned device back: it keeps every CPU until it goes down
+        # density-5 R3: a device that starts alone gets the runner's default list (the host's reserved CPUs: best-effort at start, not a guarantee); beside other devices every CPU (a test app at 8 devices ran 9 % slower on the default list), and share devices still on that list move onto them. Nothing narrows a re-pinned device back: it keeps every CPU until it goes down
         moved = {x.get('device'): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
         return (shared, dict(rec, cpus=cpu_text(shared), pool_cpus=min(share, len(shared)), dedicated=cpu_text(dedicated), moved=moved)) if dedicated or live else (None, rec)
     # auto: live auto devices that already hold one of the new blocks keep it; the others are moved (re-pinned) to free
@@ -6497,7 +6497,7 @@ WAIT_GRACE_S = 8.0   # how long `wait --for first-ui|ready` lets an `up` started
 
 
 # render cost of a native frame, ms (typical for an 8-core arm64 box: lab 3 v152 measured 56-57 at 3x and 27 at 2x; tooling measured 41-43 at 3x on
-# lab-clean2, 2026-11-19; presented frames are the compositor's own, under 5): an agent plans a take with these before it starts one
+# a clean lab, 2026-11-19; presented frames are the compositor's own, under 5): an agent plans a take with these before it starts one
 STATUS_RENDER_MS = {'presented': 5, 'native_2x': 27, 'native_3x': 43}
 
 
@@ -7213,7 +7213,7 @@ def session_watch(session_id):
 
 
 def session_lifetime(minutes, n):
-    """what --minutes means for a session at time scale N, in both clocks (MEASURED lab-clean2 11-19: host minutes, always)"""
+    """what --minutes means for a session at time scale N, in both clocks (MEASURED on a clean lab 11-19: host minutes, always)"""
     out = {'host_minutes': minutes, 'app_minutes': round(minutes / float(n), 2), 'time_scale': n,
            'unit': '--minutes is host (wall-clock) minutes'}
     if n > 1:
@@ -10039,7 +10039,7 @@ NAV_TITLE_ZONE = (0, 40, 402, 80)   # lab 4 t95: the navigation bar's band, full
 BACK_WORDS = frozenset(('back', 'backward', 'close', 'cross', 'dismiss', 'xmark', 'cancel'))
 BACK_CHANGE_SHARE = 0.15       # a navigation step repaints at least this share of the sampled body pixels
 BACK_FIRST_S = 3.0             # time for the step's own change to show, and again after the nudge (Go's backWindowMS)
-# flow-speed r2: `back` took 1.2-1.9 s per step (median 1.49 s, 96 steps, Settings suite, MEASURED r1 lab-g1 4.37.12). Its wait
+# flow-speed r2: `back` took 1.2-1.9 s per step (median 1.49 s, 96 steps, Settings suite, MEASURED r1 on a lab, 4.37.12). Its wait
 # read the UI tree, then slept 0.2 s, in a loop, and after the navigation showed it waited 0.4 s of identical frames. Now the wait
 # samples pixels every BACK_SAMPLE_S and reads the tree as soon as the screen changed since the last read (else every
 # BACK_TREE_EVERY_S). After navigation, wait for 400 ms of matching valid frames. A repaint can pause between transition phases.
@@ -10860,7 +10860,7 @@ def flow_point(spec, state=None, size=None):
 # account\u00a0\ufffc"). iOS flows match it as "Connect your account[\u00a0 ]?", so XCUITest's label has no U+FFFC (INFERRED
 # from flows passing on the simulator). Names are also tried without it; a pattern that names U+FFFC itself still sees it.
 ATTACHMENT_CHAR = '\ufffc'
-FLOW_FOLD = {k: v for k, v in LABEL_FOLD.items() if v != ' '}   # app-repo Mac run 47902678799: Maestro keeps U+00A0
+FLOW_FOLD = {k: v for k, v in LABEL_FOLD.items() if v != ' '}   # an app's Mac run 47902678799: Maestro keeps U+00A0
 
 
 def _flow_key(x):   # L4-0135 for a flow: quotes and case fold; no-break spaces (outer ones too) stay, as in Maestro
@@ -10986,7 +10986,7 @@ def _covered_ids(nodes):
     """lab 4 t127: the indexes of the nodes of ONE full hit-annotated tree (`ui-tree --all --hit`) that a dimmed modal presentation
     covers. UIKit presents a sheet, page sheet, form sheet or alert as a later `UITransitionView` in the window (a sibling above the
     presenter's) with a `UIDimmingView` for a child; every node in an earlier sibling's subtree that no touch reaches (hit false: an
-    undimmed detent leaves the page hittable) is covered. DemoApp's own flows (sale-detail, whos-interested: "the presented sheet
+    undimmed detent leaves the page hittable) is covered. A test app's own flows (a detail page: "the presented sheet
     hides the page (and its route marker) from the accessibility tree") rely on that, as Maestro reads the tree on Apple's simulator;
     XCUITest's `exists` keeps the page (lab 2 t115), so the tree itself is not changed: only flow visibility (assertVisible,
     extendedWaitUntil, runFlow when). Nodes are named by index in this one read: nothing is matched by frame or name between reads."""
@@ -11017,7 +11017,7 @@ def flow_visible_hits(s, nodes, sel):
     """lab 4 t127, on by default since cv-ci r5 (FROSTLINE_FLOW_AX_TREE=0: off): (hits, nodes) of a selector as Maestro sees Apple's tree for a presented sheet:
     without (1) the nodes a dimmed modal presentation covers and, only on a screen where such a cover is found, (2) the views grouped
     into a labelled button (_grouped_by_labelled_button); on every other screen the matches are returned unchanged. Both are needed for
-    DemoApp's sale-detail (the sheet's title repeats the row's text): INFERRED from the app's own flow comments, not yet measured
+    That app's detail page (the sheet's title repeats the row's text): INFERRED from the app's own flow comments, not yet measured
     with Maestro on Apple.
 
     Every candidate is checked, wherever it is in the list, so an `index` picks among what is really visible: when a candidate
@@ -11580,7 +11580,7 @@ def _blink_box(mask, bounds):
     return bounds if min(w, h) <= BLINK_THIN and max(w, h) <= BLINK_LONG else None
 
 
-# flow-speed r1 (MEASURED lab-g1 4.37.12, Settings flow under a step profiler: the post-tap settle was 0.72-2.11 s of each
+# flow-speed r1 (MEASURED on a lab, 4.37.12, Settings flow under a step profiler: the post-tap settle was 0.72-2.11 s of each
 # 0.97-2.24 s tapOn, and waitForAnimationToEnd took 1.0-1.44 s right after a tap that had already settled):
 # r2 (review of #1199, then MEASURED on g1: a tree-confirmed 250 ms tap settle cut tapOn 2.09 -> 1.91 s but the next
 # waitForAnimationToEnd grew 1.03 -> 1.49 s, the tap ended between animation phases): the tap settle is the old 500 ms again.

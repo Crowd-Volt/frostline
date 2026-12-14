@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mac-off replay of the ARM bootstrap, driven from a controller host such as dev-box.
+"""Mac-off replay of the ARM bootstrap, driven from a controller host.
 
   controller.py --config replay.json --out NEW_DIR [--skip-build]
 

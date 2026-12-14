@@ -512,7 +512,7 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
     if(row(@{@"role":@"provider",@"stage":@"final",@"producer_exit":@(status),@"registry_requests":@(registryRequests),
         @"registry_audit_refusals":@(registryRefusals),@"production_attach_enotsup":@(attachRefused),
         @"owned_portrait_compositor_v1_fixture_passed":@(passed),@"four_phases_only":@YES,@"retirement_no_revival":@YES,
-        @"lease_calls":@(leaseCalls),@"copy_calls":@(copyCalls),@"presentation_passed":@NO,@"Demoapp_success":@NO}))return 74;
+        @"lease_calls":@(leaseCalls),@"copy_calls":@(copyCalls),@"presentation_passed":@NO}))return 74;
     return passed?0:65;
 }
 

@@ -1384,7 +1384,7 @@ class NativeUnsupported(RuntimeError):
 # the raw file never grows beyond the frames that are waiting. The encoder is a child process (its own CPU, `nice`d), so the app's
 # path and DisplayHost's render thread never wait for it. When it cannot keep up the backlog is counted, and past BEHIND_LIMIT frames
 # the newest arrivals are skipped (counted, with their app-time range): the disk stays bounded and the result says so with numbers.
-# RELEASE_NOTE (MEASURED lab-clean2, 4.37.8.2 + this consumer, Neoverse-N2, 3x Settings scroll): with the consumed bytes punched out of the raw file
+# RELEASE_NOTE (MEASURED on a clean lab, 4.37.8.2 + this consumer, Neoverse-N2, 3x Settings scroll): with the consumed bytes punched out of the raw file
 # every take stalled: DisplayHost stopped presenting after 94 to 328 frames (5 of 5 takes) and the screen froze until the take ended; with the
 # same consumer and no punching, or with --raw, it did not (419 and 373 frames, 0 stalls). fallocate itself took 0.13 s in 145 calls (max 3.8 ms),
 # so the cause is on DisplayHost's side of the file. Releasing is therefore opt-in (--release-raw) until lab 3 has looked at it; by default the

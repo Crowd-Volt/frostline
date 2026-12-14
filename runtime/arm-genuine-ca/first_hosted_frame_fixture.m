@@ -402,7 +402,7 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
     BOOL passed=status==0 && !registryRefusals && attachRefused;
     if(row(@{@"role":@"provider",@"stage":@"final",@"producer_exit":@(status),@"registry_requests":@(registryRequests),
         @"registry_audit_refusals":@(registryRefusals),@"production_attach_enotsup":@(attachRefused),
-        @"first_hosted_frame_fixture_passed":@(passed),@"presentation_passed":@NO,@"Demoapp_success":@NO}))return 74;
+        @"first_hosted_frame_fixture_passed":@(passed),@"presentation_passed":@NO}))return 74;
     return passed?0:65;
 }
 int main(int argc,char **argv) {
