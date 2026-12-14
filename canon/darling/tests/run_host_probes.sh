@@ -12,6 +12,7 @@ probes=(
     run_vchroot_fast_dirs_test.sh
     run_vchroot_frames_miss_test.sh
     run_at_resolve_beneath_test.sh
+    run_vchroot_root_readback_test.sh
     run_sim_host_identity_test.sh
     run_connectx_test.py
     run_sysctl_proc_test.sh
