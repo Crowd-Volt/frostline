@@ -931,6 +931,8 @@ def blank_capture(png):
 
 MAC_BLANK = 'the Mac capture is blank (one colour): nothing to compare against'
 COMPARED = ('agree', 'diverge', 'blank')   # results where both pictures and trees were compared
+MAC_TREE_GONE = 'snapshot failed'   # the harness's tree when XCUITest could not read the app: it was not running
+MAC_APP_ABSENT = 'the app was not running on the Mac (crashed or never loaded): nothing to compare against'
 
 
 def score_xct_app(app, mac_dir, lin_dir, masks=(), analyze=None, lin_shots=None, rules=(), invalid_steps=None):
@@ -942,10 +944,17 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), analyze=None, lin_shots=None,
               NO_VALID_MAC_REFERENCE: 0}
     fails = {'image': 0, 'image_blank': 0, 'tree_missing': 0, 'frame': 0, 'hittable': 0, 'enabled': 0, 'behaviour': 0, 'motion': 0, 'lines': 0}
     rows = []
+    reads = [x.get('tree') == MAC_TREE_GONE for x in ms.values() if x.get('tree')]
+    never_loaded = bool(reads) and all(reads)   # no Mac capture ever read the app: its uncaptured steps (launch) go too
     for step, a in ms.items():
         b = ls.get(step)
         row = {'step': step, 'do': a.get('do'), 'mac_ok': a.get('ok'), 'lin_ok': None if b is None else b.get('ok')}
         invalid_reason = (invalid_steps or {}).get((app, step))
+        if not invalid_reason and (a.get('tree') == MAC_TREE_GONE or (never_loaded and not a.get('tree'))):
+            row.update(result='both_fail', mac_why=MAC_APP_ABSENT, lin_why=None if b is None else b.get('why'))
+            counts['both_fail'] += 1; counts['lin_missing'] += b is None
+            rows.append(row)
+            continue
         if not invalid_reason and b is not None and a.get('ok') and b.get('ok') and a.get('png') and \
                 (mac_dir / a['png']).is_file() and blank_capture(mac_dir / a['png']):
             invalid_reason = MAC_BLANK   # both ran the step: nothing to compare. A step Frostline fails still counts below.

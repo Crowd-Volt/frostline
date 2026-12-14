@@ -231,6 +231,33 @@ class BoardV2(unittest.TestCase):
             self.assertEqual(res, {'s0': 'agree', 's1': 'false_pass', 's2': 'false_fail', 's3': 'both_fail', 's4': 'false_fail'})
             self.assertEqual((r['false_pass'], r['false_fail'], r['compared'], r['lin_missing']), (1, 2, 4, 1))
 
+    def test_mac_app_absent_steps_are_both_fail(self):
+        """12-14 N3-Avalonia: the app crashed at launch on the Mac too (crash report beside its captures), so every Mac capture
+        holds the home screen and `"tree": "snapshot failed"` (XCUITest cannot read an app that is not running). Those steps
+        scored false_fail against Frostline and sat in the denominator. Any app whose Mac tree read failed at a step was not
+        running there: the step is both_fail; a step with no capture (launch) is too when no Mac capture ever read the app."""
+        gone = 'snapshot failed'
+        with tempfile.TemporaryDirectory() as t:   # crashed at launch: launch ok, every capture unreadable
+            ms = [{'step': 'launch', 'do': 'launch', 'ok': True}, {'step': '00', 'ok': True, 'png': '00.png', 'tree': gone},
+                  {'step': '01', 'ok': False, 'tree': gone, 'why': 'none of the labels is a hittable button'},
+                  {'step': '02', 'ok': True, 'png': '02.png', 'tree': gone}]
+            _side(t + '/mac', 'a', ms, {}); _side(t + '/lin', 'a', [{'step': 'launch', 'ok': False}], {})
+            r = P.score_xct_app('a', t + '/mac/a', t + '/lin/a')
+            self.assertEqual({x['step']: x['result'] for x in r['steps']},
+                             {'launch': 'both_fail', '00': 'both_fail', '01': 'both_fail', '02': 'both_fail'})
+            self.assertEqual((r['compared'], r['score'], r['false_fail'], r['both_fail']), (0, None, 0, 4))
+            self.assertEqual(r['steps'][1]['mac_why'], P.MAC_APP_ABSENT)
+        with tempfile.TemporaryDirectory() as t:   # crashed mid-run: only the unreadable step leaves the denominator
+            nodes = [_node(1, 9, 'go', 'Go', [151, 36, 100, 44], hit=True)]
+            ms = [{'step': 'launch', 'do': 'launch', 'ok': True}, {'step': 's0', 'ok': True, 'tree': 's0.tree.json'},
+                  {'step': 's1', 'ok': True, 'tree': gone}]
+            ls = [{'step': 'launch', 'ok': True}, {'step': 's0', 'ok': True, 'tree': 's0.tree.json'},
+                  {'step': 's1', 'ok': True, 'tree': 's1.tree.json'}]
+            _side(t + '/mac', 'a', ms, {'s0': nodes}); _side(t + '/lin', 'a', ls, {'s0': nodes, 's1': nodes})
+            r = P.score_xct_app('a', t + '/mac/a', t + '/lin/a')
+            self.assertEqual({x['step']: x['result'] for x in r['steps']}, {'launch': 'agree', 's0': 'agree', 's1': 'both_fail'})
+            self.assertEqual((r['compared'], r['score']), (2, 1.0))
+
     def test_tree_pair(self):
         mac = [_node(0, 2, '', 'App', [0, 0, 402, 874], type_name='application'),
                _node(1, 9, 'go', 'Go', [151, 36, 100, 44], hit=True),
