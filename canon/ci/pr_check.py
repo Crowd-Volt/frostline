@@ -976,6 +976,25 @@ def prepare_suite(suite, env, work, only, durations):
     return sr, None
 
 
+# A test file that calls `_scratch.run_folder_tmp()` at module level sets TMPDIR (os.environ and tempfile) to a device run folder
+# for its whole process, at import, before any test runs. Every other file in that process then made its temp files and sockets under
+# that long path: #2944's rerun (12-14) put test_resident_worker_go's unix sockets past sun_path's 107 bytes ("bind: invalid
+# argument"). Such files share a process only with each other, in a job and in a rerun.
+RUN_FOLDER_RE = re.compile(r'^(?![\s#]).*\brun_folder_tmp\(\)', re.M)   # at module level: not indented, not a comment
+_run_folder = {}
+
+
+def sets_run_folder(sr, name):
+    """Whether test file NAME (or a part of it, NAME@i/k) of suite run SR sets the process's TMPDIR at import (RUN_FOLDER_RE)."""
+    path = sr.tests_dir / (name.split('@')[0] + '.py')
+    if path not in _run_folder:
+        try:
+            _run_folder[path] = bool(RUN_FOLDER_RE.search(path.read_text(errors='replace')))
+        except OSError:
+            _run_folder[path] = False
+    return _run_folder[path]
+
+
 def plan_jobs(runs):
     """Cut every suite's files into jobs; fills sr.jobs. A job is a few files of one suite (the scoreboard's legacy files apart),
     sized by the recorded seconds, or by file size where none was recorded."""
@@ -996,22 +1015,23 @@ def plan_jobs(runs):
     total = sum(s for _, _, s, _ in sized) + sum(SCRIPT_GUESS_S for sr in runs for _ in sr.scripts)
     cap = max(JOB_MIN_S, total / JOB_PARTS)
     for sr in runs:
-        bins = []                                            # [seconds, [files], legacy, alone]
+        bins = []                                            # [seconds, [files], legacy, alone, sets the run folder]
         for _, name, secs, legacy in sorted((x for x in sized if x[0] is sr), key=lambda x: -x[2]):
             alone = name in SERIAL_UNITS.get(sr.suite, ())
+            folder = sets_run_folder(sr, name)
             k = min(MAX_PARTS, int(-(-secs // SPLIT_S))) if SPLIT_S > 0 else 1
             if k > 1 and not legacy and not alone:
                 for i in range(k):
-                    bins.append([secs / k, [f'{name}@{i}/{k}'], legacy, True])
+                    bins.append([secs / k, [f'{name}@{i}/{k}'], legacy, True, folder])
                 continue
             for b in bins:
-                if b[2] == legacy and not b[3] and not alone and b[0] + secs <= cap and len(b[1]) < JOB_FILES:
+                if b[2] == legacy and b[4] == folder and not b[3] and not alone and b[0] + secs <= cap and len(b[1]) < JOB_FILES:
                     b[0] += secs
                     b[1].append(name)
                     break
             else:
-                bins.append([secs, [name], legacy, alone])
-        for secs, names, legacy, _alone in bins:
+                bins.append([secs, [name], legacy, alone, folder])
+        for secs, names, legacy, _alone, _folder in bins:
             job = Job(sr, len(sr.jobs), 'units', sorted(names), est=secs, legacy=legacy)
             job.share = cpu_share(sr, names)
             sr.jobs.append(job)
@@ -1133,7 +1153,7 @@ def analyze_first(sr):
     """All of a suite's first-attempt jobs have ended: what failed, and the jobs that run it once more (sr.retries, possibly none).
     Sets sr.bad (the failures that cannot be rerun) and sr.ran."""
     sr.bad, sr.ran, sr.retries = [], 0, []
-    to_rerun = {False: [], True: []}
+    to_rerun = {}                            # (legacy, sets the run folder) -> failed test ids
     split_ran = {}                           # module -> what its parts ran: together, every test of the module once
     for job in sorted(sr.jobs, key=lambda j: j.n):
         if job.kind == 'units':
@@ -1162,7 +1182,8 @@ def analyze_first(sr):
                 elif rec is None or rec.get('not_rerunnable') or not failed:
                     sr.bad.append(f'unittest {len(heads)} failed or errored')
                 else:
-                    to_rerun[job.legacy] += failed
+                    for t in failed:
+                        to_rerun.setdefault((job.legacy, sets_run_folder(sr, t.split('.')[0])), []).append(t)
         elif job.res['rc'] != 0:
             with _say_lock:
                 say(job.res['out'][-6000:])
@@ -1183,12 +1204,13 @@ def analyze_first(sr):
         if len(acc['total']) != 1 or len(ids) != len(set(ids)) or len(set(ids)) != next(iter(acc['total'])):
             sr.bad.append(f'split file {mod}: its {k} parts ran {len(set(ids))} distinct of {sorted(acc["total"])} tests'
                           f'{" (some twice)" if len(ids) != len(set(ids)) else ""}')
-    for legacy, failed in to_rerun.items():
+    for (legacy, folder), failed in sorted(to_rerun.items()):
         if failed:
             # Once more, these tests alone (one process for the suite's failures): a test that passes now is named at the end of the run
             with _say_lock:
                 say(f'PR-CHECK rerun suite={sr.suite}: {len(failed)} failed, running them once more, alone')
-            sr.retries.append(Job(sr, 2000 + int(legacy), 'units', names=failed, est=SCRIPT_GUESS_S, legacy=legacy, retry=True))
+            sr.retries.append(Job(sr, 2000 + 2 * int(legacy) + int(folder), 'units', names=failed, est=SCRIPT_GUESS_S, legacy=legacy,
+                                  retry=True))
     return sr.retries
 
 

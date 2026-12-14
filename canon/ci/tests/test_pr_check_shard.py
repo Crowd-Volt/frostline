@@ -59,6 +59,34 @@ class T(unittest.TestCase):
             open(MARK, 'w').close()
             self.fail('first try')
 '''
+# A file that sets its process's TMPDIR at import, as `_scratch.run_folder_tmp()` does, and fails once (so it is rerun too)
+RUN_FOLDER = '''
+import atexit, os, shutil, tempfile, unittest
+def run_folder_tmp():
+    top = os.path.join(tempfile.gettempdir(), 'demoapp-launch')
+    atexit.register(shutil.rmtree, top, True)
+    tempfile.tempdir = os.environ['TMPDIR'] = os.path.join(top, 'r', 'tests')
+    os.makedirs(os.environ['TMPDIR'], exist_ok=True)
+run_folder_tmp()
+class T(unittest.TestCase):
+    def test_in_the_run_folder(self):
+        self.assertIn('demoapp-launch', os.environ['TMPDIR'])
+        mark = os.environ['FL_FLAKY_MARK'] + '-folder'
+        if not os.path.exists(mark):
+            open(mark, 'w').close()
+            self.fail('first try')
+'''
+# A file that must never see another file's run folder (#2944's rerun: its unix sockets went past sun_path's 107 bytes)
+PLAIN_TMP = '''
+import os, unittest
+class T(unittest.TestCase):
+    def test_own_tmpdir(self):
+        self.assertNotIn('demoapp-launch', os.environ['TMPDIR'])
+        mark = os.environ['FL_FLAKY_MARK'] + '-plain'
+        if not os.path.exists(mark):
+            open(mark, 'w').close()
+            self.fail('first try')
+'''
 NO_IMPORT = '''
 import unittest
 import a_module_that_does_not_exist
@@ -298,6 +326,13 @@ class Shard(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('RERUN-PASSED s: test_flaky.T.test_second_try', out)
         self.assertRegex(out.strip().splitlines()[-1], r'^PR-CHECK PASS \d+s rerun_passed=1')
+
+    def test_a_file_that_sets_the_run_folder_never_shares_a_process_with_another_first_run_or_rerun(self):
+        s = self.suite(test_folder=RUN_FOLDER, test_plain=PLAIN_TMP)
+        rc, out = self.run_check('--suite', s, FROSTLINE_PR_CHECK_WORKERS='2')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('RERUN-PASSED s: test_folder.T.test_in_the_run_folder', out)
+        self.assertIn('RERUN-PASSED s: test_plain.T.test_own_tmpdir', out)
 
     def test_a_file_that_cannot_be_imported_fails_the_run_and_is_not_rerun(self):
         s = self.suite(test_noimport=NO_IMPORT, test_ok=RECORDING)
@@ -773,6 +808,15 @@ class Planner(unittest.TestCase):
             PC.plan_jobs([sr])
         self.assertEqual([j.names for j in sr.jobs if j.exclusive], [['b']])
         self.assertEqual(sorted(n for j in sr.jobs if not j.exclusive for n in j.names), ['a', 'c'])
+
+    def test_a_file_that_sets_the_run_folder_shares_a_job_only_with_others_that_do(self):
+        sr = self.runs({'a': 1.0, 'b': 1.0, 'c': 1.0, 'd': 1.0})
+        for n in ('b', 'd'):
+            (sr.tests_dir / (n + '.py')).write_text('from _scratch import run_folder_tmp\nrun_folder_tmp()  # fixtures\n')
+        (sr.tests_dir / 'c.py').write_text('def f():\n    run_folder_tmp()\n# run_folder_tmp()\n')   # not at module level
+        with mock.patch.object(PC, 'JOB_FILES', 8), mock.patch.object(PC, 'SPLIT_S', 0):
+            PC.plan_jobs([sr])
+        self.assertEqual(sorted(j.names for j in sr.jobs), [['a', 'c'], ['b', 'd']])
 
     def test_durations_file_missing_or_broken_is_no_durations(self):
         t = tempfile.TemporaryDirectory()
