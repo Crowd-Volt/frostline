@@ -11,6 +11,14 @@
 // STOPGAP. Removal plan: delete this file and its run.py flag once Frostline hosts UIKit view services (a second FrontBoard
 // scene for SharingViewService plus cross-process CALayerHost composition in DisplayHost, LAB4-STATE turn 2 §4 layer 4) and
 // CompatProbe uikit.share-sheet, DemoApp "Share via" and NetNewsWire share pass with the remote sheet.
+// MEASURED 12-14 (lab 5, the share group with SharingViewService as a demand job): without this file the app aborts at the first
+// sheet, -[SHSheetSceneViewController isSLMEnabled] unrecognized, from -[UIActivityViewController _updateSheetPresentationController:]
+// through -[SHSheetPresenter isSLMEnabled]: the remote path needs the hosted SHSheetRemoteSceneViewController (layer 4 above), not
+// just the view service's names. Until then the in-process sheet differs from the Mac's in one visible way: the Mac's remote scene
+// sets UIActivityContentViewController hostSLMEnabled, and with it the data source excludes the Actions section (Copy and Save to
+// Files sit in TopActions, no "Edit Actions…" footer); in process that setting is never made, so the sheet shows the Actions section
+// and its "Edit Actions…" button. No documented option selects it (UIActivityViewController's excludedActivitySectionTypes names
+// only None and PeopleSuggestions), so it waits for the remote sheet too.
 //
 // Nothing here is per app: the decision is the framework's own flag, flipped for every host that lacks the entitlement. A host that
 // has it is untouched. Each forced context is logged (frostline-share-sheet, 32 max).
