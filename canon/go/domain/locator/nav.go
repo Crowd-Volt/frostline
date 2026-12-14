@@ -1,6 +1,7 @@
 package locator
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -18,6 +19,11 @@ var (
 	navZone       = zone{0, 0, 130, 150} // the leading end of the status bar and navigation bar, in points
 	navTitleZone  = zone{0, 40, 402, 80} // the navigation bar's band, full width
 	navJaccardMax = 0.6                  // the share of labels two screens must keep to be "the same screen"
+	// 4.38.37 push-pop: ids that name a screen wherever its bar sits. UIKit names a UINavigationBar after its top item's title;
+	// a list whose frame is at least navListShare of the largest one is the screen's content.
+	navBarClass  = "UINavigationBar"
+	navListEnds  = [...]string{"TableView", "CollectionView", "ScrollView"}
+	navListShare = 0.4
 )
 
 type zone struct{ x, y, w, h float64 }
@@ -32,12 +38,26 @@ type NavItem struct {
 	Cell [4]int32
 }
 
-// NavSnapshot is the navigation evidence of one screen: its back controls, the titles in the navigation bar's band and the
-// screen's visible labels. Every list is sorted and has no repeats, so two snapshots compare with NavChanged.
+// NavSnapshot is the navigation evidence of one screen: its back controls, the titles in the navigation bar's band, the ids of
+// its navigation bars and screen-sized lists, and the screen's visible labels. Every list is sorted and has no repeats, so two
+// snapshots compare with NavChanged.
 type NavSnapshot struct {
 	Back   []NavItem
 	Titles []string
+	Bars   []Identifier
+	Lists  []Identifier
 	Labels []string
+}
+
+func area(n *Node) float64 {
+	if len(n.Frame) != 4 {
+		return 0
+	}
+	return n.Frame[2] * n.Frame[3]
+}
+
+func isList(class string) bool {
+	return slices.ContainsFunc(navListEnds[:], func(end string) bool { return strings.HasSuffix(class, end) })
 }
 
 func nodeName(n *Node) string {
@@ -74,8 +94,21 @@ func NavOf(nodes []Node) NavSnapshot {
 		return slices.Compare(a.Cell[:], b.Cell[:])
 	})
 	snap.Back = slices.Compact(snap.Back)
+	most := 0.0
+	for i := range nodes {
+		if nodes[i].Visible {
+			most = max(most, area(&nodes[i]))
+		}
+	}
 	for i := range nodes {
 		n := &nodes[i]
+		if n.Visible && n.Center != nil && n.ID != "" {
+			if n.Class == navBarClass {
+				snap.Bars = append(snap.Bars, n.ID)
+			} else if isList(n.Class) && area(n) >= navListShare*most {
+				snap.Lists = append(snap.Lists, n.ID)
+			}
+		}
 		name := nodeName(n)
 		if !n.Visible || n.Center == nil || name == "" || isBackLabel(name) || n.StatusBar {
 			continue
@@ -86,10 +119,11 @@ func NavOf(nodes []Node) NavSnapshot {
 		}
 	}
 	snap.Titles, snap.Labels = sortedSet(snap.Titles), sortedSet(snap.Labels)
+	snap.Bars, snap.Lists = sortedSet(snap.Bars), sortedSet(snap.Lists)
 	return snap
 }
 
-func sortedSet(items []string) []string {
+func sortedSet[T cmp.Ordered](items []T) []T {
 	slices.Sort(items)
 	return slices.Compact(items)
 }
@@ -112,11 +146,20 @@ func Outside(nodes []Node, region *model.Rect) []Node {
 	return kept
 }
 
-// NavChanged says why two screens are different screens: "navigation" when a back control or a title changed, "labels" when at
+// swapped says each list has an item the other lacks: one screen's id went and another's came. One that only appears or goes,
+// as a list scrolled into view or a bar that hid, is no other screen.
+func swapped(a, b []Identifier) bool {
+	return slices.ContainsFunc(a, func(id Identifier) bool { return !slices.Contains(b, id) }) &&
+		slices.ContainsFunc(b, func(id Identifier) bool { return !slices.Contains(a, id) })
+}
+
+// NavChanged says why two screens are different screens: "navigation" when a back control or a title changed or the id of a
+// navigation bar or a screen-sized list was swapped for another, "labels" when at
 // least minLabelChanges labels came and went on each side and the label sets share less than 0.6, else "". Callers pass screens
 // without the nodes inside a moving region (Outside).
 func NavChanged(before, after *NavSnapshot, minLabelChanges int) string {
-	if !slices.Equal(before.Back, after.Back) || !slices.Equal(before.Titles, after.Titles) {
+	if !slices.Equal(before.Back, after.Back) || !slices.Equal(before.Titles, after.Titles) ||
+		swapped(before.Bars, after.Bars) || swapped(before.Lists, after.Lists) {
 		return "navigation"
 	}
 	gone, came, kept := 0, 0, 0

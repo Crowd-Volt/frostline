@@ -10108,16 +10108,29 @@ def nav_sig(nodes):
             frozenset(titles))
 
 
+NAV_LIST_CLS, NAV_LIST_SHARE = re.compile(r'(TableView|CollectionView|ScrollView)$'), 0.4
+
+
+def nav_ids(nodes):
+    """4.38.37 push-pop: ids that name a screen wherever its bar sits. A UINavigationBar's id is its top item's title; a list
+    of at least NAV_LIST_SHARE of the largest frame is the screen's content."""
+    def area(n):
+        return f[2] * f[3] if len(f := n.get('f') or []) == 4 else 0
+    most, seen = max([area(n) for n in nodes if n.get('vis')], default=0), [n for n in nodes if n.get('vis') and n.get('c') and n.get('id')]
+    return (frozenset(n['id'] for n in seen if n.get('cls') == 'UINavigationBar'),
+            frozenset(n['id'] for n in seen if NAV_LIST_CLS.search(str(n.get('cls') or '')) and area(n) >= NAV_LIST_SHARE * most))
+
+
 def point_in_rect(point, rect):
     return bool(point and rect and rect[0] <= point[0] < rect[0] + rect[2] and rect[1] <= point[1] < rect[1] + rect[3])
 
 
 def nav_changed(before_nodes, after_nodes, ignore_motion=None, min_label_changes=0):
-    """A changed nav bar or a substantial change to the visible labels outside a continuous animation."""
+    """A changed nav bar (back controls, title, nav_ids) or a substantial change to the visible labels outside a continuous animation."""
     if ignore_motion:
         before_nodes = [n for n in before_nodes if not point_in_rect(n.get('c'), ignore_motion)]
         after_nodes = [n for n in after_nodes if not point_in_rect(n.get('c'), ignore_motion)]
-    if nav_sig(before_nodes) != nav_sig(after_nodes):
+    if nav_sig(before_nodes) != nav_sig(after_nodes) or any(a - b and b - a for a, b in zip(nav_ids(before_nodes), nav_ids(after_nodes), strict=True)):
         return 'navigation'
     a, b = screen_sig(before_nodes), screen_sig(after_nodes)
     if min(len(a - b), len(b - a)) >= min_label_changes and _jaccard(a, b) < EXPECT_NAV_JACCARD:

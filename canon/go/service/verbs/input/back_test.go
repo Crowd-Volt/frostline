@@ -555,3 +555,40 @@ func TestACoveredBackButtonGivesWayToAReachableControlWithNoButtonRole(t *testin
 		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
 	}
 }
+
+// depthScreen is ParityLab's push-pop screen at depth, its UINavigationController below the app's own header (Wave2Nav.swift):
+// the bar is named after its top item's title, and the table is parity.push.table.<depth>.
+func depthScreen(depth int) []locator.Node {
+	title, at := "Depth "+strconv.Itoa(depth), func(n locator.Node, class string, id locator.Identifier, w, h float64) locator.Node {
+		n.Class, n.ID, n.Frame = class, id, []float64{n.Center.X - w/2, n.Center.Y - h/2, w, h}
+		return n
+	}
+	nodes := []locator.Node{named("Home", 40, 84, true), named("Reset", 110, 84, true), named("route=push-pop#3", 320, 84, false),
+		at(named("", 201, 160, false), "UINavigationBar", locator.Identifier(title), 402, 96),
+		at(named("Back", 38, 140, true), "UIAccessibilityBackButtonElement", "BackButton", 44, 44),
+		named("Depth "+strconv.Itoa(depth-1), 90, 140, false), named("Root", 370, 140, true), named(title, 100, 190, false),
+		at(named("", 201, 494, false), "UITableView", locator.Identifier("parity.push.table."+strconv.Itoa(depth)), 402, 560),
+		named("Push Deeper", 201, 270, true)}
+	for i := 1; i <= 10; i++ {
+		nodes = append(nodes, named("Filler row "+strconv.Itoa(i), 201, 270+44*float64(i), true))
+	}
+	return append(nodes, named(`{"depth":`+strconv.Itoa(depth+1)+`,"pops":`+strconv.Itoa(2-depth)+`,"pushes":2}`, 201, 820, false))
+}
+
+// 4.38.37 lab: ParityLab push-pop at Depth 2, `back` popped to Depth 1 (receipt pops=1) and failed not-navigated, because the
+// bar sits below the title zone and the labels of the two depths overlap.
+func TestABackBetweenDepthsOfANavigationControllerBelowTheTitleZoneWentBack(t *testing.T) {
+	b := newBox(t)
+	b.app = &appScreen{screens: [][]locator.Node{depthScreen(2), depthScreen(1)}, repaint: 40}
+	got := b.run("one", "key", "back")
+	if got.outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
+	}
+	has(t, got, `"ok":true,"how":"nav-back","changed_by":"navigation","navigated":true`)
+	b = newBox(t) // the same screen after the step is still no navigation
+	b.app = &appScreen{screens: [][]locator.Node{depthScreen(2)}, repaint: 40}
+	if got = b.run("one", "key", "back"); got.outcome.Code != 15 {
+		t.Fatalf("an unchanged depth answered %+v %s", got.outcome, got.raw)
+	}
+	has(t, got, `"error":"not-navigated"`)
+}

@@ -141,6 +141,121 @@ class Covered(unittest.TestCase):
         self.assertEqual((out['tap'], sent[0]), ([60, 500], (60, 500)))
 
 
+def push_pop(depth: int, scroll: float = 0, receipt: str = '') -> list:
+    """ParityLab's push-pop screen at DEPTH (Wave2Nav.swift): a UINavigationController with large titles under the app's own
+    Home/Reset header, so its bar and back control sit below the title zone. UIKit names the bar after its top item's title.
+    Its labels are those of the failed step (4.38.37): only the titles, the table's id and the receipt differ between depths."""
+
+    def node(
+        label: str, x: float, y: float, w: float = 40, h: float = 20, **k: object
+    ) -> dict:
+        return {
+            "label": label,
+            "vis": True,
+            "c": [x, y],
+            "f": [x - w / 2, y - h / 2, w, h],
+            **k,
+        }
+
+    rows = [
+        node(
+            "Push Deeper",
+            201,
+            270 - scroll,
+            402,
+            44,
+            id="parity.push.deeper",
+            button=True,
+        )
+    ] + [
+        node(
+            f"Filler row {i}",
+            201,
+            270 + 44 * i - scroll,
+            402,
+            44,
+            id=f"parity.push.row.{i}",
+            button=True,
+        )
+        for i in range(1, 11)
+    ]
+    return [
+        node("9:41", 73, 32, cls="_UIStatusBarStringView"),
+        node("", 308, 31, cls="_UIStatusBarWifiSignalView", id="3 of 3 Wi-Fi bars"),
+        node("Home", 40, 84, id="parity.nav.home", button=True),
+        node("Reset", 110, 84, id="parity.nav.reset", button=True),
+        node("route=push-pop#3", 320, 84, id="parity.route.current"),
+        node("", 201, 160, 402, 96, cls="UINavigationBar", id=f"Depth {depth}"),
+        node(
+            "Back",
+            38,
+            140,
+            44,
+            44,
+            cls="UIAccessibilityBackButtonElement",
+            id="BackButton",
+            button=True,
+        ),
+        node(f"Depth {depth - 1}", 90, 140, cls="UILabel"),
+        node("Root", 370, 140, id="parity.push.to_root", button=True),
+        node(f"Depth {depth}", 100, 190, 180, 40, cls="UILabel"),
+        node(
+            "", 201, 494, 402, 560, cls="UITableView", id=f"parity.push.table.{depth}"
+        ),
+        *rows,
+        node(
+            receipt or f'{{"depth":{depth + 1},"pops":0,"pushes":2}}',
+            201,
+            820,
+            390,
+            40,
+            id="parity.push.receipt",
+        ),
+    ]
+
+
+class PushPop(unittest.TestCase):
+    """4.38.37 lab: ParityLab push-pop at Depth 2, `back` popped to Depth 1 (receipt pops=1), and the step failed not-navigated:
+    the bar sits below the title zone and the labels of two depths overlap ("Depth 1" is the back title, then the title)."""
+
+    def test_a_pop_between_depths_is_navigation(self) -> None:
+        after = push_pop(1, receipt='{"depth":2,"pops":1,"pushes":2}')
+        self.assertEqual(F.nav_changed(push_pop(2), after), "navigation")
+        r = run_back([push_pop(2), push_pop(2), after], [FRAME_A, FRAME_B])
+        self.assertEqual((r["ok"], r["changed_by"]), (True, "navigation"))
+
+    def test_the_bar_title_or_the_list_alone_is_navigation(self) -> None:
+        for kind, rename in (
+            ("UINavigationBar", "Depth 9"),
+            ("UITableView", "parity.push.table.9"),
+        ):
+            after = [
+                dict(n, id=rename) if n.get("cls") == kind else n for n in push_pop(2)
+            ]
+            self.assertEqual(F.nav_changed(push_pop(2), after), "navigation", kind)
+
+    def test_a_back_that_did_nothing_or_only_scrolled_still_fails(self) -> None:
+        carousel = {
+            "vis": True,
+            "id": "promo",
+            "cls": "UICollectionView",
+            "c": [201, 700],
+            "f": [0, 650, 402, 100],
+        }
+        scrolled = push_pop(
+            2, scroll=120, receipt='{"depth":3,"pops":0,"pushes":2,"scroll_y":120}'
+        ) + [carousel]
+        scrolled = [
+            dict(n, id=None) if n.get("cls") == "UINavigationBar" else n
+            for n in scrolled
+        ]  # a bar that hid
+        for after in (push_pop(2), scrolled):
+            self.assertIsNone(F.nav_changed(push_pop(2), after))
+            with self.assertRaises(F.Fail) as e:
+                run_back([push_pop(2)] + [after] * 400, [FRAME_A] + [FRAME_B] * 400)
+            self.assertEqual(e.exception.kind, "not-navigated")
+
+
 class NavChanged(unittest.TestCase):
     def test_a_scroll_is_not_navigation(self):
         with mock.patch.object(F, 'fixture', lambda: None):

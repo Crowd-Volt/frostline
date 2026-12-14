@@ -40,7 +40,8 @@ type effectAnswer struct {
 func randomNode(r *rand.Rand) map[string]any {
 	labels := []string{"", "", "Back", "Go back", "Close", "Inbox", "Compose", "Settings", "Log In", "Email", "Title", "9:41",
 		"3 of 3 Wi-Fi bars", "chevron.left", "0:42"}
-	classes := []string{"UIButton", "UILabel", "UIView", "_UIButtonBarButton", "_UIStatusBarTimeItemView", "UISwitch"}
+	classes := []string{"UIButton", "UILabel", "UIView", "_UIButtonBarButton", "_UIStatusBarTimeItemView", "UISwitch", "UINavigationBar",
+		"UITableView"}
 	pick := func(pool []string) string { return pool[r.IntN(len(pool))] }
 	x, y := []float64{0, 20, 150, 300}[r.IntN(4)], []float64{0, 10, 44, 300, 480, 700}[r.IntN(6)]
 	w, h := []float64{44, 100, 402}[r.IntN(3)], []float64{22, 44, 200}[r.IntN(3)]
@@ -55,6 +56,9 @@ func randomNode(r *rand.Rand) map[string]any {
 		node["vis"] = true
 	} else {
 		node["vis"] = false
+	}
+	if r.IntN(3) == 0 { // a bar's title or a list's id, swapped or kept between two screens
+		node["id"] = pick([]string{"Inbox", "Settings"})
 	}
 	switch r.IntN(6) {
 	case 0:

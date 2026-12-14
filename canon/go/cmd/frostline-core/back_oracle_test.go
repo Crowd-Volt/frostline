@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -71,9 +72,16 @@ func TestBackRulesAgreeWithPython(t *testing.T) {
 	cases := make([]backCase, 4000)
 	for i := range cases {
 		cases[i] = backCase{Before: screen(), Orientation: []model.Orientation{1, 2, 3, 4}[r.IntN(4)]}
-		switch r.IntN(3) {
+		switch r.IntN(4) {
 		case 0:
 			cases[i].After = slices.Clone(cases[i].Before)
+		case 3: // the same labels, one node's id another: a navigation bar's title or a list's id swapped, or neither
+			cases[i].After = slices.Clone(cases[i].Before)
+			if len(cases[i].After) != 0 {
+				at := r.IntN(len(cases[i].After))
+				cases[i].After[at] = maps.Clone(cases[i].After[at])
+				cases[i].After[at]["id"] = "Swapped"
+			}
 		case 1:
 			cases[i].After = slices.Clone(cases[i].Before)
 			if len(cases[i].After) != 0 {

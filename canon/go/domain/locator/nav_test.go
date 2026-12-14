@@ -1,6 +1,7 @@
 package locator
 
 import (
+	"strconv"
 	"testing"
 
 	"frostline/domain/model"
@@ -160,6 +161,77 @@ func TestOutsideDropsOnlyCentresInTheRegion(t *testing.T) {
 	} {
 		if got := len(Outside([]Node{test.node}, test.region)); (got == 1) != test.kept {
 			t.Errorf("%s: %d nodes kept, want kept %v", name, got, test.kept)
+		}
+	}
+}
+
+// pushPop is ParityLab's push-pop screen at depth (Wave2Nav.swift): a UINavigationController with large titles under the app's
+// own Home/Reset header, so its bar and back control sit below the title zone. UIKit names the bar after its top item's title.
+// The labels are those of the step that failed on 4.38.37: two depths differ only in titles, the table's id and the receipt.
+func pushPop(depth int, scroll float64, receipt string) []Node {
+	title := func(d int) string { return "Depth " + strconv.Itoa(d) }
+	with := func(n Node, class string, id Identifier, w, h float64) Node {
+		n.Class, n.ID = class, id
+		if w > 0 {
+			n.Frame = []float64{n.Center.X - w/2, n.Center.Y - h/2, w, h}
+		}
+		return n
+	}
+	if receipt == "" {
+		receipt = `{"depth":` + strconv.Itoa(depth+1) + `,"pops":0,"pushes":2}`
+	}
+	nodes := []Node{
+		navNode("9:41", 73, 32, statusBar), navNode("Home", 40, 84, button), navNode("Reset", 110, 84, button),
+		navNode("route=push-pop#3", 320, 84, nil),
+		with(navNode("", 201, 160, nil), "UINavigationBar", Identifier(title(depth)), 402, 96),
+		with(navNode("Back", 38, 140, button), "UIAccessibilityBackButtonElement", "BackButton", 44, 44),
+		with(navNode(title(depth-1), 90, 140, nil), "UILabel", "", 0, 0),
+		navNode("Root", 370, 140, button),
+		with(navNode(title(depth), 100, 190, nil), "UILabel", "", 180, 40),
+		with(navNode("", 201, 494, nil), "UITableView", Identifier("parity.push.table."+strconv.Itoa(depth)), 402, 560),
+		with(navNode("Push Deeper", 201, 270-scroll, button), "", "parity.push.deeper", 402, 44),
+	}
+	for i := 1; i <= 10; i++ {
+		row := navNode("Filler row "+strconv.Itoa(i), 201, 270+44*float64(i)-scroll, button)
+		nodes = append(nodes, with(row, "", Identifier("parity.push.row."+strconv.Itoa(i)), 402, 44))
+	}
+	return append(nodes, with(navNode(receipt, 201, 820, nil), "", "parity.push.receipt", 390, 40))
+}
+
+func TestNavAPopBetweenDepthsBelowTheTitleZoneIsNavigation(t *testing.T) {
+	popped := pushPop(1, 0, `{"depth":2,"pops":1,"pushes":2}`)
+	for _, least := range []int{0, 2} { // back asks for no least number of labels, tap and expect for 2
+		b, a := NavOf(pushPop(2, 0, "")), NavOf(popped)
+		if got := NavChanged(&b, &a, least); got != "navigation" {
+			t.Fatalf("Depth 2 -> Depth 1 with least %d reported %q", least, got)
+		}
+	}
+	for _, class := range []string{"UINavigationBar", "UITableView"} { // either id alone is the screen's
+		after := pushPop(2, 0, "")
+		for i := range after {
+			if after[i].Class == class {
+				after[i].ID = "renamed"
+			}
+		}
+		if got := changed(pushPop(2, 0, ""), after); got != "navigation" {
+			t.Fatalf("a renamed %s reported %q", class, got)
+		}
+	}
+}
+
+func TestNavABackThatDidNothingOrOnlyScrolledIsNotNavigation(t *testing.T) {
+	scrolled := append(pushPop(2, 120, `{"depth":3,"pops":0,"pushes":2,"scroll_y":120}`),
+		Node{ID: "promo", Class: "UICollectionView", Visible: true, Center: &model.Point{X: 201, Y: 700},
+			Frame: []float64{0, 650, 402, 100}}) // a small list that scrolled into view
+	for i := range scrolled {
+		if scrolled[i].Class == "UINavigationBar" {
+			scrolled[i].ID = "" // a bar that hid has no title
+		}
+	}
+	for name, after := range map[string][]Node{"the same screen": pushPop(2, 0, ""), "a scroll": scrolled} {
+		b, a := NavOf(pushPop(2, 0, "")), NavOf(after)
+		if got := NavChanged(&b, &a, 0); got != "" {
+			t.Fatalf("%s reported %q", name, got)
 		}
 	}
 }
