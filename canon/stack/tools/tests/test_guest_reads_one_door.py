@@ -136,7 +136,7 @@ OPENERS: dict[str, str] = {
 ALLOWED: dict[str, tuple[int, str]] = {
     # run.py's setup: the prefix is made fresh and empty (asserted) and filled before the app's first generation starts
     "runtime/demoapp-launch/run.py:main": (
-        66,
+        67,  # +1 #2881: end_on_term(control), R/control/<run name> (host-owned, made by control_dir), in setup
         "before: main's setup, every call above the _generations() hand-off",
     ),
     "runtime/demoapp-launch/run.py:main.attach_stable": (

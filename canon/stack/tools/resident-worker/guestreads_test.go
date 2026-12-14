@@ -70,6 +70,7 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"runner.go:arm":                     "host: the runner's control folder (R/control), to watch it",
 	"runner.go:watchStale":              "host: the runner's control folder, to see it replaced",
 	"runner.go:requestPending":          "host: the runner's control folder's relaunch requests",
+	"runner.go:writeEnded":              "host: the runner's control folder: the ending word run.sh wrote and the ended record",
 	"runner.go:safeNewRunner":           "host: /proc/self/fd says the channel is a socket",
 	"supervise.go:statSig":              "checked: a change key (device, inode, mtime, size) of a run file; a stat neither opens nor waits",
 	"supervise.go:lexists":              "checked: an existence test that follows no link at the name",

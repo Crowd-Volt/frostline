@@ -228,7 +228,13 @@ fi
 if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" != off ] && [ -n "${FROSTLINE_HOME:-}" ]; then
   "$FROSTLINE_HOME/libexec/frostline-core" flush-prefs "$R" "$PREFIX" 2>&1 | tail -3
 fi
-[ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" 2>&1 | tail -3
+# root 12-13: before the kill, the runner is asked (SIGTERM, its pid checked against the unit's cgroup) to write
+# CONTROL/ended; the status says why: expired (the monitor's --minutes bound), stopped (down: the monitor was signalled), ended
+case $([ -f "$RUN/timeline.jsonl" ] && [ ! -L "$RUN/timeline.jsonl" ] && timeout -k 1 2 tail -c 8192 -- "$RUN/timeline.jsonl" 2>/dev/null \
+       | grep -o '"event": "monitor-end"[^}]*' | tail -n 1) in
+  *'"reason": "bound"'*) ENDING=expired ;; *'"reason": "terminated"'*) ENDING=stopped ;; *) ENDING=ended ;;
+esac
+[ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" ${TEARDOWN_CTL:+"$TEARDOWN_CTL" "$ENDING"} 2>&1 | tail -3
 # canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it
 # printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only: the folder's last name must be
 # [A-Za-z0-9_.-] (systemctl takes a name with *, ? or [ as a pattern over all of the account's units), given in full with .service.

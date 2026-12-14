@@ -9,7 +9,7 @@ loop), then settle the unit's stop job so its ExecStopPost has run.
 run.sh (with its monitor) and the sampler run outside that unit. Each is started in a scope named after it, so they and
 whatever they leave behind are ended and reported the same way.
 
-  frostline_unit.py stop UNIT             end everything in the unit; exit 1 when something is left
+  frostline_unit.py stop UNIT [CTL WHY]   end everything in the unit (asking the runner for CTL/ended first); exit 1 if left
   frostline_unit.py list UNIT             `owned PID ARGV` for each process in the unit
 """
 
@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -163,6 +164,26 @@ def _kill(group: Path | None, timeout: float) -> None:
     wait_empty(group, timeout)
 
 
+def end_runner(unit: str, control: str, why: str) -> bool:
+    """root 12-13: SIGTERM the runner in CONTROL/runner.pid (pinned by pidfd) only while it is in the unit's cgroup, CONTROL/ending
+    saying WHY; it writes CONTROL/ended. Advisory: the wait ends at that or after 3 s (expired) / 1 s; the kill follows as before."""
+    try:
+        fd = os.pidfd_open(pid := int(Path(control, "runner.pid").read_text()[:16]))
+        try:
+            if pid not in pids(cgroup(unit)):
+                return False
+            Path(control, "ending").write_text(why)
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+    end = time.monotonic() + (3.0 if why == "expired" else 1.0)
+    while not Path(control, "ended").exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    return Path(control, "ended").exists()
+
+
 def stop(
     unit: str | None, timeout: float = 60.0, helpers: bool = True
 ) -> tuple[list[str], list[str]]:
@@ -182,7 +203,8 @@ def stop(
 
 def main(argv: list[str]) -> int:
     try:
-        if argv[:1] == ["stop"] and len(argv) == 2:
+        if argv[:1] == ["stop"] and len(argv) in (2, 4):
+            _ = len(argv) == 4 and end_runner(*argv[1:])
             found, left = stop(argv[1], helpers=False)
             print("\n".join(found))
             print("unit survivors:", left or "none")
@@ -194,7 +216,7 @@ def main(argv: list[str]) -> int:
         print(f"frostline_unit: {error}", file=sys.stderr)
         return 1
     print(
-        "usage: frostline_unit.py stop UNIT | list UNIT",
+        "usage: frostline_unit.py stop UNIT [CONTROL WHY] | list UNIT",
         file=sys.stderr,
     )
     return 2

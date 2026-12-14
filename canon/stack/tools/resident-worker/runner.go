@@ -11,11 +11,14 @@ package main
 // run.py: its idle wait does not read it (run.sh's down then signals the runner's processes).
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -105,7 +108,7 @@ func runnerMain(args []string) int {
 	if rec != nil {
 		back["run_dir"] = rStr(rec, "run_dir")
 	}
-	holdSignals(nil, syscall.SIGINT)
+	holdSignals(nil, syscall.SIGINT, syscall.SIGTERM)
 	e := execBack(resume, back, keep)
 	logf("cannot return to Python: %v", e)
 	return 1
@@ -254,7 +257,7 @@ func (p *runnerPark) back(event, why string) int {
 	if why != "" {
 		rec["why"] = why
 	}
-	holdSignals(p.intr, syscall.SIGINT)
+	holdSignals(p.intr, syscall.SIGINT, syscall.SIGTERM) // run.py end_on_term unblocks SIGTERM once its handler is set
 	err := execBack(p.resume, rec, p.keepFds)
 	logf("cannot return to Python for %s: %v", event, err)
 	return 1
@@ -270,6 +273,7 @@ func (p *runnerPark) loop() (code int) {
 	// SIGINT is KeyboardInterrupt in run.py, whose end-of-life block still runs: go back for it
 	intr := earlySig // subscribed in init (r4)
 	p.intr = intr
+	go p.endOnTerm()
 	if p.requestPending() {
 		return p.back("relaunch", "")
 	}
@@ -353,5 +357,27 @@ func (p *runnerPark) loop() (code int) {
 			}
 		}
 		p.shader.tick(false)
+	}
+}
+
+// endOnTerm (root 12-13): run.sh's SIGTERM before the unit's kill. The parked runner writes CONTROL/ended as run.py's
+// end_on_term does and dies of the signal. Advisory: a hard kill writes none, and every reader handles that.
+func (p *runnerPark) endOnTerm() {
+	<-termSig
+	writeEnded(p.control)
+	signal.Reset(syscall.SIGTERM)
+	_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	select {}
+}
+
+func writeEnded(control string) {
+	status, reason := "terminated", "sigterm"
+	if b, err := os.ReadFile(filepath.Join(control, "ending")); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+		status, reason = strings.TrimSpace(string(b[:min(len(b), 32)])), "runner-end"
+	}
+	body, err := json.Marshal(map[string]string{"status": status, "reason": reason, "utc": time.Now().UTC().Format("2006-01-02T15:04:05Z")})
+	tmp := filepath.Join(control, ".ended.tmp")
+	if err == nil && os.WriteFile(tmp, body, 0o600) == nil {
+		_ = os.Rename(tmp, filepath.Join(control, "ended"))
 	}
 }

@@ -43,6 +43,9 @@ func nameProcess() {
 // and Go->Python) are best-effort; `frostline down` is the guaranteed cleanup path.
 var earlySig = make(chan os.Signal, 4)
 
+// termSig: the runner's SIGTERM from run.sh before the unit's kill (root 12-13; endOnTerm)
+var termSig = make(chan os.Signal, 1)
+
 func init() {
 	nameProcess()
 	// Exec resets the dumpability protection set by the Python supervisor.
@@ -58,6 +61,7 @@ func init() {
 			signal.Notify(earlySig, syscall.SIGINT, syscall.SIGTERM)
 		case "runner":
 			signal.Notify(earlySig, syscall.SIGINT)
+			signal.Notify(termSig, syscall.SIGTERM)
 		}
 	}
 }
