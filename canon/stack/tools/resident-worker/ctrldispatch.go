@@ -632,7 +632,58 @@ func (d *ctrlDevice) textCmd(fr, verb, arg string, deadline time.Time, cancelled
 		return nil, err
 	}
 	result := fr + fmt.Sprintf("/frostline-text-result-%d.json", n)
-	return d.awaitText(fr, result, n, verb, deadline, cancelled)
+	out, err := d.awaitText(fr, result, n, verb, deadline, cancelled)
+	if err == nil {
+		pruneAt(fr, "text", n)
+	}
+	return out, err
+}
+
+// The mailbox keeps its newest commands' files: every mailboxPruneEvery-th answered command removes the consumed names of the
+// mailboxReach numbers below n-mailboxKeep. frostline_core.prune_mailbox, with the same numbers and names (density-6: a frames
+// folder that only grew made every guest lookup of a missing name list more of it). The names come from the counter, never a
+// listing, so a guest that floods its folder cannot stop the prune or make it cost more.
+const (
+	mailboxKeep       = 64
+	mailboxPruneEvery = 32
+	mailboxReach      = 128
+)
+
+var mailboxConsumed = map[string][]string{ //nolint:gochecknoglobals // a fixed table
+	"text": {"frostline-text-cmd-%d.taken", "frostline-text-cmd-%d.started", "frostline-text-result-%d.json"},
+	"plan": {"frostline-plan-result-%d.json"},
+}
+
+// pinnedFd is the descriptor FR names: the control server names its pinned frames directory /proc/self/fd/N (fdPath). Any
+// other string is refused, so the prune never resolves a path a guest could have swapped for a link.
+func pinnedFd(fr string) (int, bool) {
+	num, ok := strings.CutPrefix(fr, "/proc/self/fd/")
+	if !ok {
+		return -1, false
+	}
+	fd, err := strconv.Atoi(num)
+	return fd, err == nil && fd >= 0
+}
+
+// pruneAt prunes the pinned directory FR names (fdPath of the descriptor dispatch holds); any other string prunes nothing.
+func pruneAt(fr, kind string, n int64) {
+	if fd, ok := pinnedFd(fr); ok {
+		pruneMailbox(fd, kind, n)
+	}
+}
+
+// pruneMailbox runs after command n of kind was answered and read, on the pinned directory DFD that command went through:
+// unlinkat by that descriptor, so a link the guest put at a name is removed, never followed, and a relaunch's new folder is
+// never reached.
+func pruneMailbox(dfd int, kind string, n int64) {
+	if dfd < 0 || n%mailboxPruneEvery != 0 || n <= mailboxKeep {
+		return
+	}
+	for k := max(1, n-mailboxKeep-mailboxReach); k < n-mailboxKeep; k++ {
+		for _, name := range mailboxConsumed[kind] {
+			_ = syscall.Unlinkat(dfd, fmt.Sprintf(name, k))
+		}
+	}
 }
 
 // publishText writes the observer command under text.lock (released by defer, so a recovered panic never keeps it).
@@ -816,6 +867,7 @@ func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attem
 		if value == nil {
 			return n, status, sent, cfail("timeout", fmt.Sprintf("no injector result for plan %d", n), map[string]any{"plan": n})
 		}
+		pruneAt(fr, "plan", n)
 		st, ok := value["status"].(string)
 		if !ok || st == "" || len(st) > 64 {
 			return n, status, sent, cfail("device-failed", fmt.Sprintf("the injector result for plan %d has no usable status", n), map[string]any{"plan": n})

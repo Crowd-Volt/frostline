@@ -1630,6 +1630,7 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
             d = OA.dir_beneath(guest_root(fr), fr)   # SEC-H2: never into a folder the guest put in frames/' place
             try:
                 fd = os.open('frostline-input-plan-%d.bin' % n, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
+                ident = mailbox_ident(fr, d)
             finally:
                 os.close(d)
             try:
@@ -1660,6 +1661,7 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
                 raise Fail('timeout', 'no injector result for plan %d' % n, plan=n)
             if pinned_frames is not None and not (type(value.get('status')) is str and 0 < len(value['status']) <= 64):
                 raise Fail('device-failed', 'the injector result for plan %d has no usable status' % n, plan=n)
+            prune_mailbox(fr, 'plan', n, ident)
             if value.get('status') == 'done' or attempt == 2 or not retry:
                 return n, value
         finally:
@@ -1877,6 +1879,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         n = _probe_free(fr, ('frostline-text-cmd-%d.txt', 'frostline-text-cmd-%d.taken', 'frostline-text-cmd-%d.started',
                             'frostline-text-result-%d.json'), n,
                         pinned_frames is not None)
+        ident = mailbox_ident(fr)   # before publishing: a relaunch from here on makes the prune below skip, never misfire
         command = fr / ('frostline-text-cmd-%d.txt' % n)
         body = verb + '\n' + str(argument)
         OA.write_beneath(guest_root(fr), command, body.encode())   # SEC-H2: an O_EXCL temp renamed by the folder's fd
@@ -1905,6 +1908,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
             continue
         if forget:   # the counter has moved past n, so nothing reuses it
             forget_files(fr, ['frostline-text-cmd-%d.txt' % n, 'frostline-text-cmd-%d.taken' % n, 'frostline-text-cmd-%d.started' % n, result.name])
+        prune_mailbox(fr, 'text', n, ident)
         return out
     if pinned_frames is None and not app_pid(s):
         what, extra = ERR.app_gone(s, DEVICE, app_exit_scrubber(s))
@@ -1923,6 +1927,42 @@ def forget_files(fr, names):
             OA.unlink_beneath(guest_root(fr), fr / name)
         except OSError:
             pass
+
+
+# density-6: consumed command files grew the guest frames folder ~87 names a flow run and each guest lookup miss lists it all
+# (device CPU/step +92 % at ~22k names, MEASURED). Every MAILBOX_PRUNE_EVERY-th answer removes the consumed names of the
+# MAILBOX_REACH numbers below n - MAILBOX_KEEP, named from the counter (no listing: a guest flood cannot stop it), by the fd
+# of the folder the command was published in (SEC-2957: a link is removed, never followed; a relaunch's new folder is not
+# pruned with an old n); never an unclaimed .txt/.bin nor a hosted channel's.
+MAILBOX_KEEP, MAILBOX_PRUNE_EVERY, MAILBOX_REACH = 64, 32, 128
+MAILBOX_CONSUMED = {'text': ('frostline-text-cmd-%d.taken', 'frostline-text-cmd-%d.started', 'frostline-text-result-%d.json'),
+                    'plan': ('frostline-plan-result-%d.json',)}
+
+
+def mailbox_ident(fr, d=None):
+    with contextlib.suppress(OSError):
+        fd = OA.dir_beneath(guest_root(fr), fr) if d is None else d
+        try:
+            st = os.fstat(fd)
+            return st.st_dev, st.st_ino
+        finally:
+            if d is None:
+                os.close(fd)
+
+
+def prune_mailbox(fr, kind, n, ident):
+    if n % MAILBOX_PRUNE_EVERY or n <= MAILBOX_KEEP or ident is None:
+        return
+    with contextlib.suppress(OSError):
+        d = OA.dir_beneath(guest_root(fr), fr)
+        try:
+            if mailbox_ident(fr, d) == ident:
+                for k in range(max(1, n - MAILBOX_KEEP - MAILBOX_REACH), n - MAILBOX_KEEP):
+                    for name in MAILBOX_CONSUMED[kind]:
+                        with contextlib.suppress(OSError):
+                            os.unlink(name % k, dir_fd=d)
+        finally:
+            os.close(d)
 
 
 # ------------------------------------------------------------------------------------------------ up / supervisor / down

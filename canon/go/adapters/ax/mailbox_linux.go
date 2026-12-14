@@ -117,6 +117,7 @@ func (m *Mailbox) Exchange(ctx context.Context, verb, argument string, wait time
 	}
 	reply, err := m.await(waitCtx, watch, textName("result", n, ".json"))
 	if err == nil {
+		m.prune(ctx, n)
 		return reply, nil
 	}
 	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
@@ -165,6 +166,31 @@ func (m *Mailbox) forget(ctx context.Context, n int) {
 	// written after the claim's removal is taken back, and one written before it is removed here.
 	for _, name := range []string{textName("cmd", n, ".taken"), textName("cmd", n, ".started"), textName("result", n, ".json")} {
 		_ = m.Dir.Remove(ctx, name)
+	}
+}
+
+// The mailbox keeps the files of its newest mailboxKeep commands, and every mailboxPruneEvery-th answered command removes the
+// consumed names of the mailboxReach numbers below that: frostline_core.prune_mailbox and the resident worker's pruneMailbox,
+// with the same numbers and names (density-6: every guest lookup of a name not there yet lists the whole frames folder, which
+// only grew). The names come from the counter, never a listing, so a guest that floods its folder cannot stop the prune
+// 
+const (
+	mailboxKeep       = 64
+	mailboxPruneEvery = 32
+	mailboxReach      = 128
+)
+
+// prune runs after command n was answered and read. Only names a reader is done with go: never a command the observer has
+// not claimed (.txt: it claims in order, so a missing number would stall it), never a hosted channel's (it numbers from the
+// files present). Names are removed through the pinned descriptor the command went through, never through a link.
+func (m *Mailbox) prune(ctx context.Context, n int) {
+	if n%mailboxPruneEvery != 0 || n <= mailboxKeep {
+		return
+	}
+	for k := max(1, n-mailboxKeep-mailboxReach); k < n-mailboxKeep && ctx.Err() == nil; k++ {
+		for _, name := range []string{textName("cmd", k, ".taken"), textName("cmd", k, ".started"), textName("result", k, ".json")} {
+			_ = m.Dir.Remove(ctx, name)
+		}
 	}
 }
 
