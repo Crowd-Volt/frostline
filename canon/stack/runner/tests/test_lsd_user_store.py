@@ -1,0 +1,154 @@
+"""A device's processes run as the simulator's user (501), and lsd at that user reads its per-user store names, not the System
+ones it seeds and the account's cache keeps: System-<n> is <n> and SystemDataOnly-System-<n> is SystemDataOnly-<n>. A device at
+501 gets each kept System file under its user name too, so lsd starts from the kept store (with the app registered) and does not
+build its own. A user name the kept store already holds is not replaced. lsd's user names are store files, so an app's store
+kept at 501 carries them, under a key of its own. A seed at 501 writes only the user names: the keeper saves them under the
+System names (D355 F5), and a seed at uid 0 keeps only its System names; a device at uid 0 stages what it did before.
+Host-only; the runner module is loaded from source."""
+
+import ast
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[4]
+RUN_PY = ROOT / "runtime/demoapp-launch/run.py"
+spec = importlib.util.spec_from_file_location("provider_runner_lsd_user_store", RUN_PY)
+assert spec is not None and spec.loader is not None
+runner: Any = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+SYSTEM = (
+    "System-com.apple.LaunchServices-1-v2.csstore",
+    "SystemDataOnly-System-com.apple.LaunchServices-1-v2.csstore",
+)
+USER = (
+    "com.apple.LaunchServices-1-v2.csstore",
+    "SystemDataOnly-com.apple.LaunchServices-1-v2.csstore",
+)
+
+
+def function_source(name: str) -> str:
+    text = RUN_PY.read_text()
+    fn = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == name)
+    return ast.get_source_segment(text, fn) or ""
+
+
+class UserStore(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.prefix = base / "r/p"
+        self.lsdb = self.prefix / "shared-resources/var/db/lsd"
+        self.lsdb.mkdir(parents=True)
+        self.kept_dir = base / "kept"
+        self.kept_dir.mkdir()
+
+    def kept(self, names: tuple[str, ...]) -> list[Path]:
+        for name in names:
+            (self.kept_dir / name).write_bytes(b"kept " + name.encode())
+        return sorted(self.kept_dir.iterdir())
+
+    def stage(self, names: tuple[str, ...], user: bool) -> list[tuple[Path, Path]]:
+        return runner.lsd_store_stage(runner.guest_root(self.prefix), self.lsdb, self.kept(names), user=user)
+
+    def test_user_names_of_the_system_names(self) -> None:
+        self.assertEqual([runner.lsd_user_name(n) for n in SYSTEM], list(USER))
+        for name in (*USER, "com.apple.LaunchServicesAppProtectionStore.plist", "extra.csstore"):
+            self.assertIsNone(runner.lsd_user_name(name), name)
+
+    def test_a_device_at_the_user_gets_the_user_names_too(self) -> None:
+        pairs = self.stage(SYSTEM, user=True)
+        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted((*SYSTEM, *USER)))
+        for system, user in zip(SYSTEM, USER):
+            self.assertEqual((self.lsdb / user).read_bytes(), b"kept " + system.encode())
+            self.assertFalse((self.lsdb / user).is_symlink())
+            self.assertEqual(os.stat(self.lsdb / user).st_mode & 0o777, 0o660)
+        self.assertEqual(len(pairs), 4)
+
+    def test_a_device_at_uid_0_gets_only_the_kept_names(self) -> None:
+        self.stage(SYSTEM, user=False)
+        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted(SYSTEM))
+
+    def test_kept_user_names_are_not_replaced(self) -> None:
+        self.stage((*SYSTEM, *USER), user=True)
+        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted((*SYSTEM, *USER)))
+        for name in USER:
+            self.assertEqual((self.lsdb / name).read_bytes(), b"kept " + name.encode())
+
+    def test_a_standby_claim_stages_the_user_names_under_its_claim_prefix(self) -> None:
+        pairs = runner.lsd_store_stage(runner.guest_root(self.prefix), self.lsdb, self.kept(SYSTEM), ".claim-", user=True)
+        self.assertEqual(sorted(b.name for _, b in pairs), sorted((*SYSTEM, *USER)))
+        self.assertTrue(all(a.name == ".claim-" + b.name for a, b in pairs))
+
+    def test_lsd_user_names_are_store_files(self) -> None:
+        for name in (*SYSTEM, *USER):
+            (self.lsdb / name).write_bytes(b"x")
+        (self.lsdb / "com.apple.LaunchServicesAppProtectionStore.plist").write_bytes(b"x")
+        (self.lsdb / "com.apple.LaunchServices-1-v2.csstore~).tmp.csstore").write_bytes(b"x")
+        listed = runner.lsd_guest_store(runner.guest_root(self.prefix), self.lsdb)
+        self.assertEqual([n for n, _, _ in listed], sorted((*SYSTEM, *USER)))
+
+    def test_an_app_store_kept_at_the_user_has_a_key_of_its_own(self) -> None:
+        app = Path(tempfile.mkdtemp(dir=self.kept_dir.parent)) / "a.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(
+            b'<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>a</string></dict></plist>'
+        )
+        (app / "a").write_bytes(b"exe")
+        root = runner.lsd_app_store_key("k1", app, self.kept_dir)
+        self.assertEqual(runner.lsd_app_store_key("k1", app, self.kept_dir, user=False), root)
+        self.assertNotEqual(runner.lsd_app_store_key("k1", app, self.kept_dir, user=True), root)
+
+    def test_system_names_of_the_user_names(self) -> None:
+        self.assertEqual([runner.lsd_system_name(n) for n in USER], list(SYSTEM))
+        for name in (*SYSTEM, "com.apple.LaunchServicesAppProtectionStore.plist", "extra.csstore"):
+            self.assertIsNone(runner.lsd_system_name(name), name)
+
+    def keep(self, names: tuple[str, ...], user: bool) -> tuple[dict[str, Any], Path]:
+        """the seed keeper over an lsd folder holding NAMES, lsd booted and nothing registered"""
+        (self.prefix / "frames").mkdir()
+        (self.prefix / "frames" / runner.LSD_BOOTED).write_bytes(b"")
+        for name in names:
+            (self.lsdb / name).write_bytes(b"seeded " + name.encode())
+        cdir = self.kept_dir.parent / "cache" / "k"
+        record: dict[str, Any] = {"lsd_system_store": {"source": "seed", "key": "k", "cache": str(cdir)}}
+        runner.lsd_system_store_keep(self.prefix, self.lsdb, record, runner.time.monotonic(), 10, runner.threading.Event(), user)
+        return record["lsd_system_store"], cdir
+
+    def test_a_seed_at_the_user_is_kept_under_the_system_names(self) -> None:
+        rec, cdir = self.keep(USER, user=True)
+        self.assertEqual(rec["kept"], "kept")
+        self.assertEqual(sorted(f.name for f in runner.lsd_store_files(cdir)), sorted(SYSTEM))
+        for system, user in zip(SYSTEM, USER):
+            self.assertEqual((cdir / system).read_bytes(), b"seeded " + user.encode())
+        # the next device at the user stages them back under the names its lsd wrote, with the bytes it wrote
+        runner.lsd_store_stage(runner.guest_root(self.prefix), self.lsdb, runner.lsd_store_files(cdir), user=True)
+        for user in USER:
+            self.assertEqual((self.lsdb / user).read_bytes(), b"seeded " + user.encode())
+
+    def test_a_seed_at_uid_0_keeps_only_the_system_names(self) -> None:
+        rec, cdir = self.keep((*SYSTEM, *USER), user=False)
+        self.assertEqual(rec["kept"], "kept")
+        self.assertEqual(sorted(f.name for f in runner.lsd_store_files(cdir)), sorted(SYSTEM))
+        for name in SYSTEM:
+            self.assertEqual((cdir / name).read_bytes(), b"seeded " + name.encode())
+
+    def test_the_seed_keeper_follows_the_device_user(self) -> None:
+        self.assertIn("lsd_system_store_start(record, prefix, env, user=not args.guest_root)", function_source("_generations"))
+
+    def test_every_stage_and_app_key_follows_the_device_user(self) -> None:
+        main = function_source("main")
+        self.assertEqual(main.count("lsd_store_stage(guest_root(prefix), lsdb, "), 2)
+        self.assertEqual(main.count("user=not args.guest_root)"), 3)   # the system and app stages, the app key
+        self.assertIn("'.claim-',\n", function_source("_generations"))
+        for fn in ("_generations", "standby_lsd_kept"):
+            self.assertIn("user=not args.guest_root)", function_source(fn), fn)
+
+
+if __name__ == "__main__":
+    unittest.main()

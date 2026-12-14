@@ -62,8 +62,10 @@ class LaunchTokens(unittest.TestCase):
 def box_setting_fn():
     m = re.search(r"^FRAME_STEP_SETTING = .*\n\n\ndef frame_step_box_setting\(.*\n(?:(?:    .*|)\n)+", LAUNCH, re.M)
     assert m, 'launch.py has no frame_step_box_setting'
+    word = re.search(r"^def box_setting_word\(.*\n(?:(?:    .*|)\n)+", LAUNCH, re.M)
+    assert word, 'launch.py has no box_setting_word'
     ns = {'Path': Path, 'os': os, 'stat': stat}
-    exec(m.group(0), ns)
+    exec(word.group(0) + m.group(0), ns)
     return ns
 
 

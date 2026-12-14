@@ -1,0 +1,608 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 13 Dec 2026 15:49:38 +0000
+Subject: [PATCH] fix(darlingserver): a device's processes run as the
+ simulator's user (D355)
+
+A process with no Darwin parent, a device's first one, starts with uid 501
+and gid 20 in its tokens (audit: auid, euid, egid, ruid, rgid; security:
+uid, gid), as every process of a simulated device runs as the Mac user.
+Its children inherit them, and so does a process whose parent exited
+before it registered. The kernel task keeps the kernel token.
+DARLINGSERVER_GUEST_ROOT=1 keeps the former ids (0) for every process.
+
+Set ids as Darwin does: each task has a saved uid and gid. A task whose
+effective uid is 0 sets any id (setuid/setgid set the real, effective
+and saved ones; seteuid/setegid the effective one). Any other task may
+set its effective id to its real or saved one. Only -1 leaves an id as
+it is. A new ids call (appended to the list) takes a flag for
+seteuid/setegid and reports the real ids too; the client keeps the real and
+effective ids apart. The uidgid call keeps its message for callers built
+before it. The id getters answer an id as unsigned, as uid_t is.
+
+As on Darwin, only a process whose effective uid is 0 may call settid
+or set its groups; others get EPERM, and the guest returns that error
+instead of aborting. settid sets the effective ids, and
+settid(KAUTH_UID_NONE, KAUTH_GID_NONE) sets them back to the real ones.
+A child copies its parent's tokens and saved ids under a lock the id
+setter also holds, so it gets one consistent set.
+---
+ .../include/darlingserver/duct-tape.h         |  4 +-
+ .../darlingserver/duct-tape/task.h            |  7 ++
+ .../darlingserver/duct-tape/src/task.c        | 95 ++++++++++++++++---
+ .../scripts/generate-rpc-wrappers.py          | 13 +++
+ src/external/darlingserver/src/call.cpp       | 37 +++++++-
+ .../xnu_syscall/bsd/impl/unistd/getuid.h      |  4 +
+ .../src/xnu_syscall/bsd/impl/unistd/getegid.c |  6 +-
+ .../src/xnu_syscall/bsd/impl/unistd/geteuid.c |  6 +-
+ .../src/xnu_syscall/bsd/impl/unistd/getgid.c  |  4 +-
+ .../xnu_syscall/bsd/impl/unistd/getgroups.c   |  8 +-
+ .../src/xnu_syscall/bsd/impl/unistd/getuid.c  | 68 ++++++++-----
+ .../src/xnu_syscall/bsd/impl/unistd/setegid.c |  2 +-
+ .../src/xnu_syscall/bsd/impl/unistd/seteuid.c |  2 +-
+ .../src/xnu_syscall/bsd/impl/unistd/settid.c  | 23 ++++-
+ 14 files changed, 232 insertions(+), 47 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 75f9661..7d946aa 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -123,7 +123,9 @@ void dtape_thread_sigexc_exit(dtape_thread_t* thread);
+ void dtape_thread_sigexc_enter2(dtape_thread_t* thread);
+ void dtape_thread_dying(dtape_thread_t* thread);
+ 
+-bool dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid);
++/* Darling D355: as Darwin's setuid/setgid (effective_only false) and seteuid/setegid (true); -1 leaves an id as it is.
++ * Returns false (nothing changes) when the task may not set them. The old_* outputs are the ids before the call. */
++bool dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, bool effective_only, int* old_uid, int* old_gid, int* old_ruid, int* old_rgid);
+ void dtape_task_retain(dtape_task_t* task);
+ void dtape_task_release(dtape_task_t* task);
+ void dtape_task_dying(dtape_task_t* task);
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h
+index e25868b..a3b1c60 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h
+@@ -6,6 +6,7 @@
+ #include <darlingserver/rpc.h>
+ #include <darlingserver/duct-tape/condvar.h>
+ #include <darlingserver/duct-tape/types.h>
++#include <libsimple/lock.h>
+ 
+ typedef struct dtape_task dtape_task_t;
+ 
+@@ -24,6 +25,12 @@ struct dtape_task {
+ 	dtape_mutex_t dyld_info_lock;
+ 	dtape_condvar_t dyld_info_condvar;
+ 	struct proc_ident p_ident;
++	/* Darling D355: the saved uid and gid (Darwin's svuid/svgid); the effective and real ids live in the audit token */
++	uint32_t svuid;
++	uint32_t svgid;
++	/* Darling D355: held (never across a wait) while the ids change and while a child copies them, so a child gets one
++	 * consistent set. A native lock, not the task lock: a child is made on the main thread, which has no microthread. */
++	libsimple_lock_t ids_lock;
+ 	struct task xnu_task;
+ };
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 8ce99b4..a0eb8f2 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -44,6 +44,21 @@ void dtape_task_init(void) {
+ 	}
+ };
+ 
++/* Darling D355: the simulator user's ids (the Mac simulator runs a device as the Mac user; iOS's first user is 501, group
++ * staff 20). */
++#define DTAPE_GUEST_UID 501
++#define DTAPE_GUEST_GID 20
++
++/* Darling D355: DARLINGSERVER_GUEST_ROOT=1 (read once; the runner sets it before the server starts) keeps every guest at uid 0. */
++static bool dtape_guest_root(void) {
++	static int cached = -1;
++	if (cached < 0) {
++		const char* v = getenv("DARLINGSERVER_GUEST_ROOT");
++		cached = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
++	}
++	return cached == 1;
++};
++
+ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void* context, dserver_rpc_architecture_t architecture) {
+ 	if (parent_task == NULL && nsid == 0 && kernel_task) {
+ 		dtape_task_t* task = dtape_task_for_xnu_task(kernel_task);
+@@ -71,6 +86,7 @@ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void*
+ 	task->has_sigexc = false;
+ 	task->dyld_info_addr = 0;
+ 	task->dyld_info_length = 0;
++	libsimple_lock_init(&task->ids_lock);
+ 	task->p_ident.eid = dtape_hooks->task_eternal_id(context);
+ 	dtape_mutex_init(&task->dyld_info_lock);
+ 	dtape_condvar_init(&task->dyld_info_condvar);
+@@ -108,14 +124,38 @@ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void*
+ 	}
+ 
+ 	if (parent_task != NULL) {
++		// Darling D355: the tokens and the saved ids are copied as one set (see ids_lock)
++		libsimple_lock_lock(&parent_task->ids_lock);
+ 		task->xnu_task.sec_token = parent_task->xnu_task.sec_token;
+ 		task->xnu_task.audit_token = parent_task->xnu_task.audit_token;
++		task->svuid = parent_task->svuid;
++		task->svgid = parent_task->svgid;
++		libsimple_lock_unlock(&parent_task->ids_lock);
+ 	} else {
+ 		task->xnu_task.sec_token = KERNEL_SECURITY_TOKEN;
+ 		task->xnu_task.audit_token = KERNEL_AUDIT_TOKEN;
++		/* Darling D355: a process with no parent (a device's first process) runs as the simulator's user, as every process of
++		 * a simulated device does on the Mac: uid 501, gid 20, and its children inherit them. The kernel task keeps the kernel
++		 * token. DARLINGSERVER_GUEST_ROOT=1 keeps the former ids (0) for every process. This branch is also every process whose
++		 * Darling parent is gone when it registers (and that has no port donor): it gets 501, not the ids its parent had. A
++		 * fork's child cannot get here, as the parent's fork waits for the child's check-in. */
++		if (nsid != 0 && !dtape_guest_root()) {
++			task->xnu_task.sec_token.val[0] = DTAPE_GUEST_UID;
++			task->xnu_task.sec_token.val[1] = DTAPE_GUEST_GID;
++			task->xnu_task.audit_token.val[0] = DTAPE_GUEST_UID;   // auid
++			task->xnu_task.audit_token.val[1] = DTAPE_GUEST_UID;   // euid
++			task->xnu_task.audit_token.val[2] = DTAPE_GUEST_GID;   // egid
++			task->xnu_task.audit_token.val[3] = DTAPE_GUEST_UID;   // ruid
++			task->xnu_task.audit_token.val[4] = DTAPE_GUEST_GID;   // rgid
++		}
+ 	}
+ 
+ 	task->xnu_task.audit_token.val[5] = task->saved_pid;
++	// Darling D355: a child keeps its parent's saved ids (copied above); a first process's are its own ids
++	if (!parent_task) {
++		task->svuid = task->xnu_task.audit_token.val[1];
++		task->svgid = task->xnu_task.audit_token.val[2];
++	}
+ 
+ 	if (architecture == dserver_rpc_architecture_x86_64 || architecture == dserver_rpc_architecture_arm64) {
+ 		task_set_64Bit_addr(&task->xnu_task);
+@@ -196,28 +236,57 @@ void dtape_task_destroy(dtape_task_t* task) {
+ 	free(task);
+ };
+ 
+-bool dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid) {
++bool dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, bool effective_only, int* old_uid, int* old_gid, int* old_ruid, int* old_rgid) {
+ 	task_lock(&task->xnu_task);
+-	int uid = task->xnu_task.audit_token.val[1];
+-	int gid = task->xnu_task.audit_token.val[2];
++	uint32_t euid = task->xnu_task.audit_token.val[1];
++	uint32_t egid = task->xnu_task.audit_token.val[2];
++	uint32_t ruid = task->xnu_task.audit_token.val[3];
++	uint32_t rgid = task->xnu_task.audit_token.val[4];
+ 	if (old_uid) {
+-		*old_uid = uid;
++		*old_uid = euid;
+ 	}
+ 	if (old_gid) {
+-		*old_gid = gid;
+-	}
+-	/* Darling D354: as setuid(2) and setgid(2): only a task whose effective uid is 0 changes its ids; any other may only set
+-	 * the ones it has. Refused, nothing changes. */
+-	if (uid != 0 && ((new_uid >= 0 && new_uid != uid) || (new_gid >= 0 && new_gid != gid))) {
++		*old_gid = egid;
++	}
++	if (old_ruid) {
++		*old_ruid = ruid;
++	}
++	if (old_rgid) {
++		*old_rgid = rgid;
++	}
++	/* Darling D354/D355: as Darwin (bsd/kern/kern_prot.c): a task whose effective uid is 0 sets any id: setuid/setgid set the
++	 * real, effective and saved ones, seteuid/setegid the effective one. Any other task may set its effective id to its real
++	 * or saved one, and nothing else. Only -1 means "leave it"; both are checked before either changes. */
++	bool root = euid == 0;
++	bool setUid = new_uid != -1;
++	bool setGid = new_gid != -1;
++	if (!root && ((setUid && (uint32_t)new_uid != ruid && (uint32_t)new_uid != task->svuid) ||
++	              (setGid && (uint32_t)new_gid != rgid && (uint32_t)new_gid != task->svgid))) {
+ 		task_unlock(&task->xnu_task);
+ 		return false;
+ 	}
+-	if (new_uid >= 0) {
+-		task->xnu_task.audit_token.val[1] = new_uid;
++	libsimple_lock_lock(&task->ids_lock);
++	if (setUid) {
++		euid = new_uid;
++		if (root && !effective_only) {
++			ruid = new_uid;
++			task->svuid = new_uid;
++		}
+ 	}
+-	if (new_gid >= 0) {
+-		task->xnu_task.audit_token.val[2] = new_gid;
++	if (setGid) {
++		egid = new_gid;
++		if (root && !effective_only) {
++			rgid = new_gid;
++			task->svgid = new_gid;
++		}
+ 	}
++	task->xnu_task.audit_token.val[1] = euid;
++	task->xnu_task.audit_token.val[2] = egid;
++	task->xnu_task.audit_token.val[3] = ruid;
++	task->xnu_task.audit_token.val[4] = rgid;
++	task->xnu_task.sec_token.val[0] = euid;
++	task->xnu_task.sec_token.val[1] = egid;
++	libsimple_lock_unlock(&task->ids_lock);
+ 	task_unlock(&task->xnu_task);
+ 	return true;
+ };
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index 4352a73..ce73801 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -804,6 +804,19 @@ calls = [
+ 		('nice', 'int64_t'),
+ 		('starttime', 'uint64_t'),
+ 	]),
++	# Append-only (Darling D355): uidgid with Darwin's rules and the real ids. flags bit 0 = seteuid/setegid (the effective
++	# ids only); uid/gid are the effective ids after the call, ruid/rgid the real ones. -1 leaves an id as it is. uidgid
++	# stays as it was for callers built before this call.
++	('ids', [
++		('new_uid', 'int32_t'),
++		('new_gid', 'int32_t'),
++		('flags', 'uint32_t'),
++	], [
++		('uid', 'int32_t'),
++		('gid', 'int32_t'),
++		('ruid', 'int32_t'),
++		('rgid', 'int32_t'),
++	]),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index c7e0fcd..37d1215 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -895,7 +895,8 @@ void DarlingServer::Call::Uidgid::processCall() {
+ 		if (auto process = thread->process()) {
+ 			// HACK
+ 			// we shouldn't need to access _dtapeTask; Process should provide a method for this (but it doesn't yet because i'm not sure how to make that API feel at-home in C++)
+-			if (!dtape_task_uidgid(process->_dtapeTask, _body.new_uid, _body.new_gid, &uid, &gid)) {
++			// Darling D355: the setuid/setgid rules of the ids call; the reply is the effective ids
++			if (!dtape_task_uidgid(process->_dtapeTask, _body.new_uid, _body.new_gid, false, &uid, &gid, NULL, NULL)) {
+ 				code = -EPERM;   // Darling D354
+ 			}
+ 		} else {
+@@ -1527,8 +1528,17 @@ void DarlingServer::Call::Groups::processCall() {
+ 
+ 			// Darling D354: at most 16 groups, as Darwin's setgroups(2) (NGROUPS_MAX); none was set while measured
+ 			static constexpr uint64_t groupsLimit = 16;
++			// Darling D355: as Darwin's setgroups(2), only a process whose effective uid is 0 sets its groups (asking only for
++			// the current ones needs nothing)
++			int euid = -1;
++			bool setting = _body.new_groups != 0 && _body.new_group_count > 0;
++			if (setting) {
++				dtape_task_uidgid(process->_dtapeTask, -1, -1, false, &euid, NULL, NULL, NULL);
++			}
+ 			if (_body.new_groups != 0 && _body.new_group_count > groupsLimit) {
+ 				code = -EINVAL;
++			} else if (setting && euid != 0) {
++				code = -EPERM;
+ 			} else if (_body.new_groups != 0 && _body.new_group_count > 0) {
+ 				std::vector<uint32_t> newGroups;
+ 				newGroups.resize(_body.new_group_count);
+@@ -1856,3 +1866,28 @@ extern "C" int dserver_lab3_shared_identity(int pid, uint64_t addr, uint64_t* ob
+ 	fclose(f);
+ 	return rc;
+ }
++
++void DarlingServer::Call::Ids::processCall() {
++	int code = 0;
++	int uid = -1;
++	int gid = -1;
++	int ruid = -1;
++	int rgid = -1;
++
++	if (auto thread = _thread.lock()) {
++		if (auto process = thread->process()) {
++			// HACK
++			// we shouldn't need to access _dtapeTask; Process should provide a method for this (but it doesn't yet because i'm not sure how to make that API feel at-home in C++)
++			// Darling D355: flags bit 0 = seteuid/setegid (the effective ids only)
++			if (!dtape_task_uidgid(process->_dtapeTask, _body.new_uid, _body.new_gid, (_body.flags & 1) != 0, &uid, &gid, &ruid, &rgid)) {
++				code = -EPERM;   // Darling D354
++			}
++		} else {
++			code = -ESRCH;
++		}
++	} else {
++		code = -ESRCH;
++	}
++
++	_sendReply(code, uid, gid, ruid, rgid);
++};
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/getuid.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/getuid.h
+index ececaa0..3d9c788 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/getuid.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/getuid.h
+@@ -5,7 +5,11 @@
+ 
+ long sys_getuid(void);
+ 
++// the real ids (getuid/getgid); Darling D355: __geteuidgid gives the effective ones (geteuid/getegid)
+ void __getuidgid(int32_t* uid, int32_t* gid);
++void __geteuidgid(int32_t* euid, int32_t* egid);
++// setuid/setgid (Darling D355: __seteuidgid is seteuid/setegid: the effective ids only); -1 leaves an id as it is
+ long __setuidgid(int32_t uid, int32_t gid);
++long __seteuidgid(int32_t euid, int32_t egid);
+ 
+ #endif // LINUX_GETUID_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getegid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getegid.c
+index 9b2ec0b..4696e01 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getegid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getegid.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getegid.h>
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/common/simple.h>
+@@ -11,6 +12,7 @@
+ long sys_getegid(void)
+ {
+ 	int32_t gid;
+-	__getuidgid(NULL, &gid);
+-	return gid;
++	__geteuidgid(NULL, &gid);
++	// Darling D355: an id is unsigned (uid_t); a negative long here would read as an error (uid -2, nobody, as -ENOENT)
++	return (uint32_t)gid;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/geteuid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/geteuid.c
+index 4a0ed3e..a50a406 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/geteuid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/geteuid.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/common/simple.h>
+@@ -11,6 +12,7 @@
+ long sys_geteuid(void)
+ {
+ 	int32_t uid;
+-	__getuidgid(&uid, NULL);
+-	return uid;
++	__geteuidgid(&uid, NULL);
++	// Darling D355: an id is unsigned (uid_t); a negative long here would read as an error (uid -2, nobody, as -ENOENT)
++	return (uint32_t)uid;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgid.c
+index ac3f1db..b6cbb65 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgid.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/common/simple.h>
+@@ -12,6 +13,7 @@ long sys_getgid(void)
+ {
+ 	int32_t gid;
+ 	__getuidgid(NULL, &gid);
+-	return gid;
++	// Darling D355: an id is unsigned (uid_t); a negative long here would read as an error (uid -2, nobody, as -ENOENT)
++	return (uint32_t)gid;
+ }
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgroups.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgroups.c
+index c84fb92..d8a6ec4 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgroups.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getgroups.c
+@@ -75,8 +75,12 @@ long __setgroups(unsigned int size, const unsigned int* gidset) {
+ 	}
+ 
+ 	libsimple_rwlock_lock_write(&groups_rwlock);
+-	if (dserver_rpc_groups(gidset, size, NULL, 0, NULL) < 0) {
+-		__simple_abort();
++	// Darling D355: the server refuses a caller whose effective uid is not 0 (EPERM), as Darwin's setgroups(2); that is
++	// the call's answer, and the groups stay as they were
++	long ret = dserver_rpc_groups(gidset, size, NULL, 0, NULL);
++	if (ret < 0) {
++		libsimple_rwlock_unlock_write(&groups_rwlock);
++		return ret;
+ 	}
+ 	memset(groups, 0xff, sizeof(groups)); // effectively fills the array with `-1`
+ 	memcpy(groups, gidset, size * sizeof(gid_t));
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getuid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getuid.c
+index c8e3bd7..17d23ed 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getuid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getuid.c
+@@ -1,6 +1,8 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
+ 
+ #include <stddef.h>
++#include <stdint.h>
++#include <stdbool.h>
+ #include <libsimple/lock.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -14,23 +16,26 @@
+ // we can just cache the UID and GID and only inform the server when we want to change them.
+ 
+ static libsimple_rwlock_t uidgid_rwlock = LIBSIMPLE_RWLOCK_INITIALIZER;
++// Darling D355: the real and effective ids, as the server last reported them; valid once `stored` is set
++static bool stored = false;
+ static int32_t stored_uid = -1;
+ static int32_t stored_gid = -1;
++static int32_t stored_euid = -1;
++static int32_t stored_egid = -1;
+ 
+-void __getuidgid(int32_t* uid, int32_t* gid) {
+-	int32_t tmp_uid = -1;
+-	int32_t tmp_gid = -1;
++static void __load_ids(int32_t* uid, int32_t* gid, int32_t* euid, int32_t* egid) {
++	bool have;
+ 
+ 	libsimple_rwlock_lock_read(&uidgid_rwlock);
+-	tmp_uid = stored_uid;
+-	tmp_gid = stored_gid;
++	have = stored;
++	int32_t u = stored_uid, g = stored_gid, eu = stored_euid, eg = stored_egid;
+ 	libsimple_rwlock_unlock_read(&uidgid_rwlock);
+ 
+ 	// if they're uninitialized, initialize them
+-	if (tmp_uid == -1 && tmp_gid == -1) {
++	if (!have) {
+ 		libsimple_rwlock_lock_write(&uidgid_rwlock);
+ 		// check again if they're still uninitialized
+-		if (stored_uid == -1 && stored_gid == -1) {
++		if (!stored) {
+ 			// fetch them from the server
+ 
+ 			// NOTE: there's no possibility of deadlock here. the server needs the task lock to read/write
+@@ -38,36 +43,46 @@ void __getuidgid(int32_t* uid, int32_t* gid) {
+ 			//       remain locked after returning from a syscall). since the server doesn't even know about
+ 			//       the `uidgid_rwlock` here, there's no chance of someone holding the task lock in the
+ 			//       server while wanting the `uidgid_lock`.
+-			if (dserver_rpc_uidgid(-1, -1, &stored_uid, &stored_gid) < 0) {
++			if (dserver_rpc_ids(-1, -1, 0, &stored_euid, &stored_egid, &stored_uid, &stored_gid) < 0) {
+ 				__simple_abort();
+ 			}
++			stored = true;
+ 		}
+-		tmp_uid = stored_uid;
+-		tmp_gid = stored_gid;
++		u = stored_uid; g = stored_gid; eu = stored_euid; eg = stored_egid;
+ 		libsimple_rwlock_unlock_write(&uidgid_rwlock);
+ 	}
+ 
+ 	if (uid) {
+-		*uid = tmp_uid;
++		*uid = u;
+ 	}
+ 	if (gid) {
+-		*gid = tmp_gid;
++		*gid = g;
++	}
++	if (euid) {
++		*euid = eu;
++	}
++	if (egid) {
++		*egid = eg;
+ 	}
+ };
+ 
+-long __setuidgid(int32_t uid, int32_t gid) {
++void __getuidgid(int32_t* uid, int32_t* gid) {
++	__load_ids(uid, gid, NULL, NULL);
++};
++
++void __geteuidgid(int32_t* euid, int32_t* egid) {
++	__load_ids(NULL, NULL, euid, egid);
++};
++
++static long __setids(int32_t uid, int32_t gid, uint32_t flags) {
+ 	int ret = 0;
+ 
+ 	libsimple_rwlock_lock_write(&uidgid_rwlock);
+-	// see note about impossibility of deadlocks in __getuidgid
+-	ret = dserver_rpc_uidgid(uid, gid, NULL, NULL);
++	// see note about impossibility of deadlocks in __load_ids
++	ret = dserver_rpc_ids(uid, gid, flags, NULL, NULL, NULL, NULL);
+ 	if (ret == 0) {
+-		if (uid >= 0) {
+-			stored_uid = uid;
+-		}
+-		if (gid >= 0) {
+-			stored_gid = gid;
+-		}
++		// the server decides which ids changed (setuid by root sets all of them); read them back on the next get
++		stored = false;
+ 	} else {
+ 		ret = errno_linux_to_bsd(ret);
+ 	}
+@@ -76,9 +91,18 @@ long __setuidgid(int32_t uid, int32_t gid) {
+ 	return ret;
+ };
+ 
++long __setuidgid(int32_t uid, int32_t gid) {
++	return __setids(uid, gid, 0);
++};
++
++long __seteuidgid(int32_t euid, int32_t egid) {
++	return __setids(euid, egid, 1);
++};
++
+ long sys_getuid(void)
+ {
+ 	int32_t uid;
+ 	__getuidgid(&uid, NULL);
+-	return uid;
++	// Darling D355: an id is unsigned (uid_t); a negative long here would read as an error (uid -2, nobody, as -ENOENT)
++	return (uint32_t)uid;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/setegid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/setegid.c
+index 2a40d91..4c551cd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/setegid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/setegid.c
+@@ -10,5 +10,5 @@
+ 
+ long sys_setegid(int egid)
+ {
+-	return __setuidgid(-1, egid);
++	return __seteuidgid(-1, egid);
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/seteuid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/seteuid.c
+index d0785bb..6d49186 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/seteuid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/seteuid.c
+@@ -10,5 +10,5 @@
+ 
+ long sys_seteuid(int euid)
+ {
+-	return __setuidgid(euid, -1);
++	return __seteuidgid(euid, -1);
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/settid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/settid.c
+index 1669ae2..365c9e5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/settid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/settid.c
+@@ -1,14 +1,35 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/settid.h>
+ 
+ #include <stddef.h>
++#include <stdint.h>
++#include <sys/types.h>
++#include <sys/kauth.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* Darling D355: as Darwin's settid(2) (bsd/kern/kern_prot.c), only a root process assumes an identity, and KAUTH_UID_NONE
++ * reverts to it. Darwin keeps the assumed identity per thread; here it is the process's effective ids (its real and saved
++ * ids stay), so settid(KAUTH_UID_NONE, KAUTH_GID_NONE) sets the effective ids back to the real ones, which is allowed to a
++ * process whose real uid is 0. */
+ long sys_settid(int uid, int gid)
+ {
+-	return __setuidgid(uid, gid);
++	int32_t ruid, rgid, euid;
++
++	__getuidgid(&ruid, &rgid);
++	if ((uint32_t)uid == KAUTH_UID_NONE) {
++		if (ruid != 0) {
++			return errno_linux_to_bsd(-LINUX_EPERM);
++		}
++		return __seteuidgid(ruid, rgid);
++	}
++	__geteuidgid(&euid, NULL);
++	if (euid != 0) {
++		return errno_linux_to_bsd(-LINUX_EPERM);
++	}
++	return __seteuidgid(uid, (uint32_t)gid == KAUTH_GID_NONE ? -1 : gid);
+ }
+-- 
+2.43.0
+

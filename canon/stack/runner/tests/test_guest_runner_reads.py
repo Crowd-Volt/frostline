@@ -304,9 +304,9 @@ class StoreKeep(GuestTree):
     def test_more_store_names_than_the_count_cap_keep_nothing(self) -> None:
         self.write_store()
         self.plant_names(
-            [f"System-com.apple.LaunchServices-{v}-v2.csstore" for v in (2, 3, 4)]
+            [f"System-com.apple.LaunchServices-{v}-v2.csstore" for v in (2, 3, 4, 5, 6)]
         )
-        self.assertGreater(len(STORES) + 3, runner.LSD_STORE_COUNT)
+        self.assertGreater(len(STORES) + 5, runner.LSD_STORE_COUNT)
         done, cdir = self.keep_system()
         self.assertTrue(done)
         self.assert_not_kept(cdir)
@@ -329,7 +329,7 @@ class StoreKeep(GuestTree):
 
     def test_the_total_cap_is_two_files_at_the_one_file_cap(self) -> None:
         self.assertEqual(runner.LSD_STORE_TOTAL_CAP, 2 * runner.LSD_STORE_CAP)
-        self.assertEqual(runner.LSD_STORE_COUNT, 4)
+        self.assertEqual(runner.LSD_STORE_COUNT, 6)
 
     def test_the_cache_read_side_lists_only_lsds_names(self) -> None:
         cdir = self.cache / "k"

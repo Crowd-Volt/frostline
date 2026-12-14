@@ -93,6 +93,7 @@ class ClaimBeforePrestart(unittest.TestCase):
                 seconds=100,
                 textinputui_input=None,
                 lsd_register_app=False,
+                guest_root=False,
             ),
             generation=1,
             start=runner.time.monotonic(),

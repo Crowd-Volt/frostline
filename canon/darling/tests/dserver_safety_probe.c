@@ -30,6 +30,10 @@
  *                    copy of it here, clears O_NONBLOCK through that copy (the server set it on the open file both share), then
  *                    checks out again while the write end stays open. The server settles the first listener on the second
  *                    checkout; it must answer that checkout, and a fresh check-in within 1 s.
+ *   first_ids        a process with no Darling parent (D355): this probe checks in with none, so the server takes its
+ *                    parentless branch; the ids call must report uid 501 and gid 20, effective and real, and refuse a seteuid
+ *                    to 0 with -EPERM. first_ids_root is the same against a server started with DARLINGSERVER_GUEST_ROOT=1:
+ *                    every id 0.
  * Usage: dserver_safety_probe SCENARIO PREFIX */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -475,6 +479,35 @@ int main(int argc, char** argv)
         if (co1 != 0 || !cleared) { printf("VERDICT exec_shared_flags INCONCLUSIVE (first checkout %s, O_NONBLOCK cleared %d)\n", word(co1), cleared); return 0; }
         if (co2 != 0 || a != 0 || alive_ms >= 1000) { printf("VERDICT exec_shared_flags FAIL (the server waits on a replaced exec listener)\n"); return 1; }
         printf("VERDICT exec_shared_flags PASS\n");
+        return 0;
+    }
+    if (strcmp(scenario, "first_ids") == 0 || strcmp(scenario, "first_ids_root") == 0) {
+        bool want_root = strcmp(scenario, "first_ids_root") == 0;
+        int want_uid = want_root ? 0 : 501, want_gid = want_root ? 0 : 20;
+        dserver_rpc_call_ids_t c;
+        dserver_rpc_reply_ids_t r;
+        memset(&c, 0, sizeof c);
+        memset(&r, 0, sizeof r);
+        hdr(&c.header, dserver_callnum_ids);
+        c.body.new_uid = -1;
+        c.body.new_gid = -1;
+        c.body.flags = 0;
+        int got = call(s, &c, sizeof c, &r, sizeof r);
+        printf("ROW ids=%s uid=%d gid=%d ruid=%d rgid=%d\n", word(got), r.body.uid, r.body.gid, r.body.ruid, r.body.rgid);
+        if (got != 0) { printf("VERDICT %s FAIL (the ids call was not answered)\n", scenario); return 1; }
+        if (r.body.uid != want_uid || r.body.gid != want_gid || r.body.ruid != want_uid || r.body.rgid != want_gid) {
+            printf("VERDICT %s FAIL (a process with no parent does not have uid %d gid %d)\n", scenario, want_uid, want_gid);
+            return 1;
+        }
+        if (!want_root) {
+            hdr(&c.header, dserver_callnum_ids);
+            c.body.new_uid = 0;
+            c.body.flags = 1;
+            int up = call(s, &c, sizeof c, &r, sizeof r);
+            printf("ROW seteuid0=%s\n", word(up));
+            if (up != -EPERM) { printf("VERDICT first_ids FAIL (uid 501 set its effective uid to 0)\n"); return 1; }
+        }
+        printf("VERDICT %s PASS\n", scenario);
         return 0;
     }
     fprintf(stderr, "unknown scenario %s\n", scenario);

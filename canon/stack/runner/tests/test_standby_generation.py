@@ -167,7 +167,7 @@ class Fallback(unittest.TestCase):
             state = dict(
                 args=SimpleNamespace(standby_claim=True, relaunch_requests=True, relaunch_keep_server=True,
                                      device_host=True, seconds=100, textinputui_input=None,
-                                     lsd_register_app=False),
+                                     lsd_register_app=False, guest_root=False),
                 generation=1, start=runner.time.monotonic(), prefix=root, run=root, control=control, app=root,
                 app_copy=root, receipt={'executable': 'Profile', 'bundle_id': 'profile'}, users=users,
                 standby_seed=seed, argv=['Profile'], env={}, integrity={'revoked': None}, bootstrap=None,
@@ -374,7 +374,7 @@ with open(sys.argv[1], 'rb'):
     def test_kept_store_only_where_plain_up_would_skip_registration(self):
         import types
         root = self.users.parent / 'stores'
-        args = types.SimpleNamespace(lsd_system_store=str(root), lsd_register_app=True, daemon_logs=None)
+        args = types.SimpleNamespace(lsd_system_store=str(root), lsd_register_app=True, daemon_logs=None, guest_root=True)
         record = {'lsd_system_store': {'source': 'cache', 'key': 'k1'}, 'lsd_register_app': {'bundles': ['/Volumes/SystemRoot/a.app']}}
         app = self.users.parent / 'A.app'
         app.mkdir()
@@ -390,6 +390,8 @@ with open(sys.argv[1], 'rb'):
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [adir / 'System-x-v2.csstore'])
         for change in ({'daemon_logs': 'lsregister'}, {'lsd_register_app': False}):
             self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), **change)), record, app, source), [], change)
+        # D355: a standby at uid 501 reads the app's store kept at 501, under its own key
+        self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), guest_root=False)), record, app, source), [])
         seeded = dict(record, lsd_system_store={'source': 'seed', 'key': 'k1'})
         self.assertEqual(runner.standby_lsd_kept(args, seeded, app, source), [], 'a launch that seeds the system store registers')
         two = dict(record, lsd_register_app={'bundles': ['a', 'b']})

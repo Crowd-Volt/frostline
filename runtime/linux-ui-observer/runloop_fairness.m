@@ -284,7 +284,3 @@ __attribute__((constructor)) static void frl_install(void) {
     if (!ok) { fprintf(stderr, "frostline-runloop-fairness not installed: %s (kr=%d, threads=%d, tries=%d)\n", fail, fkr, threads, tries); return; }
     fprintf(stderr, "frostline-runloop-fairness installed (main run loop, %.1f ms, other threads suspended=%d, tries=%d, after-waiting=%d)\n", ms, threads - 1, tries, frl_pair);
 }
-
-// lab 2 t136 (5b): Accessibility settings persist across launches. Compiled here because this object is always linked into
-// both LinuxUIObserver.dylib and FrostlineHostedTree.dylib (no new build step, so every kit's recorded links still match).
-#include "ax_prefs_uid.m"

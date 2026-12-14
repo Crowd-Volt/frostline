@@ -381,7 +381,7 @@ class Diagnostics(unittest.TestCase):
 
 # Runner tokens a recipe keeps: real settings and feature switches (reviewed 12-07, #2265). Not diagnostics.
 RECIPE_SETTINGS = frozenset(
-    """alertallow appgroup assistant axlazy axrt demand device dhcache dszc extkit framestep hostedtree indiummetal
+    """alertallow appgroup assistant axlazy axrt demand device dhcache dszc extkit framestep guestroot hostedtree indiummetal
     keepserver ksm lean location lsd noappgroup noaxlazy noaxserver nodevice nodhcache nodyldcache noframestep
     nohostedtree noindiummetal nokbhost noksm nol3v25 nol3v27 nolc noliveact nonetstate nopace noprewarmui nopwkbd
     nopwloc nopwnet norbstub norelaunch nortbase nosecd noshadercache nosysd notccd notccprompt notestmanagerd

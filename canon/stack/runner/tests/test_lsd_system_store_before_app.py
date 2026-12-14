@@ -239,8 +239,9 @@ class Keeper(Seed):
                     cdir: Path,
                     meta: dict[str, str],
                     name: str = name,
+                    rename: Any = None,
                 ) -> None:
-                    save(anchor, lsdb, names, cdir, meta)
+                    save(anchor, lsdb, names, cdir, meta, rename=rename)
                     self.stamp(name, b"failed=0\n")
                     self.write_store(b" + a bundle's registration")
 
@@ -268,9 +269,9 @@ class Keeper(Seed):
         save = runner.lsd_store_save
 
         def slow_save(
-            anchor: Path, lsdb: Path, names: list[str], cdir: Path, meta: dict[str, str]
+            anchor: Path, lsdb: Path, names: list[str], cdir: Path, meta: dict[str, str], rename: Any = None
         ) -> None:
-            save(anchor, lsdb, names, cdir, meta)
+            save(anchor, lsdb, names, cdir, meta, rename=rename)
             self.clock.t += 2 * runner.LSD_KEEP_MARGIN_S
 
         killed = mock.patch.object(runner.shutil, "rmtree", lambda *a, **k: None)

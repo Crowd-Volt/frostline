@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'extkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'nosecd', 'cpu45', 'cpuall', 'frameprobe',
-                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'nopark',
+                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'nopark', 'guestroot',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'swkbd', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs',
                       'nol3v27', 'notccd',
                       'pace30', 'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
@@ -1056,6 +1056,8 @@ def main():
     # jobs.
     flags += [] if 'norelaunch' in tokens else ['--relaunch-requests']
     flags += ['--no-park'] if 'nopark' in tokens else []   # the runner stays Python; relaunch requests stay on
+    # D355: guest uid 501/20 as on the Mac; guestroot (or root in /etc/frostline/guest-ids) keeps uid 0: no privilege separation between guests
+    flags += ['--guest-root'] if 'guestroot' in tokens or guest_ids_box_setting() == 'root' else []
     # canon4.7 H09/P73: variant keepserver = one darlingserver across relaunch generations
     flags += ['--relaunch-keep-server'] if ('keepserver' in tokens or 'device' in tokens) and 'norelaunch' not in tokens else []
     # lab 2 C55: variant device = the device host keeps the device jobs (lsd, container managers, pkd, ...) across generations
@@ -2114,27 +2116,40 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
 
 
+def box_setting_word(path, owner_uid=0):
+    """the word in the box setting PATH, or '' when PATH is not a regular file of root's that nobody else can write (OSError,
+    FileNotFoundError when there is none): a file that cannot be read or trusted never overrides what its admin may have meant"""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        trusted = stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022 and (info.st_uid == owner_uid or (owner_uid == 0 and FC.store_trust().shared(path)))
+        return os.read(fd, 64).strip().decode(errors='replace') if trusted else ''
+    finally:
+        os.close(fd)
+
+
 FRAME_STEP_SETTING = Path('/etc/frostline/frame-step')   # the box's setting: auto | off (absent = auto)
 
 
 def frame_step_box_setting(path=None, owner_uid=0):
-    """'auto' when there is no FRAME_STEP_SETTING (the default), or it is a regular file of root's that nobody else can write and
-    says auto. Anything else there is 'off': a file that cannot be read or trusted never overrides what its admin may have meant."""
+    """'auto' when there is no FRAME_STEP_SETTING (the default), or it is trusted and says auto; anything else is 'off'"""
     try:
-        fd = os.open(path or FRAME_STEP_SETTING, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        return 'auto' if box_setting_word(path or FRAME_STEP_SETTING, owner_uid) == 'auto' else 'off'
     except FileNotFoundError:
         return 'auto'
     except OSError:
         return 'off'
+
+
+GUEST_IDS_SETTING = Path('/etc/frostline/guest-ids')   # the box's setting: user | root (absent = user)
+
+
+def guest_ids_box_setting(path=None, owner_uid=0):
+    """'root' only when GUEST_IDS_SETTING is trusted and says root (the admin's way back to guest uid 0); else 'user'"""
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or not (info.st_uid == owner_uid or (owner_uid == 0 and FC.store_trust().shared(path or FRAME_STEP_SETTING))) or info.st_mode & 0o022:
-            return 'off'
-        return 'auto' if os.read(fd, 64).strip() == b'auto' else 'off'
+        return 'root' if box_setting_word(path or GUEST_IDS_SETTING, owner_uid) == 'root' else 'user'
     except OSError:
-        return 'off'
-    finally:
-        os.close(fd)
+        return 'user'
 
 
 KSM_ROOT = Path('/sys/kernel/mm/ksm')

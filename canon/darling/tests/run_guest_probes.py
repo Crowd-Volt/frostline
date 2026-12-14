@@ -2,6 +2,7 @@
 """Run the Darling regression Mach-O fixtures with the just-built native core."""
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -34,6 +35,8 @@ PROBES = (
     "rpc_slot_reuse",
     "mach_msg_short_receive",
     "server_call_bounds",
+    "guest_user_ids",
+    "guest_user_ids_root",
     "mach_object_kinds",
     "kqchan_thread_owner",
     "kqchan_client_death",
@@ -42,6 +45,8 @@ PROBES = (
     "vchroot_frames_miss",
     "workqueue_coop_width",
 )
+# a probe run again from another probe's source, with darlingserver and the guest given these environment variables
+VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120}
 ROW_LIMIT = 40
@@ -78,16 +83,34 @@ def print_threads(name, who, pid):
         print(f"Darling guest probe {name}: {who} thread {task.name} {' | '.join(parts)}", flush=True)
 
 
+@contextlib.contextmanager
+def started_server(hello, work, build, prefix, environment):
+    """hello.Server, started with these variables added to the environment it inherits (and only it)"""
+    with contextlib.ExitStack() as stack:
+        saved = {key: os.environ.get(key) for key in environment}
+        os.environ.update(environment)
+        try:
+            server = stack.enter_context(hello.Server(str(work), build, prefix))
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        yield server
+
+
 def run_probe(hello, build, runtime, work, name, extra_environment):
     print(f"Darling guest probe {name}: running", flush=True)
     work.mkdir()
+    source, server_environment, guest_environment = VARIANTS.get(name, (name, {}, {}))
     obj = work / f"{name}.o"
     executable = work / name
     sdk = hello.lane_path("sdk")
     lane = hello.LOCK["compiler"]
     subprocess.run([
         hello.lane_path("clang"), "-target", lane["target"], "-isysroot", sdk,
-        "-Wno-deprecated-declarations", "-O2", "-c", str(HERE / f"{name}.c"), "-o", str(obj),
+        "-Wno-deprecated-declarations", "-O2", "-c", str(HERE / f"{source}.c"), "-o", str(obj),
     ], check=True)
     subprocess.run([
         hello.lane_path("ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
@@ -95,12 +118,12 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
         "-undefined", "error", "-twolevel_namespace", str(obj), "-o", str(executable), "-lSystem",
     ], check=True)
     prefix, _ = hello.make_prefix(str(work), build, str(executable))
-    with hello.Server(str(work), build, prefix) as server:
+    with started_server(hello, work, build, prefix, server_environment) as server:
         pid = server.proc.pid
         pidfd = os.pidfd_open(pid)  # D314: mldr names the server by its pidfs inode
         inode = os.fstat(pidfd).st_ino
         os.close(pidfd)
-        environment = hello.base_env(prefix, runtime, extra_environment | {
+        environment = hello.base_env(prefix, runtime, extra_environment | guest_environment | {
             "__mldr_ptracer": f"{pid}:{inode}",
             **hello.emulation_env(hello.EMULATION),
             # As the kit does: 26.x dyld_sim refuses the default 20.6.0 host. D277 answers 27.x itself.
