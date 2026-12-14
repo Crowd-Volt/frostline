@@ -693,6 +693,20 @@ class Gate(unittest.TestCase):
             with mock.patch.object(self.G, 'ROOT', root):
                 self.assertEqual(self.G.ruling_packages(), ['./a', './c/d'])
 
+    def test_a_release_builds_the_pins_with_an_empty_second_cache_and_every_other_check_with_a_kept_one(self):
+        cache = Path('/c/frostline-go-gate')
+        for release, kept in (('', True), ('1', True), ('alpha-4.38.38', False)):
+            with self.subTest(release=release):
+                env = self.G.pins_env({'FROSTLINE_KIT_RELEASE': release, 'FROSTLINE_GO_PINS_CACHE': '/elsewhere', 'X': 'y'}, cache)
+                self.assertEqual(env.get('FROSTLINE_GO_PINS_CACHE'), str(cache / 'pins-gocache') if kept else None)
+                self.assertEqual(env['X'], 'y')
+        seen = []
+        real = self.G.pins_env
+        with mock.patch.object(self.G, 'pins_env', side_effect=lambda env, cache: seen.append(cache) or real(env, cache)):
+            ran = self.gate({'FROSTLINE_GO_PINS': '1'}, 'tests')
+        self.assertTrue(any('go-pins.sh' in r for r in ran))
+        self.assertEqual(seen, [self.tmp / 'frostline-go-gate'])
+
     def test_only_an_explicit_0_leaves_the_pins_out(self):
         for value, runs in (('0', False), ('1', True), ('', True)):
             ran = self.gate({'FROSTLINE_GO_PINS': value}, 'tests')

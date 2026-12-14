@@ -77,8 +77,10 @@ class GoReproducibility(unittest.TestCase):
         self.pins = self.root / 'pins'
         write_go_builders(self.canon)
 
-    def go_pins(self) -> subprocess.CompletedProcess[str]:
+    def go_pins(self, **extra: str) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ, TMPDIR=str(self.root), GOCACHE=str(self.root / 'ambient-cache'))
+        env.pop('FROSTLINE_GO_PINS_CACHE', None)   # the caller's is not the test's
+        env.update(extra)
         return subprocess.run(['bash', str(KIT_TOOLS / 'go-pins.sh'), str(self.pins), str(self.canon)],
                               capture_output=True, text=True, env=env, timeout=30)
 
@@ -119,6 +121,37 @@ class GoReproducibility(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn(' builds differ', done.stdout)
                 self.assertEqual(list(self.pins.iterdir()), [])
+
+    def caches_seen(self, **extra: str) -> tuple[subprocess.CompletedProcess[str], set]:
+        seen = self.root / 'caches-seen'
+        write_go_builders(self.canon, f'printf "%s\\n" "$GOCACHE" >> {seen}; printf "mock worker" > "$out"')
+        done = self.go_pins(**extra)
+        return done, set(seen.read_text().split()) if seen.exists() else set()
+
+    def test_the_second_build_uses_an_empty_cache_of_its_own_by_default(self) -> None:
+        done, seen = self.caches_seen()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(seen), 2, seen)
+        self.assertIn(str(self.root / 'ambient-cache'), seen)
+        second = (seen - {str(self.root / 'ambient-cache')}).pop()
+        self.assertTrue(second.startswith(str(self.root / 'fl-go-pins.')), second)   # in the run's scratch, removed with it
+        self.assertFalse(Path(second).exists())
+
+    def test_a_kept_second_cache_is_used_for_the_second_build(self) -> None:
+        kept = self.root / 'kept'
+        done, seen = self.caches_seen(FROSTLINE_GO_PINS_CACHE=str(kept))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(seen, {str(self.root / 'ambient-cache'), str(kept)})
+        self.assertTrue(kept.is_dir())
+
+    def test_the_first_builds_cache_is_refused_as_the_second(self) -> None:
+        for same in (str(self.root / 'ambient-cache'), str(self.root / 'x' / '..' / 'ambient-cache')):
+            with self.subTest(same=same):
+                done, seen = self.caches_seen(FROSTLINE_GO_PINS_CACHE=same)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn('must be a Go build cache of its own', done.stdout)
+                self.assertEqual(seen, set())
+                self.assertEqual(list(self.pins.iterdir()) if self.pins.exists() else [], [])
 
     def test_output_that_depends_on_the_go_cache_fails(self) -> None:
         self.assert_not_reproducible('printf "%s" "$GOCACHE" > "$out"')

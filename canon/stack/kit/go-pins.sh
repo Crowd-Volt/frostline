@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build the kit's Go binaries twice and compare: first in the tree with this host's Go build cache, then from a copy of the
-# Go sources at another path with an empty cache, so every package is compiled again. No digest is committed. An optional
-# output directory receives this run's digests; make_kit412.py packs only a binary that matches them.
+# Go sources at another path with a cache of its own, empty unless FROSTLINE_GO_PINS_CACHE names one kept between runs (a check
+# that is not a release's; never the first build's cache): an empty one compiles every package again, a kept one every package the
+# change touched. No digest is committed. An optional output directory receives this run's digests; make_kit412.py packs only a
+# binary that matches them.
 set -euo pipefail
 output=${1:-}
 if [ -n "$output" ]; then
@@ -16,12 +18,22 @@ mkdir -p "$scratch"/{first,second,pins/go,pins/stack,relocated/stack/tools}
 cp -R -- go "$scratch/relocated/go"
 cp -R -- stack/tools/resident-worker stack/tools/goru-worker "$scratch/relocated/stack/tools/"
 export GOOS=linux GOARCH=arm64 GOARM64=v8.0 GOTOOLCHAIN=go1.25.14 GOFLAGS= CGO_ENABLED=0
+second_cache=$scratch/gocache
+if [ -n "${FROSTLINE_GO_PINS_CACHE:-}" ]; then
+    second_cache=$(realpath -m -- "$FROSTLINE_GO_PINS_CACHE")
+    first_cache=${GOCACHE:-$(go env GOCACHE 2>/dev/null || :)}
+    if [ -z "$first_cache" ] || [ "$second_cache" = "$(realpath -m -- "$first_cache")" ]; then
+        echo 'PREFLIGHT FAIL: FROSTLINE_GO_PINS_CACHE must be a Go build cache of its own, not the first build'"'"'s'
+        exit 1
+    fi
+fi
+mkdir -p "$second_cache"
 
 build_pass() {   # build_pass first|second SOURCE/build.sh ARG...
     if [ "$1" = first ]; then
         bash "${@:2}"
     else
-        (cd "$scratch/relocated" && GOCACHE="$scratch/gocache" bash "${@:2}")
+        (cd "$scratch/relocated" && GOCACHE="$second_cache" bash "${@:2}")
     fi
 }
 check_worker() {   # check_worker NAME SOURCE [TARGET]: SOURCE is the directory of the binary's build.sh

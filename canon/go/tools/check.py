@@ -122,6 +122,22 @@ def host_name():
     return f'{platform.system().lower()}-{arch}'
 
 
+# go-pins.sh builds each pinned binary twice, the second time from a copy at another path with a Go build cache that is not the
+# host's. A release train's check (FROSTLINE_KIT_RELEASE names a release) gives it an empty one, so every package compiles again;
+# every other check keeps one (CACHE/pins-gocache), in which a package the change touched still compiles in both builds and the
+# rest come from builds of the same sources it compared before. MEASURED 2026-12-13 on the 16-CPU pool runner, same tree:
+# 228 CPU-s with an empty cache, 11 with a kept one, the same digests (Go trims its own cache: entries unused for 5 days).
+PINS_CACHE = 'FROSTLINE_GO_PINS_CACHE'
+
+
+def pins_env(env, cache):
+    """The environment go-pins.sh runs with: an empty second cache for a release, else the kept one."""
+    release = env.get('FROSTLINE_KIT_RELEASE') or ''
+    if release and release != '1':
+        return {k: v for k, v in env.items() if k != PINS_CACHE}
+    return dict(env, **{PINS_CACHE: str(cache / 'pins-gocache')})
+
+
 def cache_dir(env):
     """Where the pinned tools are kept (this gate's, and canon/ci/test_tools.py's)."""
     cache = Path(env.get('XDG_CACHE_HOME') or Path(env.get('HOME') or Path.home()) / '.cache') / 'frostline-go-gate'
@@ -472,7 +488,7 @@ def check(mode, paths=()):
         if env.get('FROSTLINE_GO_PINS') == '0':
             run.say('Go gate: go-pins not run: no input of a pinned binary changed (pr_check decides; a release always runs it)\n')
         else:
-            run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
+            run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=pins_env(env, cache))
         # NORACE_TESTS start no goroutine and take one CPU each: beside the race run, not after it (the parity one is 29 s).
         if norace:
             run('go', 'test', '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
