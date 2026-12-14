@@ -75,7 +75,12 @@ def check() -> int:
     )
     args = parser.parse_args()
     allowed: Allowances = json.loads((ROOT / BASELINE).read_text())
-    base = os.environ.get("FROSTLINE_CLI_QUALITY_BASE", "origin/main")
+    # a release line's base, else the main pr_check was sent against (a runner's own origin/main may have moved), else origin/main
+    base = (
+        os.environ.get("FROSTLINE_CLI_QUALITY_BASE")
+        or os.environ.get("FROSTLINE_PR_CHECK_MAIN")
+        or "origin/main"
+    )
     if (ROOT / ".git").exists():
         prior = subprocess.run(
             ["git", "show", f"{base}:{BASELINE.as_posix()}"],

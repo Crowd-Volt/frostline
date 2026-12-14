@@ -306,7 +306,7 @@ def lint(env):
                 return rc
         ratchet = REPO / 'canon/ci/port_loc.py'
         if ratchet.is_file():
-            rc = subprocess.run([sys.executable, str(ratchet), '--check'], cwd=REPO, env=env).returncode
+            rc = subprocess.run([sys.executable, str(ratchet), '--check'], cwd=REPO, env=pinned(env)).returncode
             if rc:
                 return rc
             # R2..R6 of DESIGN-simplify 5b in report mode: one line per ledger, never a failure yet. Measured 2026-12-07: 4-17 s
@@ -330,7 +330,7 @@ def lint(env):
             if not shutil.which('uv'):
                 say('PR-CHECK lint CANNOT RUN: install uv for the locked CLI quality tools.')
                 return 2
-            return subprocess.run([sys.executable, str(quality)], cwd=REPO, env=env).returncode
+            return subprocess.run([sys.executable, str(quality)], cwd=REPO, env=pinned(env)).returncode
         return 0
     say(f'PR-CHECK lint FAIL rules={LINT_RULES} {dt:.0f}s: fix the lines above '
         f'(same command locally: python3 canon/ci/pr_check.py --lint)')
@@ -1554,14 +1554,32 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 
 # ---- --changed: the test files a diff can affect (for iterating; never the check of record) -------------------------------
 
+# The main a check was sent against: the sha the client's own origin/main named when it pushed (FROSTLINE_PR_CHECK_MAIN, read once by
+# main() and kept from every test). A runner's repository is shared, and each client force-pushes its own origin/main there: one sent
+# from a stale fetch moved it back under a check that had waited 45 min, and main's own commits were measured as the change's
+# (2026-12-14, #2944: 113 changed paths where its first run had 11, and a PORT ratchet FAIL for raises it never made).
+MAIN_PIN_ENV = 'FROSTLINE_PR_CHECK_MAIN'
+MAIN_PIN = None
+
+
+def main_refs():
+    return ([MAIN_PIN] if MAIN_PIN else []) + ['origin/main', 'main']
+
+
+def pinned(env):
+    """ENV for a ratchet that reads its own base (port_loc, cli_quality): the main this check was sent against, when it was"""
+    return dict(env, **{MAIN_PIN_ENV: MAIN_PIN}) if MAIN_PIN else env
+
+
 def merge_base(base=None):
-    """HEAD's merge base with origin/main (or main, or `base`); None when git cannot say. A commit already on main (the check-pool
+    """HEAD's merge base with the main this check was sent against (MAIN_PIN), else origin/main (or main), or `base`; None when
+    git cannot say. A commit already on main (the check-pool
     after a merge) is its own merge base, with nothing to diff: its first parent, the main it landed on, stands in, so the check
     covers what landed (the Go gate never ran after a merge: #2514 turned main red and only the canary saw it)."""
     def git(*args):
         r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else ''
-    for ref in ([base] if base else ['origin/main', 'main']):
+    for ref in ([base] if base else main_refs()):
         if mb := git('merge-base', 'HEAD', ref):
             return (git('rev-parse', '--verify', '-q', 'HEAD^1') or mb) if not base and mb == git('rev-parse', 'HEAD') else mb
     return None
@@ -2924,7 +2942,7 @@ RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
 # take; without it a check takes its share of the runner's CPUs among the checks running there (worker_allowance, go_test_processes).
 # (FROSTLINE_GO_GATE_PARALLEL is not forwarded: pr_check already runs the gate's lanes one after the other, GATE_LANES.)
 RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE', 'FROSTLINE_PR_CHECK_WORKERS',
-                      'FROSTLINE_PR_CHECK_BUILD_ROUTE')
+                      'FROSTLINE_PR_CHECK_BUILD_ROUTE', 'FROSTLINE_PR_CHECK_MAIN')
 
 
 def runner_env(environ=None):
@@ -3514,7 +3532,10 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
         return unavailable(f'unreachable (git push: {detail})')
     script = runner_script()
     prio = check_priority()
-    remote = ' '.join(runner_env() + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(
+    main_sha = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'refs/remotes/origin/main^{commit}'],
+                              capture_output=True, text=True).stdout.strip()   # pushed above: the main this check is measured against
+    sent = dict(os.environ, **({MAIN_PIN_ENV: main_sha} if re.fullmatch(r'[0-9a-f]{40}', main_sha) else {}))
+    remote = ' '.join(runner_env(sent) + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(
         shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred), str(prio)] + list(args))
     p = subprocess.Popen([*RUNNER_SSH, host, remote],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -3566,6 +3587,9 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
 
 
 def main(argv=None):
+    global MAIN_PIN
+    pin = os.environ.pop(MAIN_PIN_ENV, '')   # never a test's: only this process and the ratchets it names (pinned) read it
+    MAIN_PIN = pin if re.fullmatch(r'[0-9a-f]{40}', pin) else None
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--fast', action='store_true',
                     help='compile and lint changed Python, gofmt changed Go, run matching unittest modules and ratchets without a slot; '

@@ -66,6 +66,14 @@ class Ratchet(unittest.TestCase):
         for text in texts:
             self.assertIn(text, out)
 
+    def test_the_base_is_a_release_lines_then_the_main_pr_check_was_sent_against_then_origin_main(self):
+        # 12-14 #2944: a runner's origin/main moved back under a waiting check, and main's raises counted as the change's
+        cases = (({}, 'origin/main'), ({'FROSTLINE_PR_CHECK_MAIN': 'a' * 40}, 'a' * 40),
+                 ({'FROSTLINE_PR_CHECK_MAIN': 'a' * 40, 'FROSTLINE_CLI_QUALITY_BASE': 'rel'}, 'rel'))
+        for env, want in cases:
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(port_loc.base_ref(), want, env)
+
     def test_unchanged_passes(self):
         self.check(0, 'PORT LOC 110, 2 files')
 

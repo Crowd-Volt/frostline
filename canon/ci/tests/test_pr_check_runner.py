@@ -412,6 +412,28 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('FROSTLINE_CLI_QUALITY_BASE=abc123 FROSTLINE_KIT_RELEASE=4.37.17 bash -c', self.ssh_log.read_text())
 
+    def test_the_main_this_clone_sent_travels_with_the_check_and_no_test_sees_it(self):
+        # 12-14 #2944: the runner's origin/main is every client's to force-push; the check is measured against the one its own
+        # client pushed, named by sha, and the tests it runs never see that name
+        sent = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        self.git('update-ref', 'refs/remotes/origin/main', sent)
+        (self.repo / 's/tests/test_here.py').write_text('''
+import os, unittest
+class T(unittest.TestCase):
+    def test_pin_is_not_a_tests(self):
+        self.assertNotIn('FROSTLINE_PR_CHECK_MAIN', os.environ)
+''')
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'FROSTLINE_PR_CHECK_MAIN={sent} bash -c', self.ssh_log.read_text())
+        self.assertEqual(self.mod_env({'FROSTLINE_PR_CHECK_MAIN': sent}), [f'FROSTLINE_PR_CHECK_MAIN={sent}'])
+
+    def mod_env(self, environ):
+        spec = importlib.util.spec_from_file_location('pr_check_env', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.runner_env(environ)
+
     def test_a_quieter_check_asks_the_runner_for_fewer_test_processes(self):
         # A caller that fixes its test processes: the runner must hear it, or its own share (CPUs over the checks running) decides.
         (self.repo / 's/tests/test_here.py').write_text('''

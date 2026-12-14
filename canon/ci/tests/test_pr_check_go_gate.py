@@ -240,6 +240,41 @@ class Plan(Tree):
             git('checkout', '-q', 'main')
             self.assertEqual(PC.merge_base('main'), git('rev-parse', 'HEAD'))
 
+    def test_main_moving_under_a_waiting_check_does_not_change_its_change(self):
+        # 12-14 #2944: the runner's origin/main is every client's to force-push. One from a stale fetch moved it back while the
+        # check waited, and main's own commits were measured as the change's (113 paths where its first run had 11)
+        def git(*args):
+            return subprocess.run(['git'] + list(args), cwd=self.repo, check=True, capture_output=True, text=True,
+                                  env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')).stdout.strip()
+        commit = ('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm')
+        def change(path, message):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(message + '\n')
+            git('add', '-A'), git(*commit, message)
+            return git('rev-parse', 'HEAD')
+        git('init', '-q', '-b', 'main')
+        old = change('canon/docs/A.md', 'old main')
+        sent = change('canon/darling/base_replay.py', 'the main the check was sent against')
+        git('checkout', '-q', '-b', 'work')
+        change('canon/docs/Mine.md', 'the change')
+        git('checkout', '-q', 'main')
+        newer = change('canon/docs/B.md', 'main moved on')
+        git('checkout', '-q', 'work')
+        env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_CLI_QUALITY_BASE'}
+        with mock.patch.object(PC, 'REPO', self.repo), mock.patch.dict(os.environ, env, clear=True):
+            git('update-ref', 'refs/remotes/origin/main', old)          # a stale client pushed it back
+            self.assertEqual(PC.changed_paths(), ['canon/darling/base_replay.py', 'canon/docs/Mine.md'])   # the escape
+            with mock.patch.object(PC, 'MAIN_PIN', sent):
+                for moved in (old, newer):
+                    git('update-ref', 'refs/remotes/origin/main', moved)
+                    self.assertEqual(PC.merge_base(), sent, moved)
+                    self.assertEqual(PC.changed_paths(), ['canon/docs/Mine.md'], moved)
+                    self.assertEqual(PC.pinned({'X': '1'}), {'X': '1', PC.MAIN_PIN_ENV: sent})
+            with mock.patch.object(PC, 'MAIN_PIN', '0' * 40):         # a sha the runner does not have: origin/main as before
+                git('update-ref', 'refs/remotes/origin/main', sent)
+                self.assertEqual(PC.changed_paths(), ['canon/docs/Mine.md'])
+            self.assertEqual(PC.pinned({'X': '1'}), {'X': '1'})
+
 
 class Room(Tree):
     def budget(self, argv=(), env=None, free_gib=29, paths=('canon/go/x.go',)):

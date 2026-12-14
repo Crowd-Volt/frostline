@@ -103,6 +103,12 @@ def python_files(root):
             yield path
 
 
+def base_ref():
+    """What this change is measured against: FROSTLINE_CLI_QUALITY_BASE (a release line's), else the main pr_check was sent against
+    (FROSTLINE_PR_CHECK_MAIN: a runner's own origin/main may have moved under a waiting check), else origin/main."""
+    return os.environ.get('FROSTLINE_CLI_QUALITY_BASE') or os.environ.get('FROSTLINE_PR_CHECK_MAIN') or 'origin/main'
+
+
 def base_ledger(root, base, path=LEDGER):
     """(commit, ledger or None) at the merge base with BASE: what this change is measured against."""
     merged = git(root, 'merge-base', 'HEAD', base, check=False)
@@ -628,7 +634,7 @@ def ledger_report(root, name, path, measured, notes, fix):
     ledger = json.loads(file.read_text())
     print(report_line(name, ledger, measured, not any(note.startswith('R2 Go') for note in notes)))
     try:
-        _, previous = base_ledger(root, os.environ.get('FROSTLINE_CLI_QUALITY_BASE') or 'origin/main', path)
+        _, previous = base_ledger(root, base_ref(), path)
     except RuntimeError:
         previous = None
     for finding in ledger_base_findings(name, ledger, previous) if previous is not None else []:
@@ -655,7 +661,7 @@ def main(argv=None, root=ROOT):
         if args.check:
             # FROSTLINE_PORT_RANGE: the base is a release's seal, not one change's merge base (the canary's check), so the sum of the
             # fix raises of every merge in between is not one change's: each was held to the cap by its own pr_check
-            return check(root, os.environ.get('FROSTLINE_CLI_QUALITY_BASE') or 'origin/main', 0 if os.environ.get('FROSTLINE_PORT_RANGE') else FIX_CAP)
+            return check(root, base_ref(), 0 if os.environ.get('FROSTLINE_PORT_RANGE') else FIX_CAP)
         if args.fix:
             return fix(root)
         return report(root, args.since)
