@@ -1550,6 +1550,23 @@ def merge_base(base=None):
     return None
 
 
+BUILD_ROUTE_ENV = 'FROSTLINE_PR_CHECK_BUILD_ROUTE'
+BUILD_ROUTE_RUNNER_LINE = ('PR-CHECK FAIL build-route: no lab 3 build-stage receipt for this change\'s build-route files '
+                           '(the box that sent this check said which, before it started)')
+
+
+def build_route_refusal():
+    """canon/ci/build_route.py's line for this change (a build-route change with no matching lab 3 receipt), or None. Read on the box
+    that holds the pull request's clone, where origin can be read: a runner has no GitHub credentials."""
+    module = REPO / 'canon/ci/build_route.py'
+    if not module.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('frostline_build_route', module)
+    route = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(route)
+    return route.refusal(REPO, changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE')))
+
+
 def merge_warnings():
     """Warnings a full check ends with; they never change its verdict. Today one, from a module a public export leaves out:
     a change to verb routing, the installer or the release scripts whose pull request names no canary-lite PASS."""
@@ -2816,7 +2833,8 @@ RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
 # FROSTLINE_PR_CHECK_WORKERS=N fixes a check's test processes, in the suites and the Go race run, whatever the runner's other checks
 # take; without it a check takes its share of the runner's CPUs among the checks running there (worker_allowance, go_test_processes).
 # (FROSTLINE_GO_GATE_PARALLEL is not forwarded: pr_check already runs the gate's lanes one after the other, GATE_LANES.)
-RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE', 'FROSTLINE_PR_CHECK_WORKERS')
+RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE', 'FROSTLINE_PR_CHECK_WORKERS',
+                      'FROSTLINE_PR_CHECK_BUILD_ROUTE')
 
 
 def runner_env(environ=None):
@@ -3478,6 +3496,14 @@ def main(argv=None):
         for line in WARNINGS:
             say(line)
     fast_done = os.environ.pop('FROSTLINE_PR_CHECK_FAST_DONE', None)
+    # the box's build-route refusal (build_route.py), forwarded to its runner as a word and to no test: the verdict folds it in
+    build_route = BUILD_ROUTE_RUNNER_LINE if os.environ.pop(BUILD_ROUTE_ENV, None) == 'refused' else None
+    if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')
+                     or os.environ.get('FROSTLINE_KIT_RELEASE')):
+        build_route = build_route_refusal()
+        if build_route:
+            say(build_route)
+            WARNINGS.append(build_route)          # said again after the verdict
     if full and not (fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):
         rc = fast_check(SUITES)
         if rc not in (0, 124):
@@ -3499,7 +3525,12 @@ def main(argv=None):
             runner_hosts(runner)
         except ValueError as exc:
             ap.error(str(exc))
-        rc = run_on_runner(runner, args, fetch, allow_local=not devbox_full)
+        if build_route:
+            os.environ[BUILD_ROUTE_ENV] = 'refused'
+        try:
+            rc = run_on_runner(runner, args, fetch, allow_local=not devbox_full)
+        finally:
+            os.environ.pop(BUILD_ROUTE_ENV, None)
         if rc is not None:
             return rc
     if a._units:
@@ -3693,6 +3724,9 @@ def main(argv=None):
             f'to the lane that owns the test (a test must not depend on how busy the box is):')
         for suite, name in reruns:
             say(f'  RERUN-PASSED {suite}: {name}')
+    if build_route:   # the whole check ran, so the change gets its results; it does not pass without its lab 3 receipt
+        say(build_route)
+        rc = max(rc, 1)
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     tail = f' rerun_passed={len(reruns)}' if reruns else ''
     if scope:
