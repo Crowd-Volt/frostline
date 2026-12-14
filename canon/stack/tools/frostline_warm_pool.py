@@ -724,7 +724,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         "state": s.get("state"),
         "run": s.get("run"),
         "device": fl.DEVICE,
-        "up_s": round(time.time() - t0, 2),
+        "up_s": round(time.time() - min(t0, getattr(a, "_t_begin", t0)), 2),
         "claim": {
             "staged_s": staged_s,
             "request_taken_s": taken,

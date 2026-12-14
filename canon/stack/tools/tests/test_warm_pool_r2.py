@@ -355,6 +355,24 @@ class Claim(unittest.TestCase):
         )  # no prepare/boot/install phases happened in a claim; the key is there, null
         self.assertEqual(box.session["t_up"], up)  # the standby's own up time is kept
 
+    def test_up_s_counts_the_wait_for_a_booting_standby(self) -> None:
+        # perf-blitz-01 12-14 (lab 5): an up 0.3 s after a down waited 4.3 s for the refill's standby to boot, then
+        # claimed in 3.2 s; up_s said 3.2 while the caller waited 7.7. up_s counts from the up's own start, as a
+        # plain up's does; the claim's part stays in claim.ready_s.
+        box = Box(self)
+        ns = box.ns()
+        real_write = ns["control_write"]
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+        ns["control_write"] = write_then_ready
+        out = ns["_up_warm"](warm_args(timeout=60, _t_begin=time.time() - 4.0))
+        self.assertTrue(out["ok"])
+        self.assertGreaterEqual(out["up_s"], 4.0)
+        self.assertLess(out["claim"]["ready_s"], 4.0)
+
     def test_a_standby_is_refused_to_an_app_that_asked_for_webgl(self) -> None:
         box = Box(self)
         ns = box.ns()
