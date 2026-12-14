@@ -421,6 +421,16 @@
     "digest": "4118d88e5b8052f2a88ace531cc34eba6e6d6465b56855aba71a3867d7adedb4"
    }
   },
+  "runtime/arm-display/springboard_services_wire.h": {
+   "offset": {
+    "count": 2,
+    "digest": "018bd0bda09c3a31cf77ff85af47f539531882cfddaa7aeaeccb0336ec084123"
+   },
+   "version": {
+    "count": 1,
+    "digest": "1c4cc7788d65bf69fa00e88d261c257b90c4cecc494313be02f633a2353d8a27"
+   }
+  },
   "runtime/arm-display/system_alert.m": {
    "version": {
     "count": 1,

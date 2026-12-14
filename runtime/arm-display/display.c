@@ -3301,6 +3301,14 @@ int linux_display_start(const char *path) {
     int alert_rc=cv_system_alert_start(&alerts);
     if(alert_rc||bootstrap_registry_add("com.apple.SBUserNotification",alerts))
      fprintf(stderr,"linux-display system-alert start-failed rc=%d\n",alert_rc);
+    /* Settings > Apps: com.apple.springboard.backgroundappservices, normally SpringBoard (springboard_services_server.h): this
+     * device's display identifiers for SBSCopyDisplayIdentifiers; every other id answers MIG_BAD_ID */
+    extern int cv_springboard_services_start(mach_port_t *) __attribute__((weak_import));
+    if(cv_springboard_services_start) {
+     mach_port_t sbs=MACH_PORT_NULL; int sbs_rc=cv_springboard_services_start(&sbs);
+     if(sbs_rc||bootstrap_registry_add("com.apple.springboard.backgroundappservices",sbs))
+      fprintf(stderr,"linux-display springboard-services start-failed rc=%d\n",sbs_rc);
+    }
     /* lab 2 C51: com.apple.usernotifications.usernotificationsettingsservice, normally SpringBoard (notification_settings.m):
      * per-app notification settings and authorization for usernotificationsd, through UserNotificationsServer's own classes */
     extern int cv_notification_settings_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));

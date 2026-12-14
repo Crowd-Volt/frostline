@@ -32,6 +32,8 @@
 #include <dlfcn.h>
 #include <stdio.h>
 
+#include "springboard_services_server.h"   /* Settings > Apps: com.apple.springboard.backgroundappservices */
+
 #define NSET_LOG(...) fprintf(stderr, "frostline-notification-settings " __VA_ARGS__)
 
 static id ns_send0(id o, const char *s) { return o && [o respondsToSelector:sel_registerName(s)] ? ((id (*)(id, SEL))objc_msgSend)(o, sel_registerName(s)) : nil; }
