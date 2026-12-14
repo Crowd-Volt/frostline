@@ -2329,14 +2329,11 @@ if [ "$PHASE" = apply ]; then
   fi
   # The runtime, its derived inputs and the machine record are built ONCE, by root, into the shared store the account's namespace
   # mounts read-only (frostline_store.py build); the account's view of it must exist before its namespace (and so its core) starts.
-  # what the store's machine record binds a namespace to: the kit, the runtime and the derived trees (empty before a first build)
-  store_inputs(){ python3 -I -c 'import json
-try:
-    m = json.load(open("/var/lib/frostline-store/machine.json"))
-    print(json.dumps([m.get(k) for k in ("kit_recipe_sha256", "runtime_base", "derived")], sort_keys=True))
-except (OSError, ValueError):
-    pass'; }
-  inputs_before=$(store_inputs)
+  # A namespace binds the store's machine.json by inode. A derive replaces it by a rename every time (the record carries its own
+  # seconds), even for the kit already installed, so the namespace made before it holds a deleted file and every launch's bind of
+  # it fails (lab 2 12-14: a same-kit reinstall left each `up` "launching" until its bound).
+  machine_id(){ stat -c %d:%i /var/lib/frostline-store/machine.json 2>/dev/null; }
+  machine_before=$(machine_id)
   doit "The account that unpacks a .dmg" extract_account frostline-extract
   if [ "$RUN_SETUP" = 1 ]; then
     log "RUN frostline_store.py build"
@@ -2347,9 +2344,9 @@ except (OSError, ValueError):
     [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
   fi
   doit "The account's view of the shared store" python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
-  # A namespace made before a build that changed them still holds the old machine.json (replaced by a rename), or none: the
-  # core starts in a fresh one. Devices up in the old one keep it until they end.
-  if [ "$(store_inputs)" != "$inputs_before" ]; then
+  # A namespace made before the build holds the old machine.json, or none: the core starts in a fresh one. Devices up in the old
+  # one keep it until they end.
+  if [ "$(machine_id)" != "$machine_before" ]; then
     doit "A fresh device namespace for $ACCOUNT" as_account "$PREFIX/stack/tools/frostline_launch.py" down
   fi
 fi

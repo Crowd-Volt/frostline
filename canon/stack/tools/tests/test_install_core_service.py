@@ -1331,3 +1331,46 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AFreshNamespaceWhenMachineJsonIsReplaced(unittest.TestCase):
+    """lab 2 12-14: a same-kit reinstall's derive replaced the store's machine.json by a rename with the same inputs, the installer
+    kept the account's namespace, which then held a deleted file, and every launch's bind of it failed. The installer makes a fresh
+    namespace whenever the file is a new one."""
+
+    def fresh(self, replace: bool) -> bool:
+        start = pos("  machine_id(){ ")
+        define = INSTALL[start : INSTALL.index("\n", start) + 1]
+        test = INSTALL[pos('  if [ "$(machine_id)" != "$machine_before" ]; then') :]
+        test = test[: test.index("\n") + 1]
+        with tempfile.TemporaryDirectory() as d:
+            machine = Path(d, "machine.json")
+            machine.write_text('{"seconds": 1}\n')
+            change = (
+                f"printf '%s\\n' '{{\"seconds\": 2}}' > {d}/.tmp && mv {d}/.tmp {machine}\n"
+                if replace
+                else ""
+            )
+            script = (
+                define.replace("/var/lib/frostline-store/machine.json", str(machine))
+                + "machine_before=$(machine_id)\n"
+                + change
+                + test
+                + "echo FRESH; fi\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-uo", "pipefail", "-c", script],
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return "FRESH" in done.stdout
+
+    def test_a_replaced_machine_json_gets_a_fresh_namespace(self) -> None:
+        self.assertTrue(self.fresh(replace=True))
+
+    def test_an_untouched_machine_json_keeps_the_namespace(self) -> None:
+        self.assertFalse(self.fresh(replace=False))
