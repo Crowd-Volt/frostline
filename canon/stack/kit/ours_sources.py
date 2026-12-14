@@ -195,6 +195,45 @@ def guard_files(guards: Path) -> dict[str, bytes]:
     return files
 
 
+_QUOTED_INCLUDE = re.compile(
+    rb'^[ \t]*#[ \t]*(?:include|import)[ \t]*"([^"\n]+)"', re.M
+)
+
+
+def repo_inputs(repo: Path = REPO) -> list[str]:
+    """-> every file of REPO that `digests` and `check` read, and each file of REPO a C-family one of them includes or imports
+    by a quoted name (followed on), as repository paths, sorted: what an export must carry for anyone to build and check our
+    dylibs. No Indium checkout is needed: Indium's own files come from upstream, not from this repository.
+
+    Why (12-14): #2895 added runtime/indium-metal/fl_qc_scope.h, FLIndiumMetal.mm includes it, and the export's WHITELIST
+    names that folder's files one by one; the export left it out, so the public tree could not build the Indium dylib, and
+    no gate noticed until an export ran this module's check."""
+    lock = json.loads(BO.read_regular(repo / LOCK))
+    paths = {LOCK, RECORD, SPEC}
+    for kind in sorted({d["kind"] for d in lock["dylibs"].values()}):
+        if kind == "indium":
+            layer = "runtime/indium-metal"
+            paths.update(f"{layer}/{n}" for n in layer_files(repo / layer))
+            folder = lock["indium"]["patches"]
+            paths.update(f"{folder}/{n}" for n, _ in BO.series_patches(repo / folder))
+        elif kind == "guard":
+            paths.update(f"{GUARDS}/{n}" for n in guard_files(repo / GUARDS))
+    todo = sorted(paths)
+    while todo:
+        path = todo.pop()
+        if not C_FAMILY.search(path):
+            continue
+        for m in _QUOTED_INCLUDE.finditer(strip_comments(BO.read_regular(repo / path))):
+            name = os.path.normpath(
+                os.path.join(os.path.dirname(path), m.group(1).decode())
+            )
+            if name.startswith("../") or name in paths or not (repo / name).is_file():
+                continue  # outside the repository, already seen, or a system or Indium header
+            paths.add(name)
+            todo.append(name)
+    return sorted(paths)
+
+
 def digests(indium_git: Path, repo: Path = REPO) -> dict[str, str]:
     """-> dylib name -> the digest of what it is built from"""
     lock_bytes = BO.read_regular(repo / LOCK)

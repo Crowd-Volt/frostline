@@ -392,6 +392,7 @@ canon/docs/agent/ADDING-A-VERB.md
 runtime/indium-metal/build.sh
 runtime/indium-metal/FLIndiumMetal.mm
 runtime/indium-metal/fl_elfcalls.c
+runtime/indium-metal/fl_qc_scope.h
 runtime/indium-metal/fl_webgl.h
 runtime/indium-metal/README.md
 runtime/indium-metal/UPSTREAM.md

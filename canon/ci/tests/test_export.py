@@ -1330,5 +1330,56 @@ class TestCanaryRefs(Fixture):
         self.assertIn('more than one ref', [f['what'] for f in got['findings']])
 
 
+def ours_sources():
+    path = HERE.parent.parent / 'stack' / 'kit' / 'ours_sources.py'
+    s = importlib.util.spec_from_file_location('ours_sources_for_export', path)
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+def uncovered(rules, paths):
+    return [p for p in paths if not any(ex.covers(r, p) for r in rules)]
+
+
+class TestOursInputsExported(unittest.TestCase):
+    """Every file our dylibs are built and checked from (ours_sources.repo_inputs: its digest inputs and what they include)
+    is named by the export's WHITELIST: else the public tree cannot build them (12-14: #2895's fl_qc_scope.h was left out)."""
+
+    def test_this_trees_dylib_inputs_are_exported(self):
+        repo = HERE.parent.parent.parent
+        rules = ex.parse_whitelist((repo / 'canon/ci/export/WHITELIST').read_text())
+        self.assertEqual(uncovered(rules, ours_sources().repo_inputs(repo)), [],
+                         'name these in canon/ci/export/WHITELIST: our dylibs are built from them')
+
+    def test_an_included_file_the_rules_leave_out_is_named(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t)
+            files = {
+                'canon/stack/kit/ours.lock.json': json.dumps({'dylibs': {'libA.dylib': {'kind': 'indium'}},
+                                                              'indium': {'patches': 'runtime/indium-metal/indium-patches'}}),
+                'canon/stack/kit/ours-sources.json': '{}', 'canon/stack/derive-spec/spec.json': '{}',
+                'runtime/indium-metal/FLIndiumMetal.mm': '#include <stdio.h>\n#import "../shared/common.h"\n'
+                                                         '/* gone:\n#include "../shared/commented.h"\n*/\n#include "fl_new.h"\n',
+                'runtime/indium-metal/fl_new.h': '#pragma once\n',
+                'runtime/indium-metal/fl_elfcalls.c': '#include "../../../outside.h"\n',
+                'runtime/indium-metal/build.sh': '#!/bin/sh\n',
+                'runtime/indium-metal/indium-patches/0001-a.patch': 'diff --git a/x b/x\n',
+                'runtime/shared/common.h': '#  include "deep.h"\n', 'runtime/shared/deep.h': '\n',
+                'runtime/shared/commented.h': '\n', 'outside.h': '\n',
+            }
+            for p, text in files.items():
+                (repo / p).parent.mkdir(parents=True, exist_ok=True)
+                (repo / p).write_text(text)
+            got = ours_sources().repo_inputs(repo)
+            self.assertIn('runtime/shared/deep.h', got)  # an include of an include is followed
+            self.assertNotIn('runtime/shared/commented.h', got)
+            self.assertFalse([p for p in got if 'outside' in p])  # above the repository: not ours to export
+            rules = ['canon/stack/kit/', 'canon/stack/derive-spec/', 'runtime/indium-metal/FLIndiumMetal.mm',
+                     'runtime/indium-metal/fl_elfcalls.c', 'runtime/indium-metal/build.sh', 'runtime/indium-metal/indium-patches/',
+                     'runtime/shared/common.h']
+            self.assertEqual(uncovered(rules, got), ['runtime/indium-metal/fl_new.h', 'runtime/shared/deep.h'])
+
+
 if __name__ == '__main__':
     unittest.main()
