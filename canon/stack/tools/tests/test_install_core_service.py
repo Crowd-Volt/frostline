@@ -18,6 +18,10 @@ KIT = Path(__file__).resolve().parents[2] / "kit"
 GO = Path(__file__).resolve().parents[3] / "go"
 LOCK = "/etc/frostline/core-switch.lock"
 INSTALL = (KIT / "install.sh").read_text()
+# every bash here reads nothing of the caller's: no rc or profile file (a stdin that is a socket, as over ssh, makes
+# bash read /etc/bash.bashrc, whose PS1 line fails under `bash -u`), no stdin, and no env beyond PATH (BASH_ENV, ENV)
+BASH = ("bash", "--norc", "--noprofile")
+CLEAN_ENV = {"PATH": os.environ["PATH"]}
 
 
 def pos(text: str) -> int:
@@ -63,7 +67,12 @@ class TheStateStoreIsOneWay(unittest.TestCase):
             f'{pick}\n{code}\nrefuse_store_crossing {self.root}/{old} "{into}"\necho went-on\n'
         )
         run = subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True, timeout=30
+            [*BASH, "-c", script],
+            env=CLEAN_ENV,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         return run.returncode, run.stdout + run.stderr
 
@@ -205,7 +214,7 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             log.write_text("")
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-euo",
                     "pipefail",
                     "-c",
@@ -216,6 +225,8 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
                     str(system),
                     str(user),
                 ],
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -274,7 +285,7 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             log.write_text("")
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-euo",
                     "pipefail",
                     "-c",
@@ -284,6 +295,8 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
                     str(kit),
                     str(root),
                 ],
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -541,7 +554,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + "\n"
             )
             done = subprocess.run(
-                ["bash", "-uo", "pipefail", "-c", script],
+                [*BASH, "-uo", "pipefail", "-c", script],
                 env={  # nothing of the caller's (BASH_ENV would source a bashrc into `bash -u`)
                     "PATH": os.environ["PATH"],
                     "FREE_STANDBYS_PY": code("FREE_STANDBYS_PY"),
@@ -556,6 +569,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                     "RUN_STATE": str(state),
                     "WRAP": self.FRONT,
                 },
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -692,7 +706,12 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             + "echo not-reached\n"
         )
         p = subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True, env={}, check=False
+            [*BASH, "-c", script],
+            capture_output=True,
+            text=True,
+            env={},
+            stdin=subprocess.DEVNULL,
+            check=False,
         )
         self.assertEqual(p.returncode, 3)
         self.assertIn(
@@ -851,8 +870,9 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + f"ACCOUNT=me; core_unit_left {arg}\n"
             )
             done = subprocess.run(
-                ["bash", "-uo", "pipefail", "-c", script],
+                [*BASH, "-uo", "pipefail", "-c", script],
                 env={"PATH": os.environ["PATH"]},  # nothing of the caller's (BASH_ENV)
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -957,7 +977,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                 + "hold_core\n"
             )
             done = subprocess.run(
-                ["bash", "-uo", "pipefail", "-c", script],
+                [*BASH, "-uo", "pipefail", "-c", script],
                 env={
                     "PATH": os.environ["PATH"],
                     "DIR": d,
@@ -1191,9 +1211,9 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
             calls = Path(d, "calls")
             calls.touch()
             done = subprocess.run(
-                ["bash", "-c", script],
+                [*BASH, "-c", script],
                 env={
-                    **os.environ,
+                    **CLEAN_ENV,
                     "STATE": d,
                     "PREFIX": d,
                     "CALLS": str(calls),
@@ -1201,6 +1221,7 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
                     "STOP_RC": str(stop_rc),
                     "APP": app,
                 },
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
             )

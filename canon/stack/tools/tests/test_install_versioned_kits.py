@@ -15,6 +15,10 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 KIT = TOOLS.parent / "kit"
+# every bash here reads nothing of the caller's: no rc or profile file (a socket stdin, as over ssh, makes bash read
+# /etc/bash.bashrc), no stdin, and no env beyond PATH (BASH_ENV, ENV, SHELLOPTS)
+BASH = ("bash", "--norc", "--noprofile")
+CLEAN_ENV = {"PATH": os.environ["PATH"]}
 INSTALL = (KIT / "install.sh").read_text()
 sys.path.insert(0, str(TOOLS))
 ME = os.getuid()
@@ -132,6 +136,7 @@ class Switch(unittest.TestCase):
         for verb in sorted(verbs):
             p = subprocess.run(
                 [sys.executable, "-I", "-c", switch_py(), verb],
+                stdin=subprocess.DEVNULL,  # a verb that reads its stdin gets EOF, never the caller's (a socket over ssh)
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -309,13 +314,14 @@ class InstallScript(unittest.TestCase):
             env.update(changed)
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-c",
                     'prune_retired_kits(){ echo "prune $*"; }\nprune_shared_caches(){ :; }\ndf(){ echo 33G; }\nwarn(){ echo "$2"; }\n'
                     + block
                     + 'echo "free $free_gb"\n',
                 ],
-                env=dict(os.environ, **env),
+                env=dict(CLEAN_ENV, **env),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -358,7 +364,10 @@ class InstallScript(unittest.TestCase):
             script = "ROOT_UID=0\n" + m.group(0) + n.group(0) + 'prefix_parents_ok "$1"'
             return (
                 subprocess.run(
-                    ["bash", "-c", script, "_", prefix], capture_output=True
+                    [*BASH, "-c", script, "_", prefix],
+                    env=CLEAN_ENV,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
                 ).returncode
                 == 0
             )
@@ -398,7 +407,11 @@ class InstallScript(unittest.TestCase):
         def refusal(why: str) -> "subprocess.CompletedProcess[str]":
             script = f'ROOT_UID=0; PREFIX=/opt/frostline\nprefix_parents_ok(){{ echo "{why}"; return 1; }}\n'
             return subprocess.run(
-                ["bash", "-c", script + block.group(0)], capture_output=True, text=True
+                [*BASH, "-c", script + block.group(0)],
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
             )
 
         out = refusal(
@@ -443,7 +456,7 @@ class InstallScript(unittest.TestCase):
             wrap = t / "bin" / "frostline"
             wrap.parent.mkdir()
             env = dict(
-                os.environ,
+                CLEAN_ENV,
                 PREFIX=str(prefix),
                 STATE=str(t / "state"),
                 SVC_USER="nobody-flt",
@@ -452,12 +465,13 @@ class InstallScript(unittest.TestCase):
             script = self.wrapper_script()
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-c",
                     "set -u\n" + script + 'doit "The frostline command" write_wrapper\n'
                     'ours "$WRAP" && echo OURS\nprintf %s "$WRAPPER" | cmp -s - "$WRAP" && echo SAME\n',
                 ],
                 env=env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -481,7 +495,7 @@ class InstallScript(unittest.TestCase):
     def test_a_wrapper_that_cannot_be_written_fails_the_install(self) -> None:
         with tempfile.TemporaryDirectory() as top:
             env = dict(
-                os.environ,
+                CLEAN_ENV,
                 PREFIX="/opt/frostline",
                 STATE="/var/lib/frostline",
                 SVC_USER="frostline",
@@ -489,12 +503,13 @@ class InstallScript(unittest.TestCase):
             )
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-c",
                     self.wrapper_script()
                     + 'doit "The frostline command" write_wrapper\necho NOT-REACHED\n',
                 ],
                 env=env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -520,7 +535,7 @@ class InstallScript(unittest.TestCase):
                 wrap.parent.mkdir()
                 wrap.write_text("#!/bin/sh\necho old\n")
                 env = dict(
-                    os.environ,
+                    CLEAN_ENV,
                     PREFIX="/opt/frostline",
                     STATE="/var/lib/frostline",
                     SVC_USER="frostline",
@@ -528,13 +543,14 @@ class InstallScript(unittest.TestCase):
                 )
                 done = subprocess.run(
                     [
-                        "bash",
+                        *BASH,
                         "-c",
                         self.wrapper_script()
                         + shim
                         + 'doit "The frostline command" write_wrapper\necho NOT-REACHED\n',
                     ],
                     env=env,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -557,7 +573,7 @@ class InstallScript(unittest.TestCase):
             other = t / "other"
             other.write_text('#!/bin/sh\nexec /usr/bin/something-else "$@"\n')
             env = dict(
-                os.environ,
+                CLEAN_ENV,
                 PREFIX="/opt/frostline",
                 STATE="/var/lib/frostline",
                 SVC_USER="frostline",
@@ -565,7 +581,7 @@ class InstallScript(unittest.TestCase):
             )
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-c",
                     self.wrapper_script() + "write_wrapper || exit 9\n"
                     'for f in "$WRAP" "$1" "$2"; do ours "$f" && echo yes || echo no; done\n'
@@ -575,6 +591,7 @@ class InstallScript(unittest.TestCase):
                     str(other),
                 ],
                 env=env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -592,7 +609,7 @@ class InstallScript(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as top:
             env = dict(
-                os.environ,
+                CLEAN_ENV,
                 PREFIX="/opt/frostline",
                 STATE="/var/lib/frostline",
                 SVC_USER="frostline",
@@ -600,7 +617,7 @@ class InstallScript(unittest.TestCase):
             )
             done = subprocess.run(
                 [
-                    "bash",
+                    *BASH,
                     "-c",
                     self.wrapper_script()
                     + "write_wrapper || exit 9\n"
@@ -608,6 +625,7 @@ class InstallScript(unittest.TestCase):
                     + 'ours "$WRAP" && echo OLD-INSTALLER-OK\n',
                 ],
                 env=env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -651,7 +669,12 @@ class InstallScript(unittest.TestCase):
                     'echo "$OLD_ID" "$KIT_ID"\n'
                 )
                 out = subprocess.run(
-                    ["bash", "-c", script], capture_output=True, text=True, timeout=60
+                    [*BASH, "-c", script],
+                    env=CLEAN_ENV,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
                 ).stdout.split()
                 self.assertEqual(len(out), 2, script)
                 self.assertEqual(out[0], out[1])
