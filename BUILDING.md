@@ -15,8 +15,8 @@ sha256), and which you supply yourself.
 | | |
 |---|---|
 | Build machine | ARM64 (`aarch64`) Linux, Ubuntu 24.04 arm64. The machine requirements in [INSTALL.md](INSTALL.md) section 1 apply, as the build installs and runs its own launches |
-| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it. Go fetches its pinned toolchain itself |
-| Disk | About 60 GB free: your runtime copy (17 GB), the core build, the derived inputs (about 340 MB), the kit stage and the archive |
+| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it. Go fetches its pinned toolchain itself |
+| Disk | About 70 GB free: your runtime copy (17 GB), the core build (about 25 GB: its work folder 16 GB, then compose copies the sources twice and builds), our dylibs' toolchain (about 6 GB), the derived inputs (about 340 MB), the kit stage and the archive |
 | Network | Outbound HTTPS to the open source hosts in section 3. Nothing in this build contacts Apple |
 | From you | An iOS 26.5 (build 23F77) arm64 simulator runtime. For XCTest support, Xcode's iOS 26.5 simulator SDK as well (section 2) |
 
@@ -116,7 +116,7 @@ python3 runtime/arm-bootstrap/core_build.py nested
 python3 runtime/arm-bootstrap/core_build.py source --label pub
 python3 runtime/arm-bootstrap/core_build.py toolchain
 python3 runtime/arm-bootstrap/core_build.py deps
-python3 canon/darling/core_public.py compose --out "$B"/core
+python3 canon/darling/core_public.py compose --source "$ARM_BOOTSTRAP_PRIVATE"/src/darling-pub --out "$B"/core
 python3 canon/darling/core_public.py build  --out "$B"/core --link-root RUNTIME
 python3 canon/darling/core_public.py record --out "$B"/core --link-root RUNTIME   # the gates, then the core's records
 
@@ -161,7 +161,7 @@ refuses, and says why, when:
 | 1. fetch | under a minute (19 MB) |
 | 2. our dylibs | about 6 minutes for the toolchain with 6 jobs, then under a minute each for fetch and build |
 | 3. derive | about as long as reading your runtime once (17 GB): about 20 minutes on a 16 GiB, 8-vCPU machine with a network disk; the trees themselves are about 340 MB |
-| 4. core | to be measured on public inputs (the release proof records it) |
+| 4. core | about 21 minutes on a 16-vCPU machine: about 4 minutes each for the fork fetch and the sources, about 10 minutes for compose, under 2 minutes for the two CMake builds with 16 jobs; then the relink and record against your runtime |
 | 5. kit | a few minutes, plus one recorded launch per documented launch variant for a release kit |
 
 ## 7. Checking your build against a release
