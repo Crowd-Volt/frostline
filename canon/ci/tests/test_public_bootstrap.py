@@ -1,11 +1,12 @@
 """What a kit build from the repository alone needs from seal.py and the kit builder: a tree's base and series without a
-`base` tag, runtime-base.json made by a step, no lab launch script, the infrastructure root from
-FROSTLINE_INFRA_ROOT (the same root at seal and at build), the arm-inputs verifier only, and stack/rnskia made from the
-pinned public archive. The Apple-file exclusion is test_kit_no_apple_files.py."""
+`base` tag, the runtime base layer from the inputs' `runtime`, no lab launch script, the infrastructure from the inputs'
+optional `infra` (the same at seal and at build), the arm-inputs verifier only, and rnskia made from the pinned public
+archive into the inputs' cache. The Apple-file exclusion is test_kit_no_apple_files.py."""
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -46,8 +47,8 @@ def load(path, name, env=None):
                 os.environ[k] = v
 
 
-def seal(env=None):
-    return load(STACK / 'seal.py', 'seal_under_test', dict({'FROSTLINE_INFRA_ROOT': None}, **(env or {})))
+def seal():
+    return load(STACK / 'seal.py', 'seal_under_test')
 
 
 def builder_function(name, *helpers):
@@ -126,89 +127,264 @@ class BaseCommit(unittest.TestCase):
         self.assertEqual(self.mod.tree_record(self.repo)['series'], ['c'])
 
 
-class RuntimeBaseConfig(unittest.TestCase):
+class RuntimeBase(unittest.TestCase):
+    """The recipe's base layer is the runtime the inputs' `runtime` names: a RuntimeRoot whose folder holds setup's receipt."""
+
+    FP = 'f' * 64
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.rt = Path(self.tmp.name) / 'ios-26.5-23F77-arm64'
-        self.rt.mkdir()
-        (self.rt / 'receipt.json').write_text(json.dumps({'complete': True}))
+        self.addCleanup(self.tmp.cleanup)
+        self.layer = Path(self.tmp.name) / 'ios-26.5-23F77-arm64'
+        (self.layer / 'RuntimeRoot').mkdir(parents=True)
+        self.receipt({})
         self.mod = seal()
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def receipt(self, extra):
+        fields = {'complete': True, 'inventory_sha256': self.FP, 'entries': 3, 'files': 2, 'symlinks': 1, 'bytes': 9,
+                  'source_full_manifest_sha256': 'm' * 64, 'stat_digest': 's' * 64}
+        (self.layer / 'receipt.json').write_text(json.dumps(dict(fields, **extra)))
+
+    def base(self):
+        return self.mod._runtime_base(str(self.layer / 'RuntimeRoot'), self.FP)
 
     def receipt_sha(self):
-        return hashlib.sha256((self.rt / 'receipt.json').read_bytes()).hexdigest()
+        return hashlib.sha256((self.layer / 'receipt.json').read_bytes()).hexdigest()
 
-    def test_the_setup_record_next_to_the_runtime_is_used_and_must_name_its_receipt(self):
-        setup = self.rt.with_name(self.rt.name + '.setup.json')
-        setup.write_text(json.dumps({'receipt_sha256': self.receipt_sha()}))
-        self.assertEqual(self.mod.runtime_base_config(self.rt), {'path': str(self.rt), 'setup': str(setup)})
+    def test_a_sealed_runtime_is_the_base_layer(self):
+        got = self.base()
+        self.assertEqual(got['path'], str(self.layer))
+        self.assertEqual(got['receipt_sha256'], self.receipt_sha())
+        self.assertNotIn('setup', got)
+
+    def test_the_setup_record_beside_it_is_recorded_and_must_name_its_receipt(self):
+        setup = self.layer.with_name(self.layer.name + '.setup.json')
+        setup.write_text(json.dumps({'receipt_sha256': self.receipt_sha(), 'source': 'download'}))
+        self.assertEqual(self.base()['setup']['path'], str(setup))
         setup.write_text(json.dumps({'receipt_sha256': '0' * 64}))
-        with self.assertRaises(SystemExit):
-            self.mod.runtime_base_config(self.rt)
+        with self.assertRaisesRegex(SystemExit, 'names another receipt'):
+            self.base()
 
-    def test_no_setup_record_writes_the_path_alone(self):
-        self.assertEqual(self.mod.runtime_base_config(self.rt), {'path': str(self.rt)})
+    def test_an_incomplete_runtime_or_one_of_another_fingerprint_is_refused(self):
+        self.receipt({'complete': False})
+        with self.assertRaisesRegex(SystemExit, 'does not say complete'):
+            self.base()
+        self.receipt({'inventory_sha256': '0' * 64})
+        with self.assertRaisesRegex(SystemExit, 'fingerprint'):
+            self.base()
 
-    def test_an_incomplete_runtime_is_refused(self):
-        (self.rt / 'receipt.json').write_text(json.dumps({'complete': False}))
-        with self.assertRaises(SystemExit):
-            self.mod.runtime_base_config(self.rt)
+    def test_a_folder_that_is_no_runtimeroot_of_a_sealed_runtime_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "inputs' 'runtime'"):
+            self.mod._runtime_base(str(self.layer), self.FP)
+        (self.layer / 'receipt.json').unlink()
+        with self.assertRaisesRegex(SystemExit, "inputs' 'runtime'"):
+            self.base()
 
-    def test_the_committed_file_is_what_the_step_writes(self):
-        # the step writes json.dumps(config) + newline; the committed lab file has those bytes for its own values, with
-        # the same keys in the same order
-        text = (STACK / 'runtime-base.json').read_text()
-        committed = json.loads(text)
-        self.assertEqual(text, json.dumps(committed) + '\n')
-        setup = self.rt.with_name(self.rt.name + '.setup.json')
-        setup.write_text(json.dumps({'receipt_sha256': self.receipt_sha()}))
-        self.assertEqual(list(self.mod.runtime_base_config(self.rt)), list(committed))
+    def test_no_file_in_the_tree_names_the_runtime(self):
+        # the inputs file is the one way to name it
+        self.assertFalse((STACK / 'runtime-base.json').exists())
+        self.assertNotIn("'runtime-base'", (STACK / 'seal.py').read_text())
+
+
+def sealed_lab_files():
+    """canon/stack/core.json's shared infrastructure (the lab's sealed recipe) as paths relative to the lab root, in order"""
+    files = list(json.loads((STACK / 'core.json').read_text())['shared_infrastructure']['files'])
+    root = next(Path(p).parents[4] for p in files if p.endswith('/demoapp-launch/run.py'))
+    return [os.path.relpath(p, root) for p in files]
+
+
+def lab_root(tmp):
+    """a lab root holding the two files only a lab has"""
+    mod = seal()
+    root = Path(tmp) / 'lab'
+    for rel in mod.LAB_ONLY:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text('')
+    return root
 
 
 class InfrastructureRoot(unittest.TestCase):
-    def test_unset_is_the_sealed_lab_recipe_in_its_order(self):
-        # canon/stack/core.json is the lab's sealed recipe: unset, seal.py pins exactly its files, in its order
-        mod = seal()
-        sealed = json.loads((STACK / 'core.json').read_text())['shared_infrastructure']['files']
-        self.assertEqual(mod.INFRASTRUCTURE, list(sealed))
+    """The inputs' optional `infra` is the one switch: absent, the tree's runtime/; present, a lab root with both lab files."""
 
-    def test_unset_is_the_lab_recipe_with_its_two_lab_only_files(self):
-        mod = seal()
-        self.assertEqual(mod.SHARED, mod.LAB_SHARED)
-        self.assertEqual(len(mod.LAB_ONLY), 2)
-        self.assertEqual([mod.INFRASTRUCTURE[0], mod.INFRASTRUCTURE[2]], mod.LAB_ONLY)
+    def test_a_lab_root_pins_the_sealed_lab_recipe_in_its_order(self):
+        # canon/stack/core.json is the lab's sealed recipe: a lab root pins exactly its files, in its order, the two
+        # lab-only ones included
+        with tempfile.TemporaryDirectory() as tmp:
+            root = lab_root(tmp)
+            shared, lab_only, files = seal().infrastructure(str(root))
+            self.assertEqual(shared, root / 'tool/fastloop-app5-taskBfix/runtime-verdict10')
+            self.assertEqual([os.path.relpath(p, root) for p in files], sealed_lab_files())
+            self.assertEqual([files[0], files[2]], lab_only)
+            self.assertEqual(lab_only[0], str(root / 'fastloop-fix1-stage/launch-observed-app5-3.py'))
 
-    def test_set_pins_the_other_files_under_that_root(self):
-        lab = seal()
-        with tempfile.TemporaryDirectory() as root:
-            mod = seal({'FROSTLINE_INFRA_ROOT': root})
-            self.assertEqual(mod.SHARED, Path(root))
-            self.assertEqual(mod.LAB_ONLY, [])
-            self.assertEqual([str(Path(p).relative_to(root)) for p in mod.INFRASTRUCTURE],
-                             [str(Path(p).relative_to(lab.LAB_SHARED)) for p in lab.INFRASTRUCTURE if p not in lab.LAB_ONLY])
+    def test_no_infra_is_the_provider_trees_runtime_folder(self):
+        mod = seal()
+        shared, lab_only, files = mod.infrastructure()
+        # the checkout this stack/ sits in, at its root: the repository's runtime/ (a lab tree's frostline/ only with infra)
+        self.assertEqual(shared, STACK.parents[1] / 'runtime')
+        self.assertEqual((mod.provider(None), mod.provider('/lab')), (STACK.parents[1], mod.PROVIDER))
+        self.assertEqual(lab_only, [])
+        self.assertEqual(len(files), len(mod.SHARED_FILES))
+
+    def test_a_root_without_either_lab_file_is_refused(self):
+        mod = seal()
+        for missing in mod.LAB_ONLY:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = lab_root(tmp)
+                (root / missing).unlink()
+                with self.assertRaisesRegex(SystemExit, "'infra' folder .* is no lab root: it has no .*" + Path(missing).name):
+                    mod.infrastructure(str(root))
+
+    def test_no_environment_variable_or_file_switches_the_mode(self):
+        text = (STACK / 'seal.py').read_text()
+        self.assertNotIn('FROSTLINE_INFRA_ROOT', text)
+        self.assertNotIn('os.environ', text.split('def infrastructure(')[1].split('\ndef ')[0])
+        with mock.patch.dict(os.environ, {'FROSTLINE_INFRA_ROOT': '/nowhere'}):
+            self.assertEqual(seal().infrastructure()[1], [])
 
     def test_every_file_the_tree_mode_pins_is_in_the_tree(self):
         # the tree mode pins runtime/<file> of the provider tree; each must exist in this repository's runtime/ (and the
         # runner's under the name this tree uses)
-        lab = seal()
+        mod = seal()
         runtime = STACK.parents[1] / 'runtime'
-        rels = [Path(p).relative_to(lab.LAB_SHARED) for p in lab.INFRASTRUCTURE if p not in lab.LAB_ONLY]
-        self.assertEqual([str(r) for r in rels if not (runtime / r).is_file()], [])
+        self.assertEqual([f for f in mod.SHARED_FILES if not (runtime / f).is_file()], [])
 
-    def test_the_kit_builder_reads_the_same_variable(self):
+    def test_the_kit_builder_takes_the_folder_and_the_mode_from_seal(self):
         text = (STACK / 'kit/make_kit412.py').read_text()
-        self.assertIn("V10 = Path(os.environ.get('FROSTLINE_INFRA_ROOT') or ", text)
+        self.assertIn("V10, _lab_only, _ = _seal.infrastructure(INPUTS.get('infra'))", text)
+        self.assertIn('FROM_TREE = not _lab_only', text)
         self.assertIn('_problem = infra_root_problem(recipe_lab, V10)', text)
+        self.assertNotIn('FROSTLINE_INFRA_ROOT', text)
 
     def test_the_builder_refuses_a_recipe_sealed_for_another_root(self):
         problem = builder_function('infra_root_problem')
-        lab = seal()
-        recipe = {'shared_infrastructure': {'files': {p: '0' * 64 for p in lab.INFRASTRUCTURE}}}
-        self.assertIsNone(problem(recipe, lab.LAB_SHARED))
-        with tempfile.TemporaryDirectory() as root:
-            self.assertIn('FROSTLINE_INFRA_ROOT', problem(recipe, Path(root)))
+        with tempfile.TemporaryDirectory() as tmp:
+            shared, _, files = seal().infrastructure(str(lab_root(tmp)))
+            recipe = {'shared_infrastructure': {'files': {p: '0' * 64 for p in files}}}
+            self.assertIsNone(problem(recipe, shared))
+            with tempfile.TemporaryDirectory() as root:
+                self.assertIn("'infra'", problem(recipe, Path(root)))
+
+
+class XctAdditions(unittest.TestCase):
+    """`frostline test` on the lab route runs with the recipe's additions_xct: the tree the inputs' optional additions_xct
+    names (frostline setup made it from the user's Xcode), pinned by its receipt and checked again by verify."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xct = self.root / 'additions-xct'
+        (self.xct / 'resources/Developer/Library/Xcode/Agents').mkdir(parents=True)
+        (self.xct / 'resources/Developer/Library/Xcode/Agents/xctest').write_bytes(b'agent')
+        (self.xct / 'receipt.json').write_text(json.dumps({'kind': 'additions', 'resources': [{'path': 'x'}]}))
+        (self.root / 'core').mkdir()
+        kernel = 'src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib'
+        server = 'src/external/darlingserver/darlingserver'
+        (self.root / 'core/core.json').write_text(json.dumps({'build': {'artifacts': {kernel: {'sha256': 'k'},
+                                                                                      server: {'sha256': 's'}}}}))
+        (self.root / 'core/fastloop-build-receipt.json').write_text('{}')
+        self.mod = seal()
+
+    def build(self, **inputs: str) -> dict:
+        mod = self.mod
+        stubs = dict(git=lambda *a: '', tree_record=lambda r: {}, _runner=lambda n, r: {}, tree=lambda *a, **k: {},
+                     tree_digest=lambda r: '', rnskia_tree=lambda c: self.root, derived_tree=lambda d, f: self.root,
+                     _runtime_base=lambda r, f: {}, descriptor_fingerprint=lambda: '', _xct=lambda d, r: {},
+                     infrastructure=lambda i=None: (self.root, [], []), core_darling=lambda c: {},
+                     core_problems=lambda c, i: [], core_entry=lambda c, r, n, series_tree=None: {})
+        real_record = mod.additions_record
+        stubs['additions_record'] = lambda d, use: real_record(d, use) if Path(d) == self.xct else {}
+        base = {'core': str(self.root / 'core'), 'derived': str(self.root), 'cache': str(self.root),
+                'runtime': str(self.root), 'xct': 'build'}
+        with mock.patch.multiple(mod, **stubs), mock.patch.object(mod, 'sha', side_effect=lambda p: (
+                hashlib.sha256(Path(p).read_bytes()).hexdigest() if Path(p).is_file() else '0' * 64)):
+            return mod.build(dict(base, **inputs))
+
+    def test_the_lab_recipe_pins_the_tree_the_inputs_name(self) -> None:
+        recipe = self.build(additions_xct=str(self.xct))
+        pick = recipe['additions_xct']
+        self.assertEqual(pick['path'], str(self.xct))
+        self.assertEqual(pick['receipt_sha256'], hashlib.sha256((self.xct / 'receipt.json').read_bytes()).hexdigest())
+        # what the lab route's frostline test then looks for (launch.py's receipt check, the xctest agent under resources/)
+        self.assertTrue((Path(pick['path']) / 'resources/Developer/Library/Xcode/Agents/xctest').is_file())
+        self.assertNotIn('additions_xct', self.build())
+
+    def test_a_folder_that_is_no_xct_additions_tree_is_refused_by_its_key(self) -> None:
+        (self.xct / 'receipt.json').unlink()
+        with self.assertRaises(SystemExit) as caught:
+            self.build(additions_xct=str(self.xct))
+        self.assertIn("'additions_xct'", str(caught.exception))
+
+    def test_verify_checks_its_receipt_again(self) -> None:
+        text = (STACK / 'seal.py').read_text().split('def verify(')[1].split('\ndef ')[0]
+        self.assertIn("('additions', 'additions_glass', 'additions_car', 'additions_xct')", text)
+
+
+class TreeSeal(unittest.TestCase):
+    """A tree seal (no `infra`): the provider is this checkout, the Darling source is the core's own record, the harness is
+    pinned file by file, and the recipe goes into the inputs' work folder, never over the lab's stack/core.json."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.mod = seal()
+
+    def test_the_darling_source_is_the_core_builds_record(self) -> None:
+        core = self.root / 'core'
+        core.mkdir()
+        with self.assertRaisesRegex(SystemExit, "'core' folder .* has no core-public.json of a core build"):
+            self.mod.core_darling(str(core))
+        (core / 'core-public.json').write_text(json.dumps({'kind': 'frostline-other', 'series_head_tree': 'a'}))
+        with self.assertRaisesRegex(SystemExit, 'core-public.json of a core build'):
+            self.mod.core_darling(str(core))
+        (core / 'core-public.json').write_text(json.dumps({'kind': 'frostline-core-public', 'series_head_tree': 'a' * 40,
+                                                           'series_at': 'c' * 40, 'artifacts': {}}))
+        got = self.mod.core_darling(str(core))
+        self.assertEqual((got['tree'], got['series_at'], got['path']), ('a' * 40, 'c' * 40, str(core / 'core-public.json')))
+        self.assertNotIn('artifacts', got)
+
+    def test_a_derived_folder_without_a_derive_is_refused_by_name(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "'derived' folder .* has no additions/derive.json: derive_inputs.py derive"):
+            self.mod.derived_tree(str(self.root), 'additions')
+
+    def harness(self, folder: Path) -> None:
+        for rel in self.mod.HARNESS_FILES:
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_text(rel)
+
+    def test_the_harness_is_pinned_from_the_root_of_its_mode(self) -> None:
+        self.harness(self.root / 'runtime')
+        self.harness(self.root / 'frozen')
+        tree = self.mod.harness_record({}, self.root)
+        self.assertEqual(tree['path'], str(self.root / 'runtime'))
+        self.assertEqual(set(tree['files']), set(self.mod.HARNESS_FILES))
+        lab = self.mod.harness_record({'infra': '/lab', 'harness': str(self.root / 'frozen')}, self.root)
+        self.assertEqual(lab['path'], str(self.root / 'frozen'))
+        (self.root / 'frozen/arm-hello/hello.py').unlink()
+        with self.assertRaisesRegex(SystemExit, "harness folder .*frozen .* has no arm-hello/hello.py"):
+            self.mod.harness_record({'infra': '/lab', 'harness': str(self.root / 'frozen')}, self.root)
+        # the kit builder ships these files only when each is the one sealed
+        text = (STACK / 'kit/make_kit412.py').read_text()
+        self.assertIn("if recipe_lab['harness'] != {'path': str(HELLO), 'files': {rel: sha(HELLO / rel) for rel in "
+                      '_seal.HARNESS_FILES}}:', text)
+
+    def test_a_tree_seal_writes_its_recipe_into_the_work_folder(self) -> None:
+        inputs = {'format': 'frostline-kit-inputs-1', 'xct': 'omit'}
+        for key in ('runtime', 'derived', 'core', 'cache', 'work'):
+            (self.root / key).mkdir()
+            inputs[key] = str(self.root / key)
+        (self.root / 'inputs.json').write_text(json.dumps(inputs))
+        lab = self.root / 'lab-core.json'
+        with mock.patch.object(self.mod, 'build', return_value={'kind': 'frostline-canon3-recipe'}), \
+                mock.patch.object(self.mod, 'RECIPE', lab), mock.patch.object(self.mod, 'RECEIPT', self.root / 'lab-receipt.json'), \
+                mock.patch('sys.argv', 'seal.py seal --inputs'.split() + [str(self.root / 'inputs.json')]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.mod.main(), 0)
+        self.assertEqual(json.loads((self.root / 'work/recipe/core.json').read_text()), {'kind': 'frostline-canon3-recipe'})
+        self.assertFalse(lab.exists())
+        self.assertEqual(self.mod.tree_recipe(inputs), self.root / 'work/recipe/core.json')
 
 
 class VendoredInfra(unittest.TestCase):
@@ -264,26 +440,36 @@ class Rnskia(unittest.TestCase):
     def test_keeps_include_and_skcms_only_and_checks_the_tree(self):
         path = self.archive([('package/cpp/skia/include/core/A.h', b'a'), ('package/cpp/skia/modules/skcms/B.h', b'b'),
                              ('package/cpp/skia/modules/svg/C.h', b'c'), ('package/README.md', b'r')])
-        stack = self.dir / 'stack'
-        stack.mkdir()
+        cache = self.dir / 'cache'
+        cache.mkdir()
         made = self.dir / 'probe'
         self.mod.extract(path, made)
         digest, count = self.mod.tree_digest(made)
         self.assertEqual(count, 2)
-        out = self.mod.build(stack, path, self.mod.sha(path), digest, 2)
+        out = self.mod.build(cache, path, self.mod.sha(path), digest, 2)
+        self.assertEqual(out, cache / 'rnskia')
         self.assertEqual(sorted(str(p.relative_to(out)) for p in out.rglob('*') if p.is_file()),
                          ['cpp/skia/include/core/A.h', 'cpp/skia/modules/skcms/B.h'])
         self.assertEqual(seal().tree_digest(out), digest)
 
     def test_a_wrong_archive_or_tree_writes_nothing(self):
         path = self.archive([('package/cpp/skia/include/A.h', b'a')])
-        stack = self.dir / 'stack'
-        stack.mkdir()
+        cache = self.dir / 'cache'
+        cache.mkdir()
         with self.assertRaises(SystemExit):
-            self.mod.build(stack, path, '0' * 64, '0' * 64, 1)
+            self.mod.build(cache, path, '0' * 64, '0' * 64, 1)
         with self.assertRaises(SystemExit):
-            self.mod.build(stack, path, self.mod.sha(path), '0' * 64, 1)
-        self.assertFalse((stack / 'rnskia').exists())
+            self.mod.build(cache, path, self.mod.sha(path), '0' * 64, 1)
+        self.assertFalse((cache / 'rnskia').exists())
+
+    def test_the_seal_takes_rnskia_from_the_cache_only_at_the_pinned_digest(self):
+        cache = self.dir / 'cache'
+        with self.assertRaisesRegex(SystemExit, "inputs' 'cache' has no rnskia/ of digest " + self.mod.TREE_SHA256[:12]):
+            seal().rnskia_tree(cache)
+        (cache / 'rnskia/cpp/skia/include').mkdir(parents=True)
+        (cache / 'rnskia/cpp/skia/include/A.h').write_text('a')
+        with self.assertRaisesRegex(SystemExit, 'run kit/fetch_rnskia.py'):
+            seal().rnskia_tree(cache)
 
     def test_a_link_in_the_kept_part_is_refused(self):
         path = self.archive([('package/cpp/skia/include/L.h', None)])

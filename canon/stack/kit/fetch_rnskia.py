@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Make stack/rnskia (the React Native Skia headers the runner compiles RN apps against) from the public npm package.
+"""Make CACHE/rnskia (the React Native Skia headers the runner compiles RN apps against) from the public npm package.
 
-  fetch_rnskia.py STACK [--archive FILE]
+  fetch_rnskia.py CACHE [--archive FILE]
+
+CACHE is the kit build's inputs `cache` folder; seal.py and make_kit412.py read rnskia/ from there.
 
 The tree is the package's cpp/skia/include/ and cpp/skia/modules/skcms/, byte for byte: @shopify/react-native-skia 2.4.18
 (its licence and Skia's: stack/legal/THIRD-PARTY-NOTICES, which every kit carries). The archive's sha256 and the finished tree's digest (seal.py tree_digest,
@@ -62,17 +64,17 @@ def extract(archive, out):
             dest.chmod(0o644)
 
 
-def build(stack, archive, archive_sha256=ARCHIVE_SHA256, tree_sha256=TREE_SHA256, files=FILES):
+def build(cache, archive, archive_sha256=ARCHIVE_SHA256, tree_sha256=TREE_SHA256, files=FILES):
     if sha(archive) != archive_sha256:
         raise SystemExit('fetch_rnskia: %s is not the pinned archive (sha256 %s)' % (archive, archive_sha256))
-    target = Path(stack) / 'rnskia'
-    with tempfile.TemporaryDirectory(prefix='rnskia-', dir=str(Path(stack))) as scratch:
+    target = Path(cache) / 'rnskia'
+    with tempfile.TemporaryDirectory(prefix='rnskia-', dir=str(Path(cache))) as scratch:
         made = Path(scratch) / 'rnskia'
         extract(archive, made)
         digest, count = tree_digest(made)
         if (digest, count) != (tree_sha256, files):
             raise SystemExit('fetch_rnskia: the tree is %s (%d files), the pin %s (%d files)' % (digest, count, tree_sha256, files))
-        # the checked tree replaces the old one; not atomic: a crash between the two steps leaves no stack/rnskia, and
+        # the checked tree replaces the old one; not atomic: a crash between the two steps leaves no rnskia/, and
         # the next run makes it again
         if target.exists():
             shutil.rmtree(target)
@@ -82,18 +84,18 @@ def build(stack, archive, archive_sha256=ARCHIVE_SHA256, tree_sha256=TREE_SHA256
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('stack', type=Path, help='the stack/ folder to write rnskia/ into')
+    ap.add_argument('cache', type=Path, help="the inputs' cache folder to write rnskia/ into")
     ap.add_argument('--archive', type=Path, help='the pinned archive, already downloaded')
     args = ap.parse_args(argv)
-    if not args.stack.is_dir():
-        raise SystemExit('fetch_rnskia: %s is not a folder' % args.stack)
+    if not args.cache.is_dir():
+        raise SystemExit('fetch_rnskia: %s is not a folder' % args.cache)
     with tempfile.TemporaryDirectory(prefix='rnskia-dl-') as scratch:
         archive = args.archive
         if archive is None:
             archive = Path(scratch) / 'react-native-skia.tgz'
             with urllib.request.urlopen(URL, timeout=120) as r, open(archive, 'wb') as f:
                 shutil.copyfileobj(r, f)
-        target = build(args.stack, archive)
+        target = build(args.cache, archive)
     print('rnskia', target, TREE_SHA256[:12], FILES, 'files')
     return 0
 

@@ -183,7 +183,7 @@ B. Data in the run kit derived from Apple material (not code, and not a licence 
 
 - ./stack/setup/manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz: the pinned manifest of Apple's iOS 26.5 (23F77) simulator runtime (paths, sizes, sha256, symlink targets) that setup checks every downloaded file against
 - ./stack/setup/layouts/ios-26.5-23F77-arm64.apfs-layout.xz: where each of those files sits in Apple's APFS image (structural metadata for the streaming unpack)
-- ./infra/runtime-transfer/manifest.jsonl.xz: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers
+- ./infra/runtime-transfer/manifest.jsonl: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers
 - ./derive/*/layout.json, ./derive/*/files/receipt.json, ./derive/runtime/receipt.template.json, ./infra/runtime-transfer/receipt.json: where each Frostline overlay file comes from in the runtime, with each runtime file's path, mode, size and sha256, and the values of the runtime's Info.plist, RestoreVersion.plist and SystemVersion.plist (version numbers, build identifiers, Apple's copyright lines)
 - ./stack/setup/images.json: the sha256 of a squashfs image of that runtime (the image itself is never shipped)
 - ./derive/additions*/files/resources/Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist: an iPhone 17 device-type capabilities record from a Mac's CoreSimulator, with Frostline's own screen values

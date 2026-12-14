@@ -2,6 +2,8 @@
 token `lean` (warm adds none); the default is warm; `status` names the profile. Host-only; nothing is launched.
 Run: python3 -m unittest canon/stack/tools/tests/test_device_profile_t175.py"""
 import argparse
+import hashlib
+import json
 import os
 import sys
 import unittest
@@ -81,6 +83,13 @@ class OrderRecord(unittest.TestCase):
         self.assertEqual(F.readahead_order_key(a, 'lean'), F.readahead_order_key(a, None))
         self.assertEqual(F.readahead_order_key(a, 'axlazy+lean'), F.readahead_order_key(a, 'axlazy'))
         self.assertNotEqual(F.readahead_order_key(a, 'axlazy'), F.readahead_order_key(a, None))
+
+    def test_a_kits_order_key_is_the_one_its_records_were_written_under(self) -> None:
+        # kits never carried the runtime base file the middle slot once hashed, so their keys always had 'none' there
+        a = '/tmp/some.app'
+        for variant, kept in ((None, ''), ('axlazy+lean', 'axlazy')):
+            src = json.dumps([str(Path(a).resolve()), 'none', kept])
+            self.assertEqual(F.readahead_order_key(a, variant), 'o' + hashlib.sha256(src.encode()).hexdigest()[:31])
 
 
 if __name__ == '__main__':

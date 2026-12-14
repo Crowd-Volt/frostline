@@ -855,12 +855,15 @@ class ReleaseSeal(PublicFixture):
 
     def test_the_seal_refuses_a_core_with_problems(self) -> None:
         (self.out / 'artifacts/mldr').write_bytes(b'tampered')
-        with mock.patch.object(seal, 'CORE', self.out / 'core.json'), \
-                mock.patch.object(seal, 'SHARED', self.inputs.parent / 'shared'):
-            (self.inputs.parent / 'shared/arm-workqueue').mkdir(parents=True)
-            (self.inputs.parent / 'shared/arm-workqueue/inputs.json').write_text(self.inputs.read_text())
-            with self.assertRaisesRegex(SystemExit, 'core is refused.*mldr'):
-                seal.build(not_a_release=True)
+        shared = self.inputs.parent / 'shared'
+        (shared / 'arm-workqueue').mkdir(parents=True)
+        (shared / 'arm-workqueue/inputs.json').write_text(self.inputs.read_text())
+        # the seal reads the core from the kit build's inputs file (kit_inputs.py) and the workqueue inputs from its infrastructure
+        stubs = dict(_runtime_base=lambda r, f: {}, descriptor_fingerprint=lambda: '', core_darling=lambda c: {},
+                     git=lambda *a: '', infrastructure=lambda i=None: (shared, [], []))
+        inputs = {k: str(self.out) for k in ('runtime', 'core', 'derived', 'cache')}
+        with mock.patch.multiple(seal, **stubs), self.assertRaisesRegex(SystemExit, 'core is refused.*mldr'):
+            seal.build(inputs, not_a_release=True)
 
 
 if __name__ == '__main__':

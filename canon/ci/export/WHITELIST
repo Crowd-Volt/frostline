@@ -94,7 +94,6 @@ canon/docs/numbers/PARITY-4.38.34.md
 canon/docs/agent/AGENTS.md
 canon/docs/agent/SKILL.md
 canon/stack/core.json
-canon/stack/runtime-base.json
 canon/stack/runner-names.json
 canon/stack/seal.py
 # canon/stack/kit: the current kit builder

@@ -54,13 +54,13 @@ def builder_functions(stage):
     # The builder stages the production kit at import time. Load only the functions that write fixture files.
     path = KIT_TOOLS / 'make_kit412.py'
     tree = ast.parse(path.read_text())
-    names = {'put', 'portable_prebuilt_meta', 'stage_overlay', 'launch_runtime_receipt', 'stage_setup_vendor',
+    names = {'put', 'portable_prebuilt_meta', 'stage_overlay', 'hello_runtime_receipt', 'stage_setup_vendor',
              'sha', 'go_pin', 'put_core', 'put_front', 'put_resident_worker', 'put_goru_worker'}
     constants = {'BACKUP', 'FRONT_TARGETS'}
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
                  or isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets)]
     scope = dict(STAGE=stage, Path=Path, os=os, shutil=shutil, re=re, json=json, hashlib=hashlib, subprocess=subprocess,
-                 tempfile=tempfile)
+                 tempfile=tempfile, ast=ast)
     exec(compile(tree, str(path), 'exec'), scope)
     return scope
 
@@ -207,6 +207,17 @@ class GoReproducibility(unittest.TestCase):
                     self.assertEqual(sorted(p.name for p in shipped.glob('*.sha256')), [f'{t}.sha256' for t in FRONT_TARGETS])
 
 
+def kit_inputs(out: Path) -> Path:
+    """A valid inputs file whose folders are empty: the stub builder reads none of them."""
+    folders = {key: out / 'inputs' / key for key in ('runtime', 'derived', 'core', 'cache', 'work', 'record')}
+    for folder in folders.values():
+        folder.mkdir(parents=True)
+    inputs = out / 'inputs.json'
+    inputs.write_text(json.dumps({'format': 'frostline-kit-inputs-1', 'xct': 'omit',
+                                  **{key: str(folder) for key, folder in folders.items()}}))
+    return inputs
+
+
 class KitArchive(unittest.TestCase):
     def setUp(self):
         old_umask = os.umask(0o022)
@@ -223,9 +234,12 @@ class KitArchive(unittest.TestCase):
     def make_archive(self, compressed):
         out = self.root / ('zstd' if compressed else 'plain')
         out.mkdir()
-        tool = out / 'tools'
-        tool.mkdir()
+        # build.sh builds the tree it sits in: canon/stack/kit/build.sh
+        canon = out / 'canon'
+        tool = canon / 'stack/kit'
+        tool.mkdir(parents=True)
         shutil.copyfile(KIT_TOOLS / 'build.sh', tool / 'build.sh')
+        shutil.copyfile(KIT_TOOLS / 'kit_inputs.py', tool / 'kit_inputs.py')
         shutil.copyfile(KIT_TOOLS / 'install.sh', tool / 'install.sh')
         shutil.copyfile(KIT_TOOLS / 'go-pins.sh', tool / 'go-pins.sh')
         # Stub the lab-only staging steps. The actual build.sh still writes the manifest,
@@ -233,6 +247,7 @@ class KitArchive(unittest.TestCase):
         (tool / 'make_kit412.py').write_text(
             'import os, shutil, sys\nfrom pathlib import Path\n'
             'src, dest = Path(os.environ["KIT_FIXTURE"]), Path(sys.argv[1])\n'
+            'assert sys.argv[2:4] == ["--inputs", os.environ["KIT_INPUTS"]], sys.argv\n'
             'assert sys.argv[4] == "--go-pins", sys.argv\n'
             'pins = list(Path(sys.argv[5]).rglob("linux-arm64.sha256"))\n'
             'assert len(pins) == int(os.environ["KIT_GO_COUNT"]), pins\n'
@@ -250,14 +265,13 @@ class KitArchive(unittest.TestCase):
             cmd = tool / name
             cmd.write_text('#!/bin/sh\n' + answer + '\n')
             cmd.chmod(0o755)
-        canon = out / 'canon'
-        (canon / 'stack').mkdir(parents=True)
         (canon / 'stack/seal.py').write_text('print("verify: OK")\n')
         write_go_builders(canon)
-        env = dict(os.environ, PATH=f'{tool}:{os.environ["PATH"]}', KIT_FIXTURE=str(self.stage),
+        inputs = kit_inputs(out)
+        env = dict(os.environ, PATH=f'{tool}:{os.environ["PATH"]}', KIT_FIXTURE=str(self.stage), KIT_INPUTS=str(inputs),
                    KIT_GO_COUNT=str(len(GO_BINARIES)), KIT_GO_DIGEST=hashlib.sha256(b'mock worker').hexdigest())
         flags = ['--zstd'] if compressed else []
-        subprocess.run(['bash', str(tool / 'build.sh'), '--out', str(out), '--canon', str(canon),
+        subprocess.run(['bash', str(tool / 'build.sh'), '--out', str(out), '--inputs', str(inputs),
                         '--check-reproducible', *flags], check=True, env=env, capture_output=True)
         self.assertEqual(list(canon.rglob('*.sha256')), [], 'the kit build writes nothing into the source tree')
         kit = out / ('frostline-kit-canon4.12.tar.zst' if compressed else 'frostline-kit-canon4.12.tar')
@@ -446,9 +460,32 @@ class KitArchive(unittest.TestCase):
             self.assertEqual(shipped[key], meta[key])
         self.assertEqual(shipped['outputs'], [{'path': '<BUILD_HOME>/output.o', 'sha256': 'digest', 'mode': 0o700}])
 
-    def test_formal_receipt_retains_runtime_selection_inputs(self):
-        formal = self.root / 'result.json'
-        runtime = {'receipt_sha256': 'r', 'manifest_sha256': 'm', 'runtime_root': '/some/legacy/runtime'}
-        formal.write_text(json.dumps({'runtime': runtime, 'executions': ['lab-only'] * 100, 'compiler_lane': {}}))
-        shipped = json.loads(self.builder['launch_runtime_receipt'](formal))
-        self.assertEqual(shipped, {'runtime': runtime})
+    def test_hello_receipt_holds_the_two_digests_of_the_shipped_transfer_receipt(self):
+        # the runner's selected_runtime compares these two digests with the transfer receipt the kit ships; nothing else
+        # of the lab's exec record (its paths, its executions) goes into the kit
+        transfer = self.root / 'receipt.json'
+        transfer.write_text(json.dumps({'manifest': {'sha256': 'm' * 64}, 'runtime_root': '/some/runtime'}))
+        digest = hashlib.sha256(transfer.read_bytes()).hexdigest()
+        reader = f"import json\nRECEIPT = '{digest}'\nMANIFEST = '{'m' * 64}'\n"
+        shipped = json.loads(self.builder['hello_runtime_receipt'](transfer, reader))
+        self.assertEqual(shipped, {'runtime': {'manifest_sha256': 'm' * 64, 'receipt_sha256': digest}})
+
+    def test_hello_receipt_of_another_runtime_than_ui_frame_probe_pins_is_refused(self) -> None:
+        # ui-frame-probe's selected_runtime stops every launch whose transfer receipt is not the one it pins: the build
+        # refuses such a kit instead
+        transfer = self.root / 'receipt.json'
+        transfer.write_text(json.dumps({'manifest': {'sha256': 'm' * 64}}))
+        digest = hashlib.sha256(transfer.read_bytes()).hexdigest()
+        for reader in (f"RECEIPT = '{'0' * 64}'\nMANIFEST = '{'m' * 64}'\n",
+                       f"RECEIPT = '{digest}'\nMANIFEST = '{'0' * 64}'\n",
+                       "PINS = None\n"):
+            with self.assertRaisesRegex(SystemExit, 'ui-frame-probe pins'):
+                self.builder['hello_runtime_receipt'](transfer, reader)
+
+    def test_the_vendored_ui_frame_probe_has_the_two_pins_the_build_reads(self) -> None:
+        text = (STACK.parents[1] / 'runtime/ui-frame-probe/run.py').read_text()
+        pins = {n.targets[0].id: n.value.value for n in ast.parse(text).body
+                if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Constant)
+                and n.targets[0].id in ('RECEIPT', 'MANIFEST')}
+        self.assertEqual(sorted(pins), ['MANIFEST', 'RECEIPT'])
+        self.assertTrue(all(re.fullmatch('[0-9a-f]{64}', str(v)) for v in pins.values()), pins)

@@ -1059,7 +1059,7 @@ def main():
         assert 'device' in tokens and 'norelaunch' not in tokens, 'variant standby needs the device host (device) and relaunch'
         flags += ['--standby-claim']
     # canon4.8 H10 (lab 2 wave 1b P77 interface, token rtbase): the sealed genuine RuntimeRoot base layer below the
-    # composed runtime (frostline setup + stack/runtime-base.json). Default ON for generic apps (--app-directory), opt-in
+    # composed runtime (frostline setup's RuntimeRoot, the kit build inputs' `runtime`). Default ON for generic apps, opt-in
     # (rtbase) for DemoApp, which needs nothing from it and would pay ~20 s of launch time; nortbase = off.
     if 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or args.app_directory):
         rb = recipe['runtime_base']

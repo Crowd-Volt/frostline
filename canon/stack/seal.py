@@ -1,26 +1,36 @@
 #!/usr/bin/env python3
 """Seal or verify the frostline-canon3 recipe (main lab).
 
-  python3 seal.py seal [--release X.Y.Z | --not-a-release]
-                                  hash everything into core.json, write receipt.json. For a public core (core_public.py
-                                  record) a seal is one of two: a RELEASE seal (--release, the release's x.y.z) needs the
-                                  core's release_series true and series_release X.Y.Z, and is a release claim, not
-                                  verified against a published digest (none exists yet); a CONTRIBUTOR seal
-                                  (--not-a-release) marks the recipe and the kit made from it "not a release series, built
-                                  from <commit>". The kit's release label comes from --release alone.
-  python3 seal.py verify          re-hash every pin in core.json; exit 1 on any difference
+  python3 seal.py seal --inputs FILE [--release X.Y.Z | --not-a-release]
+                                  hash everything into core.json, write receipt.json, from the tree and the kit build's
+                                  one inputs file (kit/kit_inputs.py): its core, runtime, derived trees, cache and infra.
+                                  For a public core (core_public.py record) a seal is one of two: a RELEASE seal
+                                  (--release, the release's x.y.z) needs the core's release_series true and series_release
+                                  X.Y.Z, and is a release claim, not verified against a published digest (none exists yet);
+                                  a CONTRIBUTOR seal (--not-a-release) marks the recipe and the kit made from it "not a
+                                  release series, built from <commit>". The kit's release label comes from --release alone.
+                                  With `infra` (a lab) the recipe is this stack's core.json; without it (a tree seal) it
+                                  is WORK/recipe/core.json in the inputs' work folder, which the kit build reads
+  python3 seal.py verify          re-hash every pin in a lab's core.json; exit 1 on any difference
   python3 seal.py attest N [N..]  add validation runs (runs/c4.11-<N>/summary.json) to receipt.json
   python3 seal.py snapshot        keep the current recipe, receipt and both trees' git tree ids under receipts/
                                   (run before a reseal; seal then carries the validation runs over when nothing that
                                   ran changed)
-  python3 seal.py runtime-base DIR [SETUP]
-                                  write stack/runtime-base.json for the runtime `frostline setup` made in DIR (its
-                                  receipt.json must say complete); SETUP defaults to DIR.setup.json when that exists
 
-FROSTLINE_INFRA_ROOT (seal only): the folder the shared launch infrastructure is pinned from. Unset, it is the build lab's
-shared folder (the lab recipe). A build from the repository alone sets it to the provider tree's runtime/ folder: the
-same files from the tree, under the runner name the tree uses, and without the two lab-only files (LAB_ONLY), which no tree
-has. The kit builder reads the same variable for the helper folders it vendors (make_kit412.py V10).
+The inputs file names everything the seal reads besides the tree:
+  core      core.json and fastloop-build-receipt.json of the core
+  runtime   the RuntimeRoot of a runtime `frostline setup` sealed: the folder above it holds that setup's receipt.json
+            (complete, of the fingerprint the runtime descriptor pins), the recipe's runtime base layer
+  derived   derive_inputs.py's output: the additions trees (derived/<tree>/tree/) and, with "xct": "build", the XCTest
+            helper (derived/xct/)
+  cache     the React Native Skia headers fetch_rnskia.py made from the pinned npm archive (cache/rnskia/)
+  infra     optional. Absent, the shared launch infrastructure is the provider tree's runtime/ folder (a tree seal).
+            Present, it is a lab's root folder and the lab recipe: its infrastructure is INFRA/tool/fastloop-app5-taskBfix/
+            runtime-verdict10, and the recipe also pins the lab's two files no tree has (LAB_ONLY), which must exist.
+  additions_xct
+            optional, with "xct": "build". The XCTest additions tree frostline setup --derive --xctest-platform made from
+            your Xcode (its receipt.json and resources/): the recipe pins it as additions_xct, which `frostline test` on
+            the lab route runs with. Absent, the recipe has none and the lab route's test asks for it.
 
 core.json is the recipe: the frostline-canon3 core (libsystem_kernel + darlingserver built from the canon3 Darling
 series), the canon3 provider/observer tree (every UI source the runner compiles), the lab runner entry points, the
@@ -28,6 +38,7 @@ additions tree, the RN Skia headers, the DNS-SD wrapper and the shared lab launc
 sha256. receipt.json binds core.json's own sha256.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -40,25 +51,40 @@ C = STACK.parent
 RECIPE = STACK / 'core.json'
 RECEIPT = STACK / 'receipt.json'
 SNAPSHOTS = STACK / 'receipts'
-CORE = C / 'core/core.json'
+# a lab tree (frostline-canon3/: stack/, the Darling source checkout darling/, the provider checkout frostline/); a tree seal
+# (no `infra`) has neither: its provider is the checkout this stack/ sits in, at its root, and the Darling source the core was
+# built from is named by the core's own record (core_darling)
 DARLING = C / 'darling'
 PROVIDER = C / 'frostline'
-LAB_SHARED = Path('/run/ios-linux-lab-1000/tool/fastloop-app5-taskBfix/runtime-verdict10')
-SHARED = Path(os.environ.get('FROSTLINE_INFRA_ROOT') or LAB_SHARED)
-# pinned only when the infrastructure is the lab's own folder: the lab's stage observer, and the admission helper that never
-# landed on main (root ruling 12-07; canon/ci/tests/test_no_incremental_admission.py), which no tree has
-LAB_ONLY = [] if os.environ.get('FROSTLINE_INFRA_ROOT') else [
-    '/run/ios-linux-lab-1000/fastloop-fix1-stage/launch-observed-app5-3.py',
-    str(SHARED / 'arm-workqueue/incremental_admission.py')]
-INFRASTRUCTURE = LAB_ONLY[:1] + [str(SHARED / 'demoapp-launch/run.py')] + LAB_ONLY[1:] + [   # the lab recipe's order
-    str(SHARED / 'arm-workqueue/inputs.json'),
-    str(SHARED / 'arm-cpu-query/workspace.py'),
-    str(SHARED / 'arm-cpu-query/source_guard.py'),
-    str(SHARED / 'arm-dnssd/build.py'),
-    str(SHARED / 'ui-frame-probe/run.py'),
-    str(SHARED / 'ui-runtime-inputs/inputs.py'),
-    str(SHARED / 'ui-runtime-inputs/textinputui.py'),
-]
+CHECKOUT = C.parent
+# a lab's own infrastructure, under the lab root the inputs' `infra` names
+LAB_SHARED = 'tool/fastloop-app5-taskBfix/runtime-verdict10'
+# pinned only in a lab recipe: the admission helper that never landed on main (canon/ci/tests/test_no_incremental_admission.py)
+# and the lab's stage observer
+LAB_ONLY = ('fastloop-fix1-stage/launch-observed-app5-3.py', LAB_SHARED + '/arm-workqueue/incremental_admission.py')
+# the runner's harness the kit ships (make_kit412.py): arm-hello and the arm-bootstrap files it imports
+HARNESS_FILES = ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
+                 'arm-bootstrap/closure.py')
+SHARED_FILES = ('demoapp-launch/run.py', 'arm-workqueue/inputs.json', 'arm-cpu-query/workspace.py', 'arm-cpu-query/source_guard.py',
+                'arm-dnssd/build.py', 'ui-frame-probe/run.py', 'ui-runtime-inputs/inputs.py', 'ui-runtime-inputs/textinputui.py')
+
+
+def infrastructure(infra=None):
+    """(the shared folder, the lab-only files, every pinned file, in the lab recipe's order) for the inputs' `infra`: None is
+    the tree (the provider's runtime/), a folder a lab root, refused unless both lab-only files exist under it."""
+    if infra is None:
+        shared = CHECKOUT / 'runtime'
+        return shared, [], [str(shared / f) for f in SHARED_FILES]
+    root = Path(infra)
+    shared = root / LAB_SHARED
+    lab_only = [str(root / f) for f in LAB_ONLY]
+    missing = [p for p in lab_only if not Path(p).is_file()]
+    if missing:
+        raise SystemExit("seal: the inputs' 'infra' folder %s is no lab root: it has no %s" % (root, ', '.join(missing)))
+    files = [str(shared / f) for f in SHARED_FILES]
+    return shared, lab_only, lab_only[:1] + files[:1] + lab_only[1:] + files[1:]
+
+
 METRO_BUNDLE_SHA = '9650f59cb99b7977c581a77ee20270f31584db87147adc080c0d2cde682bd058'
 PENDING = [
  {
@@ -414,30 +440,21 @@ def tree_record(repo):
             'base': base, 'series': git(repo, 'log', '--reverse', '--format=%s', base + '..HEAD').splitlines()}
 
 
-def runtime_base_config(runtime, setup=None):
-    """stack/runtime-base.json for a runtime folder `frostline setup` wrote: its receipt must be complete, and a setup
-    record, when there is one, must name that receipt."""
-    runtime = Path(runtime).resolve()
-    layer = json.loads((runtime / 'receipt.json').read_text())
-    if layer.get('complete') is not True:
-        raise SystemExit('seal: %s/receipt.json does not say complete' % runtime)
-    if setup is None and runtime.with_name(runtime.name + '.setup.json').is_file():
-        setup = runtime.with_name(runtime.name + '.setup.json')
-    cfg = {'path': str(runtime)}
-    if setup is not None:
-        setup = Path(setup).resolve()
-        if json.loads(setup.read_text()).get('receipt_sha256') != sha(runtime / 'receipt.json'):
-            raise SystemExit('seal: %s names another receipt than %s/receipt.json' % (setup, runtime))
-        cfg['setup'] = str(setup)
-    return cfg
-
-
-def _runtime_base():
-    """canon4.8 H10 (lab 2 wave 1b P77 format): the sealed genuine RuntimeRoot base layer named by
-    stack/runtime-base.json ({path, setup}); its receipt pins every entry against the full 23F77 manifest."""
-    cfg = json.loads((STACK / 'runtime-base.json').read_text())
-    path = Path(cfg['path'])
+def _runtime_base(runtime, fingerprint):
+    """The sealed genuine RuntimeRoot base layer: the runtime `frostline setup` sealed whose RuntimeRoot the inputs' `runtime`
+    names. Its receipt (in the folder above) must say complete and be of FINGERPRINT (the runtime descriptor's pin); the setup
+    record beside that folder, when setup wrote one, must name the same receipt."""
+    root = Path(runtime)
+    path = root.parent
+    if root.name != 'RuntimeRoot' or not (path / 'receipt.json').is_file():
+        raise SystemExit("seal: the inputs' 'runtime' %s is not the RuntimeRoot of a runtime frostline setup sealed (no %s)"
+                         % (root, path / 'receipt.json'))
     layer = json.loads((path / 'receipt.json').read_text())
+    if layer.get('complete') is not True:
+        raise SystemExit("seal: the inputs' 'runtime': %s/receipt.json does not say complete" % path)
+    if layer.get('inventory_sha256') != fingerprint:
+        raise SystemExit("seal: the inputs' 'runtime' is of fingerprint %s; this tree pins %s"
+                         % (str(layer.get('inventory_sha256'))[:12], fingerprint[:12]))
     out = {'path': str(path), 'receipt_sha256': sha(path / 'receipt.json'), 'label': layer.get('label'),
            'runtime_version': layer.get('runtime_version'), 'runtime_build': layer.get('runtime_build'),
            'entries': layer['entries'], 'files': layer['files'], 'symlinks': layer['symlinks'], 'directories': layer.get('directories'),
@@ -445,18 +462,85 @@ def _runtime_base():
            'inventory_sha256': layer['inventory_sha256'], 'stat_digest': layer['stat_digest'],
            'use': 'default (VARIANT nortbase = off): --runtime-base-layer; the resource view serves layer entries the composed '
                   'runtime lacks; composed runtime and additions keep precedence (the DemoApp closure is a subset)'}
-    if cfg.get('setup'):
-        prov = json.loads(Path(cfg['setup']).read_text())
-        out['setup'] = {'path': cfg['setup'], 'sha256': sha(cfg['setup']), 'source': prov.get('source'),
+    setup = path.with_name(path.name + '.setup.json')
+    if setup.is_file():
+        prov = json.loads(setup.read_text())
+        if prov.get('receipt_sha256') != out['receipt_sha256']:
+            raise SystemExit('seal: %s names another receipt than %s/receipt.json' % (setup, path))
+        out['setup'] = {'path': str(setup), 'sha256': sha(setup), 'source': prov.get('source'),
                         'setup_version': prov.get('setup_version'), 'key': prov.get('key'),
                         'archive_sha256': (prov.get('asset') or {}).get('measurement_sha256_hex'),
-                        'receipt_sha256_matches': prov.get('receipt_sha256') == out['receipt_sha256']}
+                        'receipt_sha256_matches': True}
     return out
 
 
-def _runner(name):
+def derived_tree(derived, folder):
+    """DERIVED/FOLDER/tree, an additions tree derive_inputs.py wrote, after the check that its receipt is the one FOLDER's
+    derive.json records."""
+    tree_dir = Path(derived) / folder / 'tree'
+    try:
+        want = (json.loads((Path(derived) / folder / 'derive.json').read_text()).get('files') or {}).get('files/receipt.json')
+    except (OSError, ValueError):
+        raise SystemExit("seal: the inputs' 'derived' folder %s has no %s/derive.json: derive_inputs.py derive writes it from "
+                         'your runtime' % (derived, folder)) from None
+    if not (tree_dir / 'receipt.json').is_file() or sha(tree_dir / 'receipt.json') != want:
+        raise SystemExit("seal: the inputs' 'derived' folder has no %s/tree whose receipt.json its derive.json records" % folder)
+    return tree_dir
+
+
+def rnskia_tree(cache):
+    """CACHE/rnskia, the React Native Skia headers kit/fetch_rnskia.py made from its pinned npm archive, after the check of
+    the tree's digest against that script's pin."""
+    spec = importlib.util.spec_from_file_location('seal_fetch_rnskia', STACK / 'kit/fetch_rnskia.py')
+    assert spec is not None and spec.loader is not None
+    fr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fr)
+    tree_dir = Path(cache) / 'rnskia'
+    if not tree_dir.is_dir() or tree_digest(tree_dir) != fr.TREE_SHA256:
+        raise SystemExit("seal: the inputs' 'cache' has no rnskia/ of digest %s: run kit/fetch_rnskia.py %s"
+                         % (fr.TREE_SHA256[:12], cache))
+    return tree_dir
+
+
+def harness_record(inputs, root):
+    """the harness a kit ships, pinned file by file: the provider's runtime/ for a tree seal, the inputs' `harness` (the
+    lab's frozen copy, the one its launch inputs pin) for a lab"""
+    folder = Path(inputs['harness']) if 'infra' in inputs else root / 'runtime'
+    missing = [rel for rel in HARNESS_FILES if not (folder / rel).is_file()]
+    if missing:
+        raise SystemExit("seal: the harness folder %s (the inputs' 'harness' with 'infra', else the provider's runtime/) has "
+                         'no %s' % (folder, ', '.join(missing)))
+    return {'path': str(folder), 'files': {rel: sha(folder / rel) for rel in HARNESS_FILES}}
+
+
+def tree_recipe(inputs):
+    """where a tree seal writes its recipe: the inputs' work folder (the committed stack/core.json is the lab's)"""
+    return Path(inputs['work']) / 'recipe/core.json'
+
+
+def provider(infra):
+    """the provider checkout for the inputs' `infra`: a lab tree's frostline/, else the checkout this stack/ sits in"""
+    return CHECKOUT if infra is None else PROVIDER
+
+
+def core_darling(core):
+    """a tree seal's darling_tree: the Darling source the core was built from, as core_public.py build recorded it in the
+    core folder (core-public.json: the composed series' git tree on the replayed base)"""
+    path = Path(core) / 'core-public.json'
+    try:
+        rec = json.loads(path.read_text())
+    except (OSError, ValueError):
+        rec = None
+    if not isinstance(rec, dict) or rec.get('kind') != 'frostline-core-public' or not rec.get('series_head_tree'):
+        raise SystemExit("seal: the inputs' 'core' folder %s has no core-public.json of a core build: a tree seal records the "
+                         'Darling source the core was built from, which core_public.py build writes there' % core)
+    return {'path': str(path), 'sha256': sha(path), 'tree': rec['series_head_tree'],
+            **{k: rec[k] for k in ('replayed_base', 'series_at', 'build_only') if k in rec}}
+
+
+def _runner(name, source_root):
     path = STACK / 'runner' / name
-    source = PROVIDER / 'runtime/demoapp-launch/run.py'
+    source = source_root / 'runtime/demoapp-launch/run.py'
     digest = sha(path)
     implementation_digest = sha(source)
     gen = json.loads(path.with_suffix('.py.gen.json').read_text())
@@ -467,16 +551,17 @@ def _runner(name):
     return {'path': str(path), 'sha256': digest, 'implementation_sha256': implementation_digest, 'generated': gen}
 
 
-def _xct():
-    """Seal the XCTest entry point, additions tree and configuration helper."""
-    ax = STACK / 'additions-xct'
+def _xct(derived, runner_root):
+    """Seal the XCTest configuration helper (its source and pin from the tree, its dylib the one derive_inputs.py built,
+    derived/xct) and, for a lab (RUNNER_ROOT its provider), the XCTest entry point. The XCTest additions are each user's
+    own (frostline setup derives them)."""
     helper = json.loads((STACK / 'xct/helper.json').read_text())
-    assert sha(STACK / 'xct' / helper['dylib']) == helper['sha256'] and sha(STACK / 'xct' / helper['source']) == helper['source_sha256']
-    return {'xct_runner': _runner('xct-run.py'),
-            'additions_xct': {'path': str(ax), 'receipt_sha256': sha(ax / 'receipt.json'),
-                              'resources': len(json.loads((ax / 'receipt.json').read_text()).get('resources') or []), 'files': len(tree(ax)),
-                              'use': 'frostline test only: additions-glass + the genuine Xcode 26.6 (17F113) iPhoneSimulator XCTest and Swift Testing files'},
-            'xct_helper': dict(helper, path=str(STACK / 'xct' / helper['dylib']), files=tree(STACK / 'xct'))}
+    dylib = Path(derived) / 'xct' / helper['dylib']
+    if not dylib.is_file() or sha(dylib) != helper['sha256']:
+        raise SystemExit("seal: the inputs' 'derived' folder has no xct/%s of the sha256 stack/xct/helper.json pins" % helper['dylib'])
+    assert sha(STACK / 'xct' / helper['source']) == helper['source_sha256']
+    return {**({'xct_runner': _runner('xct-run.py', runner_root)} if runner_root is not None else {}),
+            'xct_helper': dict(helper, path=str(dylib), files={k: v for k, v in tree(STACK / 'xct').items() if k != helper['dylib']})}
 
 
 CORE_KIND = 'fastloop-diagnostic-incremental-core'
@@ -572,7 +657,6 @@ def core_problems(core_path, inputs_json):
 # where a public core's series was read (core_public.py compose, copied by record into core.json's darling_tree): the recipe
 # shows it, so a series from another commit than the release's pinned files is never presented as the release's
 CORE_SERIES = ('release_series', 'series_release', 'series_source', 'series_at')
-CHECKOUT = STACK.parents[1]   # the tree this seal.py is in, when it is a checkout (a tree seal of a public core)
 
 
 def series_claim(tree, release, not_a_release):
@@ -692,51 +776,83 @@ def core_entry(core_path, release=None, not_a_release=False, series_tree=CHECKOU
     return entry
 
 
-def build(release=None, not_a_release=False):
-    problems = core_problems(CORE, SHARED / 'arm-workqueue/inputs.json')
+def descriptor_fingerprint():
+    """The default runtime descriptor's fingerprint (pins.base_layer.inventory_sha256)."""
+    spec = importlib.util.spec_from_file_location('seal_runtime_descriptor', STACK / 'runtimes/runtime_descriptor.py')
+    assert spec is not None and spec.loader is not None
+    rd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rd)
+    return rd.load_descriptor()['pins']['base_layer']['inventory_sha256']
+
+
+def additions_record(tree_dir, use):
+    added = json.loads((tree_dir / 'receipt.json').read_text())
+    return {'path': str(tree_dir), 'receipt_sha256': sha(tree_dir / 'receipt.json'), 'kind': added.get('kind'),
+            'resources': len(added.get('resources') or []), 'files': len(tree(tree_dir)), 'use': use}
+
+
+def _additions_xct(folder: str) -> dict:
+    """The recipe's additions_xct: the XCTest additions tree the inputs name (receipt.json and resources/, made by frostline
+    setup from the user's Xcode), pinned by its receipt."""
+    tree_dir = Path(folder)
+    if not (tree_dir / 'receipt.json').is_file() or not (tree_dir / 'resources').is_dir():
+        raise SystemExit(f"seal: the inputs' 'additions_xct' folder {folder} has no receipt.json and resources/ (the "
+                         'additions-xct tree frostline setup --derive --xctest-platform made)')
+    return additions_record(tree_dir, "frostline test only: additions-glass + your Xcode's iPhoneSimulator XCTest and Swift "
+                                    'Testing files')
+
+
+def build(inputs, release=None, not_a_release=False):
+    """the recipe, from the tree and the inputs file's folders (kit/kit_inputs.py). Without `infra` (a tree seal) the
+    provider is this checkout and the Darling source is the core's record; with it, the lab tree's two checkouts."""
+    infra = inputs.get('infra')
+    root = provider(infra)
+    # the inputs a public build makes on the user's machine first (frostline setup's runtime, the core build)
+    runtime_base = _runtime_base(inputs['runtime'], descriptor_fingerprint())
+    darling = core_darling(inputs['core']) if infra is None else tree_record(DARLING)
+    core_path = Path(inputs['core']) / 'core.json'
+    derived = Path(inputs['derived'])
+    shared, _lab_only, pinned = infrastructure(infra)
+    for repo in [root] + ([DARLING] if infra is not None else []):
+        if git(repo, 'status', '--porcelain'):
+            raise SystemExit('seal: %s has uncommitted changes: seal a clean checkout' % repo)
+    problems = core_problems(core_path, shared / 'arm-workqueue/inputs.json')
     if problems:
         raise SystemExit('seal: the core is refused: ' + '; '.join(problems))
-    entry = core_entry(CORE, release, not_a_release)
-    additions = STACK / 'additions'
-    added = json.loads((additions / 'receipt.json').read_text())
-    assert git(DARLING, 'status', '--porcelain') == '' and git(PROVIDER, 'status', '--porcelain') == '', 'canon3 trees dirty'
-    rnskia = STACK / 'rnskia'
+    entry = core_entry(core_path, release, not_a_release, series_tree=root)
+    rnskia = rnskia_tree(inputs['cache'])
     return {
         'kind': 'frostline-canon3-recipe',
         'version': 1,
-        'lab': 'rowan-ios-arm-box (main lab)',
         'core': entry,
         # a public core's applied series (S1): the kit carries it, and the public route checks a build against it
-        'darling_tree': dict(tree_record(DARLING), **({'series_digest': entry['series']['series_digest']} if 'series' in entry else {})),
-        'provider_tree': tree_record(PROVIDER),
-        'runner': _runner('run.py'),
+        'darling_tree': dict(darling, **({'series_digest': entry['series']['series_digest']} if 'series' in entry else {})),
+        'provider_tree': tree_record(root),
+        # the lab route's generated entry points (runner/gen_runner.py); a tree seal pins none, since its kit makes its own
+        # from runner/entrypoint.py (make_kit412.py) and nothing launches from a tree recipe
+        **({'runner': _runner('run.py', root)} if infra is not None else {}),
         'runner_files': tree(STACK / 'runner'),
         'tools_files': tree(STACK / 'tools'),
         'harness_files': tree(STACK / 'harness'),   # canon4.11 H13: lab app fixtures (stack/harness)
         'launch': {'seal_sha256': sha(STACK / 'seal.py')},
-        'additions': {'path': str(additions), 'receipt_sha256': sha(additions / 'receipt.json'), 'kind': added.get('kind'),
-                      'resources': len(added.get('resources') or []), 'files': len(tree(additions)),
-                      'use': 'gate closed (the base of additions-glass and additions-car)'},
-        'additions_glass': {'path': str(STACK / 'additions-glass'), 'receipt_sha256': sha(STACK / 'additions-glass/receipt.json'),
-                            'resources': len(json.loads((STACK / 'additions-glass/receipt.json').read_text()).get('resources') or []),
-                            'files': len(tree(STACK / 'additions-glass')),
-                            'use': 'canon (Liquid Glass ON): additions + the genuine 23F77 FeatureFlags Domain/SwiftUI.plist and GlobalDisclosures.plist'},
-        **({'additions_car': {'path': str(STACK / 'additions-car'), 'receipt_sha256': sha(STACK / 'additions-car/receipt.json'),
-                              'resources': len(json.loads((STACK / 'additions-car/receipt.json').read_text()).get('resources') or []),
-                              'files': len(tree(STACK / 'additions-car')),
-                              'use': 'lab 2 wave 1, generic apps: additions-glass + the genuine 23F77 CoreUI DesignLibrary-iOS.bundle '
-                                     '(*Repositories/*.car, Info.plist, binary) and DesignLibrary.framework/Assets.car (Mac job, coreui-car)'}}
-           if (STACK / 'additions-car/receipt.json').exists() else {}),
-        **({'runtime_base': _runtime_base()} if (STACK / 'runtime-base.json').exists() else {}),
-        **(_xct() if (STACK / 'runner/xct-run.py').exists() else {}),
+        'additions': additions_record(derived_tree(derived, 'additions'), 'gate closed (the base of additions-glass and additions-car)'),
+        'additions_glass': additions_record(derived_tree(derived, 'additions-glass'),
+                                            'canon (Liquid Glass ON): additions + the genuine 23F77 FeatureFlags Domain/SwiftUI.plist and GlobalDisclosures.plist'),
+        'additions_car': additions_record(derived_tree(derived, 'additions-car'),
+                                          'lab 2 wave 1, generic apps: additions-glass + the genuine 23F77 CoreUI DesignLibrary-iOS.bundle '
+                                          '(*Repositories/*.car, Info.plist, binary) and DesignLibrary.framework/Assets.car (Mac job, coreui-car)'),
+        'runtime_base': runtime_base,
+        **(_xct(derived, root if infra is not None else None) if inputs['xct'] == 'build' else {}),
+        **({'additions_xct': _additions_xct(inputs['additions_xct'])} if 'additions_xct' in inputs else {}),
         **({'setup_files': tree(STACK / 'setup')} if (STACK / 'setup').is_dir() else {}),
         # iOS-version-as-data (#1255 review R3): the runtime descriptor catalog the setup and launch pins come from
         **({'runtimes_files': tree(STACK / 'runtimes')} if (STACK / 'runtimes').is_dir() else {}),
         'rnskia_include': {'path': str(rnskia / 'cpp/skia'), 'tree_sha256': tree_digest(rnskia), 'files': len(tree(rnskia)),
-                           'origin': 'lab 2 lab2-waitfix3/visual/rnskia (react-native-skia 2.4.18 cpp/skia include + modules of the app build)'},
-        'dns_sd_serve': {'path': str(PROVIDER / 'runtime/arm-dnssd/serve.py'), 'sha256': sha(PROVIDER / 'runtime/arm-dnssd/serve.py')},
-        'sources': tree(PROVIDER / 'runtime'),
-        'shared_infrastructure': {'runtime_verdict10_commit': git(SHARED, 'rev-parse', 'HEAD'), 'files': {p: sha(p) for p in INFRASTRUCTURE}},
+                           'origin': '@shopify/react-native-skia 2.4.18 cpp/skia include + modules/skcms (kit/fetch_rnskia.py)'},
+        'dns_sd_serve': {'path': str(root / 'runtime/arm-dnssd/serve.py'), 'sha256': sha(root / 'runtime/arm-dnssd/serve.py')},
+        'sources': tree(root / 'runtime'),
+        'harness': harness_record(inputs, root),
+        'shared_infrastructure': {'runtime_verdict10_commit': git(shared, 'rev-parse', 'HEAD'), 'files': {p: sha(p) for p in pinned}},
         'metro_bundle_sha256': METRO_BUNDLE_SHA,
         'runner_flags': ['--iohid-transport', '--trustd-daemon', '--securityd-daemon', '--rnskia-include <rnskia_include>',
                          '--diagnosticd-stub', '--frame-timing', '--securityd-init-guard', '--cpu-list 4,5,6,7', '--status-bar-host'],
@@ -772,9 +888,10 @@ def verify():
             problems.append('missing: %s (%s)' % (path, error))
     check(recipe['core']['path'], recipe['core']['sha256'])
     check(recipe['core']['build_receipt']['path'], recipe['core']['build_receipt']['sha256'])
-    # the inputs.json the recipe pinned (the tree's or the lab's), not whichever FROSTLINE_INFRA_ROOT names now
+    # the inputs.json the recipe pinned (the tree's or the lab's), not whichever infrastructure a later inputs file names
     pinned_inputs = [p for p in recipe['shared_infrastructure']['files'] if p.endswith('/arm-workqueue/inputs.json')]
-    problems += core_problems(recipe['core']['path'], pinned_inputs[0] if pinned_inputs else SHARED / 'arm-workqueue/inputs.json')
+    problems += (core_problems(recipe['core']['path'], pinned_inputs[0]) if pinned_inputs
+                 else ['the recipe pins no arm-workqueue/inputs.json in its shared_infrastructure'])
     problems += series_problems(recipe)
     check(recipe['runner']['path'], recipe['runner']['sha256'])
     for rel, digest in recipe['runner_files'].items():
@@ -784,26 +901,23 @@ def verify():
     for rel, digest in recipe.get('harness_files', {}).items():   # canon4.11 H13
         check(STACK / 'harness' / rel, digest)
     check(STACK / 'seal.py', recipe['launch']['seal_sha256'])
-    check(Path(recipe['additions']['path']) / 'receipt.json', recipe['additions']['receipt_sha256'])
-    if 'additions_glass' in recipe:
-        check(Path(recipe['additions_glass']['path']) / 'receipt.json', recipe['additions_glass']['receipt_sha256'])
-    if 'additions_car' in recipe:
-        check(Path(recipe['additions_car']['path']) / 'receipt.json', recipe['additions_car']['receipt_sha256'])
+    for key in ('additions', 'additions_glass', 'additions_car', 'additions_xct'):
+        if key in recipe:
+            check(Path(recipe[key]['path']) / 'receipt.json', recipe[key]['receipt_sha256'])
     check(recipe['dns_sd_serve']['path'], recipe['dns_sd_serve']['sha256'])
     if 'xct_runner' in recipe:   # canon4.9 frostline test
         check(recipe['xct_runner']['path'], recipe['xct_runner']['sha256'])
-        check(Path(recipe['additions_xct']['path']) / 'receipt.json', recipe['additions_xct']['receipt_sha256'])
+        check(recipe['xct_helper']['path'], recipe['xct_helper']['sha256'])
         for rel, digest in recipe['xct_helper']['files'].items():
             check(STACK / 'xct' / rel, digest)
-    if 'runtime_base' in recipe:
-        check(Path(recipe['runtime_base']['path']) / 'receipt.json', recipe['runtime_base']['receipt_sha256'])
-        if recipe['runtime_base'].get('setup'):
-            check(recipe['runtime_base']['setup']['path'], recipe['runtime_base']['setup']['sha256'])
+    check(Path(recipe['runtime_base']['path']) / 'receipt.json', recipe['runtime_base']['receipt_sha256'])
+    if recipe['runtime_base'].get('setup'):
+        check(recipe['runtime_base']['setup']['path'], recipe['runtime_base']['setup']['sha256'])
     for rel, digest in (recipe.get('setup_files') or {}).items():
         check(STACK / 'setup' / rel, digest)
     if 'runtimes_files' in recipe or (STACK / 'runtimes').is_dir():
         problems += runtimes_problems(recipe.get('runtimes_files') or {}, STACK / 'runtimes')
-    if tree_digest(STACK / 'rnskia') != recipe['rnskia_include']['tree_sha256']:
+    if tree_digest(Path(recipe['rnskia_include']['path']).parents[1]) != recipe['rnskia_include']['tree_sha256']:
         problems.append('differs: rnskia headers')
     for rel, digest in recipe['sources'].items():
         check(PROVIDER / 'runtime' / rel, digest)
@@ -876,11 +990,28 @@ def main():
     if command == 'seal':
         import argparse
         ap = argparse.ArgumentParser(prog='seal.py seal')
+        ap.add_argument('--inputs', metavar='FILE', required=True, help="the kit build's inputs file (kit/kit_inputs.py)")
         claim = ap.add_mutually_exclusive_group()
         claim.add_argument('--release', metavar='X.Y.Z', help='a release seal of a public core: its series must be this release\'s')
         claim.add_argument('--not-a-release', action='store_true', help='a contributor seal: the kit says not a release series')
         a = ap.parse_args(sys.argv[2:])
-        recipe = build(a.release, a.not_a_release)
+        spec = importlib.util.spec_from_file_location('seal_kit_inputs', STACK / 'kit/kit_inputs.py')
+        assert spec is not None and spec.loader is not None
+        kit_inputs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kit_inputs)
+        try:
+            inputs = kit_inputs.load(a.inputs)
+        except kit_inputs.InputsError as error:
+            raise SystemExit('seal: %s' % error)
+        recipe = build(inputs, a.release, a.not_a_release)
+        if 'infra' not in inputs:   # a tree seal: the recipe the kit build reads, in its work folder; the tree's own is the lab's
+            out = tree_recipe(inputs)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(recipe, indent=2) + '\n')
+            print('sealed', sha(out), out)
+            if a.release:
+                print('sealed as release %s: %s' % (a.release, RELEASE_CLAIM))
+            return 0
         previous = carry(recipe)
         runs = (previous or {}).pop('runs', [])
         RECIPE.write_text(json.dumps(recipe, indent=2) + '\n')
@@ -895,7 +1026,6 @@ def main():
             print('sealed as release %s: %s' % (a.release, RELEASE_CLAIM))
         return verify()
     if command == 'verify':
-        import importlib.util
         spec = importlib.util.spec_from_file_location('verdict_store', STACK / 'tools/verdict_store.py')
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
@@ -913,11 +1043,6 @@ def main():
             helper.flush()
     if command == 'snapshot':
         snapshot()
-        return 0
-    if command == 'runtime-base' and len(sys.argv) in (3, 4):
-        cfg = runtime_base_config(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None)
-        (STACK / 'runtime-base.json').write_text(json.dumps(cfg) + '\n')
-        print('runtime-base', cfg['path'])
         return 0
     if command == 'attest':
         sealed = json.loads(RECEIPT.read_text())

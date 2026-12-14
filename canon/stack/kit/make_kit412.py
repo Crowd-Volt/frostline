@@ -1,43 +1,62 @@
 #!/usr/bin/env python3
-"""Build the installed-mode Frostline kit from the pinned inputs on the build lab.
+"""Build the installed-mode Frostline kit from the tree it runs from and the build's one inputs file.
 
-  make_kit412.py STAGE_DIR --go-pins DIR [--include-ipsw]   (FROSTLINE_PREBUILT_RECORD = the recorded store)
+  make_kit412.py STAGE_DIR --inputs FILE --go-pins DIR [--include-ipsw] [--bootstrap]
+
+FILE is the inputs file (kit_inputs.py, format frostline-kit-inputs-1); the tree is the checkout that holds this script
+(stack/kit/make_kit412.py). The inputs' `record` names the recorded store (every kit but a --bootstrap one needs it). With
+no `download` folder in the inputs the kit is the import-only kit (kit_variant.py): no Apple file hash, no download route.
 
 The kit unpacks into FROSTLINE_HOME (install.sh: /opt/frostline) with stack/ at the top. It contains Frostline code and
 Frostline-made metadata only: no Apple file. Everything Apple comes from the user's own `frostline setup` (the genuine
 23F77 runtime layer) or, for `frostline test xctest`, from the user's Xcode (XCTest platform files); `frostline setup` derives
-the input trees from them (derive/, frostline_derive.py) and checks every file against the pins here.
+the input trees from them (derive/, frostline_derive.py) and checks every file against the pins here. The kit's derive/
+layouts are the ones derive_inputs.py wrote into the inputs' `derived` folder from the builder's own runtime.
 """
 import argparse
-import importlib.util
-import hashlib, json, lzma, os, re, shutil, stat, subprocess, sys, tempfile
+import ast, hashlib, importlib.util, json, os, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
 
-C = Path('/run/ios-linux-lab-1000/frostline-canon3')
-LABR = Path('/run/ios-linux-lab-1000')
-# the vendored launch infrastructure: the build lab's shared folder, or (FROSTLINE_INFRA_ROOT, as seal.py) the provider tree's
-# runtime/ folder for a build from the repository alone
-V10 = Path(os.environ.get('FROSTLINE_INFRA_ROOT') or LABR / 'tool/fastloop-app5-taskBfix/runtime-verdict10')
-# the build lab's work tree: the build runs as the lab's account, and its home holds the pinned inputs below (no account name in
-# the source, so the public tree reads the same files)
-LAB_WORK = Path(os.path.expanduser('~')) / 'work/ios-linux-lab'
-HELLO = LAB_WORK / 'arm-hello'
-TOOLRT = HELLO / 'tool/015d75f57f53/runtime'
-TRANSFER = LAB_WORK / 'arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872'
-COMBINED = LAB_WORK / 'runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined'
-RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostline-prebuilt-record-c412b')
+import derive_inputs as DI
+import kit_inputs
+
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument('stage', type=Path)
-parser.add_argument('--canon', type=Path, default=C, help='composed kit source tree')
+parser.add_argument('--inputs', type=Path, required=True, help="the build's inputs file (kit_inputs.py)")
 parser.add_argument('--go-pins', type=Path, required=True, help="go-pins.sh's output: the digests of its two Go builds")
 parser.add_argument('--bootstrap', action='store_true',
                     help='no recorded launches: the canary build installs this kit for the core its recording runs against')
 parser.add_argument('--include-ipsw', action='store_true', help='bundle the pinned executable for offline legacy setup')
 args = parser.parse_args()
+try:
+    INPUTS = kit_inputs.load(args.inputs)
+except kit_inputs.InputsError as _e:
+    raise SystemExit('make_kit: %s' % _e)
 STAGE = args.stage
 GO_PINS = args.go_pins.resolve()
-C = args.canon.resolve()
+C = Path(__file__).resolve().parents[2]   # the tree: stack/, darling/, docs/, go/, extensions/
 S = C / 'stack'
+DERIVED = Path(INPUTS['derived'])
+CORE = Path(INPUTS['core'])
+CACHE = Path(INPUTS['cache'])   # the pinned archives (TypeScript, DNS-SD, LZFSE), each checked by sha256 when used
+WORK = Path(INPUTS['work'])
+# the recorded store the recording wrote (build.sh --record-prebuilt: the account's $FROSTLINE_STATE/tmp/frostline-prebuilt-record)
+RECORD = Path(INPUTS['record']) if 'record' in INPUTS else None
+if RECORD is None and not args.bootstrap:
+    raise SystemExit("make_kit: the inputs file names no 'record': every kit but a --bootstrap one needs the recorded store "
+                     "(the account's record folder build.sh --record-prebuilt wrote)")
+# the vendored launch infrastructure, by seal.py's own rule: the provider tree's runtime/ folder, or the lab's under the
+# inputs' `infra`
+_seal_spec = importlib.util.spec_from_file_location('kit_seal', S / 'seal.py')
+assert _seal_spec is not None and _seal_spec.loader is not None
+_seal = importlib.util.module_from_spec(_seal_spec)
+_seal_spec.loader.exec_module(_seal)
+V10, _lab_only, _ = _seal.infrastructure(INPUTS.get('infra'))
+FROM_TREE = not _lab_only   # a kit from the tree's infrastructure, not a lab's own folder
+# the provider checkout (its runtime/ ships as frostline/runtime) and the recipe, by seal.py's rule: this checkout, at its root,
+# and the recipe a tree seal wrote into the work folder; or a lab tree's frostline/ checkout and its sealed stack/core.json
+PROVIDER = _seal.provider(INPUTS.get('infra'))
+RECIPE = _seal.tree_recipe(INPUTS) if FROM_TREE else S / 'core.json'
 # canon4.11 (fresh-VM K3): every variant the CLI/MCP documents must have recorded entries (build.sh --record-prebuilt)
 VARIANTS = [l.split('#')[0].strip() for l in (S / 'kit/variants.txt').read_text().splitlines() if l.split('#')[0].strip()]
 VERSION = '4.12.0'   # the recipe format (frostline_update.py and install.sh read it); the release is RELEASE
@@ -99,14 +118,14 @@ def tpidrro_problems(art, darling):
     return rows.check_dir(art)
 
 
-def darling_tools(env, here):
-    """the folder holding the repository's canon/darling/tpidrro_rows.py: FROSTLINE_DARLING_TOOLS when set, else the
-    repository layout (canon/stack/kit -> canon/darling). The lab tree's stack/ sits in frostline-canon3/, whose darling/ is
-    the Darling source checkout, so the canary's build.sh names its composed checkout's canon/darling (12-12 batch RED)."""
+def darling_tools(inputs, here):
+    """the folder holding the repository's canon/darling/tpidrro_rows.py: the inputs' `darling_tools` when given, else the
+    repository layout (canon/stack/kit -> canon/darling). A lab tree's stack/ sits in frostline-canon3/, whose darling/ is
+    the Darling source checkout, so the canary names its composed checkout's canon/darling."""
     from pathlib import Path
-    d = Path(env['FROSTLINE_DARLING_TOOLS']) if env.get('FROSTLINE_DARLING_TOOLS') else Path(here).resolve().parents[2] / 'darling'
+    d = Path(inputs['darling_tools']) if 'darling_tools' in inputs else Path(here).resolve().parents[2] / 'darling'
     if not (d / 'tpidrro_rows.py').is_file():
-        raise SystemExit('make_kit: %s has no tpidrro_rows.py: set FROSTLINE_DARLING_TOOLS to the repository\'s canon/darling' % d)
+        raise SystemExit("make_kit: %s has no tpidrro_rows.py: name the repository's canon/darling as the inputs' 'darling_tools'" % d)
     return d
 
 
@@ -126,14 +145,31 @@ def apple_sourced(setup):
     return out
 
 
+# the setup folders of the download route: from the inputs' `download` folder, never from the tree's stack/setup
+DOWNLOAD_SETUP = ('layouts', 'manifests')
+
+
 def setup_kit_files(setup):
-    """(name under SETUP, path) of every setup file the kit carries: no byte code, no vendor tree, nothing from apple.com"""
+    """(name under SETUP, path) of every setup file the kit carries from the tree: no byte code, no vendor tree, nothing from
+    apple.com, and none of the download route's folders (DOWNLOAD_SETUP)"""
     apple = apple_sourced(setup)['files']
     out = []
     for p in sorted(setup.rglob('*')):
         rel = p.relative_to(setup)
-        if p.is_file() and '__pycache__' not in rel.parts and 'vendor' not in rel.parts and str(rel) not in apple:
+        if (p.is_file() and '__pycache__' not in rel.parts and 'vendor' not in rel.parts and str(rel) not in apple
+                and rel.parts[0] not in DOWNLOAD_SETUP):
             out.append((str(rel), p))
+    return out
+
+
+def download_setup_files(download):
+    """(name under stack/setup, path) of the download route's files in the inputs' `download` folder (layouts/, manifests/)"""
+    out = []
+    for top in DOWNLOAD_SETUP:
+        if not (download / top).is_dir():
+            raise SystemExit("make_kit: the inputs' 'download' folder %s has no %s/" % (download, top))
+        out += [(str(p.relative_to(download)), p) for p in sorted((download / top).rglob('*'))
+                if p.is_file() and '__pycache__' not in p.parts]
     return out
 
 
@@ -218,9 +254,98 @@ def stage_overlay(rel, source, digest, copies):
         copies[digest] = put(rel, source)
 
 
-def launch_runtime_receipt(path):
-    # The installed runner passes only this section to selected_runtime. The rest is lab evidence.
-    return json.dumps({'runtime': json.loads(path.read_text())['runtime']}, sort_keys=True) + '\n'
+def hello_runtime_receipt(transfer_receipt, reader):
+    """The arm-hello exec receipt the kit's runner reads (ui-frame-probe's FORMAL): its runtime section only, the two digests
+    selected_runtime checks against the transfer receipt the kit ships, made from that receipt. READER is the ui-frame-probe
+    run.py the kit vendors: its pinned RECEIPT and MANIFEST must be these digests, or every launch would stop at that check."""
+    receipt = json.loads(Path(transfer_receipt).read_text())
+    got = {'manifest_sha256': receipt['manifest']['sha256'], 'receipt_sha256': sha(transfer_receipt)}
+    pins = {}
+    for node in ast.parse(reader).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id in ('RECEIPT', 'MANIFEST') and isinstance(node.value, ast.Constant):
+            pins[node.targets[0].id] = node.value.value
+    want = {'manifest_sha256': pins.get('MANIFEST'), 'receipt_sha256': pins.get('RECEIPT')}
+    if got != want:
+        raise SystemExit("make_kit: the runtime transfer receipt the inputs' 'derived' folder holds is %s (manifest %s); "
+                         'ui-frame-probe pins %s (manifest %s)' % (got['receipt_sha256'][:12], got['manifest_sha256'][:12],
+                                                                   str(want['receipt_sha256'])[:12], str(want['manifest_sha256'])[:12]))
+    return json.dumps({'runtime': got}, sort_keys=True) + '\n'
+
+
+def import_only(stage, inventory, variant):
+    """The staged kit made the import-only kit by VARIANT (kit_variant.py) with the runtime's canonical INVENTORY, then pinned
+    again. Returns (what make_import_only did, the new content digest)."""
+    spec = importlib.util.spec_from_file_location('kit_variant', variant)
+    assert spec is not None and spec.loader is not None
+    kv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kv)
+    before = json.loads((Path(stage) / 'stack/KIT-FILES.json').read_text())
+    made = kv.make_import_only(Path(stage), Path(inventory))
+    return made, kv.repin(Path(stage), before)
+
+
+def harness_pin_problem(workqueue_inputs, lock):
+    """None when the launch inputs the kit vendors (arm-workqueue/inputs.json, which the core's record carries too) pin the
+    arm-hello lock the kit ships, else why not: a kit must not vendor one harness pin and ship another harness."""
+    pin = json.loads(Path(workqueue_inputs).read_text()).get('baseline_hello_lock_sha256')
+    if pin == sha(lock):
+        return None
+    return ('the vendored arm-workqueue/inputs.json pins the harness lock %s; the kit ships %s'
+            % (str(pin)[:12], sha(lock)[:12]))
+
+
+def derived_records(derived, want):
+    """{folder: {file: sha256}} of what derive_inputs.py wrote into DERIVED (each folder's derive.json), after the checks
+    that it was derived for this build: WANT holds the format, the runtime build and fingerprint the tree pins, the
+    digests of the tree's derive spec and derive script, and the inputs' xct. A refusal names the inputs' 'derived' key."""
+    def refuse(why):
+        raise SystemExit("make_kit: the inputs' 'derived' folder %s %s: make it again with kit/derive_inputs.py derive"
+                         % (derived, why))
+    try:
+        top = json.loads((Path(derived) / 'derive.json').read_text())
+    except (OSError, ValueError) as error:
+        refuse('has no readable derive.json (%s)' % error)
+    for key in ('format', 'runtime_build', 'fingerprint', 'spec_sha256', 'script_sha256', 'xct'):
+        if top.get(key) != want[key]:
+            refuse('was made with %s %s; this build needs %s' % (key, top.get(key), want[key]))
+    # derive.json names each file whose bytes differ from the release the spec was made from: a kit of other bytes is
+    # another release, which a new spec (derive_inputs.py spec) makes
+    if top.get('differs_from_release') != []:
+        refuse('differs from the release in %s' % ', '.join(map(str, top.get('differs_from_release') or ['?'])))
+    records = {}
+    for folder in top.get('folders') or []:
+        try:
+            rec = json.loads((Path(derived) / folder / 'derive.json').read_text())
+        except (OSError, ValueError) as error:
+            refuse('has no readable %s/derive.json (%s)' % (folder, error))
+        if rec.get('folder') != folder or rec.get('fingerprint') != want['fingerprint']:
+            refuse('holds %s/derive.json of another folder or runtime' % folder)
+        records[folder] = rec.get('files') or {}
+    return records
+
+
+def derived_file(derived, records, folder, rel):
+    """DERIVED/FOLDER/REL, after a check of its bytes against FOLDER's derive.json."""
+    path = Path(derived) / folder / rel
+    want = (records.get(folder) or {}).get(rel)
+    if want is None:
+        raise SystemExit("make_kit: the inputs' 'derived' folder %s has no %s/%s" % (derived, folder, rel))
+    if sha(path) != want:
+        raise SystemExit("make_kit: the inputs' 'derived' folder %s: %s/%s differs from its derive.json" % (derived, folder, rel))
+    return path
+
+
+def derived_tree_files(layout, records, folder):
+    """{name under files/: sha256} of one derived tree, after the check that its layout names exactly these Frostline files
+    (the entries with src 'kit') with these digests."""
+    files = {rel[len('files/'):]: h for rel, h in (records.get(folder) or {}).items() if rel.startswith('files/')}
+    kit = {e['p']: e.get('h') for e in layout['entries'] if e.get('src') == 'kit'}
+    if kit != files:
+        odd = sorted(set(kit.items()) ^ set(files.items()))
+        raise SystemExit("make_kit: the inputs' 'derived' folder: %s/layout.json and %s/files/ disagree (first: %s)"
+                         % (folder, folder, odd[0][0]))
+    return files
 
 
 def put_runner_entrypoints():
@@ -236,13 +361,13 @@ def put_runner_entrypoints():
 
 
 def infra_root_problem(recipe, v10):
-    """None when the recipe sealed the infrastructure this build vendors (V10), else why not: a seal made with
-    FROSTLINE_INFRA_ROOT set and a build without it (or the reverse) would ship helpers the recipe never pinned."""
+    """None when the recipe sealed the infrastructure this build vendors (V10), else why not: a seal made with the inputs'
+    `infra` and a build without it (or the reverse) would ship helpers the recipe never pinned."""
     want = str(v10 / 'demoapp-launch/run.py')
     if want in ((recipe.get('shared_infrastructure') or {}).get('files') or {}):
         return None
-    return ('the recipe pins no %s: seal and build with the same FROSTLINE_INFRA_ROOT (set for a tree build, unset for the lab)'
-            % want)
+    return ("the recipe pins no %s: seal and build with the same inputs file (no 'infra' for a tree build, the lab root for "
+            'the lab)' % want)
 
 
 def sub(text, pairs, what):
@@ -252,20 +377,34 @@ def sub(text, pairs, what):
     return text
 
 
-recipe_lab = json.loads((S / 'core.json').read_text())
+recipe_lab = json.loads(RECIPE.read_text())
 SERIES = recipe_lab['core'].get('series')   # a public core's seal: release or contributor (seal.py series_claim)
 if (recipe_lab['core'].get('route') == 'public') != (SERIES is not None):
     raise SystemExit('make_kit: the recipe\'s core route and series claim disagree: seal.py verify')
 _problem = infra_root_problem(recipe_lab, V10)
 if _problem:
     raise SystemExit('make_kit: ' + _problem)
+# iOS-version-as-data: the runtime descriptors and their loader (the derived trees must be of the default runtime)
+_rds = importlib.util.spec_from_file_location('kit_runtime_descriptor', S / 'runtimes/runtime_descriptor.py')
+assert _rds is not None and _rds.loader is not None
+_rd = importlib.util.module_from_spec(_rds)
+_rds.loader.exec_module(_rd)
+_descriptor = _rd.load_descriptor()
+DERIVED_RECORDS = derived_records(DERIVED, {
+    'format': DI.FORMAT, 'runtime_build': _descriptor['runtime']['build'],
+    'fingerprint': _descriptor['pins']['base_layer']['inventory_sha256'], 'spec_sha256': sha(S / 'derive-spec/spec.json'),
+    'script_sha256': sha(S / 'kit/derive_inputs.py'), 'xct': INPUTS['xct']})
+# the XCTest helper in derived/xct links against the SDK the runtime descriptor pins; the inputs' SDK is that one
+if INPUTS['xct'] == 'build' and DI.sdk_version(Path(INPUTS['sdk'])) != DI.sdk_link_version():
+    raise SystemExit("make_kit: the inputs' 'sdk' %s is iPhoneSimulator %s; this tree's XCTest helper links against %s"
+                     % (INPUTS['sdk'], DI.sdk_version(Path(INPUTS['sdk'])), DI.sdk_link_version()))
 if STAGE.exists():
     shutil.rmtree(STAGE)
 STAGE.mkdir(parents=True)
 
 # 1. provider runtime tree (exported at HEAD) + head
-head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=C / 'frostline', text=True).strip()
-arch = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', 'runtime'], cwd=C / 'frostline', capture_output=True, check=True).stdout
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=PROVIDER, text=True).strip()
+arch = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', 'runtime'], cwd=PROVIDER, capture_output=True, check=True).stdout
 (STAGE / 'frostline').mkdir()
 subprocess.run(['tar', 'xf', '-', '-C', str(STAGE / 'frostline')], input=arch, check=True)
 put('frostline/PROVIDER-HEAD', text=head + '\n')
@@ -376,7 +515,7 @@ def put_typescript():
     import typescript
     with tempfile.TemporaryDirectory(prefix='frostline-tsc-kit-') as scratch:
         built = Path(scratch) / 'frostline-tsc'
-        typescript.unpack(typescript.fetch('linux-arm64', LABR / 'tmp/kit-native-archives'), built)
+        typescript.unpack(typescript.fetch('linux-arm64', CACHE), built)
         for file in sorted(built.iterdir()):
             put('stack/tools/frostline-tsc/' + file.name, file, mode=0o755 if file.name == 'tsc' else 0o644)
         put('stack/tools/frostline-tsc.sha256', built.with_name('frostline-tsc.sha256'))
@@ -436,17 +575,22 @@ runner_entries = put_runner_entrypoints()
 # device-sizes step 1: the device profiles launch.py resolves `devicetype.<id>` to (run.py --device-profile)
 for p in sorted((S / 'devices').glob('*.json')):
     put('stack/devices/' + p.name, p)
+# the XCTest helper's source and pin from the tree; its dylib is the one derive_inputs.py built with the builder's SDK
+# (derived/xct), and a kit with "xct": "omit" has none
+_helper = json.loads((S / 'xct/helper.json').read_text())
 for p in sorted((S / 'xct').rglob('*')):
-    if p.is_file() and '__pycache__' not in p.parts:
+    if p.is_file() and '__pycache__' not in p.parts and p.relative_to(S / 'xct') != Path(_helper['dylib']):
         put('stack/xct/' + str(p.relative_to(S / 'xct')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
+if INPUTS['xct'] == 'build':
+    _dylib = derived_file(DERIVED, DERIVED_RECORDS, 'xct', _helper['dylib'])
+    if sha(_dylib) != _helper['sha256']:
+        raise SystemExit("make_kit: the inputs' 'derived' folder: xct/%s is not the dylib stack/xct/helper.json pins" % _helper['dylib'])
+    put('stack/xct/' + _helper['dylib'], _dylib)
 # iOS-version-as-data: the runtime descriptors and their loader, next to stack/tools as in the checkout (frostline_setup
 # BUILDS, frostline_runtimes and runtime/ui-runtime-inputs/runtime_pins.py read them; a kit without them cannot set up)
-import importlib.util as _ilu
-_rds = _ilu.spec_from_file_location('kit_runtime_descriptor', S / 'runtimes/runtime_descriptor.py')
-_rd = _ilu.module_from_spec(_rds)
-_rds.loader.exec_module(_rd)
+DOWNLOAD = Path(INPUTS['download']) if 'download' in INPUTS else None
 try:   # #1255 review R3/R4: the exact catalog (one complete default, unique builds and pins), complete manifests staged
-    _cat = _rd.check_catalog(S / 'setup')
+    _cat = _rd.check_catalog(DOWNLOAD)
 except _rd.DescriptorError as _e:
     raise SystemExit('make_kit: %s' % _e)
 if _cat['unstaged_partial']:
@@ -454,12 +598,13 @@ if _cat['unstaged_partial']:
           % ', '.join(_cat['unstaged_partial']), file=sys.stderr)
 for _n in _cat['files']:
     put('stack/runtimes/' + _n, S / 'runtimes' / _n)
-for _rel, _p in setup_kit_files(S / 'setup'):
+for _rel, _p in setup_kit_files(S / 'setup') + (download_setup_files(DOWNLOAD) if DOWNLOAD else []):
     put('stack/setup/' + _rel, _p)
 stage_setup_vendor(S / 'setup', args.include_ipsw)
-for p in sorted((S / 'rnskia').rglob('*')):
+_rnskia = _seal.rnskia_tree(CACHE)   # made by kit/fetch_rnskia.py from its pinned npm archive, its digest checked
+for p in sorted(_rnskia.rglob('*')):
     if p.is_file():
-        put('stack/rnskia/' + str(p.relative_to(S / 'rnskia')), p)
+        put('stack/rnskia/' + str(p.relative_to(_rnskia)), p)
 put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE_HOME defaults to this kit.\n'
     'HERE=$(cd "$(dirname "$0")/.." && pwd)\nexport FROSTLINE_HOME="${FROSTLINE_HOME:-$HERE}"\n'
     'export FROSTLINE_STATE="${FROSTLINE_STATE:-$HOME/.local/state/frostline}"\n'
@@ -531,27 +676,24 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
                 raise SystemExit('make_kit: %s names --variant %s, which this kit does not record (kit/variants.txt)'
                                  % (_d.relative_to(STAGE), _t))
 
-# 3. core artifacts + templates (canon core record; paths are bound per machine by launch.py)
-core = json.loads((C / 'core/core.json').read_text())
+# 3. core artifacts + templates (the inputs' core record; paths are bound per machine by launch.py)
+core = json.loads((CORE / 'core.json').read_text())
 # lab or public from the record's evidence (seal.py core_route), never from build.route alone, and the route the recipe sealed
-_seal_spec = importlib.util.spec_from_file_location('kit_seal', S / 'seal.py')
-_seal = importlib.util.module_from_spec(_seal_spec)
-_seal_spec.loader.exec_module(_seal)
-_route, _problem = _seal.core_route(core, json.loads((C / 'core/fastloop-build-receipt.json').read_text()), C / 'core')
+_route, _problem = _seal.core_route(core, json.loads((CORE / 'fastloop-build-receipt.json').read_text()), CORE)
 if _problem or (_route == 'public') != (SERIES is not None):
-    raise SystemExit('make_kit: %s is not the route the recipe sealed: %s' % (C / 'core/core.json', _problem or _route))
+    raise SystemExit('make_kit: %s is not the route the recipe sealed: %s' % (CORE / 'core.json', _problem or _route))
 for rel, art in core['build']['artifacts'].items():
     if '..' in Path(art['path']).parts:
         raise SystemExit('make_kit: core artifact %s is outside its folder: %s' % (rel, art['path']))
-    _art = C / 'core' / art['path']   # a public core (core_public.py record) names its artifacts relative to its folder
+    _art = CORE / art['path']   # a public core (core_public.py record) names its artifacts relative to its folder
     assert sha(_art) == art['sha256']
     put('core/artifacts/' + Path(rel).name, _art, mode=0o755 if os.access(_art, os.X_OK) else 0o644)
-_rows = tpidrro_problems(STAGE / 'core/artifacts', darling_tools(os.environ, __file__))
+_rows = tpidrro_problems(STAGE / 'core/artifacts', darling_tools(INPUTS, __file__))
 if _rows:
     raise SystemExit('make_kit: ' + '; '.join(_rows))
 put('core/core.template.json', text=json.dumps(portable_core_record(core), indent=2, sort_keys=True) + '\n')
 put('core/fastloop-build-receipt.template.json', text=json.dumps(
-    portable_core_record(json.loads((C / 'core/fastloop-build-receipt.json').read_text())), indent=2, sort_keys=True) + '\n')
+    portable_core_record(json.loads((CORE / 'fastloop-build-receipt.json').read_text())), indent=2, sort_keys=True) + '\n')
 
 # 4. vendored launch infrastructure (Frostline code + metadata, unchanged unless noted)
 V10_DIRS = ['arm-workqueue', 'arm-cpu-query', 'arm-dnssd', 'ui-frame-probe', 'ui-runtime-inputs', 'arm-inputs', 'arm-bootstrap']
@@ -559,7 +701,7 @@ V10_DIRS = ['arm-workqueue', 'arm-cpu-query', 'arm-dnssd', 'ui-frame-probe', 'ui
 
 def vendored_infra_files(v10, from_tree):
     """The helper files the kit vendors, relative to V10: whole helper directories (Frostline code, patches, JSON pins), run
-    artefacts skipped. A kit built from the tree (FROSTLINE_INFRA_ROOT) is a kit that can go public: of arm-inputs it vendors
+    artefacts skipped. A kit built from the tree's infrastructure is a kit that can go public: of arm-inputs it vendors
     only the extract verifier, never acquire.py (the maintainers' one-time Mac export; root 12-11). The lab's own kits vendor
     the whole folder as before."""
     skip = ('.log', '.stdout', '.stderr', '.gz', '.png', '.pyc', '.rgba')
@@ -583,7 +725,7 @@ def tree_kit_inputs(text, from_tree):
                'inputs tree')
 
 
-V10_FILES = vendored_infra_files(V10, bool(os.environ.get('FROSTLINE_INFRA_ROOT')))
+V10_FILES = vendored_infra_files(V10, FROM_TREE)
 for rel in V10_FILES:
     put('infra/runtime-verdict10/' + rel, V10 / rel)
 (STAGE / 'infra/runtime-verdict10/demoapp-launch').mkdir(parents=True, exist_ok=True)
@@ -606,15 +748,28 @@ put('infra/runtime-verdict10/ui-frame-probe/run.py', text=u)
 i = (V10 / 'ui-runtime-inputs/inputs.py').read_text()
 i = sub(i, [("    commit = subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()\n",
              "    commit = os.environ.get('FROSTLINE_PROVIDER_HEAD') or subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()   # canon4.10 kit\n")], 'inputs')
-i = tree_kit_inputs(i, bool(os.environ.get('FROSTLINE_INFRA_ROOT')))
+i = tree_kit_inputs(i, FROM_TREE)
 put('infra/runtime-verdict10/ui-runtime-inputs/inputs.py', text=i)
-for rel in ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
-            'arm-bootstrap/closure.py'):
-    put('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/' + rel, TOOLRT / rel)
-_formal = 'exec/20261029T183832Z-07be2e/result.json'
-put('infra/ios-linux-lab/arm-hello/' + _formal, text=launch_runtime_receipt(HELLO / _formal))
-for name in ('receipt.json', 'manifest.jsonl.xz'):
-    put('infra/runtime-transfer/' + name, TRANSFER / name)
+# the runner's harness, which it loads by this kit path (the frozen tool's name, which the runner and ui-frame-probe use),
+# from the same root as the launch inputs that pin it: the provider tree's runtime/, or the lab's harness folder (`harness`)
+HELLO = PROVIDER / 'runtime' if FROM_TREE else Path(INPUTS['harness'])
+# every file of it is the one the recipe sealed (seal.py harness_record): a harness changed since the seal is refused
+if recipe_lab['harness'] != {'path': str(HELLO), 'files': {rel: sha(HELLO / rel) for rel in _seal.HARNESS_FILES}}:
+    raise SystemExit('make_kit: the harness in %s is not the one the recipe sealed (%s): seal and build with the same inputs '
+                     'file, after the harness last changed' % (HELLO, recipe_lab['harness']['path']))
+for rel in _seal.HARNESS_FILES:
+    put('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/' + rel, HELLO / rel)
+# the core and the vendored launch inputs name the harness lock they were made with: it must be the one the harness comes with
+_problem = harness_pin_problem(STAGE / 'infra/runtime-verdict10/arm-workqueue/inputs.json', HELLO / 'arm-hello/hello.lock.json')
+if _problem:
+    raise SystemExit('make_kit: ' + _problem)
+# the runtime closure's receipt and manifest (metadata), as derive_inputs.py wrote them; the manifest ships uncompressed
+# (an xz stream cannot be made again byte for byte from derived text)
+for name in ('receipt.json', 'manifest.jsonl'):
+    put('infra/runtime-transfer/' + name, derived_file(DERIVED, DERIVED_RECORDS, DI.TRANSFER, name))
+put('infra/ios-linux-lab/arm-hello/exec/20261029T183832Z-07be2e/result.json',
+    text=hello_runtime_receipt(STAGE / 'infra/runtime-transfer/receipt.json',
+                               (STAGE / 'infra/runtime-verdict10/ui-frame-probe/run.py').read_text()))
 
 # 5. prebuilt tool steps (recorded on the lab with variant pbrec)
 index = {}
@@ -650,96 +805,30 @@ else:
                 l = '+'.join(t for t in l.split('+') if not t.startswith(('arg.', 'screenscale.'))) or 'default'
                 labels.setdefault(l, set()).add(m['name'])
     need = {n for n in labels.get('default', set()) if n in ('display-link', 'observer-link')}   # canon4.15: the variant-dependent links
-    assert need, 'no default link steps recorded (FROSTLINE_PREBUILT_RECORD %s)' % RECORD
+    assert need, "no default link steps recorded (the inputs' record %s)" % RECORD
     missing = prebuilt_coverage_missing(labels, VARIANTS)
     assert not missing, 'prebuilt store misses documented variants (record them: build.sh --record-prebuilt): %s' % missing
     put('prebuilt/VARIANTS.json', text=json.dumps({v: sorted(labels.get(v, set())) for v in sorted(labels)}, indent=1, sort_keys=True) + '\n')
     print('prebuilt variants', sorted(labels), 'link steps', sorted(need))
     print('prebuilt entries', sum(len(v) for v in index.values()))
 
-# 6. derive manifests: every derived tree as a layout (layer file by sha, or a Frostline file in the kit)
-inv = {}
-B = Path(recipe_lab['runtime_base']['path'])
-for line in lzma.open(B / 'inventory.jsonl.xz', 'rt'):
-    e = json.loads(line)
-    if e.get('t') == 'f':
-        inv.setdefault(e['h'], []).append(e['p'])
-
-
-KITSET = set()
+# 6. derive layouts: each tree's layout.json and files/ exactly as derive_inputs.py wrote them into the inputs' `derived`
+# folder (every file checked against its folder's derive.json), and the composed runtime's layout and receipt template
 OVERLAY_COPIES = {}
-
-
-def layout_of(root, name, xcode_ok=False):
-    rows, kit_files, xcode = [], 0, 0
-    for p in sorted(root.rglob('*')):
-        rel = str(p.relative_to(root))
-        st = p.lstat()
-        row = {'p': rel, 'm': stat.S_IMODE(st.st_mode), 't_ns': st.st_mtime_ns}
-        if stat.S_ISLNK(st.st_mode):
-            row.update(k='l', target=os.readlink(p))
-        elif stat.S_ISDIR(st.st_mode):
-            row.update(k='d')
-        else:
-            h = sha(p)
-            row.update(k='f', h=h, s=st.st_size)
-            cands = inv.get(h)
-            if rel == 'receipt.json' or not cands:
-                if xcode_ok and rel != 'receipt.json' and rel not in KITSET:
-                    row['src'] = 'xcode'   # Apple Xcode XCTest platform file: from the user's Xcode, never in the kit
-                    xcode += 1
-                else:
-                    stage_overlay('derive/%s/files/%s' % (name, rel), p, h, OVERLAY_COPIES)
-                    row['src'] = 'kit'
-                    kit_files += 1
-                    if name == 'additions-glass':
-                        KITSET.add(rel)
-            else:
-                tail = rel.split('RuntimeRoot/', 1)[-1] if 'RuntimeRoot/' in rel else rel.split('/', 1)[-1]
-                best = [c for c in cands if c.endswith(tail)] or cands
-                row['src'] = 'layer:' + best[0]
-        rows.append(row)
-    st = root.stat()
-    put('derive/%s/layout.json' % name, text=json.dumps({'name': name, 'root_mode': stat.S_IMODE(st.st_mode),
-        'root_t_ns': st.st_mtime_ns, 'receipt_sha256': sha(root / 'receipt.json') if (root / 'receipt.json').exists() else None,
-        'entries': rows}, separators=(',', ':')) + '\n')
-    print('derive', name, len(rows), 'entries;', kit_files, 'kit files;', xcode, 'from xcode')
-
-
-args_lab = json.loads(next((LABR / 'demoapp-launch/r').glob('*/result.json')).read_text()) if False else None
-INPUTS = {   # name -> lab tree (the main lab's pinned inputs; receipts are content-only and machine-independent)
-    'font': LAB_WORK / 'runtime-memory-20261031T033747Z-cda818/input/addons/font',
-    'coreglyphs': LABR / 'runtime-resource-inputs/coreglyphs-23F77-20261031T013529Z-b3daf9',
-    'extra-fonts': LABR / 'runtime-resource-inputs/extra-fonts-23F77-20261031T063543Z-6e2388',
-    'icu': LABR / 'runtime-resource-inputs/icu-23F77-20261101T010210Z-be6e1e',
-    'textinputui': LABR / 'runtime-resource-inputs/textinputui-23F77-20261101T092418Z-a65ab8',
-    'additions': Path(recipe_lab['additions']['path']),
-    'additions-glass': Path(recipe_lab['additions_glass']['path']),
-    'additions-car': Path(recipe_lab['additions_car']['path']),
-}
-for name, root in INPUTS.items():
-    layout_of(root, name)
-layout_of(Path(recipe_lab['additions_xct']['path']), 'additions-xct', xcode_ok=True)
-# the composed runtime: its manifest (minus the two simruntime bundle plists, which are not in the runtime layer and not
-# read at run time) + the lab receipt as a template; frostline_derive writes this machine's receipt
-lines = (COMBINED / 'manifest.jsonl').read_text().splitlines()
-head_l, entries, trailer = json.loads(lines[0]), [json.loads(x) for x in lines[1:-1]], json.loads(lines[-1])
-DROP = {'Contents/Info.plist', 'Contents/Resources/profile.plist'}
-rows = []
-for e in entries:
-    if e['path'] in DROP:
-        continue
-    if e['type'] == 'file':
-        cands = inv.get(e['sha256'])
-        assert cands, e['path']
-        tail = e['path'].split('RuntimeRoot/', 1)[-1]
-        best = [c for c in cands if c == tail] or cands
-        e = dict(e, src='layer:' + best[0])
-    rows.append(e)
-put('derive/runtime/layout.json', text=json.dumps({'name': 'runtime', 'header': head_l, 'trailer': trailer, 'entries': rows,
-                                                   'dropped': sorted(DROP)}, separators=(',', ':')) + '\n')
-put('derive/runtime/receipt.template.json', text=(COMBINED / 'receipt.json').read_text())
-print('derive runtime', len(rows), 'entries (dropped', len(DROP), ')')
+KIT_TREES = ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car',
+             'additions-xct')
+for name in KIT_TREES:
+    folder = DI.TREES[name]
+    _layout_path = derived_file(DERIVED, DERIVED_RECORDS, folder, 'layout.json')
+    _layout = json.loads(_layout_path.read_text())
+    _files = derived_tree_files(_layout, DERIVED_RECORDS, folder)
+    for rel in sorted(_files):
+        stage_overlay('derive/%s/files/%s' % (name, rel), derived_file(DERIVED, DERIVED_RECORDS, folder, 'files/' + rel),
+                      _files[rel], OVERLAY_COPIES)
+    put('derive/%s/layout.json' % name, _layout_path)
+    print('derive', name, len(_layout['entries']), 'entries;', len(_files), 'kit files')
+for name in ('layout.json', 'receipt.template.json'):
+    put('derive/runtime/' + name, derived_file(DERIVED, DERIVED_RECORDS, DI.COMBINED, name))
 
 # 7. install units, docs placeholder dir
 put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes, and runs older than 7 days that no pin holds\n\n'
@@ -760,16 +849,15 @@ put('install/systemd/frostline-gc.timer', text='[Unit]\nDescription=Frostline da
     '[Install]\nWantedBy=timers.target\n')
 
 # 7b. lab 3 v34 0223 (canon4.15): the host-native helpers (DNS-SD daemon template, LZFSE decoder) built once here, so a user's box
-# runs no C compiler. Pinned archives cached under LABR/tmp/kit-native-archives (sha256-checked by the tool); --twice = same bytes.
-_ar = LABR / 'tmp/kit-native-archives'
-_ar.mkdir(parents=True, exist_ok=True)
+# runs no C compiler. Pinned archives cached in the inputs' cache (sha256-checked by the tool); --twice = same bytes.
+_ar = CACHE
 _fetch = ("import sys, json; sys.path.insert(0, sys.argv[1]); import kit_native_prebuilt as K, frostline_stream as FS; "
           "from pathlib import Path; a = Path(sys.argv[2]); u = json.loads(Path(sys.argv[3]).read_text())['upstream']; "
           "(a / 'mdns.tgz').exists() or K.fetch(u['archive_url'], u['archive_sha256'], u['archive_bytes'], a / 'mdns.tgz'); "
           "(a / 'lzfse.tgz').exists() or K.fetch(FS.LZFSE_SRC['url'], FS.LZFSE_SRC['sha256'], FS.LZFSE_SRC['bytes'], a / 'lzfse.tgz')")
 subprocess.run([sys.executable, '-B', '-c', _fetch, str(STAGE / 'stack/tools'), str(_ar), str(STAGE / 'frostline/runtime/arm-dnssd/inputs.json')],
                check=True)
-_nh = LABR / 'tmp/kit-native-home'   # canon4.15: a fixed home, so recorded input paths are the same in every build
+_nh = WORK / 'kit-native-home'   # canon4.15: one home per work folder, so recorded input paths are the same in every build
 if _nh.exists():
     shutil.rmtree(_nh)
 for _rel in ('frostline/runtime/arm-dnssd', 'stack/tools'):
@@ -800,7 +888,7 @@ print('kit native prebuilt', sorted(str(x.relative_to(STAGE)) for top in ('prebu
 
 # 8. kit recipe: placeholders for the per-machine parts
 derived_pin = {}
-for name in list(INPUTS) + ['additions-xct']:
+for name in KIT_TREES:
     derived_pin[name] = json.loads((STAGE / 'derive' / name / 'layout.json').read_text())['receipt_sha256']
 kit = {
     'kind': 'frostline-canon3-recipe', 'version': VERSION, **release_fields(SERIES, RELEASE),
@@ -822,8 +910,6 @@ kit = {
     'dns_upstream': json.loads((V10 / 'arm-dnssd/inputs.json').read_text())['upstream'],
     'provider_head': head, 'metro_bundle_sha256': recipe_lab.get('metro_bundle_sha256'),
 }
-for k in ('additions', 'additions_glass', 'additions_car', 'additions_xct'):
-    assert kit[k]['receipt_sha256'] == recipe_lab[k]['receipt_sha256'], k   # derived trees reproduce the lab receipts
 # the release mark inside the content digest: editing a pin file alone never removes it (release_check.py reads both)
 put('stack/KIT-RELEASE.json', text=json.dumps(release_fields(SERIES, RELEASE), sort_keys=True) + '\n')
 files = {}
@@ -840,6 +926,12 @@ put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, **release_field
 # W1-front: the kit's identity in a few bytes (the front's `version` read the 218 KB file list for these three values). Written
 # after the list, like core.json and KIT-FILES.json; the same values, so nothing new to verify.
 put('stack/KIT-VERSION.json', text=json.dumps({'format': VERSION, **release_fields(SERIES, RELEASE), 'content_sha256': content}, sort_keys=True) + '\n')
+# 8b. with no `download` folder the kit is the import-only kit: kit_variant.py's own transform of the kit just staged (no
+# download route, no Apple file hash: the user brings the runtime with frostline setup --import-from), pinned again
+if DOWNLOAD is None:
+    _made, content = import_only(STAGE, derived_file(DERIVED, DERIVED_RECORDS, 'runtime-base', 'inventory.jsonl.xz'),
+                                 S / 'kit/kit_variant.py')
+    print('import-only kit:', _made['removed'], 'files removed,', _made['tokenised'], 'tokenised; content', content[:12])
 # 9. hygiene: modes, no byte code
 for p in STAGE.rglob('__pycache__'):
     shutil.rmtree(p)
@@ -849,4 +941,4 @@ for p in STAGE.rglob('*'):
         os.chmod(p, 0o755)
     elif stat.S_ISREG(m):
         os.chmod(p, 0o755 if m & 0o111 else 0o644)
-print('kit staged', STAGE, len(files), 'files, content', content[:12])
+print('kit staged', STAGE, len(json.loads((STAGE / 'stack/KIT-FILES.json').read_text())['files']), 'files, content', content[:12])

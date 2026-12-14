@@ -20,7 +20,7 @@
   "canon/stack/kit/build.sh": {
    "version": {
     "count": 1,
-    "digest": "7dd3f862460d191aa64f9abc738fcb73a883bae32c5b733d73f5a342ee644a11"
+    "digest": "97fd01f6a99bb17411c37aa3420afe658ca9a2eea9d0eb3bb64805e4681f3688"
    }
   },
   "canon/stack/kit/build_xct_helper.sh": {
@@ -41,8 +41,8 @@
   },
   "canon/stack/kit/make_kit412.py": {
    "version": {
-    "count": 6,
-    "digest": "3931eb94a3005ce674998dd191663959257336009f8718489f7164fbd3bf8b73"
+    "count": 1,
+    "digest": "836250af3e5ecaea68354e74601e52d58f36e50ee0a1f01eeabc5c56bfbdd448"
    }
   },
   "canon/stack/runner/launch.py": {
@@ -85,8 +85,8 @@
     "digest": "4a602bd6f7ebfa395ff537811160ccad938ee54346d65101187ff9a0119ca9a5"
    },
    "version": {
-    "count": 4,
-    "digest": "40599189fc506a5310b9d66bc973b5915a71c35d159459277f214bf6ce50682f"
+    "count": 3,
+    "digest": "cc5d83c7a032bcc610a4401f5b503e9215b9f6546af1b3843cf7c4b4c146df38"
    }
   },
   "canon/stack/tools/frostline_apfs.py": {

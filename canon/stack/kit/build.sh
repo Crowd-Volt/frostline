@@ -1,49 +1,64 @@
 #!/usr/bin/env bash
 # Frostline kit build (canon4.12): a reproducible linux-arm64 kit from the canon trees and pinned inputs.
 #
-#   build.sh --out DIR [--zstd] [--include-ipsw] [--check-reproducible] [--canon /run/ios-linux-lab-1000/frostline-canon3]
-#   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
-#                                                     (on a host with the toolchain + SDK: record the prebuilt store for
+#   build.sh --inputs FILE --out DIR [--release X.Y.Z] [--zstd] [--include-ipsw] [--check-reproducible] [--bootstrap]
+#   build.sh --record-prebuilt APP.app --record DIR [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
+#                                                     (on a host with the toolchain + SDK: record the prebuilt store into DIR for
 #                                                      every variant in kit/variants.txt, one pbrec launch each; lab 3 0232:
 #                                                      each --record-xct is one `frostline test xctest --variant pbrec` launch, the
 #                                                      xct.logic / xct.hosted entries of variants.txt; canon's inputs:
 #                                                      inputs/xct-products/icecubes (logic) and
 #                                                      inputs/xct-products/kickstarter:Library-Keychain-iOSTests (hosted))
 #
-# Inputs (all pinned; the build refuses on any difference):
-#   - the canon Darling tree (git, clean) -> core/artifacts: libsystem_kernel, darlingserver, libsystem_pthread (built by
-#     build_canon3.py from darling_series.py D01-D56) + mldr, dyld, libsystem_platform, libsystem_kernel_firstpass (the o2
-#     build, pinned by sha256 in core/core.json)
-#   - the canon provider tree (git, clean) -> frostline/runtime (git archive HEAD) and the runner
+# The tree is the checkout this script sits in (stack/kit/build.sh). FILE is the build's one inputs file (kit_inputs.py,
+# format frostline-kit-inputs-1); nothing else outside the tree is read by default. Inputs (all pinned; the build refuses on
+# any difference):
+#   - the inputs' core folder -> core/artifacts: libsystem_kernel, darlingserver, libsystem_pthread + mldr, dyld,
+#     libsystem_platform, libsystem_kernel_firstpass, each pinned by sha256 in its core.json
+#   - the provider checkout (git, clean) -> frostline/runtime (git archive HEAD) and the runner: for a tree build (no `infra`)
+#     the checkout this script sits in, at its root, sealed from the inputs into WORK/recipe/core.json first (the committed
+#     stack/core.json is a lab's and is not read); for a lab, its tree's frostline/ and darling/ checkouts and the recipe it
+#     sealed (seal.py verify)
+#     A tree build's core is a public one (core_public.py record), so its seal is one of two: --release X.Y.Z (the release
+#     train: seal.py seal --release, refused unless the core's series is that release's) or, without it, a contributor
+#     seal (seal.py seal --not-a-release: the kit says not a release). A lab build seals nothing here and takes no --release.
 #   - the prebuilt tool-step store: every clang/ld step a launch runs, recorded on a build host that has the pinned Swift
-#     6.3.3 toolchain, cctools and the iPhoneSimulator 26.5 SDK (run.py --prebuilt-record; variant pbrec)
-#   - the vendored launch infrastructure (runtime-verdict10 helpers, frozen arm-hello, closure receipt+manifest)
-#   - the derive layouts: built from the main lab's pinned input trees and the runtime layer inventory (52e92045...)
+#     6.3.3 toolchain, cctools and the iPhoneSimulator 26.5 SDK (run.py --prebuilt-record; variant pbrec). It is the
+#     inputs' `record` (the folder the recording wrote, build.sh --record-prebuilt --record DIR), needed by every kit but a
+#     --bootstrap one
+#   - the vendored launch infrastructure (seal.py: the provider's runtime/, or a lab's under the inputs' `infra`) and the
+#     arm-hello harness from the same root (the provider's runtime/, or the inputs' `harness` with `infra`)
+#   - the inputs' derived folder: every derive/ layout, the runtime closure receipt and manifest, the XCTest helper (made by
+#     derive_inputs.py from the builder's own runtime and SDK); the inputs' cache: the pinned upstream archives and rnskia/
+#   - the inputs' download folder (layouts/, manifests/) for a kit with the download route; without it, the import-only kit
 # Output: DIR/frostline-kit-canon4.12.tar (+ .sha256, KIT-MANIFEST.sha256 with paths relative to the kit root) and
 # install.sh next to it. --zstd writes .tar.zst and its checksum instead. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
 # --check-reproducible builds twice from scratch and compares the tar digests.
 set -euo pipefail
-OUT=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; BOOTSTRAP=0; RECAPP=""; RECXCT=(); RECUI=()
-export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-/run/ios-linux-lab-1000/tmp/frostline-prebuilt-record-c412b}"
+OUT=""; INPUTS=""; RELEASE=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); TWICE=0; BOOTSTRAP=0; RECAPP=""; RECXCT=(); RECUI=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift ;;
     --zstd) SUFFIX=.tar.zst; TAR_COMPRESS=(-I "zstd -10") ;;
     --include-ipsw) KIT_FLAGS+=(--include-ipsw) ;;
-    --canon) CANON="$2"; shift ;;
+    --inputs) INPUTS="$2"; shift ;;
+    --release) RELEASE="$2"; shift ;;   # a tree build's release seal (seal.py seal --release X.Y.Z)
     --check-reproducible) TWICE=1 ;;
     --record-prebuilt) RECAPP="$2"; shift ;;
-    --record) FROSTLINE_PREBUILT_RECORD="$2"; shift ;;
+    --record) export FROSTLINE_PREBUILT_RECORD="$2"; shift ;;   # the folder each pbrec launch records into (launch.py)
     --record-ui) RECUI+=("$2"); shift ;;   # C150: record the actual UI launch configuration
     --bootstrap) BOOTSTRAP=1; KIT_FLAGS+=(--bootstrap) ;;   # a kit with no recorded launches: the canary build installs it as the core its own recording runs against, and never ships it
     --record-xct) RECXCT+=("$2"); shift ;;   # lab 3 0232
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
     *) echo "unknown option $1"; exit 2 ;;
   esac
   shift
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
+CANON=$(cd "$HERE/../.." && pwd)   # the tree: stack/kit/build.sh sits in it
+[ "$BOOTSTRAP" = 0 ] || [ "$TWICE" = 0 ] || { echo "--bootstrap is built once: it is never shipped, so there is nothing to compare"; exit 2; }
 if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per documented variant
+  [ -n "${FROSTLINE_PREBUILT_RECORD:-}" ] || { echo "--record DIR required: the folder the recording writes, the kit build's record"; exit 2; }
   F="python3 -B $CANON/stack/tools/frostline.py"
   # `test` is the Go core's, and the installed core runs it as the box service (its user manager is stopped while the build records,
   # canary 11-30 r12: "systemd-run --user failed"). A recording runs from this tree as this user, so it runs the core's own XCTest
@@ -113,14 +128,35 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   exit 0
 fi
 [ -n "$OUT" ] || { echo "--out DIR required"; exit 2; }
-[ "$BOOTSTRAP" = 0 ] || [ "$TWICE" = 0 ] || { echo "--bootstrap is built once: it is never shipped, so there is nothing to compare"; exit 2; }
+[ -n "$INPUTS" ] || { echo "--inputs FILE required: the build's one inputs file (stack/kit/kit_inputs.py)"; exit 2; }
+python3 -B "$HERE/kit_inputs.py" check "$INPUTS" || exit 2
+# before the Go builds below: a kit with recorded launches cannot be made without the recorded store
+[ "$BOOTSTRAP" = 1 ] || python3 -B "$HERE/kit_inputs.py" get "$INPUTS" record > /dev/null ||
+    { echo "the inputs file names no 'record' (the folder build.sh --record-prebuilt --record DIR wrote): every kit but a --bootstrap one needs it"; exit 2; }
+INPUTS=$(cd "$(dirname "$INPUTS")" && pwd)/$(basename "$INPUTS")
 [ "$(uname -m)" = aarch64 ] || { echo "build host must be linux-arm64"; exit 2; }
 [ "$SUFFIX" = .tar ] || command -v zstd >/dev/null || { echo "missing zstd"; exit 2; }
 for t in git python3 tar sha256sum; do command -v $t >/dev/null || { echo "missing $t"; exit 2; }; done
-[ -z "$(git -C "$CANON/darling" status --porcelain)" ] || { echo "darling tree dirty"; exit 3; }
-[ -z "$(git -C "$CANON/frostline" status --porcelain)" ] || { echo "provider tree dirty"; exit 3; }
-( cd "$CANON/stack" && python3 -B seal.py verify | tail -1 ) | grep -q 'verify: OK' || { echo "canon recipe does not verify (seal.py verify)"; exit 3; }
-EPOCH=$(git -C "$CANON/frostline" log -1 --format=%ct)
+clean() {   # clean NAME DIR: DIR is a git checkout with nothing uncommitted (a git failure is fatal too)
+  local out; out=$(git -C "$2" status --porcelain) || { echo "$1 $2 is no git checkout"; exit 3; }
+  [ -z "$out" ] || { echo "$1 $2 has uncommitted changes"; exit 3; }
+}
+if python3 -B "$HERE/kit_inputs.py" get "$INPUTS" infra > /dev/null 2>&1; then
+  # a lab (the inputs' infra): its tree holds the Darling and provider checkouts and the recipe it sealed
+  [ -z "$RELEASE" ] || { echo "--release seals a tree build: a lab build reads the recipe its lab sealed (seal.py seal)"; exit 2; }
+  PROVIDER="$CANON/frostline"
+  clean "the Darling tree" "$CANON/darling"
+  clean "the provider tree" "$PROVIDER"
+  ( cd "$CANON/stack" && python3 -B seal.py verify | tail -1 ) | grep -q 'verify: OK' || { echo "canon recipe does not verify (seal.py verify)"; exit 3; }
+else
+  # a tree build: the provider is this checkout, and the recipe is sealed from the inputs into their work folder
+  # (seal.py: WORK/recipe/core.json); the committed stack/core.json is a lab's and is not read
+  PROVIDER=$(cd "$CANON/.." && pwd)
+  clean "the checkout" "$PROVIDER"
+  if [ -n "$RELEASE" ]; then claim=(--release "$RELEASE"); else claim=(--not-a-release); fi
+  python3 -B "$CANON/stack/seal.py" seal --inputs "$INPUTS" "${claim[@]}" || exit 3
+fi
+EPOCH=$(git -C "$PROVIDER" log -1 --format=%ct)
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 KIT="$OUT/frostline-kit-canon4.12$SUFFIX"
@@ -133,7 +169,7 @@ bash "$HERE/go-pins.sh" "$go_pins" "$CANON"
 
 build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list the whole build runs on (default: what this shell
   local stage=$1 tar=$2 cpus=${3:-} um=${4:-$(umask)}   # may use); UMASK = the umask it runs under (default: this shell's)
-  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" --canon "$CANON" --go-pins "$go_pins" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
+  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" --inputs "$INPUTS" --go-pins "$go_pins" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
   ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
   ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
 }

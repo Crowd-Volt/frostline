@@ -193,7 +193,7 @@
   "download": [
    "./stack/setup/manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz: the pinned manifest of Apple's iOS 26.5 (23F77) simulator runtime (paths, sizes, sha256, symlink targets) that setup checks every downloaded file against",
    "./stack/setup/layouts/ios-26.5-23F77-arm64.apfs-layout.xz: where each of those files sits in Apple's APFS image (structural metadata for the streaming unpack)",
-   "./infra/runtime-transfer/manifest.jsonl.xz: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers",
+   "./infra/runtime-transfer/manifest.jsonl: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers",
    "./derive/*/layout.json, ./derive/*/files/receipt.json, ./derive/runtime/receipt.template.json, ./infra/runtime-transfer/receipt.json: where each Frostline overlay file comes from in the runtime, with each runtime file's path, mode, size and sha256, and the values of the runtime's Info.plist, RestoreVersion.plist and SystemVersion.plist (version numbers, build identifiers, Apple's copyright lines)"
   ],
   "import-only": [
@@ -258,7 +258,7 @@
  "apple_derived_paths": [
   "./stack/setup/manifests/*",
   "./stack/setup/layouts/*",
-  "./infra/runtime-transfer/manifest.jsonl.xz"
+  "./infra/runtime-transfer/manifest.jsonl"
  ],
  "apple_runtime": {
   "download": "No Apple binary, framework, font, SDK file or runtime file is in the kit: setup downloads Apple's simulator runtime\nfrom Apple on the user's machine and checks it against the manifest above.",

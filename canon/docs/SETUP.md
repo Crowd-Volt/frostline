@@ -224,8 +224,8 @@ Setup's own verify also matched all 524,052 files against the pinned manifest.
 
 ## Runtime base layer
 
-`stack/runtime-base.json` names the layer (`{"path": …/runtimes/ios-26.5-23F77-arm64, "setup": ….setup.json}`).
-`seal.py seal` records it as `runtime_base` in the recipe: receipt pin, build, counts, inventory sha256, stat digest
+The kit build's inputs file names the layer: its `runtime` key is the `RuntimeRoot` `frostline setup` made.
+`seal.py seal --inputs FILE` records it as `runtime_base` in the recipe: receipt pin, build, counts, inventory sha256, stat digest
 and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` by default for `frostline up APP` launches.
 `nortbase` turns the layer off.
 
