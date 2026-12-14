@@ -124,8 +124,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         for r in rules:
             self.assertTrue(r.get('reason'), r['id'])
-            for x, y, w, h_ in list(r.get('regions') or []):   # a tree region may run below the screen (a scroll view's rows)
-                self.assertTrue(0 <= x and 0 <= y and x + w <= P.W1 and y < P.H1, r['id'])
+            for x, y, w, h_ in list(r.get('regions') or []):   # a tree region may run past the screen (a scroll view's rows, a
+                self.assertTrue(x < P.W1 and x + w > 0 and 0 <= y < P.H1, r['id'])   # sideways-scrolled card's parts)
             for x, y, w, h_ in list(r.get('image_regions', r.get('regions')) or []) if 'image_regions' in r else []:
                 self.assertTrue(0 <= x and 0 <= y and x + w <= P.W1 and y + h_ <= P.H1, r['id'])
 
