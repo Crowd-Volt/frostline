@@ -496,6 +496,23 @@ def kill_live():
         kill_group(p)
 
 
+SIDE = set()          # processes started beside the suites (the lab-free canary): outlives the pool, so kill_live() must not reap it
+SIDE_LOCK = threading.Lock()
+
+
+def kill_side():
+    # the teardown and signal paths' reaper for SIDE: the normal path awaits each with finish_* and leaves this nothing to do
+    with SIDE_LOCK:
+        procs = list(SIDE)
+        SIDE.clear()
+    for p in procs:
+        kill_group(p)
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 # ---- the unit runner: `python -m unittest NAMES` plus two records (who failed, who left what in TMPDIR) -----------------
 
 def set_base_path():
@@ -1773,28 +1790,46 @@ def start_canary_lab_free(env, scratch):
     try:
         gate = go_tools()   # inputs.sh builds the lab core with `go`: the Go gate's pinned toolchain (a runner has no other)
         path = str(gate.toolchain(gate.cache_dir(env))) + os.pathsep + env.get('PATH', '')
-        p = subprocess.Popen([sys.executable, '-B', str(CANARY_LAB_FREE)], cwd=REPO, env=dict(env, TMPDIR=str(scratch), PATH=path),
+        # -u so its log is line-flushed as it goes: finish_canary_lab_free (or a teardown kill) reads a result, not an empty buffer
+        p = subprocess.Popen([sys.executable, '-B', '-u', str(CANARY_LAB_FREE)], cwd=REPO, env=dict(env, TMPDIR=str(scratch), PATH=path),
                              stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     finally:
         out.close()
-    with LIVE_LOCK:
-        LIVE.add(p)
+    # SIDE, not LIVE: the canary outlives the suites, so the pool's normal-finish kill_live() must leave it for finish_canary_lab_free
+    with SIDE_LOCK:
+        SIDE.add(p)
     return p, log
 
 
+CANARY_LAB_FREE_WAIT_S = 900   # the lab-free stages are ~17 s; a deadline this long only bounds a wedged canary so finish never hangs
+
+
 def finish_canary_lab_free(started):
-    """Wait for start_canary_lab_free's process and say its lines: 0, or 1 when a stage failed."""
+    """Wait (with a deadline) for start_canary_lab_free's process and say its lines: 0, or 1 when a stage failed or did not finish."""
     if not started:
         return 0
     p, log = started
+    timed_out = False
     try:
-        rc = p.wait()
+        try:
+            rc = p.wait(CANARY_LAB_FREE_WAIT_S)
+        except subprocess.TimeoutExpired:
+            kill_group(p)
+            rc = p.wait()
+            timed_out = True
+    except BaseException:    # a SIGTERM's SystemExit (or Ctrl-C) here must not leave the canary before SIDE.discard drops it
+        kill_group(p)
+        raise
     finally:
-        with LIVE_LOCK:
-            LIVE.discard(p)
+        with SIDE_LOCK:
+            SIDE.discard(p)
     text = log.read_text(errors='replace').strip()
     for line in text.splitlines()[-12:]:
         say(line)
+    if timed_out:
+        say('PR-CHECK canary lab-free stages FAIL: no result after %d s (same command: python3 canon/ci/canary_lab_free.py)'
+            % CANARY_LAB_FREE_WAIT_S)
+        return 1
     if rc:
         say('PR-CHECK canary lab-free stages FAIL: the canary would stop at the stage above before any lab work '
             '(same command: python3 canon/ci/canary_lab_free.py)')
@@ -3805,6 +3840,7 @@ def main(argv=None):
     finally:
         if go:
             go.stop()
+        kill_side()                # the lab-free canary when a SystemExit (Ctrl-C/SIGTERM/SIGHUP) skipped finish_canary_lab_free
         force_rmtree(scratch)      # every way out: pass, fail, Ctrl-C, SIGTERM or SIGHUP (raised as SystemExit below)
         if _short['made'] and _short['dir']:
             force_rmtree(_short['dir'])

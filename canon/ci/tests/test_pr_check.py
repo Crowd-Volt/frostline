@@ -125,6 +125,36 @@ time.sleep(300)
 '''
 
 
+# A stand-in for the lab-free canary (canon/ci/canary_lab_free.py) and the Go gate's tools it needs to start, so a full
+# (no --suite) run reaches start_canary_lab_free without a real Go toolchain. with_canary() also sets FROSTLINE_KIT_RELEASE
+# (the canary always starts) and FROSTLINE_PR_CHECK_FAST_DONE (skip the git-only fast pre-check); the runs pass --local.
+GO_TOOLS_STUB = '''
+import sys
+from pathlib import Path
+def cache_dir(env): return Path(env.get('TMPDIR', '/tmp'))
+def toolchain(cache): return Path(sys.executable).parent
+def memory_headroom(): return None
+if __name__ == '__main__':
+    sys.exit(0)
+'''
+# a canary that outlives an instant suite set: it sleeps, then says its one line and finishes on its own
+CANARY_SLEEPS = '''
+import os, sys, time
+time.sleep(float(os.environ['FL_CANARY_SLEEP']))
+print('CANARY-FAKE verdict OK', flush=True)
+open(os.environ['FL_CANARY_DONE'], 'w').close()
+sys.exit(0)
+'''
+# a canary that runs beside the suites until it is killed; it records its pid last so the test can watch it
+CANARY_WAITS = '''
+import os, time
+time.sleep(0.2)
+with open(os.environ['FL_CANARY_PID'], 'w') as f:
+    f.write(str(os.getpid()))
+time.sleep(300)
+'''
+
+
 def marked(mark):
     """the pids of the processes that carry the fixture's FL_TEST_MARK"""
     want, found = b'\0FL_TEST_MARK=' + os.fsencode(mark) + b'\0', []
@@ -299,6 +329,49 @@ class PrCheck(unittest.TestCase):
             return Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0]
         except OSError:
             return 'Z'
+
+    # ---- the lab-free canary, started beside the suites on a full run
+
+    def with_canary(self, canary, suites='{"public": {"suites": [], "lint_roots": []}}'):
+        (self.repo / 'canon/ci/suites.json').write_text(suites)
+        (self.repo / 'canon/ci/canary_lab_free.py').write_text(canary)
+        (self.repo / 'canon/go/tools').mkdir(parents=True)
+        (self.repo / 'canon/go/tools/check.py').write_text(GO_TOOLS_STUB)
+        self.env['FROSTLINE_KIT_RELEASE'] = '1'
+        self.env['FROSTLINE_PR_CHECK_FAST_DONE'] = '1'
+
+    def test_a_canary_slower_than_the_suites_survives_the_pools_normal_finish_and_is_awaited(self):
+        # the pool's normal-completion kill_live() must leave the canary for finish_canary_lab_free; on main the canary is in
+        # LIVE, so the pool SIGKILLs it before it finishes and the stage fails on an empty log (this test fails on main)
+        self.with_canary(CANARY_SLEEPS)
+        done = self.root / 'canary-done'
+        self.env['FL_CANARY_SLEEP'] = '6'
+        self.env['FL_CANARY_DONE'] = str(done)
+        rc, out = self.run_check('--tests', '--local', timeout=90)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('CANARY-FAKE verdict OK', out)     # its log was awaited and read, not an empty buffer from a SIGKILL
+        self.assertTrue(done.exists(), 'the canary finished on its own; the pool did not kill it')
+
+    def test_a_sigterm_kills_the_canary_running_beside_the_suites(self):
+        self.with_canary(CANARY_WAITS, '{"public": {"suites": ["s"], "lint_roots": []}}')
+        self.suite('s', test_slow=SLOW)
+        pidf = self.root / 'canary-pid'
+        self.env['FL_CANARY_PID'] = str(pidf)
+        def canary_pid():
+            try:
+                return int(pidf.read_text())
+            except (OSError, ValueError):
+                return 0
+        p = self.start('--tests', '--local')
+        self.wait_for(self.mark.exists, 'the slow suite test started')
+        self.wait_for(lambda: canary_pid() > 0, 'the canary started')
+        cpid = canary_pid()
+        self.assertTrue(os.path.isdir('/proc/%d' % cpid), 'the canary is running beside the suites')
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=30), 128 + signal.SIGTERM)
+        self.wait_for(lambda: not (os.path.isdir('/proc/%d' % cpid) and self.state(cpid) != 'Z'),
+                      'the canary is reaped, not left an orphan', 10)
+        self.assertEqual(os.listdir(self.tmp), [])
 
     def test_what_a_sigkilled_check_leaves_running_ends_with_the_fixture(self):
         p = self.start('--suite', self.suite('s', test_slow=SLOW))
