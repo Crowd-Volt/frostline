@@ -16,12 +16,15 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
 
-type fakeReport struct{}
+type fakeReport struct{ types []lifecycle.DeviceType }
+
+func (f fakeReport) DeviceTypes() ([]lifecycle.DeviceType, error) { return f.types, nil }
 
 func (f fakeReport) Facts(context.Context) ports.ReportFacts {
 	return ports.ReportFacts{Kit: []byte(`{"home":"/opt/frostline"}`), Host: []byte(`{"arch":"arm64"}`), Setup: []byte(`{"ok":true}`), RecipeSHA: "abc123"}

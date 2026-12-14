@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"frostline/domain/lifecycle"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -135,6 +136,9 @@ func (h *ReportFacts) host() []byte {
 func (h *ReportFacts) setup(ctx context.Context) []byte {
 	return pyruntime.Tools{Kit: h.Kit, Python: h.Python}.SetupStatus(ctx)
 }
+
+// DeviceTypes implements ports.ReportHost: the kit's profiles, as `device types` lists them.
+func (h *ReportFacts) DeviceTypes() ([]lifecycle.DeviceType, error) { return ReadDeviceTypes(h.Kit) }
 
 // Stage keeps data in a private file that is already unlinked, and returns a read-only descriptor of it.
 func (h *ReportFacts) Stage(data []byte) (*os.File, error) {

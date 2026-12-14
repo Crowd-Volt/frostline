@@ -137,7 +137,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -301,6 +301,7 @@
      "\"face-up\"",
      "\"face-down\""
     ],
+    "Posture": ["\"open\"", "\"half\"", "\"closed\""],
     "Point": {"x": "number", "y": "number"},
     "GesturePlan": [
      {"fingers": "GestureFingers", "frame_ms?": "integer", "semantics?": ["\"frames\"", "\"xctest\""]},
@@ -845,7 +846,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "foldable posture at launch (iOS 27.1+ runtimes): half grants a division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline up --posture`",
+     "help": "foldable posture at launch (iOS 27.1+ runtimes): half grants a division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline device posture`",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -6703,6 +6704,108 @@
    "routes": {"device-rotate": {"cli": ["device", "rotate"], "scope": "drive", "pos": ["W"], "flags": {}, "min_pos": 1}},
    "guesses": [{"words": ["rotate"], "call": "d.device.rotate(\"landscape-left\")"}]
   },
+  "device posture": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": [
+    "frostline.py",
+    "frostline_core.py",
+    "frostline_guard.py",
+    "frostline_human.py",
+    "frostline_parser.py"
+   ],
+   "policy": ["device posture", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "examples": [
+    "frostline device posture half",
+    "frostline device posture open"
+   ],
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "state",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["open", "half", "closed"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "open, half or closed (a dual-panel device such as iphone-duo, iOS 27.1+)",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device posture",
+    "description": null,
+    "epilog": "examples:\n  frostline device posture half\n  frostline device posture open",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.posture",
+    "fanout": true,
+    "doc": "Fold the selected dual-panel device (iphone-duo, iOS 27.1+): half grants the app a division region along the fold, open removes it.",
+    "keywords": "posture fold foldable hinge duo half open closed reservedRegions division",
+    "args": {"state": "Posture"},
+    "reply": "FrostlineEnvironment",
+    "direct": "device_posture",
+    "overloads": ["state: Posture"]
+   },
+   "routes": {"device-posture": {"cli": ["device", "posture"], "scope": "drive", "pos": ["W"], "flags": {}, "min_pos": 1}},
+   "guesses": [{"words": ["posture", "fold", "unfold"], "call": "d.device.posture(\"half\")"}]
+  },
   "device appearance": {
    "exposure": "namespace",
    "site": "box",
@@ -10148,7 +10251,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "shake", "home", "foreground", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -10166,6 +10269,11 @@
        "name": "rotate",
        "help": "turn the device; the app's interface follows if the app supports it",
        "metavar": "rotate"
+      },
+      {
+       "name": "posture",
+       "help": "fold a dual-panel device",
+       "metavar": "posture"
       },
       {
        "name": "pause",

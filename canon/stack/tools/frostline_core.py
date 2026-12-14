@@ -15454,7 +15454,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device keyboard': core_only_verb, 'device shake': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device spawn': core_only_verb,
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device shake': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device spawn': core_only_verb,
                   'frame': core_only_verb,
                   '_ocr': cmd_ocr,
                   '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

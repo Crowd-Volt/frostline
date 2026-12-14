@@ -1,4 +1,4 @@
-"""CLI parsing of `device appearance`. (A foldable's posture is set at launch, `up --posture`; there is no verb for it afterwards.)"""
+"""CLI parsing of `device appearance`. (A foldable's posture: `up --posture` at launch, `device posture` live, served by the Go core.)"""
 
 import argparse
 from collections.abc import Callable

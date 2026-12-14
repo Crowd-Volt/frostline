@@ -54,6 +54,7 @@ func (v *Verbs) DeviceToolNatives() []service.Native {
 		{Name: "device location", Handle: v.location, Repeat: service.Converges},
 		{Name: "device home", Handle: v.home, Repeat: service.Converges},
 		{Name: "device foreground", Handle: v.foreground, Repeat: service.Converges},
+		{Name: "device posture", Handle: v.posture, Repeat: service.Converges},
 	}
 }
 

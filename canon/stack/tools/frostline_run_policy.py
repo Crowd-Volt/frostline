@@ -64,6 +64,7 @@ VERBS: dict[str, str | tuple[str, ...]] = {
     "type": "drive",
     "key": "drive",
     "device rotate": "drive",
+    "device posture": "drive",
     "record": "drive",
     "status": "drive",
     "device list": "drive",

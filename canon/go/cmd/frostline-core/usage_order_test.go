@@ -21,6 +21,7 @@ var badUsage = map[string][]string{
 	"wait":              {`{"label":"A","still":true}`},
 	"device appearance": {`{"style":"sepia"}`},
 	"device rotate":     {`{"orientation":"sideways"}`, `{"orientation":"0"}`},
+	"device posture":    {`{"state":"flat"}`},
 }
 
 // A usage error needs no device state: on a device nobody has started, a call whose arguments are wrong is a usage error, not

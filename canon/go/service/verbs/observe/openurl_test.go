@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/internal/netprobe"
 	"frostline/ports"
@@ -41,6 +42,7 @@ type fakeDevice struct {
 	privacyErr  error      // Privacy's failure, when it fails
 	checkErr    error      // Check's failure: the device went away during the call
 	awaitErr    error      // AwaitPresent's failure, when it fails
+	regionsErr  error      // SceneRegions' failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
 	windows     []string // window-context's answers in order, the last repeated; answers' one when empty
@@ -59,7 +61,9 @@ type fakeDevice struct {
 	retargeted  []uint32          // each RetargetInput's context, in order
 	abortReason string            // the abort's reason the supervisor recorded with the exit
 	asked       []string
-	awaitBlock  time.Duration // how long AwaitPresent takes, unless its context ends first
+	specs       []string           // each SceneRegions spec, in order
+	regions     ports.RegionsState // the display host's answer to a scene-region request (Spec: the request's)
+	awaitBlock  time.Duration      // how long AwaitPresent takes, unless its context ends first
 	reads       int
 	closed      int
 	scale       int64
@@ -143,6 +147,15 @@ func (d *fakeDevice) Location(ctx context.Context, change string, points []ports
 	}
 	return state, nil
 }
+func (d *fakeDevice) SceneRegions(ctx context.Context, spec string, _ time.Duration) (ports.RegionsState, error) {
+	d.specs = append(d.specs, spec)
+	if err := ctx.Err(); err != nil {
+		return ports.RegionsState{}, err
+	}
+	answer := d.regions
+	answer.Spec = spec
+	return answer, d.regionsErr
+}
 func (d *fakeDevice) RetargetInput(ctx context.Context, contextID uint32) error {
 	if err := ctx.Err(); err != nil { // the input lock is not waited for on a done context
 		return err
@@ -214,7 +227,8 @@ type netRig struct {
 	facts     *fakeFacts
 	browser   *fakeBrowser
 	clock     *fakeClock
-	openTakes time.Duration // how far opening the device moves the clock
+	types     []lifecycle.DeviceType // the kit's device profiles, for device posture
+	openTakes time.Duration          // how far opening the device moves the clock
 	opened    int
 }
 
@@ -260,6 +274,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 		call.InputFile, call.InputKind = r.input, wire.FDInFile
 	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser,
+		Report: fakeReport{types: r.types},
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
 			r.clock.now = r.clock.now.Add(r.openTakes)

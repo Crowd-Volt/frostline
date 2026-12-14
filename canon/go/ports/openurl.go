@@ -16,6 +16,9 @@ type URLSession struct {
 	BundleID  string
 	// Variant is the launch's variant, "+"-joined ("webkit" for Safari's own web view).
 	Variant string
+	// DeviceType is the id of the device profile the launch runs, from the host's session record (the variant's devicetype.<id>,
+	// else its device_type): never the run's result.json or frames, which the device can rewrite.
+	DeviceType string
 	// Schemes are the custom URL schemes the installed app registers, lower case.
 	Schemes []string
 	// Lineage are the ids of the launches this one took the place of (a relaunch's restart, an earlier switch to Safari).
@@ -57,6 +60,13 @@ type LocationState struct {
 	Points int
 }
 
+// RegionsState is the display host's answer to a SceneRegions request: the spec it read, how many app scenes it has and how
+// many took the spec. It is the device's own report.
+type RegionsState struct {
+	Spec         string
+	Scenes, Sent int
+}
+
 // PrivacyState is the display host's answer to a Privacy request.
 type PrivacyState struct {
 	// Outcome is one word: "done" (every service was set), "not-running" (no app of that bundle runs on the device), "no-tcc"
@@ -88,6 +98,9 @@ type URLDevice interface {
 	// Location sets the device's simulated location (`device location`): "set" one point, "route" the points one every apart
 	// (already spaced by the core), or "clear" with none. A host that does not answer within wait is a *ReadError.
 	Location(ctx context.Context, change string, points []Coordinate, every, wait time.Duration) (LocationState, error)
+	// SceneRegions hands the display host one scene-region spec for the app's scenes (`device posture`; "" removes them) and
+	// returns the host's answer to it. A host that does not answer within wait is a *ReadError.
+	SceneRegions(ctx context.Context, spec string, wait time.Duration) (RegionsState, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error

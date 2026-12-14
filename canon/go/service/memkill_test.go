@@ -120,7 +120,7 @@ func TestTheMemoryKillGateOverTheCatalog(t *testing.T) {
 		}
 	}
 	want := []string{"device appearance", "device clipboard", "device foreground", "device home", "device keyboard", "device location",
-		"device open-url", "device privacy", "device push", "device rotate", "device shake", "expect", "frame", "gesture", "key", "look", "record",
+		"device open-url", "device posture", "device privacy", "device push", "device rotate", "device shake", "expect", "frame", "gesture", "key", "look", "record",
 		"swipe", "tap", "type", "wait"}
 	if !slices.Equal(applies, want) {
 		t.Fatalf("calls a killed device answers with its kill: %v, want %v (a change here is a decision: say it in the PR)", applies, want)

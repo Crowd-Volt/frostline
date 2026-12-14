@@ -961,8 +961,8 @@
   "posture": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
-   "use": null,
-   "note": "removed: a foldable's posture is set at launch: `frostline up APP --posture P`"
+   "use": "device posture",
+   "note": "ios27-duo 2026-12-13 (root ruling on DESIGN-ios27-duo.md): the live posture is back as `device posture`, beside `device rotate`"
   },
   "prewarm": {
    "pr": 1952,

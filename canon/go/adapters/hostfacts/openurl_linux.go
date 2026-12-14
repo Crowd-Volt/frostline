@@ -42,7 +42,24 @@ func (d *urlDevice) Close() {}
 
 func (d *urlDevice) Session() ports.URLSession {
 	schemes, _ := d.session.URLRoutes(context.Background())
-	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, Schemes: schemes, Lineage: lineage(d.session.session.Lineage)}
+	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, Schemes: schemes, Lineage: lineage(d.session.session.Lineage),
+		DeviceType: sessionDeviceType(d.session.session.Variant, d.session.session.DeviceType)}
+}
+
+// sessionDeviceType is the launch's device profile as the host's session record names it: the variant's devicetype.<id> token
+// (a launch with --device-type), else the record's device_type.id.
+func sessionDeviceType(variant, recorded string) string {
+	for _, token := range strings.Split(variant, "+") {
+		if id, ok := strings.CutPrefix(token, "devicetype."); ok && validDeviceTypeID(id) {
+			return id
+		}
+	}
+	return recorded
+}
+
+// validDeviceTypeID is a profile id: [a-z0-9][a-z0-9-]{1,40}.
+func validDeviceTypeID(id string) bool {
+	return len(id) >= 2 && len(id) <= 41 && id[0] != '-' && strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 }
 
 // Ask is the observer's: the URL device and the input verbs send their commands through the same mailbox.

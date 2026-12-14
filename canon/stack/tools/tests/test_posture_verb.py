@@ -1,5 +1,6 @@
-"""lab 3 v190, SURFACE-V2: a foldable's posture is set at launch (`frostline up --posture`) and there is no verb for it afterwards:
-the runtime `posture` verb and `d.device.posture` are gone, `up --posture` stays.
+"""A foldable's posture: `frostline up --posture` at launch, `frostline device posture open|half|closed` live (ios27-duo D1,
+root ruling on DESIGN-ios27-duo.md section 0). SURFACE-V2's bare runtime `posture` verb stays removed; `device posture` is
+served by the Go core (canon/go/service/verbs/observe/deviceposture.go), and the Python parser takes its grammar from verbs.json.
 Run: python3 -m unittest canon/stack/tools/tests/test_posture_verb.py"""
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import frostline_ext as X  # noqa: E402
 import frostline_run_policy as S  # noqa: E402
 
 
-class PostureIsSetAtLaunch(unittest.TestCase):
+class Posture(unittest.TestCase):
     def test_up_takes_it_and_no_verb_does(self) -> None:
         a = F.parser().parse_args(["up", "App", "--posture", "half"])
         self.assertEqual((a.cmd, a.posture), ("up", "half"))
@@ -32,6 +33,13 @@ class PostureIsSetAtLaunch(unittest.TestCase):
         self.assertNotIn("posture", S.VERBS)
         with self.assertRaises(SystemExit):
             F.parser().parse_args(["posture", "half"])
+
+    def test_device_posture_parses_from_the_catalog(self) -> None:
+        a = F.parser().parse_args(["device", "posture", "half"])
+        self.assertEqual((a.cmd, a.action, a.state), ("device", "posture", "half"))
+        self.assertEqual(S.VERBS["device posture"], "drive")
+        with self.assertRaises(SystemExit):
+            F.parser().parse_args(["device", "posture", "flat"])
 
 
 if __name__ == "__main__":

@@ -120,6 +120,7 @@ REACHES = {
     "device keyboard": {"change": "none", "id": "none"},
     "device home": {"seconds": "none"},
     "device rotate": {"orientation": "none"},
+    "device posture": {"state": "none"},
     "device trust": {"certificate": "none"},
     "device untrust": {"certificate": "none"},
     "doctor": {"requires": "none"},

@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"frostline/domain/lifecycle"
 	"os"
 )
 
@@ -24,4 +25,6 @@ type ReportHost interface {
 	// Stage puts data in a file nobody else can open or change and returns a read-only descriptor of it; the file's name is gone
 	// already, so the holder can neither find it nor rewrite what was written.
 	Stage(data []byte) (*os.File, error)
+	// DeviceTypes lists the kit's device profiles (stack/devices), valid ones only: `device posture` reads the launch's own.
+	DeviceTypes() ([]lifecycle.DeviceType, error)
 }

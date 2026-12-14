@@ -21,6 +21,7 @@ type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
+type Posture = "open" | "half" | "closed";
 type Point = { x: number; y: number };
 type GesturePlan = { fingers: GestureFingers; frame_ms?: number; semantics?: "frames" | "xctest" } | GestureFingers;
 type GestureSample = { t: number; x: number; y: number } | [number, number, number];
@@ -235,6 +236,9 @@ interface FrostlineDeviceNamespace {
   /** Rotate the selected device. */
   rotate(options: { orientation: Orientation }): FrostlineEnvironment;
   rotate(orientation: Orientation): FrostlineEnvironment;
+  /** Fold the selected dual-panel device (iphone-duo, iOS 27.1+): half grants the app a division region along the fold, open removes it. */
+  posture(options: { state: Posture }): FrostlineEnvironment;
+  posture(state: Posture): FrostlineEnvironment;
   /** Set the device’s light or dark appearance. */
   appearance(options: { style: Appearance; wait?: number }): FrostlineEnvironment;
   appearance(style: Appearance, options?: { wait?: number }): FrostlineEnvironment;
@@ -360,6 +364,8 @@ interface FrostlineStateGroup {
 interface FrostlineDeviceGroup {
   rotate(options: { orientation: Orientation }): FrostlineGroupResult<FrostlineEnvironment>;
   rotate(orientation: Orientation): FrostlineGroupResult<FrostlineEnvironment>;
+  posture(options: { state: Posture }): FrostlineGroupResult<FrostlineEnvironment>;
+  posture(state: Posture): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(options: { style: Appearance; wait?: number }): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(style: Appearance, options?: { wait?: number }): FrostlineGroupResult<FrostlineEnvironment>;
   openUrl(options: { url: string; wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;

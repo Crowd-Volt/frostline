@@ -253,7 +253,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -265,6 +265,7 @@ def build_parser(
         leaf(group, "DEVICE_TYPES", "types")
         leaf(group, "CLAIM", "claim")
         leaf(group, "ROTATE", "rotate")
+        CU.catalog_parser(group, "device posture", "fold a dual-panel device")
         for name, text in (
             ("pause", "stop the device's processes where they are; memory is kept"),
             ("resume", "start a paused device's processes again where they stopped"),

@@ -147,7 +147,7 @@ func TestCodeModeCustodyEveryVerb(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"device appearance", "device rotate"} { // Code Mode ops that once ran in the caller's process, unchecked
+	for _, name := range []string{"device appearance", "device rotate", "device posture"} { // Code Mode ops that once ran in the caller's process, unchecked
 		if _, ok := g.registry.Lookup(name); !ok {
 			t.Errorf("%s is not a core verb, so custody never judges it", name)
 		}

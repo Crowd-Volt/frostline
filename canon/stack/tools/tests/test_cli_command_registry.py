@@ -104,7 +104,7 @@ assert built == ["look"], built
 from frostline_commands.registry import COMMANDS
 parser = frostline_core.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-positionals = {"_shot": ["capture.png"], "_blob": ["stat", "0" * 64], "_owner": ["list", "device"], "_session": ["list"], "_enroll": ["mint", "x"], "device claim": ["s1"], "_evidence": ["capture.png"], "device rotate": ["portrait"], "double-tap": ["1"], "gesture": ["pinch"], "hold": ["1"],  "app add": ["Missing.app"], "state push": ["Missing", "/f"], "app remove": ["Missing"], "state save": ["login"], "state restore": ["login"], "state rm": ["login"], "test": ["Missing"], "record": ["capture"], "motion": ["start"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
+positionals = {"_shot": ["capture.png"], "_blob": ["stat", "0" * 64], "_owner": ["list", "device"], "_session": ["list"], "_enroll": ["mint", "x"], "device claim": ["s1"], "_evidence": ["capture.png"], "device rotate": ["portrait"], "device posture": ["half"], "double-tap": ["1"], "gesture": ["pinch"], "hold": ["1"],  "app add": ["Missing.app"], "state push": ["Missing", "/f"], "app remove": ["Missing"], "state save": ["login"], "state restore": ["login"], "state rm": ["login"], "test": ["Missing"], "record": ["capture"], "motion": ["start"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
 paths = {"test": ["test", "xctest"], "flow": ["test", "flow"]}   # test and flow are the two actions of `test`; a path verb ("state push") is its own words
 
 

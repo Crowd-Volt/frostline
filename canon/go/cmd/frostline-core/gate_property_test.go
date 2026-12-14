@@ -146,7 +146,7 @@ func (g *gateBox) send(t *testing.T, verb string, c *wire.Call) reply {
 // minimalOverrides are the verbs whose smallest call is a sub-form the grammar does not mark required: record with no flag
 // is a take.
 var minimalOverrides = map[string]string{"record": `{"out":"/caller/take"}`, "expect": `{"visible":["Done"]}`,
-	"device appearance": `{"style":"dark"}`, "device rotate": `{"orientation":"portrait"}`}
+	"device appearance": `{"style":"dark"}`, "device rotate": `{"orientation":"portrait"}`, "device posture": `{"state":"half"}`}
 
 // minimalArguments is the smallest argument document the catalog's grammar accepts for a verb: every required argument gets a
 // value of its kind. A verb whose required argument needs a descriptor or a value this cannot guess is a reason to extend this
