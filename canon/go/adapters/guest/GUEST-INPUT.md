@@ -79,3 +79,16 @@ deep and wide nesting, a huge line, invalid UTF-8, links, cycles and
 magic links, special files, a file growing while it is read and one
 swapped while it is read. It must stay within its time and allocation
 bounds and never return text from outside the guest folder.
+
+## Accepted by-path uses
+
+- A program in the device prefix run by the tool runner
+  (`canon/stack/tools/frostline_exec.py`, behind `device spawn` and the
+  test runner): the runner reads the program's header through the
+  guest-file door, then hands its path to the loader (mldr), which opens
+  it again by path. A program swapped in
+  between is only another program the device runs: mldr runs under the
+  same Landlock restriction as the tool, and the program is the guest's
+  own, so the swap reaches nothing the guest's program could not reach
+  itself. Passing mldr a descriptor path (`/proc/self/fd/N`) instead
+  would break its executable-path mapping.

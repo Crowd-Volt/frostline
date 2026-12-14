@@ -82,9 +82,6 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"supervise.go:writeRecord":          "host: a controller record beneath it, O_CREAT|O_EXCL|O_NOFOLLOW",
 	"supervise.go:execBusy":             "host: the exec slot locks in STATE (LOCK_NB)",
 	"supervise.go:psaveTick":            "host: the periodic app-data save's output in the launch's run folder",
-	"supervise.go:signalMonitor":        "host: the launch run folder's monitor.id",
-	"supervise.go:tlBackToLineStart":    "host: the launch run folder's timeline.jsonl",
-	"supervise.go:tlScan":               "host: the launch run folder's timeline.jsonl",
 	"supervise.go:unitOOM":              "host: the launch unit's cgroup memory.events",
 }
 

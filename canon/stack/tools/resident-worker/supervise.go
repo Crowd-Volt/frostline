@@ -300,7 +300,7 @@ func (s *supervisor) tlBackToLineStart() {
 		s.tlOff = 0
 		return
 	}
-	f, err := os.Open(s.timeline)
+	f, err := openRunFile(s.timeline)
 	if err != nil {
 		s.tlOff = 0
 		return
@@ -879,7 +879,7 @@ func (s *supervisor) tlScan(mark bool) {
 	if s.timeline == "" {
 		return
 	}
-	f, err := os.Open(s.timeline)
+	f, err := openRunFile(s.timeline)
 	if err != nil {
 		return
 	}
@@ -1058,13 +1058,23 @@ func (s *supervisor) psaveTick() {
 	}
 }
 
+// openRunFile opens a file of the session's run folder (timeline.jsonl) by openRegular's rules: the folder is host-owned, but
+// the same door costs nothing and keeps a link, a FIFO or a second link at the name from being followed or waited on.
+func openRunFile(path string) (*os.File, error) {
+	fd, err := openRegular(path, syscall.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 // signalMonitor sends SIGTERM to the frame monitor RUNDIR/monitor.id names (pid + pidfs inode, written by monitor.py), through
 // a pidfd whose inode is that one: no /proc listing, which hidepid=invisible empties of the non-dumpable monitor.
 func signalMonitor(runDir string) bool {
 	if runDir == "" {
 		return false
 	}
-	raw, err := os.ReadFile(filepath.Join(runDir, "monitor.id"))
+	raw, err := readGuestFile(filepath.Join(runDir, "monitor.id"), 4096)
 	if err != nil {
 		return false
 	}
