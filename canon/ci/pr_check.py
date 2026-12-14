@@ -1607,6 +1607,28 @@ def merge_base(base=None):
     return None
 
 
+def on_main():
+    """True when HEAD is a commit on the main this check was sent against (MAIN_PIN, else origin/main or main): a post-merge
+    check, which is one only as a release check (FROSTLINE_KIT_RELEASE=1: every suite and the whole Go gate). 2026-12-14: post-merge
+    checks of main ran at scope=light, or as the Go gate alone, and were reported as fulls."""
+    for ref in main_refs():
+        r = subprocess.run(['git', '-C', str(REPO), 'merge-base', '--is-ancestor', 'HEAD', ref], capture_output=True)
+        if r.returncode in (0, 1):
+            return r.returncode == 0
+    return False
+
+
+NOT_POST_MERGE = ' NOT a post-merge full: a commit on main checks as one only with FROSTLINE_KIT_RELEASE=1'
+
+
+def scope_words(scope, full):
+    """-> (the scope a verdict names, its words): release (a whole check with FROSTLINE_KIT_RELEASE), full, a named scope (light,
+    go, ...) or partial (--lint, --suite: not a whole check); and NOT_POST_MERGE after it for a commit on main that is not a release check."""
+    release = full and bool(os.environ.get('FROSTLINE_KIT_RELEASE'))
+    word = 'release' if release else scope or ('full' if full else 'partial')
+    return word, f' scope={word}' + ('' if release or not on_main() else NOT_POST_MERGE)
+
+
 BUILD_ROUTE_ENV = 'FROSTLINE_PR_CHECK_BUILD_ROUTE'
 BUILD_ROUTE_RUNNER_LINE = ('PR-CHECK FAIL build-route: no lab 3 build-stage receipt for this change\'s build-route files '
                            '(the box that sent this check said which, before it started)')
@@ -3947,14 +3969,16 @@ def main(argv=None):
         rc = max(rc, 1)
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     tail = f' rerun_passed={len(reruns)}' if reruns else ''
-    if scope:
-        tail += f' scope={scope}'
+    if not only:
+        scope, words = scope_words(scope, full)
+        tail += words
     if only:
         tail += ' (--affected: ' if a.affected else ' (--changed: ' if picked is not None else ' (--only: '
         tail += 'not the check of record)'
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
     if os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') == '1' and not only:
-        record_verdict(Path.home() / 'wt' / 'verdicts.jsonl', verdict, time.time() - t0, scope, reruns)
+        head = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        record_verdict(Path.home() / 'wt' / 'verdicts.jsonl', verdict, time.time() - t0, scope, reruns, head or None)
     return rc
 
 
@@ -3964,12 +3988,13 @@ def main(argv=None):
 VERDICTS_KEEP = 2000
 
 
-def record_verdict(path, verdict, seconds, scope, reruns):
-    """Append {t, verdict, seconds, scope, rerun_passed: [suite: test]} to PATH; never fails the check."""
+def record_verdict(path, verdict, seconds, scope, reruns, commit=None):
+    """Append {t, verdict, seconds, scope, commit, rerun_passed: [suite: test]} to PATH; never fails the check. The commit lets a
+    post-merge check of main be found again with its scope (release, full, light, ...)."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps({'t': int(time.time()), 'verdict': verdict, 'seconds': round(seconds), 'scope': scope or 'full',
-                           'rerun_passed': [f'{suite}: {name}' for suite, name in reruns]}, sort_keys=True)
+                           'commit': commit, 'rerun_passed': [f'{suite}: {name}' for suite, name in reruns]}, sort_keys=True)
         with open(path, 'a+') as ledger:
             fcntl.flock(ledger, fcntl.LOCK_EX)
             ledger.seek(0)

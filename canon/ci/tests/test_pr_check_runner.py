@@ -608,6 +608,54 @@ class T(unittest.TestCase):
 
 
 
+class VerdictScope(unittest.TestCase):
+    """The verdict always names its scope, and a check of a commit on main that is not a release check says it is no post-merge
+    full (2026-12-14: post-merge checks of main ran at scope=light, or as the Go gate alone, and were reported as fulls)."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('pr_check_scope_words', SRC)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('FROSTLINE_KIT_RELEASE', None)
+
+    def words(self, scope, full, on_main):
+        with patch.object(self.mod, 'on_main', return_value=on_main):
+            return self.mod.scope_words(scope, full)
+
+    def test_a_branch_check_names_its_scope_and_nothing_else(self):
+        self.assertEqual(self.words(None, True, False), ('full', ' scope=full'))
+        self.assertEqual(self.words('light', True, False), ('light', ' scope=light'))
+        self.assertEqual(self.words(None, False, False), ('partial', ' scope=partial'))
+
+    def test_a_commit_on_main_without_a_release_is_no_post_merge_full(self):
+        for scope, full in ((None, True), ('light', True), ('go', True), (None, False)):
+            word, words = self.words(scope, full, True)
+            self.assertTrue(words.endswith(self.mod.NOT_POST_MERGE), words)
+            self.assertIn('NOT a post-merge full', words)
+
+    def test_a_release_check_of_main_is_the_post_merge_full(self):
+        os.environ['FROSTLINE_KIT_RELEASE'] = '1'
+        self.assertEqual(self.words(None, True, True), ('release', ' scope=release'))
+        # a release env on a partial run (--lint, --suite) is still not a whole check
+        self.assertTrue(self.words(None, False, True)[1].endswith(self.mod.NOT_POST_MERGE))
+
+    def test_on_main_reads_whether_head_is_on_main(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', *a], check=True, capture_output=True)
+            git('init', '-q', '-b', 'main')
+            git('commit', '-q', '--allow-empty', '-m', 'a')
+            git('checkout', '-q', '-b', 'topic')
+            git('commit', '-q', '--allow-empty', '-m', 'b')
+            with patch.object(self.mod, 'REPO', Path(d)), patch.object(self.mod, 'MAIN_PIN', None):
+                self.assertFalse(self.mod.on_main())
+                git('checkout', '-q', 'main')
+                self.assertTrue(self.mod.on_main())
+
+
 class VerdictLedger(unittest.TestCase):
     """On a runner each whole check appends its verdict and the tests that passed only when rerun (record_verdict)."""
 
@@ -629,6 +677,12 @@ class VerdictLedger(unittest.TestCase):
         self.assertEqual(rows[-1]['verdict'], 'FAIL')
         self.assertEqual(rows[-1]['rerun_passed'], ['canon/stack/tools: test_x.T.test_y'])
         self.assertEqual({r['scope'] for r in rows}, {'light'})
+
+    def test_the_ledger_names_the_commit_checked(self):
+        with patch.object(self.mod, 'say'):
+            self.mod.record_verdict(self.path, 'PASS', 1, 'release', [], 'ab' * 20)
+        row = json.loads(self.path.read_text())
+        self.assertEqual((row['scope'], row['commit']), ('release', 'ab' * 20))
 
     def test_a_ledger_that_cannot_be_written_never_fails_the_check(self):
         self.path.parent.parent.mkdir(parents=True, exist_ok=True)
