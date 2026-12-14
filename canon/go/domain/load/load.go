@@ -3,7 +3,10 @@
 // the same figures. Pure: the host adapter samples, this package judges.
 package load
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // The knee and the memory floor. Their basis, root's ruling of 2026-12-14: step p95 stays within 1.25x the lightly loaded box's
 // p95, so the knee can be derived again on other hardware.
@@ -57,6 +60,26 @@ const (
 	RolePass   Role = "background pass"
 )
 
+// The runtime's own devices: the shared-cache build and its passes run on BackgroundDevice (the build's session is
+// bgcache-*), LaunchServices prep on PrepDevice (lifecycleverbs bgDevice, lsDevice).
+const (
+	BackgroundDevice = "bgcache"
+	PrepDevice       = "bgls"
+)
+
+// RoleOf is a launch's role from its device and session id: the background device's bgcache-* session is the shared-cache
+// build and any other is a pass; LaunchServices prep is a pass; every other device is the account's.
+func RoleOf(device, session string) Role {
+	switch {
+	case device == BackgroundDevice && strings.HasPrefix(session, "bgcache-"):
+		return RoleBuild
+	case device == BackgroundDevice || device == PrepDevice:
+		return RolePass
+	default:
+		return RoleDevice
+	}
+}
+
 // Activity is what a device is doing in the sample window.
 type Activity string
 
@@ -75,8 +98,20 @@ type Unit struct {
 	Paused bool   `json:"-"`
 }
 
-// UnitSample is one unit's use over the window.
+// Minute is a device's last measured minute (the cost tracker's sample): the cores it asked (used plus waited), the cores it
+// used, and whether it was active.
+type Minute struct {
+	Asked  float64 `json:"cores_asked"`
+	Used   float64 `json:"cores_used"`
+	Active bool    `json:"active"`
+}
+
+// UnitSample is one unit's use over the window, with what the cost model knows of it: its app key, the prediction for one
+// active device of that key, and its last measured minute (each nil when not known yet).
 type UnitSample struct {
+	Key       *Key        `json:"app,omitempty"`
+	Predicted *Prediction `json:"predicted,omitempty"`
+	Minute    *Minute     `json:"last_minute,omitempty"`
 	Unit
 	Cores        float64 `json:"cores"`
 	AnonBytes    int64   `json:"anon_bytes"`
@@ -128,6 +163,7 @@ type Readout struct {
 	IdleN          int      `json:"idle"`
 	PausedN        int      `json:"paused"`
 	BackgroundN    int      `json:"background"`
+	ModelledN      int      `json:"modelled"`
 	DemandCores    float64  `json:"demand_cores"`
 	MeasuredCores  float64  `json:"measured_cores"`
 	KneeCores      float64  `json:"knee_cores"`
@@ -140,8 +176,9 @@ type Readout struct {
 	PressureUnread bool     `json:"psi_unreadable,omitempty"`
 }
 
-// Assess judges a sample. The demand is the active devices at ActivePrior each (PR 2 replaces it with the per-app cost model);
-// what they use now is MeasuredCores.
+// Assess judges a sample. The demand is each active device's predicted cost (the per-app model, else ActivePrior); what
+// they use now is MeasuredCores. A device's activity is its last measured minute when the tracker has one (a 1 s window reads
+// a looping device as idle between its flow runs), else the window.
 func Assess(s *Sample) Readout {
 	r := Readout{Host: s.Host, ReadoutOnly: true, PressureUnread: s.Host.PSIUnreadable}
 	for i := range s.Units {
@@ -149,7 +186,7 @@ func Assess(s *Sample) Readout {
 		r.Devices = append(r.Devices, d)
 		r.count(&d)
 	}
-	r.DemandCores = round2(float64(r.ActiveN) * ActivePrior)
+	r.DemandCores = round2(r.DemandCores)
 	r.MeasuredCores = round2(r.MeasuredCores)
 	r.KneeCores = round2(KneeDemandPerVCPU * float64(s.Host.VCPUs))
 	r.Guards = []Guard{
@@ -179,6 +216,10 @@ func (r *Readout) count(d *Device) {
 	case d.Activity == Active:
 		r.ActiveN++
 		r.MeasuredCores += d.Cores
+		r.DemandCores += demand(&d.UnitSample)
+		if d.Predicted != nil && d.Predicted.Source == FromApp {
+			r.ModelledN++
+		}
 	default:
 		r.IdleN++
 	}
@@ -188,11 +229,24 @@ func activity(u *UnitSample) Activity {
 	switch {
 	case u.Paused:
 		return Paused
+	case u.Minute != nil:
+		if u.Minute.Active {
+			return Active
+		}
+		return Idle
 	case u.Cores >= ActiveCores:
 		return Active
 	default:
 		return Idle
 	}
+}
+
+// demand is what one active device asks: its prediction, else the prior.
+func demand(u *UnitSample) float64 {
+	if u.Predicted != nil {
+		return u.Predicted.DemandCores
+	}
+	return ActivePrior
 }
 
 func reserve(role Role) int64 {

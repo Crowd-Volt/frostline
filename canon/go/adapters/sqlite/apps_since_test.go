@@ -42,7 +42,7 @@ func TestAppLaunchesAreKeptFromTheFirstOpenOfACoreThatKeepsThem(t *testing.T) {
 	// back to schema 11: undo 13 (the invite code id) and 12 (the launch columns)
 	for _, stmt := range []string{`DROP INDEX enroll_codes_id`, `ALTER TABLE enroll_codes DROP COLUMN id`,
 		`ALTER TABLE app_records DROP COLUMN launched`, `ALTER TABLE app_records DROP COLUMN warned`,
-		`DELETE FROM meta WHERE key = 'app_launches_since'`, `PRAGMA user_version = 11`,
+		`DELETE FROM meta WHERE key = 'app_launches_since'`, dropAppCost, `PRAGMA user_version = 11`,
 		`INSERT INTO app_records (entry, updated) VALUES ('cv', 1)`} {
 		if _, execErr := raw.ExecContext(t.Context(), stmt); execErr != nil {
 			t.Fatal(execErr)

@@ -18,12 +18,17 @@ import (
 // ReadsOf is the read verbs' view of one host: its store, kit, state folder and cgroups.
 func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	seen, _ := host.(ports.AppSeen) // a host on the core's store keeps when each app was launched and shown unused
+	var atStart func(ctx context.Context)
+	if s, ok := host.(interface{ Start(ctx context.Context) }); ok { // work the host starts with the core (it must not block)
+		atStart = s.Start
+	}
 	var sample func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
 		sample = l.LoadSample
 	}
 	return &Reads{
 		Load:        sample,
+		atStart:     atStart,
 		AppSeen:     seen,
 		Sessions:    host.Sessions,
 		Profiles:    host.Profiles,
@@ -180,6 +185,13 @@ func (d *Deps) Family() service.Family {
 		start = func(ctx context.Context) {
 			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)
 			fork.AtStart(ctx)
+		}
+	}
+	if reads.atStart != nil { // the host's own work beside the family (the per-app cost tracker), on the core's context
+		family := start
+		start = func(ctx context.Context) {
+			family(ctx)
+			reads.atStart(ctx)
 		}
 	}
 	return service.Family{Name: "lifecycle", Verbs: verbs, Start: start}

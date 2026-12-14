@@ -213,6 +213,22 @@ func migrations() []migration {
 				`CREATE INDEX enroll_codes_id ON enroll_codes (id)`,
 			},
 		},
+		{
+			// The per-app cost model (DESIGN-density-6-admission PR 2): one row per app build and cache state, the EWMAs as
+			// JSON (domain/load Figures). A core on schema 13 never reads it, so the floor stays 3.
+			version:     14,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE app_cost (
+					bundle TEXT NOT NULL CHECK (bundle <> ''),
+					build TEXT NOT NULL CHECK (build <> ''),
+					uncached INTEGER NOT NULL CHECK (uncached IN (0, 1)),
+					figures TEXT NOT NULL,
+					updated INTEGER NOT NULL,
+					PRIMARY KEY (bundle, build, uncached)
+				) WITHOUT ROWID`,
+			},
+		},
 	}
 }
 

@@ -97,3 +97,17 @@ func TestTheCacheWindowStallReadsUnderTheFloor(t *testing.T) {
 		t.Fatal("PR 1's readout must say it decides nothing")
 	}
 }
+
+// The tracker's last minute decides activity over the 1 s window (a looping device can sit idle for a second between its
+// runs), and an active device's demand is its prediction.
+func TestTheLastMinuteDecidesActivityAndThePredictionTheDemand(t *testing.T) {
+	quiet := dev("q", 0.01)
+	quiet.Minute = &Minute{Asked: 0.6, Used: 0.5, Active: true}
+	quiet.Predicted = &Prediction{Source: FromApp, DemandCores: 0.5}
+	busy := dev("b", 0.9)
+	busy.Minute = &Minute{Asked: 0.03, Used: 0.03}
+	r := Assess(&Sample{Host: host(0.3, 10, 20), Units: []UnitSample{quiet, busy}})
+	if r.ActiveN != 1 || r.IdleN != 1 || r.Devices[0].Activity != Active || r.DemandCores != 0.5 || r.ModelledN != 1 {
+		t.Fatalf("%+v", r)
+	}
+}

@@ -63,7 +63,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// would use), as doctor shows it; nil: no row.
 	Pool func(env map[string]string) lifecycle.PoolDecision
 	// Load samples the box and the given launch units for doctor's load readout (ports.LoadSampler); nil: no readout.
-	Load       func(ctx context.Context, units []load.Unit) (load.Sample, error)
+	Load func(ctx context.Context, units []load.Unit) (load.Sample, error)
+	// atStart is the host's own work the lifecycle family starts with the core (ReadsOf: a host with Start); nil: none.
+	atStart    func(ctx context.Context)
 	ServiceUID uint32
 }
 

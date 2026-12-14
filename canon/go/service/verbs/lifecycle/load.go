@@ -3,7 +3,6 @@ package lifecycleverbs
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"frostline/domain/load"
 )
@@ -42,25 +41,11 @@ func (h *Doctor) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 		if !s.alive || terminal(str(s.doc, "state")) || unit == "" {
 			continue
 		}
-		u := load.Unit{Device: s.device(), Name: unit, Role: loadRole(s)}
+		u := load.Unit{Device: s.device(), Name: unit, Role: load.RoleOf(s.device(), str(s.doc, "id"))}
 		u.Paused = u.Role == load.RoleDevice && h.Paused != nil && h.Paused(ctx, u.Device)
 		out = append(out, u)
 	}
 	return out
-}
-
-func loadRole(s *stored) load.Role {
-	switch s.device() {
-	case bgDevice:
-		if strings.HasPrefix(str(s.doc, "id"), "bgcache-") {
-			return load.RoleBuild
-		}
-		return load.RolePass
-	case lsDevice:
-		return load.RolePass
-	default:
-		return load.RoleDevice
-	}
 }
 
 // loadLine is the readout as doctor's row says it.
@@ -68,6 +53,9 @@ func loadLine(r *load.Readout) string {
 	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee; psi cpu some %.0f (knee %.0f); busy %.2f (knee %.2f); %.1f GiB available, %.1f GiB headroom over the reserve",
 		r.ActiveN, r.IdleN, r.PausedN, r.BackgroundN, r.DemandCores, r.KneeCores, r.Host.CPUSome, load.KneePSISome, r.Host.Busy,
 		load.KneeBusy, gibOf(r.Host.MemAvailable), gibOf(r.MemHeadroom))
+	if r.ActiveN > 0 {
+		line += fmt.Sprintf("; %d of %d active devices priced from their app's own figures, the rest from the prior", r.ModelledN, r.ActiveN)
+	}
 	if !r.UnderKnee {
 		line += "; over the knee"
 	}

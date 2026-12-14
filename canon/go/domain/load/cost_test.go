@@ -1,0 +1,96 @@
+package load
+
+import (
+	"math"
+	"testing"
+)
+
+func near(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+
+// An unknown app is the prior: 0.58 core in its unit plus 0.21 from the host = the measured 0.79, and 1.5 GiB of anon.
+func TestAnUnknownAppIsThePrior(t *testing.T) {
+	p := Predict(Key{Bundle: "a", Build: "1"}, Figures{}, Basis{})
+	if p.Source != FromPrior || p.UnitCores != 0.58 || p.DemandCores != ActivePrior || p.AnonBytes != int64(AnonPrior) || p.Samples != 0 {
+		t.Fatalf("%+v", p)
+	}
+}
+
+// The first samples average; after ten active minutes the app's own figure carries 5/6 of the estimate, and the EWMA then
+// follows the last ~10 minutes.
+func TestTheAppsOwnFiguresTakeOverFromThePrior(t *testing.T) {
+	var f Figures
+	for range 10 {
+		f = f.Observe(Observation{Cores: 0.30, AnonBytes: 400 << 20, Active: true})
+	}
+	if f.ActiveN != 10 || !near(f.ActiveCores, 0.30, 1e-9) || !near(f.AnonBytes, 400<<20, 1) {
+		t.Fatalf("%+v", f)
+	}
+	p := Predict(Key{Bundle: "a", Build: "1"}, f, Basis{})
+	if want := (0.30*10 + 0.58*2) / 12; p.Source != FromApp || !near(p.UnitCores, want, 0.006) {
+		t.Fatalf("unit cores %v, want ~%v (%+v)", p.UnitCores, want, p)
+	}
+	for range 30 { // the app got heavier: the EWMA follows
+		f = f.Observe(Observation{Cores: 0.90, Active: true})
+	}
+	if f.ActiveCores < 0.85 {
+		t.Fatalf("after 30 heavier minutes the EWMA is %v", f.ActiveCores)
+	}
+}
+
+// Idle minutes are kept apart from active ones: an idle device never pulls the active cost down.
+func TestIdleMinutesDoNotLowerTheActiveCost(t *testing.T) {
+	f := Figures{}.Observe(Observation{Cores: 0.6, Active: true})
+	for range 50 {
+		f = f.Observe(Observation{Cores: 0.02})
+	}
+	if f.ActiveCores != 0.6 || f.ActiveN != 1 || f.IdleN != 50 || !near(f.IdleCores, 0.02, 1e-9) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+// A new build starts from the previous build's figures at half their samples (here 40 samples count as 2*PriorWeight = 4).
+func TestANewBuildStartsFromThePreviousBuild(t *testing.T) {
+	prev := Figures{ActiveCores: 0.40, ActiveN: 40, AnonBytes: 600 << 20, AnonN: 40}
+	p := Predict(Key{Bundle: "a", Build: "2"}, Figures{}, Basis{Previous: &prev})
+	if p.Source != FromPreviousBuild || p.UnitCores != 0.40 || p.AnonBytes != 600<<20 {
+		t.Fatalf("%+v", p)
+	}
+	own := Figures{ActiveCores: 0.70, ActiveN: 4}
+	if q := Predict(Key{Bundle: "a", Build: "2"}, own, Basis{Previous: &prev}); q.UnitCores != 0.55 || q.Source != FromApp {
+		t.Fatalf("4 own samples at 0.70 against the previous build's 0.40 counting as 4: %+v", q)
+	}
+}
+
+// A device started while the shared cache builds is priced from the same build's cached figures, scaled by the measured
+// ratios; with none, from the uncached prior (the larger measured app's 2.6 GiB).
+func TestAnUncachedDeviceIsPricedFromTheCachedFigures(t *testing.T) {
+	cached := Figures{ActiveCores: 0.50, ActiveN: 20, AnonBytes: 680 << 20, AnonN: 20}
+	p := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{Cached: &cached})
+	if p.Source != FromCached || p.UnitCores != 0.68 || !near(float64(p.AnonBytes), 680<<20*UncachedAnon, 1<<20) {
+		t.Fatalf("%+v", p)
+	}
+	q := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{})
+	if q.Source != FromPrior || q.AnonBytes != roundMiB(UncachedAnonPrior) || q.UnitCores != round2(UnitPrior*UncachedCPU) {
+		t.Fatalf("%+v", q)
+	}
+}
+
+// From an app's kept rows (newest first) a key finds its own figures, the newest other cached build, and for an uncached key
+// the same build's cached figures; an uncached row is never a previous build.
+func TestBasisFromKeptRows(t *testing.T) {
+	kept := []KeptCost{
+		{Key: Key{Bundle: "a", Build: "3", Uncached: true}, Figures: Figures{ActiveN: 1}},
+		{Key: Key{Bundle: "a", Build: "3"}, Figures: Figures{ActiveN: 2}},
+		{Key: Key{Bundle: "a", Build: "2", Uncached: true}, Figures: Figures{ActiveN: 30}},
+		{Key: Key{Bundle: "a", Build: "2"}, Figures: Figures{ActiveN: 20}},
+		{Key: Key{Bundle: "a", Build: "1"}, Figures: Figures{ActiveN: 10}},
+	}
+	own, b := BasisFrom(Key{Bundle: "a", Build: "3", Uncached: true}, kept)
+	if own.ActiveN != 1 || b.Cached == nil || b.Cached.ActiveN != 2 || b.Previous == nil || b.Previous.ActiveN != 20 {
+		t.Fatalf("own %+v basis %+v", own, b)
+	}
+	own, b = BasisFrom(Key{Bundle: "a", Build: "4"}, kept)
+	if own.ActiveN != 0 || b.Cached != nil || b.Previous == nil || b.Previous.ActiveN != 2 {
+		t.Fatalf("a new build: own %+v basis %+v", own, b)
+	}
+}

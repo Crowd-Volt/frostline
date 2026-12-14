@@ -63,6 +63,8 @@ var (
 	BootThreads = Reason{"boot-threads", "the kernel announces no new thread of a unit: the boost finds each on its next look and widens it"}
 	// ForeignFile: a file another tool writes in place on a filesystem without change notification (NFS, some overlays).
 	ForeignFile = Reason{"foreign-file", "the file system does not report changes (inotify unavailable); the fallback samples"}
+	// CostSample: a device's cost is a rate over a minute (CPU used and waited, its memory); the kernel announces neither.
+	CostSample = Reason{"cost-sample", "a device's cost is a rate over a minute: the kernel announces no event for CPU used or waited"}
 )
 
 // ErrNoReason is returned when Until is given the zero Reason.

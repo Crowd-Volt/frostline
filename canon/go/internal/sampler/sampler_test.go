@@ -18,7 +18,7 @@ func TestUntilNeedsAReason(t *testing.T) {
 
 func TestEveryReasonSaysWhy(t *testing.T) {
 	for _, r := range []sampler.Reason{sampler.PixelStill, sampler.ValueStill, sampler.CPURate, sampler.ForeignServer,
-		sampler.AXTree, sampler.Descendants, sampler.NoDisplay, sampler.ForeignFile, sampler.RevokeCheck, sampler.Keepalive,
+		sampler.AXTree, sampler.Descendants, sampler.NoDisplay, sampler.ForeignFile, sampler.CostSample, sampler.RevokeCheck, sampler.Keepalive,
 		sampler.WriteBehind, sampler.Watchdog, sampler.Retry, sampler.NoInotify, sampler.BootThreads} {
 		if r.String() == "" || len(r.Why()) < 20 {
 			t.Errorf("reason %q has no written why", r)

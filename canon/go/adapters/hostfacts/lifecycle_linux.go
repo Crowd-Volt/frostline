@@ -27,12 +27,18 @@ type Lifecycle struct {
 	Home    string // the kit
 	State   string // the state folder
 	Locales *Locales
-	Roots   ProcRoots
+	// Costs learns each app's device cost (nil: a book that keeps no costs); the core runs it (CostTracker.Run).
+	Costs *CostTracker
+	Roots ProcRoots
 }
 
-// NewLifecycle is the host the core hands the read verbs.
+// NewLifecycle is the host the core hands the read verbs. A book that keeps app costs gets a cost tracker.
 func NewLifecycle(book LifecycleBook, home, state string) *Lifecycle {
-	return &Lifecycle{Book: book, Home: home, State: state, Locales: NewLocales(), Roots: DefaultProcRoots()}
+	l := &Lifecycle{Book: book, Home: home, State: state, Locales: NewLocales(), Roots: DefaultProcRoots()}
+	if costs, ok := book.(CostBook); ok {
+		l.Costs = &CostTracker{Book: costs, Sessions: book.Sessions, Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits
+	}
+	return l
 }
 
 func (l *Lifecycle) agent() string { return statelayout.AgentRoot(l.State) }
@@ -121,10 +127,21 @@ func (l *Lifecycle) DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.
 	return NewUsage(l.State, l.Roots.Cgroup, uint32(os.Getuid())).Device(of, now) // #nosec G115 -- a uid fits
 }
 
+// Start runs what the host keeps doing while the core serves: the per-app cost tracker, in a goroutine of its own on ctx.
+func (l *Lifecycle) Start(ctx context.Context) {
+	if l.Costs != nil {
+		go l.Costs.Run(ctx)
+	}
+}
+
 // LoadSample implements ports.LoadSampler: the box and the account's own launch units over LoadWindow.
 func (l *Lifecycle) LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error) {
 	r := &LoadReader{Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits
-	return r.Sample(ctx, units)
+	s, err := r.Sample(ctx, units)
+	if err == nil && l.Costs != nil {
+		l.Costs.Annotate(ctx, &s)
+	}
+	return s, err
 }
 
 // LocaleInstalled implements ports.LifecycleHost.
