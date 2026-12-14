@@ -697,6 +697,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		// the name, and the device name check refuses it as reserved.
 		w.Device = ""
 	}
+	plain := w.Device == "" && !w.Solo && !w.Pinned && followsPlainUp(verb.Name)
+	if plain {
+		// before custody and the device name check, so both judge the device the call is sent to
+		w.Device = s.plainDevice(verb.Name)
+	}
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and a Code Mode call is checked for custody below (custody.go).
 	if forwardStepRefused(w.Origin, verb.Name) {
@@ -1006,6 +1011,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	step(CeStarted)
 	out, stages, recorded := s.dispatch(ctx, &verb, call, mut, started)
 	s.carryPrevious(carrier, call, &out, place)
+	if plain {
+		out.Err = plainNoSession(out.Err, w.Device)
+	}
 	switch {
 	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
 		step(CeLost)

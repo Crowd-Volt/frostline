@@ -391,6 +391,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
 		} else if ok, _ := answer["ok"].(bool); ok {
 			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
+			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
 		return h.answerUp(c, started, h.withPressure(ctx, answer))
@@ -424,6 +425,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	answer := saved.tell(plain(finished))
 	if ok, _ := answer["ok"].(bool); ok {
 		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
+		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
 	return h.answerUp(c, started, h.withPressure(ctx, answer))

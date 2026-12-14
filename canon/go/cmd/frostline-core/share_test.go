@@ -18,6 +18,7 @@ type devicesUp int
 func (devicesUp) TimeScale(context.Context, string) (model.TimeScale, error) { return 1, nil }
 func (n devicesUp) LiveDevices(context.Context) (int, error)                 { return int(n), nil }
 func (devicesUp) Current(context.Context, string) (string, bool)             { return "", false }
+func (devicesUp) PlainDevice(context.Context) (string, error)                { return "", nil }
 
 // An account holds two calls for each device it has up, at least 8 and at most 24.
 func TestTheCallShareGrowsWithTheDevicesUp(t *testing.T) {

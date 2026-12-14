@@ -7,6 +7,8 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/ports"
+	"frostline/schema"
 )
 
 // Sessions is the live state the server reads for a wait's deadline.
@@ -18,6 +20,9 @@ type Sessions interface {
 	// Current is the run device runs now (its record's session id) and whether that run is live: what holds a started device's
 	// claim (session.Store.WithCurrent).
 	Current(ctx context.Context, device string) (run string, live bool)
+	// PlainDevice is where a call that names no device acts when the solo session is not live: the live device a plain `up`
+	// moved to because only tool devices were up (L4-0232 c), or "" for the solo session.
+	PlainDevice(ctx context.Context) (string, error)
 }
 
 // scopeReadLimit bounds the host reads of one scope decision.
@@ -92,6 +97,47 @@ func (s *Server) timeScale(device string) model.TimeScale {
 		return 1
 	}
 	return max(scale, 1)
+}
+
+// followsPlainUp reports a verb that reads, drives or stops one device's session (its declared role): a call of it that names no
+// device acts on the device a plain `up` moved to (plainDevice). `up` decides its own device.
+func followsPlainUp(verb string) bool {
+	role, ok := schema.RoleOf(verb)
+	return ok && verb != "up" && role.CoreRole == "" && role.DeviceGate == "owner" && (role.ReadsDevice || role.CarriesPrevious || role.StopsSettle)
+}
+
+// plainDevice is the device a call of verb that names no device acts on: the one a plain `up` moved to (release-ready 12-14, H25:
+// a plain `look` after such an up answered "no current device session" and a plain `down` left the app running), or "" for the
+// solo session, as before, also when it cannot be read.
+func (s *Server) plainDevice(verb string) wire.DeviceID {
+	if s.cfg.Sessions == nil || !followsPlainUp(verb) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
+	defer cancel()
+	device, err := s.cfg.Sessions.PlainDevice(ctx)
+	if err != nil {
+		s.cfg.Log.Warn("the device a plain up moved to was not read; the call keeps the solo session", "verb", verb, "why", err)
+		return ""
+	}
+	return wire.DeviceID(device)
+}
+
+// PlainRule is how a call that names no device picks one, as the CLI's --device help says it.
+const PlainRule = "plain verbs follow the newest live device a plain `up` used; the solo session wins when it is live"
+
+// plainNoSession names, in a plain call's no-session answer, the device the call picked and why (PlainRule): "no current device
+// session" alone left a caller guessing which device was meant. Any other answer is returned as it is.
+func plainNoSession(e *wire.Error, device wire.DeviceID) *wire.Error {
+	if e == nil || e.Code != wire.CodeNoSession {
+		return e
+	}
+	if device == "" {
+		device = ports.SoloDevice
+	}
+	named := *e
+	named.Message = fmt.Sprintf("%s on %s (%s)", e.Message, device, PlainRule)
+	return &named
 }
 
 // route decides, for a verb whose manifest says go, which implementation serves one call (Native.Route); it sets verb.Impl to the

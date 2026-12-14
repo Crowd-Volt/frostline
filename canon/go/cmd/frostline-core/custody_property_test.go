@@ -63,6 +63,7 @@ func (gateRuns) Current(_ context.Context, device string) (string, bool) {
 	}
 	return "", false
 }
+func (gateRuns) PlainDevice(context.Context) (string, error) { return "", nil }
 
 // agentBook gives the gate box an agent session book with C's record naming deviceOfC, and K, a `--keep` session that left,
 // whose record holds deviceOfK, started by its run runOfK, which has ended.

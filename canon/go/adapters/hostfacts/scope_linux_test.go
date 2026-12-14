@@ -272,3 +272,38 @@ func TestLiveDevicesUnderConcurrentChanges(t *testing.T) {
 		book.set("d0", liveRow("last", "ready"))
 	}
 }
+
+// A plain `up` that moved to a free device because only tool devices were up (L4-0232 c) stamps plain_moved in its record. A call
+// that names no device then acts on that device while the solo session is not live (release-ready 12-14 H25: a plain `look` after
+// such an up answered "no current device session" and a plain `down` left the app running).
+func TestPlainDeviceIsTheLiveDeviceAPlainUpMovedTo(t *testing.T) {
+	t.Parallel()
+	row := func(id, state string, extra string) json.RawMessage {
+		return json.RawMessage(`{"id":"` + id + `","state":"` + state + `","supervisor_pid":7` + extra + `}`)
+	}
+	alive := func(s *status.Session) bool { return s.ID != "dead" }
+	for name, tc := range map[string]struct {
+		records map[string]json.RawMessage
+		want    string
+	}{
+		"moved": {map[string]json.RawMessage{"flb-u1000": row("tool", "ready", `,"exec_host":{"idle_s":600}`),
+			"d1": row("app", "ready", `,"plain_moved":true,"t_up":10`)}, "d1"},
+		"newest of two": {map[string]json.RawMessage{"d1": row("a", "ready", `,"plain_moved":true,"t_up":10`),
+			"d2": row("b", "ready", `,"plain_moved":true,"t_up":20`)}, "d2"},
+		"solo live wins": {map[string]json.RawMessage{SoloSessionKey: row("solo", "ready", ""),
+			"d1": row("app", "ready", `,"plain_moved":true,"t_up":10`)}, ""},
+		"solo ended": {map[string]json.RawMessage{SoloSessionKey: row("solo", "ended", ""),
+			"d1": row("app", "ready", `,"plain_moved":true,"t_up":10`)}, "d1"},
+		"named device":  {map[string]json.RawMessage{"d1": row("app", "ready", `,"t_up":10`)}, ""},
+		"moved, ended":  {map[string]json.RawMessage{"d1": row("app", "ended", `,"plain_moved":true,"t_up":10`)}, ""},
+		"moved, dead":   {map[string]json.RawMessage{"d1": row("dead", "ready", `,"plain_moved":true,"t_up":10`)}, ""},
+		"moved, false":  {map[string]json.RawMessage{"d1": row("app", "ready", `,"plain_moved":false,"t_up":10`)}, ""},
+		"internal only": {map[string]json.RawMessage{"bgcache": row("bg", "ready", `,"plain_moved":true,"t_up":10`)}, ""},
+	} {
+		scope := &DeviceScope{Book: scopeBook{records: tc.records}, alive: alive}
+		got, err := scope.PlainDevice(t.Context())
+		if err != nil || got != tc.want {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, tc.want)
+		}
+	}
+}

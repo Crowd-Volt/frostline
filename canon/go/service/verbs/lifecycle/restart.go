@@ -44,6 +44,17 @@ func (h *Up) keepContinued(ctx context.Context, key, session string) {
 	_, _ = h.Sessions.Merge(context.WithoutCancel(ctx), key, doc, keys, map[string]json.RawMessage{"id": id})
 }
 
+// keepPlainMoved marks the record of a plain up that the runtime moved to a free device because only tool devices were up
+// (L4-0232 c: its answer says `moved`), over its own run only: the core then sends a call that names no device there while the
+// solo session is not live (service.Server.plainDevice; #3072). An up that named its device, or did not move, marks nothing.
+func (h *Up) keepPlainMoved(ctx context.Context, c *service.Request, key, session string, answer map[string]any) {
+	if c.Device != "" || str(answer, "moved") == "" || key == soloKey || h.Sessions == nil || session == "" {
+		return
+	}
+	id, _ := json.Marshal(session) //nolint:errchkjson // a string
+	_, _ = h.Sessions.Merge(context.WithoutCancel(ctx), key, []byte(`{"plain_moved":true}`), []string{"plain_moved"}, map[string]json.RawMessage{"id": id})
+}
+
 // keptUp is that: the words of the call (nil when it was given launch secrets, which are never kept), the WebGL setting it
 // started the app with ("on", "off", "" for none), and the app it started.
 type keptUp struct {

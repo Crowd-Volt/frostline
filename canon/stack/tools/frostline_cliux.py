@@ -549,7 +549,7 @@ SUMMARIES = {
 
 GLOBAL_FLAGS = [
     {'flags': ['--json'], 'help': 'one JSON object on stdout (the default when stdout is not a terminal)'},
-    {'flags': ['--device'], 'value': 'NAME', 'help': 'run the verb against this device (or FROSTLINE_DEVICE); `up --device auto` takes a free one'},
+    {'flags': ['--device'], 'value': 'NAME', 'help': 'run the verb against this device (or FROSTLINE_DEVICE); `up --device auto` takes a free one; with neither, plain verbs follow the newest live device a plain `up` used; the solo session wins when it is live'},
     {'flags': ['-v', '--verbose'], 'help': 'more progress on stderr'},
     {'flags': ['-q', '--quiet'], 'help': 'no progress on stderr'},
     {'flags': ['-h', '--help'], 'help': 'help for the verb, anywhere on the line; --help-all adds diagnostic options'},

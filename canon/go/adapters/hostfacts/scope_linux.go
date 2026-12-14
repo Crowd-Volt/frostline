@@ -114,6 +114,43 @@ func (d *DeviceScope) Current(ctx context.Context, device string) (string, bool)
 	return s.ID, s.State != "ended" && s.State != "failed" && d.supervised(s)
 }
 
+// PlainDevice is where a call that names no device acts when the solo session is not live: the live device a plain `up` moved to
+// because only tool devices were up (L4-0232 c; its record says plain_moved), the newest by t_up when there are several. "" is
+// the solo session, as before.
+func (d *DeviceScope) PlainDevice(ctx context.Context) (string, error) {
+	records, err := d.Book.Sessions(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list the sessions: %w", err)
+	}
+	live := func(raw json.RawMessage) *status.Session {
+		s, err := status.ParseSession(raw)
+		if err != nil || s.State == "ended" || s.State == "failed" || !d.supervised(s) {
+			return nil
+		}
+		return s
+	}
+	if raw, ok := records[SoloSessionKey]; ok && live(raw) != nil {
+		return "", nil
+	}
+	best, bestUp := "", 0.0
+	for key, raw := range records {
+		if key == SoloSessionKey || slices.Contains(internalDevices, key) || live(raw) == nil {
+			continue
+		}
+		var mark struct {
+			Moved json.RawMessage `json:"plain_moved"`
+			Up    float64         `json:"t_up"`
+		}
+		if json.Unmarshal(raw, &mark) != nil || !pyTrue(mark.Moved) {
+			continue
+		}
+		if best == "" || mark.Up > bestUp || mark.Up == bestUp && key > best {
+			best, bestUp = key, mark.Up
+		}
+	}
+	return best, nil
+}
+
 // TimeScale is the time scale in device's session record (the solo record for ""); a record that names none runs at 1.
 func (d *DeviceScope) TimeScale(ctx context.Context, device string) (model.TimeScale, error) {
 	data, err := sessionRecord(ctx, d.Book, model.DeviceID(device))
