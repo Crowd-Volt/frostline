@@ -3,7 +3,7 @@
 #define CV_HID_INIT_CONTROL_H
 #include <stdint.h>
 #include <string.h>
-#define CV_HID_INIT_CONTROL_NAME "com.rowan.frostline.hid-init.CONTROL"
+#define CV_HID_INIT_CONTROL_NAME "dev.frostline.frostline.hid-init.CONTROL"
 enum { CV_HID_INIT_MAX_REQUESTS=128, CV_HID_INIT_MAX_LEASES=8 };
 struct cv_hid_init_lease { uint32_t audit[8];uint64_t generation;uint32_t sequence,live; };
 static inline int cv_hid_init_lease_matches(const struct cv_hid_init_lease *r,const uint32_t actual[8],uint64_t generation,uint32_t sequence) {

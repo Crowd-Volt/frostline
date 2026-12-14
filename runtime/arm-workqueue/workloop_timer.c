@@ -17,7 +17,7 @@ static void cancelled(void *arg){struct trial*t=arg;printf("workloop-timer-cance
 int main(int argc,char **argv){
  if(argc!=3)return 2;setbuf(stdout,NULL);struct trial t={.nonce=argv[2]};
  mach_timebase_info_data_t tb;if(mach_timebase_info(&tb)||!tb.numer||!tb.denom)return 50;
- dispatch_workloop_t loop=dispatch_workloop_create("com.rowan.timer.workloop");
+ dispatch_workloop_t loop=dispatch_workloop_create("dev.frostline.timer.workloop");
  t.fired=dispatch_semaphore_create(0);t.cancelled=dispatch_semaphore_create(0);
  t.source=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,loop);
  if(!loop||!t.fired||!t.cancelled||!t.source)return 51;

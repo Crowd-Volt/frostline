@@ -2211,7 +2211,7 @@ static int frontboard_xpc_start(void) {
     !dh_code_same(symbol,site->words,4*site->nwords))return ENOTSUP;   /* lab 2 t176: cache rewrites allowed (dh_image.h) */
  const char *suffix="/usr/lib/system/libxpc.dylib";size_t path_length=strlen(binding.dli_fname),suffix_length=strlen(suffix);
  if(path_length<suffix_length||strcmp(binding.dli_fname+path_length-suffix_length,suffix))return ENOTSUP;
- frontboard_xpc_queue=dispatch_queue_create("com.rowan.display.frontboard-xpc",DISPATCH_QUEUE_SERIAL);
+ frontboard_xpc_queue=dispatch_queue_create("dev.frostline.display.frontboard-xpc",DISPATCH_QUEUE_SERIAL);
  if(!frontboard_xpc_queue)return ENOMEM;
  int rc=0;
  frontboard_xpc_listener=xpc_connection_create(NULL,frontboard_xpc_queue);

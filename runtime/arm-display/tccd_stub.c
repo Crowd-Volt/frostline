@@ -303,7 +303,7 @@ int cv_tccd_stub_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_p
         if (home && release) release(home);
     }
     tc_peers_alive = xpc_array_create(NULL, 0);
-    tc_queue = dispatch_queue_create("com.rowan.display.tccd", DISPATCH_QUEUE_SERIAL);
+    tc_queue = dispatch_queue_create("dev.frostline.display.tccd", DISPATCH_QUEUE_SERIAL);
     tc_listener = xpc_connection_create(NULL, tc_queue);
     if (!tc_listener) return ENOMEM;
     xpc_connection_set_event_handler(tc_listener, ^(xpc_object_t event) {

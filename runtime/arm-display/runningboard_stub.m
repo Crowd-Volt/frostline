@@ -1143,7 +1143,7 @@ int cv_runningboard_stub_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t)
         Method m = class_getInstanceMethod(objc_getClass("RBSProcessHandle"),
             sel_registerName("initWithInstance:auditToken:bundleData:manageFlags:beforeTranslocationBundlePath:executablePath:cache:"));
         RB_LOG("types handle-init=%s\n", m ? method_getTypeEncoding(m) : "missing");
-        rb_queue = dispatch_queue_create("com.rowan.display.runningboard", DISPATCH_QUEUE_SERIAL);
+        rb_queue = dispatch_queue_create("dev.frostline.display.runningboard", DISPATCH_QUEUE_SERIAL);
         rb_listener = xpc_connection_create(NULL, rb_queue);
         if (!rb_listener) return ENOMEM;
         xpc_connection_set_event_handler(rb_listener, ^(xpc_object_t event) {

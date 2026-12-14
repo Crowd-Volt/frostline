@@ -18,8 +18,8 @@ static void *release_owner(void *unused) {
 }
 int linux_display_workloop_probe(void) {
  uint64_t nonce=mach_absolute_time(),observed=0;
- dispatch_workloop_t loop=dispatch_workloop_create("com.rowan.display.ownership");
- dispatch_queue_t queue=dispatch_queue_create_with_target("com.rowan.display.serial",DISPATCH_QUEUE_SERIAL,loop);
+ dispatch_workloop_t loop=dispatch_workloop_create("dev.frostline.display.ownership");
+ dispatch_queue_t queue=dispatch_queue_create_with_target("dev.frostline.display.serial",DISPATCH_QUEUE_SERIAL,loop);
  gate=dispatch_semaphore_create(0);if(!loop||!queue||!gate)return 40;
  dispatch_async(queue,^{
   atomic_store(&started,1);puts("display-workloop-blocker-enter");fflush(stdout);
@@ -46,8 +46,8 @@ int linux_display_workloop_probe(void) {
  * There is only one dependency, A waits for B; B never waits for A. */
 int linux_display_workloop_cross_probe(void) {
  uint64_t nonce=mach_absolute_time();
- dispatch_workloop_t a=dispatch_workloop_create("com.rowan.display.cross.A");
- dispatch_workloop_t b=dispatch_workloop_create("com.rowan.display.cross.B");
+ dispatch_workloop_t a=dispatch_workloop_create("dev.frostline.display.cross.A");
+ dispatch_workloop_t b=dispatch_workloop_create("dev.frostline.display.cross.B");
  dispatch_semaphore_t answer=dispatch_semaphore_create(0),done=dispatch_semaphore_create(0);
  if(!a||!b||!answer||!done)return 47;
  __block uint64_t observed=0;__block int passed=0;

@@ -245,8 +245,8 @@
     "display.c": "4c266e830a0d77685b223622e0a37da77a2b8637da3743b83beb83c7163b3cb1",
     "bootstrap_wire.h": "7bbbb6e0ee941e473181517356e8da373443779cb1b8abc5f6058d34a6db0baf",
     "linux_child.c": "bfdc40887a5c6ee44ef7eb9dee9e2bf2d68d062001efdae72d67e74cce4bd616",
-    "xpc_sync.c": "d669f229196bc8f329fa9e3e503936d85c4c1c6b6fc8ddf5ce94c01106c067cf",
-    "workloop_sync.c": "d8887c4aad47fc64b351fd0da8d2818e14e6588d0ac5d25bb451119f253b7e5e",
+    "xpc_sync.c": "ba8fd76e6b39f1e11e7295505bb78558ae19e6d10b00b154e5df9a5324e92519",
+    "workloop_sync.c": "023d65930adc34bcee71f0394ccf957f865fe5abc74ffe1d98ea7c757120c391",
     "probe.m": "4e4c14a2e968e7f99bfbed213aac92d2c51e428842610a4bd1848219a24f7c99",
     "run.py": "3fa19ae91704f38e418742cb98aa8069ae720155d6cce76c6b53da0298bfd7c8"
   },
@@ -351,8 +351,8 @@
       "__mldr_tpidrro_emulation": "experimental-tpidrro-fault-emulation",
       "SIMULATOR_ROOT": "/Volumes/SystemRoot/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot",
       "SIMULATOR_SHARED_RESOURCES_DIRECTORY": "/shared-resources",
-      "XPC_SIMULATOR_LAUNCHD_NAME": "com.rowan.ios-linux.display.bootstrap",
-      "XPC_SERVICE_NAME": "com.rowan.ios-linux.display.probe",
+      "XPC_SIMULATOR_LAUNCHD_NAME": "dev.frostline.ios-linux.display.bootstrap",
+      "XPC_SERVICE_NAME": "dev.frostline.ios-linux.display.probe",
       "TMPDIR": "/run/user/1000/ios-linux-lab-1000/tmp",
       "HOME": "/Users/runner",
       "DARLING_TRACE_MACHPORT": "1"

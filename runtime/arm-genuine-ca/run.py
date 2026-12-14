@@ -75,7 +75,7 @@ HERE = Path(__file__).resolve().parent
 SOURCES = {'genuine_ca_output.m': '8f4acdc3dc97b1970338830c5bd53dfdea4c527648e2dddef5daadc1b6ee023e',
            'genuine_ca_output.h': 'cb05147ad2e7f5b1acd13b62d4444062ab53217f8cfaa9b152e15581b51198be',
            'genuine_ca_startup.h': '85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d'}
-HID_INIT_SOURCES = {'arm-genuine-ca/owned_hid_init_client_fixture.c': 'c51d147c86612be66c99e0fa8f71db817cdb2b27b41652cbf72b70384281f335', 'arm-genuine-ca/owned_source_init_probe.c': '25207c5e132f90cb2d8ceb15ff1fa14417152ccb144d8988a5a1fc6c5da73581', 'arm-genuine-ca/owned_source_init_probe.h': '53badf2943c53189dde865c7e3f6b2ef09a56b83eb27a9f476b4997f000cb873', 'arm-genuine-ca/hid_init_control.h': '01a8c45f7cd560bfb4aca6967f2773bd17432d76f68f7731d845159dd1d48597', 'arm-genuine-ca/hid_init_oracle.py': 'a0c97ed2ed14fdab1e924645a3871f107d40e956e77725a4d22c058d24f4d11a'}
+HID_INIT_SOURCES = {'arm-genuine-ca/owned_hid_init_client_fixture.c': 'c51d147c86612be66c99e0fa8f71db817cdb2b27b41652cbf72b70384281f335', 'arm-genuine-ca/owned_source_init_probe.c': '25207c5e132f90cb2d8ceb15ff1fa14417152ccb144d8988a5a1fc6c5da73581', 'arm-genuine-ca/owned_source_init_probe.h': '53badf2943c53189dde865c7e3f6b2ef09a56b83eb27a9f476b4997f000cb873', 'arm-genuine-ca/hid_init_control.h': 'e8aef47d7eade374b97cee4d3e58abcb159c48dad6aea04745a9023cab701985', 'arm-genuine-ca/hid_init_oracle.py': '9ee1fb826e42d293e70dceb05e0a05a0421fac304c9089c35d20f0724979d09b'}
 FIXTURES = {'genuine-hid-init': ('owned_hid_init_client_fixture.c', 'c51d147c86612be66c99e0fa8f71db817cdb2b27b41652cbf72b70384281f335'),
             'provider-buffer': ('provider_buffer_fixture.m', '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87'),
             'foreign-two-process': ('foreign_layer_fixture.m', 'edb10bce9f6939774a8cbfd7baad9fa5bdfc10f51cf994f32789a353b6813de3'),
@@ -289,7 +289,7 @@ def main():
             # initializer latches services unavailable without it (getenv at 0x1be84) before
             # consulting the inherited right (genuine-ca-20261101T034314Z-e1fa80); with it, the
             # actual inherited right decides.
-            env['XPC_SIMULATOR_LAUNCHD_NAME'] = 'com.rowan.ios-linux.display.bootstrap'
+            env['XPC_SIMULATOR_LAUNCHD_NAME'] = 'dev.frostline.ios-linux.display.bootstrap'
         require('CA_FORCE_LOCAL_SERVER' not in env, 'launch environment must not carry the local-server flag')
         (Path(prefix) / 'frames').mkdir(mode=0o700)
         # The pinned QuartzCore by the same /Volumes/SystemRoot spelling the loader maps it under.

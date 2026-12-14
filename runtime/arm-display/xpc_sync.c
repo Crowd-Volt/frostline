@@ -43,8 +43,8 @@ static void complete(xpc_object_t reply,uint64_t nonce,int mutate) {
 }
 static int xpc_probe(int synchronous,int mutate,int lifecycle) {
  uint64_t nonce=mach_absolute_time()^((uint64_t)(uint32_t)getpid()<<32);
- dispatch_queue_t server=dispatch_queue_create("com.rowan.display.xpc.server",DISPATCH_QUEUE_SERIAL);
- dispatch_workloop_t client_loop=dispatch_workloop_create("com.rowan.display.xpc.client");
+ dispatch_queue_t server=dispatch_queue_create("dev.frostline.display.xpc.server",DISPATCH_QUEUE_SERIAL);
+ dispatch_workloop_t client_loop=dispatch_workloop_create("dev.frostline.display.xpc.client");
  xpc_connection_t listener=xpc_connection_create(NULL,server);
  if(!listener||!client_loop||!server)return 32;
  xpc_connection_set_event_handler(listener,^(xpc_object_t event){

@@ -3,7 +3,7 @@ not a successful HID server/source. No Apple load or synthetic callbacks."""
 import json
 import struct
 SCOPE=('registered','discovered','classified','actual_input','ui_passed','presentation_passed','tap')
-CONTROL='com.rowan.frostline.hid-init.CONTROL'
+CONTROL='dev.frostline.frostline.hid-init.CONTROL'
 
 def _lookup_body(wire,routine):
     """Read the same finite inline lookup grammar as pinned bootstrap_wire.h.
