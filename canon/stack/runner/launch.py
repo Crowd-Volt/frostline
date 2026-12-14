@@ -476,6 +476,10 @@ def picker_prewarm_child_env(tokens, environ):
     return 'FROSTLINE_CHILD_ENV_%s=0' % name
 
 
+# The demand jobs the share group (sharingd + the LaunchServices half) brings on a route without the services: file coordination
+# (C101) and the icon agent behind ISIcon, so the sheet's app row draws its icons. Demand-started: a launch that looks neither up
+# starts neither.
+SHARE_GROUP_JOBS = ('com.apple.FileCoordination', 'com.apple.iconservices.iconservicesagent')
 SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd',
                       # lab 2 C117: fileproviderd: the document picker's Browse, "On My iPhone" (LocalStorage), bookmark extension
                       # and import (C111-C116). Started by the first lookup of its names, so a launch that opens no picker pays nothing
@@ -753,7 +757,10 @@ def main():
         # providers dial it; without it the connection fails at once ("filecoordinationd crashed") and document apps that
         # coordinate their own files abort: KeePassium (FileKeeper.swift:151) right after `state push` + import (canon4.26 M).
         # It was hosted only with the services (C22).
-        jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
+        # The share sheet's icons: iconservicesagent (com.apple.iconservices) joins the group, demand-started on the first
+        # lookup. Without it every app icon in a share sheet's app row is a blank grey tile on this route (ISIcon lookup 124:
+        # "Failed to get the icon cache path", MEASURED lab 5 .39 ParityLab), where the Mac sim and the services route draw it.
+        jobs = jobs + [j for j in SHARE_GROUP_JOBS if j not in jobs]
     # lab 2 t148: the keyboard daemon kbd (C50) on every route with the runtime base layer, app-hosted and UI test runs included.
     # It was hosted only with the opt-in services, so on the default route and in `frostline test` UIKit's input manager and
     # TextInput preferences lookups answered 124 ("closed connection to keyboard daemon"): no auto-shift at the first focus and an

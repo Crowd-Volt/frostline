@@ -59,5 +59,27 @@ class LocationStaysWarmInBothProfiles(unittest.TestCase):
         self.assertNotIn('device_profile', line)
 
 
+class ShareGroupIcons(unittest.TestCase):
+    """The share group brings the icon agent on the route without the services: without com.apple.iconservices every app icon
+    in a share sheet's app row is a blank tile there (lab 5, .39), where the Mac sim draws it. Demand job only, never a prewarm."""
+
+    def test_the_group_lists_the_icon_agent_and_file_coordination(self):
+        self.assertIn('com.apple.iconservices.iconservicesagent', launch.SHARE_GROUP_JOBS)
+        self.assertIn('com.apple.FileCoordination', launch.SHARE_GROUP_JOBS)
+
+    def test_the_route_without_the_services_adds_the_group_in_the_sharegroup_block(self):
+        text = LAUNCH.read_text()
+        self.assertEqual(text.count('jobs = jobs + [j for j in SHARE_GROUP_JOBS if j not in jobs]'), 1)
+        block = text[text.index('# route-exception: sharegroup'):]
+        block = block[:block.index('\n    # ', 1)]
+        self.assertIn('SHARE_GROUP_JOBS', block)
+
+    def test_the_icon_agent_is_never_prewarmed(self):
+        tree = ast.parse(LAUNCH.read_text())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == 'pw':
+                self.assertNotIn('iconservices', ast.dump(n.value))
+
+
 if __name__ == '__main__':
     unittest.main()
