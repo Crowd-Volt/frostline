@@ -137,7 +137,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, lock, unlock, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, media, shake, home, foreground, lock, unlock, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -6594,10 +6594,7 @@
     }
    },
    "guesses": [
-    {"words": ["photos"], "cli": "frostline state push APP PHOTO.jpg --to files   (frostline help media)"},
-    {"words": ["videos"], "cli": "frostline state push APP CLIP.mov --to files   (frostline help media)"},
-    {"words": ["contacts"], "cli": "frostline state push APP people.vcf   (frostline help media)"},
-    {"words": ["media"], "cli": "frostline state push APP FILE --to files   (frostline help media)"}
+    {"words": ["files"], "cli": "frostline state push APP FILE --to files   (frostline help media)"}
    ]
   },
   "device rotate": {
@@ -7407,6 +7404,105 @@
      "words": ["keyboard", "extension", "custom", "third-party", "globe"],
      "call": "d.device.keyboard(\"add\", {id: \"org.example.app.keyboard\"})"
     }
+   ]
+  },
+  "device media": {
+   "exposure": "cli-only",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device media", "free"],
+   "skill": false,
+   "cli_only": "the files are on your machine, not in the script's sandbox: run frostline device media add FILE... in a shell",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help media.",
+   "path_verb": true,
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["add"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "add: put the files into the device's photo library (images and videos) and contacts (vCards), as xcrun simctl addmedia does",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "files",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "+",
+     "default": null,
+     "required": true,
+     "help": "up to 12 files: JPEG, PNG, GIF or HEIC images, MOV or MP4 videos, vCard (.vcf) contacts",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none",
+     "io_kind": "in-file"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device media",
+    "description": null,
+    "epilog": "examples:\n  frostline device media add beach.jpg clip.mov\n  frostline device media add people.vcf",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1, 2]},
+     {"title": "options", "description": null, "members": [0, 3]}
+    ],
+    "mutex": []
+   },
+   "guesses": [
+    {"words": ["photos", "videos", "contacts", "media", "addmedia"], "cli": "frostline device media add FILE...   (frostline help media)"}
    ]
   },
   "device location": {
@@ -10423,7 +10519,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "shake", "home", "foreground", "lock", "unlock", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "home", "foreground", "lock", "unlock", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -10468,6 +10564,7 @@
       {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
+      {"name": "media", "help": "add photos, videos and contacts", "metavar": "media"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},

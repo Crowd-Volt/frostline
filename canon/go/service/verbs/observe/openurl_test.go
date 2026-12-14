@@ -45,6 +45,7 @@ type fakeDevice struct {
 	regionsErr  error      // SceneRegions' failure, when it fails
 	lockErr     error      // MarkLocked's failure, when it fails
 	activityErr error      // ContinueActivity's failure, when it fails
+	mediaErr    error      // AddMedia's failure, when it fails
 	clock       *fakeClock // the clock a wait for a presentation moves
 	answers     map[string]string
 	windows     []string // window-context's answers in order, the last repeated; answers' one when empty
@@ -58,6 +59,7 @@ type fakeDevice struct {
 	privacies   []string            // each Privacy's action, bundle and service, in order
 	location    ports.LocationState // the display host's answer to a location request (Points -1: the request's count)
 	locations   []fakeLocation      // each Location request, in order
+	mediaSent   []string            // each AddMedia file as "EXT:bytes", in order
 	locationErr error               // Location's failure, when it fails
 	png         []byte
 	presented   []ports.Presented // one per read; the last stays
@@ -67,6 +69,7 @@ type fakeDevice struct {
 	activities  []string           // each ContinueActivity's bundle and link, in order
 	specs       []string           // each SceneRegions spec, in order
 	regions     ports.RegionsState // the display host's answer to a scene-region request (Spec: the request's)
+	media       ports.MediaState   // the import helper's answer to AddMedia (Photos -1: the request's counts)
 	awaitBlock  time.Duration      // how long AwaitPresent takes, unless its context ends first
 	reads       int
 	closed      int
@@ -163,6 +166,33 @@ type fakeLocation struct {
 	every  time.Duration
 }
 
+func (d *fakeDevice) AddMedia(ctx context.Context, files []ports.MediaFile, _ time.Duration) (ports.MediaState, error) {
+	state, counting := d.media, d.media.Photos < 0
+	if counting {
+		state.Photos = 0
+	}
+	for _, f := range files {
+		body, err := io.ReadAll(f.Body)
+		if err != nil || int64(len(body)) != f.Size {
+			return ports.MediaState{}, fmt.Errorf("short body: %w", err)
+		}
+		d.mediaSent = append(d.mediaSent, f.Ext+":"+string(body))
+		if counting {
+			switch f.Ext {
+			case "mov", "mp4":
+				state.Videos++
+			case "vcf":
+				state.Contacts++
+			default:
+				state.Photos++
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.MediaState{}, err
+	}
+	return state, d.mediaErr
+}
 func (d *fakeDevice) Location(ctx context.Context, change string, points []ports.Coordinate, every, _ time.Duration) (ports.LocationState, error) {
 	d.locations = append(d.locations, fakeLocation{change: change, points: points, every: every})
 	if err := ctx.Err(); err != nil {
@@ -265,6 +295,7 @@ type netRig struct {
 	facts     *fakeFacts
 	browser   *fakeBrowser
 	clock     *fakeClock
+	inputs    []*os.File             // the files after input (a list of in-file arguments)
 	types     []lifecycle.DeviceType // the kit's device profiles, for device posture
 	openTakes time.Duration          // how far opening the device moves the clock
 	opened    int
@@ -310,6 +341,9 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 		Commit: func() error { return nil }, Device: "d1", Stdin: r.stdin}
 	if r.input != nil {
 		call.InputFile, call.InputKind = r.input, wire.FDInFile
+	}
+	for _, file := range r.inputs {
+		call.Inputs = append(call.Inputs, service.Input{File: file, Kind: wire.FDInFile})
 	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser, Claims: r.claims,
 		Report: fakeReport{types: r.types},

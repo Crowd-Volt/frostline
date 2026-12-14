@@ -194,3 +194,17 @@ func TestTestHeadlessHasItsOwnGrammarAndTheOthersDoNot(t *testing.T) {
 		}
 	}
 }
+
+// A verb whose slots take a list of files hands its handler every one, not only the first (lab 8, 12-14: `device media add` of
+// two files was refused "the files were not sent with the call").
+func TestAVerbOfFileListsGetsEveryFile(t *testing.T) {
+	t.Parallel()
+	for verb, want := range map[string]bool{"test": true, "device spawn": true, "device media": true, "up": false, "state push": false, "gesture": false} {
+		if got := takesInputList(verb, false); got != want {
+			t.Errorf("%s: takesInputList %v, want %v", verb, got, want)
+		}
+	}
+	if takesInputList("test", true) {
+		t.Error("a flow call's tree is its only input")
+	}
+}

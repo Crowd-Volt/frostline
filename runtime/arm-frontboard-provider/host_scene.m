@@ -1544,7 +1544,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity, cvSceneKickMedia;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
  * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
@@ -2321,6 +2321,31 @@ static id CVActivityAction(NSURL *url,const char **why) {
             CVWriteFramesStatus("/frames/.activity-status.tmp","/frames/activity-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-activity watching %s\n",CV_ACTIVITY_FILE);
+    });
+}
+/* device media add (simctl addmedia): the core writes the inbox /frames/media-in and then CV_MEDIA_FILE; this host only starts the
+ * import helper (frostline-mediaimport, runtime/linux-media-import: the demand-armed job with no names that launcher.c
+ * cv_media_import_start starts), which reads the request, imports and answers in /frames/media-status. Any process in the device
+ * can write the request, and the helper's Photos and AddressBook grants then import its files: as for privacy-request, a test
+ * convenience, not a boundary. A file already there when the watch starts is not carried out. */
+#define CV_MEDIA_FILE "/frames/media-request"
+typedef int (*cv_media_import_start_fn)(void);
+- (void)followMedia {
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.media",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!lstat(CV_MEDIA_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickMedia,"media-request",^{
+            struct stat st; if (lstat(CV_MEDIA_FILE,&st) || !S_ISREG(st.st_mode)) return;
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            cv_media_import_start_fn start=(cv_media_import_start_fn)dlsym(RTLD_DEFAULT,"cv_media_import_start");
+            int rc=start ? start() : -1;
+            fprintf(stderr,"frostline-media request started=%d\n",rc);
+            if (rc<0) CVWriteFramesStatus("/frames/.media-status.tmp","/frames/media-status","outcome=no-helper\n",19,32);
+        });
+        fprintf(stderr,"frostline-media watching %s\n",CV_MEDIA_FILE);
     });
 }
 - (void)applyPendingSceneRegions {
@@ -3124,6 +3149,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"privacy-request")) CVSceneFileKick(&cvSceneKickPrivacy);
     else if (!strcmp(name,"location-request")) CVSceneFileKick(&cvSceneKickLocation);
     else if (!strcmp(name,"activity-request")) CVSceneFileKick(&cvSceneKickActivity);
+    else if (!strcmp(name,"media-request")) CVSceneFileKick(&cvSceneKickMedia);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -3133,7 +3159,7 @@ static void *CVFramesWatchRun(void *unused) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
             CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
-            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity);
+            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity); CVSceneFileKick(&cvSceneKickMedia);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

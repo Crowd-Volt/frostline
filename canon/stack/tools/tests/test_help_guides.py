@@ -106,10 +106,13 @@ class MediaTopic(unittest.TestCase):
             self.assertIn('state push', doc['guide'], topic)
         self.assertIn('frostline help media', (KIT / 'docs/agent/SKILL.md').read_text())
 
-    def test_a_guessed_media_verb_names_state_push(self) -> None:
+    def test_a_guessed_media_verb_names_device_media_and_the_guide(self) -> None:
+        """a guessed `photos` once named state push, the only way in; it now names the library route, and the guide both"""
         import frostline_cliux as CU
-        for word in ('photos', 'videos', 'contacts', 'media'):
-            self.assertIn('state push', CU.VERB_HINTS[word], word)
+        for word in ('photos', 'videos', 'contacts', 'media', 'addmedia'):
+            self.assertIn('frostline device media add', CU.VERB_HINTS[word], word)
+            self.assertIn('frostline help media', CU.VERB_HINTS[word], word)
+        self.assertIn('state push', CU.VERB_HINTS['files'])
 
     def test_uninstall_names_the_app_verb_and_the_installer(self) -> None:
         """first-hour 12-11: a new user's `frostline uninstall` was sent to `app remove` only; removing Frostline is the installer's"""

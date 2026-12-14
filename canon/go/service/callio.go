@@ -76,6 +76,20 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return nil
 	}
+	if verb.Name == "device media" { // Go's: one file for each FILE, in order (takesInputList hands it every one)
+		if len(specs) != len(files) {
+			return errFileSlot
+		}
+		for i, spec := range specs {
+			if spec.Kind != wire.FDInFile || spec.Name != wire.SlotName("files-"+strconv.Itoa(i)) {
+				return errFileSlot
+			}
+			if err := wire.CheckFD(spec.Kind, files[i]); err != nil {
+				return err //nolint:wrapcheck // the descriptor's own refusal
+			}
+		}
+		return nil
+	}
 	if verb.Name == "state push" { // Go's: the file, or the tar of the folder or of stdin, and the app's Info.plist when the app is given by path
 		return checkPushSlots(specs, files)
 	}
@@ -157,4 +171,16 @@ func checkLaunchAppBinding(args Args, specs []wire.FDSpec) error {
 		return errFileSlot
 	}
 	return nil
+}
+
+// takesInputList says the verb's handler reads every file of the call: the first as InputFile, the rest as Inputs, in slot order.
+// A verb whose slots above take a list of files is here, or its handler sees only the first.
+func takesInputList(verb string, flowCall bool) bool {
+	switch verb {
+	case "test":
+		return !flowCall
+	case "device spawn", "device media":
+		return true
+	}
+	return false
 }

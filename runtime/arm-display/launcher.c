@@ -572,6 +572,15 @@ static void daemon_demand(long old_owner) {
   pthread_t th; if(!pthread_create(&th,NULL,daemon_relaunch_main,(void *)(long)i))pthread_detach(th); else daemon_specs[i].state=1;
  }
 }
+/* device media add: host_scene.m's media follower starts the import helper (run.py: the demand-armed job "mediaimport" with no
+ * names, so no lookup reaches it and nothing else starts it). 1 started, 0 already running (it carries out a request that came
+ * while it ran before it exits), -1 this launch has no such job. */
+__attribute__((visibility("default"))) int cv_media_import_start(void) {
+ for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,"mediaimport")) {
+  if(daemons_stopping||__atomic_load_n(&daemon_specs[i].state,__ATOMIC_ACQUIRE)!=1)return 0;
+  daemon_demand(daemon_pids[i]); return 1; }
+ return -1;
+}
 /* lab 2 C44 (prewarm): LINUX_DISPLAY_JOB_PREWARM="tag@0,tag@+N,...". A demand job (C16) listed here is started without
  * waiting for its first lookup: "@0" when the jobs are armed (in parallel with launch preparation; for a job the app's
  * launch path itself waits on, e.g. lsd before the LaunchServices registration), "@+N" N ms after the app launch begins

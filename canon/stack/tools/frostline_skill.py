@@ -153,14 +153,13 @@ frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; pri
 _Photos, videos, contacts and other fixtures for an app_
 
 ```sh
+frostline device media add beach.jpg clip.mov people.vcf        # the device's Photos library and contacts, as simctl addmedia
 frostline state push MyApp beach.jpg --to files                 # On My iPhone: the app's document picker lists it
-frostline state push MyApp clips/ --to files                    # a whole folder (end DEST with / to name a folder)
-frostline state push MyApp people.vcf                           # the app's Documents (Files > On My iPhone > MyApp)
 frostline state push MyApp seed.json "Library/Application Support/seed.json" --to home
 ```
 
-- `state push` is the way to give an app photos, videos, contacts (a .vcf) or any other file: put it where the app reads it. `--to documents` (the default) is the app's Documents, `--to files` is On My iPhone, `--to home` takes a path inside the app's home.
-- There is no photo library or contacts verb: the system Photos library and contacts store cannot be filled from the CLI. Test the import path the app offers (a document picker, Files) with files pushed `--to files`.
+- `device media add` puts JPEG, PNG, GIF and HEIC photos, MOV and MP4 videos into the device's Photos library and the contacts of vCard (.vcf) files into its contacts, up to 12 files a call. The app's photo picker (PHPicker), PhotoKit and CNContactStore see them; the app still asks for photos or contacts access as on iOS (`frostline device privacy grant APP photos` answers it). They stay with the device across relaunch and `down`/`up`; `up --clear-state` starts empty. A second add adds the files again.
+- `state push` puts any other file where the app reads it: `--to documents` (the default) is the app's Documents, `--to files` is On My iPhone (the app's document picker), `--to home` takes a path inside the app's home.
 - The source is read with your permissions; `-` reads a tar on stdin. For whole app data (a logged-in state) use `frostline state save` and `state restore`, or `frostline --device SRC fork NEW` (a running device's app data, as of now).
 
 '''

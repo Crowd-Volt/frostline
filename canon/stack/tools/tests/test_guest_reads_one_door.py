@@ -136,7 +136,7 @@ OPENERS: dict[str, str] = {
 ALLOWED: dict[str, tuple[int, str]] = {
     # run.py's setup: the prefix is made fresh and empty (asserted) and filled before the app's first generation starts
     "runtime/demoapp-launch/run.py:main": (
-        67,  # +1 #2881: end_on_term(control), R/control/<run name> (host-owned, made by control_dir), in setup
+        63,  # +1 #2881: end_on_term(control), R/control/<run name> (host-owned, made by control_dir), in setup; -4: the provider shas moved to main.provider_dylib
         "before: main's setup, every call above the _generations() hand-off",
     ),
     "runtime/demoapp-launch/run.py:main.attach_stable": (
@@ -158,6 +158,10 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "runtime/demoapp-launch/run.py:main.install_provider": (
         2,
         "before: copies a provider into the fresh prefix",
+    ),
+    "runtime/demoapp-launch/run.py:main.provider_dylib": (
+        1,
+        "before: the sha of the provider it just copied into the fresh prefix",
     ),
     "runtime/demoapp-launch/run.py:main.prebuilt_key": (
         1,

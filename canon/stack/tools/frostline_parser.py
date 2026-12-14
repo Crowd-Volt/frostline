@@ -253,7 +253,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, shake, home, foreground, lock, unlock, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, media, shake, home, foreground, lock, unlock, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -347,6 +347,7 @@ def build_parser(
             "device keyboard",
             "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them",
         )
+        CU.catalog_parser(group, "device media", "add photos, videos and contacts")
         group.add_parser(
             "shake",
             help="shake the device (UIKit's shake motion)",

@@ -38,11 +38,12 @@ const (
 	oldKitNext = "frostline version   (a kit older than this command: update it)"
 )
 
-// DeviceToolNatives are `device clipboard`, `device shake`, `device push`, `device privacy`, `device home`, `device foreground`,
+// DeviceToolNatives are `device clipboard`, `device shake`, `device push`, `device privacy`, `device media`, `device home`, `device foreground`,
 // `device lock` and `device unlock`. A repeated lock or unlock answers already. A repeated clipboard read reads again and a repeated set leaves
 // the same text; a repeated shake leaves the app where the first did (its dev menu or undo prompt already up), as a repeated
 // open-url does. A repeated push delivers the same notification again, as a second identical APNs push does: the app's handler
 // sees the same payload, and nothing else on the device changes. A repeated privacy change leaves the permission as the first did.
+// A repeated media add adds the same files again, as a second simctl addmedia does: the library holds what the calls sent.
 func (v *Verbs) DeviceToolNatives() []service.Native {
 	if v.URL == nil {
 		return nil
@@ -53,6 +54,7 @@ func (v *Verbs) DeviceToolNatives() []service.Native {
 		{Name: "device push", Handle: v.push, Repeat: service.Converges},
 		{Name: "device privacy", Handle: v.privacy, Repeat: service.Converges},
 		{Name: "device location", Handle: v.location, Repeat: service.Converges},
+		{Name: "device media", Handle: v.media, Repeat: service.Converges},
 		{Name: "device home", Handle: v.home, Repeat: service.Converges},
 		{Name: "device foreground", Handle: v.foreground, Repeat: service.Converges},
 		{Name: "device posture", Handle: v.posture, Repeat: service.Converges},

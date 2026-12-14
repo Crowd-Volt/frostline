@@ -801,7 +801,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	var inputApp *os.File
 	var inputs []Input
-	if verb.Name == "test" && !flowCall || verb.Name == "device spawn" {
+	if takesInputList(verb.Name, flowCall) {
 		for i := 1; i < len(files); i++ {
 			inputs = append(inputs, Input{Slot: w.FDs[i].Name, Kind: w.FDs[i].Kind, File: files[i]})
 		}

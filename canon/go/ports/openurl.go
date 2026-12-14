@@ -3,6 +3,8 @@ package ports
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"time"
 
 	"frostline/domain/model"
@@ -77,6 +79,32 @@ type PrivacyState struct {
 	Service string
 }
 
+// AddMedia's refusals before anything is written: the core's other media calls hold as many bytes as it takes at once, the
+// device's file system has no room for the files and their import, or an app in the device keeps the inbox from being cleared.
+var (
+	ErrMediaBusy      = errors.New("other media calls, or an app's held files, use the core's media bytes")
+	ErrMediaNoRoom    = errors.New("the device has no room for the files")
+	ErrMediaInboxHeld = errors.New("an app in the device holds the media inbox")
+)
+
+// MediaFile is one file for AddMedia, its type already checked from its bytes.
+type MediaFile struct {
+	Body io.Reader
+	// Ext is the type's name in the import helper's inbox: jpg, png, gif, heic, mov, mp4 or vcf.
+	Ext string
+	// Size is the file's size: exactly this many bytes of Body are written.
+	Size int64
+}
+
+// MediaState is the import helper's answer to AddMedia.
+type MediaState struct {
+	// Outcome is one word: "done" (every file went in), "partial", "failed", "malformed" or "no-helper" (this launch hosts
+	// neither the photo library nor contacts). It is the device's own report: a test asserts what the app then shows.
+	Outcome string
+	// Photos, Videos and Contacts are how many went in; Failed is how many files did not.
+	Photos, Videos, Contacts, Failed int
+}
+
 // URLDevice is one device as `open-url` and `net probe` use it, opened for one call: the app's observer for the commands it
 // takes, the display for the frame that follows, the session's record for what the app is.
 type URLDevice interface {
@@ -112,6 +140,9 @@ type URLDevice interface {
 	// SceneRegions hands the display host one scene-region spec for the app's scenes (`device posture`; "" removes them) and
 	// returns the host's answer to it. A host that does not answer within wait is a *ReadError.
 	SceneRegions(ctx context.Context, spec string, wait time.Duration) (RegionsState, error)
+	// AddMedia puts files into the device's photo library and contacts (`device media add`): it writes them to the import
+	// helper's inbox, waits up to wait for its answer, and removes the inbox. A helper that does not answer is a *ReadError.
+	AddMedia(ctx context.Context, files []MediaFile, wait time.Duration) (MediaState, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error
