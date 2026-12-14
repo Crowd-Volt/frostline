@@ -1,7 +1,11 @@
 """perf-blitz-01 fix b: a warm-pool claim already in CONTROL when the standby's runner reaches its pre-start makes generation 1 a
 plain start of the claimed app (no empty generation, no bind), taken by standby_wait's own checks and rename. A claim that lands
 after that look (the race window: between the early take and the pre-start's device_generation call) or after the pre-start
-binds the pre-started generation, as before. The claim is taken once in every case."""
+binds the pre-started generation, as before. The claim is taken once in every case.
+
+perf-blitz-01 fix a: a claim already waiting when the pre-started generation answers R (it landed while that generation started)
+binds at once: no post-R quiet window (standby_settle) and no standby.ready. A claim that lands during the quiet window or after
+standby.ready binds after both, as before."""
 
 import importlib.util
 import json
@@ -68,6 +72,7 @@ class ClaimBeforePrestart(unittest.TestCase):
         self.generations: list[tuple[int, list[str]]] = []
         self.binds: list[list[str]] = []
         self.verified: list[dict] = []
+        self.settles = 0
 
     def claim(self) -> None:
         tmp = self.control / ".frostline-claim.req.tmp"
@@ -140,6 +145,7 @@ class ClaimBeforePrestart(unittest.TestCase):
             raise Started
 
         def settle(*_a: object, **_k: object) -> tuple[int, float]:
+            self.settles += 1
             if on_settled:
                 on_settled()
             return 0, 0
@@ -191,10 +197,11 @@ class ClaimBeforePrestart(unittest.TestCase):
         self.assertIsNone(self.device.bind)  # no generation was handed the bind channel
         self.assertFalse((self.control / runner.STANDBY_READY).exists())
 
-    def test_race_a_claim_between_the_early_look_and_the_prestart_binds(self) -> None:
-        # the window: the early take found nothing, then the claim lands as the pre-start's device_generation is sent
+    def test_race_a_claim_between_the_early_look_and_the_prestart_binds_at_ready(self) -> None:
+        # the window: the early take found nothing, then the claim lands as the pre-start's device_generation is sent, before
+        # the generation's R. fix a: it binds at R, with no quiet window and no standby.ready.
         sb = self.run_runner(on_prestart=self.claim)
-        self.assert_bind_path(sb)
+        self.assert_bind_path(sb, at_ready=True)
 
     def test_a_claim_after_the_prestart_binds_as_before(self) -> None:
         sb = self.run_runner(on_settled=self.claim)
@@ -215,7 +222,7 @@ class ClaimBeforePrestart(unittest.TestCase):
         sb = self.run_runner()
         self.assert_bind_path(sb)
 
-    def assert_bind_path(self, sb: dict) -> None:
+    def assert_bind_path(self, sb: dict, at_ready: bool = False) -> None:
         self.assertEqual(len(self.generations), 1)
         gen, lines = self.generations[0]
         self.assertEqual(
@@ -225,7 +232,12 @@ class ClaimBeforePrestart(unittest.TestCase):
         self.assertEqual(sb["generation"]["state"], "waiting")
         self.assertNotIn("claimed_before_prestart", sb)
         self.assertEqual(sb["ended"], "claimed")
-        self.assertTrue((self.control / runner.STANDBY_READY).exists())
+        # fix a: a claim waiting at R skips the quiet window and the ready file; any later claim comes after both
+        self.assertEqual(sb["generation"].get("claim_at_ready", False), at_ready)
+        self.assertEqual(self.settles, 0 if at_ready else 1)
+        self.assertEqual(
+            (self.control / runner.STANDBY_READY).exists(), not at_ready
+        )
 
 
 if __name__ == "__main__":
