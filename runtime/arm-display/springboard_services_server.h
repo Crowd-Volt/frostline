@@ -5,11 +5,13 @@
  * is a MIG request to SpringBoard's background server port; SpringBoard does not run under Frostline, the lookup answered
  * 124 and the list was empty, system apps and the app under test alike. Wire shape and refusals: springboard_services_wire.h.
  *
- * Answer: the bundle ids this device's lsd lists as installed applications that SpringBoard would show: user and system
- * applications, without the SBAppTags "hidden" tag and not launch-prohibited. Only this device's lsd is asked (the
+ * Answer: the bundle ids this device's lsd lists as installed applications that SpringBoard would show (sbs_visibility in the
+ * wire header: user and system applications, without the SBAppTags "hidden" tag, not launch-prohibited, a system app with an
+ * icon, not a wallpaper container). Only this device's lsd is asked (the
  * LaunchServices client of this process); nothing from the host or another device. Built on the first request and after a
  * LaunchServices registration change, which also posts com.apple.springboard.display-identifiers.changed so a running
- * SpringBoardServices cache re-reads.
+ * SpringBoardServices cache re-reads. The change notifications are registered at the list request, not at start (#2981:
+ * sbs_register_pending in the wire header).
  *
  * Every other request id on the service is answered MIG_BAD_ID and logged once ("unserved id=").
  * stderr: "frostline-springboard-services ...". */
@@ -29,7 +31,7 @@
 #define SBS_LOG_CAPPED(counter, cap, ...) do { unsigned sbs_n_ = __atomic_add_fetch(&(counter), 1u, __ATOMIC_RELAXED); \
     if (sbs_n_ <= (cap)) SBS_LOG(__VA_ARGS__); \
     if (sbs_n_ == (cap)) SBS_LOG("log-cap kind=%s cap=%u: later lines of this kind are not written\n", #counter, (unsigned)(cap)); } while (0)
-static unsigned sbs_n_answered, sbs_n_large, sbs_n_failed, sbs_n_changed, sbs_n_list, sbs_n_user, sbs_n_timeout, sbs_n_full, sbs_n_rcv;
+static unsigned sbs_n_answered, sbs_n_large, sbs_n_failed, sbs_n_changed, sbs_n_list, sbs_n_user, sbs_n_timeout, sbs_n_full, sbs_n_rcv, sbs_n_notify;
 
 static mach_port_t sbs_port;
 static pthread_mutex_t sbs_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -46,27 +48,71 @@ static BOOL sbs_bool0(id o, const char *s) {
     return o && [o respondsToSelector:sel] ? ((BOOL (*)(id, SEL))objc_msgSend)(o, sel) : NO;
 }
 
+/* The bundle's own Info.plist names an icon: a CFBundleIcons primary icon (name or files), or the legacy top-level keys. */
+static int sbs_has_icon(NSDictionary *plist) {
+    NSDictionary *icons = plist[@"CFBundleIcons"];
+    NSDictionary *primary = [icons isKindOfClass:NSDictionary.class] ? icons[@"CFBundlePrimaryIcon"] : nil;
+    if ([primary isKindOfClass:NSDictionary.class]) {
+        NSString *name = primary[@"CFBundleIconName"]; NSArray *files = primary[@"CFBundleIconFiles"];
+        if (([name isKindOfClass:NSString.class] && name.length) || ([files isKindOfClass:NSArray.class] && files.count)) return 1;
+    }
+    NSArray *legacy = plist[@"CFBundleIconFiles"]; NSString *one = plist[@"CFBundleIconFile"];
+    return ([legacy isKindOfClass:NSArray.class] && legacy.count) || ([one isKindOfClass:NSString.class] && one.length);
+}
+
+/* Counts the bundle's app extensions (ExtensionKit's Extensions/ and PlugInKit's PlugIns/) and the PosterKit providers among them. */
+static void sbs_count_extensions(NSURL *bundle, unsigned *all, unsigned *poster) {
+    *all = 0; *poster = 0;
+    if (![bundle isKindOfClass:NSURL.class]) return;
+    for (NSString *dir in @[@"Extensions", @"PlugIns"]) {
+        NSArray<NSURL *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtURL:[bundle URLByAppendingPathComponent:dir]
+                                                              includingPropertiesForKeys:nil options:0 error:nil];
+        for (NSURL *ext in items) {
+            if (![ext.pathExtension isEqual:@"appex"]) continue;
+            (*all)++;
+            NSDictionary *p = [NSDictionary dictionaryWithContentsOfURL:[ext URLByAppendingPathComponent:@"Info.plist"]];
+            NSDictionary *ek = p[@"EXAppExtensionAttributes"], *ns = p[@"NSExtension"];
+            id point = [ek isKindOfClass:NSDictionary.class] ? ek[@"EXExtensionPointIdentifier"] : nil;
+            if (!point && [ns isKindOfClass:NSDictionary.class]) point = ns[@"NSExtensionPointIdentifier"];
+            if ([point isEqual:@"com.apple.posterkit.provider"]) (*poster)++;
+        }
+    }
+}
+
 /* The ids SpringBoard shows for this device's installed applications, sorted; nil when lsd gives nothing. */
-static NSArray<NSString *> *sbs_visible_ids(NSUInteger *total, NSUInteger *hidden) {
+static NSArray<NSString *> *sbs_visible_ids(NSUInteger *total, NSUInteger *hidden, NSUInteger *no_icon, NSUInteger *wallpaper) {
     id ws = sbs_send0((id)objc_getClass("LSApplicationWorkspace"), "defaultWorkspace");
     NSArray *apps = sbs_send0(ws, "allInstalledApplications");
     if (![apps isKindOfClass:NSArray.class]) return nil;
     NSMutableSet<NSString *> *ids = [NSMutableSet set];
-    *total = apps.count; *hidden = 0;
+    *total = apps.count; *hidden = 0; *no_icon = 0; *wallpaper = 0;
+    SEL info = sel_registerName("objectForInfoDictionaryKey:ofClass:");
     for (id app in apps) {
         NSString *type = sbs_send0(app, "applicationType");
         NSString *bid = sbs_send0(app, "bundleIdentifier");
         if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
-        if (![type isEqual:@"User"] && ![type isEqual:@"System"]) { (*hidden)++; continue; }
-        NSArray *tags = sbs_send0(app, "appTags");
-        /* SpringBoard's own visibility keys: SBAppTags "hidden", launch prohibited, SBIconVisibilityDefaultVisible false */
-        SEL info = sel_registerName("objectForInfoDictionaryKey:ofClass:");
-        id visible = [app respondsToSelector:info] ? ((id (*)(id, SEL, id, Class))objc_msgSend)(app, info, @"SBIconVisibilityDefaultVisible", NSNumber.class) : nil;
-        if (([tags isKindOfClass:NSArray.class] && [tags containsObject:@"hidden"]) || sbs_bool0(app, "isLaunchProhibited") ||
-            ([visible isKindOfClass:NSNumber.class] && ![visible boolValue])) {
-            (*hidden)++; continue;
+        struct sbs_app_facts f = {0};
+        f.user = [type isEqual:@"User"]; f.system = [type isEqual:@"System"];
+        if (f.user || f.system) {
+            NSArray *tags = sbs_send0(app, "appTags");
+            id visible = [app respondsToSelector:info] ? ((id (*)(id, SEL, id, Class))objc_msgSend)(app, info, @"SBIconVisibilityDefaultVisible", NSNumber.class) : nil;
+            f.hidden_tag = [tags isKindOfClass:NSArray.class] && [tags containsObject:@"hidden"];
+            f.launch_prohibited = sbs_bool0(app, "isLaunchProhibited");
+            f.default_invisible = [visible isKindOfClass:NSNumber.class] && ![visible boolValue];
+            NSURL *bundle = sbs_send0(app, "bundleURL");
+            NSDictionary *plist = [bundle isKindOfClass:NSURL.class] ?
+                [NSDictionary dictionaryWithContentsOfURL:[bundle URLByAppendingPathComponent:@"Info.plist"]] : nil;
+            f.primary_icon = [plist isKindOfClass:NSDictionary.class] ? sbs_has_icon(plist) : 1;   /* unreadable: no claim */
+            sbs_count_extensions(bundle, &f.extensions, &f.poster_extensions);
         }
-        if ([type isEqual:@"User"]) SBS_LOG_CAPPED(sbs_n_user, 64u, "user-app %s\n", bid.UTF8String);
+        int why = sbs_visibility(&f);
+        if (why != SBS_SHOWN) {
+            (*hidden)++;
+            if (why == SBS_SYSTEM_NO_ICON) (*no_icon)++;
+            if (why == SBS_WALLPAPER_ONLY) (*wallpaper)++;
+            continue;
+        }
+        if (f.user) SBS_LOG_CAPPED(sbs_n_user, 64u, "user-app %s\n", bid.UTF8String);
         [ids addObject:bid];
     }
     return [ids.allObjects sortedArrayUsingSelector:@selector(compare:)];
@@ -76,13 +122,13 @@ static NSArray<NSString *> *sbs_visible_ids(NSUInteger *total, NSUInteger *hidde
 static int sbs_current(NSData **out) {
     pthread_mutex_lock(&sbs_lock);
     if (!sbs_cached) {
-        NSUInteger total = 0, hidden = 0;
-        NSArray *ids = sbs_visible_ids(&total, &hidden);
+        NSUInteger total = 0, hidden = 0, no_icon = 0, wallpaper = 0;
+        NSArray *ids = sbs_visible_ids(&total, &hidden, &no_icon, &wallpaper);
         NSData *d = ids ? [NSPropertyListSerialization dataWithPropertyList:ids format:NSPropertyListBinaryFormat_v1_0
                                                                     options:0 error:nil] : nil;
         int e = sbs_payload_error(ids.count, d.length);
-        SBS_LOG_CAPPED(sbs_n_list, 16u, "list ids=%lu installed=%lu not-shown=%lu bytes=%lu error=%d ids=%s\n", (unsigned long)ids.count,
-                (unsigned long)total, (unsigned long)hidden, (unsigned long)d.length, e, [[ids componentsJoinedByString:@","] UTF8String]);
+        SBS_LOG_CAPPED(sbs_n_list, 16u, "list ids=%lu installed=%lu not-shown=%lu (system-no-icon=%lu wallpaper=%lu) bytes=%lu error=%d ids=%s\n",
+                (unsigned long)ids.count, (unsigned long)total, (unsigned long)hidden, (unsigned long)no_icon, (unsigned long)wallpaper, (unsigned long)d.length, e, [[ids componentsJoinedByString:@","] UTF8String]);
         if (!e) { sbs_cached = d; sbs_cached_count = ids.count; }
         else { pthread_mutex_unlock(&sbs_lock); return e; }
     }
@@ -113,7 +159,23 @@ static kern_return_t sbs_send_error(const struct sbs_header *req, int32_t rc) {
 }
 
 /* Returns the send result: 0 when the reply (and with it the client's send-once right) went out. */
+static void sbs_apps_changed(const char *why);
+static dispatch_queue_t sbs_changes_q;
+static unsigned sbs_notify_done;   /* sbs_register_pending's bits; only the request thread touches it */
+static const char *const sbs_change_names[SBS_CHANGE_NAMES_N] = {
+    "com.apple.LaunchServices.applicationRegistered", "com.apple.LaunchServices.applicationUnregistered" };
+static uint32_t sbs_register_one(unsigned i, void *ctx) {
+    (void)ctx;
+    int token = 0;
+    const char *why = i ? "unregistered" : "registered";
+    uint32_t st = notify_register_dispatch(sbs_change_names[i], &token, sbs_changes_q, ^(int t) { (void)t; sbs_apps_changed(why); });
+    SBS_LOG_CAPPED(sbs_n_notify, 16u, "notify-register name=%s status=%u\n", sbs_change_names[i], st);
+    return st;
+}
+
 static kern_return_t sbs_answer_ids(const struct sbs_header *req, pid_t pid) {
+    /* before the list is built: a change after this build is then never missed */
+    sbs_notify_done = sbs_register_pending(sbs_notify_done, sbs_register_one, NULL);
     NSData *d = nil;
     int e = sbs_current(&d);
     if (e) return sbs_send_error(req, e);
@@ -196,15 +258,12 @@ static void sbs_apps_changed(const char *why) {
 int cv_springboard_services_start(mach_port_t *send) {
     if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &sbs_port)) return EIO;
     if (mach_port_insert_right(mach_task_self(), sbs_port, sbs_port, MACH_MSG_TYPE_MAKE_SEND)) return EIO;
-    dispatch_queue_t q = dispatch_queue_create("com.frostline.springboard-services.changes", DISPATCH_QUEUE_SERIAL);
-    int token = 0;
-    uint32_t reg = notify_register_dispatch("com.apple.LaunchServices.applicationRegistered", &token, q, ^(int t) { (void)t; sbs_apps_changed("registered"); });
-    uint32_t unreg = notify_register_dispatch("com.apple.LaunchServices.applicationUnregistered", &token, q, ^(int t) { (void)t; sbs_apps_changed("unregistered"); });
+    sbs_changes_q = dispatch_queue_create("com.frostline.springboard-services.changes", DISPATCH_QUEUE_SERIAL);
     pthread_t th;
     if (pthread_create(&th, NULL, sbs_loop, NULL)) return EAGAIN;
     pthread_detach(th);
     *send = sbs_port;
-    SBS_LOG("listening port=%u service=%s notify-registered=%u,%u\n", sbs_port, SBS_SERVICE, reg, unreg);
+    SBS_LOG("listening port=%u service=%s\n", sbs_port, SBS_SERVICE);
     return 0;
 }
 #endif

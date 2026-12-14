@@ -6,6 +6,8 @@ DisplayHost answers com.apple.springboard.backgroundappservices so Settings > Ap
 2. malformed requests are dropped (no reply data);
 3. other ids answer MIG_BAD_ID and nothing else;
 4. the list is bounded, and over the bound the answer is an error, never a truncated list.
+5. visibility: what SpringBoard shows (no system app without an icon, no wallpaper container), as the Mac twin lists it.
+6. the LaunchServices change names are retried at each list request until registered, and never registered twice (#2981).
 Each security guard is mutated in a temporary copy of the header; the mutant must compile and the test program must then
 fail on a behavioural check (a mutant that does not compile is a harness error, not a kill).
 """
@@ -27,6 +29,14 @@ static int bad;
 static void check(const char *name, long got, long want) {
     printf("%s got=%ld want=%ld %s\n", name, got, want, got == want ? "ok" : "MISMATCH");
     if (got != want) bad = 1;
+}
+
+/* notifyd not reachable yet for name 0 on its first try (status 9), then reachable; name 1 always reachable */
+static unsigned reg_calls[2];
+static uint32_t fake_reg(unsigned i, void *ctx) {
+    (void)ctx;
+    reg_calls[i]++;
+    return i == 0 && reg_calls[0] == 1 ? 9u : 0u;
 }
 
 int main(void) {
@@ -106,6 +116,42 @@ int main(void) {
     for (int i = 0; i < 100; i++) sbs_first_seen(&seen, 1000 + i);
     check("seen-bounded", seen.n, SBS_SEEN_MAX);
     check("seen-full-no-overflow", sbs_first_seen(&seen, 99999), 0);
+
+    /* visibility: the shapes measured on the Mac twin and in the runtime (12-14) */
+    struct sbs_app_facts fitness = {.system = 1, .primary_icon = 1, .extensions = 3};
+    struct sbs_app_facts contacts = {.system = 1, .primary_icon = 1};
+    struct sbs_app_facts emoji = {.system = 1, .extensions = 1, .poster_extensions = 1};            /* no icon, one provider */
+    struct sbs_app_facts weather = {.system = 1, .primary_icon = 1, .extensions = 1, .poster_extensions = 1};
+    struct sbs_app_facts webapp = {.system = 1};
+    struct sbs_app_facts fixture = {.user = 1};                                                     /* an app under test without an icon */
+    struct sbs_app_facts mixed = {.system = 1, .primary_icon = 1, .extensions = 3, .poster_extensions = 1};
+    check("vis-shown-with-extensions", sbs_visibility(&fitness), SBS_SHOWN);
+    check("vis-shown-no-extensions", sbs_visibility(&contacts), SBS_SHOWN);
+    check("vis-poster-no-icon", sbs_visibility(&emoji), SBS_SYSTEM_NO_ICON);
+    check("vis-poster-with-icon", sbs_visibility(&weather), SBS_WALLPAPER_ONLY);
+    check("vis-system-no-icon", sbs_visibility(&webapp), SBS_SYSTEM_NO_ICON);
+    check("vis-user-no-icon-shown", sbs_visibility(&fixture), SBS_SHOWN);
+    check("vis-one-provider-among-others-shown", sbs_visibility(&mixed), SBS_SHOWN);
+    struct sbs_app_facts f = fitness; f.system = 0;
+    check("vis-other-type", sbs_visibility(&f), SBS_NOT_APP);
+    check("vis-null", sbs_visibility(NULL), SBS_NOT_APP);
+    f = fitness; f.hidden_tag = 1;
+    check("vis-tag-hidden", sbs_visibility(&f), SBS_TAG_HIDDEN);
+    f = fitness; f.launch_prohibited = 1;
+    check("vis-prohibited", sbs_visibility(&f), SBS_PROHIBITED);
+    f = fitness; f.default_invisible = 1;
+    check("vis-default-invisible", sbs_visibility(&f), SBS_DEFAULT_INVISIBLE);
+
+    /* #2981: the change names are registered at the list request; a failed name is tried at the next one, a registered one never again */
+    unsigned done = sbs_register_pending(0, fake_reg, NULL);
+    check("notify-first-request", done, 2);
+    check("notify-first-calls", reg_calls[0] * 10 + reg_calls[1], 11);
+    done = sbs_register_pending(done, fake_reg, NULL);
+    check("notify-retry-registers", done, 3);
+    check("notify-retry-calls", reg_calls[0] * 10 + reg_calls[1], 21);
+    done = sbs_register_pending(done, fake_reg, NULL);
+    check("notify-registered-not-again", reg_calls[0] * 10 + reg_calls[1], 21);
+    check("notify-no-registrar", sbs_register_pending(1, NULL, NULL), 1);
     return bad;
 }
 '''
@@ -151,6 +197,12 @@ class SpringBoardServicesWire(unittest.TestCase):
             ('count bound', 'count > SBS_MAX_IDS ||', '(count > SBS_MAX_IDS && 0) ||'),
             ('byte bound', '|| bytes > SBS_MAX_PLIST', ''),
             ('seen bound', 'if (s->n >= SBS_SEEN_MAX) return 0;', ''),
+            ('icon rule system only', 'if (a->system && !a->primary_icon)', 'if (!a->primary_icon)'),
+            ('icon rule', 'if (a->system && !a->primary_icon) return SBS_SYSTEM_NO_ICON;', ''),
+            ('wallpaper all', 'a->poster_extensions == a->extensions', 'a->poster_extensions'),
+            ('wallpaper needs one', 'if (a->extensions && a->poster_extensions', 'if (a->poster_extensions'),
+            ('notify once', '!(done & (1u << i)) && ', ''),
+            ('notify success only', 'reg(i, ctx) == 0', 'reg(i, ctx) <= 9'),
         ]
         for label, old, new in mutations:
             with self.subTest(mutation=label):

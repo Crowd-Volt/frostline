@@ -124,4 +124,42 @@ static inline int sbs_first_seen(struct sbs_seen *s, int32_t id) {
     s->ids[s->n++] = id;
     return 1;
 }
+
+/* Whether SpringBoard shows one installed application (Settings > Apps lists only those; Settings then leaves out itself and
+ * Watch on its own). MEASURED 12-14, Mac twin (a fresh iPhone 17 sim on the runtime's iOS): Settings > Apps lists 15 apps; Frostline
+ * listed 7 more: the 6 wallpaper (PosterKit) container apps and webapp. None of them carries SpringBoard's visibility keys. Read
+ * from the lab runtime, what separates them from all 15 shown apps: no primary icon (5 of the posters, webapp), or every app
+ * extension a PosterKit provider (the 6 posters). A user app without an icon is still shown (a device draws a placeholder),
+ * so the icon rule is for system apps only. */
+struct sbs_app_facts {
+    int user, system;             /* applicationType User or System; any other type is not shown */
+    int hidden_tag;               /* SBAppTags contains "hidden" */
+    int launch_prohibited;
+    int default_invisible;        /* SBIconVisibilityDefaultVisible present and false */
+    int primary_icon;             /* the bundle's Info.plist names an icon (CFBundleIcons primary icon, or the legacy keys) */
+    unsigned extensions;          /* app extensions in the bundle (Extensions/ and PlugIns/) */
+    unsigned poster_extensions;   /* of those, com.apple.posterkit.provider */
+};
+enum { SBS_SHOWN, SBS_NOT_APP, SBS_TAG_HIDDEN, SBS_PROHIBITED, SBS_DEFAULT_INVISIBLE, SBS_SYSTEM_NO_ICON, SBS_WALLPAPER_ONLY };
+static inline int sbs_visibility(const struct sbs_app_facts *a) {
+    if (!a || (!a->user && !a->system)) return SBS_NOT_APP;
+    if (a->hidden_tag) return SBS_TAG_HIDDEN;
+    if (a->launch_prohibited) return SBS_PROHIBITED;
+    if (a->default_invisible) return SBS_DEFAULT_INVISIBLE;
+    if (a->system && !a->primary_icon) return SBS_SYSTEM_NO_ICON;
+    if (a->extensions && a->poster_extensions == a->extensions) return SBS_WALLPAPER_ONLY;
+    return SBS_SHOWN;
+}
+
+/* The LaunchServices change names a list rebuild follows (sbs_apps_changed); bit i of `done` = name i holds a notify token.
+ * #2981, MEASURED 12-14 on a lab (the sealed kit): registering at DisplayHost's start returned 9 (server not found) for both: notifyd is
+ * a hosted job, and while the early-children gate is closed DisplayHost's own lookup of a hosted job's name is answered 124
+ * (display.c, lab 2 C73); notifyd checked in about two seconds later, and Settings' first list request came after that. So each list
+ * request first tries the names not registered yet, before it builds the list; a registered name is never tried again. */
+#define SBS_CHANGE_NAMES_N 2u
+static inline unsigned sbs_register_pending(unsigned done, uint32_t (*reg)(unsigned i, void *ctx), void *ctx) {
+    for (unsigned i = 0; i < SBS_CHANGE_NAMES_N; i++)
+        if (!(done & (1u << i)) && reg && reg(i, ctx) == 0) done |= 1u << i;
+    return done;
+}
 #endif
