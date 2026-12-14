@@ -73,7 +73,7 @@ frostline tap "Sign in" --wait 5 --expect-visible "Welcome"   # use labels that 
 frostline down
 ```
 
-No build at hand? Use `frostline up settings`, then `frostline tap "General" --expect-visible "About"`.
+No build at hand? The built-in apps are `settings` and `safari`: use `frostline up settings`, then `frostline tap "General" --expect-visible "About"`.
 
 Or ask your agent: "With frostline, launch settings, open General and show me the screen."
 
