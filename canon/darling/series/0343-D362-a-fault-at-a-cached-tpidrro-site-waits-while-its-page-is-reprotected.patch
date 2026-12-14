@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 12:01:57 +0000
+Subject: [PATCH] fix(mldr): a fault at a cached TPIDRRO site waits while its
+ page is re-protected (D362)
+
+What: a fault at a TPIDRRO site bound in the simulator shared cache, taken while the page at pc is the same cache file
+at the same file offset, private, but not r-x (another thread is changing its protection), waits in 100 us steps, at
+most 500 of them, for r-x, then applies the cached checks as before (same_cached_mapping, then the faulting load word).
+A query that fails meanwhile revokes as before. Anything else at pc (another file or offset, an anonymous or a shared
+mapping) is refused at once, as before, and so is a page still not r-x after the wait.
+
+Why: D63 gave this wait to sites bound in an image's own file. Sites in the cache, bound since D67 (canon4.12), took
+the other branch of tpidrro_site_at, which accepted only r-x. The TLS guard (libFrostlineTLS19, in every app child and
+daemon) patches libdyld __tlv_get_addr in the cached libdyld: its page goes r-x -> rwx -> r-x while it writes a branch
+over the mrs. A thread that faulted at the pinned load in that window got MAPPING_CHANGED, the image's binding was
+revoked and the app died SIGSEGV at libdyld +0x15674 = dyld_sim_shared_cache_arm64+0x8e674, fault address 0x838
+(TLV key 263 x 8 from TPIDRRO_EL0 = 0), on a thread mldr had just started, about 155 ms into a launch: #3032, about 1
+launch in 100 at 8 devices, where the guard's thread is preempted inside its window. D63 fixed the same fault on the
+uncached path.
+
+Evidence: host probe run_tpidrro_cached_reprotect_test.sh (the tree's tpidrro.c, a private r-x file mapping bound as a
+cached site, the kernel's PROCMAP_QUERY): with the page held rwx for 20 ms by another thread, a lookup on the tree
+without this change returns MAPPING_CHANGED at once and every later one REVOKED; with it, the lookup waits 20 ms and
+returns the site. Held rwx for 1 s it still declines and revokes after its 500 sleeps (about 90-180 ms); replaced by an
+anonymous mapping or unmapped mid-wait, it stops waiting at once; another file (rw-, same offset) or offset, an
+anonymous or a shared mapping at pc, and a rewritten load word are refused at once on both trees.
+Origin: ours (#3032).
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 35 ++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index f143ce9..e3d06d6 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -29,7 +29,9 @@
+ //   - refused at any time: every address that is not a bound site's, including the same file
+ //     mapped again elsewhere, copies of it (another inode) and anonymous or writable copies;
+ //   - refused, and the binding revoked: a bound site whose mapping is gone, belongs to another
+-//     file or offset, has another extent or protection, or holds other words;
++//     file or offset, has another extent or protection, or holds other words; a page of the bound
++//     file at the same offset that is not r-x is waited for, up to 500 sleeps of 100 us, before that
++//     (D63 for an image's own file, D362 for the shared cache);
+ //   - not told apart: the genuine file mapped again over exactly the bound range, with the same
+ //     protection, when that happens between two lookups that both find the bound mapping. The
+ //     query reports range, offset, device, inode and protection, which such a replacement leaves
+@@ -733,6 +735,17 @@ static void note_split(void)
+ 		(void) !write(out, msg, sizeof(msg) - 1);
+ }
+ 
++// D362: the same cache file at the same file offset at pc, private, but not r-x right now: another thread is changing the
++// page's protection (the TLS guard's patch of __tlv_get_addr in the cached libdyld; #3032: a workqueue thread faulted at
++// libdyld +0x15674 inside that window and the app died SIGSEGV, about 1 launch in 100 at 8 devices). The cached form of
++// being_reprotected: the cache's mapping may be split anywhere, so only the page at pc is compared.
++static int cached_being_reprotected(const struct procmap_query* q, const struct tpidrro_bound_site* b, uint64_t pc, uint64_t file_pc)
++{
++	return pc >= q->vma_start && pc + 4 <= q->vma_end && q->vma_offset + (pc - q->vma_start) == file_pc
++		&& q->inode == b->inode && q->dev_major == b->dev_major && q->dev_minor == b->dev_minor
++		&& (q->vma_flags & VMA_SHARED) == 0;
++}
++
+ // L4-0065: a cached site's mapping is the same when the kernel reports, at pc, a private
+ // read-execute mapping of the same cache file in which pc is at the same file offset. The cache's
+ // executable mapping is large and other code may change protections elsewhere in it, which splits
+@@ -944,6 +957,26 @@ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
+ 	// mapping may be split elsewhere); everything below is the on-disk-image path (D61 split, D63 re-protect wait)
+ 	if (bound_cached[i])
+ 	{
++		// D362: the TLS guard re-protects the cached libdyld page too (r-x -> rwx -> r-x around its branch over the mrs);
++		// a thread that faults inside that window waits for r-x as on the image path (D63), with the same bound: 500 sleeps
++		// of 100 us (at least 50 ms; about 90-180 ms measured under load, as each sleep overshoots)
++		if (!same_cached_mapping(&q, &bound[i], pc, bound_file_pc[i])
++				&& cached_being_reprotected(&q, &bound[i], pc, bound_file_pc[i]))
++		{
++			int waits = 0;
++			while (waits < 500)
++			{
++				struct timespec ts = { 0, 100000 };
++				nanosleep(&ts, NULL);
++				++waits;
++				if (query(pc, &q) != 0)
++					return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
++				if (same_cached_mapping(&q, &bound[i], pc, bound_file_pc[i])
++						|| !cached_being_reprotected(&q, &bound[i], pc, bound_file_pc[i]))
++					break;
++			}
++			note_reprotect(waits, same_cached_mapping(&q, &bound[i], pc, bound_file_pc[i]));
++		}
+ 		if (!same_cached_mapping(&q, &bound[i], pc, bound_file_pc[i]))
+ 			return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
+ 	}
+-- 
+2.43.0
+
