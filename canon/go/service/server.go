@@ -134,9 +134,12 @@ type Config struct {
 	// Native.ReadsSession is refused at start.
 	Reads ReadHost
 	// Pause refuses a call that needs its device running while the device is paused (pause.go); nil refuses none.
-	Pause    *PauseGate
-	Verbs    *Manifest
-	Decoders map[string]ArgsDecoder
+	Pause *PauseGate
+	// MemoryKill answers a call on a device the kernel ended at its memory ceiling with when and how much (memkill.go); nil
+	// answers none so.
+	MemoryKill *MemoryKillGate
+	Verbs      *Manifest
+	Decoders   map[string]ArgsDecoder
 	// Natives is every Go verb, registered once (native.go). The manifest says which verbs Go serves; NewServer refuses a
 	// registration the manifest does not call Go.
 	Natives *Natives
@@ -774,6 +777,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, f)
 		return
 	}
+	if f := s.memoryKillRefusal(&verb, w); f != nil { // a device the kernel ended at its memory ceiling says so, not only that it ended
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, f)
+		return
+	}
 	if verb.Name == "up" || verb.Name == "relaunch" {
 		if w.RunOwnerOnly && len(w.FDs) > 0 {
 			step(CeRefused)
@@ -900,6 +908,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		// A pause may have run while the call waited for its slot or its turn: the gate asked at admission is asked again (a
 		// pause and a resume forget the device, so this is the host's answer now, not the cache's).
 		if f := s.pausedRefusal(&verb, w); f != nil {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, f)
+			return
+		}
+		if f := s.memoryKillRefusal(&verb, w); f != nil { // and the kernel may have ended it meanwhile
 			step(CeRefused)
 			s.refuse(c, string(w.Verb), w.Output, f)
 			return

@@ -40,8 +40,8 @@ func (s *handlerSpy) ranCount(verb string) int {
 	return s.ran[verb]
 }
 
-// newGateBox builds the box. B is the account the test runs as: the socket's peer credentials make the call B's.
-func newGateBox(t *testing.T) *gateBox {
+// newGateBox builds the box, with the config edits a test adds. B is the account the test runs as: the socket's peer credentials make the call B's.
+func newGateBox(t *testing.T, with ...func(*service.Config)) *gateBox {
 	t.Helper()
 	spy := &handlerSpy{ran: map[string]int{}}
 	var registry *service.Natives
@@ -96,6 +96,9 @@ func newGateBox(t *testing.T) *gateBox {
 		decoders := service.SchemaDecoders(cat)
 		maps.Copy(decoders, service.NativeDecoders(cat))
 		cfg.Natives, cfg.Verbs, cfg.Decoders = registry, verbs, decoders
+		for _, edit := range with {
+			edit(cfg)
+		}
 	})
 	g := &gateBox{box: b, spy: spy, registry: registry, own: "own-1", agents: agents}
 	run := "run-own"

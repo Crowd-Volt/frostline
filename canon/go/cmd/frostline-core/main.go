@@ -181,7 +181,7 @@ func serve(args []string) error {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
 		Release: func(p principal.Principal, shas []string) { blobs.releaseParked(p.UID, shas) }, SettleHold: hostfacts.SettleHolder(*state),
-		Pause: &bridge.pause,
+		Pause: &bridge.pause, MemoryKill: &service.MemoryKillGate{Killed: hostfacts.MemoryKills{Book: store, State: *state, UID: uid}.Killed},
 		Tasks: bridge.tasks,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
