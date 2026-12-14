@@ -3018,8 +3018,8 @@ def _session_touched(s):
 # lab 4 L4-0247: busy refusals say what is running, whose it is, since when, and what to do (they used to name lock files and
 # pids: "a solo launch holds LAUNCH.lock (devices wait for it to end)", "another launch is live (mldr pid N)"). Exit code 4 and
 # error "busy" are unchanged; `holders` and `next` are added to the JSON.
-def _clock(t):
-    return time.strftime('%H:%M', time.localtime(t)) if t else None
+def _clock(t):   # #3073: a time on another day names the day (a 24 h bound read as an end in a minute)
+    return time.strftime('%H:%M' if time.localtime(t)[:3] == time.localtime()[:3] else '%a %H:%M', time.localtime(t)) if t else None
 
 
 def _session_device(key):
@@ -3033,13 +3033,13 @@ def _session_dir(key):
 
 
 def _holder(key, x):
-    """one live session for a busy message: device (None = solo), app, state, started (HH:MM), minutes up and ends by (HH:MM).
-    KEY is the stored key, or a device name (None = solo)"""
-    key = SS.key(key)
-    t = x.get('t_up')
+    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device"""
+    key, t = SS.key(key), x.get('t_up')
     row = {'device': _session_device(key), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
+    if isinstance(x.get('exec_host'), dict) and (left := exec_idle_left(x, _session_dir(key))) is not None:   # #3073: its idle end
+        row['ends_by'] = _clock(min(x.get('bound_end') or float('inf'), time.time() + max(left, 0)))
     return row
 
 
@@ -5940,14 +5940,14 @@ def take_over_exec_host(key, o):
             os.close(fd)
 
 
-def exec_idle_left(s):
-    """canon4.25 goal 6: seconds until an exec-host device's idle timeout (None: not an exec host, or a tool runs now)"""
+def exec_idle_left(s, state=None):
+    """canon4.25 goal 6: seconds until an exec-host device's idle timeout (None: not an exec host, or a tool runs now); STATE: its folder"""
     eh = s.get('exec_host')
-    if not eh or exec_busy():
+    if not eh or exec_busy(state):
         return None
     last = s.get('ready_at') or s.get('t_up') or time.time()
     with contextlib.suppress(OSError):
-        last = max(last, (STATE / EXEC_ACTIVITY).stat().st_mtime)
+        last = max(last, ((state or STATE) / EXEC_ACTIVITY).stat().st_mtime)
     return eh['idle_s'] - (time.time() - last)
 
 
