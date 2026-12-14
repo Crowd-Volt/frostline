@@ -172,22 +172,43 @@ LINE = ('cd /b && : && /tc/clang -fPIC -nostdlib -Wl,-dylib_install_name,/usr/li
 
 
 class Relink(unittest.TestCase):
+    def setUp(self) -> None:
+        self.b = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.b)
+        (self.b / 'CMakeFiles').mkdir()
+        (self.b / 'CMakeFiles/k.rsp').write_text('k.o\n')
+
     def test_the_binds_go_and_the_link_root_comes_in(self) -> None:
-        cmd = cp.relink_command(LINE, '/out/k.dylib', '/rt', '/b')
+        cmd = cp.relink_command(LINE, '/out/k.dylib', '/rt', str(self.b))
         self.assertEqual(cmd[0], '/tc/clang')
         for u in cp.UNBOUND:
             self.assertNotIn(u, cmd)
         self.assertEqual(cmd[cmd.index('-o') + 1], '/out/k.dylib')
         self.assertIn('a b.o', cmd)   # quoting survives
-        self.assertEqual(cmd[-3:], ['-Wl,-syslibroot,/rt', '/b/' + cp.PLATFORM, '/rt/usr/lib/libSystem.B.dylib'])
+        self.assertEqual(cmd[-3:], ['-Wl,-syslibroot,/rt', str(self.b / cp.PLATFORM), '/rt/usr/lib/libSystem.B.dylib'])
+        self.assertIn('@CMakeFiles/k.rsp', cmd)   # clang reads it from the build folder (the relink's cwd)
 
     def test_a_link_without_the_binds_is_refused(self) -> None:
         with self.assertRaisesRegex(cp.Refused, '-Wl,-U,_calloc'):
-            cp.relink_command(LINE.replace(' -Wl,-U,_calloc', ''), '/o', '/rt', '/b')
+            cp.relink_command(LINE.replace(' -Wl,-U,_calloc', ''), '/o', '/rt', str(self.b))
 
     def test_a_line_that_links_something_else_is_refused(self) -> None:
         with self.assertRaisesRegex(cp.Refused, '0 link commands'):
-            cp.relink_command(LINE.replace('libsystem_kernel.dylib @', 'other.dylib @'), '/o', '/rt', '/b')
+            cp.relink_command(LINE.replace('libsystem_kernel.dylib @', 'other.dylib @'), '/o', '/rt', str(self.b))
+
+    def test_a_response_file_ninja_deleted_is_refused(self) -> None:
+        """export proof 12-14 (fresh Ubuntu 24.04 VM): ninja deleted CMakeFiles/system_kernel.rsp after the kernel linked, and
+        the relink failed in clang after the whole build"""
+        (self.b / 'CMakeFiles/k.rsp').unlink()
+        with self.assertRaisesRegex(cp.Refused, r'@CMakeFiles/k.rsp, which .* does not hold: .*-d keeprsp'):
+            cp.relink_command(LINE, '/o', '/rt', str(self.b))
+
+    def test_the_build_keeps_response_files(self) -> None:
+        """every ninja run of the build keeps its response files, so the replayed link line finds its object list"""
+        self.assertEqual(cp.NINJA, ('ninja', '-d', 'keeprsp'))
+        src = Path(cp.__file__).read_text()
+        self.assertEqual(src.count("['ninja', '-C', str(b)"), 0)
+        self.assertEqual(src.count("[*NINJA, '-C', str(b)"), 2)
 
 
 MACHO = """/x/k.dylib:

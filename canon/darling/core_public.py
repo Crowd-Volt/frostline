@@ -90,6 +90,9 @@ O2_FLAGS = ('-O2', '-g', '-fno-omit-frame-pointer')
 CANON_SUBTREES = base_replay.GATED
 KERNEL = 'src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib'
 PLATFORM = 'src/external/libplatform/libsystem_platform.dylib'
+# ninja deletes a response file once its command succeeds; the kernel's link line names one (CMake writes the object list
+# into CMakeFiles/system_kernel.rsp when the line would pass about 128 KiB), and the relink replays that line after the build
+NINJA = ('ninja', '-d', 'keeprsp')
 UNBOUND = ('-Wl,-U,_calloc', '-Wl,-U,_os_unfair_lock_lock', '-Wl,-U,_os_unfair_lock_unlock')
 CANON_TARGETS = ('mldr', 'darlingserver', 'system_kernel', 'platform', 'system_pthread')
 BASE_TARGETS = ('system_loader',)
@@ -552,7 +555,8 @@ def compose(out: Path, fork: Path, private_source: Path, ref: str | None) -> dic
 
 def relink_command(line: str, out: str, link_root: str, build: str) -> list[str]:
     """The ninja link line of libsystem_kernel.dylib, rewritten: the -U binds dropped, -syslibroot, libsystem_platform and
-    the runtime's libSystem.B added, the output at out. Refuses a line without the binds (nothing to rewrite)."""
+    the runtime's libSystem.B added, the output at out. Refuses a line without the binds (nothing to rewrite), and one whose
+    response file the build folder no longer holds (clang would fail on it after the whole build)."""
     parts = [p.strip() for p in line.split('&&')]
     links = [p for p in parts if re.search(r'(^|\s)-o\s+' + re.escape(KERNEL) + r'(\s|$)', p)]
     if len(links) != 1:
@@ -562,6 +566,10 @@ def relink_command(line: str, out: str, link_root: str, build: str) -> list[str]
     if missing:
         raise Refused('the link command has no ' + ', '.join(missing) + ': the build is not the one this relink knows')
     cmd = [a for a in cmd if a not in UNBOUND]
+    gone = [a for a in cmd if a.startswith('@') and not os.path.isfile(os.path.join(build, a[1:]))]
+    if gone:
+        raise Refused('the link command reads %s, which %s does not hold: the build ran ninja without -d keeprsp'
+                      % (', '.join(gone), build))
     cmd[cmd.index('-o') + 1] = out
     return cmd + ['-Wl,-syslibroot,' + link_root, os.path.join(build, PLATFORM), os.path.join(link_root, 'usr/lib/libSystem.B.dylib')]
 
@@ -761,9 +769,9 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
         b = out / 'build' / which
         step('configure-' + which, configure_argv(cb, out / 'src' / which, b, launcher))
         if which == 'canon':  # libsystem_pthread first: the TPIDRRO table pins its bytes (PTHREAD_ROW)
-            step('build-canon-pthread', ['ninja', '-C', str(b), '-j%d' % jobs, 'system_pthread'])
+            step('build-canon-pthread', [*NINJA, '-C', str(b), '-j%d' % jobs, 'system_pthread'])
             rec['pins'] = {'libsystem_pthread.dylib': pin_pthread(out / 'src' / 'canon' / TPIDRRO_TABLE, b / PTHREAD)}
-        step('build-' + which, ['ninja', '-C', str(b), '-j%d' % jobs] + list(targets))
+        step('build-' + which, [*NINJA, '-C', str(b), '-j%d' % jobs] + list(targets))
     line = subprocess.run(['ninja', '-C', str(canon), '-t', 'commands', KERNEL], env=e, check=True, capture_output=True,
                           text=True).stdout.splitlines()[-1]
     relinked = out / 'build' / 'relinked' / KERNEL
