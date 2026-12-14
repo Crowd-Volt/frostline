@@ -59,8 +59,8 @@ class Env:
         raise KeyError(name)
 
     def secret_values(self):
-        """values from -e / --env-file: redacted wherever a report could show them"""
-        return [str(v) for v in self.cli.values() if v not in (None, '')]
+        """values from -e / --env-file: redacted wherever a report could show them; FROSTLINE_* are Frostline's own flow options"""
+        return [str(v) for k, v in self.cli.items() if v not in (None, '') and not k.startswith('FROSTLINE_')]
 
 
 IDENT = re.compile(r'\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*')

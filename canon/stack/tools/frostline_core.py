@@ -6522,34 +6522,35 @@ def native_frame(s, scale=0, timeout=30.0):
     """lab 3 v126: one render of the current screen at N (1..3; 0 = the scale the app sees) by DisplayHost's render lane:
     (rgba, w, h, info). It writes /frames/frostline-native-shot.req and waits for frostline-native-shot-<seq>.json/.bgra
     (genuine_ca_output.m renderNativeShot). The presented frame, recordings and the 1x screenshot are untouched."""
-    fr = frames(s)
-    seq = time.time_ns() // 1000 % 2000000000
-    OA.write_beneath(guest_root(fr), fr / 'frostline-native-shot.req', b'%d %d\n' % (seq, scale))   # SEC-H2
-    js, data = fr / ('frostline-native-shot-%d.json' % seq), fr / ('frostline-native-shot-%d.bgra' % seq)
-    deadline = time.time() + timeout
-    while not js.exists():
-        if time.time() > deadline:
-            with contextlib.suppress(OSError):
-                OA.unlink_beneath(guest_root(fr), fr / 'frostline-native-shot.req')
-            raise Fail('timeout', 'DisplayHost did not answer the native screenshot in %.0f s (a kit before lab 3 v126 has no '
-                       'native screenshots)' % timeout)
-        time.sleep(0.05)
-    import frostline_runs as FRU  # frames/ is the guest's: no link (nor a swapped frames/), no FIFO, bounded
-    info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
-    try:
-        if not info.get('ok'):
-            raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline look --out PATH without --native')
-        w, h = int(info['w']), int(info['h'])
-        raw = FRU.read_guest_file(data, min(w * h * 4, 6000 * 9000 * 4) + 1)   # the largest screen (2000x3000) at 3x
-        if len(raw) != w * h * 4:
-            raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline look --out PATH without --native, then frostline autopsy')
-        rgba = bytearray(raw)
-        rgba[0::4], rgba[2::4] = raw[2::4], raw[0::4]   # BGRA -> RGBA
-        return bytes(rgba), w, h, info
-    finally:
-        for f in (js, data):
-            with contextlib.suppress(OSError):
-                OA.unlink_beneath(guest_root(fr), f)
+    with Flock(STATE / 'native.lock', time.monotonic() + timeout):   # the control server's lock (CTRL-SPEC): DisplayHost polls one request name
+        fr = frames(s)
+        seq = time.time_ns() // 1000 % 2000000000
+        OA.write_beneath(guest_root(fr), fr / 'frostline-native-shot.req', b'%d %d\n' % (seq, scale))   # SEC-H2
+        js, data = fr / ('frostline-native-shot-%d.json' % seq), fr / ('frostline-native-shot-%d.bgra' % seq)
+        deadline = time.time() + timeout
+        while not js.exists():
+            if time.time() > deadline:
+                with contextlib.suppress(OSError):
+                    OA.unlink_beneath(guest_root(fr), fr / 'frostline-native-shot.req')
+                raise Fail('timeout', 'DisplayHost did not answer the native screenshot in %.0f s (a kit before lab 3 v126 has no '
+                           'native screenshots)' % timeout)
+            time.sleep(0.05)
+        import frostline_runs as FRU  # frames/ is the guest's: no link (nor a swapped frames/), no FIFO, bounded
+        info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
+        try:
+            if not info.get('ok'):
+                raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline look --out PATH without --native')
+            w, h = int(info['w']), int(info['h'])
+            raw = FRU.read_guest_file(data, min(w * h * 4, 6000 * 9000 * 4) + 1)   # the largest screen (2000x3000) at 3x
+            if len(raw) != w * h * 4:
+                raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline look --out PATH without --native, then frostline autopsy')
+            rgba = bytearray(raw)
+            rgba[0::4], rgba[2::4] = raw[2::4], raw[0::4]   # BGRA -> RGBA
+            return bytes(rgba), w, h, info
+        finally:
+            for f in (js, data):
+                with contextlib.suppress(OSError):
+                    OA.unlink_beneath(guest_root(fr), f)
 
 
 def rotate_upright(raw, w, h, o):
@@ -12748,16 +12749,18 @@ def _flow_step(s, st, out_dir, state):
             if time.time() >= deadline:
                 raise StepFailed('assertPixel %s: %s' % (spec['text'], seen))
             time.sleep(0.1)
-    if cmd == 'takeScreenshot':
+    if cmd == 'takeScreenshot':   # Maestro writes the shot at device pixels (3x: 1206x2622), upright; -e FROSTLINE_FLOW_SHOT_SCALE=1: the presented frame
         name = str(a.get('path') if isinstance(arg, dict) else arg)
         name = re.sub(r'[^0-9A-Za-z._-]', '_', name)
-        raw = frame_bytes(s)
+        if (want := state.get('_shot_scale') or 'native') not in ('native', '1'):
+            raise StepFailed('FROSTLINE_FLOW_SHOT_SCALE is native (the default: the app\'s own pixels, as Maestro writes them) or 1 (the presented frame), not %r' % want)
+        raw, sw, sh = (frame_bytes(s), *screen_size(s)) if want == '1' else native_frame(s, timeout=10.0 + 2.0 * session_time_scale(s))[:3]
         if not raw:
             raise StepFailed('no framebuffer')
-        sw, sh = screen_size(s, raw=raw)
+        raw, sw, sh = rotate_upright(raw, sw, sh, scene_orientation(s))
         path = out_dir / (name if name.endswith('.png') else name + '.png')
         path.write_bytes(png_bytes(raw, w=sw, h=sh))
-        return {'path': str(path)}
+        return {'path': str(path), 'scale': round(max(sw, sh) / max(screen_size(s))), 'width': sw, 'height': sh}
     raise StepFailed('internal: no handler for %s' % cmd)
 
 
@@ -12976,6 +12979,7 @@ class _FlowRun:
         st2 = dict(st, arg=arg)
         # Explicit flow -e options: FROSTLINE_FLOW_SETTLE for every step; the trace on one matching expanded step, once per runner.
         self.state['_flow_settle'] = self.cli_env.cli.get('FROSTLINE_FLOW_SETTLE')
+        self.state['_shot_scale'] = self.cli_env.cli.get('FROSTLINE_FLOW_SHOT_SCALE')
         if cmd == 'waitForAnimationToEnd':
             armed = self.cli_env.cli.get('FROSTLINE_PIXEL_QUIET_TRACE_STEP', '')
             self.state['_pixel_trace'] = armed == sid and not self.state.get('_pixel_trace_used', False)
