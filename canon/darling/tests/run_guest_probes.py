@@ -36,13 +36,14 @@ PROBES = (
     "server_call_bounds",
     "mach_object_kinds",
     "kqchan_thread_owner",
+    "kqchan_client_death",
     "task_dyld_info_fork",
     "proc_peer_lookup",
     "vchroot_frames_miss",
     "workqueue_coop_width",
 )
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
-SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}
+SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120}
 ROW_LIMIT = 40
 # probes whose stderr must show that the case under test happened (not only a clean exit)
 EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive"}

@@ -1,0 +1,582 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 14 Dec 2026 16:05:00 +0000
+Subject: [PATCH] fix(darlingserver): a kqchan request keeps the thread it acts
+ for (D366)
+
+A kqchan Mach-port read or modify runs duct-taped code on a kernel
+microthread that impersonates the client's thread. The current-thread
+and current-task hooks read that thread's duct-taped thread and its
+process's task on every use; the thread's death releases them, so a
+request still running for it lost its current thread part way through.
+
+Impersonating a thread now takes a reference on its duct-taped thread
+and task and keeps both until the impersonation ends; the hooks answer
+with those. A request for a thread whose duct-taped thread or task is
+already gone runs no duct-taped code: a read answers that it has no
+events and a modify only acknowledges.
+
+A request that waits does so as the impersonated thread (its S2C call
+to map a message's region into the client, say). When that thread dies,
+dtape_thread_dying() takes the wait off its queue without a wake-up, so
+the request never resumed and its microthread stayed suspended for
+good. The death now resumes it, and its wait ends as interrupted.
+---
+ ...r-a-kqchan-request-keeps-the-thread-.patch | 286 ++++++++++++++++++
+ .../internal-include/darlingserver/server.hpp |   7 +
+ .../internal-include/darlingserver/thread.hpp |  16 +-
+ src/external/darlingserver/src/kqchan.cpp     |  29 +-
+ src/external/darlingserver/src/server.cpp     |  27 +-
+ src/external/darlingserver/src/thread.cpp     |  58 +++-
+ 6 files changed, 410 insertions(+), 13 deletions(-)
+ create mode 100644 mydiff/0001-fix-darlingserver-a-kqchan-request-keeps-the-thread-.patch
+
+diff --git a/mydiff/0001-fix-darlingserver-a-kqchan-request-keeps-the-thread-.patch b/mydiff/0001-fix-darlingserver-a-kqchan-request-keeps-the-thread-.patch
+new file mode 100644
+index 0000000..c36d8c7
+--- /dev/null
++++ b/mydiff/0001-fix-darlingserver-a-kqchan-request-keeps-the-thread-.patch
+@@ -0,0 +1,286 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: The Frostline authors <authors@frostline.invalid>
++Date: Mon, 14 Dec 2026 16:05:00 +0000
++Subject: [PATCH] fix(darlingserver): a kqchan request keeps the thread it acts
++ for (D366)
++
++A kqchan Mach-port read or modify runs duct-taped code on a kernel
++microthread that impersonates the client's thread. The current-thread
++and current-task hooks read that thread's duct-taped thread and its
++process's task on every use; the thread's death releases them, so a
++request still running for it lost its current thread part way through.
++
++Impersonating a thread now takes a reference on its duct-taped thread
++and task and keeps both until the impersonation ends; the hooks answer
++with those. A request for a thread whose duct-taped thread or task is
++already gone runs no duct-taped code: a read answers that it has no
++events and a modify only acknowledges.
++
++A request that waits does so as the impersonated thread (its S2C call
++to map a message's region into the client, say). When that thread dies,
++dtape_thread_dying() takes the wait off its queue without a wake-up, so
++the request never resumed and its microthread stayed suspended for
++good. The death now resumes it, and its wait ends as interrupted.
++---
++ .../internal-include/darlingserver/server.hpp |  7 +++
++ .../internal-include/darlingserver/thread.hpp | 16 ++++-
++ src/external/darlingserver/src/kqchan.cpp     | 22 ++++---
++ src/external/darlingserver/src/server.cpp     | 27 ++++++--
++ src/external/darlingserver/src/thread.cpp     | 63 ++++++++++++++++++-
++ 5 files changed, 122 insertions(+), 13 deletions(-)
++
++diff --git a/src/external/darlingserver/internal-include/darlingserver/server.hpp b/src/external/darlingserver/internal-include/darlingserver/server.hpp
++index 9651b8a..97ef73f 100644
++--- a/src/external/darlingserver/internal-include/darlingserver/server.hpp
+++++ b/src/external/darlingserver/internal-include/darlingserver/server.hpp
++@@ -78,6 +78,13 @@ namespace DarlingServer {
++ 
++ 		void scheduleThread(std::shared_ptr<Thread> thread);
++ 
+++		/**
+++		 * Darling D366: resumes the kernel microthread that waits as `thread` (its kqchan request impersonates it), if one
+++		 * does. The thread is dying: dtape_thread_dying() took its wait off the wait queue without waking it, so that
+++		 * microthread would otherwise stay suspended for good. Its wait ends as interrupted.
+++		 */
+++		static void resumeImpersonatingWaiter(Thread* thread);
+++
++ 		void addMonitor(std::shared_ptr<Monitor> monitor);
++ 		void removeMonitor(std::shared_ptr<Monitor> monitor);
++ 
++diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++index d6b9e1d..8f4f0d1 100644
++--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++@@ -88,6 +88,10 @@ namespace DarlingServer {
++ 		bool _terminating = false;
++ 		std::shared_ptr<Call> _activeCall = nullptr;
++ 		std::shared_ptr<Thread> _impersonating = nullptr;
+++		// Darling D366: the impersonated thread's duct-taped thread and task, each with a reference held until the impersonation
+++		// ends (the thread's own may be released meanwhile: its process died)
+++		dtape_thread_t* _impersonatingDtapeThread = nullptr;
+++		dtape_task_t* _impersonatingDtapeTask = nullptr;
++ 		bool _processingSignal = false;
++ 		bool _pendingCallOverride = false;
++ 		dtape_semaphore_t* _s2cPerformSempahore = nullptr;
++@@ -235,8 +239,18 @@ namespace DarlingServer {
++ 		 * it is running on a kernel microthread.
++ 		 *
++ 		 * Pass `nullptr` to reset.
+++		 *
+++		 * Darling D366: returns false (and impersonates nothing) when `thread` no longer has a duct-taped thread or task (its
+++		 * process died); the caller must not run duct-taped code for it then.
+++		 */
+++		bool impersonate(std::shared_ptr<Thread> thread);
+++
+++		/**
+++		 * Darling D366: the impersonated thread's duct-taped thread and task as held by the impersonation, or nullptr when
+++		 * not impersonating.
++ 		 */
++-		void impersonate(std::shared_ptr<Thread> thread);
+++		dtape_thread_t* impersonatingDtapeThread() const;
+++		dtape_task_t* impersonatingDtapeTask() const;
++ 
++ 		/**
++ 		 * The thread that this thread is impersonating.
++diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
++index d70ca90..41fa12f 100644
++--- a/src/external/darlingserver/src/kqchan.cpp
+++++ b/src/external/darlingserver/src/kqchan.cpp
++@@ -607,9 +607,11 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
++ 	_enqueueRequest([self, thread, receiveBuffer, receiveBufferSize, savedFilterFlags]() {
++ 		kqchanMachPortLog.debug() << *self << ": Handling modification request in microthread" << kqchanMachPortLog.endLog;
++ 
++-		Thread::currentThread()->impersonate(thread);
++-		dtape_kqchan_mach_port_modify(self->_dtapeKqchan, receiveBuffer, receiveBufferSize, savedFilterFlags);
++-		Thread::currentThread()->impersonate(nullptr);
+++		// Darling D366: a client whose thread is already gone (its process died) gets its acknowledgement and no modification
+++		if (Thread::currentThread()->impersonate(thread)) {
+++			dtape_kqchan_mach_port_modify(self->_dtapeKqchan, receiveBuffer, receiveBufferSize, savedFilterFlags);
+++			Thread::currentThread()->impersonate(nullptr);
+++		}
++ 
++ 		Message msg(sizeof(dserver_kqchan_reply_mach_port_modify_t), 0, self->_checkForEventsAsyncFactory());
++ 
++@@ -648,12 +650,18 @@ void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t def
++ 		reply->header.code = 0;
++ 		reply->header.number = dserver_kqchan_msgnum_mach_port_read;
++ 
++-		Thread::currentThread()->impersonate(thread);
++-		if (!dtape_kqchan_mach_port_fill(self->_dtapeKqchan, reply, defaultBuffer, defaultBufferSize)) {
++-			kqchanMachPortLog.debug() << *self << ": no events to read" << kqchanMachPortLog.endLog;
+++		// Darling D366: the impersonation holds the client's duct-taped thread and task until it ends, so the client dying
+++		// during the fill (its message copied out to a process that is gone) no longer leaves the fill without a current
+++		// thread. A client already gone gets "no events" and nothing is received.
+++		if (!Thread::currentThread()->impersonate(thread)) {
++ 			reply->header.code = 0xdead;
+++		} else {
+++			if (!dtape_kqchan_mach_port_fill(self->_dtapeKqchan, reply, defaultBuffer, defaultBufferSize)) {
+++				kqchanMachPortLog.debug() << *self << ": no events to read" << kqchanMachPortLog.endLog;
+++				reply->header.code = 0xdead;
+++			}
+++			Thread::currentThread()->impersonate(nullptr);
++ 		}
++-		Thread::currentThread()->impersonate(nullptr);
++ 
++ 		self->_outbox.push(std::move(msg));
++ 	}, true);
++diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
++index c56d9df..e514f5a 100644
++--- a/src/external/darlingserver/src/server.cpp
+++++ b/src/external/darlingserver/src/server.cpp
++@@ -80,6 +80,22 @@ static void retireImpersonatedWaitOwner(void* thread_context, const std::shared_
++ 		impersonatedWaitOwners.erase(existing);
++ }
++ 
+++void DarlingServer::Server::resumeImpersonatingWaiter(Thread* thread) {
+++	std::shared_ptr<Thread> owner;
+++	{
+++		std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
+++		auto it = impersonatedWaitOwners.find(thread);
+++		if (it == impersonatedWaitOwners.end()) {
+++			return;
+++		}
+++		owner = it->second.lock();
+++		impersonatedWaitOwners.erase(it);
+++	}
+++	if (owner && owner->impersonatingThread().get() == thread) {
+++		owner->resume();
+++	}
+++}
+++
++ struct DTapeHooks {
++ 	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
++ 		struct stat status;
++@@ -157,8 +173,9 @@ struct DTapeHooks {
++ 		if (!thread) {
++ 			return NULL;
++ 		}
++-		if (auto fakeThread = thread->impersonatingThread()) {
++-			thread = fakeThread;
+++		// Darling D366: an impersonation answers with the task it holds; the impersonated process may have died meanwhile
+++		if (auto task = thread->impersonatingDtapeTask()) {
+++			return task;
++ 		}
++ 		auto process = thread->process();
++ 		if (!process) {
++@@ -185,8 +202,10 @@ struct DTapeHooks {
++ 		if (!thread) {
++ 			return NULL;
++ 		}
++-		if (auto fakeThread = thread->impersonatingThread()) {
++-			thread = fakeThread;
+++		// Darling D366: an impersonation answers with the duct-taped thread it holds. Read from the impersonated thread, it
+++		// became NULL when that thread's process died (notifyDead releases it) while a kqchan request was still running for it.
+++		if (auto dtapeThread = thread->impersonatingDtapeThread()) {
+++			return dtapeThread;
++ 		}
++ 		return thread->_dtapeThread;
++ 	};
++diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
++index af837be..828ed13 100644
++--- a/src/external/darlingserver/src/thread.cpp
+++++ b/src/external/darlingserver/src/thread.cpp
++@@ -454,6 +454,14 @@ DarlingServer::Thread::~Thread() noexcept(false) {
++ 		stackPool.free(_stack);
++ 	}
++ 
+++	// Darling D366: an impersonation that never ended (its request threw) still holds references
+++	if (_impersonatingDtapeThread) {
+++		dtape_thread_release(std::exchange(_impersonatingDtapeThread, nullptr));
+++	}
+++	if (_impersonatingDtapeTask) {
+++		dtape_task_release(std::exchange(_impersonatingDtapeTask, nullptr));
+++	}
+++
++ 	if (!_process) {
++ 		return;
++ 	}
++@@ -1149,10 +1157,40 @@ void DarlingServer::Thread::startKernelThread(std::function<void()> startupCallb
++ 	resume();
++ };
++ 
++-void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
+++bool DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
++ 	std::shared_ptr<Thread> oldThread;
+++	// Darling D366: the impersonated thread's duct-taped thread and task are taken with a reference here and kept until the
+++	// impersonation ends. They used to be read from the impersonated thread on each use, and its death (notifyDead's S2C
+++	// release) cleared them while a kqchan request was still running duct-taped code for it.
+++	dtape_thread_t* newDtapeThread = nullptr;
+++	dtape_task_t* newDtapeTask = nullptr;
+++	dtape_thread_t* oldDtapeThread = nullptr;
+++	dtape_task_t* oldDtapeTask = nullptr;
++ 
++ 	if (thread) {
+++		{
+++			std::shared_lock lock(thread->_rwlock);
+++			newDtapeThread = thread->_dtapeThread;
+++			if (newDtapeThread) {
+++				dtape_thread_retain(newDtapeThread);
+++			}
+++		}
+++		if (auto process = thread->process()) {
+++			newDtapeTask = process->_dtapeTask;
+++			if (newDtapeTask) {
+++				dtape_task_retain(newDtapeTask);
+++			}
+++		}
+++		if (!newDtapeThread || !newDtapeTask) {
+++			if (newDtapeThread) {
+++				dtape_thread_release(newDtapeThread);
+++			}
+++			if (newDtapeTask) {
+++				dtape_task_release(newDtapeTask);
+++			}
+++			return false;
+++		}
+++
++ 		// prevent the thread from running while we're impersonating it
++ 		// FIXME: this may lead to blocking natively while we're on a microthread.
++ 		//        we would prefer to block using duct-taped facilities instead.
++@@ -1168,6 +1206,8 @@ void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
++ 		std::unique_lock lock(_rwlock);
++ 		oldThread = _impersonating;
++ 		_impersonating = thread;
+++		oldDtapeThread = std::exchange(_impersonatingDtapeThread, newDtapeThread);
+++		oldDtapeTask = std::exchange(_impersonatingDtapeTask, newDtapeTask);
++ 	}
++ 
++ 	if (oldThread) {
++@@ -1178,6 +1218,23 @@ void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
++ 		}
++ 		oldThread->_runningCondvar.notify_all();
++ 	}
+++	if (oldDtapeThread) {
+++		dtape_thread_release(oldDtapeThread);
+++	}
+++	if (oldDtapeTask) {
+++		dtape_task_release(oldDtapeTask);
+++	}
+++	return true;
+++};
+++
+++dtape_thread_t* DarlingServer::Thread::impersonatingDtapeThread() const {
+++	std::shared_lock lock(_rwlock);
+++	return _impersonatingDtapeThread;
+++};
+++
+++dtape_task_t* DarlingServer::Thread::impersonatingDtapeTask() const {
+++	std::shared_lock lock(_rwlock);
+++	return _impersonatingDtapeTask;
++ };
++ 
++ std::shared_ptr<DarlingServer::Thread> DarlingServer::Thread::impersonatingThread() const {
++@@ -2149,6 +2206,10 @@ void DarlingServer::Thread::notifyDead() {
++ 
++ 	dtape_thread_dying(_dtapeThread);
++ 
+++	// Darling D366: a kqchan request waiting as this thread (in its S2C call to map a message's region, say) was taken off its
+++	// wait queue above without a wake-up; it resumes now and its wait ends as interrupted
+++	Server::resumeImpersonatingWaiter(this);
+++
++ 	// Darling D326: S2C calls other threads wait for on this one are never answered now; they fail with ESRCH
++ 	_s2cWakeWaiters();
++ 
++-- 
++2.43.0
++
+diff --git a/src/external/darlingserver/internal-include/darlingserver/server.hpp b/src/external/darlingserver/internal-include/darlingserver/server.hpp
+index 9651b8a..97ef73f 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/server.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/server.hpp
+@@ -78,6 +78,13 @@ namespace DarlingServer {
+ 
+ 		void scheduleThread(std::shared_ptr<Thread> thread);
+ 
++		/**
++		 * Darling D366: resumes the kernel microthread that waits as `thread` (its kqchan request impersonates it), if one
++		 * does. The thread is dying: dtape_thread_dying() took its wait off the wait queue without waking it, so that
++		 * microthread would otherwise stay suspended for good. Its wait ends as interrupted.
++		 */
++		static void resumeImpersonatingWaiter(Thread* thread);
++
+ 		void addMonitor(std::shared_ptr<Monitor> monitor);
+ 		void removeMonitor(std::shared_ptr<Monitor> monitor);
+ 
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index d6b9e1d..1821549 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -88,6 +88,10 @@ namespace DarlingServer {
+ 		bool _terminating = false;
+ 		std::shared_ptr<Call> _activeCall = nullptr;
+ 		std::shared_ptr<Thread> _impersonating = nullptr;
++		// Darling D366: the impersonated thread's duct-taped thread and task, each with a reference held until the impersonation
++		// ends (the thread's own may be released meanwhile: its process died)
++		dtape_thread_t* _impersonatingDtapeThread = nullptr;
++		dtape_task_t* _impersonatingDtapeTask = nullptr;
+ 		bool _processingSignal = false;
+ 		bool _pendingCallOverride = false;
+ 		dtape_semaphore_t* _s2cPerformSempahore = nullptr;
+@@ -235,8 +239,18 @@ namespace DarlingServer {
+ 		 * it is running on a kernel microthread.
+ 		 *
+ 		 * Pass `nullptr` to reset.
++		 *
++		 * Darling D366: returns false (and impersonates nothing) when `thread` is dead or no longer has a duct-taped thread or
++		 * task (its process died); the caller must not run duct-taped code for it then.
++		 */
++		bool impersonate(std::shared_ptr<Thread> thread);
++
++		/**
++		 * Darling D366: the impersonated thread's duct-taped thread and task as held by the impersonation, or nullptr when
++		 * not impersonating.
+ 		 */
+-		void impersonate(std::shared_ptr<Thread> thread);
++		dtape_thread_t* impersonatingDtapeThread() const;
++		dtape_task_t* impersonatingDtapeTask() const;
+ 
+ 		/**
+ 		 * The thread that this thread is impersonating.
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index d70ca90..4c3d434 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -590,6 +590,13 @@ void DarlingServer::Kqchan::MachPort::_refuse(int number) {
+ 	}, number == dserver_kqchan_msgnum_mach_port_read);
+ };
+ 
++// Darling D366: ends the current microthread's impersonation (and drops the references it holds) on every way out of a request
++namespace {
++	struct EndImpersonation {
++		~EndImpersonation() { DarlingServer::Thread::currentThread()->impersonate(nullptr); }
++	};
++}
++
+ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t sender, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": Received modification request with {receiveBuffer=" << receiveBuffer << ",receiveBufferSize=" << receiveBufferSize << ",savedFilterFlags=" << savedFilterFlags << "}" << kqchanMachPortLog.endLog;
+ 
+@@ -607,9 +614,11 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
+ 	_enqueueRequest([self, thread, receiveBuffer, receiveBufferSize, savedFilterFlags]() {
+ 		kqchanMachPortLog.debug() << *self << ": Handling modification request in microthread" << kqchanMachPortLog.endLog;
+ 
+-		Thread::currentThread()->impersonate(thread);
+-		dtape_kqchan_mach_port_modify(self->_dtapeKqchan, receiveBuffer, receiveBufferSize, savedFilterFlags);
+-		Thread::currentThread()->impersonate(nullptr);
++		// Darling D366: a client whose thread is already gone (its process died) gets its acknowledgement and no modification
++		if (Thread::currentThread()->impersonate(thread)) {
++			EndImpersonation end;
++			dtape_kqchan_mach_port_modify(self->_dtapeKqchan, receiveBuffer, receiveBufferSize, savedFilterFlags);
++		}
+ 
+ 		Message msg(sizeof(dserver_kqchan_reply_mach_port_modify_t), 0, self->_checkForEventsAsyncFactory());
+ 
+@@ -648,12 +657,18 @@ void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t def
+ 		reply->header.code = 0;
+ 		reply->header.number = dserver_kqchan_msgnum_mach_port_read;
+ 
+-		Thread::currentThread()->impersonate(thread);
+-		if (!dtape_kqchan_mach_port_fill(self->_dtapeKqchan, reply, defaultBuffer, defaultBufferSize)) {
+-			kqchanMachPortLog.debug() << *self << ": no events to read" << kqchanMachPortLog.endLog;
++		// Darling D366: the impersonation holds the client's duct-taped thread and task until it ends, so the client dying
++		// during the fill (its message copied out to a process that is gone) no longer leaves the fill without a current
++		// thread. A client already gone gets "no events" and nothing is received.
++		if (!Thread::currentThread()->impersonate(thread)) {
+ 			reply->header.code = 0xdead;
++		} else {
++			EndImpersonation end;
++			if (!dtape_kqchan_mach_port_fill(self->_dtapeKqchan, reply, defaultBuffer, defaultBufferSize)) {
++				kqchanMachPortLog.debug() << *self << ": no events to read" << kqchanMachPortLog.endLog;
++				reply->header.code = 0xdead;
++			}
+ 		}
+-		Thread::currentThread()->impersonate(nullptr);
+ 
+ 		self->_outbox.push(std::move(msg));
+ 	}, true);
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index c56d9df..e514f5a 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -80,6 +80,22 @@ static void retireImpersonatedWaitOwner(void* thread_context, const std::shared_
+ 		impersonatedWaitOwners.erase(existing);
+ }
+ 
++void DarlingServer::Server::resumeImpersonatingWaiter(Thread* thread) {
++	std::shared_ptr<Thread> owner;
++	{
++		std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
++		auto it = impersonatedWaitOwners.find(thread);
++		if (it == impersonatedWaitOwners.end()) {
++			return;
++		}
++		owner = it->second.lock();
++		impersonatedWaitOwners.erase(it);
++	}
++	if (owner && owner->impersonatingThread().get() == thread) {
++		owner->resume();
++	}
++}
++
+ struct DTapeHooks {
+ 	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
+ 		struct stat status;
+@@ -157,8 +173,9 @@ struct DTapeHooks {
+ 		if (!thread) {
+ 			return NULL;
+ 		}
+-		if (auto fakeThread = thread->impersonatingThread()) {
+-			thread = fakeThread;
++		// Darling D366: an impersonation answers with the task it holds; the impersonated process may have died meanwhile
++		if (auto task = thread->impersonatingDtapeTask()) {
++			return task;
+ 		}
+ 		auto process = thread->process();
+ 		if (!process) {
+@@ -185,8 +202,10 @@ struct DTapeHooks {
+ 		if (!thread) {
+ 			return NULL;
+ 		}
+-		if (auto fakeThread = thread->impersonatingThread()) {
+-			thread = fakeThread;
++		// Darling D366: an impersonation answers with the duct-taped thread it holds. Read from the impersonated thread, it
++		// became NULL when that thread's process died (notifyDead releases it) while a kqchan request was still running for it.
++		if (auto dtapeThread = thread->impersonatingDtapeThread()) {
++			return dtapeThread;
+ 		}
+ 		return thread->_dtapeThread;
+ 	};
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index af837be..601ce21 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1149,10 +1149,43 @@ void DarlingServer::Thread::startKernelThread(std::function<void()> startupCallb
+ 	resume();
+ };
+ 
+-void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
++bool DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
+ 	std::shared_ptr<Thread> oldThread;
++	// Darling D366: the impersonated thread's duct-taped thread and task are taken with a reference here and kept until the
++	// impersonation ends. They used to be read from the impersonated thread on each use, and its death (notifyDead's S2C
++	// release) cleared them while a kqchan request was still running duct-taped code for it.
++	dtape_thread_t* newDtapeThread = nullptr;
++	dtape_task_t* newDtapeTask = nullptr;
++	dtape_thread_t* oldDtapeThread = nullptr;
++	dtape_task_t* oldDtapeTask = nullptr;
+ 
+ 	if (thread) {
++		{
++			// a dead thread is refused even before its release: no request starts for it after notifyDead
++			std::shared_lock lock(thread->_rwlock);
++			newDtapeThread = thread->_dead ? nullptr : thread->_dtapeThread;
++			if (newDtapeThread) {
++				dtape_thread_retain(newDtapeThread);
++			}
++		}
++		if (auto process = thread->process()) {
++			// under the process lock, as D260's release and exec's swap change it
++			std::shared_lock lock(process->_rwlock);
++			newDtapeTask = process->_dtapeTask;
++			if (newDtapeTask) {
++				dtape_task_retain(newDtapeTask);
++			}
++		}
++		if (!newDtapeThread || !newDtapeTask) {
++			if (newDtapeThread) {
++				dtape_thread_release(newDtapeThread);
++			}
++			if (newDtapeTask) {
++				dtape_task_release(newDtapeTask);
++			}
++			return false;
++		}
++
+ 		// prevent the thread from running while we're impersonating it
+ 		// FIXME: this may lead to blocking natively while we're on a microthread.
+ 		//        we would prefer to block using duct-taped facilities instead.
+@@ -1168,6 +1201,8 @@ void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
+ 		std::unique_lock lock(_rwlock);
+ 		oldThread = _impersonating;
+ 		_impersonating = thread;
++		oldDtapeThread = std::exchange(_impersonatingDtapeThread, newDtapeThread);
++		oldDtapeTask = std::exchange(_impersonatingDtapeTask, newDtapeTask);
+ 	}
+ 
+ 	if (oldThread) {
+@@ -1178,6 +1213,23 @@ void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {
+ 		}
+ 		oldThread->_runningCondvar.notify_all();
+ 	}
++	if (oldDtapeThread) {
++		dtape_thread_release(oldDtapeThread);
++	}
++	if (oldDtapeTask) {
++		dtape_task_release(oldDtapeTask);
++	}
++	return true;
++};
++
++dtape_thread_t* DarlingServer::Thread::impersonatingDtapeThread() const {
++	std::shared_lock lock(_rwlock);
++	return _impersonatingDtapeThread;
++};
++
++dtape_task_t* DarlingServer::Thread::impersonatingDtapeTask() const {
++	std::shared_lock lock(_rwlock);
++	return _impersonatingDtapeTask;
+ };
+ 
+ std::shared_ptr<DarlingServer::Thread> DarlingServer::Thread::impersonatingThread() const {
+@@ -2149,6 +2201,10 @@ void DarlingServer::Thread::notifyDead() {
+ 
+ 	dtape_thread_dying(_dtapeThread);
+ 
++	// Darling D366: a kqchan request waiting as this thread (in its S2C call to map a message's region, say) was taken off its
++	// wait queue above without a wake-up; it resumes now and its wait ends as interrupted
++	Server::resumeImpersonatingWaiter(this);
++
+ 	// Darling D326: S2C calls other threads wait for on this one are never answered now; they fail with ESRCH
+ 	_s2cWakeWaiters();
+ 
+-- 
+2.43.0
+

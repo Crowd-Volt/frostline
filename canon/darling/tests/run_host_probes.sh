@@ -40,6 +40,7 @@ probes=(
     run_getentropy_errors_test.sh
     run_siginfo_layout_test.sh
     run_s2c_death_test.sh
+    run_impersonate_hold_test.sh
     run_dserver_send_stall_test.sh
     run_dserver_eagain_gate_test.sh
     run_dserver_log_open_test.sh

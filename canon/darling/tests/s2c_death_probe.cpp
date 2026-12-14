@@ -121,6 +121,8 @@ namespace DarlingServer {
 		std::atomic<int> sent { 0 };
 		static Server& sharedInstance() { static Server server; return server; }
 		void sendMessage(Message&&) { ++sent; }
+		// D366: no thread here is impersonated, so no kernel microthread waits as one
+		template <typename T> static void resumeImpersonatingWaiter(T*) {}
 	};
 
 	class Thread;
