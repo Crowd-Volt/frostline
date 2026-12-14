@@ -114,7 +114,7 @@ func holding(t room.Take, block uint64) archiveUsage {
 	return archiveUsage{bytes: u.Bytes, inodes: u.Inodes}
 }
 
-// beginRecording reserves a take, sized by its call, plus its output tar before creating a
+// beginRecording reserves a take, sized by its call, before creating a
 // directory. Every archive upload shares the same admission mutex.
 func (b *archiveBudget) beginRecording(ctx context.Context, state string, principal principal.Principal,
 	device wire.DeviceID, scope recordScope, args *schema.RecordArgs) (*recordDirectory, error) {
@@ -128,6 +128,33 @@ func (b *archiveBudget) beginRecording(ctx context.Context, state string, princi
 		return nil, err
 	}
 	return openRecordDirectory(state, principal, device, scope, args)
+}
+
+// reserveTar holds d's tar, sized from its output folder, as an upload is held (release ends it); a made tar needs none (handle 0).
+func (b *archiveBudget) reserveTar(ctx context.Context, state string, p principal.Principal, d *recordDirectory) (uint64, error) {
+	if _, err := d.take.Lstat(recordTarName); err == nil {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, block, err := b.volume(state)
+	if err != nil {
+		return 0, err
+	}
+	_, out, err := installedUsage(ctx, filepath.Join(d.path, "output"), "", block, archiveBoxBytes)
+	if err != nil {
+		return 0, err
+	}
+	t := room.TarReserve(out.bytes, out.inodes, block)
+	need := archiveUsage{bytes: t.Bytes, inodes: t.Inodes}
+	if err = b.checkSpace(ctx, state, p.Account, p.UID, block, need, false); err != nil {
+		if errors.Is(err, errArchiveSpace) {
+			err = fmt.Errorf("%w: %w", lifecycleverbs.ErrTakeSpace, err)
+		}
+		return 0, err
+	}
+	b.held = b.held.plus(need)
+	return b.book.Add(p.UID, need), nil
 }
 
 func takeReservation(block uint64) archiveUsage {

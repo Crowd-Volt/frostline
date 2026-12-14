@@ -15,6 +15,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
+	"frostline/domain/room"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -263,8 +264,7 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	case errors.Is(err, ErrTakeExists):
 		return r.refuse(cliFail("ownership", "recording evidence already exists; use a new output directory", nil))
 	case errors.Is(err, ErrTakeSpace):
-		return r.refuse(cliFail("disk", "there is no room for another recording of yours on this box",
-			map[string]any{"next": "frostline gc --dry-run, or a smaller --max-mb, or another directory"}))
+		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours"))
 	case errors.Is(err, ErrTakeSession):
 		return r.refuse(cliFail("session", "the recording's source session changed or is not running", nil))
 	}
@@ -272,6 +272,25 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	// them for the account's administrator
 	slog.Warn("record: the take custody refused", "call", r.c.ID, "err", err)
 	return r.refuse(cliFail("publication", "the recording could not be prepared on the box", nil))
+}
+
+// recordRoomWhy is why a take may be refused room with the disk far from full: it is held for what its folder may reach until it is
+// stopped, in the account's share of the box beside its apps and uploads.
+const recordRoomWhy = "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
+
+// takeSpaceFailure is a take refused room (ErrTakeSpace), in the words of the budget's refusal: which limit, what holds the room
+// (the recordings in progress among it) and this call's ask. Error `disk` is the CLI's kind for it.
+func takeSpaceFailure(err error, message string) *service.Failure {
+	next := "frostline gc --dry-run   (what old run records would free)"
+	var refused *room.Refusal
+	if errors.As(err, &refused) {
+		message += ": " + refused.What
+		next = refused.Next
+		if next == room.SmallerNext { // the words of an upload: a take holds less by its length or its stop
+			next = "a take that holds less: --seconds N or --max-mb MB"
+		}
+	}
+	return cliFail("disk", message, map[string]any{"next": next, "why": recordRoomWhy})
 }
 
 // refuseNoTake is a stop or a status of a folder no take of the caller's is in (the answer of the CLI client before the core served
@@ -432,6 +451,11 @@ func (r *recordCall) unmasked(f *service.Failure, take Take) *service.Failure {
 // now, and the name can be recorded into again. nil when it was delivered; else the reply that says it was not (the take stays).
 func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
 	if err := take.Send(ctx, r.c); err != nil {
+		if errors.Is(err, ErrTakeSpace) { // the take is kept as it was: a stop after room is freed packs it
+			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then stop it again)")
+			reply := r.refuse(f)
+			return &reply
+		}
 		// the cause may name the take's private folder (a temp file of its archive): the caller reads it without
 		reply := service.CallerIOFailure(r.c.Stderr, true, errors.New(strings.ReplaceAll(strings.ReplaceAll(err.Error(), output(take), r.out()), take.Path(), "the recording")))
 		return &reply

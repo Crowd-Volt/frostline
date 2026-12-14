@@ -84,7 +84,9 @@ const (
 	AdminDiskNext = "ask an admin of the box: frostline gc   (what old run records would free), then frostline gc --yes"
 	// SmallerNext is the way out when the call itself is the biggest part.
 	SmallerNext = "send less in one call (a smaller folder, or fewer --same-path folders)"
-	savedList   = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"
+	// TakesNext is the way out when the caller's recordings are the biggest part: a take holds its room until it is stopped.
+	TakesNext = "frostline record --stop DIR   (a recording of yours you no longer need: each holds its room until it is stopped)"
+	savedList = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"
 	// savedShown is how many of the biggest saved-data stores a refusal names.
 	savedShown = 3
 )
@@ -176,10 +178,12 @@ func Judge(u *Use, l *Limits, saved func() []SavedStore, cause error) *Refusal {
 		}
 		return a.Bytes
 	}
-	largest := max(size(u.Apps), size(u.Saved), size(u.Held))
+	largest := max(size(u.Apps), size(u.Saved), size(u.Held), size(u.Takes))
 	switch {
 	case size(u.Incoming) > largest:
 		return &Refusal{Cause: cause, What: what, Next: SmallerNext}
+	case largest > 0 && size(u.Takes) == largest:
+		return &Refusal{Cause: cause, What: what, Next: TakesNext}
 	case largest > 0 && size(u.Saved) == largest:
 		named, next := biggest(saved())
 		return &Refusal{Cause: cause, What: what + named, Next: next}

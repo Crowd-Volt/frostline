@@ -2237,19 +2237,20 @@
  },
  {
   "name": "record/custody/json",
-  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours on this box\",\"ms\":1.2,\"next\":\"frostline gc --dry-run, or a smaller --max-mb, or another directory\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\"}\n",
   "stderr": "",
   "wire_code": "device_failure",
-  "wire_message": "there is no room for another recording of yours on this box",
+  "wire_message": "there is no room for another recording of yours",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours on this box\",\"ms\":1.2,\"next\":\"frostline gc --dry-run, or a smaller --max-mb, or another directory\",\"ok\":false}",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\"}",
   "wire_data": {
    "cmd": "record",
    "error": "disk",
-   "message": "there is no room for another recording of yours on this box",
+   "message": "there is no room for another recording of yours",
    "ms": 1.2,
-   "next": "frostline gc --dry-run, or a smaller --max-mb, or another directory",
-   "ok": false
+   "next": "frostline gc --dry-run   (what old run records would free)",
+   "ok": false,
+   "why": "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
   },
   "exit": 9,
   "started": true
@@ -2257,18 +2258,19 @@
  {
   "name": "record/custody/human",
   "stdout": "",
-  "stderr": "✗ There is no room for another recording of yours on this box.\n  Launches need free space for their working copy.\n  Next:  frostline gc --dry-run, or a smaller --max-mb, or another directory\n",
+  "stderr": "✗ There is no room for another recording of yours.\n  A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\n  Next:  frostline gc --dry-run   (what old run records would free)\n",
   "wire_code": "device_failure",
-  "wire_message": "there is no room for another recording of yours on this box",
+  "wire_message": "there is no room for another recording of yours",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours on this box\",\"ms\":1.2,\"next\":\"frostline gc --dry-run, or a smaller --max-mb, or another directory\",\"ok\":false}",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\"}",
   "wire_data": {
    "cmd": "record",
    "error": "disk",
-   "message": "there is no room for another recording of yours on this box",
+   "message": "there is no room for another recording of yours",
    "ms": 1.2,
-   "next": "frostline gc --dry-run, or a smaller --max-mb, or another directory",
-   "ok": false
+   "next": "frostline gc --dry-run   (what old run records would free)",
+   "ok": false,
+   "why": "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
   },
   "exit": 9,
   "started": true

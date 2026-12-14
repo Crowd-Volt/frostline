@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/principal"
+	"frostline/domain/room"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -422,6 +424,43 @@ func TestTheCustodyRefusalsAreTheCLIsWords(t *testing.T) {
 			}
 			if h.steps.got != nil {
 				t.Fatal("no step starts without a take")
+			}
+		})
+	}
+}
+
+// #3010: a take refused room says which limit it would pass, what holds the room and this call's ask, in the budget's words, with a
+// way out a recording has (not an upload's "fewer --same-path folders") and why the disk need not be full. A stop refused room for
+// the take's tar keeps the take, to stop again.
+func TestARecordingRefusedRoomNamesTheShareItsUseAndTheAsk(t *testing.T) {
+	share := &room.Refusal{Cause: errors.New("archive would exceed caller or box storage limits"), Next: room.SmallerNext,
+		What: "your account would hold more than its 20.0 GiB share of the box: recordings 18.0 GiB, this call 2.6 GiB"}
+	for name, tc := range map[string]struct {
+		set         func(h *recordHarness, err error)
+		body, words string
+	}{
+		"start": {func(h *recordHarness, err error) { h.takes.beginErr = err },
+			`{"out":"` + callerPath + `","background":true}`, "there is no room for another recording of yours: your account would hold"},
+		"stop": {func(h *recordHarness, err error) { h.takes.take.sendErr = err },
+			`{"out":"` + callerPath + `","seconds":2}`, "there is no room to pack the stopped recording for you (it is kept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRecord(t, liveDocs())
+			h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1})
+			tc.set(h, fmt.Errorf("%w: %w", ErrTakeSpace, share))
+			reply, _, _, obj := h.call(tc.body, wire.OutputJSON)
+			message := answerText(obj["message"])
+			if reply.Code != 9 || obj["error"] != "disk" || !strings.Contains(message, tc.words) ||
+				!strings.Contains(message, "recordings 18.0 GiB, this call 2.6 GiB") || strings.Contains(message, "on this box") ||
+				obj["next"] != "a take that holds less: --seconds N or --max-mb MB" || obj["why"] != recordRoomWhy {
+				t.Fatalf("exit %d: %v", reply.Code, obj)
+			}
+			if h.takes.discarded != 0 {
+				t.Fatal("a take refused room was let go")
+			}
+			_, _, errOut, _ := h.call(tc.body, wire.OutputHuman)
+			if strings.Contains(errOut, "Launches need free space") || !strings.Contains(errOut, recordRoomWhy) {
+				t.Fatalf("human text %q", errOut)
 			}
 		})
 	}

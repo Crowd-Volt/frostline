@@ -256,6 +256,16 @@ type recordTake struct {
 	check func() error
 }
 
+// Send holds the take's tar while it is made and handed over; a refused hold keeps the take (#3010).
+func (t recordTake) Send(ctx context.Context, c *service.Request) error {
+	hold, err := t.b.archives.reserveTar(ctx, t.b.r.State, c.Principal, t.recordDirectory)
+	if err != nil {
+		return err
+	}
+	defer t.b.archives.release(hold)
+	return t.recordDirectory.Send(ctx, c)
+}
+
 func (t recordTake) Path() string   { return t.path }
 func (t recordTake) Check() error   { return t.check() }
 func (t recordTake) Exported() bool { exported, _ := finishedRecording(t.path); return exported }
@@ -294,7 +304,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}
 	switch {
 	case errors.Is(err, errArchiveSpace):
-		return nil, lv.ErrTakeSpace
+		return nil, fmt.Errorf("%w: %w", lv.ErrTakeSpace, err)
 	case errors.Is(err, errRecordDirectory):
 		return nil, map[bool]error{true: lv.ErrTakeExists, false: lv.ErrTakeNone}[fresh]
 	case err != nil:

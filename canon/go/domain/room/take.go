@@ -17,7 +17,8 @@ type TakeAsk struct {
 }
 
 // Take is how big a take is held at: the megabytes its folder may reach and the entries (frame files) it may hold. Its output tar is
-// as big again.
+// not part of it: the tar is made only when the take is stopped, out of what the take wrote, and is held then for its own size
+// (TarReserve).
 type Take struct{ MB, Frames uint64 }
 
 // The sizes a take's hold is judged by when the call does not say how big it may get. They are upper bounds: the capture step ends a
@@ -65,7 +66,17 @@ func SizeTake(a TakeAsk, maxMB, maxFrames uint64) Take {
 	return Take{MB: uint64(math.Ceil(need)), Frames: uint64(count) + frameEntriesSlop}
 }
 
-// Reserve is the room the take needs on a volume of block-sized blocks: its folder, its output tar and an entry per file.
+// Reserve is the room the take needs while it records, on a volume of block-sized blocks: its folder and an entry per file. Holding
+// its tar from the start as well charged every take twice what it can write: one account fitted two open-ended native takes
+// (7.7 GiB each against a 20 GiB share) though each writes at most its 3.8 GiB folder until it is stopped.
 func (t Take) Reserve(block uint64) Usage {
-	return Usage{Bytes: 2*(t.MB<<20) + (t.Frames+takeNoteEntries)*block, Inodes: t.Frames + takeNoteEntries}
+	return Usage{Bytes: t.MB<<20 + (t.Frames+takeNoteEntries)*block, Inodes: t.Frames + takeNoteEntries}
+}
+
+// TarReserve is the room a stopped take's tar needs on a volume of block-sized blocks, for an output folder of size bytes in entries
+// files and folders: every file's data, a header for each entry (with the padding of its data, at most a header more), the two
+// closing records, and the tar file's own last block.
+func TarReserve(size, entries, block uint64) Usage {
+	const record = 512
+	return Usage{Bytes: size + 2*record*entries + 2*record + block, Inodes: 1}
 }

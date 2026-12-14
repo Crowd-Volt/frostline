@@ -39,11 +39,29 @@ func TestSizeTake(t *testing.T) {
 	}
 }
 
-// The hold of a take is its folder and its tar, and an entry of each file.
+// The hold of a recording take is its folder and an entry of each file; its tar is held when it is made, for what the take wrote.
 func TestTakeReserve(t *testing.T) {
 	got := Take{MB: 100, Frames: 10}.Reserve(4096)
-	if want := (Usage{Bytes: 2*(100<<20) + 26*4096, Inodes: 26}); got != want {
+	if want := (Usage{Bytes: 100<<20 + 26*4096, Inodes: 26}); got != want {
 		t.Fatalf("reserve %+v, want %+v", got, want)
+	}
+	if got, want := TarReserve(10<<20, 30, 4096), (Usage{Bytes: 10<<20 + 30*1024 + 1024 + 4096, Inodes: 1}); got != want {
+		t.Fatalf("tar reserve %+v, want %+v", got, want)
+	}
+}
+
+// #3010: an open-ended native take (no --seconds, no --max-mb) is held at what its folder may reach, not at twice that: two runs
+// of the user checks side by side, each with an open-ended native take and an open-ended --layers take at once, fit one account's
+// 20 GiB share (12-14 lab 3: the fourth was refused "no room" with 192 GB free).
+func TestOpenEndedTakesOfTwoRunsFitOneShare(t *testing.T) {
+	const capMB, capFrames, block = 3840, 50_000, 4096
+	native := SizeTake(TakeAsk{Native: true, NoLength: true}, capMB, capFrames).Reserve(block)
+	layers := SizeTake(TakeAsk{Seconds: 10}, capMB, capFrames).Reserve(block) // a take with no --seconds is sized at the default 10 s
+	if native.Bytes > (capMB<<20)+(capFrames+takeNoteEntries)*block {
+		t.Fatalf("an open-ended native take holds %d bytes, more than its folder can reach", native.Bytes)
+	}
+	if two := 2 * (native.Bytes + layers.Bytes); two > 20<<30 {
+		t.Fatalf("two runs' open-ended takes hold %.1f GiB, past a 20 GiB share", float64(two)/(1<<30))
 	}
 }
 
@@ -61,5 +79,17 @@ func TestARefusalNamesTheCallersOtherCalls(t *testing.T) {
 	use := &Use{Free: Usage{Bytes: 1 << 50, Inodes: 1 << 40}, Held: Usage{Bytes: 15 << 30, Inodes: 300}, Calls: 2, Incoming: Usage{Bytes: 4 << 30, Inodes: 50}}
 	if refused := Judge(use, limits, nil, ErrNoRoom); refused != nil {
 		t.Errorf("a call that fits beside two others was refused: %+v", refused)
+	}
+}
+
+// #3010: a share full of the caller's own recordings in progress says so and names the way out: stop one. (It said "send less in
+// one call (a smaller folder, or fewer --same-path folders)", the words of an upload.)
+func TestARefusalByRecordingsSaysStopOne(t *testing.T) {
+	limits := &Limits{Floor: Usage{Bytes: 1 << 30, Inodes: 1000}, UID: Usage{Bytes: 20 << 30, Inodes: 200000}, Box: Usage{Bytes: 80 << 30, Inodes: 800000}}
+	use := &Use{Free: Usage{Bytes: 1 << 50, Inodes: 1 << 40}, Takes: Usage{Bytes: 18 << 30, Inodes: 100}, Incoming: Usage{Bytes: 3 << 30, Inodes: 50}}
+	refused := Judge(use, limits, nil, ErrNoRoom)
+	if refused == nil || !strings.Contains(refused.What, "20.0 GiB share") || !strings.Contains(refused.What, "recordings 18.0 GiB") ||
+		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Next != TakesNext {
+		t.Fatalf("%+v", refused)
 	}
 }
