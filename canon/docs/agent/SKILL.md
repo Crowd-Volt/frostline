@@ -11,7 +11,7 @@ Use your own device. In a shell, `export FROSTLINE_DEVICE=NAME` once or pass `--
 
 ## Code mode first
 
-Use MCP `execute` (on the box also `frostline run check.ts`) for anything with more than one step: a script calls typed, synchronous `d.*` methods. Find them with MCP `search` or `search("deep link")` in a script (MCP resource `frostline://run/fl.d.ts` has them all). Options are the CLI's flags in camelCase; one required string can come first: `d.key("return")`, `d.device.openUrl("app://x")`.
+Use MCP `execute` (on the box also `frostline run check.ts`) for anything with more than one step: a script calls typed, synchronous `d.*` methods. Find them with MCP `search` or `search("deep link")` in a script (MCP resource `frostline://run/fl.d.ts` has them all).
 - **Lifecycle and input:** `d.up`, `d.status`, `d.relaunch`, `d.down`; `d.look` reads the screen (`{image: true}` adds a 1x picture, 3x with `scale: "native"`, `{zoom}` a 3x crop; CLI `look --out PATH`; `labels` are what a person sees, as `{label, role, x, y}`; covered views, keyboard keys, id-only text and repeats are dropped (`nodes_hidden`, `labels_note`); `{allLabels: true}` lifts the 50 cap, `{raw: true}` lists everything; with `only`, `rows` with refs join `labels`); `d.tap`, `d.type`, `d.swipe`, `d.gesture` (pinch, rotate, fingers), `d.key`. Act and check in one call: `d.tap("Log in", {expect: {visible: "Home"}})`.
 - **Events:** `d.when("alert", e => e.tap("Allow"))`, also `"screen"`, `"log"`, `"crash"`: handlers run between calls; an alert-blocked wait reruns.
 - **Clock and timeout:** `Date.now()` follows `run_elapsed_ms` (app time since the run started) and moves between calls. A script stops after 300 s of wall time by default; raise it with `--timeout N` (`frostline run`) or `timeout` (MCP `execute`), up to 600.
@@ -73,4 +73,5 @@ Any other backend: `net forward PORT` where it runs, with your server's own port
 ## When something breaks
 
 `frostline autopsy` summarizes a failure, `frostline logs` has detail, `frostline doctor` diagnoses launch and host problems. File a bug with `frostline report --out /tmp` and the reproduction steps.
+A device's host CPU and memory are in its unit, `unit` in `frostline status --json`; never take the first `ios-linux-app-*` unit.
 Wait on conditions, not pauses; give each action one check.
