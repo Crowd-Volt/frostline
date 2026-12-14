@@ -175,8 +175,6 @@ Three rules:
 
 - **Wait on a condition, never on a clock:** `wait LABEL` (or `--gone`), `tap LABEL --wait 10`, `wait --still`.
   On the box also `frostline wait --for ready|device-gone|cache-ready`.
-  `wait --still` right after navigation can return before a shader-compiling screen draws (fix in progress);
-  wait for a label on the new screen instead.
 - **Check each step:** add `--expect-visible` (on `tap` also `--expect-gone` or `--expect-change`) to the action,
   or run `expect` after it.
 - **Read the reply:** `ok`, then `error`, `message` and `next` (the command to run next).
