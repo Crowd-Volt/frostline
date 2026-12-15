@@ -107,6 +107,7 @@ if TYPE_CHECKING:
 type ManifestRow = tuple[str, int | None, str | None, str | None, bool, int]
 
 GDMF = "https://gdmf.apple.com/v2/assets"
+GDMF_UNTRUSTED = "gdmf.apple.com's certificate does not chain to the pinned Apple root: a proxy that inspects TLS must let gdmf.apple.com through untouched, or take the runtime from a .dmg (frostline setup --import-from PATH.dmg)"
 
 
 def download_tools(
@@ -129,7 +130,7 @@ def apple_root(root: dict[str, str], cache: Path, fetch_missing: bool = True) ->
             return c
     if not fetch_missing:
         raise SetupError(
-            "Apple root CA not in the cache (run frostline setup --fetch-tools)"
+            "Apple root CA not in the cache (frostline setup --fetch-tools)"
         )
     d = cache / "tools" / "apple-root"
     d.mkdir(parents=True, exist_ok=True)
@@ -139,12 +140,9 @@ def apple_root(root: dict[str, str], cache: Path, fetch_missing: bool = True) ->
 
 
 def apple_ctx(cer_path: Path | str) -> ssl.SSLContext:
-    der = Path(cer_path).read_bytes()
-    pem = ssl.DER_cert_to_PEM_cert(der)
-    ctx = (
-        ssl.create_default_context()
-    )  # system roots for the CDN + Apple root for gdmf (self-signed chain on Linux)
-    ctx.load_verify_locations(cadata=pem)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # the pinned Apple root alone
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_verify_locations(cadata=Path(cer_path).read_bytes())
     return ctx
 
 
@@ -168,6 +166,8 @@ def resolve(row: dict, ctx: ssl.SSLContext) -> tuple[dict, str, str]:
                 raw = r.read()
             break
         except (urllib.error.URLError, OSError) as e:
+            if isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError):
+                raise SetupError(GDMF_UNTRUSTED) from None  # the same chain every try
             last = e
             time.sleep(2**attempt)
     else:
