@@ -556,7 +556,7 @@ def render(ui, cmd, o, cfg=None):
     if f:
         lines = f(ui, o, cfg)
     else:
-        keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
+        keys = [k for k in o if k not in ('ok', 'cmd', 'ms') and o[k] is not None]   # dogfood 12-14: no 'name None'
         lines = [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
     effect = o.get('effect') or {}
     if effect.get('screen_may_be_stale'):
