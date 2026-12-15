@@ -1265,6 +1265,10 @@ ACCOUNT_FS_S = 10.0  # the longest the service waits on a walk into an account's
 # account's own lookups (and root's, with user_allow_other) when its daemon likes, so past this the walk is killed and the request refused
 BUILD_S = 30.0  # the longest a first build may take: its walks (bounded each) and the mounts after them
 LOCK_WAIT_S = 60.0  # the longest a request waits for the account's lock: every holder's walks are bounded, so this is never reached in use
+WALK_WAIT_S = (
+    BUILD_S + ACCOUNT_FS_S + 5
+)  # the longest a walk waits for the account's walk before it: every walk ends within its own bound
+# (a first build's is the longest, then the wait for its end) unless a FUSE request outlives its kill, which is refused at once (held_walk)
 ROOT_WAITERS = 4  # root's requests (refresh, down) one account may have waiting on its lock: one account never makes root's socket busy
 FUSECTL = "/sys/fs/fuse/connections"
 _IN_WALK = False  # True in a walk's child: walks it forks are counted with it (they are in its process group)
@@ -1276,23 +1280,81 @@ def walk_file(uid: int) -> str:
     return os.path.join(account_dir(uid), "walk")
 
 
+def held_file(uid: int) -> str:
+    return os.path.join(account_dir(uid), "walk.held")
+
+
+def _stat_state(pid: int) -> tuple[str, int] | None:
+    """(state letter, start time) of /proc/PID/stat, or None when no such process."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(") ", 1)[1].split()
+        return fields[0], int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def note_held(pid: int, uid: int) -> None:
+    """end_walk could not end walk pid (a FUSE request its kill cannot end): later walks into the account's folders are refused at once
+    while it lives (held_walk), not after WALK_WAIT_S each."""
+    got = _stat_state(pid)
+    if got is None:
+        return
+    with contextlib.suppress(OSError), open(held_file(uid), "w") as f:
+        f.write(f"{pid} {got[1]}\n")
+
+
+def held_walk(uid: int) -> int | None:
+    """The walk end_walk could not end (note_held), while it still lives: -> its pid. A walk that ended since, or a pid reused since
+    (another start time), is not held."""
+    try:
+        with open(held_file(uid)) as f:
+            pid, start = (int(word) for word in f.read().split())
+    except (OSError, ValueError):
+        return None
+    got = _stat_state(pid)
+    return (
+        pid
+        if got is not None and got[0] not in ("Z", "X") and got[1] == start
+        else None
+    )
+
+
 def walk_fork(uid: int) -> int:
-    """os.fork() for a walk into the account's folders. The walk takes the account's walk lock (flock, not waited for: busy when held)
-    before the fork and keeps it, with everything it forks, until all of them end: the account holds at most one process of the
-    service's that a FUSE file system could keep past every kill, however many requests arrive at once."""
+    """os.fork() for a walk into the account's folders. The walk takes the account's walk lock (flock) before the fork and keeps it,
+    with everything it forks, until all of them end: the account holds at most one process of the service's that a FUSE file system
+    could keep past every kill, however many requests arrive at once. A walk asked for while another runs waits for it (every walk
+    ends within its bound: a launch's mount request and a spawn's refresh walk at the same moment, lab 2 and lab 3 12-15); it is
+    refused at once only while a walk its kill could not end holds the lock (held_walk), and after WALK_WAIT_S else."""
     global _IN_WALK, _WALK_FD
     if _IN_WALK:
         return os.fork()
     fd = os.open(walk_file(uid), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    deadline = time.monotonic() + WALK_WAIT_S
+    pause = 0.01  # doubled to 0.25 s: a wait for a live walk is short, and many waiters cost little
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if (held := held_walk(uid)) is not None:
+                    raise Refused(
+                        f"an earlier walk into the account's folders (pid {held}) is still held past its kill: a FUSE file system "
+                        "there does not answer; its walks go on once that file system answers or is unmounted",
+                        "busy",
+                    ) from None
+                if time.monotonic() >= deadline:
+                    raise Refused(
+                        f"another walk into the account's folders did not end in {WALK_WAIT_S:g} s (a FUSE file system there "
+                        "does not answer?)",
+                        "busy",
+                    ) from None
+                time.sleep(pause)
+                pause = min(pause * 2, 0.25)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(held_file(uid))  # whatever it named has ended: the lock is free
         pid = os.fork()
-    except BlockingIOError:
-        os.close(fd)
-        raise Refused(
-            "an earlier walk into the account's folders is still held (a FUSE file system there does not answer)",
-            "busy",
-        ) from None
     except BaseException:
         os.close(fd)
         raise
@@ -1403,6 +1465,8 @@ def end_walk(pid: int, uid: int, views: Views | None = None) -> None:
             select.select([watch], [], [], 1)
         if select.select([watch], [], [], 0)[0]:
             os.waitpid(pid, 0)
+        elif not _IN_WALK:
+            note_held(pid, uid)
     finally:
         os.close(watch)
 

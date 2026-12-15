@@ -280,6 +280,7 @@ class Walks(unittest.TestCase):
             (N, "ACCOUNT_FS_S", 0.3),
             (N, "BUILD_S", 0.6),
             (N, "LOCK_WAIT_S", 0.3),
+            (N, "WALK_WAIT_S", 5),
             (N, "STATE_TARGET", str(self.t / "ns")),
         ):
             p = mock.patch.object(target, name, value)
@@ -371,10 +372,14 @@ class Walks(unittest.TestCase):
 
     def test_a_walk_that_outlives_its_kill_refuses_the_next_at_once(self) -> None:
         pid = self.walk(lambda: time.sleep(60))
-        with mock.patch.object(N, "end_walk"):  # as a FUSE request no kill ends
-            with self.assertRaises(N.Refused):
-                N.wait_bounded(pid, 0.1, "reading x", UID)
+        with (  # as a FUSE request no kill ends
+            mock.patch.object(N.os, "kill"),
+            mock.patch.object(N.os, "killpg"),
+            self.assertRaises(N.Refused),
+        ):
+            N.wait_bounded(pid, 0.1, "reading x", UID)
         self.assertTrue(walk_held(UID))
+        self.assertEqual(N.held_walk(UID), pid)
         with mock.patch.object(N.os, "fork") as fork:
             t0 = time.monotonic()
             with self.assertRaises(N.Refused) as e:
@@ -382,26 +387,115 @@ class Walks(unittest.TestCase):
             self.assertLess(time.monotonic() - t0, 0.5)
         fork.assert_not_called()
         self.assertEqual(e.exception.code, "busy")
+        self.assertIn(f"(pid {pid}) is still held past its kill", str(e.exception))
         end_child(pid)
         self.assertFalse(walk_held(UID))  # gone: the account's walks go on
+        self.assertIsNone(N.held_walk(UID))
+        self.walk(lambda: None)
+        self.assertFalse(
+            os.path.exists(N.held_file(UID))
+        )  # the next walk clears the record
+
+    def test_a_walk_asked_for_while_another_runs_waits_for_it(self) -> None:
+        """lab 2 and lab 3 12-15: a launch's mount request and a spawn's refresh walk at the same moment; the second was refused
+        ("an earlier walk ... is still held") and the launch failed. It waits for the first, which ends within its bound."""
+        first = self.walk(lambda: time.sleep(0.4))
+        t0 = time.monotonic()
+        pid = self.walk(lambda: None)
+        waited = time.monotonic() - t0
+        self.assertGreater(waited, 0.2)
+        self.assertLess(waited, 3)
+        self.assertEqual(N.wait_bounded(first, 5, "x", UID), 3 << 8)
+        self.assertEqual(N.wait_bounded(pid, 5, "x", UID), 3 << 8)
+
+    def test_a_wait_past_its_bound_is_refused(self) -> None:
+        self.walk(
+            lambda: time.sleep(60)
+        )  # never ended by its own request: here no bound kills it
+        with (
+            mock.patch.object(N, "WALK_WAIT_S", 0.3),
+            mock.patch.object(N.os, "fork") as fork,
+        ):
+            t0 = time.monotonic()
+            with self.assertRaises(N.Refused) as e:
+                N.walk_fork(UID)
+        self.assertGreater(time.monotonic() - t0, 0.25)
+        fork.assert_not_called()
+        self.assertEqual(e.exception.code, "busy")
+        self.assertIn("did not end in 0.3 s", str(e.exception))
+
+    def test_a_held_record_of_an_ended_walk_is_ignored(self) -> None:
+        pid = self.walk(lambda: None)
+        start = N.start_time(pid)
+        end_child(pid)
+        Path(N.held_file(UID)).write_text(
+            f"{pid} {start}\n"
+        )  # recorded, then it ended (and was reaped)
+        self.assertIsNone(N.held_walk(UID))
+        Path(N.held_file(UID)).write_text(
+            f"{os.getpid()} 1\n"
+        )  # a live pid, another start time: reused
+        self.assertIsNone(N.held_walk(UID))
         self.walk(lambda: None)
 
-    def test_walks_asked_for_at_once_fork_exactly_one(self) -> None:
+    def test_a_held_record_of_a_walk_that_ended_unreaped_is_ignored(self) -> None:
+        """A zombie keeps its pid and start time until it is reaped, but holds nothing: its record is not a held walk."""
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        self.addCleanup(end_child, pid)
+        for _ in range(500):
+            if (got := N._stat_state(pid)) is not None and got[0] == "Z":
+                break
+            time.sleep(0.01)
+        state = N._stat_state(pid)
+        assert state is not None
+        self.assertEqual(state[0], "Z")
+        Path(N.held_file(UID)).write_text(f"{pid} {state[1]}\n")
+        self.assertIsNone(N.held_walk(UID))
+
+    def walks_log(self) -> Path:
+        return self.t / "walks.log"
+
+    def track(self, work: float) -> None:
+        """In a walk: note its start and end in walks.log (appends of one line are whole)."""
+        with open(self.walks_log(), "a") as f:
+            f.write(f"+{os.getpid()}\n")
+            f.flush()
+            time.sleep(work)
+            f.write(f"-{os.getpid()}\n")
+
+    def most_at_once(self) -> tuple[int, int]:
+        """(the most walks that ran at one time, how many ran) by walks.log."""
+        now = most = ran = 0
+        for line in self.walks_log().read_text().split():
+            now += 1 if line[0] == "+" else -1
+            ran += line[0] == "+"
+            most = max(most, now)
+        return most, ran
+
+    def test_walks_asked_for_at_once_run_one_at_a_time(self) -> None:
         def ask() -> None:
             pid = N.walk_fork(UID)
             if pid == 0:
                 N.drop_inherited()  # as every walk does: the walk lock stays
-                time.sleep(60)
+                self.track(0.05)
                 os._exit(0)
             N.wait_bounded(pid, 2, "x", UID)
 
-        self.assertEqual(race(ask), ["busy"] * 11 + ["held"])
+        self.assertEqual(race(ask), ["ok"] * 12)
+        self.assertEqual(self.most_at_once(), (1, 12))
         self.assertFalse(walk_held(UID))
 
-    def test_mount_requests_asked_for_at_once_fork_exactly_one(self) -> None:
+    def test_mount_requests_asked_for_at_once_run_one_at_a_time(self) -> None:
         a, b = socket.socketpair()
         self.addCleanup(a.close)
         self.addCleanup(b.close)
+
+        def joined(uid: int) -> None:
+            self.track(0.05)
+            raise N.Refused("stand-in: the mount step")
+
         with (
             mock.patch.object(
                 N, "account_of", return_value=(UID, os.getgid(), "user", "/h")
@@ -409,11 +503,42 @@ class Walks(unittest.TestCase):
             mock.patch.object(N, "ns_alive", return_value=True),
             mock.patch.object(N, "holder_of", return_value=None),
             mock.patch.object(N, "make_account_dir", side_effect=N.account_dir),
-            mock.patch.object(N, "join_ns", side_effect=lambda uid: time.sleep(60)),
+            mock.patch.object(N, "join_ns", side_effect=joined),
             mock.patch.object(N, "ACCOUNT_FS_S", 2),
         ):
             got = race(lambda: N.op_mount(a, mock.Mock(), {"argv": ["show"]}, []))
-        self.assertEqual(got, ["busy"] * 11 + ["held"])
+        self.assertEqual(got, ["ok"] * 12)
+        self.assertEqual(self.most_at_once(), (1, 12))
+
+    def test_a_held_walk_refuses_waiters_at_once(self) -> None:
+        """Requests already waiting when the walk ahead of them is found held past its kill are refused then, not at WALK_WAIT_S."""
+        pid = self.walk(lambda: time.sleep(60))
+        r, w = os.pipe()
+        waiter = os.fork()
+        if waiter == 0:
+            os.close(r)
+            got = b"?"
+            try:
+                N.walk_fork(UID)
+                got = b"forked"
+            except N.Refused as e:
+                got = e.code.encode()
+            finally:
+                os.write(w, got)
+                os._exit(0)
+        os.close(w)
+        self.addCleanup(end_child, waiter)
+        time.sleep(0.2)  # it waits
+        t0 = time.monotonic()
+        with (
+            mock.patch.object(N.os, "kill"),
+            mock.patch.object(N.os, "killpg"),
+            self.assertRaises(N.Refused),
+        ):
+            N.wait_bounded(pid, 0.1, "reading x", UID)
+        with os.fdopen(r, "rb") as f:
+            self.assertEqual(f.read(), b"busy")
+        self.assertLess(time.monotonic() - t0, 3)
 
     def test_a_failure_after_the_fork_ends_the_walk(self) -> None:
         pid = self.walk(lambda: time.sleep(60))
@@ -799,15 +924,20 @@ class AHeldFuseWalkOnARealKernel(unittest.TestCase):
                 for target, name, value in (
                     (N.proto, "RUN_DIR", str(run)),
                     (N, "ACCOUNT_FS_S", 0.3),
+                    (N, "WALK_WAIT_S", 3),
                     (N, "STATE_TARGET", str(state)),
                     (N, "FUSECTL", ctl),
                 ):
                     p.enter_context(mock.patch.object(target, name, value))
-                for _ in range(4):
+                late = []  # the refusals after the first walk: at once while it is held (a lost record would wait WALK_WAIT_S)
+                for i in range(4):
+                    t0 = time.monotonic()
                     try:
                         N.refresh_ns(0, 0, "user")
                     except N.Refused:
                         refused += 1
+                    if i and phase == "kept" and time.monotonic() - t0 > 1:
+                        late.append(round(time.monotonic() - t0, 1))
             held = [
                 c
                 for c in Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children")
@@ -815,7 +945,10 @@ class AHeldFuseWalkOnARealKernel(unittest.TestCase):
                 .split()
                 if int(c) != daemon
             ]
-            out.append(f"{phase}: refused {refused}, held {len(held)}")
+            out.append(
+                f"{phase}: refused {refused}, held {len(held)}"
+                + (f", late {late}" if late else "")
+            )
             end_child(
                 daemon
             )  # its descriptor closes, the connection ends, and with it what was held
