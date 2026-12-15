@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -74,7 +75,8 @@ class DeriveLayerLinks(unittest.TestCase):
         self.out = t / 'derived/runtime'
         self.out.mkdir(parents=True)
         self.layout = {'entries': tree_entries(), 'trailer': {'counts': {'dir': 0, 'file': len(FILES), 'symlink': 0},
-                                                              'excluded_contents': [], 'root': {'mode': 0o40755}, 'trailer': True}}
+                                                              'excluded_contents': [], 'root': {'mode': 0o40755, 'mtime_ns': MT},
+                                                              'trailer': True}}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -136,6 +138,72 @@ class DeriveLayerLinks(unittest.TestCase):
         # a damaged record is made again, not read
         (dest / 'layer-links.json').write_text(json.dumps({'layer': str(self.layer)}))
         self.assertEqual(D.derive_runtime(self.layout, dest, self.layer), linked)
+
+    def verified(self, dest: Path, linked: dict) -> dict:
+        assert VE is not None
+        lay = D.linked_layout(self.layout, linked)
+        return VE.verify_tree(str(dest), [{k: v for k, v in e.items() if k != 'src'} for e in lay['entries']], lay['trailer'])
+
+    def test_the_tree_root_takes_the_manifest_mode_under_any_umask(self) -> None:
+        """setup derives under umask 022 and the kit's manifest says 0775 for the root: the launch's tree check refused
+        every launch on a fresh box (dogfood 12-14)"""
+        self.layout['trailer']['root'] = {'mode': 0o40775, 'mtime_ns': MT}
+        for mask in (0o022, 0o002, 0o077):
+            with self.subTest(umask=oct(mask)):
+                dest = Path(self.tmp.name) / f'u{mask:o}' / 'derived/runtime'
+                dest.mkdir(parents=True)
+                os.umask(mask)
+                try:
+                    linked = D.derive_runtime(self.layout, dest, self.layer)
+                finally:
+                    os.umask(0o022)
+                tree = dest / 'simruntime'
+                self.assertEqual(stat.S_IMODE(tree.lstat().st_mode), 0o775)
+                self.assertEqual(tree.lstat().st_mtime_ns, MT)
+                res = self.verified(tree, linked)
+                self.assertTrue(res['pass'], res)
+
+    def test_a_tree_whose_root_took_the_umask_is_put_right_on_the_next_derive(self) -> None:
+        """a box that installed a kit from before this fix: the unchanged re-derive keeps the tree and fixes its root"""
+        self.layout['trailer']['root'] = {'mode': 0o40775, 'mtime_ns': MT}
+        dest = self.out
+        linked = D.derive_runtime(self.layout, dest, self.layer)
+        (dest / 'receipt.json').write_text('{}')
+        tree = dest / 'simruntime'
+        os.chmod(tree, 0o755)   # what derive made under umask 022
+        self.assertEqual(self.verified(tree, linked)['mismatches'], [{'kind': 'mode', 'path': '', 'detail': ''}])
+        foo = tree / PRE / 'System/Library/Frameworks/Foo.framework/Foo'
+        before = foo.lstat().st_ino
+        self.assertEqual(D.derive_runtime(self.layout, dest, self.layer), linked)
+        self.assertEqual(foo.lstat().st_ino, before)   # not made again
+        self.assertEqual(stat.S_IMODE(tree.lstat().st_mode), 0o775)
+        self.assertTrue(self.verified(tree, linked)['pass'])
+
+    def test_the_put_right_never_follows_a_link_put_where_the_tree_was(self) -> None:
+        """whoever can write the derived folder can swap the tree for a link: the mode goes on no folder of theirs choosing"""
+        self.layout['trailer']['root'] = {'mode': 0o40775, 'mtime_ns': MT}
+        dest = self.out
+        D.derive_runtime(self.layout, dest, self.layer)
+        (dest / 'receipt.json').write_text('{}')
+        elsewhere = Path(self.tmp.name) / 'elsewhere'
+        elsewhere.mkdir(mode=0o700)
+        os.chmod(elsewhere, 0o700)
+        shutil.rmtree(dest / 'simruntime')
+        (dest / 'simruntime').symlink_to(elsewhere)
+        relinked = D.derive_runtime(self.layout, dest, self.layer)
+        self.assertEqual(stat.S_IMODE(elsewhere.lstat().st_mode), 0o700)
+        self.assertFalse((dest / 'simruntime').is_symlink())   # the link went and the tree was built again
+        self.assertTrue(self.verified(dest / 'simruntime', relinked)['pass'])
+
+    def test_a_file_where_the_tree_was_is_built_again_not_passed(self) -> None:
+        self.layout['trailer']['root'] = {'mode': 0o40775, 'mtime_ns': MT}
+        dest = self.out
+        D.derive_runtime(self.layout, dest, self.layer)
+        (dest / 'receipt.json').write_text('{}')
+        shutil.rmtree(dest / 'simruntime')
+        (dest / 'simruntime').write_text('not a tree')
+        relinked = D.derive_runtime(self.layout, dest, self.layer)
+        self.assertTrue(self.verified(dest / 'simruntime', relinked)['pass'])
 
     def test_a_state_folder_behind_a_link_still_reaches_the_layer(self) -> None:
         deep = Path(self.tmp.name) / 'disk/a/b/state/derived/runtime'

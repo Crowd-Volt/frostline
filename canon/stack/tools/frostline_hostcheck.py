@@ -394,6 +394,51 @@ def codemode_check(cfg: object) -> dict[str, Any]:
     return RUN.sandbox_check()
 
 
+def _tree_verifier() -> ModuleType | None:
+    """The runtime inputs' own tree verifier (verify_extract.py): the kit's infra copy, or, only in a repository checkout
+    (canon/stack/tools), the repository's: in a kit the folder above it is not the kit's. None if absent."""
+    here = Path(__file__).resolve()
+    repo = [here.parents[3] / 'runtime/arm-inputs'] if here.parents[2].name == 'canon' else []
+    for d in (here.parents[2] / 'infra/runtime-verdict10/arm-inputs', *repo):
+        f = d / 'verify_extract.py'
+        if f.is_file():
+            import importlib.util as _ilu
+            spec = _ilu.spec_from_file_location('frostline_verify_extract', f)
+            if spec is None or spec.loader is None:
+                return None
+            m = _ilu.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m
+    return None
+
+
+def runtime_tree_check(machine: dict[str, Any], verifier: ModuleType | None = None) -> dict[str, Any] | None:
+    """The composed runtime against the manifest derive wrote for it, with the verifier every launch runs first (runtime-before).
+    A tree that check refuses fails every launch in about 2 s, so it fails here too, and so does the installer's Self-test
+    (dogfood 12-14: a fresh box's tree root took the installer's umask; doctor said ready and every `up` was refused). About
+    0.25 s. None: no verifier in this tree, or no derived runtime recorded."""
+    verifier = verifier or _tree_verifier()
+    path = ((machine.get('derived') or {}).get('runtime') or {}).get('path')
+    if verifier is None or not path:
+        return None
+    fix = 'run the installer again (sudo bash ./install-*.sh --yes): it derives the runtime again and puts the tree right'
+    d = Path(path)
+    try:
+        lines = (d / 'manifest.jsonl').read_text().splitlines()
+        entries, trailer = [json.loads(x) for x in lines[1:-1]], json.loads(lines[-1])
+        res = verifier.verify_tree(str(d / 'simruntime'), entries, trailer)
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        return _check('runtime tree', 'fail', f'cannot check {d} ({type(e).__name__}); every launch checks it first', fix)
+    if res.get('pass'):
+        return _check('runtime tree', 'ok', f'{len(entries)} entries match the manifest')
+    unlisted = [{'kind': 'unlisted entry', 'path': p} for p in (res.get('unlisted') or [])[:1]]
+    first = (res.get('mismatches') or unlisted or [{}])[0]
+    what = '%s of %s' % (first.get('kind', '?'), first.get('path') or 'the tree root')
+    n = res.get('mismatch_count', 0) + res.get('unlisted_count', 0)
+    return _check('runtime tree', 'fail', f'{n} of {len(entries)} entries differ from the manifest (first: {what}); '
+                  'every launch refuses this tree', fix)
+
+
 def merge_check(r: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """Put ROW in the host-check result R in place of the check of the same name, and recompute the verdict."""
     r['checks'] = [c for c in r['checks'] if c.get('name') != row['name']] + [row]
@@ -468,6 +513,8 @@ def run(cfg, read_session=None):
             ok = (rb / 'receipt.json').is_file()
             out.append(_check('runtime', 'ok' if ok else 'fail', f"{_runtimes().default_label()} at {rb}" if ok else 'machine.json names a missing runtime',
                               None if ok else 'frostline setup'))
+            if ok and (tree := runtime_tree_check(m)) is not None:
+                out.append(tree)
         except (OSError, ValueError, KeyError) as e:
             out.append(_check('runtime', 'fail', 'machine.json unreadable (%s)' % type(e).__name__, 'frostline setup --derive'))
     else:

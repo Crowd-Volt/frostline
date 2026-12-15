@@ -10,7 +10,7 @@ iPhoneSimulator platform (--xctest-platform; optional, needed only by `frostline
 machine's receipt (its tree path); every other tree reproduces the kit-pinned content receipt byte for byte. It also fetches
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
-import argparse, contextlib, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
+import argparse, contextlib, errno, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
 from pathlib import Path
 from types import ModuleType
 
@@ -382,13 +382,25 @@ def derive_runtime(layout: dict, dest: Path, layer_root: Path, force: bool = Fal
     made = {}
     with contextlib.suppress(OSError, ValueError):
         made = json.loads(links_rec.read_text())
+    tree, root = dest / 'simruntime', layout['trailer']['root']   # its mode, never setup's umask 022 (#2838; dogfood 12-14)
     if not force and (dest / 'receipt.json').is_file() and made.get('layer') == str(layer_root) and 'links' in made:
-        return made['links']
+        try:
+            fd = os.open(tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)   # a link put there is never followed
+        except OSError as e:   # a link or a file where the tree was goes, never followed; the tree is built again below
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                os.unlink(tree)
+        else:
+            try:
+                os.fchmod(fd, stat.S_IMODE(root['mode']))   # a root made before this fix
+            finally:
+                os.close(fd)
+            return made['links']
     dest.mkdir(exist_ok=True)
     with contextlib.suppress(OSError):
         links_rec.unlink()
     linked: dict = {}
-    build_tree('runtime', {'entries': layout['entries']}, dest / 'simruntime', layer_root, link_layer=True, linked=linked)
+    build_tree('runtime', {'entries': layout['entries'], 'root_mode': stat.S_IMODE(root['mode']), 'root_t_ns': root['mtime_ns']},
+               tree, layer_root, link_layer=True, linked=linked)
     links_rec.write_text(json.dumps({'kind': 'frostline-derive-layer-links', 'layer': str(layer_root), 'links': linked},
                                     indent=0, sort_keys=True) + '\n')
     return linked
