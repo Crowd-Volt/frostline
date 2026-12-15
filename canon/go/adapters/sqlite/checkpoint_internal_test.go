@@ -64,37 +64,46 @@ func TestCheckpointerPace(t *testing.T) {
 }
 
 // A close stops a checkpoint that honours its context at once, and does not wait past checkpointClose for one that does not
-// (an fsync on a stalled disk).
+// (an fsync on a stalled disk). Each case also runs with the test reading the first run's word late: on a loaded check box
+// the test goroutine can be descheduled past that run (#3102's post-merge hung 600 s on an unbuffered, dropped send).
 func TestCheckpointerCloseIsBounded(t *testing.T) {
 	for _, stuck := range []bool{false, true} {
-		c := testCheckpointer(t, &Options{CheckpointEvery: 5 * time.Millisecond})
-		entered, release := make(chan struct{}), make(chan struct{})
-		c.run = func(ctx context.Context) (int, int, error) {
+		for _, late := range []time.Duration{0, 50 * time.Millisecond} {
+			c := testCheckpointer(t, &Options{CheckpointEvery: 5 * time.Millisecond})
+			// entered keeps the first run's word until the test reads it; the run never waits on the test
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			c.run = func(ctx context.Context) (int, int, error) {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				if stuck {
+					<-release
+				} else {
+					<-ctx.Done()
+				}
+				return 0, 0, nil
+			}
+			c.start(t.Context())
+			time.Sleep(late)
 			select {
-			case entered <- struct{}{}:
-			default:
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("stuck=%v late=%v: the first checkpoint run never said it started", stuck, late)
 			}
+			start := time.Now()
+			if err := c.close(); err != nil {
+				t.Fatal(err)
+			}
+			took := time.Since(start)
+			close(release)
+			limit := 200 * time.Millisecond
 			if stuck {
-				<-release
-			} else {
-				<-ctx.Done()
+				limit = checkpointClose + 500*time.Millisecond
 			}
-			return 0, 0, nil
-		}
-		c.start(t.Context())
-		<-entered
-		start := time.Now()
-		if err := c.close(); err != nil {
-			t.Fatal(err)
-		}
-		took := time.Since(start)
-		close(release)
-		limit := 200 * time.Millisecond
-		if stuck {
-			limit = checkpointClose + 500*time.Millisecond
-		}
-		if took > limit {
-			t.Fatalf("stuck=%v: close took %v, over %v", stuck, took, limit)
+			if took > limit {
+				t.Fatalf("stuck=%v late=%v: close took %v, over %v", stuck, late, took, limit)
+			}
 		}
 	}
 }
