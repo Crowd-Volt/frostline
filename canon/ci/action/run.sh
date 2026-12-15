@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# The action's test half: the XCTest products, then the flows, then a short recording of one flow. Writes FL_OUT/summary.md
+# (the job summary and the pull request comment) and the step outputs result, recording and flow-recorded. Exits 0 even
+# when a test fails: the action's last step fails the job, after the results are uploaded and the comment is posted.
+set -uo pipefail
+
+fail() { echo "::error::$1" >&2; exit 1; }
+out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+# the release name: `frostline --version` prints JSON off a terminal (its first line, if it ever prints text)
+release() {
+  frostline --version 2>/dev/null | python3 -c 'import json, sys
+t = sys.stdin.read()
+try:
+    print(json.loads(t).get("release") or "?")
+except ValueError:
+    print((t.splitlines() or ["?"])[0])'
+}
+[[ ${FL_OUT:-} == /* && ${FL_REC_DIR:-} == /* ]] || fail "FL_OUT and FL_REC_DIR must be absolute paths."
+[[ -n ${FL_XCT_PRODUCTS:-}${FL_FLOWS:-} ]] || fail "Set flows, xctest-products or both."
+[[ -z ${FL_FLOWS:-} || -n ${FL_APP:-} ]] || fail "flows need app: the simulator build (.app) they drive."
+[[ ${FL_DEVICES:-1} =~ ^[1-8]$ ]] || fail "devices must be 1 to 8."
+[[ ${FL_RECORD_SECONDS:-0} =~ ^[0-9]+$ ]] || fail "record-seconds must be a whole number."
+mkdir -p "$FL_OUT"
+rows=() failed=0 notes=()
+
+# count testcases and failures in a JUnit file: "total failed"
+junit_counts() {
+  local total bad
+  total=$(grep -o '<testcase[ >]' "$1" 2>/dev/null | wc -l)
+  bad=$(grep -oE '<(failure|error)[ >]' "$1" 2>/dev/null | wc -l)
+  echo "$total $bad"
+}
+# the names of failed testcases, at most 10
+junit_failed() {
+  tr '\n' ' ' < "$1" | grep -oE '<testcase [^>]*>[^<]*<(failure|error)' | grep -oE ' name="[^"]*"' | head -10 |
+    sed -E 's/ name="(.*)"/\1/'
+}
+row() {   # name, rc, junit (may be absent), seconds
+  local status counts total=1 bad=0
+  if [[ -f $3 ]]; then read -r total bad <<< "$(junit_counts "$3")"; fi
+  if [[ $2 == 0 && $bad == 0 ]]; then status=passed; else status=failed; failed=1; ((bad == 0)) && bad=$total; fi
+  rows+=("| $1 | $status | $((total - bad)) / $total | $4 s |")
+  if [[ $status == failed && -f $3 ]]; then
+    while IFS= read -r name; do [[ -z $name ]] || notes+=("- $1: \`$name\` failed"); done < <(junit_failed "$3")
+  fi
+}
+
+if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
+  t=$SECONDS
+  frostline test xctest "$FL_XCT_PRODUCTS" --junit "$FL_OUT/xctest/junit.xml"
+  row XCTest $? "$FL_OUT/xctest/junit.xml" $((SECONDS - t))
+fi
+
+app_name=
+if [[ -n ${FL_FLOWS:-} ]]; then
+  [[ -d $FL_APP && $FL_APP == *.app ]] || fail "app must be a simulator .app folder."
+  # --no-warm: the first `up` below does the app's one-time work; a warm-up launch here only doubles it (probe 12-15: 153 s
+  # spent, then bounded out, on a 2 vCPU runner)
+  frostline app add "$FL_APP" --no-warm || fail "frostline app add refused $FL_APP."
+  app_name=$(basename "$FL_APP" .app)
+fi
+
+# A folder of flows is a suite: its flows run on FL_DEVICES devices and write junit.xml. One flow file runs on the
+# recorded device below, so a single flow is not run twice.
+record_flow=
+if [[ -n ${FL_FLOWS:-} && -d $FL_FLOWS ]]; then
+  t=$SECONDS
+  frostline test flow "$FL_FLOWS" --app "$app_name" --devices "${FL_DEVICES:-1}" --output "$FL_OUT/flows"
+  row Flows $? "$FL_OUT/flows/junit.xml" $((SECONDS - t))
+  record_flow=${FL_RECORD_FLOW:-}
+  if [[ -z $record_flow ]]; then
+    record_flow=$(find "$FL_FLOWS" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) ! -name 'config.y*ml' | sort | head -1)
+  fi
+elif [[ -n ${FL_FLOWS:-} ]]; then
+  [[ -f $FL_FLOWS ]] || fail "flows must be a flow file or a folder of flows."
+  record_flow=$FL_FLOWS
+fi
+
+# The recording: the app up on one device, a background take, one flow on that live device, the take ended.
+recording=
+if [[ -n $record_flow ]]; then
+  single=$([[ $record_flow == "${FL_FLOWS:-}" ]] && echo 1 || echo 0)
+  rec="$FL_OUT/recording"
+  t=$SECONDS
+  frostline up "$app_name" > /dev/null || fail "frostline up $app_name failed."
+  # record --video needs ffmpeg, which GitHub's runner images do not ship
+  if (( ${FL_RECORD_SECONDS:-0} > 0 )) && ! command -v ffmpeg > /dev/null; then
+    t2=$SECONDS
+    if sudo -n apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null 2>&1 ||
+      { sudo -n apt-get update -qq > /dev/null 2>&1 && sudo -n apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null 2>&1; }; then
+      echo "ffmpeg installed in $((SECONDS - t2)) s"
+    else
+      notes+=("- no recording: ffmpeg is missing and could not be installed")
+    fi
+  fi
+  if (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
+    frostline record "$rec" --background --video --seconds "$FL_RECORD_SECONDS" --fps 15 --quiet > /dev/null ||
+      notes+=("- the recording did not start")
+  fi
+  frostline test flow "$record_flow" --output "$FL_OUT/recorded-flow"
+  rc=$?
+  if (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
+    frostline record --stop "$rec" > /dev/null || true
+    # the video alone leaves the runner, under a name unique in the run (an unarchived artifact is named by its file)
+    if [[ -f $rec/video.mp4 ]]; then
+      mkdir -p "$FL_REC_DIR"
+      recording="$FL_REC_DIR/frostline-${FL_JOB:-job}-${GITHUB_RUN_ATTEMPT:-1}.mp4"
+      mv -- "$rec/video.mp4" "$recording"
+    fi
+    rm -rf -- "$rec"
+  fi
+  frostline down --all --wait > /dev/null || true
+  if (( single )); then
+    row "Flow \`$(basename "$record_flow")\`" $rc - $((SECONDS - t))
+  elif (( rc != 0 )); then
+    notes+=("- the recorded run of \`$(basename "$record_flow")\` failed")
+  fi
+  out flow-recorded "$(basename "$record_flow")"
+fi
+out recording "$recording"
+
+{
+  if (( failed )); then echo "### ❌ iOS tests failed"; else echo "### ✅ iOS tests passed"; fi
+  echo
+  echo "| Run | Result | Passed | Time |"
+  echo "| --- | --- | --- | --- |"
+  printf '%s\n' "${rows[@]}"
+  if (( ${#notes[@]} )); then echo; printf '%s\n' "${notes[@]}"; fi
+  echo
+  echo "Frostline $(release), on $(grep -m1 '^CPU part' /proc/cpuinfo | awk '{print "CPU part " $NF}'), $(nproc) vCPU."
+} > "$FL_OUT/summary.md"
+[[ -z ${GITHUB_STEP_SUMMARY:-} ]] || cat "$FL_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+out result "$([[ $failed == 0 ]] && echo passed || echo failed)"

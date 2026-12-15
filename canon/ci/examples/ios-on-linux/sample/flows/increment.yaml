@@ -1,0 +1,7 @@
+appId: dev.frostline.sample
+name: increment - one tap counts to one
+---
+- launchApp
+- assertVisible: "Count: 0"
+- tapOn: "Increment"
+- assertVisible: "Count: 1"
