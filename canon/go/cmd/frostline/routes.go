@@ -15,7 +15,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/cli/local"
-	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/cli/team"
 	"frostline/cli/waitfile"
 	"frostline/internal/kithome"
@@ -81,7 +81,7 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 	return 0, false
 }
 
-// namesDevice reports whether the person typed a --device (or --device=D), not the front taking it from the environment.
+// namesDevice reports whether the person typed a --device (or --device=D), not the front taking it from the env.
 func namesDevice(raw []string) bool {
 	for _, word := range raw {
 		if word == "--" {
@@ -102,7 +102,7 @@ func (app *frontend) tokenListOnly(tokens []string) bool {
 
 // routeTeam is cli/team.
 func (app *frontend) routeTeam(ctx context.Context, tokens []string, jsonMode bool) int {
-	env := team.Env{Out: app.stdout, Err: app.stderr, Asker: app.arbiter, Interfaces: serve.SystemInterfaces, Admin: &app.admin, Euid: app.euid(),
+	env := team.Env{Out: app.stdout, Err: app.stderr, Asker: app.arbiter, Interfaces: servebox.SystemInterfaces, Admin: &app.admin, Euid: app.euid(),
 		Origin: callOrigin(app.originLookup), Owner: &team.Owner{Socket: app.client.Socket, Home: app.getenv("HOME")},
 		Fail: func(kind render.ClientErrorKind, message, next string, code int) int {
 			return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, code)

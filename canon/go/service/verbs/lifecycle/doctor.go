@@ -49,6 +49,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addLoad(ctx, res)
 	h.addPool(res, c.Env)
 	h.addRelease(ctx, res)
+	h.addServe(res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
 
@@ -193,6 +194,25 @@ func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 	checks, _ := res["checks"].([]any)
 	res["checks"] = append(checks, row)
 	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+// addServe warns when this account's serve listens where more than the private network may reach it (Reads.ServeWarning): a
+// private address is a cloud VM's public address's 1:1 NAT target. Loopback and the tailnet add no row.
+func (h *Doctor) addServe(res map[string]any) {
+	if h.ServeWarning == nil {
+		return
+	}
+	warning := h.ServeWarning()
+	if warning == "" {
+		return
+	}
+	row := map[string]any{"name": "serve address", "status": "warn", "saw": warning,
+		"fix": "keep the serve's port closed in the cloud firewall (or security group), or serve on the tailnet or loopback"}
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, row)
+	if res["status"] == "ok" {
 		res["status"] = "warn"
 	}
 }

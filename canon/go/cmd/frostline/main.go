@@ -30,6 +30,7 @@ import (
 	"frostline/cli/remote"
 	"frostline/cli/rn"
 	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/cli/team"
 	"frostline/codemode/brokercmd"
 	"frostline/render"
@@ -59,9 +60,9 @@ type frontend struct {
 	client        local.Client
 	executable    string
 	updater       string
-	admin         serve.Admin // where the administrator's files are (tests name others)
-	arbiter       team.Asker  // the team arbiter (tests replace it)
-	rawArgv       []string    // the argv the call was asked with; a self-update re-runs it
+	admin         servebox.Admin // the admin's files (tests name others)
+	arbiter       team.Asker     // the team arbiter (tests set it)
+	rawArgv       []string       // the argv as asked; a self-update re-runs it
 	tty           wire.TTY
 }
 

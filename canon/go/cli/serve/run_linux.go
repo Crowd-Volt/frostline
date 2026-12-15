@@ -74,11 +74,15 @@ func Run(ctx context.Context, opts *Options) error {
 	// Serve execs nothing: a laptop's `frostline mcp` runs in this member's MCP broker (frostline-mcp-broker.service).
 	mcp := &MCPPipe{Log: opts.Log, Audit: audit, Socket: MCPSocket(runtime)}
 	defer mcp.Wait()
-	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"_forward-agent": forward, "mcp": mcp},
+	server, err := https.NewServer(frontConfig(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"_forward-agent": forward, "mcp": mcp},
 		Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
-		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Pin: identity.Pin, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
+		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Pin: identity.Pin, Log: opts.Log, Audit: audit,
+		Journal: journal, Limits: opts.Limits}))
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
+	}
+	if warning := opts.Listen.Warning(); warning != "" { // before the listen: the terminal in the foreground, the journal under the unit
+		opts.Log.Warn(warning)
 	}
 	var lc net.ListenConfig
 	listener, err := lc.Listen(ctx, "tcp", opts.Listen.Addr.String())
@@ -91,6 +95,12 @@ func Run(ctx context.Context, opts *Options) error {
 	}
 	opts.Log.Info("frostline serve is listening", "addr", listener.Addr().String(), "spki", identity.Pin.String(), "builds", len(builds))
 	return serveUntil(ctx, httpServer, server.Listener(listener), opts.Log, audit)
+}
+
+// frontConfig completes the configuration Run serves with: what the front asks the kernel about a peer (loopbackOwn).
+func frontConfig(c *https.Config) *https.Config {
+	c.LoopbackOwn = loopbackOwn
+	return c
 }
 
 // stopGrace is how long a stopping serve lets running requests finish before it closes their connections.

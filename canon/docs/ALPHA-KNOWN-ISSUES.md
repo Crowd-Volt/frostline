@@ -89,7 +89,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some commands are box-only for now** (`run`, `gc`, `artifacts`, `setup`, `serve`, `team`, `token`,
   `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
   form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
-- An invite works once and for 24 hours. The login it makes lasts 90 days.
+- An invite works once and for 24 hours. The login it makes lasts 30 days.
 - **The install line is new in this release:** `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`.
   A line from an older box (`printf ... | curl -K - | sh -s -- 'flinv3:...'`) does not work on an upgraded box; it would
   have expired within 24 hours anyway. Ask your admin for a new one. Do not remove the pin; without it anyone on the

@@ -10,7 +10,7 @@ import (
 )
 
 // Finding B1: root ruled that a forced-command key, an MCP child and Code Mode may not mint serve tokens. `_enroll mint`
-// is a token one step removed: the member's own serve turns the code into a 90-day drive+install+forward token for anyone
+// is a token one step removed: the member's own serve turns the code into a 30-day drive+install+forward token for anyone
 // on the tailnet. The core gates `forward` by origin (server.go); it must gate `_enroll mint` the same way. The serve's own
 // redeem (origin serve) must still work.
 func TestRVBRestrictedOriginCannotMintAnInvite(t *testing.T) {

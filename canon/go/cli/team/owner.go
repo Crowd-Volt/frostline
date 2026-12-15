@@ -19,6 +19,7 @@ import (
 	"frostline/cli/arbiter"
 	"frostline/cli/remote"
 	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/internal/sampler"
 	"frostline/render"
 )
@@ -100,7 +101,7 @@ func parseOwner(args []string) (ownerCall, string) {
 
 // runOwner is `frostline serve invite`: the owner of a one-person box makes an invite for their own laptop, the same invite a
 // team member gets (the core's one-time code, the serve's key pin), so the laptop logs in with the same `frostline login`.
-// It switches the account's serve and brokers on first. Only a direct shell of the account may: an invite becomes a 90-day
+// It switches the account's serve and brokers on first. Only a direct shell of the account may: an invite becomes a 30-day
 // token that drives devices and opens forwards. Everything that can refuse is asked before a code is minted. "Direct shell"
 // is the declared origin, as for every such change: it keeps agents, extensions and gated callers out, and is no boundary
 // against a program of the same account that clears its environment (the account is that boundary).
@@ -120,7 +121,7 @@ func runOwner(ctx context.Context, env *Env, args []string, jsonMode bool) int {
 	if err != nil {
 		return fail(render.ClientPermission, "cannot name this account: "+err.Error(), OwnerUsage, 1)
 	}
-	switch _, err = serve.ReadTeam(env.Admin.TeamPath(), env.Admin.Owner); {
+	switch _, err = servebox.ReadTeam(env.Admin.TeamPath(), env.Admin.Owner); {
 	case err == nil:
 		return fail(render.ClientPermission, "this is a team box: an administrator makes the invites", "sudo frostline team invite "+account+"   (an admin, on the box)", 2)
 	case !errors.Is(err, fs.ErrNotExist):
@@ -152,7 +153,7 @@ func inviteOwn(ctx context.Context, env *Env, owner *Owner, account, host string
 	if err != nil {
 		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
 	}
-	listen, err := serve.ResolveListen(serve.ListenInput{Interfaces: env.Interfaces, Spec: spec})
+	listen, err := servebox.ResolveListen(servebox.ListenInput{Interfaces: env.Interfaces, Spec: spec})
 	if err != nil {
 		return fail(render.ClientPermission, "find the address this box's serve listens on: "+err.Error(), "frostline doctor", 1)
 	}

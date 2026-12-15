@@ -74,6 +74,11 @@ type Config struct {
 	Enroller Enroller      // optional: serves POST /v2/enroll; without one the route does not exist
 	// ClientKit is optional: serves /i/{code} (with an Enroller) and /v1/client/*; without one those routes do not exist.
 	ClientKit ClientKit
+	// LoopbackOwn is optional: whether the peer of a loopback connection runs as the account this server runs as (serve asks
+	// the kernel). Such a peer's refused invite codes are counted apart from other local accounts', so those accounts cannot
+	// keep this account's own laptop, which comes in through an ssh tunnel, from redeeming its invite. Without it every
+	// loopback peer is one source per address family.
+	LoopbackOwn func(net.Conn) bool
 	// Pin is the key of the identity the server is served with (HTTPServer's): /i/{code} writes it into the installer, so
 	// every later request of the install is pinned to the key the install line pinned. Required with a ClientKit.
 	Pin      Pin

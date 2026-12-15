@@ -3,9 +3,11 @@ package https
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -118,11 +120,11 @@ func TestEnrollTableFullOfRemoteSourcesStillAdmitsLoopback(t *testing.T) {
 	now := time.Now()
 	h.srv.now = func() time.Time { return now }
 	for i := range enrollTracked {
-		if !h.srv.enrollReserve(netip.AddrFrom4([4]byte{100, 64, byte(i >> 8), byte(i)}), now) {
+		if !h.srv.enrollReserve(enrollKey{addr: netip.AddrFrom4([4]byte{100, 64, byte(i >> 8), byte(i)})}, now) {
 			t.Fatalf("remote source %d was refused before the table was full", i)
 		}
 	}
-	if h.srv.enrollReserve(netip.MustParseAddr("100.65.0.1"), now) {
+	if h.srv.enrollReserve(enrollKey{addr: netip.MustParseAddr("100.65.0.1")}, now) {
 		t.Fatal("a full table took another remote source")
 	}
 	if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusOK || e.calls != 1 {
@@ -135,5 +137,38 @@ func TestEnrollLoopbackIsOneSourcePerFamily(t *testing.T) {
 	if enrollSource("127.0.0.7:1") != enrollSource("127.0.0.1:2") || enrollSource("[::1]:1") != netip.IPv6Loopback() ||
 		enrollSource("10.0.0.1:1") != sourceKey("10.0.0.1:1") {
 		t.Fatal("loopback is not one source per family")
+	}
+}
+
+// Another local account's refused codes count against the shared loopback source, never against the loopback source of the
+// account serve runs as: that account's own laptop, through an ssh tunnel, still redeems its invite after them. Each of the
+// two sources still has its own budget, so guessing stays bounded on both.
+func TestEnrollOtherLocalAccountCannotLockOutThisAccountsLoopback(t *testing.T) {
+	e := &fakeEnroller{}
+	h := newHarness(t, &harnessOpts{enroller: e})
+	now := time.Now()
+	h.srv.now = func() time.Time { return now }
+	var own atomic.Bool
+	h.srv.cfg.LoopbackOwn = func(net.Conn) bool { return own.Load() }
+	for i := range enrollIPFailures {
+		if code, _ := postEnroll(t, h, `{"code":"NNNNNNNN"}`); code != http.StatusUnauthorized {
+			t.Fatalf("another account's refusal %d: %d", i, code)
+		}
+	}
+	if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("the other account's source after its budget: %d, want 429", code)
+	}
+	own.Store(true)
+	if code, body := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusOK || !strings.Contains(body, `"token":"flt_x"`) {
+		t.Fatalf("this account's laptop after another account's refusals: %d %s", code, body)
+	}
+	for i := range enrollIPFailures {
+		if code, _ := postEnroll(t, h, `{"code":"NNNNNNNN"}`); code != http.StatusUnauthorized {
+			t.Fatalf("this account's refusal %d: %d", i, code)
+		}
+	}
+	asked := e.calls
+	if code, _ := postEnroll(t, h, `{"code":"K7Q29XPM"}`); code != http.StatusTooManyRequests || e.calls != asked {
+		t.Fatalf("this account's own source after its budget: %d, enroller asked %d times", code, e.calls-asked)
 	}
 }

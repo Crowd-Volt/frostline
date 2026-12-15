@@ -354,3 +354,46 @@ func TestDoctorShowsThePoolAndTheReleaseTogether(t *testing.T) {
 		})
 	}
 }
+
+// doctor warns when this account's serve listens on an address a cloud VM's public address can be NATed to, and adds no row for
+// loopback or the tailnet.
+func TestDoctorWarnsAboutTheServesListenAddress(t *testing.T) {
+	t.Parallel()
+	const warning = "serve listens on the private address 10.1.2.3: on a cloud VM a private address can be reachable"
+	for _, said := range []string{warning, ""} {
+		rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+		reads := readsWith(rec)
+		reads.ServeWarning = func() string { return said }
+		h := &Doctor{Reads: reads}
+		var out statusOut
+		if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+			t.Fatal(err)
+		}
+		obj := jsonOut(t, &out)
+		row := doctorRow(obj, "serve address")
+		switch {
+		case said == "" && (row != nil || obj["status"] != "ok"):
+			t.Fatalf("loopback: row %v status %v", row, obj["status"])
+		case said != "" && (row == nil || row["status"] != "warn" || row["saw"] != warning || obj["status"] != "warn"):
+			t.Fatalf("a private address: row %v status %v", row, obj["status"])
+		}
+		out.Reset()
+		if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputHuman)); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), warning) != (said != "") {
+			t.Fatalf("human doctor, warning %q: %q", said, out.String())
+		}
+	}
+}
+
+// doctorRow is the check named name in a doctor answer, or nil.
+func doctorRow(obj map[string]any, name string) map[string]any {
+	checks, _ := obj["checks"].([]any)
+	for _, c := range checks {
+		if row, ok := c.(map[string]any); ok && row["name"] == name {
+			return row
+		}
+	}
+	return nil
+}

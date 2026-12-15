@@ -30,23 +30,28 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
 		sample = l.LoadSample
 	}
+	var serveWarning func() string
+	if s, ok := host.(interface{ ServeWarning() string }); ok { // a host that reads where this account's serve listens
+		serveWarning = s.ServeWarning
+	}
 	return &Reads{
-		Price:       price,
-		Load:        sample,
-		atStart:     atStart,
-		AppSeen:     seen,
-		Sessions:    host.Sessions,
-		Profiles:    host.Profiles,
-		Types:       host.DeviceTypes,
-		Apps:        host.Apps,
-		AppsDir:     host.AppsDir(),
-		Procs:       host.DeviceProcs,
-		HostCPUs:    host.HostCPUs,
-		Forwards:    host.Forwards,
-		BgFrozen:    host.BgFrozen,
-		LaunchAlias: host.LaunchAlias,
-		Usage:       host.DeviceUsage,
-		Box:         host.BoxFacts,
+		Price:        price,
+		Load:         sample,
+		ServeWarning: serveWarning,
+		atStart:      atStart,
+		AppSeen:      seen,
+		Sessions:     host.Sessions,
+		Profiles:     host.Profiles,
+		Types:        host.DeviceTypes,
+		Apps:         host.Apps,
+		AppsDir:      host.AppsDir(),
+		Procs:        host.DeviceProcs,
+		HostCPUs:     host.HostCPUs,
+		Forwards:     host.Forwards,
+		BgFrozen:     host.BgFrozen,
+		LaunchAlias:  host.LaunchAlias,
+		Usage:        host.DeviceUsage,
+		Box:          host.BoxFacts,
 		Judge: func() service.Judge {
 			return service.Judge{BootID: service.HostBootID(), Now: time.Now()}
 		},

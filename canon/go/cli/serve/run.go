@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/cli/servebox"
 )
 
 // Dirs are the two private directories of a member's serve: its secrets and its records. The token store and the TLS key
@@ -70,7 +71,7 @@ type Options struct {
 	CoreSocket string
 	Kit        string // the kit that pins the client builds
 	Runtime    string // the account's runtime directory, where its brokers' sockets are (RuntimeDir when empty)
-	Listen     Listen
+	Listen     servebox.Listen
 	Limits     https.Limits
 }
 

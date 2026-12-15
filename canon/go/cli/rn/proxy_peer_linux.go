@@ -15,8 +15,8 @@ import (
 const netlinkSockDiag = 4
 
 // PeerSocket asks the kernel (sock_diag, by the exact 4-tuple; no privilege needed) for the socket at the other end of a
-// loopback TCP connection: false when the kernel does not answer. lport 0 is the connection's own local port (a
-// redirected low port passes the port the peer asked for).
+// loopback TCP connection, over IPv4 or IPv6: false when the kernel does not answer. lport 0 is the connection's own local port
+// (a redirected low port passes the port the peer asked for).
 func PeerSocket(conn net.Conn, lport int) (PeerSock, bool) {
 	local, lok := conn.LocalAddr().(*net.TCPAddr)
 	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
@@ -26,7 +26,10 @@ func PeerSocket(conn net.Conn, lport int) (PeerSock, bool) {
 	if lport == 0 {
 		lport = local.Port
 	}
-	lhost, rhost := local.IP.To4(), remote.IP.To4()
+	family, lhost, rhost := byte(syscall.AF_INET), local.IP.To4(), remote.IP.To4()
+	if lhost == nil || rhost == nil { // an IPv6 connection: inet_diag_sockid carries both addresses whole
+		family, lhost, rhost = syscall.AF_INET6, local.IP.To16(), remote.IP.To16()
+	}
 	if lhost == nil || rhost == nil || lport < 0 || lport > 0xffff || remote.Port < 0 || remote.Port > 0xffff {
 		return PeerSock{}, false
 	}
@@ -41,11 +44,11 @@ func PeerSocket(conn net.Conn, lport int) (PeerSock, bool) {
 		return PeerSock{}, false
 	}
 	ne := binary.NativeEndian
-	req := []byte{syscall.AF_INET, syscall.IPPROTO_TCP, 0, 0}
+	req := []byte{family, syscall.IPPROTO_TCP, 0, 0}
 	req = ne.AppendUint32(req, 0xffffffff)
 	sockid := binary.BigEndian.AppendUint16(nil, uint16(remote.Port)) // #nosec G115 -- checked above
 	sockid = binary.BigEndian.AppendUint16(sockid, uint16(lport))     // #nosec G115 -- checked above
-	sockid = append(append(append(append(sockid, rhost...), make([]byte, 12)...), lhost...), make([]byte, 12)...)
+	sockid = append(append(append(append(sockid, rhost...), make([]byte, 16-len(rhost))...), lhost...), make([]byte, 16-len(lhost))...)
 	sockid = ne.AppendUint32(ne.AppendUint32(ne.AppendUint32(sockid, 0), 0xffffffff), 0xffffffff)
 	msg := ne.AppendUint32(nil, uint32(16+len(req)+len(sockid))) // #nosec G115 -- a fixed size
 	msg = ne.AppendUint16(ne.AppendUint16(msg, sockDiagByFamily), 1)

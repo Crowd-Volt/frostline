@@ -40,7 +40,7 @@ a `401` means the code is used or expired, and a `pinned public key` error that 
 **2. Install.** Paste that line on your laptop, as yourself (not root). Copy it whole; never drop the
 `--pinnedpubkey` part. It
 installs `~/.local/bin/frostline`, checks the download against the box's key and logs you in, so there is no separate
-login step. The login lasts 90 days; then ask for a new invite.
+login step. The login lasts 30 days; then ask for a new invite.
 
 **3. Give your agents the tools.**
 

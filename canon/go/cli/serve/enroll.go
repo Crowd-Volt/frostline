@@ -15,9 +15,10 @@ import (
 	"frostline/cli/local"
 )
 
-// EnrollTTL is how long the token a redeemed invite issues lives. A laptop that outlives it asks its admin for a new
-// invite (`frostline team invite NAME`, or `frostline invite --self` from a working context).
-const EnrollTTL = 90 * 24 * time.Hour
+// EnrollTTL is how long the token a redeemed invite issues lives: 30 days, since that token is unpinned (drive, install,
+// forward). A laptop that outlives it asks its admin for a new invite (`frostline team invite NAME`, or `frostline invite
+// --self` from a working context).
+const EnrollTTL = 30 * 24 * time.Hour
 
 // Enroller redeems an invite as the member serve runs as: the core's _enroll redeem identifies the caller by the socket's
 // peer credentials, so a code minted for another account is refused there, and then issues a token in the member's store

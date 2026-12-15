@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"frostline/api/https"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
+	"frostline/cli/servebox"
 )
 
 // kitWithPin writes a kit that pins one client build and returns its path and the digest.
@@ -204,7 +206,7 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 		_ = conn.Send(wire.Exit{Code: 0})
 	})
 	ready := make(chan struct{})
-	opts := Options{Log: logOnFailure(t), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+	opts := Options{Log: logOnFailure(t), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: servebox.Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
 		Ready: func(addr net.Addr, pin https.Pin) { r.addr, r.pin = addr, pin; close(ready) }}
 	for _, c := range change {
 		c(&opts)
@@ -305,7 +307,7 @@ func TestRunRefusesNonPrivateStores(t *testing.T) {
 			}
 			kit, _ := kitWithPin(t)
 			err := Run(context.Background(), &Options{Log: Discard(), Tokens: sqliteBackend, Dirs: dirs, CoreSocket: "/nonexistent", Kit: kit,
-				Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")}})
+				Listen: servebox.Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")}})
 			if err == nil || !strings.Contains(err.Error(), path) {
 				t.Fatalf("serve started on a %s that is not private: %v", name, err)
 			}
@@ -346,9 +348,29 @@ func TestRunSecondServeOnTheSamePortFails(t *testing.T) {
 	port := r.addr.(*net.TCPAddr).AddrPort() //nolint:forcetypeassert // a TCP listener
 	kit, _ := kitWithPin(t)
 	other := DefaultDirs(t.TempDir())
-	err := Run(context.Background(), &Options{Log: Discard(), Tokens: sqliteBackend, Dirs: other, CoreSocket: "/nonexistent", Kit: kit, Listen: Listen{Addr: port}})
+	err := Run(context.Background(), &Options{Log: Discard(), Tokens: sqliteBackend, Dirs: other, CoreSocket: "/nonexistent", Kit: kit, Listen: servebox.Listen{Addr: port}})
 	if err == nil || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("a second serve on %s: %v", port, err)
+	}
+}
+
+// Run warns before it listens on an address that can be reachable from past the private network (a cloud VM's NIC address is
+// the target of the public address's 1:1 NAT), and says nothing for loopback. The serve command's log is its stderr: the
+// terminal in the foreground, the journal under the unit.
+func TestRunWarnsAboutAPrivateListenAddress(t *testing.T) {
+	kit, _ := kitWithPin(t)
+	for addr, want := range map[string]string{"10.255.255.254:7400": "level=WARN msg=\"serve listens on the private address 10.255.255.254", "127.0.0.1:0": ""} {
+		var log bytes.Buffer
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := Run(ctx, &Options{Log: slog.New(slog.NewTextHandler(&log, nil)), Tokens: sqliteBackend, Dirs: DefaultDirs(t.TempDir()), CoreSocket: "/nonexistent",
+			Kit: kit, Listen: servebox.Listen{Addr: netip.MustParseAddrPort(addr)}, Ready: func(net.Addr, https.Pin) { cancel() }})
+		cancel()
+		if want != "" && err == nil {
+			t.Logf("%s: this box has the address; serve ran", addr)
+		}
+		if got := log.String(); (want == "") == strings.Contains(got, "WARN") || !strings.Contains(got, want) {
+			t.Errorf("%s: log %q, want %q", addr, got, want)
+		}
 	}
 }
 

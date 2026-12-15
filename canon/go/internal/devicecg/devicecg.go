@@ -20,10 +20,19 @@ func InText(text string) bool {
 			}
 			path = parts[2]
 		}
-		for _, part := range strings.Split(path, "/") {
-			if strings.HasPrefix(part, Prefix) {
-				return true
-			}
+		if InPath(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// InPath reports whether a cgroup path (as /proc/PID/cgroup or a folder under /sys/fs/cgroup names it) lies under a device launch
+// unit: any of its components starts with Prefix.
+func InPath(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if strings.HasPrefix(part, Prefix) {
+			return true
 		}
 	}
 	return false

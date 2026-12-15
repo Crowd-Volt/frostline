@@ -1,4 +1,7 @@
-package serve
+// Package servebox is where a box's serves listen and who may run one: the administrator's team record (team.json), each
+// member's port, the serve-listen address, and how exposed a listen address is. It reads only small administrator files and
+// the box's interfaces, so the core (doctor) and the front share it without the serve itself.
+package servebox
 
 import (
 	"encoding/json"
@@ -254,6 +257,21 @@ func (a *Admin) ForAccount(uid int, spec string) (port int, listen string, err e
 		}
 	}
 	return port, spec, nil
+}
+
+// ServeWarning is what the serve of the account with uid would warn about its listen address as its unit starts it (no --listen:
+// on a team box the admin's serve-listen address on the member's port, else the tailnet address or loopback), for doctor. It is
+// "" when there is nothing to say, and when the account has no serve here or its address is refused (serve says why at start).
+func (a *Admin) ServeWarning(uid int, interfaces func() (map[string][]netip.Addr, error)) string {
+	port, spec, err := a.ForAccount(uid, "")
+	if err != nil {
+		return ""
+	}
+	listen, err := ResolveListen(ListenInput{Interfaces: interfaces, Spec: spec, Port: port})
+	if err != nil {
+		return ""
+	}
+	return listen.Warning()
 }
 
 func (a *Admin) accountName(uid int) (string, error) {

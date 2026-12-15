@@ -36,7 +36,8 @@ func (r *running) tokenNames(t *testing.T) []string {
 }
 
 // An invite logs a laptop in end to end: serve checks the code and then redeems it at the core AS the member (origin serve,
-// verb _enroll), issues a drive+install+forward token that is neither admin nor pinned, and the saved context's first authenticated call works.
+// verb _enroll), issues a drive+install+forward token that is neither admin nor pinned and lives 30 days, and the saved context's
+// first authenticated call works.
 func TestInviteLoginIssuesToken(t *testing.T) {
 	r := startRun(t)
 	store, err := remote.OpenStore(t.TempDir(), true)
@@ -61,6 +62,9 @@ func TestInviteLoginIssuesToken(t *testing.T) {
 	tk := list[0]
 	if want := []https.Scope{ScopeDrive, ScopeForward, ScopeInstall}; !slices.Equal(tk.Scopes, want) || len(tk.Devices) != 0 {
 		t.Fatalf("scopes %v devices %v", tk.Scopes, tk.Devices)
+	}
+	if left := time.Until(time.Unix(tk.Expires, 0)); left > 30*24*time.Hour || left < 30*24*time.Hour-time.Hour {
+		t.Fatalf("the token lives %v, want 30 days", left)
 	}
 	if got, gerr := store.Get("box"); gerr != nil || got == nil {
 		t.Fatalf("the context was not saved: %v", gerr)

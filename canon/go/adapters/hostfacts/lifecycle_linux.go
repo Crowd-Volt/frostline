@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"frostline/cli/servebox"
 	"frostline/domain/lifecycle"
 	"frostline/domain/load"
 	"frostline/domain/status"
@@ -42,6 +43,11 @@ func NewLifecycle(book LifecycleBook, home, state string) *Lifecycle {
 }
 
 func (l *Lifecycle) agent() string { return statelayout.AgentRoot(l.State) }
+
+// ServeWarning is what this account's serve warns about the address it listens on (servebox.Admin.ServeWarning), for doctor.
+func (l *Lifecycle) ServeWarning() string {
+	return (&servebox.Admin{}).ServeWarning(os.Getuid(), servebox.SystemInterfaces)
+}
 
 // Sessions implements ports.LifecycleHost.
 func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, error) {

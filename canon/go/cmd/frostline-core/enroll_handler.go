@@ -86,7 +86,7 @@ func enrollManifest(sign manifestSigner) service.Reply {
 func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, caller *service.Caller, action, value string) service.Reply {
 	switch action {
 	case "mint", "revoke":
-		// A code is a 90-day token on the member's serve: only a direct shell mints or withdraws one, never a forced-command
+		// A code is a 30-day token on the member's serve: only a direct shell mints or withdraws one, never a forced-command
 		// key, an MCP or Code Mode child, a gated origin or serve (REVIEW-1684b B1).
 		if caller.Origin.Restricted() {
 			return enrollRefusal(wire.CodeDenied, errors.New("invites require a direct shell as your Unix account"))

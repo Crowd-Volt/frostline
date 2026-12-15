@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/remote"
 	"frostline/cli/serve"
+	"frostline/cli/servebox"
 )
 
 const ownerMint = `{"name":"dev","code":"BBBB9XPM","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":9,"expires":1900000000}`
@@ -45,7 +46,7 @@ func ownerEnv(t *testing.T, box *ownerBox) (*Env, func() string, func() string) 
 	env, _, out, errs := newEnv(t, 1000)
 	env.Origin = wire.OriginCLI
 	dir := t.TempDir()
-	env.Admin = &serve.Admin{TeamFile: filepath.Join(dir, "team.json"), ListenFile: filepath.Join(dir, "serve-listen"),
+	env.Admin = &servebox.Admin{TeamFile: filepath.Join(dir, "team.json"), ListenFile: filepath.Join(dir, "serve-listen"),
 		Account: func(int) (string, error) { return "dev", nil }}
 	env.Interfaces = func() (map[string][]netip.Addr, error) {
 		return map[string][]netip.Addr{"tailscale0": {netip.MustParseAddr("100.100.1.2")}}, nil
@@ -86,7 +87,7 @@ func TestOwnerInviteIsTheTeamInviteForTheOwnAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv, err := remote.ParseInvite(got.Invite) // the very parser `frostline login` uses
-	if err != nil || inv.Host != "100.100.1.2" || inv.Port != serve.DefaultPort || inv.Code != "BBBB9XPM" || inv.Pin != (https.Pin{1, 2, 3}) || inv.Core != coreFP || inv.Seq != 9 {
+	if err != nil || inv.Host != "100.100.1.2" || inv.Port != servebox.DefaultPort || inv.Code != "BBBB9XPM" || inv.Pin != (https.Pin{1, 2, 3}) || inv.Core != coreFP || inv.Seq != 9 {
 		t.Fatalf("invite %+v %v", inv, err)
 	}
 	if got.Name != "dev" || got.ID != "0123456789ab" || got.Code != "BBBB-9XPM" ||

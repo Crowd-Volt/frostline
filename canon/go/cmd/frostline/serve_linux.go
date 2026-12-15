@@ -8,13 +8,13 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"frostline/adapters/sqlite"
 	"frostline/api/https"
 	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/render"
 )
 
@@ -42,27 +42,15 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 	if tokens[0] == "token" {
 		return serve.TokenCommand(ctx, rest, dirs, time.Now, sqlite.OpenServeTokens, app.stdout, app.stderr)
 	}
-	var in serve.ListenInput
-	for i := 0; i < len(rest); i++ {
-		arg := rest[i]
-		switch {
-		case arg == "--i-understand-public":
-			in.Public = true
-		case arg == "--listen" && i+1 < len(rest):
-			i++
-			in.Spec = rest[i]
-		case strings.HasPrefix(arg, "--listen="):
-			in.Spec = strings.TrimPrefix(arg, "--listen=")
-		default:
-			return app.serveError(jsonMode, render.ClientUsage, "unknown option "+arg, "frostline serve [--listen IP:PORT] [--i-understand-public]", 2)
-		}
+	in, err := servebox.ParseArgs(rest)
+	if err != nil {
+		return app.serveError(jsonMode, render.ClientUsage, err.Error(), servebox.Usage, 2)
 	}
-	in.Interfaces = serve.SystemInterfaces
 	// A box with a team.json is a team box: this account must be on it and serves the port it lists; none is a personal box.
 	if in.Port, in.Spec, err = app.admin.ForAccount(app.euid(), in.Spec); err != nil {
 		return app.serveError(jsonMode, render.ClientPermission, err.Error(), "ask an administrator to run: sudo frostline team add YOURNAME", 2)
 	}
-	listen, err := serve.ResolveListen(in)
+	listen, err := servebox.ResolveListen(in)
 	if err != nil {
 		return app.serveError(jsonMode, render.ClientUsage, err.Error(), "frostline serve --listen 127.0.0.1:7400", 2)
 	}

@@ -1,4 +1,4 @@
-package serve
+package servebox
 
 import (
 	"errors"
@@ -175,5 +175,38 @@ func TestReadListenHoldsTheFileToTheAdmin(t *testing.T) {
 	}
 	if _, err := ReadListen(link, me); !errors.Is(err, ErrListenFile) {
 		t.Fatalf("a symlink: %v", err)
+	}
+}
+
+// doctor's answer for an account's serve: on a team box the admin's serve-listen address on the member's own port; a personal
+// box (the tailnet or loopback), an account the box does not list and a refused address say nothing.
+func TestServeWarningIsForTheAddressTheUnitListensOn(t *testing.T) {
+	me := uint32(os.Getuid()) //nolint:gosec // a uid
+	team := portsFile(t, teamJSON(alice+","+bob), 0o644)
+	listenFile := func(addr string) string {
+		p := filepath.Join(t.TempDir(), "serve-listen")
+		if err := os.WriteFile(p, []byte(addr), 0o644); err != nil { //nolint:gosec // an admin file is world-readable
+			t.Fatal(err)
+		}
+		return p
+	}
+	names := func(uid int) (string, error) { return map[int]string{1001: "alice", 1002: "bob"}[uid], nil }
+	none := ifaces(nil)
+	for name, c := range map[string]struct {
+		want  string
+		admin Admin
+		uid   int
+	}{
+		"a team box's private address":     {"keep port 7402 closed", Admin{Account: names, TeamFile: team, ListenFile: listenFile("10.1.2.3"), Owner: me}, 1002},
+		"a team box on loopback":           {"", Admin{Account: names, TeamFile: team, ListenFile: listenFile("127.0.0.1"), Owner: me}, 1002},
+		"a team box with no serve-listen":  {"", Admin{Account: names, TeamFile: team, ListenFile: filepath.Join(t.TempDir(), "absent"), Owner: me}, 1001},
+		"an account the box does not list": {"", Admin{Account: func(int) (string, error) { return "carol", nil }, TeamFile: team, ListenFile: listenFile("10.1.2.3"), Owner: me}, 1003},
+		"a refused public address":         {"", Admin{Account: names, TeamFile: team, ListenFile: listenFile("203.0.113.9"), Owner: me}, 1001},
+		"a personal box":                   {"", Admin{Account: names, TeamFile: filepath.Join(t.TempDir(), "absent"), ListenFile: listenFile("10.1.2.3"), Owner: me}, 1001},
+	} {
+		got := c.admin.ServeWarning(c.uid, none)
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }

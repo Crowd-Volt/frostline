@@ -72,7 +72,7 @@ func TestRVBOneSourceCannotCloseEnrollmentForTheBox(t *testing.T) {
 	if n := e.count(); n > enrollIPFailures {
 		t.Errorf("one source reached the Enroller %d times in one window (limit %d)", n, enrollIPFailures)
 	}
-	if h.srv.enrollBlocked(netip.MustParseAddr("100.64.0.9"), h.srv.now()) {
+	if h.srv.enrollBlocked(enrollKey{addr: netip.MustParseAddr("100.64.0.9")}, h.srv.now()) {
 		t.Errorf("one source closed /v2/enroll for every other address")
 	}
 }

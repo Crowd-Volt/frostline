@@ -62,6 +62,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// Pool is the warm pool's decision for a caller's environment (hostfacts Stopper.PoolDecision, what that caller's next down
 	// would use), as doctor shows it; nil: no row.
 	Pool func(env map[string]string) lifecycle.PoolDecision
+	// ServeWarning is what this account's serve warns about the address it listens on (a private address can be a cloud VM's
+	// public address's 1:1 NAT target), as doctor shows it; "" or nil: no row.
+	ServeWarning func() string
 	// Load samples the box and the given launch units for doctor's load readout (ports.LoadSampler); nil: no readout.
 	Load func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	// Price is the cost model's prediction for one active device of an app (ports.AppPricer); nil: the prior.

@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -62,6 +64,67 @@ func CgroupID(path string) (uint64, bool) {
 		return 0, false
 	}
 	return st.Ino, true
+}
+
+// cgroupRoot is where the cgroup v2 tree is mounted.
+const cgroupRoot = "/sys/fs/cgroup"
+
+// cgroupPaths remembers the path of each cgroup id CgroupPath found: the kernel never gives a removed cgroup's id to another,
+// so a found path stays true. It is bounded by cgroupPathsCap and starts over when full.
+var cgroupPaths = struct {
+	byID map[uint64]string
+	sync.Mutex
+}{byID: map[uint64]string{}}
+
+const cgroupPathsCap = 1024
+
+// CgroupPath is the path, under the cgroup v2 root ("/" for the root itself), of the cgroup folder whose id (its inode) is id,
+// as a socket's INET_DIAG_CGROUP_ID names it: false when no folder has it (removed, or no cgroup v2 tree). It walks the tree
+// once for each id it has not seen, reading folder names and inodes only.
+func CgroupPath(id uint64) (string, bool) {
+	cgroupPaths.Lock()
+	hit, ok := cgroupPaths.byID[id]
+	cgroupPaths.Unlock()
+	if ok {
+		return hit, true
+	}
+	found := ""
+	if root, ok := CgroupID(cgroupRoot); ok && root == id {
+		found = "/"
+	}
+	for stack := []string{cgroupRoot}; found == "" && len(stack) > 0; {
+		dir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			sub := dir + "/" + e.Name()
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Ino == id {
+				found = strings.TrimPrefix(sub, cgroupRoot)
+				break
+			}
+			stack = append(stack, sub)
+		}
+	}
+	if found == "" {
+		return "", false
+	}
+	cgroupPaths.Lock()
+	if len(cgroupPaths.byID) >= cgroupPathsCap {
+		clear(cgroupPaths.byID)
+	}
+	cgroupPaths.byID[id] = found
+	cgroupPaths.Unlock()
+	return found, true
 }
 
 // UnitCgroup is the cgroup folder of a device's app unit under this user's systemd manager (uid < 0: this account).

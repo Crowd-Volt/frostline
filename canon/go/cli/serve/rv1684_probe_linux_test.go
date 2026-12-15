@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/cli/servebox"
 )
 
 // Finding 1: nothing bounds the connections a stranger holds open. Every TLS connection a tailnet peer opens (no token
@@ -69,7 +70,7 @@ func TestRV1684OneServePerMember(t *testing.T) {
 	defer cancel()
 	ready := make(chan struct{})
 	done := make(chan error, 1)
-	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: servebox.Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
 		Ready: func(net.Addr, https.Pin) { close(ready) }}
 	go func() { done <- Run(ctx, &opts) }()
 	select {

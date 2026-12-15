@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/cli/team"
 )
 
@@ -24,7 +25,7 @@ func serveApp(t *testing.T, env map[string]string, uid int) (*frontend, *bytes.B
 		lookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, home: func() (string, error) { return home, nil },
 		exec: func(path string, argv, _ []string) int { pythonArgs = append([]string{path}, argv...); return 7 }}
 	app.client.Socket = "/run/test/core.sock"
-	app.admin = serve.Admin{TeamFile: filepath.Join(home, "no-team.json"), ListenFile: filepath.Join(home, "no-serve-listen")} // a personal box, unless a test writes a team.json
+	app.admin = servebox.Admin{TeamFile: filepath.Join(home, "no-team.json"), ListenFile: filepath.Join(home, "no-serve-listen")} // a personal box, unless a test writes a team.json
 	return app, &out, &errs, &pythonArgs
 }
 
@@ -140,7 +141,7 @@ func TestServeTeamPortAndListenAddressComeFromTheAdminFiles(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			app, out, errs, _ := serveApp(t, nil, 1000)
-			app.admin = serve.Admin{Owner: myUID(), TeamFile: team, ListenFile: app.admin.ListenFile, Account: func(int) (string, error) { return "alice", nil }}
+			app.admin = servebox.Admin{Owner: myUID(), TeamFile: team, ListenFile: app.admin.ListenFile, Account: func(int) (string, error) { return "alice", nil }}
 			if test.file != "" {
 				app.admin.ListenFile = adminTempFile(t, test.file)
 			}
@@ -173,7 +174,7 @@ func TestServeOnATeamBoxRefusesAnAccountThatIsNotOnIt(t *testing.T) {
 		"a damaged file": {"alice", adminTempFile(t, `{"v":1,"box_slots":24,"members":{"alice":{"uid":1000,"port":80,"slots":6}}}`), "outside 7401-7499", 1000},
 	} {
 		app, _, errs, _ := serveApp(t, nil, c.uid)
-		app.admin = serve.Admin{Owner: myUID(), TeamFile: c.file, Account: func(int) (string, error) { return c.account, nil }}
+		app.admin = servebox.Admin{Owner: myUID(), TeamFile: c.file, Account: func(int) (string, error) { return c.account, nil }}
 		app.serveRun = func(context.Context, *serve.Options) error { t.Fatalf("%s: serve started", name); return nil }
 		if code, _ := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", false); code != 2 ||
 			!strings.Contains(errs.String(), c.want) {
@@ -184,7 +185,7 @@ func TestServeOnATeamBoxRefusesAnAccountThatIsNotOnIt(t *testing.T) {
 	app.admin.Account = func(int) (string, error) { return "mallory", nil }
 	var got *serve.Options
 	app.serveRun = func(_ context.Context, o *serve.Options) error { got = o; return nil }
-	if code, _ := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", false); code != 0 || got == nil || got.Listen.Addr.Port() != serve.DefaultPort {
+	if code, _ := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", false); code != 0 || got == nil || got.Listen.Addr.Port() != servebox.DefaultPort {
 		t.Fatalf("a personal box: code %d %+v", code, got)
 	}
 }
@@ -247,7 +248,7 @@ func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
 	roster := adminTempFile(t, `{"v":1,"box_slots":8,"members":{"alice":{"uid":1000,"port":7401,"net":1,"slots":4,"admin":true}}}`)
 	for _, argv := range [][]string{{"status"}, {"setup"}, {"mcp"}, {"up", "settings"}} {
 		app, out, errs, python := serveApp(t, nil, 1001)
-		app.admin = serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
+		app.admin = servebox.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
 		app.lookupEnv = func(string) (string, bool) { return "", false }
 		woken := false
 		app.client.Wake = func(context.Context) error { woken = true; return nil }
@@ -261,7 +262,7 @@ func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
 	// Help needs no core: the front prints it, where the launcher that prints it for a member would refuse a stranger.
 	for _, argv := range [][]string{{}, {"help"}, {"--help"}, {"help", "up"}, {"help", "state", "clear", "--json"}} {
 		app, out, errs, python := serveApp(t, nil, 1001)
-		app.admin = serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
+		app.admin = servebox.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
 		app.lookupEnv = func(string) (string, bool) { return "", false }
 		launched := false
 		app.legacy = func(string, []string) int { launched = true; return 1 }
@@ -274,11 +275,11 @@ func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
 			t.Errorf("%v: code %d, launched %v, out %q, err %q", argv, code, launched, out.String(), errs.String())
 		}
 	}
-	alice := &serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "alice", nil }}
-	bob := &serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
+	alice := &servebox.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "alice", nil }}
+	bob := &servebox.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
 	uid := func() int { return 1000 }
 	for _, allowed := range []struct {
-		admin   *serve.Admin
+		admin   *servebox.Admin
 		command string
 		tokens  []string
 	}{{alice, "status", []string{"status"}}, {bob, "status", []string{"status", "--help"}}, {bob, "help", []string{"help"}}} {

@@ -4,13 +4,13 @@ import (
 	"slices"
 	"strings"
 
-	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/schema"
 )
 
 // StrangerHelp is the help argv the front answers itself for an account a team box does not list: `help` is otherwise printed
 // through the account's own core, which such an account may not start.
-func StrangerHelp(admin *serve.Admin, uid func() int, command string, tokens []string) ([]string, bool) {
+func StrangerHelp(admin *servebox.Admin, uid func() int, command string, tokens []string) ([]string, bool) {
 	var words []string
 	switch command {
 	case "help":
@@ -36,7 +36,7 @@ func StrangerHelp(admin *serve.Admin, uid func() int, command string, tokens []s
 // anything wakes the core's socket: a core started for such an account is refused at every start until the start limit fails
 // the socket, and the caller sees only a closed connection. `setup` is refused too: it goes on without a core and fetches a
 // runtime of the account's own. Help is always answered, and a front made without account facts refuses nobody.
-func StrangerRefusal(admin *serve.Admin, uid func() int, command string, tokens []string) (message, next string, refused bool) {
+func StrangerRefusal(admin *servebox.Admin, uid func() int, command string, tokens []string) (message, next string, refused bool) {
 	route, _ := schema.CoreRoute(command)
 	if uid == nil || command != "setup" && command != "mcp" && route != schema.RoutePublic || slices.Contains(tokens, "-h") || slices.Contains(tokens, "--help") {
 		return "", "", false

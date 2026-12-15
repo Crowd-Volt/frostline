@@ -322,7 +322,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/lforward/owner_linux.go:dockerPublishes",                    // host: /proc command lines of the caller's machine, for root's docker-proxy
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
-		"cli/serve/team.go:adminFile",                                    // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
+		"cli/servebox/team.go:adminFile",                                 // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
 		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
 		"api/signedmanifest/signed.go:readSmall",                         // host: the signer's own sequence record, O_NOFOLLOW, small, regular
 		"cli/serve/journal.go:OpenJournal",                               // host: the member's own upload journal, checked private after opening
@@ -408,6 +408,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
+		"cli/rn/proxy_peer.go:CgroupPath",                                // host: the cgroup v2 tree's folder names and inodes, to find a loopback peer socket's cgroup
 		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
 		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
 		"cli/serve/mcpreap.go:find",                                      // host: the same, the list of processes

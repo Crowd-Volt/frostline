@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/render"
 	"net/netip"
 	"os"
@@ -109,7 +109,7 @@ func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.B
 	fake := newFakeArbiter()
 	env := &Env{Out: &out, Err: &errs, Asker: fake, Euid: euid,
 		Interfaces: func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil },
-		Admin:      &serve.Admin{ListenFile: filepath.Join(t.TempDir(), "absent")},
+		Admin:      &servebox.Admin{ListenFile: filepath.Join(t.TempDir(), "absent")},
 		Fail: func(_ render.ClientErrorKind, message, next string, code int) int {
 			_, _ = fmt.Fprintf(&errs, "x %s\n  Next:  %s\n", strings.ToUpper(message[:1])+message[1:], next)
 			return code
@@ -370,6 +370,32 @@ func TestTeamBoxSaysWhenProcIsNotHidden(t *testing.T) {
 	errs.Reset()
 	if code := runTeam(env, true, "box", "--slots", "8", "--admin", "alice"); code != 0 || errs.Len() != 0 || !strings.Contains(out.String(), `"processes":"hidden"`) {
 		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+// The administrator sees what the box's serves warn about the address they chose: in `team ls` (both forms) and when an invite
+// is made; loopback says nothing.
+func TestTeamSaysWhatTheServesListenAddressWarns(t *testing.T) {
+	env, _, out, errs := newEnv(t, 0)
+	env.Admin.Owner = myUID()
+	env.Admin.ListenFile = adminTempFile(t, "10.1.2.3")
+	const warning = "serve listens on the private address 10.1.2.3: on a cloud VM a private address can be reachable from the internet " +
+		"through the public address's 1:1 NAT; keep ports 7401 to 7499 closed in the cloud firewall (or security group)"
+	if code := runTeam(env, false, "ls"); code != 0 || !strings.HasSuffix(out.String(), "serve   warning: "+warning+"\n") {
+		t.Fatalf("ls: code %d:\n%s", code, out)
+	}
+	out.Reset()
+	if code := runTeam(env, true, "ls"); code != 0 || !strings.Contains(out.String(), `"serve_warning":"serve listens on the private address 10.1.2.3`) {
+		t.Fatalf("json ls: code %d: %s", code, out)
+	}
+	out.Reset()
+	if code := runTeam(env, false, "add", "alice"); code != 0 || !strings.Contains(errs.String(), "frostline: team add: warning: "+warning+"\n") {
+		t.Fatalf("add: code %d: %s", code, errs)
+	}
+	env.Admin.ListenFile = adminTempFile(t, "127.0.0.1")
+	out.Reset()
+	if code := runTeam(env, false, "ls"); code != 0 || strings.Contains(out.String(), "warning") {
+		t.Fatalf("loopback ls: code %d:\n%s", code, out)
 	}
 }
 

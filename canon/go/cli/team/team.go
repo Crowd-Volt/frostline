@@ -20,7 +20,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/arbiter"
 	"frostline/cli/remote"
-	"frostline/cli/serve"
+	"frostline/cli/servebox"
 	"frostline/render"
 )
 
@@ -79,9 +79,9 @@ type Env struct {
 	Asker    Asker // nil asks the arbiter at its socket
 	// Fail writes a command error the way the front does and returns the exit code.
 	Fail func(kind render.ClientErrorKind, message, next string, code int) int
-	// Interfaces lists the box's interface addresses (serve.SystemInterfaces).
+	// Interfaces lists the box's interface addresses (servebox.SystemInterfaces).
 	Interfaces func() (map[string][]netip.Addr, error)
-	Admin      *serve.Admin
+	Admin      *servebox.Admin
 	// Origin is where the call was made from: only a direct shell (wire.OriginCLI) mints an owner's invite, and a gated
 	// origin (an MCP or Code Mode child, a forced ssh command, serve) neither changes nor lists a team.
 	Origin wire.Origin
@@ -219,7 +219,7 @@ func parseTeam(args []string) (teamCall, string) {
 			call.admin = &no
 		case key == "--admin" && call.verb == "box" && call.first == "":
 			v, ok := value()
-			if !ok || !serve.AccountRE.MatchString(v) {
+			if !ok || !servebox.AccountRE.MatchString(v) {
 				return teamCall{}, "--admin takes the account that becomes the team's first administrator"
 			}
 			call.first = v
@@ -241,7 +241,7 @@ func teamProblem(c *teamCall) string {
 	switch {
 	case needsName && c.name == "":
 		return "usage: " + Usage
-	case needsName && !serve.AccountRE.MatchString(c.name):
+	case needsName && !servebox.AccountRE.MatchString(c.name):
 		return fmt.Sprintf("%q is not an account name", clipWord(c.name))
 	case c.verb == "revoke" && c.id == "":
 		return "usage: " + Usage
@@ -295,14 +295,16 @@ func (r *run) list(ctx context.Context, call *teamCall) int {
 			return r.failed(err, "ls --devices", "")
 		}
 	}
+	warning := r.serveWarning()
 	if r.json {
 		reply := struct {
-			LendingOff string           `json:"lending_off,omitempty"`
-			Members    []arbiter.Member `json:"members"`
-			Devices    []arbiter.Device `json:"devices,omitempty"`
-			BoxSlots   int              `json:"box_slots"`
-			BoxHeld    int              `json:"box_held"`
-		}{listing.LendingOff, listing.Members, devices, listing.BoxSlots, listing.BoxHeld}
+			LendingOff   string           `json:"lending_off,omitempty"`
+			ServeWarning string           `json:"serve_warning,omitempty"`
+			Members      []arbiter.Member `json:"members"`
+			Devices      []arbiter.Device `json:"devices,omitempty"`
+			BoxSlots     int              `json:"box_slots"`
+			BoxHeld      int              `json:"box_held"`
+		}{listing.LendingOff, warning, listing.Members, devices, listing.BoxSlots, listing.BoxHeld}
 		if reply.Members == nil {
 			reply.Members = []arbiter.Member{}
 		}
@@ -329,6 +331,9 @@ func (r *run) list(ctx context.Context, call *teamCall) int {
 	}
 	if listing.LendingOff != "" {
 		_, _ = fmt.Fprintf(r.Out, "memory  lending off (%s): every member's ceiling is its share; run install.sh --team again\n", listing.LendingOff)
+	}
+	if warning != "" {
+		_, _ = fmt.Fprintf(r.Out, "serve   warning: %s\n", warning)
 	}
 	return 0
 }
@@ -425,6 +430,9 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 			return r.Fail(render.ClientUsage, err.Error(), "frostline team "+call.verb+" "+name+" --host HOST", 2)
 		}
 	}
+	if warning := r.serveWarning(); warning != "" { // the address the invite's laptop reaches is the one the admin chose
+		_, _ = fmt.Fprintf(r.Err, "frostline: team %s: warning: %s\n", call.verb, warning)
+	}
 	asker := r.asker
 	member, err := asker.TeamAdd(ctx, name)
 	if err != nil {
@@ -513,18 +521,40 @@ func (r *run) revoke(ctx context.Context, call *teamCall) int {
 // inviteHost is the address the box's serves listen on, which an invite names when --host does not: the admin's serve-listen
 // address, else the tailnet address. Loopback reaches no laptop as it stands, so it needs --host.
 func (r *run) inviteHost(interfaces func() (map[string][]netip.Addr, error)) (string, error) {
-	spec, err := r.Admin.ListenSpec()
+	listen, err := r.boxListen(interfaces)
 	if err != nil {
 		return "", err
 	}
-	listen, err := serve.ResolveListen(serve.ListenInput{Interfaces: interfaces, Port: serve.FirstMemberPort, Spec: spec})
-	if err != nil {
-		return "", fmt.Errorf("find the address this box's serves listen on: %w", err)
-	}
 	if a := listen.Addr.Addr(); a.IsLoopback() || a == (netip.Addr{}) {
-		return "", errors.New("this box's serves listen on loopback only (no tailnet address, and no LAN address in " + serve.ListenPath + "); pass --host: the address the laptop will use (127.0.0.1 through an ssh tunnel)")
+		return "", errors.New("this box's serves listen on loopback only (no tailnet address, and no LAN address in " + servebox.ListenPath + "); pass --host: the address the laptop will use (127.0.0.1 through an ssh tunnel)")
 	}
 	return listen.Addr.Addr().String(), nil
+}
+
+// boxListen is where the box's serves listen: the admin's serve-listen address, else the tailnet address, else loopback.
+func (r *run) boxListen(interfaces func() (map[string][]netip.Addr, error)) (servebox.Listen, error) {
+	if r.Admin == nil {
+		return servebox.Listen{}, errors.New("no administrator's files to read")
+	}
+	spec, err := r.Admin.ListenSpec()
+	if err != nil {
+		return servebox.Listen{}, err
+	}
+	listen, err := servebox.ResolveListen(servebox.ListenInput{Interfaces: interfaces, Port: servebox.FirstMemberPort, Spec: spec})
+	if err != nil {
+		return servebox.Listen{}, fmt.Errorf("find the address this box's serves listen on: %w", err)
+	}
+	return listen, nil
+}
+
+// serveWarning is what the box's serves warn about the address they listen on (servebox.Listen.BoxWarning), for the
+// administrator who chose it; "" when there is nothing to say or the address cannot be read (serve itself says why).
+func (r *run) serveWarning() string {
+	listen, err := r.boxListen(r.Interfaces)
+	if err != nil {
+		return ""
+	}
+	return listen.BoxWarning()
 }
 
 // PinWarning is printed under every install line (and in the docs): the line is short enough to edit by hand, and the pin is
