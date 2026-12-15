@@ -22,6 +22,9 @@
 #   --import-from PATH  take the runtime from files you got from Apple instead of downloading it: the runtime .dmg, an
 #                     exported .simruntime, xcodebuild's -exportPath folder, or a RuntimeRoot folder. Every file is checked
 #                     against the runtime's pinned fingerprint. An import-only kit (no download) needs it on a fresh box
+#   --import FILE     take the runtime from a `frostline setup --export` file (another box's, or a CI cache's) instead of
+#                     downloading it; every file is checked against the pinned manifest again. The only way to import one on
+#                     an installed box: the runtime lives in the shared store, which only root writes
 #   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
@@ -65,7 +68,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; IMPORT=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -79,6 +82,7 @@ while [ $# -gt 0 ]; do
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
     --import-from) IMPORT_FROM="$2"; shift ;;
+    --import) IMPORT="$2"; shift ;;
     --xctest-platform) XCTEST="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
@@ -1623,7 +1627,13 @@ if [ -n "$IMPORT_FROM" ]; then   # setup runs from /, so the path it is given is
   if import_real=$(realpath -e -- "$IMPORT_FROM" 2>/dev/null); then IMPORT_FROM=$import_real; ok "import" "$IMPORT_FROM"; source_check "$IMPORT_FROM"
   else bad "import" "$IMPORT_FROM does not exist: pass the runtime .dmg, .simruntime or RuntimeRoot you got from Apple"; fi
 fi
-if [ "$KIT_ROUTE" = import-only ] && [ "$RUN_SETUP" = 1 ] && [ -z "$IMPORT_FROM" ] && ! runtime_here "$STATE"; then
+if [ -n "$IMPORT" ]; then
+  if [ -n "$IMPORT_FROM" ]; then bad "import" "--import and --import-from both name a runtime: pass one"
+  elif [ "$RUN_SETUP" = 0 ]; then bad "import" "--import sets up the runtime: drop --no-setup"
+  elif import_real=$(realpath -e -- "$IMPORT" 2>/dev/null) && [ -f "$import_real" ]; then IMPORT=$import_real; ok "import" "$IMPORT"; source_check "$IMPORT"
+  else bad "import" "$IMPORT is not a file: pass the file frostline setup --export wrote"; fi
+fi
+if [ "$KIT_ROUTE" = import-only ] && [ "$RUN_SETUP" = 1 ] && [ -z "$IMPORT_FROM$IMPORT" ] && ! runtime_here "$STATE"; then
   bad "runtime" "this kit takes the iOS runtime only from your own copy: run it again with --import-from PATH (Apple's iOS runtime .dmg, the folder xcodebuild -exportPath wrote, or a .simruntime copied from a Mac; INSTALL.md \"Bring your own runtime\")"
 fi
 if [ -n "$XCTEST" ]; then
@@ -1855,7 +1865,7 @@ CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^ +/,"",$2);print $2
 if [ "$MODE" = install ] && [ "$ASK" = 1 ]; then
   echo
   echo "  It will install Frostline ${KIT_VER} into $PREFIX, keep its state in $STATE (account \"$ACCOUNT\"),"
-  if [ "$RUN_SETUP" = 1 ] && [ -n "$IMPORT_FROM" ]; then echo "  then copy the iOS simulator runtime from $IMPORT_FROM and check every file, then build this machine's shared cache once."
+  if [ "$RUN_SETUP" = 1 ] && [ -n "$IMPORT_FROM$IMPORT" ]; then echo "  then copy the iOS simulator runtime from $IMPORT_FROM$IMPORT and check every file, then build this machine's shared cache once."
   elif [ "$RUN_SETUP" = 1 ]; then echo "  then download Apple's iOS 26.5 simulator runtime (8.5 GB, anonymous) and check every file, then build this machine's shared cache once. About 12 minutes."; fi
   printf "  Go ahead? [Y/n] "; read -r ans || ans=n
   case "$ans" in (''|y|Y|yes|YES) ;; (*) echo "  Nothing was changed."; exit 0;; esac
@@ -2662,7 +2672,7 @@ if [ "$PHASE" = apply ]; then
   if [ "$RUN_SETUP" = 1 ]; then
     log "RUN frostline_store.py build"
     if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB" \
-        ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"}; then
+        ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} ${IMPORT:+--import "$IMPORT"}; then
       printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
     fi
     [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
@@ -2884,7 +2894,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     return "$rc"
   }
   DOIT_EST="usually about 25 s" doit "The account's own views in the store" publish_views
-elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5${IMPORT_FROM:+ from $IMPORT_FROM}) + doctor"
+elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5${IMPORT_FROM:+ from $IMPORT_FROM}${IMPORT:+ from $IMPORT}) + doctor"
 else
   say INFO "runtime" "skipped (--no-setup); to add it, run this installer again without --no-setup"
   if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then

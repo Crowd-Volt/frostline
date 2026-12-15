@@ -185,6 +185,13 @@ fingerprint check refuses such a copy, so make it as root.
 
     ssh built-host 'frostline setup --export -' | frostline setup --import -
 
+On an installed box the runtime is root's, in the shared store every account reads, so the installer takes the file:
+`sudo bash ./install-RELEASE.sh --yes --import FILE`. The account's own `frostline setup` refuses there and names
+that command, since it cannot write the store, and before the store has a runtime its copy would be one that nothing
+reads (MEASURED 12-14 on a hosted CI runner: the installer then downloaded the runtime again). Root's store build runs zstd
+over the file as the extractor account, as it runs 7-Zip over an imported `.dmg`. An installed runtime makes
+`--import` a no-op, as with `--import-from`, so an update can pass the same flag again.
+
 The file holds bytes only: the RuntimeRoot files in the pinned manifest's order, then the three runtime tools. The
 pinned original builder is rebuilt from the retargeted copy and checked against the manifest. Everything else comes
 from the importer's own pinned manifest: which entries exist, their types, sizes, modes, mtimes, link texts and sha256.

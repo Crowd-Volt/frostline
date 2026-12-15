@@ -83,5 +83,30 @@ class DoctorAbsorbsSelftest(unittest.TestCase):
         self.assertIn("/etc/frostline/park", off["fix"])
 
 
+class RuntimeFixNamesTheInstallerOnAnInstalledBox(unittest.TestCase):
+    """free-ci 12-14: on an installed box the runtime is root's, in the shared store; an account's own `frostline setup` cannot
+    put it there, so doctor's fix for a missing runtime is the kit's installer"""
+
+    def test_installed_box(self) -> None:
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {
+                    "FROSTLINE_HOME": "/opt/frostline-kits/k",
+                    "FROSTLINE_STATE": "/var/lib/frostline",
+                },
+            ),
+            mock.patch("os.geteuid", return_value=1000),
+        ):
+            self.assertEqual(
+                HC._get_runtime(),
+                "sudo bash /opt/frostline-kits/k/install/install.sh --yes",
+            )
+
+    def test_not_installed(self) -> None:
+        with mock.patch.dict("os.environ", {"FROSTLINE_HOME": ""}):
+            self.assertEqual(HC._get_runtime(), "frostline setup")
+
+
 if __name__ == "__main__":
     unittest.main()

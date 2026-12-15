@@ -2,19 +2,26 @@
 Round trip, then refusals: a flipped byte, a truncated file, a foreign header, an extra trailing byte.
 Run: python3 -m unittest canon/stack/tools/tests/test_setup_export_import.py   (needs zstd)"""
 import argparse
+import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
 import json
 import lzma
 import os
+import pty
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parents[2]
@@ -22,7 +29,7 @@ spec = importlib.util.spec_from_file_location('frostline_setup_t', TOOLS / 'fros
 S = importlib.util.module_from_spec(spec)
 sys.path.insert(0, str(TOOLS))
 spec.loader.exec_module(S)
-import frostline_ui as U   # noqa: E402
+import frostline_ui as U  # noqa: E402
 
 PRE = 'Contents/Resources/RuntimeRoot/'
 
@@ -36,6 +43,15 @@ def macho(paths):
         cmds.append(struct.pack('<IIIIII', 0xc, 24 + len(s), 24, 2, 0, 0) + s)
     body = b''.join(cmds)
     return struct.pack('<IIIIIIII', 0xfeedfacf, 0x0100000c, 0, 2, len(cmds), len(body), 0, 0) + body + os.urandom(5000)
+
+
+# what a program run over an export sees: whether /dev/tty opens, and its session and process group
+PROBE = """import errno, json, os, sys
+try:
+    os.close(os.open('/dev/tty', os.O_RDWR | os.O_NOCTTY)); e = 0
+except OSError as x:
+    e = x.errno
+json.dump({'tty_errno': e, 'sid': os.getsid(0), 'pgrp': os.getpgrp()}, open(sys.argv[1], 'w'))"""
 
 
 class ExportImport(unittest.TestCase):
@@ -190,6 +206,152 @@ class ExportImport(unittest.TestCase):
             hb = json.dumps(h, sort_keys=True).encode()
             return raw[:len(S.EXPORT_MAGIC)] + struct.pack('>Q', len(hb)) + hb + raw[h0 + n:]
         self.assertIn('not this kit', self.refused(foreign))
+
+    def test_root_decompresses_an_export_as_the_extractor_account(self) -> None:
+        # the installer's --import FILE: root's store build runs zstd over bytes anyone could have written
+        pw = mock.Mock(pw_uid=4242, pw_gid=4343)
+        with mock.patch.object(S.os, 'geteuid', return_value=0), mock.patch.object(S, 'extractor_account', return_value=pw):
+            argv = S._unzstd('/usr/bin/zstd')
+        self.assertEqual(argv, S.as_extractor(pw, ['/usr/bin/zstd', '-q', '-d', '-c']))
+        self.assertEqual(argv[:6], ['/usr/bin/unshare', '--pid', '--net', '--fork', '--kill-child', '--'])
+        self.assertIn('--reuid=4242', argv)
+        self.assertIn('--no-new-privs', argv)
+        # an account's own setup runs it as itself; the file is zstd's stdin either way (no path for it to open)
+        self.assertEqual(S._unzstd('/usr/bin/zstd'), ['/usr/bin/zstd', '-q', '-d', '-c'])
+
+    def test_the_import_runs_the_unzstd_argv_with_its_own_env_and_log(self) -> None:
+        # SEC-3154 F1/F2: root's build must run what _unzstd gives (the extractor drop), never zstd itself, with EXTRACT_ENV and
+        # zstd's words in a file of their own; a stand-in prefix that changes nothing shows run_import takes the argv as given
+        self.do_export()
+        seen = []
+        real_popen = subprocess.Popen
+
+        def spy(argv: list[str], *a: Any, **k: Any) -> subprocess.Popen:  # noqa: ANN401
+            seen.append((list(argv), k.get('env'), k.get('stderr')))
+            return real_popen(argv, *a, **k)
+        with mock.patch.object(S, '_unzstd', side_effect=lambda z: ['/usr/bin/env', '--', z, '-q', '-d', '-c']), \
+                mock.patch.object(S.subprocess, 'Popen', side_effect=spy):
+            self.do_import(Path(self.t.name) / 'b')
+        argv, env, err = next(x for x in seen if '-d' in x[0])
+        self.assertEqual(argv[:2], ['/usr/bin/env', '--'])
+        self.assertEqual(env, {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})   # its value: never root's own env
+        self.assertIsNotNone(err)   # None would be the caller's own stderr: the admin's terminal
+
+    def test_an_export_that_is_a_link_or_no_file_is_refused_before_zstd(self) -> None:
+        # SEC-3154 F3: opened as the file itself (no link at its end), and a FIFO is refused without waiting for a writer
+        self.do_export()
+        link = Path(self.t.name) / 'link.zst'
+        link.symlink_to(self.export)
+        fifo = Path(self.t.name) / 'fifo.zst'
+        os.mkfifo(fifo)
+        def waited(*_: object) -> None:
+            raise TimeoutError('the export open waited for a writer')
+        old = signal.signal(signal.SIGALRM, waited)
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        for path, said in ((link, 'is a link'), (fifo, 'is not a file'), (Path(self.t.name) / 'none.zst', 'no export file')):
+            signal.alarm(10)
+            try:
+                with self.assertRaises(S.SetupError) as cm, mock.patch.object(S.subprocess, 'Popen') as popen:
+                    S.run_import(self.args(Path(self.t.name) / 'b', import_state=str(path)), self.ui())
+            finally:
+                signal.alarm(0)
+            self.assertIn(said, str(cm.exception))
+            popen.assert_not_called()
+
+    def test_zstds_words_come_back_printable_and_capped(self) -> None:
+        # SEC-3154 G2: a failed zstd's first 400 bytes are repeated, with every control character (C0, DEL, C1) as '?': an
+        # export cannot write an escape sequence onto the admin's terminal through the error
+        self.do_export()
+        payload = r"printf '\033]0;PWNED\007\302\23331m' >&2; head -c 1000 /dev/zero | tr '\0' x >&2; exit 1"
+        with mock.patch.object(S, '_unzstd', side_effect=lambda z: ['/bin/sh', '-c', f'"$0" -q -d -c && {{ {payload}; }}', z]), \
+                self.assertRaises(S.SetupError) as cm:
+            self.do_import(Path(self.t.name) / 'b')
+        said = str(cm.exception).split(' (zstd: ', 1)[1][:-1]
+        self.assertTrue(said.startswith('?]0;PWNED??31m'), said[:40])
+        self.assertFalse(any(not c.isprintable() for c in str(cm.exception)))
+        self.assertLessEqual(len(said), 400)
+
+    def in_a_terminal(self, run: Callable[[str], None]) -> tuple[dict, dict]:
+        """(what PROBE saw, the terminal's own session) after RUN(probe file) in a child that owns a pty as its terminal"""
+        seen, own = Path(self.t.name) / 'probe.json', Path(self.t.name) / 'own.json'
+        pid, fd = pty.fork()
+        if pid == 0:   # the session leader of a new terminal, as an admin running the installer is
+            try:
+                own.write_text(json.dumps({'sid': os.getsid(0), 'pgrp': os.getpgrp()}))
+                run(str(seen))
+            finally:
+                os._exit(0)
+        while True:
+            try:
+                if not os.read(fd, 4096):
+                    break
+            except OSError:
+                break
+        os.waitpid(pid, 0)
+        os.close(fd)
+        return json.loads(seen.read_text()), json.loads(own.read_text())
+
+    def test_the_extractor_has_no_terminal_and_no_place_in_the_installers_group(self) -> None:
+        # SEC-3154 G1: a program over anyone's bytes in a session of its own, so /dev/tty is ENXIO and the admin's keys never
+        # reach it; zstd in the import and 7-Zip's run_capped both
+        self.do_export()
+        probe = [sys.executable, '-I', '-c', PROBE]
+
+        def zstd(out: str) -> None:
+            with mock.patch.object(S, '_unzstd', side_effect=lambda z: ['/bin/sh', '-c', '"$1" "$2" "$3" "$4" "$5"; exec "$0" -q -d -c',
+                                                                       z, *probe, out]):
+                self.do_import(Path(self.t.name) / 'b')
+
+        def seven_zip(out: str) -> None:
+            S.run_capped([*probe, out], Path(self.t.name) / 'log', S.EXTRACT_ENV)
+        for run in (zstd, seven_zip):
+            seen, own = self.in_a_terminal(run)
+            self.assertEqual(seen['tty_errno'], errno.ENXIO, run.__name__)
+            self.assertNotEqual(seen['sid'], own['sid'], run.__name__)
+            self.assertNotEqual(seen['pgrp'], own['pgrp'], run.__name__)
+
+    def test_only_an_account_whose_state_is_the_store_is_sent_to_the_installer(self) -> None:
+        # SEC-3154 F2: root's own store build (euid 0) and a setup with a state of its own (a dev tree, a test) set up here
+        def command(uid: int, state: str) -> str | None:
+            with mock.patch.dict(os.environ, {'FROSTLINE_HOME': '/opt/frostline-kits/k', 'FROSTLINE_STATE': state}), \
+                    mock.patch.object(S.os, 'geteuid', return_value=uid):
+                return S.installer_command()
+        self.assertEqual(command(1000, '/var/lib/frostline'), 'sudo bash /opt/frostline-kits/k/install/install.sh --yes')
+        self.assertIsNone(command(0, '/var/lib/frostline'))
+        self.assertIsNone(command(1000, self.t.name))
+
+    def run_main(self, cache: Path, *argv: str, home: str = '/opt/frostline-kits/k', state: str | None = None) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        env = {'FROSTLINE_HOME': home, **({'FROSTLINE_STATE': state} if state else {})}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = S.main([*argv, '--key', self.key, '--cache-dir', str(cache), '--json'])
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_an_accounts_setup_on_an_installed_box_names_the_installer_and_writes_nothing(self) -> None:
+        # free-ci 12-14: an account's import on an installed box made a copy of its own that the store build never read, and
+        # the installer downloaded the runtime again; with a store, it failed on the read-only folder with a traceback
+        self.do_export()
+        b = Path(self.t.name) / 'b'
+        for argv in (['--import', str(self.export)], ['--import-from', str(self.export)], []):
+            # the account's state is the store, bound read-only in its namespace
+            rc, said = self.run_main(b, *argv, state='/var/lib/frostline')
+            self.assertEqual(rc, 2, said)
+            self.assertIn('on this installed box the iOS runtime is set up by root', said)
+            self.assertIn('sudo bash /opt/frostline-kits/k/install/install.sh --yes --import FILE', said)
+            self.assertIn('On this installed box, the installer sets up the iOS runtime.', said)
+            self.assertNotIn("That export file can't be used here.", said)
+            self.assertFalse((b / 'runtimes').exists() and any((b / 'runtimes').iterdir()), argv)
+
+    def test_an_import_onto_a_set_up_runtime_is_already_set_up(self) -> None:
+        # an update's installer passes its --import again: the store already has the runtime, as with --import-from
+        self.do_export()
+        with mock.patch.object(S, 'already_set_up', side_effect=SystemExit('already')) as already, \
+                mock.patch.object(S, 'run_import') as run_import:
+            with self.assertRaises(SystemExit):
+                self.run_main(self.a_cache, '--import', str(self.export), home='')
+        already.assert_called_once()
+        run_import.assert_not_called()
 
 
 if __name__ == '__main__':

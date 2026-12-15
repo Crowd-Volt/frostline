@@ -41,6 +41,14 @@ def _runtimes() -> ModuleType:
     return _RUNTIMES[0]
 
 
+def _get_runtime() -> str:
+    """The command that sets up the runtime: on an installed box root's installer (frostline_setup.installer_command: the runtime
+    is in the shared store), elsewhere the account's own setup."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import frostline_setup
+    return frostline_setup.installer_command() or 'frostline setup'
+
+
 def _check(name, status, saw, fix=None):
     return {'name': name, 'status': status, 'saw': saw, 'fix': fix}
 
@@ -512,7 +520,7 @@ def run(cfg, read_session=None):
             rb = Path(m['runtime_base']['path'])
             ok = (rb / 'receipt.json').is_file()
             out.append(_check('runtime', 'ok' if ok else 'fail', f"{_runtimes().default_label()} at {rb}" if ok else 'machine.json names a missing runtime',
-                              None if ok else 'frostline setup'))
+                              None if ok else _get_runtime()))
             if ok and (tree := runtime_tree_check(m)) is not None:
                 out.append(tree)
         except (OSError, ValueError, KeyError) as e:
@@ -521,9 +529,9 @@ def run(cfg, read_session=None):
         layer = Path(cfg.cache) / 'runtimes' / _runtimes().default_setup_key()
         # the download kit fetches the runtime (frostline_fetch.py beside this file); the import-only kit takes the user's copy
         download = (Path(__file__).resolve().parent / 'frostline_fetch.py').is_file()
+        get = _get_runtime() + ('' if download else ' --import-from PATH')
         out.append(_check('runtime', 'fail', 'not set up yet' if not layer.is_dir() else 'set up, launch inputs not prepared',
-                          ('frostline setup' if download else 'frostline setup --import-from PATH') if not layer.is_dir()
-                          else 'frostline setup --derive'))
+                          get if not layer.is_dir() else 'frostline setup --derive'))
         if download:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import frostline_fetch

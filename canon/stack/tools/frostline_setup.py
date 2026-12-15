@@ -310,6 +310,15 @@ def tools(cache, tools_dir=None, fetch_missing=True):
             if name not in ('apple_root_ca', 'ipsw')}
 
 
+def installer_command() -> str | None:
+    """root's installer, where the account's state is the read-only shared store (a copy of its own nothing reads); else None"""
+    from frostline_store import STATE_TARGET
+    home = os.environ.get('FROSTLINE_HOME')
+    if not home or os.geteuid() == 0 or str(state_dir()) != STATE_TARGET:
+        return None
+    return f'sudo bash {home}/install/install.sh --yes'
+
+
 IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '
                '(the runtime .dmg, Xcode\'s exported folder, a .simruntime or a RuntimeRoot; INSTALL.md "Bring your own runtime")')
 
@@ -366,7 +375,8 @@ def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int
     t0 = time.monotonic()
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     with tempfile.TemporaryFile() as out:
-        p = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
+        p = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds,
+                             start_new_session=True)   # no controlling terminal: never the admin's (SEC-3154 G1)
         try:
             stopped = watch(p, limit)
         except BaseException:
@@ -392,6 +402,7 @@ def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int
 
 # the installer's nologin account: nothing but 7-Zip on a .dmg the caller named ever runs as it
 EXTRACT_ACCOUNT = 'frostline-extract'
+EXTRACT_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}   # the env of a program over anyone's bytes, never root's own
 # how deep the extractor's tree may go: Apple's runtime is under 30
 EXTRACT_DEPTH = 128
 
@@ -412,6 +423,12 @@ def extractor_account() -> pwd.struct_passwd:
         raise SetupError(f'the account {EXTRACT_ACCOUNT} must be a system account in a group of its own and no other: '
                          'remove it and run the installer again')
     return pw
+
+
+def as_extractor(pw: pwd.struct_passwd, argv: list[str]) -> list[str]:
+    """ARGV over bytes anyone could have written, in root's setup: as EXTRACT_ACCOUNT, no group or capability, own PID and net ns."""
+    return ['/usr/bin/unshare', '--pid', '--net', '--fork', '--kill-child', '--', '/usr/bin/setpriv', f'--reuid={pw.pw_uid}',
+            f'--regid={pw.pw_gid}', '--clear-groups', '--inh-caps=-all', '--no-new-privs', '--', *argv]
 
 
 def plain_name(rel: str) -> bool:
@@ -554,7 +571,7 @@ def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: li
     it wrote is copied into files of root's own after it has exited (take_tree)."""
     def argv(exe: Path | str, src: Path | str, dst: Path | str) -> list[str]:
         return [str(exe), 'x', str(src), '-o' + str(dst), '-y', '-bso0', '-bsp0', '-bse1', *patterns]
-    env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+    env = EXTRACT_ENV
     if apart is None or os.geteuid() != 0:
         return run_capped(argv(sevenz, dmg, out), logpath, env, limit=limit)
     pw = extractor_account()
@@ -566,10 +583,8 @@ def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: li
         box = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(apart)))
         os.symlink(f'/proc/self/fd/{fds[1]}', box / 'in.dmg')   # 7-Zip knows a .dmg by its name
         os.chown(box, pw.pw_uid, pw.pw_gid)
-        code, meta = run_capped(['/usr/bin/unshare', '--pid', '--net', '--fork', '--kill-child', '--', '/usr/bin/setpriv',
-                                 f'--reuid={pw.pw_uid}', f'--regid={pw.pw_gid}', '--clear-groups', '--inh-caps=-all',
-                                 '--no-new-privs', '--', *argv(f'/proc/self/fd/{fds[0]}', box / 'in.dmg', box / 'out')],
-                                logpath, env, pass_fds=tuple(fds), limit=limit)
+        code, meta = run_capped(as_extractor(pw, argv(f'/proc/self/fd/{fds[0]}', box / 'in.dmg', box / 'out')), logpath, env,
+                                pass_fds=tuple(fds), limit=limit)
         meta['extractor_uid'] = pw.pw_uid
         if code in (0, 2):   # 2: finished, with links it refused; any other end publishes nothing
             try:
@@ -1775,6 +1790,12 @@ def _zstd():
     return z
 
 
+def _unzstd(zstd: str) -> list[str]:
+    """zstd over an export on its stdin; in root's store build (the installer's --import FILE), as the extractor account."""
+    argv = [zstd, '-q', '-d', '-c']
+    return as_extractor(extractor_account(), argv) if os.geteuid() == 0 else argv
+
+
 def unretarget_builder(sim, changes):
     """The original builder bytes from the simulator copy retarget_builder() made and its recorded changes. Older setups
     did not record minos/sdk: those are searched over plausible macOS versions; the caller checks the result against the
@@ -2043,16 +2064,25 @@ def run_import(a, ui):
                 'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': os.uname().machine, 'jobs': jobs}
         staging = rt / ('.staging-' + key)
         work = cache / 'work' / ('import-' + key)
-        z = None
+        z = zlog = None
         try:
             manifest_wait = manifest_later(row)
+            unzstd = _unzstd(zstd)
+            zlog = tempfile.TemporaryFile()   # zstd's words, not on the terminal of whoever ran the installer
             if src == '-':
-                z = subprocess.Popen([zstd, '-q', '-d', '-c'], stdin=sys.stdin.buffer, stdout=subprocess.PIPE, bufsize=0)
+                z = subprocess.Popen(unzstd, stdin=sys.stdin.buffer, stdout=subprocess.PIPE, stderr=zlog, env=EXTRACT_ENV, bufsize=0,
+                                     start_new_session=True)
             else:
                 p = Path(src).expanduser()
-                if not p.is_file():
-                    raise SetupError('no export file at %s' % p)
-                z = subprocess.Popen([zstd, '-q', '-d', '-c', str(p)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+                try:   # the file itself: no link at its end, and a FIFO or device neither waits nor passes (fstat)
+                    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+                except OSError as e:
+                    raise SetupError(('%s is a link: pass the export file itself' if e.errno == errno.ELOOP else 'no export file at %s') % p) from None
+                with open(fd, 'rb') as packed:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise SetupError('%s is not a file: pass the file frostline setup --export wrote' % p)
+                    z = subprocess.Popen(unzstd, stdin=packed, stdout=subprocess.PIPE, stderr=zlog, env=EXTRACT_ENV, bufsize=0,
+                                         start_new_session=True)   # its own session: no controlling terminal (G1)
             s = FX.Stream(z.stdout)
             try:
                 magic = b''.join(bytes(x) for x in s.take(len(EXPORT_MAGIC)))
@@ -2102,7 +2132,8 @@ def run_import(a, ui):
             if b''.join(bytes(x) for x in s.take(len(EXPORT_END))) != EXPORT_END or not s.at_end():
                 raise SetupError('the export file has unexpected bytes after its last entry: refused')
             if z.wait():
-                raise SetupError('zstd could not decompress the export (exit %d): damaged or truncated' % z.returncode)
+                said = ''.join(c if c.isprintable() else '?' for c in os.pread(zlog.fileno(), 400, 0).decode('utf-8', 'replace').strip())
+                raise SetupError('zstd could not decompress the export (exit %d): damaged or truncated%s' % (z.returncode, said and ' (zstd: %s)' % said))
             prov['created_empty_dirs'] = rep.get('created_empty_dirs', 0)
             with ui.stage('Seal') as stg:
                 t = time.monotonic()
@@ -2148,6 +2179,8 @@ def run_import(a, ui):
                     z.kill()
                     z.wait()
                 z.stdout.close()
+            if zlog is not None:
+                zlog.close()
             if sampler is not None:
                 sampler.stop()
 
@@ -2474,6 +2507,8 @@ def status(a):
 
 
 ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voice; every error names the next command.
+    ('set up by root, in the shared store', "On this installed box, the installer sets up the iOS runtime.", None,
+     'sudo bash /opt/frostline/install/install.sh --yes --import FILE   (or --import-from PATH; with neither it downloads)'),
     ('does not trust the cache', 'Setup does not trust this cache: another account can change it.', None,
      'rm -rf {cache}   (then frostline setup), or frostline setup --cache-dir DIR with a new folder only you can write'),
     # canon4.24: --import refusals (before 'sha256' and 'needs ': the export's own words)
@@ -2749,6 +2784,9 @@ def main(argv=None):
             return 0
         key, row = select(a)
         installed = (cache / 'runtimes' / key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
+        if (not installed or a.force or a.import_state or a.import_from) and not a.import_image and (installer := installer_command()):
+            raise SetupError(f'on this installed box the iOS runtime is set up by root, in the shared store every account reads: run {installer} '
+                             '--import FILE (a frostline setup --export file), --import-from PATH (the runtime you got from Apple), or neither to download it')
         if not installed or a.force or a.import_state:
             require_available(row)
         if installed:
@@ -2758,10 +2796,10 @@ def main(argv=None):
                      f"no Apple ID, nothing uploaded. Every file is checked {'against a pinned manifest' if has_manifest(row) else 'by its pinned fingerprint'}.")
         if a.import_image:   # canon4.26: a kit-pinned runtime image (SETUP.md)
             prov = run_import_image(a, ui)
+        elif installed and not a.force:   # set up already, by whichever route: nothing to fetch or import (an update's --import)
+            prov = already_set_up(cache, key, row, ui)
         elif a.import_state:   # canon4.24: a --export file from another machine
             prov = run_import(a, ui)
-        elif installed and not a.force:   # set up already, by whichever route: nothing to fetch or import
-            prov = already_set_up(cache, key, row, ui)
         elif a.import_from:
             with ui.stage('Set up the runtime (file path)'):
                 prov = run_setup(a)
