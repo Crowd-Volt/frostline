@@ -207,7 +207,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
             key = "k"
             (Path(t) / "runtimes" / key).mkdir(parents=True)
             (Path(t) / "runtimes" / (key + ".setup.json")).write_text("{}")
-            ui = mock.Mock()
+            ui = mock.MagicMock()  # ui.stage(...) is a context manager (setup's stages)
             ui.elapsed.return_value = 0.0
             with (
                 mock.patch.dict(

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, MagicMock
 
 RUNTIMES = Path(__file__).resolve().parents[1]
 REPO = RUNTIMES.parents[2]
@@ -299,7 +299,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 machine = root / 'machine.json'
                 if default_present:
                     machine.write_text('{"active": "23F77"}')
-                ui = Mock()
+                ui = MagicMock()   # ui.stage(...) is a context manager (setup's stages)
                 ui.elapsed.return_value = 0.0
                 with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t}),
                       patch.dict(sys.modules, {'frostline_ui': Mock(UI=Mock(return_value=ui))}),

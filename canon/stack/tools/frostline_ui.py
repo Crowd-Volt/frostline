@@ -4,7 +4,8 @@ Rules (COPY.md has the words):
   * stdout carries the result. When stdout is not a terminal, or with --json / FROSTLINE_OUTPUT=json, it is exactly
     one JSON object (the agent contract, unchanged). On a terminal it is a few plain lines.
   * stderr carries progress. On a terminal: one line per stage, redrawn in place (spinner, bar, rate, time left),
-    then a check mark. Not on a terminal: plain lines, no colour, no carriage returns, at most one every 15 s.
+    then a check mark. Not on a terminal: plain lines, no colour, no carriage returns, one every 15 s while a stage runs
+    (founder rule: never silent). A stage with nothing to count takes `expect` seconds: "about N left", "longer than usual".
   * -q prints only the result and errors; -v adds the detail lines; the full log is always written to a file whose
     path is printed when something goes wrong.
   * NO_COLOR, TERM=dumb and a non-UTF-8 locale are respected (ASCII marks, no colour).
@@ -200,8 +201,8 @@ class UI:
         if not self.quiet and not self.json:
             self._line(text)
 
-    def stage(self, name, total=None, unit=None):
-        return Stage(self, name, total, unit)
+    def stage(self, name, total=None, unit=None, expect: float | None = None):
+        return Stage(self, name, total, unit, expect)
 
     # ------------------------------------------------------------------ endings
     def result(self, obj, human=None):
@@ -244,11 +245,13 @@ class UI:
 
 
 class Stage:
-    """One line per stage. Live: redrawn ~8 times a second. Plain: a start line, a progress line at most every 15 s, a
-    done line."""
+    """One line per stage. Live: redrawn ~8 times a second. Plain: a start line, then a line every 15 s (the progress, or
+    the time spent and the estimate), a done line."""
 
-    def __init__(self, ui, name, total=None, unit=None):
-        self.ui, self.name, self.total, self.unit = ui, name, total, unit
+    HEARTBEAT_S = 15
+
+    def __init__(self, ui, name, total=None, unit=None, expect: float | None = None):
+        self.ui, self.name, self.total, self.unit, self.expect = ui, name, total, unit, expect
         self.done_n, self.rate, self.t0 = 0, Rate(), time.monotonic()
         self.extra = ''
         self.closed = False
@@ -267,10 +270,12 @@ class Stage:
         if self.ui.live:
             self._draw(force=True)
             self._t = threading.Thread(target=self._tick, daemon=True)
-            self._t.start()
         else:
             self.ui.err.write('frostline: %s ...\n' % self.name)
             self.ui.err.flush()
+            self._last_plain = time.monotonic()
+            self._t = threading.Thread(target=self._plain_tick, daemon=True)
+        self._t.start()
         return self
 
     def __exit__(self, et, ev, tb):
@@ -286,6 +291,22 @@ class Stage:
             self._spin += 1
             self._draw()
 
+    def _plain_tick(self) -> None:
+        # a stage that reports nothing for HEARTBEAT_S still prints one line (what it has, or the time spent)
+        while not self._stop.wait(min(1.0, self.HEARTBEAT_S / 4)):
+            if time.monotonic() - self._last_plain >= self.HEARTBEAT_S:
+                self._plain_line()
+
+    def _plain_line(self) -> None:
+        with self.ui.lock:
+            if self.closed:
+                return
+            self._last_plain = time.monotonic()
+            st = self._status() or f'still working, {human_time(time.monotonic() - self.t0)}'
+            self.ui.err.write(f'frostline: {self.name}  {st}\n')
+            self.ui.err.flush()
+        self.ui.log(f'stage {self.name} {st}')
+
     def _status(self):
         parts = []
         if self.total:
@@ -299,6 +320,12 @@ class Stage:
             left = self.rate.left(self.done_n, self.total)
             if left is not None and time.monotonic() - self.t0 > 3:
                 parts.append('%s left' % human_time(left))
+        elif self.expect:
+            spent = time.monotonic() - self.t0
+            parts.append(human_time(spent))
+            parts.append(f'about {human_time(self.expect - spent)} left' if spent < self.expect else 'longer than usual')
+        elif self.ui.live and time.monotonic() - self.t0 >= 3:   # plain lines say "still working, N s" instead
+            parts.append(human_time(time.monotonic() - self.t0))
         if self.extra:
             parts.append(self.extra)
         return '  '.join(parts)
@@ -338,13 +365,8 @@ class Stage:
             self.extra = extra
         if self.ui.quiet:
             return
-        if not self.ui.live and time.monotonic() - self._last_plain >= 15:
-            self._last_plain = time.monotonic()
-            st = self._status()
-            if st:
-                self.ui.err.write('frostline: %s  %s\n' % (self.name, st))
-                self.ui.err.flush()
-            self.ui.log('stage %s %s' % (self.name, st))
+        if not self.ui.live and time.monotonic() - self._last_plain >= self.HEARTBEAT_S:
+            self._plain_line()
 
     def note(self, text):
         self.ui.detail(text)

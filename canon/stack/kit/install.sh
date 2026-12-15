@@ -686,11 +686,21 @@ bad()  { say FAIL "$1" "${2:-}"; FAIL=$((FAIL+1)); }
 would(){ say WOULD "$1" "${2:-}"; WOULD=$((WOULD+1)); }
 warn() { say WARN "$1" "${2:-}"; }
 PHASE=preflight
+# Founder rule (no silent install step). MEASURED 12-14, fresh VM in a pseudo-terminal: a step printed nothing until it ended
+# (package lists 14 s, the account's views 24 s). On a terminal, the running step's line shows the time spent, redrawn every
+# second, with DOIT_EST ("usually about 25 s") when the step has one; tick_stop ends the redraw by the PID tick_start started,
+# and the redraw ends by itself once the shell that started it is gone (set -e, a doit_soft subshell's exit).
+TICK=
+doit_tick() { while kill -0 "$4" 2>/dev/null; do printf '\r\033[K  %s%s%s %-30s %s%ss%s%s' "$D" "…" "$N" "$1" "$D" "$(( $(date +%s) - $2 ))" "${3:+  ($3)}" "$N"; sleep 1; done; }
+tick_start() { local me=$BASHPID; TICK=; if [ "$VERBOSE" != 1 ] && [ -t 1 ]; then doit_tick "$1" "$(date +%s)" "${DOIT_EST:-}" "$me" & TICK=$!; fi; return 0; }
+tick_stop() { [ -n "$TICK" ] || return 0; kill "$TICK" 2>/dev/null || true; wait "$TICK" 2>/dev/null || true; TICK=; printf '\r\033[K'; }
 doit() { # doit "what" cmd...: in the install phase run it (output to the log) and print one line; else report
   local d="$1"; shift
   if [ "$PHASE" != apply ]; then if [ "$VERBOSE" = 1 ]; then would "$d" "$*"; else would "$d"; fi; return 0; fi
   local t=$(date +%s); log "RUN $d: $*"
+  tick_start "$d"
   if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}; else "$@" >> "$LOG" 2>&1; rc=$?; fi
+  tick_stop
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
        printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit "${DOIT_RC:-1}"; fi
@@ -1824,8 +1834,10 @@ PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-
 # said and logged, and the install goes on with the lists this machine has. A package step that fails names the command to run.
 pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run this installer again (it resumes)"; }
 if [ ${#missing[@]} -gt 0 ] && [ "$PHASE" = apply ]; then
-  log "RUN Package lists: apt-get update -qq"
-  apt-get update -qq >> "$LOG" 2>&1 || { log "apt-get update failed; going on with the package lists this machine has"; warn "package lists" "could not be refreshed (apt-get update failed); going on with the lists this machine has"; }
+  log "RUN Package lists: apt-get update -qq"; t_lists=$(date +%s)
+  DOIT_EST="usually about 15 s" tick_start "Package lists (apt-get update)"
+  if apt-get update -qq >> "$LOG" 2>&1; then tick_stop; printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "Package lists (apt-get update)" "$D" "$(( $(date +%s) - t_lists ))" "$N"
+  else tick_stop; log "apt-get update failed; going on with the package lists this machine has"; warn "package lists" "could not be refreshed (apt-get update failed); going on with the lists this machine has"; fi
 fi
 if [ ${#early[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${early[*]}"); doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"; unset DOIT_NEXT; fi
 if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
@@ -2774,7 +2786,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi
-  if [ -n "$PKG_PID" ]; then wait "$PKG_PID"; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
+  if [ -n "$PKG_PID" ]; then DOIT_EST="started before the runtime download" tick_start "Packages (${late[*]})"; wait "$PKG_PID"; tick_stop; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   pkg_steps   # first-run-metal 12-14: once setup's runtime unpack is done, before the self-test, in the foreground
   # A failing check is reported at once (doit's own lines, in a subshell so its exit ends only itself) and fails the install at the
@@ -2820,7 +2832,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
       || echo "warning: the shared-cache pass was not started again: the first launch starts it"
     return "$rc"
   }
-  doit "The account's own views in the store" publish_views
+  DOIT_EST="usually about 25 s" doit "The account's own views in the store" publish_views
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5${IMPORT_FROM:+ from $IMPORT_FROM}) + doctor"
 else
   say INFO "runtime" "skipped (--no-setup); to add it, run this installer again without --no-setup"

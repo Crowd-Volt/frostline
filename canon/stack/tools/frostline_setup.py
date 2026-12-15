@@ -1381,7 +1381,7 @@ class Quiet:
     verbose = quiet = live = False
     log_path = None
 
-    def stage(self, name, total=None, unit=None):
+    def stage(self, name, total=None, unit=None, expect=None):
         return _NullStage()
 
     def say(self, *a):
@@ -1687,7 +1687,8 @@ def prewarm(a, ui, layer):
     shots = Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline')) / 'shots'
     shots.mkdir(parents=True, exist_ok=True)
     shot = shots / 'setup-first-launch.png'
-    with ui.stage('First launch (Settings)') as stg:
+    # expect= (no silent stage, founder rule): MEASURED 12-14 fresh D4ps_v6 E10/P10: first launch 113/96 s, check 72/34 s
+    with ui.stage('First launch (Settings)', expect=110) as stg:
         held = ((LAB2_VERIFY.get('box') or {}).get('cache') or {}).get('custody') == 'recorded'   # canon4.23
         stg.note('one-time work for this machine: %sresource view (about a minute), then Settings starts before the shared cache '
                  'exists (about a minute more)' % ('' if held else 'runtime fingerprint and custody, '))
@@ -1698,8 +1699,10 @@ def prewarm(a, ui, layer):
         # canon4.21 goal 3: install.sh installs binutils (readelf/nm for this launch) in the background meanwhile; wait for it
         pend = Path('/run/frostline-install-packages.pending')
         t_pk = time.monotonic()
+        stg.extra = 'waiting for the background packages' if pend.exists() else ''
         while pend.exists() and time.monotonic() - t_pk < 600:
             time.sleep(1)
+        stg.extra = ''
         out['packages_wait_s'] = round(time.monotonic() - t_pk, 1)
         # canon4.21 goal 3: the first-touch order record of this app is taken by the background job after the shared cache
         # is built (a record taken now predates the cache: the post-build pass would record it again), not here: MEASURED
@@ -2786,7 +2789,7 @@ def main(argv=None):
                 else {'skipped': 'already derived'}
             res['views_gc'] = gc_views_after_derive(res['derive'])   # canon4.34
         if LAB2_VERIFY.get('run'):
-            with ui.stage('Check the sealed runtime') as stg:
+            with ui.stage('Check the sealed runtime', expect=60) as stg:
                 t = LAB2_VERIFY['t0']
                 LAB2_VERIFY['thread'].join()
                 if chk.get('error'):
@@ -2801,7 +2804,10 @@ def main(argv=None):
                 stg.ok(('{:,} entries in {}'.format(n, _ht(time.monotonic() - t))) if n else
                        ('base layer verified in {}'.format(_ht(time.monotonic() - t))))
         else:
-            res['base_layer_custody'] = refresh_base_layer_custody()
+            with ui.stage('Fingerprint the runtime for launches', expect=25) as stg:
+                res['base_layer_custody'] = refresh_base_layer_custody()
+                bc = res['base_layer_custody'] or {}
+                stg.ok(('skipped: ' + str(bc['skipped'])[:80]) if bc.get('skipped') else None)
         # canon4.12 r5: an already set-up runtime is prewarmed again when the kit's core changed since the last prewarm (the
         # shared cache holds the core's own libraries: lab 4 turn 12 measured a cache refusal on the first launch of a new core)
         # canon4.34 r8: and when this kit has not been prewarmed on this box (_prewarm_kits: a new runtime receipt, a new store key)
