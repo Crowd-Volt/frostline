@@ -129,6 +129,7 @@ STORE_POINTER = (
 # the front the runtime's own steps call to reach the core (/etc/frostline/wrapper): this kit's own, which is what /usr/local/bin/frostline runs
 WRAPPER = os.path.join(KIT, "libexec", "frostline-client", "frostline-linux-arm64")
 ADMIN_FILES = (
+    "native-build",  # A4: the compiler lane, root's read-only /opt/frostline-toolchain that a device's pbrec runs; #3088 reads it
     "run",
     "frame-step",
     "ksm",
@@ -407,7 +408,14 @@ def admin_files() -> dict[str, str]:
             with (
                 open(p, encoding="utf-8", errors="replace") as f
             ):  # as the host's readers do (frostline_run.policy_status): text that is not UTF-8 is a policy error there, so it must reach the namespace, not be dropped
-                out[name] = f.read()
+                text = f.read()
+            if name == "native-build":
+                # A4: every account's pbrec runs the tools in the folder it names, so it is passed on only when that folder is
+                # root's all the way up and closed to others: one an account could write would let it plant those tools
+                lane = text.strip()
+                if not os.path.isdir(check_root_path(lane)):
+                    continue
+            out[name] = text
         except (OSError, Refused):
             continue
     return out

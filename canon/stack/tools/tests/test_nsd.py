@@ -1216,6 +1216,55 @@ class OneNamespaceAnAccount(unittest.TestCase):
             ):
                 self.assertEqual(N.admin_files(), {"run": "\ufffd\ufffd", "ksm": "1\n"})
 
+    def test_the_compiler_lane_setting_reaches_the_namespace_only_as_roots(
+        self,
+    ) -> None:
+        """A4: a device's pbrec finds the lane by /etc/frostline/native-build; the namespace's /etc/frostline is a copy of root's
+        settings, so the file is one of them, and one that is not root's (or is writable by others) is left out. The folder it
+        names is judged too: one an account could write, a file or a path with a link or .. in it is left out."""
+        real_check, real_lstat = N.check_root_path, os.lstat
+        with scratch_dir() as d, scratch_dir() as lane:
+
+            def owner(uid: int, mode_off: int) -> Callable[[str], os.stat_result]:
+                def lstat(p: str) -> os.stat_result:
+                    st = real_lstat(p)
+                    if not str(p).startswith(d + "/"):
+                        return st
+                    return os.stat_result(
+                        ((st.st_mode & ~0o022) | mode_off, *st[1:4], uid, *st[5:])
+                    )
+
+                return lstat
+
+            def check(p: str, owners: tuple[int, ...] = (0,)) -> str:
+                # ETC is a scratch folder here; every other path is judged for real
+                return p if p == d else real_check(p, owners)
+
+            for uid, mode_off, named, want in (
+                (0, 0, "/usr/bin", True),
+                (1000, 0, "/usr/bin", False),
+                (0, 0o002, "/usr/bin", False),
+                (
+                    0,
+                    0,
+                    lane,
+                    False,
+                ),  # a folder an account can write: below the scratch root, which others can write
+                (0, 0, "/usr/bin/env", False),  # a file
+                (0, 0, "/usr/../usr/bin", False),
+                (0, 0, "/no/such/lane", False),
+            ):
+                Path(d, "native-build").write_text(named + "\n")
+                with (
+                    self.subTest(uid=uid, mode=oct(mode_off), named=named),
+                    mock.patch.object(N, "ETC", d),
+                    mock.patch.object(N, "check_root_path", side_effect=check),
+                    mock.patch.object(N.os, "lstat", side_effect=owner(uid, mode_off)),
+                ):
+                    self.assertEqual(
+                        N.admin_files(), {"native-build": named + "\n"} if want else {}
+                    )
+
     def test_the_old_namespace_ends_only_after_the_new_one_stands(self) -> None:
         ended_before: list[int] = []
 

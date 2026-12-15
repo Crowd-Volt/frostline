@@ -7,7 +7,9 @@ import json
 import os
 import pwd
 import re
+import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1747,3 +1749,372 @@ class AFreshNamespaceWhenMachineJsonIsReplaced(unittest.TestCase):
 
     def test_an_untouched_machine_json_keeps_the_namespace(self) -> None:
         self.assertFalse(self.fresh(replace=False))
+
+
+class TheCompilerLaneCopy(unittest.TestCase):
+    """A4: --toolchain DIR copies the compiler lane to root's read-only folder. The lane is archived as its account (tar, links
+    kept as links) and root unpacks the stream through TOOLCHAIN_UNPACK_PY: anything that would leave the lane refuses the copy."""
+
+    def copy(self, src: Path, dest: Path) -> "subprocess.CompletedProcess[bytes]":
+        tar = subprocess.run(
+            ["tar", "-C", str(src), "--one-file-system", "-cf", "-", "."],
+            capture_output=True,
+            check=True,
+        )
+        return subprocess.run(
+            [sys.executable, "-I", "-c", code_of("TOOLCHAIN_UNPACK_PY"), str(dest)],
+            input=tar.stdout,
+            capture_output=True,
+            env=CLEAN_ENV,
+        )
+
+    def lane(self, root: Path) -> Path:
+        src = root / "lane"
+        (src / "tools" / "bin").mkdir(parents=True)
+        (src / "tools" / "lib").mkdir()
+        (src / "tools" / "bin" / "clang").write_text("#!/bin/sh\necho clang\n")
+        (src / "tools" / "bin" / "clang").chmod(0o777)
+        (src / "tools" / "lib" / "libx.so").write_text("lib")
+        (src / "tools" / "lib" / "libx.so").chmod(0o666)
+        (src / "tools" / "lib" / "setid").write_text("s")
+        (src / "tools" / "lib" / "setid").chmod(0o6755)
+        (src / "tools" / "bin" / "cc").symlink_to("clang")
+        (src / "tools" / "bin" / "libdir").symlink_to("../lib")
+        return src
+
+    def test_a_lane_is_copied_read_only_with_its_inner_links(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = self.lane(Path(d)), Path(d) / "dest"
+            dest.mkdir()
+            out = self.copy(src, dest)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            modes = {
+                str(p.relative_to(dest)): p.lstat().st_mode & 0o7777
+                for p in dest.rglob("*")
+                if not p.is_symlink()
+            }
+            self.assertEqual(
+                modes,
+                {
+                    "tools": 0o755,
+                    "tools/bin": 0o755,
+                    "tools/lib": 0o755,
+                    "tools/bin/clang": 0o755,
+                    "tools/lib/libx.so": 0o644,
+                    "tools/lib/setid": 0o755,
+                },
+            )
+            self.assertEqual(os.readlink(dest / "tools/bin/cc"), "clang")
+            self.assertEqual((dest / "tools/bin/libdir/libx.so").read_text(), "lib")
+
+    def test_a_link_that_leaves_the_lane_refuses_the_copy(self) -> None:
+        for name, target in (
+            ("shadow", "/etc/shadow"),
+            ("passwd", "/etc/passwd"),
+            ("up", "../../../etc/passwd"),
+            ("top", "../.."),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as d:
+                src, dest = self.lane(Path(d)), Path(d) / "dest"
+                dest.mkdir()
+                (src / "tools" / name).symlink_to(target)
+                out = self.copy(src, dest)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertFalse(
+                    os.path.lexists(dest / "tools" / name),
+                    "the escaping link was not made",
+                )
+                for p in dest.rglob("*"):
+                    if p.is_symlink():
+                        self.assertTrue(
+                            os.path.realpath(p).startswith(str(dest.resolve()) + "/"), p
+                        )
+
+    def test_the_trees_are_the_ones_the_lock_pins(self) -> None:
+        lock = json.loads(
+            (KIT.parents[2] / "runtime/arm-hello/hello.lock.json").read_text()
+        )["compiler"]
+        trees = re.search(r'^TOOLCHAIN_TREES="([^"]*)"$', INSTALL, re.M)
+        assert trees
+        want = sorted("/".join(Path(lock[k]).parts[:2]) for k in ("sdk", "clang", "ld"))
+        self.assertEqual(sorted(trees.group(1).split()), want)
+        self.assertEqual(len(lock["trees"]), 3)
+
+    def test_a_fifo_refuses_the_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = self.lane(Path(d)), Path(d) / "dest"
+            dest.mkdir()
+            os.mkfifo(src / "tools" / "pipe")
+            self.assertNotEqual(self.copy(src, dest).returncode, 0)
+            self.assertFalse(os.path.lexists(dest / "tools" / "pipe"))
+
+    def built_lane(self, root: Path, runpath: str) -> Path:
+        """A lane whose tool finds its library through runpath ({lane} is the lane's absolute path), as cctools/bin does."""
+        src = root / "lane"
+        lib, bin_ = src / "tools/cctools/lib", src / "tools/cctools/bin"
+        lib.mkdir(parents=True)
+        bin_.mkdir()
+        (root / "f.c").write_text("int f(void) { return 7; }\n")
+        (root / "t.c").write_text(
+            "int f(void);\nint main(void) { return f() == 7 ? 0 : 1; }\n"
+        )
+        cc = ["cc", "-o"]
+        subprocess.run(
+            cc + [str(lib / "libf.so"), "-shared", "-fPIC", str(root / "f.c")],
+            check=True,
+        )
+        subprocess.run(
+            cc
+            + [str(bin_ / "tool"), str(root / "t.c"), f"-L{lib}", "-lf"]
+            + [f"-Wl,--enable-new-dtags,-rpath,{runpath.format(lane=src)}"],
+            check=True,
+        )
+        return src
+
+    def rewrite(self, part: Path, src: Path) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                code_of("TOOLCHAIN_RPATH_PY"),
+                str(part),
+                str(src),
+                str(part),
+                "tools/cctools",
+            ],
+            capture_output=True,
+            text=True,
+            env=CLEAN_ENV,
+        )
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_a_runpath_into_the_lane_becomes_relative_and_is_logged(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = self.built_lane(root, "{lane}/tools/cctools/lib")
+            part = root / "part"
+            shutil.copytree(src, part, symlinks=True)
+            out = self.rewrite(part, src)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(
+                out.stdout,
+                f"runpath tools/cctools/bin/tool: {src}/tools/cctools/lib -> $ORIGIN/../lib\n",
+            )
+            shutil.rmtree(src)
+            run = subprocess.run([str(part / "tools/cctools/bin/tool")], env=CLEAN_ENV)
+            self.assertEqual(
+                run.returncode, 0, "the tool finds its library with the lane gone"
+            )
+            again = self.rewrite(part, src)
+            self.assertEqual(
+                (again.returncode, again.stdout),
+                (0, ""),
+                "a relative runpath is left as it is",
+            )
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_a_runpath_that_leaves_the_lane_refuses_the_copy(self) -> None:
+        for runpath in (
+            "/usr/lib/x86_64-linux-gnu",
+            "/home/other/.local/lib",
+            "{lane}/elsewhere/lib",
+            "{lane}/tools/cctools/../../../lib",
+            "$ORIGIN/../../../../lib",
+            "$ORIGIN/../lib:/tmp/lib",
+        ):
+            with self.subTest(runpath=runpath), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                src = self.built_lane(root, runpath)
+                part = root / "part"
+                shutil.copytree(src, part, symlinks=True)
+                before = (part / "tools/cctools/bin/tool").read_bytes()
+                out = self.rewrite(part, src)
+                self.assertNotEqual(out.returncode, 0, out.stdout)
+                self.assertEqual((part / "tools/cctools/bin/tool").read_bytes(), before)
+
+    def test_a_python_without_the_tarfile_fixes_copies_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = self.lane(Path(d)), Path(d) / "dest"
+            dest.mkdir()
+            tar = subprocess.run(
+                ["tar", "-C", str(src), "-cf", "-", "."],
+                capture_output=True,
+                check=True,
+            )
+            old = "import os, sys; del os.path.ALLOW_MISSING; code = sys.argv.pop(1); exec(compile(code, 'unpack', 'exec'))"
+            out = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    old,
+                    code_of("TOOLCHAIN_UNPACK_PY"),
+                    str(dest),
+                ],
+                input=tar.stdout,
+                capture_output=True,
+                env=CLEAN_ENV,
+            )
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn(b"June 2025 tarfile fixes", out.stderr)
+            self.assertEqual(list(dest.iterdir()), [])
+
+    def test_a_name_and_link_over_1024_bytes_refuse_the_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = self.lane(Path(d)), Path(d) / "dest"
+            dest.mkdir()
+            deep = (
+                src
+                / "tools"
+                / ("d" * 200)
+                / ("e" * 200)
+                / ("f" * 200)
+                / ("g" * 200)
+                / ("i" * 200)
+            )
+            deep.mkdir(parents=True)
+            (deep / ("h" * 200)).write_text("x")
+            out = self.copy(src, dest)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn(b"over 1024 bytes", out.stderr)
+
+    def test_a_file_others_cannot_read_refuses_the_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = self.lane(Path(d)), Path(d) / "dest"
+            dest.mkdir()
+            (src / "tools" / "lib" / "key").write_text("secret")
+            (src / "tools" / "lib" / "key").chmod(0o600)
+            out = self.copy(src, dest)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertFalse(os.path.lexists(dest / "tools" / "lib" / "key"))
+
+    def test_the_copy_goes_only_into_a_folder_of_root_closed_to_others(self) -> None:
+        fn = shell_function("copy_toolchain")
+        loop = fn[fn.index("  local d; for d in") : fn.index('  rm -rf -- "$part"')]
+        for dest, ok in (
+            (
+                "/opt/frostline-toolchain",
+                os.path.isdir("/opt")
+                and os.stat("/opt").st_uid == 0
+                and not os.stat("/opt").st_mode & 0o022
+                and not os.path.islink("/opt"),
+            ),
+            ("/tmp/frostline-toolchain", False),  # root's, but others can write it
+            (
+                self.enterContext(tempfile.TemporaryDirectory())
+                + "/frostline-toolchain",
+                False,
+            ),
+        ):  # this account's own
+            with self.subTest(dest=dest):
+                out = subprocess.run(
+                    ["bash", "-c", "f() {\n" + loop + "  return 0\n}\nf", "x"],
+                    env={**CLEAN_ENV, "TOOLCHAIN_DEST": dest},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(out.returncode == 0, ok, out.stderr)
+
+    @staticmethod
+    def dynamic(
+        data: bytes,
+    ) -> "tuple[tuple[int, int], list[tuple[int, int, int]], int]":
+        """(the loader string's (offset, size), [(entry offset, tag, value)] of the dynamic section, the string table's offset)"""
+        phoff = struct.unpack_from("<Q", data, 0x20)[0]
+        phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+        loads, dyn, interp = [], (0, 0), (0, 0)
+        for i in range(phnum):
+            kind, _, off, vaddr, _, size = struct.unpack_from(
+                "<IIQQQQ", data, phoff + i * phentsize
+            )
+            loads += [(vaddr, size, off)] if kind == 1 else []
+            dyn = (off, size) if kind == 2 else dyn
+            interp = (off, size) if kind == 3 else interp
+        entries = [
+            (o, *struct.unpack_from("<qQ", data, o))
+            for o in range(dyn[0], dyn[0] + dyn[1], 16)
+        ]
+        strtab = next(v for _, t, v in entries if t == 5)
+        strtab = next(
+            off + strtab - v for v, size, off in loads if v <= strtab < v + size
+        )
+        return interp, entries, strtab
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_a_foreign_loader_a_library_by_path_or_shared_runpath_bytes_refuse_the_copy(
+        self,
+    ) -> None:
+        def loader(data: bytearray, entries: list, strtab: int, interp: tuple) -> None:
+            data[interp[0] : interp[0] + interp[1]] = b"/tmp/ld.so".ljust(
+                interp[1], b"\0"
+            )
+
+        def by_path(data: bytearray, entries: list, strtab: int, interp: tuple) -> None:
+            off, _, val = next(e for e in entries if e[1] == 1)
+            rp = next(e for e in entries if e[1] in (15, 29))[2]
+            struct.pack_into(
+                "<Q", data, off + 8, rp
+            )  # the needed library is now the runpath string: an absolute path
+
+        def shared(data: bytearray, entries: list, strtab: int, interp: tuple) -> None:
+            off, _, val = next(e for e in entries if e[1] == 1)
+            rp = next(e for e in entries if e[1] in (15, 29))[2]
+            text = data[strtab + rp : data.index(b"\0", strtab + rp)]
+            struct.pack_into(
+                "<Q", data, off + 8, rp + len(text) - 3
+            )  # "lib", the runpath's last bytes: no slash in it
+
+        for name, mutate, says in (
+            ("loader", loader, "loader"),
+            ("by path", by_path, "by path"),
+            ("shared", shared, "shares"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                src = self.built_lane(root, "{lane}/tools/cctools/lib")
+                part = root / "part"
+                shutil.copytree(src, part, symlinks=True)
+                tool = part / "tools/cctools/bin/tool"
+                data = bytearray(tool.read_bytes())
+                interp, entries, strtab = self.dynamic(bytes(data))
+                mutate(data, entries, strtab, interp)
+                tool.write_bytes(data)
+                out = self.rewrite(part, src)
+                self.assertNotEqual(out.returncode, 0, out.stdout)
+                self.assertIn(says, out.stderr)
+                self.assertEqual(
+                    tool.read_bytes(), data, "a refused file is left as it was"
+                )
+
+    def test_the_runpath_rewrite_runs_on_roots_copy_before_it_is_moved_in(self) -> None:
+        fn = shell_function("copy_toolchain")
+        self.assertIn(
+            'python3 -I -c "$TOOLCHAIN_RPATH_PY" "$part" "$src" "$TOOLCHAIN_DEST" $TOOLCHAIN_TREES',
+            fn,
+        )
+        self.assertLess(
+            fn.index("$TOOLCHAIN_UNPACK_PY"), fn.index("$TOOLCHAIN_RPATH_PY")
+        )
+        self.assertLess(
+            fn.index("$TOOLCHAIN_RPATH_PY"),
+            fn.index('mv -T -- "$part" "$TOOLCHAIN_DEST"'),
+        )
+
+    def test_the_copy_is_read_as_the_account_and_refuses_a_lane_not_its_own(
+        self,
+    ) -> None:
+        fn = shell_function("copy_toolchain")
+        self.assertIn(
+            'as_user "$ACCOUNT" tar -C "$src" --one-file-system -cf - -- $TOOLCHAIN_TREES',
+            fn,
+        )
+        self.assertIn('[ "$(stat -c %u -- "$src")" != "$ACCOUNT_UID" ]', fn)
+        self.assertIn('[ -L "$src" ]', fn)
+        self.assertIn(
+            'rm -rf -- "$part"; echo', fn, "a refused copy leaves no partial tree"
+        )
+        self.assertLess(
+            pos('doit "The kit prefix in /etc/frostline/home"'),
+            pos('doit "The compiler lane in $TOOLCHAIN_DEST" copy_toolchain'),
+        )

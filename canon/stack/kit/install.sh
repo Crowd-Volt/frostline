@@ -36,6 +36,8 @@
 #                     number of devices the whole box may run at once (default 24). On a box that is already a team box this changes nothing.
 #   --no-code-mode    turn Code Mode (`frostline run`, MCP execute) off: writes `off` to /etc/frostline/run (root's, 0644). It is
 #                     on by default. The choice is kept on upgrade; `echo off | sudo tee /etc/frostline/run` does the same later.
+#   --toolchain DIR   a box that records or warms up apps: copy the compiler lane DIR (the account's own folder) to root's
+#                     read-only /opt/frostline-toolchain, which devices can run, and name it in /etc/frostline/native-build
 #   -v, --verbose     every check and every command's output (the log always has them)
 #   --force           continue although a platform check failed (unsupported; for experiments)
 #   --lab-validation  Frostline developers only: install beside a Frostline lab tree
@@ -64,7 +66,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -88,6 +90,7 @@ while [ $# -gt 0 ]; do
     --team) TEAM=1 ;;
     --box-slots) BOX_SLOTS="$2"; shift ;;
     --no-code-mode) CODE_MODE=0 ;;   # Code Mode is on by default; this writes the admin's `off`
+    --toolchain) TOOLCHAIN_FROM="$2"; shift ;;   # A4: the compiler lane, copied to root's read-only TOOLCHAIN_DEST
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
@@ -590,7 +593,7 @@ uninstall_account() {
   echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"
   [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
   echo "install.sh: these stay; INSTALL.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
-    "/etc/frostline (with the warm pool's policy folder pool/), the kits ($PREFIX, ${PREFIX}-kits), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
+    "/etc/frostline (with the warm pool's policy folder pool/), the kits ($PREFIX, ${PREFIX}-kits), the compiler lane copy (/opt/frostline-toolchain), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
     "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, the resource usage files" \
     "(/etc/systemd/system/{user-.slice,user@.service,session-.scope}.d/90-frostline-private-usage.conf," \
     "/etc/dbus-1/system.d/frostline-private-usage.conf), lingering for $ACCOUNT and the account frostline-extract."
@@ -2308,6 +2311,166 @@ move_old_layout() {
 # The updater and the old tools find the kit by /etc/frostline/home (root's, the kit prefix). Nothing else lives in /etc/frostline
 # but the admin's switches (run, ksm, probe-origins) and the switch lock: the account, its state and its socket are not recorded there.
 doit "The kit prefix in /etc/frostline/home" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$PREFIX' > /etc/frostline/home && chmod 0644 /etc/frostline/home"
+# A4 (root 12-14): a device records and warms up through the installed route, so pbrec inside the device sandbox runs the compiler
+# lane. The lane lives in the admin's home, which a device never sees (nsd hides the account's home), so --toolchain DIR copies it
+# into TOOLCHAIN_DEST: root's, read-only to everyone (folders 0755, files 0644 or 0755 when any exec bit was set, no set-id bit),
+# outside every home, and /etc/frostline/native-build names it (#3088's resolver reads that file). DIR is read AS the installing
+# account (tar, never following a link), so root opens nothing in it and the copy holds nothing that account cannot read; DIR must
+# be that account's folder. Root only unpacks the stream, through TOOLCHAIN_UNPACK_PY: a name or link that leaves the lane (an
+# absolute link, ../ past the top), a device, FIFO or other special file refuses the whole copy, which leaves the previous one in place.
+TOOLCHAIN_DEST=/opt/frostline-toolchain
+# the three trees runtime/arm-hello/hello.lock.json's compiler block pins (its clang, ld and sdk live in them), whole, at the lock's
+# relative paths: nothing else under the lane is copied (a test holds this list to the lock)
+TOOLCHAIN_TREES=".local/apple tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64 tools/cctools"
+TOOLCHAIN_UNPACK_PY='import os, stat, sys, tarfile
+if not hasattr(os.path, "ALLOW_MISSING"):   # the mark of the June 2025 tarfile filter fixes, which data_filter below relies on
+    sys.exit("this python3 lacks the June 2025 tarfile fixes: update it, then run the installer again")
+dest = sys.argv[1]
+def size(text):
+    return len((text or "").encode("utf-8", "surrogateescape"))
+def keep(member, path):
+    if size(member.name) + size(member.linkname) > 1024:
+        raise tarfile.FilterError("%s: its name and link target are over 1024 bytes" % member.name[:80])
+    m = tarfile.data_filter(member, path)   # absolute names, .., links that leave dest, device files and FIFOs: refused
+    if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+        raise tarfile.FilterError("%s: not a file, folder or link" % m.name)
+    if not m.isdir() and not m.issym() and not (m.mode or 0) & 0o004:   # the copy is every account s: never widen a closed file
+        raise tarfile.FilterError("%s: others cannot read it in the lane, so it is not copied where every account can" % m.name)
+    mode = 0o755 if m.isdir() or (m.mode or 0) & 0o111 else 0o644
+    return m.replace(mode=mode, uid=0, gid=0, uname="root", gname="root", deep=False)
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as t:
+    t.extractall(dest, filter=keep)
+for top, dirs, files in os.walk(dest):
+    for name in dirs + files:
+        st = os.lstat(os.path.join(top, name))
+        if not stat.S_ISLNK(st.st_mode) and st.st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_IWGRP | stat.S_IWOTH):
+            sys.exit("%s: a set-id or group/other-writable mode survived" % os.path.join(top, name))'
+# The lane's binaries were built in the admin's home and some name it in their RUNPATH (MEASURED 12-14: 31 of 80 ELF files, all of
+# cctools/bin, find libBlocksRuntime and libtapi there), which a device never sees. Root, in its own unpacked copy, rewrites each such
+# entry that points into one of the copied trees to the same folder relative to the file ($ORIGIN/...), in place (the new text is
+# never longer), and prints every change to the log. An entry outside the lane's trees, an $ORIGIN entry that climbs out of the copy,
+# a runpath whose bytes another string shares, or an ELF file that is not 64-bit little-endian refuses the copy. Nothing on the
+# installed route hashes the lane's trees (#3088: hello.py verify_lane is the lab harness's alone), and prebuilt keys hash the argv
+# and inputs, never the tools, so the rewrite changes no key and no output.
+TOOLCHAIN_RPATH_PY='import os, struct, sys
+part, src, final, trees = sys.argv[1], sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"), sys.argv[4:]
+def fail(msg):
+    sys.exit("runpath: " + msg)
+def inside(p, top):
+    return p == top or p.startswith(top + "/")
+def rewrite(path, rel):
+    with open(path, "rb") as f:
+        data = bytearray(f.read())
+    if data[:4] != b"\x7fELF":
+        return
+    if data[4] != 2 or data[5] != 1:
+        fail("%s: not a 64-bit little-endian ELF file" % rel)
+    def u(fmt, off):
+        return struct.unpack_from("<" + fmt, data, off)
+    phoff, shoff = u("Q", 0x20)[0], u("Q", 0x28)[0]
+    phentsize, phnum, shentsize, shnum = u("HHHH", 0x36)
+    loads, dyn = [], None
+    for i in range(phnum):
+        p_type, _flags, p_offset, p_vaddr, _paddr, p_filesz = u("IIQQQQ", phoff + i * phentsize)
+        if p_type == 1:
+            loads.append((p_vaddr, p_filesz, p_offset))
+        elif p_type == 2:
+            dyn = (p_offset, p_filesz)
+        elif p_type == 3:   # the loader: the system one only
+            interp = bytes(data[p_offset:p_offset + p_filesz]).split(b"\0")[0].decode("utf-8", "surrogateescape")
+            if not any(inside(os.path.normpath(interp), d) for d in ("/lib", "/lib64", "/usr/lib", "/usr/lib64")):
+                fail("%s: its loader %r is not the system one" % (rel, interp))
+    if dyn is None:
+        return
+    def file_off(vaddr):
+        for v, sz, off in loads:
+            if v <= vaddr < v + sz:
+                return off + vaddr - v
+        fail("%s: an address outside every loaded segment" % rel)
+    tags, strtab = [], None
+    for off in range(dyn[0], dyn[0] + dyn[1], 16):
+        tag, val = u("qQ", off)
+        if tag == 0:
+            break
+        tags.append((tag, val))
+        if tag == 5:
+            strtab = file_off(val)
+    def cstr(val):
+        if strtab is None:
+            fail("%s: a dynamic string with no string table" % rel)
+        return bytes(data[strtab + val:data.index(b"\0", strtab + val)]).decode("utf-8", "surrogateescape")
+    for name in [cstr(v) for t, v in tags if t == 1]:   # a library named by path is loaded from that path, wherever it is
+        if "/" in name:
+            fail("%s: it needs the library %r by path" % (rel, name))
+    paths = [(t, v) for t, v in tags if t in (15, 29)]
+    if not paths:
+        return
+    refs = [v for t, v in tags if t in (1, 14, 15, 29)]
+    for i in range(shnum):
+        sh_type, sh_offset, sh_size, sh_entsize = u("I", shoff + i * shentsize + 4)[0], *u("QQ", shoff + i * shentsize + 24), u("Q", shoff + i * shentsize + 56)[0]
+        if sh_type == 11 and sh_entsize:
+            refs += [u("I", sh_offset + j)[0] for j in range(0, sh_size, sh_entsize)]
+    fdir = os.path.dirname(os.path.join(final, rel))
+    for _tag, val in paths:
+        start = strtab + val
+        end = data.index(b"\0", start)
+        old = bytes(data[start:end]).decode("utf-8", "surrogateescape")
+        if any(val < r <= val + (end - start) for r in refs):
+            fail("%s: another string shares the bytes of its runpath" % rel)
+        out = []
+        for e in old.split(":"):
+            if e.startswith("$ORIGIN") or e.startswith("${ORIGIN}"):
+                rest = e.split("}", 1)[1] if e.startswith("${") else e[len("$ORIGIN"):]
+                if not inside(os.path.normpath(fdir + rest), final):
+                    fail("%s: runpath entry %r leaves the lane" % (rel, e))
+                out.append(e)
+            elif e.startswith("/") and inside(os.path.normpath(e), src) and any(inside(os.path.normpath(e)[len(src) + 1:], t) for t in trees):
+                to = os.path.relpath(os.path.join(final, os.path.normpath(e)[len(src) + 1:]), fdir)
+                out.append("$ORIGIN" if to == "." else "$ORIGIN/" + to)
+            else:
+                fail("%s: runpath entry %r is outside the lane%s" % (rel, e, " trees" if inside(e, src) else ""))
+        new = ":".join(out)
+        if new != old:
+            raw = new.encode("utf-8", "surrogateescape")
+            if len(raw) > end - start:
+                fail("%s: the rewritten runpath is longer than the old one" % rel)
+            data[start:end] = raw.ljust(end - start, b"\0")
+            print("runpath %s: %s -> %s" % (rel, old, new))
+    with open(path, "r+b") as f:
+        f.write(data)
+for top, dirs, files in os.walk(part):
+    for name in files:
+        p = os.path.join(top, name)
+        if not os.path.islink(p):
+            rewrite(p, os.path.relpath(p, part))'
+copy_toolchain() {
+  local src=$TOOLCHAIN_FROM part="$TOOLCHAIN_DEST.partial"
+  case $src in /*) ;; *) echo "--toolchain $src: give the lane's absolute path" >&2; return 1 ;; esac
+  if [ -L "$src" ] || [ ! -d "$src" ]; then echo "--toolchain $src: not a folder (a link is not followed)" >&2; return 1; fi
+  if [ "$(stat -c %u -- "$src")" != "$ACCOUNT_UID" ]; then echo "--toolchain $src: not $ACCOUNT's folder" >&2; return 1; fi
+  local t; for t in $TOOLCHAIN_TREES; do
+    [ -d "$src/$t" ] && [ ! -L "$src/$t" ] || { echo "--toolchain $src: $t is not a folder in it" >&2; return 1; }
+  done
+  local d; for d in / "$(dirname -- "$TOOLCHAIN_DEST")"; do   # the folder the copy goes in: root's own, closed to others, no link
+    if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u -- "$d")" != 0 ] || [ $((0$(stat -c %a -- "$d") & 022)) != 0 ]; then
+      echo "--toolchain: $d is not a folder of root closed to others; nothing was copied" >&2; return 1
+    fi
+  done
+  rm -rf -- "$part" "$TOOLCHAIN_DEST.old"
+  install -d -o root -g root -m 0700 -- "$part"
+  if ! as_user "$ACCOUNT" tar -C "$src" --one-file-system -cf - -- $TOOLCHAIN_TREES | python3 -I -c "$TOOLCHAIN_UNPACK_PY" "$part"; then
+    rm -rf -- "$part"; echo "--toolchain $src: not copied (above); $TOOLCHAIN_DEST is as it was" >&2; return 1
+  fi
+  if ! python3 -I -c "$TOOLCHAIN_RPATH_PY" "$part" "$src" "$TOOLCHAIN_DEST" $TOOLCHAIN_TREES; then
+    rm -rf -- "$part"; echo "--toolchain $src: not copied (above); $TOOLCHAIN_DEST is as it was" >&2; return 1
+  fi
+  chown root:root -- "$part" && chmod 0755 -- "$part"
+  if [ -e "$TOOLCHAIN_DEST" ] || [ -L "$TOOLCHAIN_DEST" ]; then mv -T -- "$TOOLCHAIN_DEST" "$TOOLCHAIN_DEST.old"; fi
+  mv -T -- "$part" "$TOOLCHAIN_DEST" && rm -rf -- "$TOOLCHAIN_DEST.old"
+  printf '%s\n' "$TOOLCHAIN_DEST" > /etc/frostline/native-build.partial && chown root:root /etc/frostline/native-build.partial \
+    && chmod 0644 /etc/frostline/native-build.partial && mv -T /etc/frostline/native-build.partial /etc/frostline/native-build
+}
+if [ -n "$TOOLCHAIN_FROM" ]; then doit "The compiler lane in $TOOLCHAIN_DEST" copy_toolchain; fi
 # The warm pool's policy folder (/etc/frostline/pool/warm-pool, `N [IDLE_MIN]`, 0 = off): the namespace service binds it read-only into
 # each account's namespace, so a change takes effect at the next down. Made here so an admin finds it; one already there is left as it is.
 doit "The warm pool's policy folder /etc/frostline/pool" sh -c "[ -d /etc/frostline/pool ] || install -d -o root -g root -m 0755 /etc/frostline/pool"
