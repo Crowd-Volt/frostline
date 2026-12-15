@@ -31,8 +31,8 @@ func TestPersistentClientDoesNotReplayOnReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if same, cachedErr := client.ConnectedIdentity(ctx); cachedErr != nil || same != identity || dials.Load() != 1 {
-		t.Fatalf("cached identity: %+v, %v, %d dials", same, cachedErr, dials.Load())
+	if same, againErr := client.ConnectedIdentity(ctx); againErr != nil || same != identity || dials.Load() != 1 {
+		t.Fatalf("identity of the reused connection: %+v, %v, %d dials", same, againErr, dials.Load())
 	}
 	old := client.Bind(identity)
 	if _, err := old.Call(ctx, "tap", json.RawMessage("{}")); err == nil {
@@ -47,6 +47,73 @@ func TestPersistentClientDoesNotReplayOnReconnect(t *testing.T) {
 	if n := sent.Load(); n != 1 || dials.Load() != 2 {
 		t.Fatalf("reconnect: %d writes on %d connections", n, dials.Load())
 	}
+}
+
+// An app relaunch replaces the server behind the same endpoint. The identity of a reused connection is asked again, so a call
+// binds to the server that is there now, not the one the connection remembered: the first tap after a relaunch was refused as
+// "tap receiver changed before injection" (h2h 12-15, 2 of 2 runs).
+func TestPersistentIdentityIsTheServerThatAnswersNow(t *testing.T) {
+	var dials atomic.Int64
+	var sent atomic.Int64
+	client := NewPersistent(func(context.Context) (net.Conn, error) {
+		current := dials.Add(1)
+		local, remote := net.Pipe()
+		if current == 1 {
+			go func() { // the app that is relaunched: it answers the first ping, then its process is gone
+				serveOnePing(t, remote, current)
+				_ = remote.Close()
+			}()
+		} else {
+			go serveTestConnection(t, remote, current, &sent)
+		}
+		return local, nil
+	})
+	t.Cleanup(client.Retire)
+	ctx := t.Context()
+	first, err := client.ConnectedIdentity(ctx)
+	if err != nil || first.Generation != 1 {
+		t.Fatalf("first identity %+v, %v", first, err)
+	}
+	now, err := client.ConnectedIdentity(ctx)
+	if err != nil || now.Generation != 2 || dials.Load() != 2 {
+		t.Fatalf("identity after the relaunch %+v, %v, %d dials", now, err, dials.Load())
+	}
+	if _, err := client.Bind(now).Call(ctx, "tap", json.RawMessage("{}")); errors.Is(err, ErrStale) {
+		t.Fatalf("a call bound to the live identity was fenced: %v", err)
+	}
+	if sent.Load() != 1 {
+		t.Fatalf("%d taps reached the live server", sent.Load())
+	}
+}
+
+// serveOnePing answers one ping with generation, as serveTestConnection does.
+func serveOnePing(t *testing.T, conn net.Conn, generation int64) {
+	t.Helper()
+	var header [4]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return
+	}
+	body := make([]byte, binary.BigEndian.Uint32(header[:]))
+	if _, err := io.ReadFull(conn, body); err != nil {
+		return
+	}
+	var req request
+	if err := json.Unmarshal(body, &req); err != nil || req.Method != "ping" {
+		t.Errorf("unexpected request: %s", body)
+		return
+	}
+	payload, err := json.Marshal(struct {
+		JSONRPC string   `json:"jsonrpc"`
+		Result  Identity `json:"result"`
+		ID      uint64   `json:"id"`
+	}{Result: Identity{Version: 2, Session: "test", Epoch: "00000000000000000000000000000000",
+		Generation: Generation(generation)}, JSONRPC: "2.0", ID: req.ID}) //nolint:gosec // a test dial count
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	binary.BigEndian.PutUint32(header[:], uint32(len(payload))) //nolint:gosec // bounded test identity
+	_, _ = conn.Write(append(header[:], payload...))
 }
 
 func serveTestConnection(t *testing.T, conn net.Conn, generation int64, sent *atomic.Int64) {
@@ -72,11 +139,11 @@ func serveTestConnection(t *testing.T, conn net.Conn, generation int64, sent *at
 			t.Errorf("unexpected sequence: %+v, %v, want %d", req, err, id)
 			return
 		}
-		if id == 2 && req.Method == "tap" {
+		if req.Method == "tap" {
 			sent.Add(1)
 			return
 		}
-		if id != 1 || req.Method != "ping" {
+		if req.Method != "ping" {
 			t.Errorf("unexpected request: %+v", req)
 			return
 		}

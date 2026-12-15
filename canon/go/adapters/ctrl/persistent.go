@@ -60,8 +60,11 @@ func (c Client) Bind(identity Identity) Client {
 	return c
 }
 
-// ConnectedIdentity returns the identity established on the current reusable
-// connection. Connecting authenticates the peer and reads its identity once.
+// ConnectedIdentity returns the identity of the server on the reusable connection now. Connecting authenticates the peer
+// and reads its identity; a connection that is reused is pinged again, because the server behind it may have been replaced
+// since it last answered (an app relaunch keeps the endpoint): a call bound to the identity it remembered would be refused as
+// stale at its first exchange (h2h 12-15: the first tap after relaunch, 2 of 2 runs). A reused connection that no longer
+// answers is dialed again, once.
 func (c Client) ConnectedIdentity(ctx context.Context) (Identity, error) {
 	if c.persistent == nil {
 		return c.Ping(ctx)
@@ -73,10 +76,28 @@ func (c Client) ConnectedIdentity(ctx context.Context) (Identity, error) {
 		return Identity{}, err
 	}
 	defer p.release()
-	if _, err := c.connect(ctx); err != nil {
-		return Identity{}, err
+	for attempt := 0; ; attempt++ {
+		fresh, err := c.connect(ctx)
+		if err != nil {
+			return Identity{}, err
+		}
+		if fresh {
+			return p.identity, nil
+		}
+		p.id++
+		raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"))
+		if err == nil {
+			err = p.pinged(raw)
+		}
+		if err == nil {
+			p.last = time.Now()
+			return p.identity, nil
+		}
+		p.disconnect()
+		if attempt > 0 || ctx.Err() != nil {
+			return Identity{}, fmt.Errorf("ping device control: %w", err)
+		}
 	}
-	return p.identity, nil
 }
 
 // Retire releases the connection and prevents its endpoint being dialed again.
