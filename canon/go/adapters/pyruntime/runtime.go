@@ -109,17 +109,18 @@ func (r Runtime) Boot(ctx context.Context, as ports.RunAs, spec *ports.BootSpec)
 		return ports.Launch{}, fmt.Errorf("the runtime answered neither a launch nor its end")
 	}
 	var l struct {
-		Session string          `json:"session"`
-		Device  string          `json:"device"`
-		Token   json.RawMessage `json:"token"`
-		WaitS   float64         `json:"wait_s"`
-		PID     int             `json:"pid"`
-		Standby bool            `json:"standby"`
+		Session  string          `json:"session"`
+		Device   string          `json:"device"`
+		Token    json.RawMessage `json:"token"`
+		WaitS    float64         `json:"wait_s"`
+		PID      int             `json:"pid"`
+		Standby  bool            `json:"standby"`
+		Uncached bool            `json:"uncached"`
 	}
 	if err := json.Unmarshal(raw, &l); err != nil || l.Session == "" || len(l.Token) == 0 {
 		return ports.Launch{}, fmt.Errorf("the runtime answered a launch with no session")
 	}
-	return ports.Launch{Session: l.Session, Device: l.Device, Token: l.Token, WaitS: l.WaitS, PID: l.PID, Standby: l.Standby}, nil
+	return ports.Launch{Session: l.Session, Device: l.Device, Token: l.Token, WaitS: l.WaitS, PID: l.PID, Standby: l.Standby, Uncached: l.Uncached}, nil
 }
 
 // Settle implements ports.Booter.

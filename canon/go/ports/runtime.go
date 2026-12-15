@@ -147,6 +147,9 @@ type Launch struct {
 	WaitS   float64
 	PID     int
 	Standby bool
+	// Uncached is a launch that runs without the shared cache (a first launch on a box, or one the cache refused): several times
+	// slower, so the progress line says so.
+	Uncached bool
 }
 
 // Observed is what the verb's wait saw of a launch: whether its supervisor still ran when the wait ended, and the reads the wait

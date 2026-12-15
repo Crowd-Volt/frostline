@@ -215,6 +215,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     if launched is None:
         return {"done": out["reply"]}
     keep = {k: launched[k] for k in ("session", "pid", "wait_s", "standby")}
+    keep["uncached"] = bool(launched.get("cache_warning"))  # slow: say so
     return {"launch": {**keep, "device": launched.get("device"), "token": launched}}
 
 

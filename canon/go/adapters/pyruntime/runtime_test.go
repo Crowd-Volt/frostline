@@ -107,13 +107,13 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 // A launch that went on to wait answers a continuation that Go hands back as it is; one that ended at the start answers whole.
 func TestABootAnswersALaunchOrItsEnd(t *testing.T) {
 	cli := &recorder{answers: []string{
-		`{"launch":{"session":"s1","device":"u1-d1","pid":7,"wait_s":1.5,"standby":true,"token":{"run":"/r/s1","k":1}}}`,
+		`{"launch":{"session":"s1","device":"u1-d1","pid":7,"wait_s":1.5,"standby":true,"uncached":true,"token":{"run":"/r/s1","k":1}}}`,
 		`{"done":{"ok":true,"already":true,"state":"ready"}}`,
 		`{"launch":{"device":"d"}}`,
 	}}
 	r := Runtime{CLI: cli}
 	got, err := r.Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{})
-	if err != nil || got.Session != "s1" || got.Device != "u1-d1" || got.PID != 7 || got.WaitS != 1.5 || !got.Standby || string(got.Token) != `{"run":"/r/s1","k":1}` {
+	if err != nil || got.Session != "s1" || got.Device != "u1-d1" || got.PID != 7 || got.WaitS != 1.5 || !got.Standby || !got.Uncached || string(got.Token) != `{"run":"/r/s1","k":1}` {
 		t.Fatalf("launch %+v, %v", got, err)
 	}
 	done, err := r.Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{})

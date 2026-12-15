@@ -557,7 +557,7 @@ def run(cfg, read_session=None):
     if s and s.get('state') not in ('ended', 'failed'):
         out.append(_check('session', 'ok', '%s is %s' % (s.get('id'), s.get('state'))))
     elif s and s.get('state') == 'failed':
-        out.append(_check('last launch', 'warn', 'failed: %s' % (s.get('reason') or '?')[:100], 'frostline doctor %s' % s.get('run')))
+        out.append(_check('last launch', 'warn', 'failed: %s' % (s.get('reason') or '?')[:100], 'frostline autopsy --run %s' % s.get('run')))
     # tooling lane (audit row 15): every host tool a verb needs, with its install line, before the verb is used
     tools = []
     try:

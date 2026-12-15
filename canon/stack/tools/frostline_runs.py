@@ -750,8 +750,11 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
     if not session:
         out['note'] = ('this run has no session record of its own (it predates the core\'s copy of its record, and a later `up` replaced the '
                        'device\'s record): state, times and end cause are not known; boot and calls come from the run\'s own files')
-    out['next'] = ('frostline logs --run %s --native --tail 40   (the app\'s last lines); frostline doctor %s   (what went wrong)'
-                   % (run_dir.name, run_dir.name))
+    # dogfood 12-14: `doctor RUN` is gone (autopsy), and a launch refused before iOS started has no native log to show
+    native = bool(app_run) and (Path(app_run) / 'stderr.log').is_file()
+    out['next'] = ('%sfrostline autopsy --run %s   (what went wrong)' % (
+        'frostline logs --run %s --native --tail 40   (the app\'s last lines); ' % run_dir.name if native
+        else 'frostline logs --run %s --launcher   (the launch\'s own lines); ' % run_dir.name, run_dir.name))
     if s.get('app_exit'):
         out['app_exit'] = s['app_exit']
     gone = app_gone(s, alive, scrub) if state == 'ready' else None

@@ -25,6 +25,7 @@ type launchProgress struct {
 	app, place  string
 	frame       int
 	tty, drawn  bool
+	uncached    bool
 }
 
 func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launchProgress {
@@ -34,12 +35,16 @@ func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launch
 	return &launchProgress{w: w, tty: tty, app: app, begun: now}
 }
 
-// phase is where the launch is, in plain words, from the record's state.
-func phase(state string) string {
+// phase is where the launch is, in plain words, from the record's state. An uncached launch says why it is slow: the first
+// launch on a fresh box spent 105 s at "Starting iOS" with nothing said (dogfood 12-14, 4 vCPU).
+func phase(state string, uncached bool) string {
 	switch state {
 	case "booting":
 		return "Preparing the device"
 	case "launching":
+		if uncached {
+			return "Starting iOS without the shared cache (slower; often 2 min on a first launch)"
+		}
 		return "Starting iOS"
 	case "first-ui":
 		return "Starting the app"
@@ -98,7 +103,7 @@ func (p *launchProgress) look(now time.Time, state, place string) {
 		return
 	}
 	elapsed := now.Sub(p.begun)
-	where := phase(state)
+	where := phase(state, p.uncached)
 	if place != "" {
 		where = place
 	}

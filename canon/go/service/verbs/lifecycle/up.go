@@ -413,7 +413,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if (tgt.Device == "auto" || tgt.Device == "") && key != soloKey {
 		tgt.Device = key
 	}
-	running, transient := h.follow(ctx, key, &begun, h.progress(c, args))
+	prog := h.progress(c, args)
+	if prog != nil {
+		prog.uncached = begun.Uncached
+	}
+	running, transient := h.follow(ctx, key, &begun, prog)
 	if ctx.Err() != nil && queued {
 		h.leaveLine(context.WithoutCancel(ctx), tgt, key, begun.Session)
 	}

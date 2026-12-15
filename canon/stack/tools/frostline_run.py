@@ -1959,6 +1959,7 @@ class Broker:
         if verb_ok and not res.get('ok'):
             from_verb = False   # the verb succeeded and the broker's own check failed it: not a verb's typed failure
         if not res.get('ok') and op in PRIVATE_FAILURE_OPS:
+            raw = res
             error = res.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
@@ -1969,6 +1970,8 @@ class Broker:
             res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details, **(custody if error == 'permission' and res.get('refused_by') == 'custody' else {})}
             if op == 'up' and error == 'busy' and isinstance(running, str) and re.fullmatch(r'[\w .()@+&-]{1,128}', running):
                 res.update(running_app=running, message=f'{running} is already running on this device.')
+            elif op == 'up' and error == 'busy':   # dogfood 12-14: who holds the box and what frees it (every holder is the caller's own)
+                res.update({k: v for k, v in raw.items() if k in ('message', 'next') and isinstance(v, str) and 0 < len(v) <= 400 and v.isprintable() and '/' not in v})
             if op == 'up' and error == 'not-found' and isinstance(apps, list):   # name the app asked for and the added ones
                 name, known = str(args.get('app'))[:64], ', '.join(x for x in apps[:20] if isinstance(x, str) and re.fullmatch(r'[\w .()@+&-]{1,64}(/[\w .()@+&-]{1,64})?', x))   # a member's app is OWNER/NAME
                 res.update(message=f'no app called {name!r} is added. Added: {known or "none"}', next=f'frostline app add APP.app --name {name}   (a build adds the app you develop)')

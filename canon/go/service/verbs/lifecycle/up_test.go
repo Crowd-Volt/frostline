@@ -386,3 +386,29 @@ func TestALaunchThatAnsweredOkStartsWhatFollowsItAndARefusalStartsNothing(t *tes
 		t.Fatalf("a refused launch started %+v", refused.as)
 	}
 }
+
+// dogfood 12-14: the first launch on a fresh box spent 105 s at "Starting iOS" with nothing said; an uncached launch says why.
+func TestProgressSaysAnUncachedLaunchIsSlow(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1_800_000_000, 0)
+	var tty strings.Builder
+	p := newLaunchProgress(&tty, true, "settings", t0)
+	if p == nil {
+		t.Fatal("no progress for a terminal")
+	}
+	p.uncached = true
+	p.look(t0.Add(40*time.Second), "launching", "")
+	if want := "Launching settings  Starting iOS without the shared cache (slower; often 2 min on a first launch) · 40 s"; !strings.Contains(tty.String(), want) {
+		t.Fatalf("terminal: %q\nwant it to hold %q", tty.String(), want)
+	}
+	var plain strings.Builder
+	q := newLaunchProgress(&plain, false, "settings", t0)
+	if q == nil {
+		t.Fatal("no progress off a terminal")
+	}
+	q.uncached = true
+	q.look(t0.Add(20*time.Second), "launching", "")
+	if want := "frostline up: starting iOS without the shared cache (slower; often 2 min on a first launch), 20 s so far\n"; plain.String() != want {
+		t.Fatalf("not a terminal: %q\nwant %q", plain.String(), want)
+	}
+}

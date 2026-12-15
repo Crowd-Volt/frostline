@@ -1373,6 +1373,10 @@ def finish_launch(
         raise host.Fail(
             "launch-failed", host.launch_failed_reason(s, None, run), **out
         )  # L4-0250: a dead supervisor is a failure
+    if "cleanup-done" in host.phases(run / "run"):  # dogfood 12-14: say why it ended
+        res = (ar := host.own_app_run(s)) and FRU.read_guest_json(f"{ar}/result.json")
+        msg, extra = host.ERR.launch_ended_early(res, s.get("reason"))
+        raise host.Fail("launch-failed", msg, **dict(out, **extra))
     try:  # tooling lane: the stage reached, the cache state, and whether to wait or stop
         msg, extra = host.ERR.home_not_ready(
             budget,

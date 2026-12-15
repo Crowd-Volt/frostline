@@ -9,8 +9,12 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
@@ -388,6 +392,9 @@ func pyText(raw json.RawMessage) string {
 // logsHuman is frostline_human.render's fallback for a command with no renderer of its own: the command and its first four keys that
 // hold no list or object.
 func logsHuman(reply *object) string {
+	if reply == nil {
+		return "✓ logs"
+	}
 	var keys []string
 	for _, key := range reply.keys {
 		if key != "ok" && key != "cmd" && key != "ms" {
@@ -409,7 +416,33 @@ func logsHuman(reply *object) string {
 	if len(keys) != 0 {
 		text += " · " + strings.Join(parts, ", ")
 	}
+	// the lines themselves (dogfood 12-14: a person saw only the path and the count, never a line), each with its control
+	// characters shown as escapes so an app's log cannot drive the terminal; then the note on what was left out
+	var lines []string
+	if json.Unmarshal(reply.values["lines"], &lines) == nil {
+		for _, line := range lines {
+			text += "\n" + shownLine(line)
+		}
+	}
+	var note string
+	if json.Unmarshal(reply.values["note"], &note) == nil && note != "" && !slices.Contains(keys, "note") {
+		text += "\n  " + shownLine(note)
+	}
 	return text
+}
+
+// shownLine is a log line as a terminal may print it: every control character but a tab as its Go escape.
+func shownLine(line string) string {
+	var b strings.Builder
+	for _, r := range line {
+		if r != '\t' && (unicode.IsControl(r) || r == utf8.RuneError) {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // over says the call has read as long as it may, or nobody waits for it any more. A read asks before every line.

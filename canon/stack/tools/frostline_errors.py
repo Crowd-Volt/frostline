@@ -254,6 +254,26 @@ def home_not_ready(budget, ph, cache, state=None):
                   'next_options': ['frostline down   (stop this launch)', 'frostline autopsy   (if it never gets there)']})
 
 
+# A runner step that refuses before iOS starts (result.json `steps`): what it means, and what to run (dogfood 12-14: a launch that
+# ended in 2.5 s was reported as "home not ready within 300 s ... Reached: cleanup-done").
+PREP_STEP_WORDS = {'runtime-before': ('the installed iOS runtime does not match its manifest, so every launch is refused before iOS '
+                                      'starts', 'frostline doctor   (its "runtime tree" row says how to put it right)')}
+
+
+def launch_ended_early(result: object, reason: str | None = None) -> tuple[str, dict]:
+    """an ended launch's cause from its native run's result.json (read through the guest door) or the session's REASON"""
+    try:
+        r = result if isinstance(result, dict) else {}
+        step = str([x for x in r['steps'] if x.get('exit') not in (0, None)][-1]['name'])[:60] if r.get('steps') else None
+        error = str(r['error'])[:200] if r.get('error') else None
+    except (ValueError, AttributeError, TypeError, IndexError, KeyError):
+        step = error = None
+    words, nxt = PREP_STEP_WORDS.get(step or '', (None, 'frostline autopsy   (what went wrong)'))
+    why = words or reason or ('its step %s failed' % step if step else error) or 'no reason was recorded'
+    return ('the launch ended before the home screen: %s' % why, {'why': 'ended-early', 'step': step, 'next': nxt,
+            'next_options': ['frostline logs --launcher   (the launch\'s own lines)']})
+
+
 # ------------------------------------------------------------------ tooling round 8: the line that says why, in the error
 
 LOADER_NEXT = (
