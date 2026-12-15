@@ -24,7 +24,7 @@ them, and when it does we tell you.
    you want to.
 4. **Disclosure.** We ask you to keep the details private until a release with the fix is out, or 90 days after your report,
    whichever comes first. If a fix needs longer, we ask you before the 90 days end and explain why; if we cannot agree, you may
-   publish. When the fix ships we publish an advisory on this repository: what the issue was, which releases it affects, the
+   publish. When the fix ships we publish an advisory on this repository ([its advisories](https://github.com/crowd-volt/frostline/security/advisories)): what the issue was, which releases it affects, the
    release that fixes it, and credit to you by the name you choose (or none). We request a CVE for an issue that affects users.
 
 We will not take legal action against research done in good faith under this policy: on boxes, accounts and devices that are

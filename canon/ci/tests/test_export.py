@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -766,6 +767,64 @@ class TestTransform(Fixture):
         self.assertEqual(git(self.root / 'one', 'log', '-1', '--format=%an <%ae>').decode().strip(), '%s <%s>' % ex.AUTHOR)
         self.run_export('pub/\n', self.rules(), out='two', extra=['--author', 'Root Name <root@frostline.invalid>'])
         self.assertEqual(git(self.root / 'two', 'log', '-1', '--format=%an <%ae>').decode().strip(), 'Root Name <root@frostline.invalid>')
+
+
+class TestAllowScope(unittest.TestCase):
+    """SEC-3163 folds 4 and 5: an allow literal with `paths` lets the gate through only in those files (the transform still
+    masks it everywhere, so no rewrite changes it), and where two literals start at one byte the longer one is taken."""
+
+    def test_an_allow_with_paths_is_masked_for_the_gate_only_there(self) -> None:
+        spec = ex.Spec({'allow': [{'literal': 'acme/repo', 'paths': ['README.md', 'docs/']}]}, None)
+        self.assertNotIn(b'acme/repo', spec.mask(b'see acme/repo', 'README.md'))
+        self.assertNotIn(b'acme/repo', spec.mask(b'see acme/repo', 'docs/a.md'))
+        self.assertIn(b'acme/repo', spec.mask(b'see acme/repo', 'src/a.py'))
+        self.assertNotIn(b'acme/repo', spec.mask(b'see acme/repo'))   # the transform: every literal, every file
+        self.assertEqual(spec.unmask(spec.mask(b'see acme/repo')), b'see acme/repo')
+
+    def test_the_longer_literal_is_masked_first(self) -> None:
+        spec = ex.Spec({'allow': [{'literal': 'acme'}, {'literal': 'acme/repo-docs'}]}, None)
+        self.assertNotIn(b'repo-docs', spec.mask(b'acme/repo-docs'))   # one token, not 'acme' and a bare '/repo-docs'
+        self.assertEqual(spec.unmask(spec.mask(b'acme/repo-docs and acme')), b'acme/repo-docs and acme')
+
+    def test_a_path_rule_is_the_whitelist_s(self) -> None:
+        with self.assertRaises(ex.Refuse):
+            ex.Spec({'allow': [{'literal': 'acme/repo', 'paths': ['../x']}]}, None)
+
+
+class TestAllowEdge(unittest.TestCase):
+    """SEC-3165 fold 1: the public repository's path is allowed, and the private one rewritten to it, only where a boundary
+    follows: never `owner/repo-private`, `owner/repox` or `owner/repo/../x`."""
+
+    EDGE = '(?:\\.git)?(?:\\Z|[\\s\'"`)#]|@v\\d|/(?![^\\s\'"`)#]*(?:\\.\\.|%2[eE]|\\\\))[^./\\s])'
+    # SEC-3165 delta-2's sets, as what follows the path
+    GOOD = tuple('acme/repo' + end for end in ('', '@v0.1.0', '`', '.git', '.git)', '/blob/main/README.md', '#x', ' now', '"'))
+    BAD = tuple('acme/repo' + end for end in ('@evil', '@v', '.git/../', '.git.x', '/%2e%2e/', '/x/../../', '/x\\..\\..\\', '-private', 'x',
+                                              '/../', '.github', '/.', '/x/%2E./', '@main', '@<sha>', '/.hidden', '.gitx',
+                                              '/blob\\main'))
+
+    def test_an_allow_with_an_edge_is_masked_only_before_it(self) -> None:
+        spec = ex.Spec({'allow': [{'literal': 'acme/repo', 'edge': self.EDGE}]}, None)
+        for text in self.GOOD:
+            with self.subTest(text):
+                self.assertNotIn(b'acme/repo', spec.mask(text.encode(), 'README.md'))
+                self.assertEqual(spec.unmask(spec.mask(text.encode())), text.encode())
+        for text in self.BAD:
+            with self.subTest(text):
+                self.assertIn(b'acme/repo', spec.mask(text.encode(), 'README.md'))
+
+    def test_the_real_rewrite_and_allow_end_at_a_boundary(self) -> None:
+        # both names come from the word list: this file is exported and scrubbed too, and holds neither
+        words = json.loads((HERE.parents[2] / 'canon/valtools/common/scrub-words.json').read_text())
+        allow, rule = next((a, r) for r in words['rewrite'] for a in words['allow'] if a['literal'] == r['replace'])
+        old, new = re.split(r'\(\?[=:]', rule['find'].removeprefix('(?i)'))[0], allow['literal']
+        for text in self.GOOD:
+            with self.subTest(text):
+                self.assertEqual(re.sub(rule['find'], rule['replace'], text.replace('acme/repo', old)), text.replace('acme/repo', new))
+                self.assertRegex(text.replace('acme/repo', new), re.escape(new) + '(?=%s)' % allow['edge'])
+        for text in self.BAD:
+            with self.subTest(text):
+                self.assertEqual(re.sub(rule['find'], rule['replace'], text.replace('acme/repo', old)), text.replace('acme/repo', old))
+                self.assertNotRegex(text.replace('acme/repo', new), re.escape(new) + '(?=%s)' % allow['edge'])
 
 
 class TestCommentScope(unittest.TestCase):

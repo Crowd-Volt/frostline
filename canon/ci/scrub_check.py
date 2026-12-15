@@ -5,13 +5,15 @@
   scrub_check.py --gate --kit FILE [--words FILE] [--top N]
 
 --gate (2026-12-14, root: the kit-output sweep is a gate) reads only the kit and refuses it (exit 1) when any word of any kind
-is in a file's name or its bytes, text or binary alike, with .xz and .gz members unpacked first, and in every folder: notes and
-tests ship in a kit too. The list's allow literals are taken out first. release.py promote runs it on every file it would
-publish (SEC pre-flip sweep row 21: the source offer, the installer, SHA256SUMS and the notes too), and a public kit build runs it
-on its output. A FILE named like a tar archive (.tar, .tar.xz, .tar.gz, .tar.zst) is read member by member; any other file is
-one file. A member is cut into pieces every CPU scans at once: one 240 MB setup manifest on one worker made the gate take over
-600 s (MEASURED 12-15 on the 4.38.40 kit). The 4.38.39 kit had 143 files with a home path, 213 with the runner's old folder
-name, 34 with the handle and 27 with a lab host name, most of them in lab-built products the export never held.
+is in an entry's header (its name, a link's target, owner names, pax values) or its bytes, text or binary alike, and in every
+folder: notes and tests ship in a kit too. What a file or member is comes from its first bytes: a tar (plain, gzip,
+bzip2, xz or zstd) is read member by member, a compressed stream is unpacked and a zip entry by entry, nested up to 4 deep, and
+one the gate cannot open (7z, rar, lz4, a broken stream) is CANNOT RUN, never packed bytes that pass. An allow literal (longest
+first, optionally limited to `paths`) is taken out of the header and the bytes first. release.py promote runs it on every file
+it would publish (SEC pre-flip sweep row 21), the notes and the title, and a public kit build runs it on its output. A member is
+cut into pieces every CPU scans at once (one 240 MB setup manifest on one worker took over 600 s, MEASURED 12-15 on the 4.38.40
+kit); a worker that dies is CANNOT RUN, never a hang. The 4.38.39 kit had 143 files with a home path, 213 with the runner's
+old folder name, 34 with the handle and 27 with a lab host name, most of them in lab-built products the export never held.
 
 It reads the files of REF (default HEAD) straight from the object store, so a work tree is not needed and an edited or
 untracked file is never counted. Step 0 of a private note: a later release makes it a gate; until then
@@ -29,17 +31,25 @@ Classes (the design note's):
   names              files whose own path carries a word (renamed or dropped)
 Files outside the scope are not read at all. Exit 0 = measured, 2 = could not run."""
 import argparse
+import bz2
 import collections
+import concurrent.futures
+import ctypes
 import fnmatch
 import gzip
+import io
 import json
 import lzma
 import multiprocessing
 import os
 import re
+import signal
 import subprocess
 import sys
 import tarfile
+import threading
+import zipfile
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -144,94 +154,292 @@ def tree_files(ref, git_dir):
     return rows, gen
 
 
-ARCHIVE = re.compile(r'.+\.tar(\.xz|\.gz|\.zst)?')
+# SEC-3163 fold 3: what a stream is comes from its first bytes, never its name. A compressed stream the gate cannot open is
+# CANNOT RUN (exit 2): its words would be read as packed bytes, which never match, and pass.
+MAGIC = ((b'\xfd7zXZ\x00', 'xz'), (b'\x1f\x8b\x08', 'gzip'), (b'\x28\xb5\x2f\xfd', 'zstd'), (b'PK\x03\x04', 'zip'),
+         (b'PK\x05\x06', 'zip'), (b'7z\xbc\xaf\x27\x1c', '7z'), (b'Rar!\x1a\x07', 'rar'), (b'\x04\x22\x4d\x18', 'lz4'))
+DEPTH = 4             # a stream or archive inside another (a .tar.gz member that is itself gzip) is opened this many times deep
+UNPACK_CAP = 4 << 30  # bytes one release file may unpack to, all members and layers (the 4.38.40 kit: about 0.5 GB; SEC-3165)
+STREAMS = {'xz': lzma.LZMADecompressor, 'gzip': lambda: zlib.decompressobj(31), 'bzip2': bz2.BZ2Decompressor}
 
 
-def release_files(path):
-    """(name, bytes) of every file a release file holds: a tar archive's members, or the file itself."""
-    if ARCHIVE.fullmatch(Path(path).name):
-        yield from kit_files(path)
+class Budget:
+    """What is left of UNPACK_CAP for one release file: past it, CANNOT RUN (a bomb would take the box's memory first)."""
+
+    def __init__(self):
+        self.left = UNPACK_CAP
+
+    def take(self, n, what):
+        self.left -= n
+        if self.left < 0:
+            raise CannotRun('%s unpacks past %d bytes (UNPACK_CAP), too much to read' % (what, UNPACK_CAP))
+
+
+class Packed(bytes):
+    """A release file's own packed bytes, read for words as they are: its members are read from the file itself."""
+
+
+def packing(data):
+    """The compression or archive format DATA starts with, or None."""
+    for magic, name in MAGIC:
+        if data.startswith(magic):
+            return name
+    if data[:3] == b'BZh' and data[3:4] in b'123456789' and data[4:10] == b'1AY&SY':
+        return 'bzip2'
+    if data[1:4] == b'\x2a\x4d\x18' and 0x50 <= data[0] <= 0x5f:   # a zstd skippable frame (SEC-3165 C): zstd reads past it
+        return 'zstd'
+    return None
+
+
+def is_tar(data):
+    """DATA starts with a tar header: ustar magic, or an old (v7) header whose checksum holds (SEC-3165 B: read as raw bytes,
+    a v7 tar's gzip member was never opened)."""
+    if len(data) < 512:
+        return False
+    if data[257:262] == b'ustar':
+        return True
+    try:
+        tarfile.TarInfo.frombuf(data[:512], 'utf-8', 'surrogateescape')
+    except tarfile.HeaderError:
+        return False
+    return True
+
+
+def safe_name(name, what):
+    """NAME as an entry of WHAT, refused when it climbs (a `..` part) or is absolute: a folder's allow would hold for it."""
+    if name.startswith('/') or '..' in name.split('/'):
+        raise CannotRun('%s holds an entry named %r, which leaves its folder' % (what, name))
+    return name[2:] if name.startswith('./') else name
+
+
+def inflate(kind, chunks, what, budget=None):
+    """Every member of the KIND stream CHUNKS gives, laid end to end (or b'' with no BUDGET: only checked). A cut stream, bytes
+    after the last end mark that are not zeros, or more than the budget: CannotRun."""
+    out, d, pending = [], STREAMS[kind](), b''
+
+    def keep(piece):
+        if budget is not None:
+            budget.take(len(piece), what)
+            out.append(piece)
+    try:
+        for chunk in chunks:
+            pending += chunk
+            while pending:
+                if d.eof:
+                    pending = pending.lstrip(b'\0')
+                    if not pending:
+                        break
+                    d = STREAMS[kind]()   # another member (gzip, xz and bzip2 may hold several)
+                keep(d.decompress(pending, 1 << 24))
+                pending = d.unused_data if d.eof else getattr(d, 'unconsumed_tail', b'')
+                while not d.eof and not pending and not getattr(d, 'needs_input', True):   # lzma and bz2 hold output back
+                    keep(d.decompress(b'', 1 << 24))
+                if not d.eof and not pending:
+                    break
+    except (lzma.LZMAError, zlib.error, OSError, EOFError, ValueError) as e:
+        raise CannotRun('%s: a %s stream that does not unpack (%s)' % (what, kind, e))
+    if not d.eof:
+        raise CannotRun('%s: the %s stream ends before its end mark (a cut file)' % (what, kind))
+    return b''.join(out)
+
+
+def _unzstd(data, what, budget):
+    p = subprocess.Popen(['zstd', '-dcq'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    out = []
+    try:
+        feed = threading.Thread(target=lambda: (p.stdin.write(data), p.stdin.close()), daemon=True)
+        feed.start()
+        while chunk := p.stdout.read(1 << 20):
+            budget.take(len(chunk), what)
+            out.append(chunk)
+    except (CannotRun, OSError):
+        p.kill()
+        raise
+    finally:
+        p.stdout.close()
+        rc = p.wait()
+    if rc:
+        raise CannotRun('zstd could not unpack %s (rc %d)' % (what, rc))
+    return b''.join(out)
+
+
+def rest_is_zero(f, what):
+    """The bytes after a tar's end: only zeros (the end blocks and their padding). A second archive after them is unread."""
+    while chunk := f.read(1 << 20):
+        if chunk.strip(b'\0'):
+            raise CannotRun('%s has bytes after its end-of-archive blocks' % what)
+
+
+def expand(path, header, data, budget, depth=0):
+    """(path, header, bytes) for an entry and everything inside it: a compressed stream unpacked, a tar's or a zip's entries
+    named PATH!NAME (each with its own header). Too deep, a format the gate cannot read, or a stream that will not unpack:
+    CannotRun."""
+    kind = None if isinstance(data, Packed) else packing(data) or ('tar' if is_tar(data) else None)
+    if kind is None:
+        yield path, header, data
         return
-    try:
-        yield Path(path).name, Path(path).read_bytes()
-    except OSError as e:
-        raise CannotRun('cannot read %s: %s' % (path, e))
+    if depth >= DEPTH:
+        raise CannotRun('%s: %s nested more than %d deep' % (path, kind, DEPTH))
+    if kind != 'tar':   # the packed bytes too: a gzip name or comment, a zip comment, a zstd skippable frame (SEC-3165 D)
+        yield path, b'', data
+    if kind in STREAMS:
+        yield from expand(path, header, inflate(kind, [data], path, budget), budget, depth + 1)
+    elif kind == 'zstd':
+        yield from expand(path, header, _unzstd(data, path, budget), budget, depth + 1)
+    elif kind == 'zip':
+        yield path, header, b''
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for i in z.infolist():
+                    if '\\' in i.filename:   # SEC-3165 E: a Windows extractor reads `\` as a folder
+                        raise CannotRun('%s holds an entry named %r, with a backslash' % (path, i.filename))
+                    name = safe_name(i.filename, path)
+                    budget.take(i.file_size, path)
+                    yield from expand(path + '!' + name, name.encode(), z.read(i), budget, depth + 1)
+        except (zipfile.BadZipFile, RuntimeError, zlib.error, OSError, ValueError, NotImplementedError) as e:
+            raise CannotRun('%s: a zip that does not unpack (%s)' % (path, e))
+    elif kind == 'tar':
+        yield path, header, b''
+        for name, h, d in tar_entries(io.BytesIO(data), path, budget):
+            yield from expand(path + '!' + name, h, d, budget, depth + 1)
+    else:
+        raise CannotRun('%s: a %s stream, which the gate cannot read' % (path, kind))
 
 
-def kit_files(kit):
-    """(name, bytes) of every file in KIT: a tar, or a .tar.zst read through zstd (a release ships either)"""
-    zst = str(kit).endswith('.zst')
-    unzst = None
+def _header(m):
+    parts = [m.name, m.linkname, m.uname, m.gname] + ['%s=%s' % kv for kv in sorted(m.pax_headers.items())]
+    return '\n'.join(p for p in parts if p).encode('utf-8', 'surrogateescape')
+
+
+def tar_entries(fileobj, what, budget, stream=False):
+    """(name, header, bytes) of every member of the tar FILEOBJ (every type: a directory or link has no bytes), then the check
+    that nothing but zeros follows its end."""
     try:
-        if zst:
-            unzst = subprocess.Popen(['zstd', '-dcq', '--', str(kit)], stdout=subprocess.PIPE)
-            t = tarfile.open(fileobj=unzst.stdout, mode='r|')
-        else:
-            t = tarfile.open(kit)
-    except (OSError, tarfile.TarError) as e:
-        raise CannotRun('cannot read the kit %s: %s' % (kit, e))
-    try:
+        if not stream:
+            fileobj.seek(0)
+        t = tarfile.open(fileobj=fileobj, mode='r|' if stream else 'r:')
         with t:
             for m in t:
+                name = safe_name(m.name, what)
                 if m.isfile():
-                    yield m.name[2:] if m.name.startswith('./') else m.name, t.extractfile(m).read()
-    except tarfile.TarError as e:
-        raise CannotRun('cannot read the kit %s: %s' % (kit, e))
-    finally:
-        if unzst:
-            unzst.stdout.close()
-            if unzst.wait():
-                raise CannotRun('zstd could not unpack the kit %s (rc %d)' % (kit, unzst.returncode))
+                    budget.take(m.size, what)
+                yield name, _header(m), t.extractfile(m).read() if m.isfile() else b''
+            if not stream:
+                t.fileobj.seek(t.offset)
+            rest_is_zero(t.fileobj, what)
+    except (tarfile.TarError, EOFError, lzma.LZMAError, zlib.error, OSError) as e:
+        raise CannotRun('cannot read %s: %s' % (what, e))
 
 
-def unpacked(path, data):
-    """A member's bytes as an installer sees them: an .xz or .gz member unpacked (as it is, when it does not unpack)."""
+def release_files(path, budget=None):
+    """(name, header, bytes) of every entry a release file holds: a tar's members (plain, or a gzip, bzip2, xz or zstd stream
+    that runs to its end), or the file itself, whose bytes expand() reads further."""
+    budget = budget or Budget()
     try:
-        if path.endswith('.xz'):
-            return lzma.decompress(data)
-        if path.endswith('.gz'):
-            return gzip.decompress(data)
-    except (lzma.LZMAError, OSError, EOFError):
-        pass
-    return data
+        with open(path, 'rb') as f:
+            head = f.read(512)
+        kind = packing(head)
+        if kind in STREAMS and tarfile.is_tarfile(path):
+            with open(path, 'rb') as f:   # the whole stream runs to its end mark, with nothing but zeros after it
+                inflate(kind, iter(lambda: f.read(1 << 20), b''), Path(path).name)
+            yield Path(path).name, b'', Packed(Path(path).read_bytes())   # a gzip name or comment (SEC-3165 D)
+            yield from kit_files(path, budget)
+            return
+        if kind == 'zstd' or (kind is None and is_tar(head)):
+            if kind == 'zstd':
+                yield Path(path).name, b'', Packed(Path(path).read_bytes())   # a skippable frame's bytes (SEC-3165 C)
+            yield from kit_files(path, budget, kind == 'zstd')
+            return
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise CannotRun('cannot read %s: %s' % (path, e))
+    name = Path(path).name
+    yield name, name.encode(), data
+
+
+def kit_files(kit, budget=None, zst=False):
+    """(name, header, bytes) of every member of KIT: a tar (plain, gzip, bzip2 or xz), or one read through zstd"""
+    budget = budget or Budget()
+    what = Path(kit).name
+    if not zst:
+        try:
+            t = tarfile.open(kit)
+        except (tarfile.TarError, OSError, EOFError) as e:
+            raise CannotRun('cannot read the kit %s: %s' % (kit, e))
+        with t:   # the transparent decompression tarfile chose, read as a seekable file
+            yield from tar_entries(t.fileobj, what, budget)
+        return
+    unzst = subprocess.Popen(['zstd', '-dcq', '--', str(kit)], stdout=subprocess.PIPE)
+    try:
+        yield from tar_entries(unzst.stdout, what, budget, stream=True)
+    finally:
+        unzst.stdout.close()
+        if unzst.wait():
+            raise CannotRun('zstd could not unpack the kit %s (rc %d)' % (kit, unzst.returncode))
 
 
 _GATE = {}
 PIECE = 4 << 20   # a member is scanned in pieces of this many bytes, each on its own worker
 REACH = 4096      # each piece also reads this far on both sides: a word (or an allow literal) longer than this could be cut
+WINDOW = 4        # pieces in flight per worker: the parent holds no more than this many of a big member at once
 
 
-def _gate_start(names, rx, allow):
-    _GATE.update(names=names, rx=rx, allow=allow)
+def allow_rules(cfg):
+    """[(pattern bytes, path rules or None)], longest literal first: where two literals start at one byte, the longer is taken
+    out. An entry's `paths` (optional, the list's own path rules) limits it to those files (fold 4); its
+    `edge` (optional, a regular expression) is what must follow it, so `owner/repo` never also allows `owner/repo-private`
+    """
+    rules = [(a['literal'].encode(), a.get('paths'), a.get('edge')) for a in cfg.get('allow', []) if a.get('literal')]
+    return [(re.escape(lit) + (b'(?=%s)' % edge.encode() if edge else b''), paths)
+            for lit, paths, edge in sorted(rules, key=lambda r: -len(r[0]))]
 
 
-def pieces(files):
-    """(path, bytes, lo, hi) per piece of every file, its .xz or .gz unpacked: the piece's own words start in [lo, hi) of
-    bytes, which reach REACH further on both sides. The first piece also carries the path, so a word in a name counts once."""
-    for path, data in files:
-        data = unpacked(path, data)
-        for start in range(0, max(len(data), 1), PIECE):
-            left = max(0, start - REACH)
-            yield path, data[left:start + PIECE + REACH], start - left, min(start + PIECE, len(data)) - left
+def allow_for(rules, path, cache):
+    """The allow pattern for PATH: the literals with no path rule and those whose rules cover PATH."""
+    use = tuple(i for i, (_, paths) in enumerate(rules) if paths is None or in_any(path, paths))
+    if use not in cache:
+        cache[use] = re.compile(b'|'.join(rules[i][0] for i in use), re.I) if use else None
+    return cache[use]
+
+
+def _gate_start(names, rx, rules, parent):
+    """A worker: it dies with the gate."""
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0):   # PR_SET_PDEATHSIG
+        raise OSError(ctypes.get_errno(), 'prctl(PR_SET_PDEATHSIG)')
+    if os.getppid() != parent:   # the gate died before the line above
+        os._exit(1)
+    _GATE.update(names=names, rx=rx, rules=rules, cache={})
+
+
+def pieces(entries, budget):
+    """(path, header, bytes, lo, hi) per piece of every entry and of everything inside it (expand): the piece's own words start
+    in [lo, hi) of bytes, which reach REACH further on both sides. The first piece also carries the header, so a word in it
+    counts once."""
+    for entry in entries:
+        for path, header, data in expand(*entry, budget):
+            for start in range(0, max(len(data), 1), PIECE):
+                left = max(0, start - REACH)
+                yield (path, header if start == 0 else b'', data[left:start + PIECE + REACH], start - left,
+                       min(start + PIECE, len(data)) - left)
 
 
 def _gate_piece(item):
-    """(path, bytes, lo, hi) -> (path, {kind: {word: n}}) for one piece: the words that start in [lo, hi) (and in its path,
-    for the first piece), allow literals taken out first."""
-    path, data, lo, hi = item
-    names, rx, allow = _GATE['names'], _GATE['rx'], _GATE['allow']
+    """(path, header, bytes, lo, hi) -> (path, {kind: {word: n}}) for one piece: the words in its header and those that start in
+    [lo, hi), the path's allow literals taken out first."""
+    path, header, data, lo, hi = item
+    names, rx = _GATE['names'], _GATE['rx']
+    allow = allow_for(_GATE['rules'], path, _GATE['cache'])
     found = {}
 
     def count(m):
         words = found.setdefault(names[int(m.lastgroup[1:])], collections.Counter())
         words[m.group(0)[:60].decode('utf-8', 'replace')] += 1
+
     def allowed(b):   # the same length, so a word's place stays where it was
         return allow.sub(lambda m: b'\0' * len(m.group(0)), b) if allow else b
-    if lo == 0:   # a name too: the list allows the kit's infra/ios-linux-lab folder (the 4.38.40 kit failed on 6 names in it)
-        for m in rx.finditer(allowed(path.encode())):
-            count(m)
-    data = allowed(data)
-    for m in rx.finditer(data):   # from the piece's left reach, so a word that began before lo still owns its span
+    for m in rx.finditer(allowed(header)):   # the 4.38.40 kit failed on 6 names in infra/ios-linux-lab, which the list allows
+        count(m)
+    for m in rx.finditer(allowed(data)):   # from the piece's left reach, so a word that began before lo still owns its span
         if m.start() >= hi:
             break
         if m.start() >= lo:
@@ -240,33 +448,48 @@ def _gate_piece(item):
 
 
 def gate(kit, cfg, kinds, top, jobs=None):
-    """0 when no file KIT holds names a word of the list in its name or bytes; 1 with the files that do, most hits first."""
+    """0 when no entry KIT holds names a word of the list in its header or bytes; 1 with the entries that do, most hits first.
+    A worker that dies (killed, out of memory) breaks the pool: BrokenProcessPool, which main() reports as CANNOT RUN."""
     names, rx = kinds
-    literals = [a['literal'].encode() for a in cfg.get('allow', []) if a.get('literal')]
-    allow = re.compile(b'|'.join(re.escape(x) for x in literals), re.I) if literals else None
+    rules = allow_rules(cfg)
+    jobs = jobs or os.cpu_count() or 1
     hits, seen = {}, set()
-    with multiprocessing.get_context('fork').Pool(jobs or os.cpu_count() or 1, _gate_start, (names, rx, allow)) as pool:
-        for path, found in pool.imap_unordered(_gate_piece, pieces(release_files(kit))):
-            seen.add(path)
-            for kind, words in found.items():
-                hits.setdefault(path, {}).setdefault(kind, collections.Counter()).update(words)
+
+    def take(fut):
+        path, found = fut.result()
+        seen.add(path)
+        for kind, words in found.items():
+            hits.setdefault(path, {}).setdefault(kind, collections.Counter()).update(words)
+    with concurrent.futures.ProcessPoolExecutor(jobs, multiprocessing.get_context('fork'), _gate_start,
+                                                    (names, rx, rules, os.getpid())) as ex:
+        running = set()
+        budget = Budget()
+        for item in pieces(release_files(kit, budget), budget):
+            seen.add(item[0])
+            running.add(ex.submit(_gate_piece, item))
+            if len(running) >= jobs * WINDOW:
+                done, running = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+                for fut in done:
+                    take(fut)
+        for fut in concurrent.futures.as_completed(running):
+            take(fut)
     files = len(seen)
     label = Path(kit).name
     if not hits:
-        print('SCRUB-GATE PASS %s: %d files, no word of the list in a name, text or binary' % (label, files))
+        print('SCRUB-GATE PASS %s: %d entries, no word of the list in a name, link, text or binary' % (label, files))
         return 0
     kinds_total = collections.Counter()
     for found in hits.values():
         for kind, words in found.items():
             kinds_total[kind] += sum(words.values())
-    print('SCRUB-GATE FAIL %s: %d of %d files carry a word of the list (%s)' % (
+    print('SCRUB-GATE FAIL %s: %d of %d entries carry a word of the list (%s)' % (
         label, len(hits), files, ', '.join('%s %d' % kv for kv in kinds_total.most_common())))
     ranked = sorted(hits.items(), key=lambda kv: (-sum(sum(w.values()) for w in kv[1].values()), kv[0]))
     for path, found in ranked[:top]:
         print('  %s: %s' % (path, '; '.join('%s %s' % (kind, ', '.join('%s x%d' % wn for wn in words.most_common(3)))
                                             for kind, words in sorted(found.items()))))
     if len(ranked) > top:
-        print('  ... and %d more files (--top N lists more)' % (len(ranked) - top))
+        print('  ... and %d more entries (--top N lists more)' % (len(ranked) - top))
     return 1
 
 
@@ -298,7 +521,8 @@ def main(argv=None):
     ap.add_argument('--words', default=str(WORDS))
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--top', type=int, default=6, help='folders to list per class (files, with --gate)')
-    ap.add_argument('--gate', action='store_true', help='refuse the --kit (exit 1, any release file) when any word is in it; the tree is not read')
+    ap.add_argument('--gate', action='store_true',
+                    help='refuse the --kit (exit 1, any release file) when any word is in it; the tree is not read')
     a = ap.parse_args(argv)
     if a.gate and not a.kit:
         ap.error('--gate needs --kit')
@@ -313,7 +537,7 @@ def main(argv=None):
         out['tree'] = scan(gen(), cfg, kinds)
         if a.kit:
             kcfg = dict(cfg, scope=[''], notes=cfg.get('kit_notes', []), tests=cfg.get('kit_tests', []), self=[])
-            out['kit'] = scan(kit_files(a.kit), kcfg, kinds)
+            out['kit'] = scan(((n, d) for n, _, d in release_files(a.kit)), kcfg, kinds)
     except CannotRun as e:
         print('SCRUB-CHECK CANNOT RUN: %s' % e, file=sys.stderr)
         return 2

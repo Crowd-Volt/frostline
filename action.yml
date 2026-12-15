@@ -1,0 +1,170 @@
+name: Frostline iOS tests
+description: Run iOS simulator tests (XCTest, XCUITest, Maestro flows) on an Arm64 Linux runner, with a recording and a pull request comment.
+inputs:
+  version:
+    description: Exact kit release tag. Defaults to the action tag for versioned releases.
+    required: false
+    default: ''
+  app:
+    description: The simulator build (.app folder) your flows drive
+    required: false
+    default: ''
+  flows:
+    description: A Maestro flow file, or a folder of flows run as a suite
+    required: false
+    default: ''
+  record-flow:
+    description: With a folder of flows, the flow to record (default the first in the folder)
+    required: false
+    default: ''
+  devices:
+    description: Devices a flow suite runs on at once (1-8)
+    required: false
+    default: '1'
+  xctest-products:
+    description: Products folder from xcodebuild build-for-testing, with its .xctestrun
+    required: false
+    default: ''
+  xctest-platform:
+    description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
+    required: false
+    default: ''
+  import-from:
+    description: Your own copy of the iOS simulator runtime (.dmg, .simruntime or RuntimeRoot) instead of the download
+    required: false
+    default: ''
+  record-seconds:
+    description: Longest recording of one flow, in seconds; 0 turns the recording off
+    required: false
+    default: '30'
+  comment:
+    description: Post the results and recording link as a pull request comment (updated on each run)
+    required: false
+    default: 'true'
+  install:
+    description: Install Frostline; false uses the one already set up on a self-hosted runner
+    required: false
+    default: 'true'
+  cache:
+    description: Keep the downloaded kit in the actions cache
+    required: false
+    default: 'true'
+  make-room:
+    description: On a GitHub-hosted runner, delete preinstalled SDKs the install does not use
+    required: false
+    default: 'true'
+  kit-repository:
+    description: The repository whose releases hold the kit
+    required: false
+    default: crowd-volt/frostline
+  token:
+    description: Read-only GitHub token for release downloads
+    required: false
+    default: ${{ github.token }}
+  github-token:
+    description: Token for the pull request comment (needs pull-requests write)
+    required: false
+    default: ${{ github.token }}
+outputs:
+  result:
+    description: passed or failed
+    value: ${{ steps.run.outputs.result }}
+  recording-url:
+    description: Link to the recording
+    value: ${{ steps.recording.outputs.artifact-url }}
+  results-url:
+    description: Link to the results artifact
+    value: ${{ steps.results.outputs.artifact-url }}
+runs:
+  using: composite
+  steps:
+    - name: Check the runner
+      id: pre
+      shell: bash
+      env:
+        FL_ACTION_REF: ${{ github.action_ref }}
+        FL_TAG: ${{ inputs.version }}
+        FL_INSTALL: ${{ inputs.install }}
+        FL_MAKE_ROOM: ${{ inputs.install == 'true' && inputs.make-room || 'false' }}
+      run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" preflight
+    - name: Restore the kit
+      if: inputs.install == 'true' && inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/frostline-kit
+        key: frostline-kit-${{ steps.pre.outputs.tag }}-${{ inputs.kit-repository }}
+    - name: Install Frostline
+      if: inputs.install == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        FL_TAG: ${{ steps.pre.outputs.tag }}
+        FL_REPOSITORY: ${{ inputs.kit-repository }}
+        FL_KIT_DIR: ${{ runner.temp }}/frostline-kit
+        FL_PLATFORM: ${{ inputs.xctest-platform }}
+        FL_IMPORT_FROM: ${{ inputs.import-from }}
+      run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" install
+    - name: Run the tests
+      id: run
+      if: inputs.flows != '' || inputs.xctest-products != ''
+      shell: bash
+      env:
+        FL_OUT: ${{ runner.temp }}/frostline-results
+        FL_APP: ${{ inputs.app }}
+        FL_FLOWS: ${{ inputs.flows }}
+        FL_RECORD_FLOW: ${{ inputs.record-flow }}
+        FL_DEVICES: ${{ inputs.devices }}
+        FL_XCT_PRODUCTS: ${{ inputs.xctest-products }}
+        FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
+        FL_REC_DIR: ${{ runner.temp }}/frostline-recording
+        FL_JOB: ${{ github.job }}
+      run: bash "$GITHUB_ACTION_PATH/canon/ci/action/run.sh"
+    - name: Upload the recording
+      id: recording
+      if: always() && steps.run.outputs.recording != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.run.outputs.recording }}
+        archive: false
+        retention-days: 14
+    - name: Upload the results
+      id: results
+      if: always() && steps.run.outcome != 'skipped'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: frostline-results-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/frostline-results
+        retention-days: 14
+        if-no-files-found: ignore
+    - name: Comment on the pull request
+      # a fork's pull request gets a read-only token: its results stay in the job summary
+      if: >-
+        always() && inputs.comment == 'true' && steps.run.outputs.result != '' && github.event.pull_request.number &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_SUMMARY: ${{ runner.temp }}/frostline-results/summary.md
+        FL_RECORDING_URL: ${{ steps.recording.outputs.artifact-url }}
+        FL_RECORDED: ${{ steps.run.outputs.flow-recorded }}
+        FL_RESULTS_URL: ${{ steps.results.outputs.artifact-url }}
+        FL_JOB: ${{ github.job }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const marker = `<!-- frostline-action:${process.env.FL_JOB} -->`;
+          const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          const links = [];
+          if (process.env.FL_RECORDING_URL) links.push(`[▶ Recording of \`${process.env.FL_RECORDED}\`](${process.env.FL_RECORDING_URL})`);
+          if (process.env.FL_RESULTS_URL) links.push(`[Results](${process.env.FL_RESULTS_URL})`);
+          links.push(`[Run](${run})`);
+          const body = `${marker}\n${fs.readFileSync(process.env.FL_SUMMARY, 'utf8')}\n${links.join(' · ')}\n`;
+          const issue_number = context.payload.pull_request.number;
+          const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number });
+          const mine = comments.find((c) => c.body.startsWith(marker));
+          if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+          else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+    - name: Fail on a failed test
+      if: steps.run.outputs.result == 'failed'
+      shell: bash
+      run: echo "::error::iOS tests failed; see the job summary" && exit 1

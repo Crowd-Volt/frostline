@@ -1,0 +1,89 @@
+# iOS UI tests on Linux with Frostline. Copy to .github/workflows/ios-tests.yml in your app's repository, set the two
+# values under `env`, and push. Job 1 builds on macOS (only Apple's Xcode builds iOS tests); job 2 runs them on a
+# hosted Linux arm64 runner with the Frostline action: your XCUITests and Maestro flows, a short recording, and a pull
+# request comment with the results. Then a scripted drive of the running app, as an agent would do it.
+name: iOS tests on Linux
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+  pull-requests: write                      # the results comment; drop it and set `comment: false` to go without
+env:
+  XCODE_PROJECT: sample/Sample.xcodeproj   # your project (or change the xcodebuild line for a workspace)
+  XCODE_SCHEME: Sample                      # a scheme whose test action has your UI tests
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    runs-on: macos-26                       # Xcode 26.6 or later: older XCTest files are refused
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build for testing (arm64 simulator, unsigned)
+        run: |
+          xcodebuild build-for-testing -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -derivedDataPath dd -quiet
+      - name: Pack the test products and this Xcode's XCTest files
+        env:
+          ARTIFACT_KEY: ${{ secrets.FROSTLINE_ARTIFACT_KEY }}
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+        run: |
+          platform="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
+          mkdir -p bundle/Developer
+          cp -R dd/Build/Products bundle/Products
+          cp -R "$platform/Library" "$platform/usr" bundle/Developer/
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C bundle -czf bundle.tar.gz Products Developer
+          # The bundle holds Apple's XCTest files. Anyone signed in to GitHub can download a public repository's
+          # artifacts, so a public repository must encrypt it (secret FROSTLINE_ARTIFACT_KEY: any long random string).
+          if [ -n "$ARTIFACT_KEY" ]; then
+            openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:ARTIFACT_KEY -in bundle.tar.gz -out bundle.bin
+          elif [ "$PRIVATE_REPOSITORY" = true ]; then
+            mv bundle.tar.gz bundle.bin
+          else
+            echo "::error::public repository: add a FROSTLINE_ARTIFACT_KEY secret (any long random string)"; exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-test-bundle
+          path: bundle.bin
+          retention-days: 1
+  test:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-test-bundle
+      - name: Unpack
+        env:
+          ARTIFACT_KEY: ${{ secrets.FROSTLINE_ARTIFACT_KEY }}
+        run: |
+          if [ -n "$ARTIFACT_KEY" ]; then
+            openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:ARTIFACT_KEY -in bundle.bin -out bundle.tar.gz
+          else
+            mv bundle.bin bundle.tar.gz
+          fi
+          mkdir -p "$RUNNER_TEMP/bundle" && tar -xzf bundle.tar.gz -C "$RUNNER_TEMP/bundle"
+      - name: iOS tests
+        # pin to the commit of a release you reviewed; the action's tag names the kit it installs
+        uses: crowd-volt/frostline@v0.1.0
+        with:
+          xctest-products: ${{ runner.temp }}/bundle/Products
+          xctest-platform: ${{ runner.temp }}/bundle/Developer
+          app: ${{ runner.temp }}/bundle/Products/Debug-iphonesimulator/Sample.app
+          flows: sample/flows                # a Maestro flow file or folder; the first flow is recorded
+      - name: Drive the app as an agent does
+        run: |
+          app=$(find "$RUNNER_TEMP/bundle/Products" -maxdepth 2 -name '*.app' ! -name '*-Runner.app' | head -1)
+          frostline up "$(basename "$app" .app)"
+          frostline run agent-smoke.js           # the same JavaScript an agent sends over `frostline mcp`
+          frostline down --all --wait
+      - name: Collect diagnostics
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag" && frostline report --out "$RUNNER_TEMP/diag" || true
+          sudo tail -n 100 /var/log/frostline-install.log || true

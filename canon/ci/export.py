@@ -414,7 +414,11 @@ def walk(out):
 
 class Spec:
     """The transform's rules, from the same reviewed private file as the scrub words (canon/valtools/common/scrub-words.json):
-      allow    [{literal, why}]                 exact text that stays as it is: masked before the rewrites and before the gate
+      allow    [{literal, why, paths?, edge?}]  exact text that stays as it is: masked before the rewrites and before the gate,
+                                                only where `edge` (a regular expression, optional) follows it,
+                                                longest first; `paths` (the whitelist's path rules, optional) limits what the gate
+                                                lets through to those files (SEC-3163 fold 4: the public repository's path, a
+                                                licence line that names the handle). The transform masks every literal everywhere.
       drop     [{glob, category, why}]          exported paths removed (a folder ends in /, a pattern has *, else one file)
       rewrite  [{find, replace, category, why, paths?, scope?}]  byte regular expressions applied in order to every text file and
                                                 to every path; `paths` (globs, optional) limits a rule to those files. A replacement
@@ -436,7 +440,9 @@ class Spec:
     A rule that matches nothing is a finding (a stale rule hides a change), like an unused whitelist line."""
 
     def __init__(self, doc, gate_rx):
-        self.allow = [(a['literal'].encode(), a.get('why', '')) for a in doc.get('allow', [])]
+        self.allow = sorted(((a['literal'].encode(), a.get('why', ''), a.get('paths'),
+                             re.compile(re.escape(a['literal'].encode()) + b'(?=%s)' % a['edge'].encode()) if a.get('edge') else None)
+                            for a in doc.get('allow', [])), key=lambda a: -len(a[0]))
         self.drop = [(d['glob'], d['category']) for d in doc.get('drop', [])]
         self.unpin = []
         for i, u in enumerate(doc.get('unpin', [])):
@@ -474,20 +480,25 @@ class Spec:
             self.any = re.compile('|'.join(parts).encode()) if parts else None
         except re.error as e:
             raise Refuse('rewrite rules: they do not combine into one pattern (%s); give each flag at its rule\'s start' % e)
-        for lit, _ in self.allow:
+        for lit, _, paths, _ in self.allow:
             if not lit:
                 raise Refuse('an empty allow literal')
+            for g in paths or ():
+                parse_whitelist(g)
         for g, _ in self.drop:
             parse_whitelist(g)   # the same path rules as the whitelist (no .., no absolute path, no leading *)
 
-    def mask(self, data):
-        """data with every allow literal replaced by a NUL-delimited token (no rule and no scrub word matches a NUL)."""
-        for i, (lit, _) in enumerate(self.allow):
-            data = data.replace(lit, b'\0%d\0' % i)
+    def mask(self, data, path=None):
+        """data with every allow literal replaced by a NUL-delimited token (no rule and no scrub word matches a NUL); with PATH,
+        only the literals with no `paths` and those whose paths cover it (what the gate lets through in that file)."""
+        for i, (lit, _, paths, edge) in enumerate(self.allow):
+            if path is None or not paths or any(covers(g, path) for g in paths):
+                token = b'\0%d\0' % i
+                data = edge.sub(lambda _m: token, data) if edge else data.replace(lit, token)
         return data
 
     def unmask(self, data):
-        for i, (lit, _) in enumerate(self.allow):
+        for i, (lit, _, _, _) in enumerate(self.allow):
             data = data.replace(b'\0%d\0' % i, lit)
         return data
 
@@ -707,7 +718,7 @@ def _rewrite_comments(spec: Spec, path: str, data: bytes, rx: re.Pattern, rep: b
     spans = comment_spans(path, text)
     if not spans:
         return data, 0
-    kept = [(m.start(), m.end()) for lit, _ in spec.allow for m in re.finditer(re.escape(lit), text)]
+    kept = [(m.start(), m.end()) for lit, _, _, _ in spec.allow for m in re.finditer(re.escape(lit), text)]
     out, at, n = [], 0, 0
     for s, e in spans:
         for a, b in kept:
@@ -965,7 +976,7 @@ def load_scrub():
 
 def check_scrub(files, words, spec=None):
     if spec is not None:
-        files = {p: (None if d is None else spec.mask(d)) for p, d in files.items()}
+        files = {p: (None if d is None else spec.mask(d, p)) for p, d in files.items()}
     if not words or not Path(words).is_file():
         return result('scrub', 'NOT RUN', 'no word list at %s (it is private: canon/valtools/common/scrub-words.json; pass --words)' % words)
     sc = load_scrub()
