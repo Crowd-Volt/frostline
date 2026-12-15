@@ -133,7 +133,8 @@ type Stopper interface {
 }
 
 // Job is a runtime job the core starts and does not wait for: a detached process of the runtime's CLI, its output appended to the
-// background log (AGENT/bgcache.log). The job's body stays the runtime's; the core decides when it runs.
+// job log (AGENT/bgjobs.log, never the shared-cache worker's bgcache.log). The job's body stays the runtime's; the core decides
+// when it runs.
 type Job string
 
 // JobAfterDown is `frostline _cache-kick --after-down`: after a foreground stop that ended clean, outside a developer overlay, an
@@ -142,6 +143,10 @@ const JobAfterDown Job = "after-down"
 
 // JobRetention is `frostline _cache-kick --retention`: the records' retention pass, started after a launch's answer when one is due.
 const JobRetention Job = "retention"
+
+// JobCacheBuild is `frostline _cache-kick --build`: the shared-cache build of the runtime's own Settings, which `wait --for
+// cache-ready` starts when it finds no cache, no build and no failed one (a first launch that did not run left none).
+const JobCacheBuild Job = "cache-build"
 
 // AfterLaunch is what follows a launch's answer: the records' retention pass when one is due (JobRetention), started through the
 // same launcher, one job at a time with the one that follows a clean stop.

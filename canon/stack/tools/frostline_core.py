@@ -13895,14 +13895,13 @@ def cmd_views_gc(a):
 
 def cmd_cache_kick(a):
     """--app: setup on a set-up state started no build (canon4.24, lab 3 v52 item 5): _cache_kick_app. --after-down: _after_down.
-    --retention: the records' retention pass, which the core starts after a launch's answer when one is due (ports.JobRetention)."""
-    if [bool(a.app), bool(a.after_down), bool(a.retention)].count(True) != 1:
-        raise Fail('usage', '_cache-kick takes one of --app APP, --after-down or --retention')
-    if a.after_down:
-        return _after_down()
-    if a.retention:
-        return {'ok': True, 'retention': auto_gc()}
-    return _cache_kick_app(a.app)
+    --retention: the records' retention pass after a launch's answer (ports.JobRetention). --build: ports.JobCacheBuild."""
+    if [bool(a.app), bool(a.after_down), bool(a.retention), bool(a.build)].count(True) != 1:
+        raise Fail('usage', '_cache-kick takes one of --app APP, --after-down, --retention or --build')
+    if a.after_down or a.retention:
+        return _after_down() if a.after_down else {'ok': True, 'retention': auto_gc()}
+    app = a.app or _runtime_settings_app()   # --build: the runtime's own Settings
+    return _cache_kick_app(str(app)) if app else {'ok': False, 'message': 'no derived runtime: frostline setup'}
 
 
 def _cache_kick_app(app):   # start a build (or queue it behind an order pass); a built generation admits at once and records it
@@ -13913,7 +13912,7 @@ def _cache_kick_app(app):   # start a build (or queue it behind an order pass); 
 
 def _after_down():
     """go-port-lifecycle L5: what follows a clean foreground stop outside a developer overlay, started by the core after the stop's
-    answer as a detached job (`frostline _cache-kick --after-down`, ports.RuntimeJobs; its output goes to bgcache.log): an
+    answer as a detached job (`frostline _cache-kick --after-down`, ports.RuntimeJobs; its output goes to bgjobs.log): an
     order-record pass that left apps pending starts again (lab 4 L4-0122), and the records' retention pass runs if one is due (never
     on the stop's path: `down` waits for the supervisor's exit). Advisory: it answers what it did and never fails."""
     try:

@@ -227,7 +227,7 @@ func TestOnlyTheCoresOwnStepCarriesTheStepMarker(t *testing.T) {
 }
 
 // A detached job (ports.RuntimeJobs) runs in a session of its own, reads nothing, is no core step, appends its output to the
-// background log, and is answered while it still runs; Exited closes once it has ended. A context that has ended starts nothing.
+// job log, and is answered while it still runs; Exited closes once it has ended. A context that has ended starts nothing.
 func TestADetachedJobRunsOnItsOwnAndIsAnsweredWhileItRuns(t *testing.T) {
 	r := wrapper(t, `echo "job pid=$$ sid=$(cut -d' ' -f6 /proc/$$/stat) step=${FROSTLINE_CORE_STEP:-none} out=$FROSTLINE_OUTPUT stdin=$(readlink /proc/$$/fd/0) args=$*"
 while [ ! -e "$RELEASE" ]; do sleep 0.02; done
@@ -240,7 +240,10 @@ echo done`)
 	if _, err := r.Detach(cancelled, []string{"_cache-kick", "--after-down"}, env); err == nil {
 		t.Fatal("a job started with its context ended")
 	}
-	log := filepath.Join(r.State, "frostline-agent", BackgroundLog)
+	if JobLog == "bgcache.log" { // a job's own output is never the file the workers it starts write to (see JobLog)
+		t.Fatal("jobs write the shared-cache worker's log")
+	}
+	log := filepath.Join(r.State, "frostline-agent", JobLog)
 	lines := make([]string, 0, 2)
 	for range 2 {
 		started, err := r.Detach(t.Context(), []string{"_cache-kick", "--after-down"}, env)
@@ -272,5 +275,28 @@ echo done`)
 	}
 	if want := lines[0] + "\ndone\n" + lines[1] + "\ndone\n"; string(got) != want {
 		t.Fatalf("the background log:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// SEC-3140: the job log is opened O_NOFOLLOW. A bgjobs.log that is a symbolic link starts no job and writes nothing where it points.
+func TestADetachedJobRefusesALinkedJobLog(t *testing.T) {
+	r := wrapper(t, `echo ran`)
+	r.State = t.TempDir()
+	agent := filepath.Join(r.State, "frostline-agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(target, []byte("kept\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(agent, JobLog)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Detach(t.Context(), []string{"_cache-kick", "--after-down"}, nil); err == nil || !strings.Contains(err.Error(), "the job log") {
+		t.Fatalf("a linked job log: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "kept\n" { //nolint:gosec // the test's own
+		t.Fatalf("the link's target: %q %v", got, err)
 	}
 }

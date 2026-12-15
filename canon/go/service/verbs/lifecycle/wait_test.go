@@ -324,3 +324,91 @@ func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 		t.Fatalf("%+v %q", o, text)
 	}
 }
+
+// buildJobs is a job launcher whose cache build does what the test says when it starts.
+type buildJobs struct {
+	onStart func()
+	exited  chan struct{}
+	jobs    []ports.Job
+}
+
+func (b *buildJobs) Start(_ context.Context, _ ports.RunAs, job ports.Job) (ports.Started, error) {
+	b.jobs = append(b.jobs, job)
+	if b.onStart != nil {
+		b.onStart()
+	}
+	return ports.Started{PID: 7, Exited: b.exited}, nil
+}
+
+func ended() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+func noBuildSteps() map[string]map[string]json.RawMessage {
+	return map[string]map[string]json.RawMessage{"background": {
+		"background":   json.RawMessage(`{"job":null,"running":false,"queued":false}`),
+		"shared_cache": json.RawMessage(`{"background":"none"}`),
+		"ready":        json.RawMessage(`false`), "devices_up": json.RawMessage(`0`)}}
+}
+
+func TestWaitForCacheReadyStartsTheBuildNobodyStarted(t *testing.T) {
+	t.Parallel()
+	// aws-graviton3, .39: right after an install whose first launch did not run, `wait --for cache-ready` answered no-build; the
+	// documented order (wait for the cache, then launch) only worked after an `up`. The wait starts the build once and waits for it.
+	steps := noBuildSteps()
+	jobs := &buildJobs{exited: ended()}
+	jobs.onStart = func() { // the worker runs from its start, and in this test it is done at once
+		setBackground(steps, "shared_cache", json.RawMessage(`{"background":"done","admitted_key":"k1"}`))
+		setBackground(steps, "ready", json.RawMessage(`true`))
+	}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	r.h.Jobs = jobs
+	if o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`); o.Code != 0 || obj["ok"] != true {
+		t.Fatalf("%+v %q", o, text)
+	}
+	if len(jobs.jobs) != 1 || jobs.jobs[0] != ports.JobCacheBuild {
+		t.Fatalf("jobs %v, want one %s", jobs.jobs, ports.JobCacheBuild)
+	}
+}
+
+func TestWaitForCacheReadyStartsTheBuildOnceThenSaysNoBuild(t *testing.T) {
+	t.Parallel()
+	// the started job ended and nothing runs (the cache is off, the runtime is missing): the answer is no-build, not a second start
+	jobs := &buildJobs{exited: ended()}
+	r := newWaitRig(t, nil, os.ErrNotExist, noBuildSteps())
+	r.h.Jobs = jobs
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	if o.Code != 1 || obj["why"] != "no-build" || len(jobs.jobs) != 1 { //nolint:forcetypeassert // a test reads the JSON it asked for
+		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
+	}
+	// a job still starting is waited for, and started only once
+	jobs = &buildJobs{exited: make(chan struct{})}
+	r = newWaitRig(t, nil, os.ErrNotExist, noBuildSteps())
+	r.h.Jobs = jobs
+	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":3}`); o.Code != 5 || obj["why"] == "no-build" || len(jobs.jobs) != 1 {
+		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
+	}
+}
+
+func TestWaitForCacheReadyStartsNoBuildOverAFailedOneOrAnUncachedView(t *testing.T) {
+	t.Parallel()
+	// SEC-3140 fold 1: a failed build, or a launch view no build makes, is answered as it is; the wait starts nothing
+	for _, tc := range []struct {
+		cache, why string
+	}{
+		{`{"background":"failed","reason":"the warm-up did not reach ready"}`, "cache-failed"},
+		{`{"background":"none","uncached_views":["x"],"note":"XCUITest and hosted-test launches run without the shared cache (x)"}`, "view-uncached"},
+	} {
+		steps := noBuildSteps()
+		setBackground(steps, "shared_cache", json.RawMessage(tc.cache))
+		jobs := &buildJobs{exited: ended()}
+		r := newWaitRig(t, nil, os.ErrNotExist, steps)
+		r.h.Jobs = jobs
+		o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+		if o.Code != 1 || obj["why"] != tc.why || len(jobs.jobs) != 0 {
+			t.Fatalf("%s: %+v %q jobs %v", tc.why, o, text, jobs.jobs)
+		}
+	}
+}

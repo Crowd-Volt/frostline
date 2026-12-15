@@ -162,10 +162,14 @@ func (d *Deps) Family() service.Family {
 	lend.LendLaunch(up.Handle, down.Handle)
 	test := &Test{Flow: d.Flow, Store: store, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
 	devices := &Devices{Reads: reads}
+	wait := &Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}
+	if jobs, ok := rt.(ports.RuntimeJobs); ok { // the runtime that boots also starts its jobs (pyruntime.Runtime)
+		wait.Jobs = jobs
+	}
 	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), Spawn{test}.Native(), Keyboard{test}.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
 		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
 		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
-		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
+		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
 	if device, ok := host.State.(ports.DeviceSettings); ok { // the runtime that reads a device also sets its appearance and orientation

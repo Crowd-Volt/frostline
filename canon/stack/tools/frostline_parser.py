@@ -516,10 +516,10 @@ def build_parser(
     if wanted("_cache-kick"):
         ck = sub.add_parser(
             "_cache-kick"
-        )  # canon4.24 (hidden): setup on an already set-up state starts the shared-cache build; --after-down: what follows a clean stop; --retention: a launch's retention pass
+        )  # canon4.24 (hidden): setup on an already set-up state starts the shared-cache build; --after-down: what follows a clean stop; --retention: a launch's retention pass; --build: the build a cache-ready wait found missing
         ck.add_argument("--app", default=None)
-        ck.add_argument("--after-down", action="store_true")
-        ck.add_argument("--retention", action="store_true")
+        for flag in ("--after-down", "--retention", "--build"):
+            ck.add_argument(flag, action="store_true")
     # (hidden) the warm pool's refill: the core's own step after a down asked for it
     if wanted("_pool-refill"):
         sub.add_parser("_pool-refill").add_argument("token")

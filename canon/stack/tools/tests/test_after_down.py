@@ -47,7 +47,9 @@ class AfterDownTests(unittest.TestCase):
             mock.patch.object(core, "auto_gc", retention),
         ):
             out = core.cmd_cache_kick(
-                argparse.Namespace(app=None, after_down=True, retention=False)
+                argparse.Namespace(
+                    app=None, after_down=True, retention=False, build=False
+                )
             )
         return out, order, retention
 
@@ -68,7 +70,9 @@ class AfterDownTests(unittest.TestCase):
             ),
         ):
             out = core.cmd_cache_kick(
-                argparse.Namespace(app=None, after_down=True, retention=False)
+                argparse.Namespace(
+                    app=None, after_down=True, retention=False, build=False
+                )
             )
         self.assertEqual(calls, ["order", "retention"])
         self.assertEqual(
@@ -107,7 +111,9 @@ class AfterDownTests(unittest.TestCase):
                 self.assertRaises(core.Fail) as raised,
             ):
                 core.cmd_cache_kick(
-                    argparse.Namespace(app=app, after_down=after, retention=False)
+                    argparse.Namespace(
+                        app=app, after_down=after, retention=False, build=False
+                    )
                 )
             self.assertEqual(raised.exception.kind, "usage")
 
@@ -132,7 +138,10 @@ class AfterDownTests(unittest.TestCase):
             self.assertEqual(
                 core.cmd_cache_kick(
                     argparse.Namespace(
-                        app="/apps/Demo.app", after_down=False, retention=False
+                        app="/apps/Demo.app",
+                        after_down=False,
+                        retention=False,
+                        build=False,
                     )
                 )["shared_cache"],
                 {"state": "building"},
@@ -149,14 +158,18 @@ class AfterDownTests(unittest.TestCase):
             mock.patch.object(core, "auto_gc", retention),
         ):
             out = core.cmd_cache_kick(
-                argparse.Namespace(app=None, after_down=False, retention=True)
+                argparse.Namespace(
+                    app=None, after_down=False, retention=True, build=False
+                )
             )
         self.assertEqual(out, {"ok": True, "retention": {"ran": True}})
         kick.assert_not_called()
         for a in (("/apps/Demo.app", False, True), (None, True, True)):
             with self.subTest(a=a), self.assertRaises(core.Fail):
                 core.cmd_cache_kick(
-                    argparse.Namespace(app=a[0], after_down=a[1], retention=a[2])
+                    argparse.Namespace(
+                        app=a[0], after_down=a[1], retention=a[2], build=False
+                    )
                 )
         self.assertTrue(
             core.parser().parse_args(["_cache-kick", "--retention"]).retention

@@ -63,6 +63,8 @@ type Wait struct {
 	// are this handler's. A call Screen.Is says yes to is the screen's, and the read stage refuses it to a device's non-owner;
 	// without a Screen every call is a condition.
 	Screen service.Part
+	// Jobs starts the shared-cache build a cache-ready wait finds missing (ports.JobCacheBuild); nil starts none.
+	Jobs ports.RuntimeJobs
 	Reads
 }
 
@@ -225,8 +227,10 @@ func (p *progress) stalled(bg map[string]any, now time.Time) string {
 
 // waitRun is one wait: what it reads and keeps between polls.
 type waitRun struct {
-	h       *Wait
-	c       *service.Request
+	h *Wait
+	c *service.Request
+	// build is the shared-cache build this wait started (startBuild), closed once its job has ended; nil while it started none.
+	build   <-chan struct{}
 	progr   progress
 	started time.Time
 	quiet   quietHold
@@ -629,6 +633,9 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			if _, view := sc["uncached_views"]; view && !failed { // xct-dyld-cache: a launch view no build makes was refused its cache
 				why = "view-uncached"
 			} else if !failed {
+				if r.startBuild(ctx, rep) {
+					return rep
+				}
 				message, why = "no shared-cache build is running or queued", "no-build"
 			}
 			if message == "" {
@@ -675,6 +682,31 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 		rep.done = done
 	}
 	return rep
+}
+
+// startBuild starts the shared-cache build a cache-ready wait finds neither admitted, running, queued nor failed, once per wait, and
+// says whether to look again: until the job it started has ended (its worker counts as running from its start, _bg_starting). The
+// documented order is to wait for the cache, then launch; on a box whose first launch did not run (aws-graviton3, .39: the
+// installer's failed) nothing had started the build, and the wait answered no-build until the next `up`.
+func (r *waitRun) startBuild(ctx context.Context, rep *waitReport) bool {
+	if r.build == nil {
+		if r.h.Jobs == nil {
+			return false
+		}
+		started, err := r.h.Jobs.Start(ctx, r.as(), ports.JobCacheBuild)
+		if err != nil {
+			return false
+		}
+		r.build = started.Exited
+		rep.seen.set("build_started", true)
+		return true
+	}
+	select {
+	case <-r.build:
+		return false
+	default:
+		return true
+	}
 }
 
 // cacheBuildRunning is frostline_core._cache_build_running.

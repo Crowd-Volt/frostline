@@ -377,12 +377,14 @@ func (l *limited) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// BackgroundLog is where a detached job's output goes, under the account's agent folder: the log the shared-cache worker's own
-// detached builds append to (frostline_core._cache_spawn).
-const BackgroundLog = "bgcache.log"
+// JobLog is where a detached job's output goes, under the account's agent folder. It is not bgcache.log, the log the
+// shared-cache worker a job starts appends to (frostline_core._cache_spawn): the core marks a job as one of its processes, the
+// job's own files are then the files no worker it starts may hold (frostline_guard.worker_problem), and a job whose output was
+// bgcache.log had every worker refused, "fd 1 is one of the step's own files" (lab 5, 12-15: 354 refusals after `down`).
+const JobLog = "bgjobs.log"
 
 // Detach starts the wrapper for a job the core does not wait for (ports.RuntimeJobs): its own session (setsid, so no signal of
-// the core's group reaches it), stdin /dev/null, stdout and stderr appended to the background log, the environment Environ
+// the core's group reaches it), stdin /dev/null, stdout and stderr appended to the job log (JobLog), the environment Environ
 // builds for a caller's call (not a core step: a job runs no core-only step). It answers once the process runs; a goroutine reaps
 // it and closes Exited. It stays in the core's cgroup, as the jobs the runtime started itself always did: the core's unit stops
 // its main process only (KillMode=process), so a core restart leaves a running job alone.
@@ -392,11 +394,11 @@ func (r *Runner) Detach(ctx context.Context, argv []string, env map[string]strin
 	}
 	agent := statelayout.AgentRoot(r.State)
 	if err := os.MkdirAll(agent, 0o700); err != nil {
-		return ports.Started{}, fmt.Errorf("the background log's folder: %w", err)
+		return ports.Started{}, fmt.Errorf("the job log's folder: %w", err)
 	}
-	log, err := os.OpenFile(filepath.Join(agent, BackgroundLog), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600) //nolint:gosec // the account's own state
+	log, err := os.OpenFile(filepath.Join(agent, JobLog), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600) //nolint:gosec // the account's own state
 	if err != nil {
-		return ports.Started{}, fmt.Errorf("the background log: %w", err)
+		return ports.Started{}, fmt.Errorf("the job log: %w", err)
 	}
 	defer func() { _ = log.Close() }()      // the child has its own copy once it runs
 	cmd := exec.Command(r.Wrapper, argv...) //nolint:gosec,noctx // the kit's own wrapper; ctx bounds the start only, never the job
