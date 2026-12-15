@@ -1577,9 +1577,11 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 # ---- --changed: the test files a diff can affect (for iterating; never the check of record) -------------------------------
 
 # The main a check was sent against: the sha the client's own origin/main named when it pushed (FROSTLINE_PR_CHECK_MAIN, read once by
-# main() and kept from every test). A runner's repository is shared, and each client force-pushes its own origin/main there: one sent
+# main() and kept from every test). A runner's repository is shared, and each client pushes its own origin/main there: one sent
 # from a stale fetch moved it back under a check that had waited 45 min, and main's own commits were measured as the change's
-# (2026-12-14, #2944: 113 changed paths where its first run had 11, and a PORT ratchet FAIL for raises it never made).
+# (2026-12-14, #2944: 113 changed paths where its first run had 11, and a PORT ratchet FAIL for raises it never made). A client now
+# fetches main before it sends (refresh_sent_refs), the runner takes main only as a fast-forward, and merge_base takes the newest
+# merge base of the ones they give: a stale main only makes it older (12-15, a88ff369e: "new fix raises add 530 lines").
 MAIN_PIN_ENV = 'FROSTLINE_PR_CHECK_MAIN'
 MAIN_PIN = None
 
@@ -1589,33 +1591,37 @@ def main_refs():
 
 
 def pinned(env):
-    """ENV for a ratchet that reads its own base (port_loc, cli_quality): the main this check was sent against, when it was"""
-    return dict(env, **{MAIN_PIN_ENV: MAIN_PIN}) if MAIN_PIN else env
+    """ENV for a ratchet that reads its own base (port_loc, cli_quality): merge_base(), the commit this change is measured
+    against, so a ratchet never picks a base of its own from a ref that moved (a release line's FROSTLINE_CLI_QUALITY_BASE
+    still comes first there)"""
+    base = merge_base()
+    return dict(env, **{MAIN_PIN_ENV: base}) if base else env
 
 
 def merge_base(base=None):
-    """HEAD's merge base with the main this check was sent against (MAIN_PIN), else origin/main (or main), or `base`; None when
-    git cannot say. A commit already on main (the check-pool
+    """HEAD's merge base with `base`, else the newest of its merge bases with the main this check was sent against (MAIN_PIN)
+    and origin/main (main when neither has one); None when git cannot say. A commit already on main (the check-pool
     after a merge) is its own merge base, with nothing to diff: its first parent, the main it landed on, stands in, so the check
     covers what landed (the Go gate never ran after a merge: #2514 turned main red and only the canary saw it)."""
     def git(*args):
         r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else ''
-    for ref in ([base] if base else main_refs()):
-        if mb := git('merge-base', 'HEAD', ref):
-            return (git('rev-parse', '--verify', '-q', 'HEAD^1') or mb) if not base and mb == git('rev-parse', 'HEAD') else mb
-    return None
+    found = [mb for ref in ([base] if base else main_refs()[:-1]) if (mb := git('merge-base', 'HEAD', ref))]
+    mb = found[0] if found else (None if base else git('merge-base', 'HEAD', 'main'))
+    for later in found[1:]:
+        if subprocess.run(['git', '-C', str(REPO), 'merge-base', '--is-ancestor', mb, later], capture_output=True).returncode == 0:
+            mb = later
+    if not mb:
+        return None
+    return (git('rev-parse', '--verify', '-q', 'HEAD^1') or mb) if not base and mb == git('rev-parse', 'HEAD') else mb
 
 
 def on_main():
-    """True when HEAD is a commit on the main this check was sent against (MAIN_PIN, else origin/main or main): a post-merge
+    """True when HEAD is a commit on the main this check was sent against (MAIN_PIN), origin/main or main: a post-merge
     check, which is one only as a release check (FROSTLINE_KIT_RELEASE=1: every suite and the whole Go gate). 2026-12-14: post-merge
     checks of main ran at scope=light, or as the Go gate alone, and were reported as fulls."""
-    for ref in main_refs():
-        r = subprocess.run(['git', '-C', str(REPO), 'merge-base', '--is-ancestor', 'HEAD', ref], capture_output=True)
-        if r.returncode in (0, 1):
-            return r.returncode == 0
-    return False
+    return any(subprocess.run(['git', '-C', str(REPO), 'merge-base', '--is-ancestor', 'HEAD', ref], capture_output=True).returncode == 0
+               for ref in main_refs())
 
 
 NOT_POST_MERGE = ' NOT a post-merge full: a commit on main checks as one only with FROSTLINE_KIT_RELEASE=1'
@@ -3504,6 +3510,7 @@ def wake_runners(hosts):
         say(f'{RUNNER_MARK}wake hook {hook}: {rc}; the check goes on')
 
 
+MAIN_REF = 'refs/remotes/origin/main'
 BUILDER_REF = 'refs/remotes/origin/build/main'   # canon/ci/rename_allow.json `builder`: the rename gate reads buildkit/ there
 SEALED_FILE = 'canon/valtools/release-driver/canary/SEALED.json'
 # the rename gate reads the sealed release's user checks at SEALED.json's main; a patch release (4.38.34.1) is sealed on a
@@ -3512,10 +3519,12 @@ SEALED_REF = 'refs/remotes/origin/sealed-main'
 BUILDER_FETCH_S = 60
 
 
-def refresh_builder_ref():
-    """Fetch origin's build/main into BUILDER_REF, which the runner is sent with the check. The runner's rename gate reads the
-    builder there, so a clone that had not fetched build/main since 11-23 failed every branch ("RENAME gate FAIL: 41 uses of
-    removed names", 12-07). A clone with no origin keeps its ref; a fetch that fails keeps it too and says so."""
+def refresh_sent_refs():
+    """Fetch origin's main and build/main (into BUILDER_REF), which the runner is sent with the check. The check is measured
+    against that main (MAIN_PIN), so one fetched long ago counted main's own commits as the change's (12-15, a88ff369e). The
+    runner's rename gate reads the builder there, so a clone that had not fetched build/main since 11-23 failed every branch
+    ("RENAME gate FAIL: 41 uses of removed names", 12-07). A clone with no origin keeps its refs; a fetch that fails keeps them
+    too and says so."""
     if subprocess.run(['git', '-C', str(REPO), 'remote', 'get-url', 'origin'], capture_output=True).returncode:
         return
     # never a prompt: git asks for credentials (and ssh for a passphrase) on the terminal, not on stdin
@@ -3525,7 +3534,7 @@ def refresh_builder_ref():
         env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes'
     try:
         p = subprocess.Popen(['git', '-C', str(REPO), 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance',
-                              'origin', f'+refs/heads/build/main:{BUILDER_REF}',
+                              'origin', f'+refs/heads/main:{MAIN_REF}', f'+refs/heads/build/main:{BUILDER_REF}',
                               '+refs/heads/release/*:refs/remotes/origin/release/*'], env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     except OSError as e:
@@ -3546,7 +3555,8 @@ def refresh_builder_ref():
                     pass   # a child of git that still holds the pipe: not this check's to wait for
             why = f'no answer in {BUILDER_FETCH_S} s'
     if why:
-        say(f'{RUNNER_MARK}could not fetch origin build/main ({why}); the rename gate reads this clone\'s copy of it')
+        say(f'{RUNNER_MARK}could not fetch origin main and build/main ({why}); the check is measured against this clone\'s main '
+            'and the rename gate reads its build/main')
 
 
 def sealed_main(rev):
@@ -3564,7 +3574,7 @@ def sealed_main(rev):
 
 def run_on_runner(host, args, fetch=None, *, allow_local=True):
     """Return the runner's exit status, or None when the caller may fall back locally."""
-    refresh_builder_ref()
+    refresh_sent_refs()
     hosts = runner_hosts(host)
     wake_runners(hosts)
     if len(hosts) == 1:
@@ -3602,26 +3612,28 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     ref = 'refs/check/%s-%d-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), os.getpid(), sha[:12])
     url = f'ssh://{host}/{RUNNER_REPO}'
     refspecs = [f'{sha}:{ref}']
-    # main: --changed / --affected need the merge base there. build/main: the rename gate reads the builder from it
-    for tracked in ('refs/remotes/origin/main', BUILDER_REF):
+    # main: --changed / --affected need the merge base there, and only as a fast-forward: a client with a stale main must not
+    # move it back under the other clients' checks (12-15). build/main: the rename gate reads the builder from it
+    for tracked in (MAIN_REF, BUILDER_REF):
         if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', tracked], capture_output=True).returncode == 0:
-            refspecs.append(f'+{tracked}:{tracked}')
+            refspecs.append(f'{"" if tracked == MAIN_REF else "+"}{tracked}:{tracked}')
     sealed = sealed_main(sha)
     if sealed:
         refspecs.append(f'+{sealed}:{SEALED_REF}')
     t0 = time.time()
     try:
-        push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs,
+        push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--porcelain', '--no-verify', url] + refspecs,
                               capture_output=True, text=True, timeout=105,
                               env=dict(os.environ, GIT_SSH_COMMAND=shlex.join(RUNNER_SSH)))
     except subprocess.TimeoutExpired:
         return unavailable('git push timed out after 105 s')
-    if push.returncode != 0:
+    refused = [line.split('\t') for line in push.stdout.splitlines() if line.startswith('!')]
+    if push.returncode != 0 and not (refused and all(r[1:2] == [f'{MAIN_REF}:{MAIN_REF}'] for r in refused)):   # main moved on there
         detail = (push.stderr.strip().splitlines() or [f'exit {push.returncode}'])[-1][:160]
         return unavailable(f'unreachable (git push: {detail})')
     script = runner_script()
     prio = check_priority()
-    main_sha = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'refs/remotes/origin/main^{commit}'],
+    main_sha = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', f'{MAIN_REF}^{{commit}}'],
                               capture_output=True, text=True).stdout.strip()   # pushed above: the main this check is measured against
     sent = dict(os.environ, **({MAIN_PIN_ENV: main_sha} if re.fullmatch(r'[0-9a-f]{40}', main_sha) else {}))
     remote = ' '.join(runner_env(sent) + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(

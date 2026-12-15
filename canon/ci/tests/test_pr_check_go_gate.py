@@ -273,7 +273,8 @@ class Plan(Tree):
             with mock.patch.object(PC, 'MAIN_PIN', '0' * 40):         # a sha the runner does not have: origin/main as before
                 git('update-ref', 'refs/remotes/origin/main', sent)
                 self.assertEqual(PC.changed_paths(), ['canon/docs/Mine.md'])
-            self.assertEqual(PC.pinned({'X': '1'}), {'X': '1'})
+            # no pin (a check run here): the ratchets get the merge base this check resolved, never a base of their own
+            self.assertEqual(PC.pinned({'X': '1'}), {'X': '1', PC.MAIN_PIN_ENV: sent})
 
 
 class Room(Tree):

@@ -137,20 +137,21 @@ class Runner(unittest.TestCase):
         self.assertRegex((self.runner_home / 'journal').read_text(), r'^-t frostline-pr-check -- job=\S+ worktree=w1 wait_ms=\d+\n$')
 
     def builder_origin(self):
-        """an origin whose build/main is one commit past what this clone last fetched -> (the stale commit, origin's commit)"""
+        """an origin whose main and build/main are one commit past what this clone last fetched -> (the stale commit, origin's)"""
         origin = self.root / 'origin.git'
         self.git('init', '-q', '--bare', str(origin), cwd=self.root)
         self.git('remote', 'add', 'origin', str(origin))
         stale = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'builder moved on')
         fresh = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
-        self.git('push', '-q', str(origin), f'{fresh}:refs/heads/build/main')
+        self.git('push', '-q', str(origin), f'{fresh}:refs/heads/build/main', f'{fresh}:refs/heads/main')
         self.git('update-ref', 'refs/remotes/origin/build/main', stale)   # what this clone fetched long ago
+        self.git('update-ref', 'refs/remotes/origin/main', stale)
         return stale, fresh
 
-    def runner_builder(self):
+    def runner_builder(self, ref='refs/remotes/origin/build/main'):
         return subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'rev-parse', '-q', '--verify',
-                               'refs/remotes/origin/build/main'], capture_output=True, text=True).stdout.strip()
+                               ref], capture_output=True, text=True).stdout.strip()
 
     def test_the_runner_gets_origins_build_main_not_this_clones_stale_copy(self):
         # 12-07: a clone that had not fetched build/main since 11-23 sent its old copy, and the rename gate on the runner failed
@@ -166,8 +167,28 @@ class Runner(unittest.TestCase):
         self.git('remote', 'set-url', 'origin', str(self.root / 'gone.git'))
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')
         self.assertEqual(rc, 0, out)
-        self.assertIn("could not fetch origin build/main", out)
+        self.assertIn("could not fetch origin main and build/main", out)
         self.assertEqual(self.runner_builder(), stale)
+
+    def test_the_check_is_measured_against_origins_main_not_this_clones_stale_copy(self):
+        # 12-15 a88ff369e: a post-merge check sent with a main fetched long before counted main's own raises as its own
+        # ("new fix raises add 530 lines"); the clone fetches main as it does build/main, and that is the main it pins
+        stale, fresh = self.builder_origin()
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.runner_builder('refs/remotes/origin/main'), fresh)
+        self.assertIn(f'FROSTLINE_PR_CHECK_MAIN={fresh} bash -c', self.ssh_log.read_text())
+        self.assertNotEqual(stale, fresh)
+
+    def test_a_stale_main_never_moves_the_runners_back_and_the_check_still_runs(self):
+        # every client pushes its main to the one shared runner repository: one that could not fetch sends an old one
+        stale, fresh = self.builder_origin()
+        self.git('remote', 'set-url', 'origin', str(self.root / 'gone.git'))
+        self.git('push', '-q', str(self.runner_home / 'fl.git'), f'{fresh}:refs/remotes/origin/main')   # another client's
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('PR-CHECK tests PASS suite=s', out)
+        self.assertEqual(self.runner_builder('refs/remotes/origin/main'), fresh)
 
     def test_the_runner_gets_the_sealed_main_from_a_release_branch_that_is_not_on_main(self):
         # 12-10: alpha-4.38.34.1 is sealed on a commit of github's release/alpha-4.38.34.1 branch, not on main. The rename gate
@@ -302,7 +323,7 @@ class Runner(unittest.TestCase):
 
         # this module's REPO is the real clone: its origin is not fetched from a test
         with patch.object(mod, 'snapshot_commit', return_value=None), patch.object(mod, 'say') as say, \
-                patch.object(mod, 'refresh_builder_ref') as refresh:
+                patch.object(mod, 'refresh_sent_refs') as refresh:
             self.assertEqual(mod.run_on_runner('check-runner', [], allow_local=False), 2)
             refresh.assert_called_once_with()
             say.assert_called_once()
@@ -641,6 +662,25 @@ class VerdictScope(unittest.TestCase):
         self.assertEqual(self.words(None, True, True), ('release', ' scope=release'))
         # a release env on a partial run (--lint, --suite) is still not a whole check
         self.assertTrue(self.words(None, False, True)[1].endswith(self.mod.NOT_POST_MERGE))
+
+    def test_a_stale_main_pin_never_makes_the_base_older(self):
+        # 12-15 a88ff369e: measured against a main pinned long before, the merge base was that old main and main's raises
+        # since then counted as the change's. The newest merge base wins, and a commit on main is measured against its parent.
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                return subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', *a], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git('init', '-q', '-b', 'main')
+            old, landed, merged = [(git('commit', '-q', '--allow-empty', '-m', m), git('rev-parse', 'HEAD'))[1] for m in 'abc']
+            git('update-ref', 'refs/remotes/origin/main', merged)
+            with patch.object(self.mod, 'REPO', Path(d)), patch.object(self.mod, 'MAIN_PIN', old):
+                self.assertEqual(self.mod.merge_base(), landed)
+                self.assertEqual(self.mod.pinned({})[self.mod.MAIN_PIN_ENV], landed)
+                self.assertTrue(self.mod.on_main())
+                git('checkout', '-q', '-b', 'topic', landed)
+                git('commit', '-q', '--allow-empty', '-m', 'd')
+                self.assertEqual(self.mod.merge_base(), landed)   # a branch: its fork point, whichever main came later
+                self.assertFalse(self.mod.on_main())
 
     def test_on_main_reads_whether_head_is_on_main(self):
         with tempfile.TemporaryDirectory() as d:

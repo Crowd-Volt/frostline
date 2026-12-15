@@ -104,8 +104,8 @@ def python_files(root):
 
 
 def base_ref():
-    """What this change is measured against: FROSTLINE_CLI_QUALITY_BASE (a release line's), else the main pr_check was sent against
-    (FROSTLINE_PR_CHECK_MAIN: a runner's own origin/main may have moved under a waiting check), else origin/main."""
+    """What this change is measured against: FROSTLINE_CLI_QUALITY_BASE (a release line's), else the base pr_check resolved
+    (FROSTLINE_PR_CHECK_MAIN, its merge_base: a runner's own origin/main may have moved under a waiting check), else origin/main."""
     return os.environ.get('FROSTLINE_CLI_QUALITY_BASE') or os.environ.get('FROSTLINE_PR_CHECK_MAIN') or 'origin/main'
 
 
@@ -216,8 +216,8 @@ def check(root, base, cap=FIX_CAP):
     findings = record_findings(root, ledger)
     if previous is not None:
         findings += base_findings(root, ledger, previous, cap)
-    if findings:
-        print('PORT ratchet FAIL')
+    if findings:   # the base on a FAIL too: 12-15 a88ff369e failed on a base nobody could name afterwards
+        print(f'PORT ratchet FAIL: base {commit[:10]} (the merge base with {base})')
         print('\n'.join(findings))
         return 1
     print(f'PORT ratchet PASS: PORT LOC {sum(ledger["port"].values())}, {len(ledger["port"])} files, base {commit[:10]}')

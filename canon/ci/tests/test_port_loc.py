@@ -74,6 +74,11 @@ class Ratchet(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(port_loc.base_ref(), want, env)
 
+    def test_a_fail_names_its_base(self):
+        # 12-15 a88ff369e failed on a base nobody could name afterwards: a PASS named it, a FAIL did not
+        self.write(BIG, 103)
+        self.check(1, f'PORT ratchet FAIL: base {self.base[:10]} (the merge base with {self.base})')
+
     def test_unchanged_passes(self):
         self.check(0, 'PORT LOC 110, 2 files')
 
