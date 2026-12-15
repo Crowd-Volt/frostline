@@ -27,6 +27,25 @@ from .schema import Result
 from .specs import UP
 
 
+def share_the_box(host: Host, fd: int) -> None:
+    """a device's shared hold of the host LAUNCH.lock. A live solo session holds it exclusive until its down, so no wait ends
+    it: the refusal comes at once (dogfood 12-14: a device `up` beside a solo session said nothing for 30 s, then busy). A solo
+    launch that is starting or stopping, or a finishing background build, gets the bounded wait (L4-0160). L4-0247: the
+    refusal names the solo session and what ends it."""
+    try:
+        host._launch_lock(fd, fcntl.LOCK_SH, timeout=0)
+        return
+    except OSError:
+        pass
+    if not any(host._session_device(p) is None for p, _ in host.live_sessions()):
+        try:
+            host._launch_lock(fd, fcntl.LOCK_SH)
+            return
+        except OSError:
+            pass
+    host.busy_solo_holds_box()
+
+
 def execute(a: argparse.Namespace, host: Host) -> Result:
     """The lab route's `up` (no core there; the installed `up` is the Go core's, which waits itself) and the runtime's own launches."""
     started = begin(a, host)
@@ -550,10 +569,7 @@ def reserve_launch(
     ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
         host_fd = os.open(host.HOST_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         a._locks.append(host_fd)
-        try:
-            host._launch_lock(host_fd, fcntl.LOCK_SH)
-        except OSError:
-            host.busy_solo_holds_box()  # L4-0247 (was: 'a solo launch holds LAUNCH.lock (devices wait for it to end)')
+        share_the_box(host, host_fd)
     # Prune only stale, unused namespaces and keep every live session's namespace.
     keep = sorted(
         {

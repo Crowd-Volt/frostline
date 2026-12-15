@@ -2,6 +2,7 @@
 JSON; error "busy" and exit code 4 are unchanged. Before: "a solo launch holds LAUNCH.lock (devices wait for it to end)" and
 "another launch is live (mldr pid N)" (the build stream met both on the team box and could not tell what to do).
 Run: python3 -m unittest canon/stack/tools/tests/test_busy_messages.py"""
+import fcntl
 import io
 import os
 import subprocess
@@ -24,6 +25,8 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
+from frostline_commands.host import Host  # noqa: E402
+from frostline_commands.up_effects import share_the_box  # noqa: E402
 
 
 def clock(t: float, now: float) -> str:
@@ -203,6 +206,49 @@ class Rendering(_Box):
             self.assertNotIn('raise Fail(\'busy\', ' + old, src)
         busy = [l for l in src.splitlines() if "raise Fail('busy'" in l]
         self.assertTrue(busy)
+
+
+class ADeviceBesideASoloSession(_Box):
+    """dogfood 12-14: a device `up` beside a live solo session waited 30 s with nothing said, then was refused busy. The solo
+    session holds the host lock until its down, so the refusal comes at once; only a solo launch that is starting or stopping
+    (no live session yet) gets the bounded wait."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls: list[float] = []
+        real = F._launch_lock
+
+        def spy(fd: int, mode: int, timeout: float = 30) -> None:
+            self.calls.append(timeout)
+            real(fd, mode, timeout=min(timeout, 0.2))
+
+        lock = self.root / 'host.lock'
+        self.held = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        self.fd = os.open(lock, os.O_RDWR)
+        self.addCleanup(os.close, self.held)
+        self.addCleanup(os.close, self.fd)
+        p = mock.patch.object(F, '_launch_lock', spy)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_live_solo_session_is_refused_at_once(self):
+        self.session()
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+        f = self.refusal(share_the_box, Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0])
+        self.assertIn('A solo session of Settings', f.message)
+
+    def test_a_solo_launch_starting_or_stopping_is_waited_for(self):
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+        f = self.refusal(share_the_box, Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0, 30])
+        self.assertIn('A solo launch is starting or stopping', f.message)
+
+    def test_a_box_devices_share_is_shared_at_the_first_try(self):
+        self.session('d1')
+        fcntl.flock(self.held, fcntl.LOCK_SH)
+        share_the_box(Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0])
 
 
 if __name__ == '__main__':
