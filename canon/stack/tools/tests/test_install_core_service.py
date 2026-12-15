@@ -975,9 +975,9 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self.assertTrue(self.record_left)
 
     def test_every_exit_of_an_install_after_the_guard_starts_them_again(self) -> None:
-        """on_exit is the installer's EXIT trap from the guard on (and the private kit copy's, so neither replaces the other),
-        and an install that gets to the team sync leaves them to it"""
-        self.assertEqual(INSTALL.count("trap on_exit EXIT"), 2)
+        """on_exit is the installer's EXIT trap from the log on (its private folder), from the guard on and for the private kit
+        copy, so none replaces another, and an install that gets to the team sync leaves them to it"""
+        self.assertEqual(INSTALL.count("trap on_exit EXIT"), 3)
         self.assertFalse(
             re.search(r"^\s*trap (?!on_exit EXIT\b)[^\n]*\bEXIT\b", INSTALL, re.M)
         )

@@ -34,7 +34,7 @@ def shell_function(name: str) -> str:
 
 
 def as_user_source() -> str:
-    return "AS_STDIN=\n" + shell_function("as_user")
+    return "AS_STDIN=\n" + shell_function("no_root_fds") + shell_function("as_user")
 
 
 def bash(script: str, fed: str = "") -> str:

@@ -159,12 +159,16 @@ user_cmd() {
 # The account gets no descriptor of the installer's: its stdin is /dev/null (a process it leaves behind could read what the
 # admin types next, or the rest of a script piped into root), unless the caller says AS_STDIN=1 for a pipe it made for this
 # program; its stdout and stderr are pipes of its own, never the terminal or root's install log, so what a caller captures or
-# redirects stays as it was. The install lock is closed too. umask 022, whatever the administrator's is.
+# redirects stays as it was. Root's install lock and install log descriptor are closed too (no_root_fds). umask 022, whatever the administrator's is.
 AS_STDIN=
+no_root_fds() {   # in the subshell that starts another account's program: root's install lock and install log are closed
+  if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
+  if [ -n "${LOGFD:-}" ]; then exec {LOGFD}>&-; fi
+}
 as_user() {
   local -a AS; user_cmd "$1"; shift
   ( umask 022; set -o pipefail
-    if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
+    no_root_fds
     if [ "$AS_STDIN" != 1 ] || [ -t 0 ]; then exec </dev/null; fi
     if [ /dev/fd/1 -ef /dev/fd/2 ]; then "${AS[@]}" "$@" 2>&1 | cat
     else { "${AS[@]}" "$@" 2>&1 1>&3 3>&- | cat >&2 3>&-; } 3>&1 | cat
@@ -340,6 +344,7 @@ team_sync() {   # every member's core, serve and brokers on the kit now active, 
 }
 on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a first setup it ended starts again
   [ -z "${KIT_COPY_DIR:-}" ] || rm -rf -- "$KIT_COPY_DIR"
+  case "${WORK:-}" in (/run/frostline-install.*) rm -rf -- "$WORK" ;; esac   # the background package job's private folder
   [ "${PHASE:-}" != apply ] || first_setup_again   # only an install (root) ran the guard
 }
 first_setup_ended() {   # first_setup_ended UID: 0 once the account's first-setup unit holds no process (at most 10 s)
@@ -662,15 +667,43 @@ PY
     exit 1
   fi
 fi
-# canon4.35.2 (review): the fallback log is a fresh mktemp file, never a fixed /tmp name a local user could create (or link) first
-# and every file derived from it ($LOG.packages ...) lives in a private mktemp
-# folder (review of N1: a predictable sibling of a visible log name could be planted and run as root)
+# The folder of the log is not root's alone (Ubuntu's /var/log is root:syslog 0775, not sticky): that group can rename, link or
+# replace any name in it, root's own folders included, at any moment. So root never opens a name there: it makes the log in a
+# fresh folder of its own (mode 0700), entered by its inode, and renames it onto the name (a rename replaces whatever sits there,
+# a link, a FIFO or a device, without opening or following it). It then checks on the open descriptor that it is the plain
+# root-owned file of that name, and from then on writes only through the descriptor: a name changed later reaches nothing.
+# Nothing root runs or reads back lives there: the background package job keeps its output and status in WORK, a private mktemp
+# folder under /run (on_exit removes it). canon4.35.2 (review): the fallback log is a fresh mktemp file, never a fixed /tmp name.
+open_log() {   # open_log PATH VAR: VAR names a descriptor appending to PATH, a new root-owned plain file; 1 when it is not
+  local p=$1 fd="" got want d here=$PWD
+  want="$(realpath -e -- "$(dirname -- "$p")" 2>/dev/null)/$(basename -- "$p")"   # a linked folder above is the box's own layout
+  d=$(mktemp -d -- "$(dirname -- "$want")/.frostline-log.XXXXXXXX" 2>/dev/null) || return 1
+  # from here on by its inode: a rename of the folder, or a link put in its place, changes nothing; a folder swapped in before root
+  # went in is not root's own, empty and 0700, and is refused
+  if builtin cd -- "$d" 2>/dev/null && [ "$(stat -c '%u %a' -- . 2>/dev/null)" = "$EUID 700" ] && [ -z "$(ls -A -- . 2>/dev/null)" ]; then
+    { exec {fd}>>new; } 2>/dev/null && mv -fT -- new "$want" 2>/dev/null || { [ -z "$fd" ] || exec {fd}>&-; fd=""; }
+    rm -f -- new
+  fi
+  builtin cd -- "$here" || true
+  rmdir -- "$d" 2>/dev/null || true   # a folder put in its place is someone else's and empty: left alone when not
+  [ -n "$fd" ] || return 1
+  got=$(readlink -- "/proc/$$/fd/$fd" 2>/dev/null || true)
+  if [ "$got" != "$want" ] || [ "$(stat -L -c '%u %h %s %F' -- "/proc/$$/fd/$fd" 2>/dev/null)" != "$EUID 1 0 regular empty file" ]; then   # root's, when root installs
+    exec {fd}>&-; return 1
+  fi
+  printf -v "$2" '%s' "$fd"
+}
+KIT_COPY_DIR=""; PHASE=""   # on_exit reads both: never a value the caller's environment brought
+trap on_exit EXIT
+WORK=/dev/null; LOGFD=""
 if [ "$MODE" = install ]; then
-  if ! : > "$LOG" 2>/dev/null; then LOGDIR=$(mktemp -d /tmp/frostline-install.XXXXXXXX) && LOG=$LOGDIR/install.log && : > "$LOG" || LOG=/dev/null; fi
+  if ! open_log "$LOG" LOGFD; then LOGDIR=$(mktemp -d /tmp/frostline-install.XXXXXXXX) && LOG=$LOGDIR/install.log && open_log "$LOG" LOGFD || LOG=/dev/null; fi
+  WORK=$(mktemp -d /run/frostline-install.XXXXXXXX) || { echo "install.sh: no private folder under /run" >&2; exit 1; }
 else LOG=/dev/null; fi
+[ -n "$LOGFD" ] || exec {LOGFD}>>/dev/null
 T0=$(date +%s)
 FAIL=0; WOULD=0; WARNS=()
-log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
+log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >&"$LOGFD"; }
 say()  { # say STATUS NAME DETAIL: OK lines only with -v or --check; WARN/FAIL always
   log "$1 $2 ${3:-}"
   case "$1" in
@@ -699,10 +732,10 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   if [ "$PHASE" != apply ]; then if [ "$VERBOSE" = 1 ]; then would "$d" "$*"; else would "$d"; fi; return 0; fi
   local t=$(date +%s); log "RUN $d: $*"
   tick_start "$d"
-  if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}; else "$@" >> "$LOG" 2>&1; rc=$?; fi
+  if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "/dev/fd/$LOGFD"; rc=${PIPESTATUS[0]}; else "$@" >&"$LOGFD" 2>&1; rc=$?; fi
   tick_stop
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
-  else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
+  else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "/dev/fd/$LOGFD" | sed 's/^/      /'
        printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit "${DOIT_RC:-1}"; fi
 }
 doit_soft() { ( doit "$@" ) || SELFTEST_FAILED=1; }   # doit "what" cmd...: a failure is printed as doit prints it, and the install goes on
@@ -1262,9 +1295,9 @@ stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KI
   # The account's clean environment with the kit and state named explicitly, so the kit that runs is the old one whatever
   # FROSTLINE_HOME the installer inherited; a new session and no stdin, so no terminal of the admin.
   local -a AS; user_cmd "$2"
-  if timeout 240 "${AS[@]}" \
+  if ( no_root_fds; set -o pipefail; timeout 240 "${AS[@]}" \
       FROSTLINE_HOME="$kit" FROSTLINE_STATE="${OLD_STATE:-$STATE}" FROSTLINE_OUTPUT=json "$bin" --device bgcache down --session "$sid" \
-      --why "kit update: the old kit warm-up" < /dev/null; then
+      --why "kit update: the old kit warm-up" < /dev/null 2>&1 | cat ); then   # pipes of its own, never root's stdout (the log under doit)
     echo "stopped the old kit warm-up $sid"
   else
     echo "warning: could not stop the old kit warm-up $sid (rc=$?): it ends by itself within its 23 minutes"
@@ -1824,7 +1857,7 @@ if [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; then
 elif [ -e /usr/share/pam-configs/frostline-team-cron ]; then
   if [ "$PHASE" != apply ]; then would "Not a team box: its cron and at profile removed"
   # no security stake on a box that is no team box: a refusal is said, and the install goes on
-  elif team_cron_off >> "$LOG" 2>&1; then ok "team cron" "not a team box: its cron and at profile removed"
+  elif team_cron_off >&"$LOGFD" 2>&1; then ok "team cron" "not a team box: its cron and at profile removed"
   else warn "team cron" "not a team box, but its cron and at profile could not be removed: see $LOG"; fi
 fi
 # canon4.21 goal 3: binutils (readelf/nm, first needed by setup's first launch, ~10 min later) installs in the background while
@@ -1841,7 +1874,7 @@ pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run 
 if [ ${#missing[@]} -gt 0 ] && [ "$PHASE" = apply ]; then
   log "RUN Package lists: apt-get update -qq"; t_lists=$(date +%s)
   DOIT_EST="usually about 15 s" tick_start "Package lists (apt-get update)"
-  if apt-get update -qq >> "$LOG" 2>&1; then tick_stop; printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "Package lists (apt-get update)" "$D" "$(( $(date +%s) - t_lists ))" "$N"
+  if apt-get update -qq >&"$LOGFD" 2>&1; then tick_stop; printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "Package lists (apt-get update)" "$D" "$(( $(date +%s) - t_lists ))" "$N"
   else tick_stop; log "apt-get update failed; going on with the package lists this machine has"; warn "package lists" "could not be refreshed (apt-get update failed); going on with the lists this machine has"; fi
 fi
 if [ ${#early[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${early[*]}"); doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"; unset DOIT_NEXT; fi
@@ -1849,8 +1882,8 @@ if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
   rm -f "$PKG_RC"; : > "$PKG_MARK"; log "RUN Packages (${late[*]}), in the background: apt-get install ${late[*]}"
   # canon4.37.2 r3: a new VM image's package index can name a version the archive no longer has (MEASURED on a pristine
   # Ubuntu 24.04 VM: python3-pil 404, apt-get rc 100, the install ended with exit 1). One `apt-get update`, then once more.
-  ( apt_late() { apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "${late[@]}" >> "$LOG.packages" 2>&1; }
-    apt_late || { echo "retry after apt-get update" >> "$LOG.packages"; apt-get update -qq >> "$LOG.packages" 2>&1; apt_late; }
+  ( apt_late() { apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "${late[@]}" >> "$WORK/packages" 2>&1; }
+    apt_late || { echo "retry after apt-get update" >> "$WORK/packages"; apt-get update -qq >> "$WORK/packages" 2>&1; apt_late; }
     echo $? > "$PKG_RC"; rm -f "$PKG_MARK" ) &
   PKG_PID=$!; PKG_T0=$(date +%s)
   printf '  %s%s%s %-30s %sin the background%s\n' "$G" "$OKM" "$N" "Packages (${late[*]})" "$D" "$N"
@@ -1899,7 +1932,7 @@ pkg_step() {   # pkg_step "what" "what is off until it lands" "about how long" P
   if [ "$PHASE" != apply ]; then would "$d" "after setup, in the foreground ($est): $*"; return 0; fi
   printf '  %s%s%s %-30s %sinstalling %s (%s); without it %s%s\n' "$D" "…" "$N" "$d" "$D" "$*" "$est" "$off" "$N"
   log "RUN $d: apt-get install $*"
-  if pkg_apt "$@" >> "$LOG" 2>&1; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
+  if pkg_apt "$@" >&"$LOGFD" 2>&1; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else warn "$d" "NOT installed (log: $LOG): until it is, $off. Fix: sudo apt-get update && sudo apt-get install -y $*"; fi
 }
 if [ ${#want[@]} -gt 0 ] || ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
@@ -2783,7 +2816,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi
-  if [ -n "$PKG_PID" ]; then DOIT_EST="started before the runtime download" tick_start "Packages (${late[*]})"; wait "$PKG_PID"; tick_stop; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
+  if [ -n "$PKG_PID" ]; then DOIT_EST="started before the runtime download" tick_start "Packages (${late[*]})"; wait "$PKG_PID"; tick_stop; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$WORK/packages" >&"$LOGFD" 2>/dev/null; rm -f "$WORK/packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   pkg_steps   # first-run-metal 12-14: once setup's runtime unpack is done, before the self-test, in the foreground
   # A failing check is reported at once (doit's own lines, in a subshell so its exit ends only itself) and fails the install at the

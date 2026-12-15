@@ -52,7 +52,7 @@ class MetalStep(unittest.TestCase):
                 f.chmod(0o755)
             log = d / "install.log"
             script = (
-                f"set -u\nPHASE={phase}; LOG={log}; G=; N=; D=; R=; Y=; OKM=ok\n"
+                f'set -u\nPHASE={phase}; LOG={log}; G=; N=; D=; R=; Y=; OKM=ok\nexec {{LOGFD}}>>"$LOG"\n'
                 'log() { printf "%s\\n" "$*" >> "$LOG"; }\nwarn() { echo "WARN $1: $2"; }\nwould() { echo "WOULD $1: $2"; }\n'
                 f"{block()}\npkg_steps\n"
             )

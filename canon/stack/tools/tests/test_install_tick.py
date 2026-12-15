@@ -31,7 +31,7 @@ def shell_function(name: str) -> str:
 
 def prelude(log: str) -> str:
     return (
-        f'PHASE=apply VERBOSE=0 LOG="{log}" G= N= D= R= OKM=+ BADM=x TICK=\nlog() {{ :; }}\n'
+        f'PHASE=apply VERBOSE=0 LOG="{log}" G= N= D= R= OKM=+ BADM=x TICK=\nexec {{LOGFD}}>>"$LOG"\nlog() {{ :; }}\n'
         + "".join(
             shell_function(n) for n in ("doit_tick", "tick_start", "tick_stop", "doit")
         )

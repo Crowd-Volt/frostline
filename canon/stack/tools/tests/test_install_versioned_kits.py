@@ -433,7 +433,7 @@ class InstallScript(unittest.TestCase):
         doit = re.search(r"^doit\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
         assert mark and ours and text and write and doit
         return (
-            "log(){ :; }; would(){ :; }; PHASE=apply; VERBOSE=0; LOG=/dev/null; G= R= N= D= OKM= BADM=\n"
+            "log(){ :; }; would(){ :; }; PHASE=apply; VERBOSE=0; LOG=/dev/null; exec {LOGFD}>>/dev/null; G= R= N= D= OKM= BADM=\n"
             + mark.group(0)
             + ours.group(0)
             + text.group(0)
