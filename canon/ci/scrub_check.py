@@ -2,12 +2,15 @@
 """scrub_check.py: how far is the tree (and a kit) from publishable? Counts by class. REPORT ONLY: it exits 0 with hits.
 
   scrub_check.py [--ref REF] [--git-dir DIR] [--kit KIT.tar] [--words FILE] [--json] [--top N]
-  scrub_check.py --gate --kit KIT.tar [--words FILE] [--top N]
+  scrub_check.py --gate --kit FILE [--words FILE] [--top N]
 
 --gate (2026-12-14, root: the kit-output sweep is a gate) reads only the kit and refuses it (exit 1) when any word of any kind
 is in a file's name or its bytes, text or binary alike, with .xz and .gz members unpacked first, and in every folder: notes and
-tests ship in a kit too. The list's allow literals are taken out first. release.py promote runs it on the kit it would publish,
-and a public kit build runs it on its output. The 4.38.39 kit had 143 files with a home path, 213 with the runner's old folder
+tests ship in a kit too. The list's allow literals are taken out first. release.py promote runs it on every file it would
+publish (SEC pre-flip sweep row 21: the source offer, the installer, SHA256SUMS and the notes too), and a public kit build runs it
+on its output. A FILE named like a tar archive (.tar, .tar.xz, .tar.gz, .tar.zst) is read member by member; any other file is
+one file. A member is cut into pieces every CPU scans at once: one 240 MB setup manifest on one worker made the gate take over
+600 s (MEASURED 12-15 on the 4.38.40 kit). The 4.38.39 kit had 143 files with a home path, 213 with the runner's old folder
 name, 34 with the handle and 27 with a lab host name, most of them in lab-built products the export never held.
 
 It reads the files of REF (default HEAD) straight from the object store, so a work tree is not needed and an edited or
@@ -141,6 +144,20 @@ def tree_files(ref, git_dir):
     return rows, gen
 
 
+ARCHIVE = re.compile(r'.+\.tar(\.xz|\.gz|\.zst)?')
+
+
+def release_files(path):
+    """(name, bytes) of every file a release file holds: a tar archive's members, or the file itself."""
+    if ARCHIVE.fullmatch(Path(path).name):
+        yield from kit_files(path)
+        return
+    try:
+        yield Path(path).name, Path(path).read_bytes()
+    except OSError as e:
+        raise CannotRun('cannot read %s: %s' % (path, e))
+
+
 def kit_files(kit):
     """(name, bytes) of every file in KIT: a tar, or a .tar.zst read through zstd (a release ships either)"""
     zst = str(kit).endswith('.zst')
@@ -180,37 +197,60 @@ def unpacked(path, data):
 
 
 _GATE = {}
+PIECE = 4 << 20   # a member is scanned in pieces of this many bytes, each on its own worker
+REACH = 4096      # each piece also reads this far on both sides: a word (or an allow literal) longer than this could be cut
 
 
 def _gate_start(names, rx, allow):
     _GATE.update(names=names, rx=rx, allow=allow)
 
 
-def _gate_file(item):
-    """(path, bytes) -> (path, {kind: {word: n}}) for one kit member: its name and its unpacked bytes, allow literals taken out."""
-    path, data = item
+def pieces(files):
+    """(path, bytes, lo, hi) per piece of every file, its .xz or .gz unpacked: the piece's own words start in [lo, hi) of
+    bytes, which reach REACH further on both sides. The first piece also carries the path, so a word in a name counts once."""
+    for path, data in files:
+        data = unpacked(path, data)
+        for start in range(0, max(len(data), 1), PIECE):
+            left = max(0, start - REACH)
+            yield path, data[left:start + PIECE + REACH], start - left, min(start + PIECE, len(data)) - left
+
+
+def _gate_piece(item):
+    """(path, bytes, lo, hi) -> (path, {kind: {word: n}}) for one piece: the words that start in [lo, hi) (and in its path,
+    for the first piece), allow literals taken out first."""
+    path, data, lo, hi = item
     names, rx, allow = _GATE['names'], _GATE['rx'], _GATE['allow']
-    data = unpacked(path, data)
     found = {}
-    for text in (path.encode(), allow.sub(b'\0', data) if allow else data):
-        for m in rx.finditer(text):
-            words = found.setdefault(names[int(m.lastgroup[1:])], collections.Counter())
-            words[m.group(0)[:60].decode('utf-8', 'replace')] += 1
+
+    def count(m):
+        words = found.setdefault(names[int(m.lastgroup[1:])], collections.Counter())
+        words[m.group(0)[:60].decode('utf-8', 'replace')] += 1
+    def allowed(b):   # the same length, so a word's place stays where it was
+        return allow.sub(lambda m: b'\0' * len(m.group(0)), b) if allow else b
+    if lo == 0:   # a name too: the list allows the kit's infra/ios-linux-lab folder (the 4.38.40 kit failed on 6 names in it)
+        for m in rx.finditer(allowed(path.encode())):
+            count(m)
+    data = allowed(data)
+    for m in rx.finditer(data):   # from the piece's left reach, so a word that began before lo still owns its span
+        if m.start() >= hi:
+            break
+        if m.start() >= lo:
+            count(m)
     return path, found
 
 
 def gate(kit, cfg, kinds, top, jobs=None):
-    """0 when no kit member names a word of the list in its name or bytes; 1 with the files that do, most hits first."""
+    """0 when no file KIT holds names a word of the list in its name or bytes; 1 with the files that do, most hits first."""
     names, rx = kinds
     literals = [a['literal'].encode() for a in cfg.get('allow', []) if a.get('literal')]
     allow = re.compile(b'|'.join(re.escape(x) for x in literals), re.I) if literals else None
-    jobs = jobs or max(1, min(4, os.cpu_count() or 1))   # MEASURED 12-14: the 4.38.39 kit takes 378 s in one process
-    hits, files = {}, 0
-    with multiprocessing.get_context('fork').Pool(jobs, _gate_start, (names, rx, allow)) as pool:
-        for path, found in pool.imap_unordered(_gate_file, kit_files(kit), chunksize=4):
-            files += 1
-            if found:
-                hits[path] = found
+    hits, seen = {}, set()
+    with multiprocessing.get_context('fork').Pool(jobs or os.cpu_count() or 1, _gate_start, (names, rx, allow)) as pool:
+        for path, found in pool.imap_unordered(_gate_piece, pieces(release_files(kit))):
+            seen.add(path)
+            for kind, words in found.items():
+                hits.setdefault(path, {}).setdefault(kind, collections.Counter()).update(words)
+    files = len(seen)
     label = Path(kit).name
     if not hits:
         print('SCRUB-GATE PASS %s: %d files, no word of the list in a name, text or binary' % (label, files))
@@ -258,7 +298,7 @@ def main(argv=None):
     ap.add_argument('--words', default=str(WORDS))
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--top', type=int, default=6, help='folders to list per class (files, with --gate)')
-    ap.add_argument('--gate', action='store_true', help='refuse the --kit (exit 1) when any word is in it; the tree is not read')
+    ap.add_argument('--gate', action='store_true', help='refuse the --kit (exit 1, any release file) when any word is in it; the tree is not read')
     a = ap.parse_args(argv)
     if a.gate and not a.kit:
         ap.error('--gate needs --kit')
