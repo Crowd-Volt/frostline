@@ -65,6 +65,9 @@ var (
 	ForeignFile = Reason{"foreign-file", "the file system does not report changes (inotify unavailable); the fallback samples"}
 	// CostSample: a device's cost is a rate over a minute (CPU used and waited, its memory); the kernel announces neither.
 	CostSample = Reason{"cost-sample", "a device's cost is a rate over a minute: the kernel announces no event for CPU used or waited"}
+	// Progress: a person's progress line counts the seconds of a step that reports nothing until it ends (app add's first
+	// launch): the time is what is shown, and nothing is polled.
+	Progress = Reason{"progress", "a progress line shows the seconds a step has taken: the period is the point, nothing is polled"}
 )
 
 // ErrNoReason is returned when Until is given the zero Reason.

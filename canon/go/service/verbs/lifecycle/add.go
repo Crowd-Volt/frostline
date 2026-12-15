@@ -125,11 +125,15 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.refuse(c, started, stageRoomRefusal(err))
 	}
 	defer hold.release()
+	prog := h.progress(ctx, c, src)
+	defer prog.done()
+	prog.at(stepCopy)
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }, Grow: hold.grow, Root: filepath.Base(src), Shown: filepath.Base(src), Tree: c.InputKind == wire.FDInDir})
 	if err != nil {
 		return h.cliFail(c, started, err)
 	}
 	defer func() { _ = staged.Close() }()
+	prog.at(stepFile)
 	plan := &ports.AppPlan{Alias: args.Name, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly)}
 	added, err := h.Store.Install(staged, plan)
 	if err != nil {
@@ -141,12 +145,24 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	bakedJS(res, added.Path)
 	unused := h.expireUnused(ctx, added, keepCopies, c.Output != wire.OutputJSON)
 	unused.into(res)
-	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: !isSet(args.NoWarm)})
+	warm := !isSet(args.NoWarm)
+	if warm {
+		prog.at(stepWarm)
+	} else {
+		prog.at(stepReady)
+	}
+	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: warm})
 	for k, v := range extra {
 		res[k] = v
 	}
 	res["ok"] = true
+	prog.done()
 	return h.reply(c, "app add", started, res, func(m status.Marks) []string { return addLines(m, res) })
+}
+
+// progress is the add's progress on the caller's stderr (add_progress.go), its ticker started.
+func (h *Add) progress(ctx context.Context, c *service.Request, src string) *addProgress {
+	return newAddProgress(c.Stderr, c.TTY.Stderr && c.Output != wire.OutputJSON, strings.TrimSuffix(filepath.Base(src), ".app"), h.now).start(ctx)
 }
 
 // hold is one add's room in the archive budget: the input file's own size when it is taken, then everything an archive file
@@ -231,7 +247,11 @@ func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, i
 		res["launch"] = launch
 	}
 	bakedJS(res, info.Path)
-	for k, v := range h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)}) {
+	prog := h.progress(ctx, c, info.Path)
+	prog.at(stepReady)
+	extra := h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)})
+	prog.done()
+	for k, v := range extra {
 		res[k] = v
 	}
 	return h.reply(c, "app add", started, res, func(m status.Marks) []string { return addLines(m, res) })
