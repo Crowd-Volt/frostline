@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-RUN = ROOT / 'runtime/demoapp-launch/run.py'
+RUN = ROOT / 'runtime/app-runner/run.py'
 LAUNCH = (ROOT / 'canon/stack/runner/launch.py').read_text()
 NSD = ROOT / 'canon/stack/tools/frostline_nsd.py'
 

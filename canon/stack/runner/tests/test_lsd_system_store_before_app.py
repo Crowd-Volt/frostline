@@ -20,7 +20,7 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = ROOT / "runtime/demoapp-launch/run.py"
+RUN_PY = ROOT / "runtime/app-runner/run.py"
 HELPER = ROOT / "runtime/linux-ls-register/ls_register.m"
 spec = importlib.util.spec_from_file_location("provider_runner_lsd_before_app", RUN_PY)
 assert spec is not None and spec.loader is not None
@@ -77,7 +77,7 @@ class Seed(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.run_dir = base / "demoapp-launch/r/20261213T000000Z-abcd"
+        self.run_dir = base / "launch/r/20261213T000000Z-abcd"
         self.prefix = self.run_dir / "p"
         self.frames = self.prefix / "frames"
         self.lsdb = self.prefix / "shared-resources/var/db/lsd"

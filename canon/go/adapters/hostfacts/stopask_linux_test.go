@@ -372,7 +372,7 @@ func TestAskTellsAStandbyToTearDown(t *testing.T) {
 	if err := os.Chmod(filepath.Join(b.state, "control"), 0o750); err != nil { //nolint:gosec // the host's control root, as the runner makes it
 		t.Fatal(err)
 	}
-	b.set("app_run", filepath.Join(b.state, "demoapp-launch", "r", launch))
+	b.set("app_run", filepath.Join(b.state, "launch", "r", launch))
 	if _, err := s.Ask(t.Context(), ports.RunAs{Device: "d1", Solo: true}, asking(""), "s1"); err != nil {
 		t.Fatal(err)
 	}

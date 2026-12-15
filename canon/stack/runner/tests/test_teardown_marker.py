@@ -44,7 +44,7 @@ class TeardownMarker(unittest.TestCase):
         self.unit = UNIT
         self.ctl.mkdir(parents=True, mode=0o700)
         (self.run / 'launch.stdout').write_text(json.dumps({'controller': str(self.ctl), 'unit': 'u'}) + '\n')
-        self.app = self.r / 'demoapp-launch/r' / NAME
+        self.app = self.r / 'launch/r' / NAME
         self.app.mkdir(parents=True)
         (self.ctl / 'app.stdout').write_text('%s\n' % self.app)
 
@@ -142,11 +142,11 @@ class TeardownMarker(unittest.TestCase):
         self.made()
         other = '20261120T160000Z-beef'
         (self.r / 'control' / other).mkdir(mode=0o700)
-        guest = self.r / 'demoapp-launch/.local/controller-runs/c1'   # a folder the device can write
+        guest = self.r / 'launch/.local/controller-runs/c1'   # a folder the device can write
         sibling = self.r / 'controller-runs/app-h85-I-20261120T160000Z-beef00'   # another run's controller, same state
         for d in (guest, sibling):
             d.mkdir(parents=True)
-            (d / 'app.stdout').write_text('%s\n' % (self.r / 'demoapp-launch/r' / other))
+            (d / 'app.stdout').write_text('%s\n' % (self.r / 'launch/r' / other))
             (self.run / 'launch.stdout').write_text(json.dumps({'controller': str(d), 'unit': 'u'}) + '\n')
             self.assertEqual(self.lookup(), str(self.r / 'control' / NAME), d)
         for unit in ('', 'u', UNIT + 'x', 'ios-linux-app-h85-I-../../x', 'ios-linux-obs-20261120T150000Z-abcdef'):
@@ -187,7 +187,7 @@ class TeardownMarker(unittest.TestCase):
     def test_no_marker_is_read_or_written_in_the_prefix(self):
         self.assertNotIn('$PREFIX/.frostline-teardown', RUN_SH)
         self.assertIn('--control "$SAVE_CTL"', RUN_SH)
-        for rel in ('runtime/demoapp-launch/run.py', 'canon/stack/tools/appdata.py'):
+        for rel in ('runtime/app-runner/run.py', 'canon/stack/tools/appdata.py'):
             src = (ROOT / rel).read_text()
             self.assertNotIn("/ '.frostline-teardown'", src, rel)
             self.assertNotIn("/ '.frostline-appdata-final'", src, rel)

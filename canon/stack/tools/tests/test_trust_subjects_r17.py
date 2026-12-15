@@ -89,7 +89,7 @@ class Filed(unittest.TestCase):
             with self.subTest(what=what):
                 d = tempfile.mkdtemp()
                 self.addCleanup(shutil.rmtree, d, ignore_errors=True)
-                roots, home, host = (os.path.join(d, n) for n in ('roots', 'demoapp-launch/r/20261213T000000Z-abcd/p/Users/runner', 'host'))
+                roots, home, host = (os.path.join(d, n) for n in ('roots', 'launch/r/20261213T000000Z-abcd/p/Users/runner', 'host'))
                 TR.add(roots, rows['mkcert-root'])
                 seed(host, roots)   # a filed store outside the device home
                 store = os.path.join(home, TR.STORE_REL)
@@ -124,7 +124,7 @@ class Filed(unittest.TestCase):
             with self.subTest(what=what):
                 d = tempfile.mkdtemp()
                 self.addCleanup(shutil.rmtree, d, ignore_errors=True)
-                home = os.path.join(d, 'demoapp-launch/r/20261213T000000Z-abcd/p/Users/runner')
+                home = os.path.join(d, 'launch/r/20261213T000000Z-abcd/p/Users/runner')
                 store = os.path.join(home, TR.STORE_REL)
                 os.makedirs(os.path.dirname(store))
                 db = sqlite3.connect(store)
@@ -142,7 +142,7 @@ class Filed(unittest.TestCase):
         rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
-        roots, home = os.path.join(d, 'roots'), os.path.join(d, 'demoapp-launch/r/20261213T000000Z-abcd/p/Users/runner')
+        roots, home = os.path.join(d, 'roots'), os.path.join(d, 'launch/r/20261213T000000Z-abcd/p/Users/runner')
         TR.add(roots, rows['mkcert-root'])
         seed(home, roots)
         return home, rows

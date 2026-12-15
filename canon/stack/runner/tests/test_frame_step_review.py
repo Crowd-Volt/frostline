@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[4]
-RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+RUN = (REPO / 'runtime/app-runner/run.py').read_text()
 GLASS_CA = (REPO / 'runtime/arm-display/glass/glass_ca.c').read_text()
 
 
@@ -71,7 +71,7 @@ class ClockPageReview(Base):
     def test_a_dead_runners_page_is_swept_a_live_ones_is_kept(self):
         """clock-page review follow-up D, on the host (launch.py sweep_time_pages): a SIGKILLed runner never removes its page; the
         next launch removes pages whose run ended, never a page whose runner lives or has not started yet"""
-        runs = Path(self.d.name) / 'demoapp-launch/r'
+        runs = Path(self.d.name) / 'launch/r'
         live, dead, gone, waiting = ('20261201T00000%dZ-abcd' % i for i in range(4))
         page = self.page(live + '.page')
         page.open_step_control()
@@ -213,7 +213,7 @@ class ControlFolderReview(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.root = Path(d.name)
-        self.run, self.ctl = self.root / 'demoapp-launch/r/20261122T220000Z-f5e1', self.root / 'control/20261122T220000Z-f5e1'
+        self.run, self.ctl = self.root / 'launch/r/20261122T220000Z-f5e1', self.root / 'control/20261122T220000Z-f5e1'
         self.run.mkdir(parents=True)
         self.ctl.mkdir(parents=True, mode=0o700)
         self.path = self.root / 'protected/time-pages/x.page'

@@ -388,11 +388,11 @@ class DirWatchUsers(unittest.TestCase):
     header alone changes those steps' prebuilt keys (prebuilt_files keys every file the argv names)."""
     ROOT = HERE.parents[3]
     USERS = {'arm-iohid-transport/iohid_touch_injector.m': ('iohid-touch-compile',),
-             'demoapp-launch/text_input.m': ('text-input-compile', 'hosted-tree-compile'),
+             'app-runner/text_input.m': ('text-input-compile', 'hosted-tree-compile'),
              'arm-frontboard-provider/host_scene.m': ('frontboard-compile-',)}
 
     def test_users_include_the_header_and_their_steps_name_it(self):
-        runner = self.ROOT / 'runtime/demoapp-launch/run.py'
+        runner = self.ROOT / 'runtime/app-runner/run.py'
         if not runner.is_file():
             self.skipTest('runtime tree is outside this buildkit-only copy')
         run_py = runner.read_text()

@@ -8,7 +8,7 @@
   "lint_roots": [
    "canon/stack",
    "canon/ci",
-   "runtime/demoapp-launch"
+   "runtime/app-runner"
   ],
   "suites": [
    "canon/stack/tools",

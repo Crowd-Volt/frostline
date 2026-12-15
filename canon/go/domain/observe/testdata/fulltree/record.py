@@ -8,7 +8,7 @@ inputs written here. Writes screens.json: per screen the inputs and what get_tre
 (the system alert file must sit under the state root, or the guest file reader refuses it)
 
 The recorded replies have the shapes the in-app observer, FrostlineHostedTree.dylib and DisplayHost write (read from
-frostline_core.py and runtime/demoapp-launch/text_input.m). A recording from a device screen can replace any input."""
+frostline_core.py and runtime/app-runner/text_input.m). A recording from a device screen can replace any input."""
 import copy
 import json
 import sys

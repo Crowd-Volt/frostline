@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = ROOT / 'runtime/demoapp-launch/run.py'
+RUN_PY = ROOT / 'runtime/app-runner/run.py'
 NAMES = {'POSTURE_SCREEN_PT', 'SCENE_REGIONS_SINCE', 'scene_regions_entry'}
 
 

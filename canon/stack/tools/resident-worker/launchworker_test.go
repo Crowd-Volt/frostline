@@ -37,10 +37,10 @@ func runPlan(t *testing.T, plan map[string]any, pin string) (int, string) {
 func TestLaunchWorkerCompletion(t *testing.T) {
 	root := t.TempDir()
 	plan := map[string]any{"kind": "frostline-installed-launch", "timeout": 30, "output_root": root,
-		"argv": []string{"sh", "-c", "echo " + root + "/demoapp-launch/r/RUN1; echo other; exit 3"},
+		"argv": []string{"sh", "-c", "echo " + root + "/launch/r/RUN1; echo other; exit 3"},
 		"env":  map[string]string{"PATH": "/usr/bin:/bin"}}
 	rc, c := runPlan(t, plan, selfPin(t))
-	want := "{\n  \"kind\": \"frostline-installed-launch\",\n  \"actual_native_exit\": 3,\n  \"app_run\": \"" + root + "/demoapp-launch/r/RUN1\"\n}\n"
+	want := "{\n  \"kind\": \"frostline-installed-launch\",\n  \"actual_native_exit\": 3,\n  \"app_run\": \"" + root + "/launch/r/RUN1\"\n}\n"
 	if rc != 0 || c != want {
 		t.Fatalf("rc %d completion %q want %q", rc, c, want)
 	}

@@ -8,7 +8,7 @@ import (
 func TestLaunchNameKeepsOnlyARunnersName(t *testing.T) {
 	const good = "20261125T101112Z-ab12"
 	for text, want := range map[string]string{
-		`"/run/state/demoapp-launch/r/` + good + `"`: good,
+		`"/run/state/launch/r/` + good + `"`:   good,
 		`"` + good + `"`:                       good,
 		`null`:                                 "",
 		`7`:                                    "",

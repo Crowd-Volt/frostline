@@ -195,7 +195,7 @@ def _no_view(state: Path, session: dict, app_run: str | Path | None) -> bool:
     if app_run is None:
         return True
     run = Path(app_run)
-    if run.parent != state / 'demoapp-launch/r':
+    if run.parent != state / 'launch/r':
         return False
     written = [run / name for name in ('result.compact.json', 'result.json') if os.path.lexists(run / name)]
     if not written:
@@ -241,7 +241,7 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
         out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
         return out
     try:
-        if not app_run or Path(app_run).parent != state / 'demoapp-launch/r':
+        if not app_run or Path(app_run).parent != state / 'launch/r':
             raise ValueError('no authenticated run')
         if session.get('app_run') and Path(session['app_run']) != Path(app_run):
             raise ValueError('run mismatch')

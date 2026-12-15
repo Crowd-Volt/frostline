@@ -210,7 +210,7 @@ time.sleep(120)
         script.write_text(self.RUNNER)
         from _time_page_host import make   # launch.py makes the page before the runner opens it
         make(self.path)
-        p = subprocess.Popen([sys.executable, str(script), str(B.REPO / 'runtime/demoapp-launch/run.py'), str(self.path),
+        p = subprocess.Popen([sys.executable, str(script), str(B.REPO / 'runtime/app-runner/run.py'), str(self.path),
                               str(self.note), str(n)], stdout=subprocess.PIPE, start_new_session=True)
         self.addCleanup(p.stdout.close)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait(5)))

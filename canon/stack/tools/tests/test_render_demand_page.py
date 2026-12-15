@@ -22,7 +22,7 @@ import frostline_demand as D  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[4]
 SOURCE = REPO / "runtime/arm-genuine-ca/genuine_ca_output.m"
-RUNNER = REPO / "runtime/demoapp-launch/run.py"
+RUNNER = REPO / "runtime/app-runner/run.py"
 CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 S = 1_000_000_000
 

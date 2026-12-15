@@ -105,7 +105,7 @@ def copy_checked(src, dst, digest):
 # What stays a real file stays a copy: every non-Mach-O file (plists and other files a reader opens with O_NOFOLLOW, e.g.
 # FeatureFlags), usr/lib (dyld_sim, libdyld, libSystem: the loader and the resource view's pinned image copies), the images the
 # resource view copies or authenticates as regular files (SFSymbols, CoreUI, UIKitCore), the frameworks DisplayHost maps by
-# their composed path (PROVIDER_PINNED_FRAMEWORKS in demoapp-launch/run.py), UIKit (ui-frame-probe hashes it) and P192's
+# their composed path (PROVIDER_PINNED_FRAMEWORKS in app-runner/run.py), UIKit (ui-frame-probe hashes it) and P192's
 # sibling-resource images.
 LINK_KEEP = frozenset({
     'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols',

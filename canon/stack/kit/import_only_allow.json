@@ -128,19 +128,19 @@
    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
    "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e"
   ],
-  "frostline/runtime/demoapp-launch/observed/20261030T144410Z-d94f/result.json": [
+  "frostline/runtime/app-runner/observed/20261030T144410Z-d94f/result.json": [
    "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
    "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
   ],
-  "frostline/runtime/demoapp-launch/observed/20261030T145240Z-1773/result.json": [
+  "frostline/runtime/app-runner/observed/20261030T145240Z-1773/result.json": [
    "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
    "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
   ],
-  "frostline/runtime/demoapp-launch/observed/20261030T145554Z-f20a/result.json": [
+  "frostline/runtime/app-runner/observed/20261030T145554Z-f20a/result.json": [
    "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
    "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
   ],
-  "frostline/runtime/demoapp-launch/run.py": [
+  "frostline/runtime/app-runner/run.py": [
    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
    "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",

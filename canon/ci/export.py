@@ -89,7 +89,7 @@ SUITES_PATH = 'canon/ci/suites.json'   # the one GENERATED file of an export: th
 # generator writes at REF from these inputs, so no other file can ride under its name.
 OWN_RECORD = 'canon/stack/capabilities/iphone-17.capabilities.plist'
 OWN_RECORD_INPUTS = ('canon/stack/capabilities/make_capabilities.py', 'canon/stack/capabilities/keys.json',
-                     'canon/stack/devices/iphone-17.json', 'runtime/demoapp-launch/device_profile.py')
+                     'canon/stack/devices/iphone-17.json', 'runtime/app-runner/device_profile.py')
 AUTHOR = ('Frostline contributors', 'contributors@frostline.invalid')   # placeholder until root names the public identity
 NEUTRAL = {'GIT_AUTHOR_NAME': AUTHOR[0], 'GIT_AUTHOR_EMAIL': AUTHOR[1], 'GIT_COMMITTER_NAME': AUTHOR[0],
            'GIT_COMMITTER_EMAIL': AUTHOR[1], 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',

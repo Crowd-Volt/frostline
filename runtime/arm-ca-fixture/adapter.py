@@ -285,7 +285,7 @@ def run_native(c, config_pin):
         files['frames/binding.json'] = sha(binding)
         nonce = secrets.token_hex(16); guest = '/frames/ca-fixture-' + nonce
         env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE: 'experimental-darwin23', h.EMULATION_VARIABLE: h.EMULATION, **plan['fixture_environment']})
-        # The simulator launch environment demoapp-launch/run.py gives the app. Without
+        # The simulator launch environment app-runner/run.py gives the app. Without
         # SIMULATOR_ROOT, libsystem_featureflags' _os_feature_search_path_immutable traps
         # (brk 0xb001) during image initialization (ca-fixture-20261031T222051Z-7e948a).
         (Path(prefix) / 'shared-resources').mkdir()

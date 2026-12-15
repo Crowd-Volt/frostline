@@ -184,8 +184,6 @@ func (h *worldHost) Open(_ context.Context, dir model.GuestPath, name string) (p
 	return &memLog{data: data, device: e.Dev, ino: e.Ino}, nil
 }
 
-func (h *worldHost) LaunchAlias(context.Context) bool { return false }
-
 func (h *worldHost) Where(dir model.GuestPath, name string) string {
 	return path.Join(dir.UnsafeGuestPath(), name)
 }
@@ -457,18 +455,6 @@ func TestLogsRefusesNumbersAndPatternsNoReadCanAfford(t *testing.T) {
 		if _, got := servedLogs(t, host, &w, args); string(got["ok"]) != "true" {
 			t.Errorf("%.80s answered %v", args, got)
 		}
-	}
-}
-
-func TestLogsPathsAreSpelledTheWayTheCLIPrintsThem(t *testing.T) {
-	t.Parallel()
-	o := newObject().set("path", "/s/demoapp-launch/r/x/stderr.log").set("run", "/s/demoapp-launch").set("lines", []string{"see /s/demoapp-launch/r/y and /t/demoapp-launch/r"}).
-		set("other", "/s/demoapp-launcher/r")
-	publicLaunch(o, "/s")
-	got, _ := json.Marshal(o)
-	want := `{"path":"/s/launch/r/x/stderr.log","run":"/s/launch","lines":["see /s/launch/r/y and /t/demoapp-launch/r"],"other":"/s/demoapp-launcher/r"}`
-	if string(got) != want {
-		t.Errorf("got %s", got)
 	}
 }
 

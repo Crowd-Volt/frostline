@@ -1131,12 +1131,12 @@ class CacheBuildDiagnostics(_GuestRun):
 
 
 class _RunTree(unittest.TestCase):
-    """STATE/demoapp-launch/r/<ID>/p/frames as on a device, frames swapped for a link to a host folder, and no
+    """STATE/launch/r/<ID>/p/frames as on a device, frames swapped for a link to a host folder, and no
     FROSTLINE_STATE: the run folder itself is the anchor (the guest rewrites below it, never its own entry)"""
 
     def setUp(self) -> None:
         self.d = Path(tempfile.mkdtemp(prefix="fl-runtree-"))
-        self.rundir = self.d / "demoapp-launch" / "r" / "run-1"
+        self.rundir = self.d / "launch" / "r" / "run-1"
         (self.rundir / "p").mkdir(parents=True)
         self.host = self.d / "hostdir"
         self.host.mkdir()

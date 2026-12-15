@@ -23,12 +23,12 @@ from types import ModuleType
 
 REPO = Path(__file__).resolve().parents[4]
 POLICY = REPO / "runtime/arm-cpu-query/guest_policy.py"
-RUNNER = "runtime/demoapp-launch/run.py"
+RUNNER = "runtime/app-runner/run.py"
 SCANNED = (
     "canon/stack/tools/*.py",
     "canon/stack/tools/frostline_commands/*.py",
     "canon/stack/runner/*.py",
-    "runtime/demoapp-launch/*.py",
+    "runtime/app-runner/*.py",
     "runtime/arm-cpu-query/*.py",
     "runtime/arm-hello/hello.py",
 )
@@ -135,84 +135,84 @@ OPENERS: dict[str, str] = {
 # it runs before the app's code has run in a fresh prefix.
 ALLOWED: dict[str, tuple[int, str]] = {
     # run.py's setup: the prefix is made fresh and empty (asserted) and filled before the app's first generation starts
-    "runtime/demoapp-launch/run.py:main": (
+    "runtime/app-runner/run.py:main": (
         63,  # +1 #2881: end_on_term(control), R/control/<run name> (host-owned, made by control_dir), in setup; -4: the provider shas moved to main.provider_dylib
         "before: main's setup, every call above the _generations() hand-off",
     ),
-    "runtime/demoapp-launch/run.py:main.attach_stable": (
+    "runtime/app-runner/run.py:main.attach_stable": (
         3,
         "host: R/.sr-lock-* and R/.sr-live-* beside the namespaces, not under one",
     ),
-    "runtime/demoapp-launch/run.py:main.cached_compile": (
+    "runtime/app-runner/run.py:main.cached_compile": (
         13,
         "before: a runtime build step of main's setup",
     ),
-    "runtime/demoapp-launch/run.py:main.cached_link": (
+    "runtime/app-runner/run.py:main.cached_link": (
         10,
         "before: a runtime build step of main's setup",
     ),
-    "runtime/demoapp-launch/run.py:main.command": (
+    "runtime/app-runner/run.py:main.command": (
         5,
         "before: a runtime build step of main's setup",
     ),
-    "runtime/demoapp-launch/run.py:main.install_provider": (
+    "runtime/app-runner/run.py:main.install_provider": (
         2,
         "before: copies a provider into the fresh prefix",
     ),
-    "runtime/demoapp-launch/run.py:main.provider_dylib": (
+    "runtime/app-runner/run.py:main.provider_dylib": (
         1,
         "before: the sha of the provider it just copied into the fresh prefix",
     ),
-    "runtime/demoapp-launch/run.py:main.prebuilt_key": (
+    "runtime/app-runner/run.py:main.prebuilt_key": (
         1,
         "before: a runtime build step of main's setup",
     ),
-    "runtime/demoapp-launch/run.py:main.prebuilt_replay": (
+    "runtime/app-runner/run.py:main.prebuilt_replay": (
         4,
         "before: a runtime build step of main's setup",
     ),
-    "runtime/demoapp-launch/run.py:main.prebuilt_store_step": (
+    "runtime/app-runner/run.py:main.prebuilt_store_step": (
         5,
         "before: a runtime build step of main's setup",
     ),
-    "runtime/demoapp-launch/run.py:copy_hosted_test_bundle": (
+    "runtime/app-runner/run.py:copy_hosted_test_bundle": (
         1,
         "before: the XCTest copy main makes before the app starts",
     ),
-    "runtime/demoapp-launch/run.py:demand_page_init": (
+    "runtime/app-runner/run.py:demand_page_init": (
         1,
         "before: seeds the fresh frames folder before DisplayHost starts",
     ),
-    "runtime/demoapp-launch/run.py:seed_frames": (
+    "runtime/app-runner/run.py:seed_frames": (
         2,
         "before: reads the fresh frames folder main just filled",
     ),
-    "runtime/demoapp-launch/run.py:scene_regions_entry": (
+    "runtime/app-runner/run.py:scene_regions_entry": (
         1,
         "before: writes the fresh frames folder before DisplayHost starts",
     ),
     "runtime/arm-hello/hello.py:make_prefix": (4, "before: builds the fresh prefix"),
-    "runtime/demoapp-launch/run.py:_resume_command.command": (
+    "runtime/app-runner/run.py:_resume_command.command": (
         2,
         "checked: O_EXCL creates (x) in the app run, which never follow a planted link",
     ),
-    "runtime/demoapp-launch/run.py:device_host_start": (
+    "runtime/app-runner/run.py:device_host_start": (
         2,
         "checked: O_EXCL creates (x) in the app run, which never follow a planted link",
     ),
-    "runtime/demoapp-launch/run.py:take_runner_lock": (
+    "runtime/app-runner/run.py:take_runner_lock": (
         2,
         "checked: O_EXCL|O_NOFOLLOW create, then a lock on that new descriptor",
     ),
-    "runtime/demoapp-launch/run.py:FrameStep.run": (
+    "runtime/app-runner/run.py:FrameStep.run": (
         1,
         "checked: the frames folder O_NOFOLLOW; plan files listed by name and read beneath that descriptor",
     ),
-    "runtime/demoapp-launch/run.py:prune_old_generations": (
+    "runtime/app-runner/run.py:prune_old_generations": (
         2,
         "checked: removes by descriptor beneath a pinned folder",
     ),
-    "runtime/demoapp-launch/device_channel.py:write_host_hint": (
+    "runtime/app-runner/device_channel.py:write_host_hint": (
         1,
         "checked: O_DIRECTORY|O_NOFOLLOW folder, written beneath it",
     ),
@@ -288,7 +288,7 @@ OPEN_UNTIL_FIXED: dict[str, tuple[int, str]] = {
     ),
     # the monitor's stderr drain reads an open descriptor and is not a call this test sees
     # run.py, no fix branch yet
-    "runtime/demoapp-launch/run.py:_generations": (
+    "runtime/app-runner/run.py:_generations": (
         1,
         "no branch yet: the app policy checks (#2783), the observer sha checks and their frames globs, standby's job log",
     ),

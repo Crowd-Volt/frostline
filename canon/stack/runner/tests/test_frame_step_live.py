@@ -25,7 +25,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-RUN = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+RUN = (ROOT / 'runtime/app-runner/run.py').read_text()
 LAUNCH = (ROOT / 'canon/stack/runner/launch.py').read_text()
 
 
@@ -241,7 +241,7 @@ class FreezeFrames(unittest.TestCase):
             os.chmod(state, 0o700)
             dead = LAUNCH.prepare_run(state)
             live = LAUNCH.prepare_run(state)
-            (state / 'demoapp-launch/r' / dead / 'runner.lock').write_text('')   # its runner ended
+            (state / 'launch/r' / dead / 'runner.lock').write_text('')   # its runner ended
             base = state / 'control'
             for folder in (base / dead / 'frame-step-frz1', base / dead / 'frame-step-take2', base / live / 'frame-step-frz3'):
                 folder.mkdir(parents=True)

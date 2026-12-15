@@ -28,7 +28,7 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 
 LAUNCH = (HERE.parent / 'runner/launch.py').read_text()
-RUN_PY = HERE.parents[2] / 'runtime/demoapp-launch/run.py'
+RUN_PY = HERE.parents[2] / 'runtime/app-runner/run.py'
 
 
 def _run_py_defs():

@@ -21,7 +21,7 @@ func TestOnlyTheBoxsWriteRecordsARunsLaunch(t *testing.T) {
 		"the box": {"d1", "r1", serviceUser, true},
 	} {
 		doc := jsonArg(t, map[string]string{"id": "s-" + c.run, "state": "launching", "run": filepath.Join(state, "runs", c.run),
-			"app_run": filepath.Join(state, "demoapp-launch", "r", "L-"+c.run)})
+			"app_run": filepath.Join(state, "launch", "r", "L-"+c.run)})
 		if out, _ := sessionCall(t, h, c.as, jsonArg(t, map[string]string{"action": "put", "device": c.device, "doc": doc})); out.Code != 0 {
 			t.Fatalf("%s: %+v", who, out)
 		}

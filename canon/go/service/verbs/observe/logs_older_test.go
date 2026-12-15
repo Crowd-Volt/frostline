@@ -14,14 +14,14 @@ import (
 func olderWorld() *oracleWorld {
 	w := reviewWorld(map[string]string{
 		"runs": "/", "runs/r-old": "/", "runs/r-live": "/", "runs/r-old/run-sh.log": "launcher line\n",
-		"runs/r-old/session.json":  `{"id":"x","run":"/s/runs/r-old","app_run":"/s/demoapp-launch/r/L-other","device":"d2"}`,
-		"demoapp-launch/r/L-old": "/", "demoapp-launch/r/L-old/stderr.log": "old app stderr\n",
-		"demoapp-launch/r/L-old/stdout.log": "old app stdout\n", "demoapp-launch/r/L-old/tccd.stderr": "old helper\n",
-		"demoapp-launch/r/L-other": "/", "demoapp-launch/r/L-other/stderr.log": "another's app\n",
+		"runs/r-old/session.json": `{"id":"x","run":"/s/runs/r-old","app_run":"/s/launch/r/L-other","device":"d2"}`,
+		"launch/r/L-old":          "/", "launch/r/L-old/stderr.log": "old app stderr\n",
+		"launch/r/L-old/stdout.log": "old app stdout\n", "launch/r/L-old/tccd.stderr": "old helper\n",
+		"launch/r/L-other": "/", "launch/r/L-other/stderr.log": "another's app\n",
 	})
 	delete(w.Stored, ports.SoloSession)
 	w.Owners["r-old"], w.Owners["d1"], w.Owners["d2"] = "alice", "alice", "alice"
-	w.Launches = map[string]ports.RunLaunch{"r-old": {AppRun: model.NewGuestPath("/s/demoapp-launch/r/L-old"), Device: "d1"}}
+	w.Launches = map[string]ports.RunLaunch{"r-old": {AppRun: model.NewGuestPath("/s/launch/r/L-old"), Device: "d1"}}
 	return w
 }
 

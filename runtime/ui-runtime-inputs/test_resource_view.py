@@ -768,7 +768,7 @@ class ResourceViewTests(unittest.TestCase):
 
     def test_app_cli_rejects_unpaired_extra_fonts_and_missing_font_view(self):
         spec = importlib.util.spec_from_file_location('extra_font_app_cli',
-            Path(__file__).parent.parent / 'demoapp-launch/run.py')
+            Path(__file__).parent.parent / 'app-runner/run.py')
         app_cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(app_cli)
         required = ['run.py', '--core-record', 'unused', '--core-sha256', 'unused',

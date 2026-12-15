@@ -32,13 +32,13 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # demoapp-launch/r/20261031T113315Z-9c74: no lab may delete it
+ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # launch/r/20261031T113315Z-9c74: no lab may delete it
 PIN_FILES = ('PINNED', 'KEEP', '.pin')
 OLDER_THAN_H = 72.0
 MIN_AGE_H = 0.25   # a record changed in the last 15 minutes may still be written (a background build has no session)
 KEEP_NEWEST = 20
 
-SPILL_FILE = 'view-record-lists.json'   # runtime/demoapp-launch/run.py VIEW_SPILL_FILE: temporary, its reader is the runner's end of life
+SPILL_FILE = 'view-record-lists.json'   # runtime/app-runner/run.py VIEW_SPILL_FILE: temporary, its reader is the runner's end of life
 SPILL_STALE_H = 26.0   # a runner is bounded to 24 h (up --minutes 1440): a record this old has no runner left
 AUTO_MAX_GB = 4.0
 AUTO_OLDER_THAN_H = 24.0
@@ -122,8 +122,7 @@ def tree_bytes(path, cap_files=400000):
 
 
 def _real(paths):
-    """paths as the file system names them: a session can spell its launch record through an alias of the folder
-    (STATE/launch is a link to STATE/demoapp-launch), and a protected run must match whichever spelling a scan finds.
+    """paths as the file system names them: a protected run must match whichever spelling (link or real path) a scan finds.
     A frozenset is already resolved (auto() does it once: remove() ran once per record and resolved all ~2,000 held paths each time)"""
     if isinstance(paths, frozenset):
         return paths
@@ -238,21 +237,8 @@ def _children(root):
 
 
 def launch_roots(state):
-    """every folder of launch records under a state root, each once: STATE/demoapp-launch/r and STATE/launch/r (on most
-    boxes one is a link to the other; where both are real folders both are scanned: tooling r8, lab 3's 52 GB)"""
-    out, seen = [], set()
-    for name in ('demoapp-launch', 'launch'):
-        p = Path(state) / name / 'r'
-        try:
-            if not p.is_dir():
-                continue
-            real = str(p.resolve())
-        except OSError:
-            continue
-        if real not in seen:
-            seen.add(real)
-            out.append(p)
-    return out or [Path(state) / 'demoapp-launch' / 'r']
+    """the folder of launch records under a state root: STATE/launch/r"""
+    return [Path(state) / 'launch' / 'r']
 
 
 def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, keep=KEEP_NEWEST, now=None, sizes=True,

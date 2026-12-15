@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 HEADER = HERE.parent / 'iosurface_ledger.h'
 SERVER = HERE.parent / 'iosurface_remote.c'
 CLIENT = HERE.parents[1] / 'linux-ui-observer' / 'iosurface_oneway.m'
-RUN_PY = HERE.parents[1] / 'demoapp-launch' / 'run.py'
+RUN_PY = HERE.parents[1] / 'app-runner' / 'run.py'
 DESCRIPTOR = HERE.parents[2] / 'canon' / 'stack' / 'runtimes' / 'ios-26.5-23F77.json'
 
 PRELUDE = r'''

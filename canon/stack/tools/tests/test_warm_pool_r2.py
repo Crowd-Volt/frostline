@@ -106,7 +106,7 @@ class Box:
         self.state = self.root / "state"
         self.state.mkdir()
         self.r = self.root / "r"
-        self.run = self.r / "demoapp-launch/r" / RUN_NAME
+        self.run = self.r / "launch/r" / RUN_NAME
         self.run.mkdir(parents=True)
         self.ctl = self.r / "control" / RUN_NAME
         if make_control:

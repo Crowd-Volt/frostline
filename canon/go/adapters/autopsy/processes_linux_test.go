@@ -242,7 +242,7 @@ func TestAnEndedRunReadsTheAppLogTheCorePinned(t *testing.T) {
 	if err := os.MkdirAll(run, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	appRun := filepath.Join(state, "demoapp-launch", "r", "20261210T172210Z-336d")
+	appRun := filepath.Join(state, "launch", "r", "20261210T172210Z-336d")
 	multiLaunchLog(t, appRun)
 	for _, tc := range []struct {
 		name, kind string

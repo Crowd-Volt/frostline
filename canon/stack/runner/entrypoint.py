@@ -9,7 +9,7 @@ def main():
     entrypoint = Path(__file__).resolve()
     kit_home = os.environ.get('FROSTLINE_HOME')
     home = Path(kit_home) if kit_home else entrypoint.parents[2]
-    source = home / 'frostline/runtime/demoapp-launch/run.py'
+    source = home / 'frostline/runtime/app-runner/run.py'
     spec = importlib.util.spec_from_file_location('frostline_provider_runner', source)
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)

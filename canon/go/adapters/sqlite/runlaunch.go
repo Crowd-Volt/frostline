@@ -13,7 +13,7 @@ import (
 	"frostline/domain/lifecycle"
 )
 
-// The store also keeps, per run, where that run's app logs are: the app-run folder its launch got (STATE/demoapp-launch/r/ID)
+// The store also keeps, per run, where that run's app logs are: the app-run folder its launch got (STATE/launch/r/ID)
 // and the device it ran on, as a run document of its own kind. The store keeps one session record per device, so without this a
 // run can be read by `logs --run` only until its device's next `up` (root ruling 3: the store is the only authority; no run folder
 // is asked).
@@ -61,7 +61,7 @@ func (s *Store) recordLaunch(ctx context.Context, tx *sql.Tx, key string, cur, n
 	}
 	state := path.Clean(string(box[0]))
 	run := childOf(state+"/runs", text("run"))
-	launch := childOf(state+"/demoapp-launch/r", text("app_run"))
+	launch := childOf(state+"/launch/r", text("app_run"))
 	if run == "" || launch == "" {
 		return nil
 	}

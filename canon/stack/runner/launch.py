@@ -61,6 +61,17 @@ STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 # lab 2 C188: device settings (frostline up --reduce-motion etc.)
 DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|prediction)\.(on|off)'
 
+
+def lab_runner_folder(worker):
+    """The lab launcher chain only (the lab-route deletion PR deletes it): the folder the frozen lab worker's recording named
+    the runner in, never today's name. It is the HELPERS folder that pins both run.py and ui_observer.m (ui-frame-probe has a
+    run.py but no observer); the worker's argv starts TOOL/<folder>/run.py and it reads the run from ROOT/<folder>/r."""
+    helpers = next(ast.literal_eval(n.value) for n in ast.parse(worker).body
+                   if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'HELPERS')
+    (folder,) = {k.rsplit('/', 1)[0] for k in helpers if k.endswith('/run.py') and k.rsplit('/', 1)[0] + '/ui_observer.m' in helpers}
+    return folder
+
+
 def check_variant(variant):
     """{'accepted': 'a+b', 'dropped': [...]}: the tokens of VARIANT this canon accepts, in order; prefixed tokens (arg., logs.,
     location., ...) by their own syntax."""
@@ -106,7 +117,7 @@ def verified_runner(entry, installed_home):
     runner, digest = entry['path'], entry['sha256']
     assert sha(runner) == digest, 'canon3 runner differs from the recipe'
     home = installed_home if installed_home is not None else Path(runner).resolve().parents[2]
-    implementation = str(home / 'frostline/runtime/demoapp-launch/run.py')
+    implementation = str(home / 'frostline/runtime/app-runner/run.py')
     assert sha(implementation) == entry['implementation_sha256'], 'canon3 runner implementation differs from the recipe'
     return runner, digest, implementation
 
@@ -313,7 +324,7 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     rel = lambda p: str(Path(p).relative_to(state))   # noqa: E731
     grant = [{'kind': 'dir', 'path': ns.name}, {'kind': 'dir', 'path': rel(ctl)}]
     run = flag_value(argv, '--run-name')
-    grant += [{'kind': 'dir', 'path': '%s/%s' % (c, run)} for c in ('demoapp-launch/r', 'control', 'arm-dnssd/runs')]
+    grant += [{'kind': 'dir', 'path': '%s/%s' % (c, run)} for c in ('launch/r', 'control', 'arm-dnssd/runs')]
     grant += [{'kind': 'file', 'path': 'protected/time-pages/%s%s' % (run, ext)} for ext in ('.page', '.page.step')]
     if (state / 'arm-dnssd' / ('task7-' + ns.name)).is_dir():
         grant.append({'kind': 'dir', 'path': 'arm-dnssd/task7-' + ns.name})
@@ -396,7 +407,7 @@ def geo_cache_flags(state, run_name, stored, env):
 
 
 def prepare_run(state):
-    """-> the run name: this launch's run folder STATE/demoapp-launch/r/<name>, its control folder STATE/control/<name> (0700,
+    """-> the run name: this launch's run folder STATE/launch/r/<name>, its control folder STATE/control/<name> (0700,
     outside every guest write root) and its DNS-SD daemon's output STATE/arm-dnssd/runs/<name> (0700, empty: serve.py's
     preallocated mode), and its time page STATE/protected/time-pages/<name>.page with the .step control page beside it (empty:
     the runner fills them). Before it, control folders of runs whose run folder is gone go, and so do the time pages of runs that
@@ -405,7 +416,7 @@ def prepare_run(state):
     import shutil
     import time
     state = Path(state)
-    runs = state / 'demoapp-launch/r'
+    runs = state / 'launch/r'
     for folder in (runs.parent, runs):   # as the runner made them (umask 077)
         folder.mkdir(mode=0o700, exist_ok=True)
     control = private_dir(state / 'control', 'control folder')
@@ -458,9 +469,15 @@ def launch_names():
 
 
 def lab_launcher_named(source):
-    """the lab launcher (the frozen one names an `F-DNS` unit of its own) naming its unit and run folder as launch_names does"""
-    return sub1(source, "label='app-h85-F-DNS-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(3)\n",
-                'label=%r\n' % launch_names()[1], 'launch unit name')
+    """the lab launcher (the frozen one names an `F-DNS` unit of its own) naming its unit and run folder as launch_names does, and
+    making that folder in LAB_STATE/launch/.local/controller-runs, where frostline_launch.LAB_CONTROLLERS derives it. The frozen
+    one makes it under the folder its recording named the runner in (#3092: else the monitor refuses the controller launch.stdout
+    names, never reads the app's stderr, and a drawn app ends as no-ui). The lab-route deletion PR deletes the lab chain."""
+    source = sub1(source, "label='app-h85-F-DNS-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(3)\n",
+                  'label=%r\n' % launch_names()[1], 'launch unit name')
+    source, n = re.subn(r"run=root/'[^'/]+/\.local/controller-runs'/label;", "run=root/'launch/.local/controller-runs'/label;", source)
+    assert n == 1, ('the lab launcher makes no single controller folder', n)
+    return source
 
 
 def test_route_parity(xct_mode, tokens):
@@ -1407,8 +1424,11 @@ def main():
     flags += ['--run-name', run_name]   # both routes: the runner only checks what the host made
     flags += [] if overlay_requested else geo_cache_flags(FL_STATE, run_name, stored, os.environ)
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
+        frozen = lab_runner_folder(worker)   # the runner writes its run to STATE/launch/r (prepare_run), the worker reads it there
+        assert worker.count("ROOT/'%s/r'" % frozen) >= 1, 'the lab worker reads no run folder'
+        worker = worker.replace("ROOT/'%s/r'" % frozen, "ROOT/'launch/r'")
         insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
-                     " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"
+                     " app[app.index(str(TOOL/'" + frozen + "/run.py'))]='" + runner + "'\n"
                      " app[app.index('" + runner + "')+1:app.index('" + runner + "')+1]=" + repr(flags) + "\n")
         insertion = " pin(%r,%r)\n" % (runner_source, runner_entry['implementation_sha256']) + insertion
         if args.app_directory:
@@ -2083,7 +2103,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
              ] + ([] if '--prebuilt-record' in flags else ['--prebuilt-store', str(FL_HOME / 'prebuilt')])   # a record launch compiles
     unit, name = launch_names()
-    # Controller files are host records. The native run below demoapp-launch is guest-writable.
+    # Controller files are host records. The native run below launch is guest-writable.
     controllers = FL_STATE / 'controller-runs'
     controllers.mkdir(mode=0o700, exist_ok=True)
     st = controllers.lstat()
@@ -2467,7 +2487,7 @@ try:
 finally:
     if FS is not None:
         FS.stop(svc)
-root = plan['output_root'] + '/demoapp-launch/r/'
+root = plan['output_root'] + '/launch/r/'
 paths = [x for x in codecs.getincrementaldecoder('utf-8')().decode((RUN / 'app.stdout').open('rb').read(65536)).splitlines() if x.startswith(root)]  # #2631 cap
 done = {'kind': plan['kind'], 'actual_native_exit': code, 'app_run': paths[0] if len(paths) == 1 else None}
 (RUN / 'completion.json').write_text(json.dumps(done, indent=2) + '\n')

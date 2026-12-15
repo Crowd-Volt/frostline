@@ -1425,7 +1425,7 @@ LAB2_VERIFY = {}
 
 def launch_layer_cache(module_path):
     """canon4.23: (base_layer_cache module, layer cache dir, verdict dir, guest roots) exactly as an installed launch has them
-    (stack/runner/launch.py: FC.protected_dir 'layercache' and 'verdicts'; demoapp-launch/run.py: the guest roots under
+    (stack/runner/launch.py: FC.protected_dir 'layercache' and 'verdicts'; app-runner/run.py: the guest roots under
     ARM_RUNTIME_OUTPUT_ROOT = FROSTLINE_STATE), or a string saying why not. Only for an installed kit whose base_layer.py is
     the one launches load: any other module digest would make a record no launch accepts."""
     if not os.environ.get('FROSTLINE_HOME'):
@@ -1441,7 +1441,7 @@ def launch_layer_cache(module_path):
     blc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(blc)
     out = Path(cfg.state)
-    guest_roots = [out / 'tmp', out / 'demoapp-launch', out / 'arm-dnssd'] + \
+    guest_roots = [out / 'tmp', out / 'launch', out / 'arm-dnssd'] + \
         [p for p in (out.iterdir() if out.is_dir() else []) if re.fullmatch(r'dn-[0-9a-f]{8}', p.name)]
     return blc, FC.protected_dir(cfg, 'layercache'), FC.protected_dir(cfg, 'verdicts'), guest_roots
 

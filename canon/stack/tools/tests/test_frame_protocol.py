@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 
-RUN_PY = (HERE.parents[2] / "runtime/demoapp-launch/run.py").read_text()
+RUN_PY = (HERE.parents[2] / "runtime/app-runner/run.py").read_text()
 GO_FRAME = (HERE.parents[2] / "canon/go/adapters/pyruntime/clock.go").read_text()
 RUN_NAME = "20261122T220000Z-f5e1"
 
@@ -30,7 +30,7 @@ class DeviceSegment(unittest.TestCase):
     def setUp(self) -> None:
         self.t = Path(scratch_dir(self.addCleanup, prefix="fl-frame-proto-run-"))
         self.app_run, self.ctl = (
-            self.t / "demoapp-launch/r" / RUN_NAME,
+            self.t / "launch/r" / RUN_NAME,
             self.t / "control" / RUN_NAME,
         )
         self.app_run.mkdir(parents=True)

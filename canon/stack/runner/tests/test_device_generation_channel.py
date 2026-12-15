@@ -14,7 +14,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
-spec = importlib.util.spec_from_file_location('device_channel', ROOT / 'runtime/demoapp-launch/device_channel.py')
+spec = importlib.util.spec_from_file_location('device_channel', ROOT / 'runtime/app-runner/device_channel.py')
 run = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run)
 
@@ -141,7 +141,7 @@ class DeviceGenerationChannel(unittest.TestCase):
         import json
         import re
         import stat
-        tree = ast.parse((ROOT / 'runtime/demoapp-launch/run.py').read_text())
+        tree = ast.parse((ROOT / 'runtime/app-runner/run.py').read_text())
         wanted = {'STAGE_REAPS', 'STAGE_REAP_LINE', 'note_generation_app', 'stage_reap_take', 'stage_reap_rows', 'stage_reap_write',
                   'stage_reap_note', 'stage_reap_save'}
         body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted
@@ -191,7 +191,7 @@ class DeviceGenerationChannel(unittest.TestCase):
         # SEC-2595 F4, P16: the watch pass writes the generation's row as soon as it notes an app, before the generation ends, so a
         # reader never matches that pid to an older generation's end
         import json
-        spec = importlib.util.spec_from_file_location('pid_identity', ROOT / 'runtime/demoapp-launch/pid_identity.py')
+        spec = importlib.util.spec_from_file_location('pid_identity', ROOT / 'runtime/app-runner/pid_identity.py')
         PI = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(PI)
         ns, control = self.runner_record()
@@ -228,7 +228,7 @@ class DeviceGenerationChannel(unittest.TestCase):
     def test_a_generation_records_the_apps_and_stages_the_kernel_places(self):
         # SEC-2595 R1, M20, M21: note_generation_app with the real pid_identity: the receipt is read without following a link or
         # blocking on a FIFO, the pid counts only below the generation's leader, and its parent is a stage only below the leader too
-        spec = importlib.util.spec_from_file_location('pid_identity', ROOT / 'runtime/demoapp-launch/pid_identity.py')
+        spec = importlib.util.spec_from_file_location('pid_identity', ROOT / 'runtime/app-runner/pid_identity.py')
         PI = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(PI)
         ns, control = self.runner_record()

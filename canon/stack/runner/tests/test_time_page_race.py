@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
-RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+RUN = (REPO / 'runtime/app-runner/run.py').read_text()
 SERIES = sorted((REPO / 'canon/darling/series').glob('*-D251-*.patch'))
 HEADER_NAME = 'emulation/include/linux_premigration/ext/fl_time_page.h'
 

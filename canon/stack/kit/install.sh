@@ -331,6 +331,47 @@ guard_accounts() {
     printf '%s %s %s\n' "$acct" "$uid" "$(getent passwd "$acct" | cut -d: -f6)/.local/state/frostline"
   done <<< "$members"
 }
+# The runner's state folder is STATE/launch, a folder. 4.38.39 and older kept it under another name (OLD_RUNNER_SHA256 is the sha256 of
+# that name: this file does not spell it), with STATE/launch a link to it that the core made at its first answer after a launch. It
+# is moved once per account, as the account (as_user: runuser, a cleared environment), in two passes over every account:
+# - `check`, before the core is held: anything the move would refuse refuses the whole update with the core untouched (one member's
+#   folder never leaves every core held);
+# - `move`, after the hold, with every device down: the link goes and the old folder takes its place.
+# Only the old core's own doing is moved: a link whose text is exactly the old name, to a folder of that name in a STATE folder that
+# is not a link, the folder not a link either, both the account's own. A move that stopped after the link went is finished on the
+# next run (the old folder is found by its name); one that never had its link is moved too. Both a real STATE/launch and the old
+# folder: left as they are and said (the account sorts its records), not a refusal. Text the account controls is never printed raw.
+OLD_RUNNER_SHA256=d7170e5cc7c10cbfe4727b3748abdb2a3ea3ddab25404720b0e3654872fb18c2
+MOVE_RUNNER_SH='st=$1 mode=$2 want=$3 new=$1/launch old=""
+shown() { printf %s "$1" | LC_ALL=C tr -c "[:alnum:]._-" "?" | cut -c1-64; }
+refuse() { echo "$new: $1; nothing was moved (fix it as this account, then run the installer again)" >&2; exit 1; }
+named() { [ "$(printf %s "$1" | sha256sum | cut -c1-64)" = "$want" ]; }
+[ -d "$st" ] && [ ! -L "$st" ] && [ -O "$st" ] || refuse "$st is not a folder of this account"
+for e in "$st"/*; do b=${e##*/}; if named "$b"; then old=$b; fi; done
+if [ -L "$new" ]; then
+  t=$(readlink -- "$new") || refuse "the link cannot be read"
+  named "$t" || refuse "it links to $(shown "$t"), which the old core never made"
+  old=$t
+fi
+[ -n "$old" ] || exit 0
+o=$st/$old
+if [ -e "$o" ] || [ -L "$o" ]; then
+  [ -d "$o" ] && [ ! -L "$o" ] && [ -O "$o" ] || refuse "the old runner folder is not a folder of this account (a link is not followed)"
+  if [ -d "$new" ] && [ ! -L "$new" ]; then echo "$new and the old runner folder are both folders: left as they are" >&2; exit 0; fi
+  if [ -e "$new" ] && [ ! -L "$new" ]; then echo "$new is not a folder and the old runner folder is: left as they are" >&2; exit 0; fi
+fi
+[ "$mode" = move ] || exit 0
+if [ -L "$new" ]; then rm -- "$new" || exit 1; fi
+if [ -d "$o" ]; then mv -T -- "$o" "$new"; fi'
+move_runner_state() {   # move_runner_state check|move
+  local accounts acct uid st
+  accounts=$(guard_accounts) || { echo "the team registry $TEAM_JSON could not be read" >&2; return 1; }
+  while read -r acct uid st; do
+    [ -n "$acct" ] || continue
+    [ -z "$OLD_STATE" ] || [ "$st" != "$OLD_STATE" ] || continue   # the old layout's state is left as it is
+    as_user "$acct" sh -c "$MOVE_RUNNER_SH" sh "$st" "$1" "$OLD_RUNNER_SHA256" || { echo "$acct: the runner folder in $st was not moved" >&2; return 1; }
+  done <<< "$accounts"
+}
 # A member's answers are its own processes' output: root reads them bounded (1 MiB, a time limit on each) and strictly (FREE_STANDBYS_PY
 # "strict": unreadable = up). A member whose list does not answer at all has devices up when the kernel says so: a populated
 # device unit (ios-linux-app-*, a parked device's runner included) or helper scope under its user manager, read as root.
@@ -2312,9 +2353,11 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
   doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$RUN_STATE/frostline-agent" "$RUN_ACCOUNT" ""
 fi
 # exit 3: devices are up (the only step that refuses so; callers can tell it from a failed install, rc 1)
+if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix its runner folder, then this installer again (the core was not touched)" doit "Check each account's runner folder" move_runner_state check; fi
 [ "$PHASE" != apply ] || trap on_exit EXIT   # SEC-3084: from the guard on, any exit starts the first setups it ended again
 if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
 doit "Hold the Frostline core for the switch" hold_core
+if [ "$UPGRADE" = 1 ]; then doit "Move the runner folder to STATE/launch" move_runner_state move; fi
 if [ "$UPGRADE" = 1 ]; then
   if [ -f /etc/systemd/system/frostline-readahead.service ]; then
     doit "Stop runtime page prefetch" systemctl stop frostline-readahead.service

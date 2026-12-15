@@ -49,7 +49,6 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 		HostCPUs:     host.HostCPUs,
 		Forwards:     host.Forwards,
 		BgFrozen:     host.BgFrozen,
-		LaunchAlias:  host.LaunchAlias,
 		Usage:        host.DeviceUsage,
 		Box:          host.BoxFacts,
 		Judge: func() service.Judge {

@@ -1,4 +1,4 @@
-"""Host tests (ASan/UBSan) for the app-side entitlement cache in runtime/demoapp-launch/diag_hooks.m.
+"""Host tests (ASan/UBSan) for the app-side entitlement cache in runtime/app-runner/diag_hooks.m.
 
 The regression: CFPreferences calls xpc_copy_entitlement_for_self once per preferences domain, and each call reads the
 entitlement blob and parses the whole entitlement plist again. MEASURED 12-13 on a lab: 17 % of Settings' main thread
@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
-SRC = REPO / 'runtime' / 'demoapp-launch' / 'diag_hooks.m'
+SRC = REPO / 'runtime' / 'app-runner' / 'diag_hooks.m'
 
 PRELUDE = r'''
 #include <pthread.h>

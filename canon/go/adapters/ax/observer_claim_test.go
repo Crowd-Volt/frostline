@@ -16,7 +16,7 @@ import (
 // its decisions are plain C between `BEGIN claim_pure` and `END claim_pure` in text_input.m: this test compiles exactly that
 // region into a small program and runs it against a folder. The Objective-C around it is pinned as text.
 
-const observerSource = "../../../../runtime/demoapp-launch/text_input.m"
+const observerSource = "../../../../runtime/app-runner/text_input.m"
 
 func observerText(t *testing.T) string {
 	t.Helper()

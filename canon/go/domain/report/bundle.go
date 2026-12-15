@@ -37,7 +37,7 @@ const PartsMax = 256 << 20
 // ErrTooMuch is a bundle that holds more than PartsMax.
 var ErrTooMuch = errors.New("bundle is too large")
 
-// ErrAudit is a bundle that still holds a secret value or an internal name after scrubbing.
+// ErrAudit is a bundle that still holds a secret value after scrubbing.
 var ErrAudit = errors.New("audit")
 
 // Bundle collects the pieces of one bundle.
@@ -86,7 +86,7 @@ func (b *Bundle) put(name string, data []byte) {
 	b.parts[name] = data
 }
 
-// scrub is the scrubber of a whole file: known values, shapes, e-mail and public addresses, and the internal names. It runs again
+// scrub is the scrubber of a whole file: known values, shapes, e-mail and public addresses. It runs again
 // while something changes (a few times at most), so the audit that follows finds what only a second pass would have hidden.
 func (b *Bundle) scrub(raw []byte) []byte {
 	out := raw
@@ -100,7 +100,7 @@ func (b *Bundle) scrub(raw []byte) []byte {
 	return out
 }
 
-// Audit counts the files that would still change under the scrubber, or whose name is an internal one, with the first paths.
+// Audit counts the files that would still change under the scrubber, with the first paths.
 type Audit struct {
 	Paths []string
 	Files int
@@ -110,10 +110,6 @@ type Audit struct {
 func (b *Bundle) Audit() Audit {
 	var a Audit
 	for _, name := range b.order {
-		if strings.Contains(strings.ToLower(name), "demoapp-launch") {
-			a.add(name)
-			continue
-		}
 		if b.raw[name] {
 			continue
 		}

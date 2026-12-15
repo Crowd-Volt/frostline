@@ -32,7 +32,7 @@ def load(name: str, path: Path) -> ModuleType:
 
 hello: Any = load("harness_hello_server_log", ROOT / "runtime/arm-hello/hello.py")
 runner: Any = load(
-    "provider_runner_server_log", ROOT / "runtime/demoapp-launch/run.py"
+    "provider_runner_server_log", ROOT / "runtime/app-runner/run.py"
 )
 CANARY = b"# canary: an account file outside the run\n"
 

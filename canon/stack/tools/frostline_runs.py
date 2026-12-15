@@ -47,7 +47,7 @@ def _guest_anchor():
 
 # a launch's own write roots (guest_policy: PATH_BENEATH on each): the guest rewrites anything below one, never its own entry;
 # the shallowest one, since a guest can name its own folder dn-<hex8> below a root
-RUN_ROOT = re.compile(r'(.*?/(?:demoapp-launch/r/[^/]+|dn-[0-9a-f]{8}))/')
+RUN_ROOT = re.compile(r'(.*?/(?:launch/r/[^/]+|dn-[0-9a-f]{8}))/')
 _ERRNO_WHY = {errno.ELOOP: 'a symbolic link', errno.ENOTDIR: 'below a file that is not a folder', errno.EXDEV: 'outside its folder'}
 
 
@@ -444,7 +444,7 @@ def watchdog_kill(raw: bytes, stage_pid: int | None = None) -> dict | None:
     return None
 
 
-STAGE_REAPS = 'stage-reaps.json'   # the runner's record (runtime/demoapp-launch/run.py stage_reap_save)
+STAGE_REAPS = 'stage-reaps.json'   # the runner's record (runtime/app-runner/run.py stage_reap_save)
 
 
 def _int(v) -> bool:

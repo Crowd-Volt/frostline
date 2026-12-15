@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+RUN_PY = (ROOT / 'runtime/app-runner/run.py').read_text()
 
 
 def block():

@@ -286,7 +286,7 @@ class SynthMultiTouch(Lib):
         self.assertIn('synth_finger[0].x=x;synth_finger[0].y=y', single)
 
 
-AXSW = (RUNTIME / 'demoapp-launch/ax_systemwide.m').read_text()
+AXSW = (RUNTIME / 'app-runner/ax_systemwide.m').read_text()
 GCA = (RUNTIME / 'arm-genuine-ca/genuine_ca_output.m').read_text()
 LISTENER = (RUNTIME / 'arm-uis-initialization/listener.m').read_text()
 HOST_SCENE = (RUNTIME / 'arm-frontboard-provider/host_scene.m').read_text()

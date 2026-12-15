@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = ROOT / 'runtime/demoapp-launch/run.py'
+RUN_PY = ROOT / 'runtime/app-runner/run.py'
 spec = importlib.util.spec_from_file_location('provider_runner_guest_writes', RUN_PY)
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
@@ -27,7 +27,7 @@ class GuestRoot(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.rundir = base / 'demoapp-launch/r/20261210T000000Z-abcd'
+        self.rundir = base / 'launch/r/20261210T000000Z-abcd'
         self.prefix = self.rundir / 'p'
         (self.prefix / 'frames').mkdir(parents=True)
         self.home = base / 'home'

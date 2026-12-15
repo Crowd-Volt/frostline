@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-LAUNCHERS = ('runtime/demoapp-launch/run.py', 'runtime/arm-display/run.py', 'runtime/arm-ca-fixture/adapter.py',
+LAUNCHERS = ('runtime/app-runner/run.py', 'runtime/arm-display/run.py', 'runtime/arm-ca-fixture/adapter.py',
              'runtime/arm-cpu-query/probe.py', 'runtime/arm-genuine-ca/run.py')
 
 

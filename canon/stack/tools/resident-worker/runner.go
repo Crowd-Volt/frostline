@@ -1,6 +1,6 @@
 package main
 
-// runner: the idle wait of an installed device's runner (runtime/demoapp-launch/run.py _generations), go-device-worker r2.
+// runner: the idle wait of an installed device's runner (runtime/app-runner/run.py _generations), go-device-worker r2.
 // run.py parks here once its generation is idle (guest policy checked, snapshots taken, no request in flight). This process
 // never reads the DeviceHost channel and never reaps a child: it only waits for the generation's end (channel readable),
 // a relaunch request in the host-owned control folder, the kept darlingserver's exit, the --seconds bound, or (r3) the wake

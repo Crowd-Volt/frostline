@@ -31,7 +31,7 @@ class ExecLaunchRecord(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.r = Path(tmp.name)
-        self.app_run = self.r / 'demoapp-launch/r' / NAME
+        self.app_run = self.r / 'launch/r' / NAME
         self.app_run.mkdir(parents=True)
         self.ctl = self.r / 'control' / NAME
         self.ctl.mkdir(parents=True, mode=0o700)

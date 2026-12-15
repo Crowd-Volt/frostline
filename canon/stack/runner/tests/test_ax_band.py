@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SRC = (Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/text_input.m').read_text()
+SRC = (Path(__file__).resolve().parents[4] / 'runtime/app-runner/text_input.m').read_text()
 
 
 def body(signature):

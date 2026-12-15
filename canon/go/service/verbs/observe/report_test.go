@@ -155,7 +155,7 @@ func reportWorld() *oracleWorld {
 			`{"t":3,"argv":["ui-tree","--all"],"result":{"cmd":"ui-tree","nodes":[{"secure":true,"value":"hunter2"}]}}` + "\n" +
 			`{"t":4,"argv":["test","flow","a.yaml"],"result":{"ok":false,"cmd":"flow"}}` + "\n",
 		"runs/r-live/supervisor.log": "line one\ntoken=" + secretToken + "\nmail bob@corp.io from 8.8.8.8\n",
-		"runs/r-live/run-sh.log":     "demoapp-launch started\n",
+		"runs/r-live/run-sh.log":     "app-runner started\n",
 		"runs/r-live/run/extra.log":  "extra\n",
 		"runs/r-live/shots/a.png":    "PNGA", "runs/r-live/shots/b.png": "PNGB", "runs/r-live/shots/c.png": "PNGC",
 		"runs/r-live/flow-1.json":   `{"step":1}`,
@@ -192,8 +192,8 @@ func TestReportBundlesWhatARunLeftAndHidesWhatItMust(t *testing.T) {
 		t.Fatalf("bundle holds\n%v\nwant\n%v", names, want)
 	}
 	for name, text := range run.bundle {
-		if strings.Contains(text, secretToken) || strings.Contains(text, "hunter2") || strings.Contains(text, "demoapp-launch") {
-			t.Errorf("%s still holds a secret or an internal name: %q", name, text)
+		if strings.Contains(text, secretToken) || strings.Contains(text, "hunter2") {
+			t.Errorf("%s still holds a secret: %q", name, text)
 		}
 	}
 	calls := run.bundle["r-live/run/agent-calls.jsonl"]

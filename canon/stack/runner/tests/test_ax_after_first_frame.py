@@ -11,7 +11,7 @@ import re
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch'
+ROOT = Path(__file__).resolve().parents[4] / 'runtime/app-runner'
 TEXT = (ROOT / 'text_input.m').read_text()
 UI = (ROOT / 'ui_observer.m').read_text()
 

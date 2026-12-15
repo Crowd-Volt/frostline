@@ -37,7 +37,7 @@ class ControllerPathOnePlace(unittest.TestCase):
 
 
 # The shell and Go copies. They serve the installed route only: none takes the lab route's controllers, which
-# sit under demoapp-launch/.local (frostline_launch.LAB_CONTROLLERS), so each finds nothing there and stays quiet. A new
+# sit under launch/.local (frostline_launch.LAB_CONTROLLERS), so each finds nothing there and stays quiet. A new
 # copy must be added here with the route it serves, or derive the path from launch.stdout's controller line instead.
 CANON = STACK.parent
 ALLOWED_SH_GO = {

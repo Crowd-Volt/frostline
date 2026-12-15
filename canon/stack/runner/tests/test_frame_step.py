@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
-RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+RUN = (REPO / 'runtime/app-runner/run.py').read_text()
 NS = {'fcntl': fcntl, 'shutil': shutil, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
       'threading': threading, 'ctypes': ctypes, 'platform': platform, 'resource': resource, 'stat': stat, 'hashlib': hashlib, 'io': io}
 import ast  # noqa: E402

@@ -59,7 +59,7 @@ class GuestPolicyReads(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.run_dir = base / "demoapp-launch/r/20261213T000000Z-abcd"
+        self.run_dir = base / "launch/r/20261213T000000Z-abcd"
         self.frames = self.run_dir / "p" / "frames"
         self.frames.mkdir(parents=True)
         self.receipt = self.frames / "client-pid.txt"

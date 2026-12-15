@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
+SOURCE = Path(__file__).resolve().parents[4] / 'runtime/app-runner/run.py'
 TREE = ast.parse(SOURCE.read_text())
 BLOCK = next(n for n in ast.walk(TREE) if isinstance(n, ast.If)
              and ast.unparse(n.test) == "fl_switch('FROSTLINE_PREFIX_TMP') != '0'")

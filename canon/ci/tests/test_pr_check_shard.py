@@ -65,14 +65,14 @@ class T(unittest.TestCase):
 RUN_FOLDER = '''
 import atexit, os, shutil, tempfile, unittest
 def run_folder_tmp():
-    top = os.path.join(tempfile.gettempdir(), 'demoapp-launch')
+    top = os.path.join(tempfile.gettempdir(), 'launch')
     atexit.register(shutil.rmtree, top, True)
     tempfile.tempdir = os.environ['TMPDIR'] = os.path.join(top, 'r', 'tests')
     os.makedirs(os.environ['TMPDIR'], exist_ok=True)
 run_folder_tmp()
 class T(unittest.TestCase):
     def test_in_the_run_folder(self):
-        self.assertIn('demoapp-launch', os.environ['TMPDIR'])
+        self.assertIn(os.path.join('launch', 'r', 'tests'), os.environ['TMPDIR'])
         mark = os.environ['FL_FLAKY_MARK'] + '-folder'
         if not os.path.exists(mark):
             open(mark, 'w').close()
@@ -83,7 +83,7 @@ PLAIN_TMP = '''
 import os, unittest
 class T(unittest.TestCase):
     def test_own_tmpdir(self):
-        self.assertNotIn('demoapp-launch', os.environ['TMPDIR'])
+        self.assertNotIn(os.path.join('launch', 'r', 'tests'), os.environ['TMPDIR'])
         mark = os.environ['FL_FLAKY_MARK'] + '-plain'
         if not os.path.exists(mark):
             open(mark, 'w').close()

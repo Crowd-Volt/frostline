@@ -32,8 +32,6 @@ type LifecycleHost interface {
 	Forwards(device string) []lifecycle.Forward
 	// BgFrozen is the background build's pause record, nil when there is none.
 	BgFrozen() *lifecycle.BgPause
-	// LaunchAlias is the internal and public name of the launch folder, "" when there is no alias.
-	LaunchAlias() (internal, public string)
 	// LocaleInstalled reports whether a caller's locale is installed (the marks it gets).
 	LocaleInstalled(name string) bool
 	// DeviceUsage is what one device used of the host (cpu, memory, time up), nil when nothing could be read.

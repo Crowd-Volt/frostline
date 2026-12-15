@@ -13,7 +13,7 @@ FRAMEWORK = re.compile(
 
 def framework_references() -> dict[str, int]:
     targets = [
-        ROOT / "runtime/demoapp-launch" / name for name in ("run.py", "ui_observer.m")
+        ROOT / "runtime/app-runner" / name for name in ("run.py", "ui_observer.m")
     ]
     for section in ("tools", "runner"):
         targets.extend(

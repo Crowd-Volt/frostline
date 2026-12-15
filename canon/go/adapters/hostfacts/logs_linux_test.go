@@ -122,32 +122,6 @@ func TestLogReadsEntriesListAFolderAndNameWhatIsNotThere(t *testing.T) {
 	}
 }
 
-func TestLogReadsLaunchAliasIsTheLinkToTheRunnersFolder(t *testing.T) {
-	t.Parallel()
-	h, state := newLogReads(t)
-	if h.LaunchAlias(t.Context()) {
-		t.Fatal("an alias with no folder")
-	}
-	if err := os.MkdirAll(filepath.Join(state, "demoapp-launch"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("demoapp-launch", filepath.Join(state, "launch")); err != nil {
-		t.Fatal(err)
-	}
-	if !h.LaunchAlias(t.Context()) {
-		t.Fatal("the link was not seen")
-	}
-	if err := os.Remove(filepath.Join(state, "launch")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("elsewhere", filepath.Join(state, "launch")); err != nil {
-		t.Fatal(err)
-	}
-	if h.LaunchAlias(t.Context()) {
-		t.Fatal("a link to another folder is no alias")
-	}
-}
-
 func TestLogReadsSessionsOwnersAndSecrets(t *testing.T) {
 	t.Parallel()
 	h, state := newLogReads(t)

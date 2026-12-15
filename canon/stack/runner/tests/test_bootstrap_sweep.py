@@ -72,7 +72,7 @@ class OwnNamespace(unittest.TestCase):
     and native) and sweeps only there, never at the state root shared by every device of the account"""
 
     def statements(self):
-        main = next(n for n in ast.parse((ROOT / 'runtime/demoapp-launch/run.py').read_text()).body
+        main = next(n for n in ast.parse((ROOT / 'runtime/app-runner/run.py').read_text()).body
                     if isinstance(n, ast.FunctionDef) and n.name == 'main')
         for node in ast.walk(main):
             body = getattr(node, 'body', None)

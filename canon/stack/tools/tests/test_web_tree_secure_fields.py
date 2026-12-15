@@ -1,6 +1,6 @@
 """Which web inputs the observer treats as secure (DJ friction B19 review, card fields; #1629 review).
 
-The rule is JavaScript inside runtime/demoapp-launch/text_input.m, one macro (WEB_SECURE_DEFS) shared by the tree walker, which masks
+The rule is JavaScript inside runtime/app-runner/text_input.m, one macro (WEB_SECURE_DEFS) shared by the tree walker, which masks
 the field in the tree, and by WEB_FOCUS_JS, which `type` and `query` ask about the focused field so the result does not carry the
 digits either. This runs those very definitions under node against fake inputs: the autocomplete path (cc-*, one-time-code), the
 password path, the name/id path (long tokens without a leading boundary, short tokens whole, a bare expiry only next to another
@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 NODE = shutil.which("node")
-SOURCE = Path(__file__).resolve().parents[4] / "runtime/demoapp-launch/text_input.m"
+SOURCE = Path(__file__).resolve().parents[4] / "runtime/app-runner/text_input.m"
 
 
 def c_strings(text: str) -> str:
@@ -56,7 +56,7 @@ def focus_script() -> str:
 
 @unittest.skipUnless(
     NODE and SOURCE.exists(),
-    "needs node and runtime/demoapp-launch/text_input.m (absent from a stack-only copy)",
+    "needs node and runtime/app-runner/text_input.m (absent from a stack-only copy)",
 )
 class SecureFieldRule(unittest.TestCase):
     def verdicts(self, cases: list[dict]) -> list[bool]:
@@ -222,7 +222,7 @@ class SecureFieldRule(unittest.TestCase):
 
 @unittest.skipUnless(
     NODE and SOURCE.exists(),
-    "needs node and runtime/demoapp-launch/text_input.m (absent from a stack-only copy)",
+    "needs node and runtime/app-runner/text_input.m (absent from a stack-only copy)",
 )
 class FocusScript(unittest.TestCase):
     """WEB_FOCUS_JS: what `type` asks the page about the focused field (#1629 review item 3)."""
@@ -310,7 +310,7 @@ class FocusScript(unittest.TestCase):
 class TypeResultIsFailClosed(unittest.TestCase):
     """The native half, as source text (it needs a device to run): see the device check for the behaviour."""
 
-    @unittest.skipUnless(SOURCE.exists(), "needs runtime/demoapp-launch/text_input.m")
+    @unittest.skipUnless(SOURCE.exists(), "needs runtime/app-runner/text_input.m")
     def test_text_of_hides_a_web_input_that_was_not_proved_plain(self) -> None:
         text = SOURCE.read_text()
         body = re.search(
@@ -328,7 +328,7 @@ class TypeResultIsFailClosed(unittest.TestCase):
             'result[@"web_input"] = ti_web_secure < 0 ? @"unasked"', text
         )  # the decision is visible, as a word
 
-    @unittest.skipUnless(SOURCE.exists(), "needs runtime/demoapp-launch/text_input.m")
+    @unittest.skipUnless(SOURCE.exists(), "needs runtime/app-runner/text_input.m")
     def test_every_text_verb_asks_the_page_first(self) -> None:
         text = SOURCE.read_text()
         wrapper = re.search(r"static void run_command\(int n.*?\n\}\n", text, re.S)

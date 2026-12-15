@@ -65,8 +65,8 @@ CONSUMER_SOURCES = {
     'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',
                     'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-display/glass/glass_ca.c',
                     'arm-display/glass/hint_cache.h'),
-    'app': ('demoapp-launch/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),            # LinuxUIObserver.dylib
-    'hosted': ('demoapp-launch/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),         # FrostlineHostedTree.dylib
+    'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),            # LinuxUIObserver.dylib
+    'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),         # FrostlineHostedTree.dylib
 }
 CONSUMER_STEPS = {'DisplayHost': ('iohid-touch-compile', 'genuine-ca-compile'), 'app': ('text-input-compile',),
                   'hosted': ('hosted-tree-compile',)}

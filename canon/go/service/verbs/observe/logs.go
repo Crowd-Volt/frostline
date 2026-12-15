@@ -1,7 +1,6 @@
 package observeverbs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,9 +89,6 @@ func (l *logsCall) answer(ctx context.Context) service.Reply {
 	if err := c.Commit(); err != nil {
 		return service.FailCode(wire.CodeDenied, "logs authorization changed").Outcome()
 	}
-	if l.Logs.LaunchAlias(ctx) {
-		publicLaunch(reply, l.Logs.StateDir())
-	}
 	return r.finish(reply)
 }
 
@@ -119,19 +115,6 @@ func logsLimits(a *schema.LogsArgs) *service.Failure {
 		return fail("usage", fmt.Sprintf("--grep is longer than %d characters", patternLimit)).With("next", encode("frostline logs --help"))
 	}
 	return nil
-}
-
-// publicLaunch spells every STATE/demoapp-launch path of an answer STATE/launch, as the CLI's emit does: the runner keeps the app
-// runs under the first, and users are shown the second, a link to it.
-func publicLaunch(o *object, state string) {
-	if o == nil {
-		return
-	}
-	internal, public := state+"/demoapp-launch", state+"/launch"
-	for key, raw := range o.values {
-		raw = bytes.ReplaceAll(raw, []byte(`"`+internal+`"`), []byte(`"`+public+`"`))
-		o.values[key] = bytes.ReplaceAll(raw, []byte(internal+"/"), []byte(public+"/"))
-	}
 }
 
 // denial is a permission refusal, in the CLI's words.

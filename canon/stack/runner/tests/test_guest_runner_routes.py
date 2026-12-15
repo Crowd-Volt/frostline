@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = ROOT / "runtime/demoapp-launch/run.py"
+RUN_PY = ROOT / "runtime/app-runner/run.py"
 spec = importlib.util.spec_from_file_location("provider_runner_guest_routes", RUN_PY)
 assert spec is not None and spec.loader is not None
 runner: Any = importlib.util.module_from_spec(spec)
@@ -50,7 +50,7 @@ class GuestTree(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.run_dir = base / "demoapp-launch/r/20261213T000000Z-abcd"
+        self.run_dir = base / "launch/r/20261213T000000Z-abcd"
         self.prefix = self.run_dir / "p"
         (self.prefix / "frames").mkdir(parents=True)
         self.home = base / "home"

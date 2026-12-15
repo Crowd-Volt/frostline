@@ -32,7 +32,7 @@ func clockState(t *testing.T, record string, scale model.TimeScale) *tapEvidence
 		}
 	}
 	return &tapEvidence{native: &nativeTap{uid: uint32(os.Getuid())}, //nolint:gosec // a uid
-		session: hostfacts.ControlSession{TimeScale: scale, Launch: hostfacts.NewLaunchName(filepath.Join(root, "demoapp-launch", "r", clockRun)),
+		session: hostfacts.ControlSession{TimeScale: scale, Launch: hostfacts.NewLaunchName(filepath.Join(root, "launch", "r", clockRun)),
 			Endpoint: hostfacts.ControlEndpoint{Root: root, UID: uint32(os.Getuid())}}} //nolint:gosec // a uid
 }
 

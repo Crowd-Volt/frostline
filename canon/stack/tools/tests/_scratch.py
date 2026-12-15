@@ -24,12 +24,12 @@ SYSTEM_TMP = tempfile.gettempdir()   # outside every run folder, also after run_
 
 
 def run_folder_tmp() -> str:
-    """Make this process's (and its children's) temp folders a device run folder (.../demoapp-launch/r/<id>/), the layout
+    """Make this process's (and its children's) temp folders a device run folder (.../launch/r/<id>/), the layout
     of every device: guest files below it are opened beneath it, as in production. A device path below no state root and
     no run folder is refused (frostline_runs), so fixtures built in a bare temp folder would read as refused."""
     if tempfile.gettempdir() != SYSTEM_TMP:
         return tempfile.gettempdir()   # already made
-    base = Path(tempfile.mkdtemp(prefix='fl-tests-')) / 'demoapp-launch' / 'r' / 'tests'
+    base = Path(tempfile.mkdtemp(prefix='fl-tests-')) / 'launch' / 'r' / 'tests'
     base.mkdir(parents=True)
     atexit.register(shutil.rmtree, base.parents[2], True)
     tempfile.tempdir = os.environ['TMPDIR'] = str(base)

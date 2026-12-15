@@ -56,7 +56,7 @@ def caught(call: Callable[[], object]) -> Failure:
 RELAUNCH_HINT = (
     "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 )
-OBSERVER = TOOLS.parents[2] / "runtime" / "demoapp-launch" / "text_input.m"
+OBSERVER = TOOLS.parents[2] / "runtime" / "app-runner" / "text_input.m"
 
 
 def walked_seconds(why: str) -> float:

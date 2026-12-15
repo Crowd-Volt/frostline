@@ -50,7 +50,6 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/runlogs_linux.go:RunLimits":                  1,
 	"adapters/hostfacts/logs_linux.go:runsFolder":                    1, // the configured state folder
 	"adapters/hostfacts/logs_linux.go:folder":                        1, // the same, to pin a log folder beneath it
-	"adapters/hostfacts/logs_linux.go:LaunchAlias":                   1, // the same, to read the public name of the runner's app runs
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
 	"adapters/workspace/workspace.go:Staging":                        1, // Space.State: the configured state folder, resolved, for guest.DeviceFolder
@@ -75,7 +74,7 @@ var guestKeyTexts = map[string]struct { //nolint:gochecknoglobals // a fixed tab
 	"adapters/hostfacts/teardown_inspect_linux.go:noView":           {"text: whether the session has one", 1},
 	"adapters/hostfacts/teardown_inspect_linux.go:receiptIdentity":  {"text: compared with the receipt's, never opened", 2},
 	"adapters/pyruntime/test.go:Tree":                               {"text: the answer's member, decoded straight into a model.GuestPath", 1},
-	"adapters/sqlite/runlaunch.go:recordLaunch":                     {"host: compared, and only its name below STATE/demoapp-launch/r is kept (childOf)", 3},
+	"adapters/sqlite/runlaunch.go:recordLaunch":                     {"host: compared, and only its name below STATE/launch/r is kept (childOf)", 3},
 	"domain/autopsy/analyze.go:Analyze":                             {"text: the UI summary's frames, no folder", 1},
 	"domain/autopsy/analyze.go:traceFromObj":                        {"text: a crash trace's stack frames", 1},
 	"domain/autopsy/human.go:RenderHuman":                           {"text: the UI summary's frames", 2},

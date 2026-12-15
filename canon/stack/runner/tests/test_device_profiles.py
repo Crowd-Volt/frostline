@@ -21,7 +21,7 @@ def load(name, path):
 
 
 launch = load('launch_under_test', HERE.parent / 'launch.py')
-dp = load('device_profile_under_test', REPO / 'runtime/demoapp-launch/device_profile.py')
+dp = load('device_profile_under_test', REPO / 'runtime/app-runner/device_profile.py')
 
 # The step 0 Mac probe: points, portrait safe area,
 # status bar, corner radius, model, subtype, main-screen-class.
@@ -163,7 +163,7 @@ class DuoRuntimeGate(unittest.TestCase):
             self.assertIsNone(self.refusal(pid, None))
 
     def test_main_refuses_right_after_the_runtime_is_selected(self):
-        source = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+        source = (REPO / 'runtime/app-runner/run.py').read_text()
         gate = source.index("profiles.runtime_refusal(device_profile, runtime['runtime_root'])):\n            raise RuntimeError(refusal)\n")
         self.assertLess(gate, source.index("preparation_stage('runtime-selected')"))
         self.assertIn("'unmeasured': device_profile.get('unmeasured', [])", source)

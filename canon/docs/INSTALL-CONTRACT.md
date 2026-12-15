@@ -21,7 +21,7 @@ Short file names used below:
 - `fl` = `canon/stack/tools/frostline.py`
 - `flh` = `canon/stack/tools/frostline_human.py`
 - `launch` = `canon/stack/runner/launch.py`
-- `run.py` = `runtime/demoapp-launch/run.py`, the runner, generated as-is by `canon/stack/runner/gen_runner.py`
+- `run.py` = `runtime/app-runner/run.py`, the runner, generated as-is by `canon/stack/runner/gen_runner.py`
 - `ra` = `canon/stack/tools/readahead.py`
 - `Dnn` = `canon/darling/series/*-Dnn-*.patch`
 

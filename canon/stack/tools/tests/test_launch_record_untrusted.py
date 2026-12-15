@@ -367,8 +367,8 @@ if __name__ == "__main__":
 
 class LabRouteController(unittest.TestCase):
     """Canary 12-12 (lab 3, bbad3bf71 RED): the lab route hands the launch to the lab's frozen root launcher, which makes its
-    controllers at LAB_STATE/demoapp-launch/.local/controller-runs/app-h85-I-<unit suffix> under umask 002 (MEASURED:
-    demoapp-launch 700, .local 775, controller-runs 775, the controller 700, app.stdout 664, the account's private group).
+    controllers at LAB_STATE/launch/.local/controller-runs/app-h85-I-<unit suffix> under umask 002 (MEASURED:
+    launch 700, .local 775, controller-runs 775, the controller 700, app.stdout 664, the account's private group).
     SEC-2703's readers looked under FROSTLINE_STATE alone, found nothing there and no lab-route launch reached a first UI. The
     lab route's chain is derived the same way, and taken only when every folder and file is this uid's and writable by no
     other account: group-write only through this uid's own private group, checked at run time."""
@@ -386,7 +386,7 @@ class LabRouteController(unittest.TestCase):
             if k not in ("FROSTLINE_STATE", "FROSTLINE_HOME")
         }
         self.enterContext(mock.patch.dict(os.environ, env, clear=True))
-        top = self.lab / "demoapp-launch"
+        top = self.lab / "launch"
         top.mkdir(mode=0o700)
         top.chmod(0o700)
         (top / ".local").mkdir()
@@ -461,7 +461,7 @@ class LabRouteController(unittest.TestCase):
         self.assertIsNone(self.read())
         (self.own / "app.stdout").chmod(0o664)
         # SEC-2729 fold 2: a link planted at any level of the chain, the file included, is never followed
-        top = self.lab / "demoapp-launch"
+        top = self.lab / "launch"
         for level in (
             top,
             top / ".local",
@@ -480,9 +480,9 @@ class LabRouteController(unittest.TestCase):
             self.assertIsNone(self.read())
 
     def test_the_chain_top_must_be_owner_only(self) -> None:
-        """SEC-2729 L-1/L-2: demoapp-launch exactly 0700 (MEASURED on lab 3), so neither an ACL that shows as group-write
+        """SEC-2729 L-1/L-2: launch exactly 0700 (MEASURED on lab 3), so neither an ACL that shows as group-write
         nor a group the account enumeration cannot see reaches below it; the private-group rule is for the levels below"""
-        top = self.lab / "demoapp-launch"
+        top = self.lab / "launch"
         for mode in (0o750, 0o770, 0o710, 0o701):
             top.chmod(mode)
             self.assertIsNone(self.read(), oct(mode))

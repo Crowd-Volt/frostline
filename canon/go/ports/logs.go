@@ -72,9 +72,6 @@ type LogHost interface {
 	Open(ctx context.Context, dir model.GuestPath, name string) (LogFile, error)
 	// Where is the recorded path of a log in a folder, for the answer that says which file it read.
 	Where(dir model.GuestPath, name string) string
-	// LaunchAlias says the state folder's launch folder is the public name of demoapp-launch, where the runner keeps each app run:
-	// the CLI prints the public one.
-	LaunchAlias(ctx context.Context) bool
 	// Liveness is what the host knows of a session's supervisor.
 	Liveness(pid int, ino uint64) status.Liveness
 	// Secrets are the known secret values the scrubber removes (the lab fixtures' secrets.json).

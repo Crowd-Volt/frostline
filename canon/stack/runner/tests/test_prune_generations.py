@@ -11,7 +11,7 @@ from pathlib import Path
 
 from _names import GUEST_HELPERS, guest_helper_ns
 
-SRC = (Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py').read_text()
+SRC = (Path(__file__).resolve().parents[4] / 'runtime/app-runner/run.py').read_text()
 
 
 def load():

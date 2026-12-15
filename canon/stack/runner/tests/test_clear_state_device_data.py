@@ -15,7 +15,7 @@ from pathlib import Path
 
 from _names import GUEST_HELPERS, guest_helper_ns
 
-RUN_PY = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
+RUN_PY = Path(__file__).resolve().parents[4] / 'runtime/app-runner/run.py'
 SRC = RUN_PY.read_text()
 TRUSTD = 'private/var/protected/trustd'
 

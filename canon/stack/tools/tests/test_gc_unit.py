@@ -93,13 +93,13 @@ class CleanupUnit(unittest.TestCase):
         gone = [
             self.item("dn-old", 3),
             self.item("runs/old", 9),
-            self.item("demoapp-launch/r/old", 9),
+            self.item("launch/r/old", 9),
         ]
         kept = [
             self.item("dn-new", 0),
             self.item("runs/five-days", 5),
             self.item("runs/seven-and-a-half-days", 7.5),
-            self.item("demoapp-launch/r/five-days", 5),
+            self.item("launch/r/five-days", 5),
             self.item("apps", 30),
         ]
         done = self.run_unit()
@@ -109,7 +109,7 @@ class CleanupUnit(unittest.TestCase):
 
     def test_a_pinned_record_stays_however_old(self) -> None:
         kept = []
-        for folder in ("runs", "demoapp-launch/r"):
+        for folder in ("runs", "launch/r"):
             for marker in ("KEEP", "PINNED", ".pin"):
                 path = self.item(f"{folder}/by-{marker.strip('.')}", 30)
                 (path / marker).write_text("")
@@ -136,7 +136,7 @@ class CleanupUnit(unittest.TestCase):
     def test_what_is_no_record_goes_by_its_own_age(self) -> None:
         gone: list[Path] = []
         kept: list[Path] = []
-        for folder in ("runs", "demoapp-launch/r"):
+        for folder in ("runs", "launch/r"):
             for days, rows in ((9, gone), (5, kept)):
                 hidden = self.item(f"{folder}/.stage-{days}", days)
                 lock = self.state / folder / f"{days}.test.lock"
@@ -176,7 +176,7 @@ class CleanupUnit(unittest.TestCase):
         self.addCleanup(locked.chmod, 0o700)
         then = time.time() - 10 * 86400
         os.utime(locked.parent, (then, then))
-        launch = self.item("demoapp-launch/r/old", 9)
+        launch = self.item("launch/r/old", 9)
         done = self.run_unit()
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertFalse(launch.exists())

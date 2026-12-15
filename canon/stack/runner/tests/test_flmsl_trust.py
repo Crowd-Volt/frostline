@@ -1229,7 +1229,7 @@ class HostileClang(Tmp):
 class Grant(Tmp):
     @classmethod
     def setUpClass(cls):
-        cls.runner = _load('runner_under_test_flmsl', ROOT / 'runtime/demoapp-launch/run.py')
+        cls.runner = _load('runner_under_test_flmsl', ROOT / 'runtime/app-runner/run.py')
 
     def layout(self):
         out = self.td / 'R'
@@ -1273,7 +1273,7 @@ class Grant(Tmp):
                 self.runner.msl_request_folder(bad, out)
 
     def test_run_py_grants_req_only_with_the_guard_and_names_the_cache_for_the_layer(self):
-        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        src = (ROOT / 'runtime/app-runner/run.py').read_text()
         self.assertIn("if not guard_guest_launch:\n            raise SystemExit('--msl-cache needs the guest write guard", src)
         self.assertIn("msl_requests = msl_request_folder(args.msl_cache, workspace.output_root())", src)
         self.assertIn("*(['--allow-output', str(msl_requests)] if msl_requests else []),", src)

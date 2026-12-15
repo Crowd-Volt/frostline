@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-XCT = (ROOT / 'runtime/demoapp-launch/ax_lookup_cache.m').read_text()
+XCT = (ROOT / 'runtime/app-runner/ax_lookup_cache.m').read_text()
 GCA = (ROOT / 'runtime/arm-genuine-ca/genuine_ca_output.m').read_text()
 FILL = XCT[XCT.index('#define FL_XS_REQ'):XCT.index('static void fl_xs_image_added')]
 

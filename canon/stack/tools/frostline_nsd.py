@@ -747,7 +747,7 @@ UNGRANTED_STATE = frozenset(
         "appdata",
         "controller-runs",
         "control",
-        "demoapp-launch",
+        "launch",
         "frostline-apps",
         "device-io",
         "protected",
@@ -755,6 +755,20 @@ UNGRANTED_STATE = frozenset(
         "arm-dnssd",
     )
 )
+# the runner's state folder's name on 4.38.39 and older (sha256 of it: the exported source does not spell it): a folder of that name
+# that survived the update's move (install.sh MOVE_RUNNER_SH) holds run records and is never granted whole either
+OLD_RUNNER_DIR_SHA256 = (
+    "d7170e5cc7c10cbfe4727b3748abdb2a3ea3ddab25404720b0e3654872fb18c2"
+)
+
+
+def ungranted_state(name: str) -> bool:
+    return (
+        name in UNGRANTED_STATE
+        or hashlib.sha256(name.encode()).hexdigest() == OLD_RUNNER_DIR_SHA256
+    )
+
+
 GRANT_MAX = 32
 # never part of a grant at any depth: the core's private folders
 NEVER_GRANTED = frozenset(("core-io", "view", "control-socket", "dispatch"))
@@ -844,7 +858,7 @@ def parse_grant(raw: object) -> list[tuple]:
                     f"a grant shows only the device's own folder elsewhere: {item!r}"
                 )
             out.append((kind, parts, source))
-        elif len(parts) == 1 and parts[0] in UNGRANTED_STATE:
+        elif len(parts) == 1 and ungranted_state(parts[0]):
             raise Refused(f"bad grant entry {item!r}")
         else:
             out.append((kind, parts))

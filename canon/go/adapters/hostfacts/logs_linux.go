@@ -117,7 +117,7 @@ type launchBook interface {
 	RunLaunch(ctx context.Context, run string) (launch, device string, recorded time.Time, found bool, err error)
 }
 
-// RunLaunch is the app-run folder the store recorded for a run: STATE/demoapp-launch/r and the recorded id, never a path a
+// RunLaunch is the app-run folder the store recorded for a run: STATE/launch/r and the recorded id, never a path a
 // record or a run folder spells. The folder must be there, pinned with no link on the way, and no younger than the record: one
 // made since is another launch's under the same name. A filesystem that keeps no birth time answers none.
 func (h *LogReads) RunLaunch(ctx context.Context, run string) (ports.RunLaunch, bool, error) {
@@ -132,7 +132,7 @@ func (h *LogReads) RunLaunch(ctx context.Context, run string) (ports.RunLaunch, 
 	if !found || !plainName(id) {
 		return ports.RunLaunch{}, false, nil
 	}
-	dir := model.NewGuestPath(filepath.Join(h.State, "demoapp-launch", "r", id))
+	dir := model.NewGuestPath(filepath.Join(h.State, "launch", "r", id))
 	pinnedDir, err := h.folder(ctx, dir)
 	if err != nil {
 		// gone, a link, a file, another account's: no folder of this launch, and nothing that tells such a run from a missing one
@@ -279,21 +279,6 @@ func (h *LogReads) Open(ctx context.Context, dir model.GuestPath, name string) (
 
 // Where is the recorded path of a log in a folder.
 func (h *LogReads) Where(dir model.GuestPath, name string) string { return guest.Describe(dir, name) }
-
-// LaunchAlias says STATE/launch is a link to STATE/demoapp-launch, the name the CLI prints the runner's app runs under.
-func (h *LogReads) LaunchAlias(ctx context.Context) bool {
-	if !filepath.IsAbs(h.State) || filepath.Clean(h.State) != h.State || h.State == "/" {
-		return false
-	}
-	fd, err := openControlDirectory(ctx, model.NewHostPath(h.State))
-	if err != nil {
-		return false
-	}
-	defer func() { _ = syscall.Close(fd) }()
-	buf := make([]byte, 64)
-	n, err := unix.Readlinkat(fd, "launch", buf)
-	return err == nil && string(buf[:n]) == "demoapp-launch"
-}
 
 // Liveness is what the host knows of a session's supervisor.
 func (h *LogReads) Liveness(pid int, ino uint64) status.Liveness { return SupervisorLiveness(pid, ino) }

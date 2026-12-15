@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
-spec = importlib.util.spec_from_file_location('provider_runner_standby', ROOT / 'runtime/demoapp-launch/run.py')
+spec = importlib.util.spec_from_file_location('provider_runner_standby', ROOT / 'runtime/app-runner/run.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 lspec = importlib.util.spec_from_file_location('launch_standby', Path(__file__).resolve().parent.parent / 'launch.py')
@@ -35,7 +35,7 @@ class Standby(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.r = Path(tmp.name)
-        self.run = self.r / 'demoapp-launch/r/20261122T150000Z-abcd'
+        self.run = self.r / 'launch/r/20261122T150000Z-abcd'
         self.run.mkdir(parents=True)
         self.ctl = self.r / 'control' / self.run.name
         self.ctl.mkdir(parents=True)

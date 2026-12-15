@@ -783,7 +783,7 @@ class CacheAndProvenance(unittest.TestCase):
             "args": SimpleNamespace(dev_overlay_snapshot=Path("/private/snapshot")),
             "os": SimpleNamespace(environ={"FROSTLINE_HOME": str(kit)}),
             "load": load,
-            "CLI_FILE": str(kit / "frostline/runtime/demoapp-launch/run.py"),
+            "CLI_FILE": str(kit / "frostline/runtime/app-runner/run.py"),
         }
         with self.assertRaises(StopIteration):
             execute([stage], ctx)
@@ -807,7 +807,7 @@ class CacheAndProvenance(unittest.TestCase):
                 valid,
                 valid.parent / "app-h85-I-other" / overlay.SNAPSHOT_DIR / "snapshot",
             ),
-            (state / "demoapp-launch/.local/controller-runs/app-h85-I-old", snapshot),
+            (state / "launch/.local/controller-runs/app-h85-I-old", snapshot),
             (valid / "nested", snapshot),
         ):
             with self.subTest(controller=controller):

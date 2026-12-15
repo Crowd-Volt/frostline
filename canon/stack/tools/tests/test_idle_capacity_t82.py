@@ -85,7 +85,7 @@ class MonitorWakeFloor(unittest.TestCase):
             prefix, out = d / 'dn-0000cccc' / 'p', d / 'run'
             (prefix / 'frames').mkdir(parents=True)
             out.mkdir()
-            run = d / 'demoapp-launch' / 'r' / time.strftime('%Y%m%dT%H%M%SZ-test', time.gmtime())
+            run = d / 'launch' / 'r' / time.strftime('%Y%m%dT%H%M%SZ-test', time.gmtime())
             run.mkdir(parents=True)
             log = run / 'stderr.log'
             log.write_bytes(b'evaluateJavaScript() with JS bundle\n')
@@ -520,7 +520,7 @@ def _monitor_fixture(d, lines=b'evaluateJavaScript() with JS bundle\n', floor=No
     prefix, out = d / 'dn-0000dddd' / 'p', d / 'run'
     (prefix / 'frames').mkdir(parents=True)
     out.mkdir()
-    run = d / 'demoapp-launch' / 'r' / time.strftime('%Y%m%dT%H%M%SZ-test', time.gmtime())
+    run = d / 'launch' / 'r' / time.strftime('%Y%m%dT%H%M%SZ-test', time.gmtime())
     run.mkdir(parents=True)
     log = run / 'stderr.log'
     log.write_bytes(lines)

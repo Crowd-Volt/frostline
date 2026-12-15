@@ -37,8 +37,8 @@ func runFixture(t *testing.T) (state, run, app, frames string) {
 	t.Helper()
 	state = t.TempDir()
 	run = filepath.Join(state, "runs", "agent-1")
-	app = filepath.Join(state, "demoapp-launch", "r", "run-1")
-	frames = filepath.Join(state, "demoapp-launch", "p", "prefix", "frames")
+	app = filepath.Join(state, "launch", "r", "run-1")
+	frames = filepath.Join(state, "launch", "p", "prefix", "frames")
 	filler := strings.Repeat("ordinary app log line, nothing to see here\n", 2600) // about 108 KiB (REVIEW-1568-r2)
 	// the probe: a breach only before 108 KiB of log, a later hit, and a last line that is not whole yet (not read)
 	writeFile(t, filepath.Join(app, "stderr.log"), "boot\n"+limitLine("view-service-hid-slots", "value=3 limit=2 n=1 t_us=10")+filler+

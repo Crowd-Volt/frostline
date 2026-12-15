@@ -7,7 +7,7 @@ import shutil
 
 
 def install_entrypoint(runner_dir, name):
-    source = runner_dir.parents[1] / 'frostline/runtime/demoapp-launch/run.py'
+    source = runner_dir.parents[1] / 'frostline/runtime/app-runner/run.py'
     destination = runner_dir / name
     source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
     shutil.copyfile(runner_dir / 'entrypoint.py', destination)

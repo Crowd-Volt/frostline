@@ -357,7 +357,7 @@ def own_app_run(run):
 def newest_app_run(t0):
     """Single-device mode only (one session at a time): the newest app run under the CLI's own state root since t0."""
     try:
-        root = Path(host_path(CLI['state']) or R) / 'demoapp-launch/r'
+        root = Path(host_path(CLI['state']) or R) / 'launch/r'
         c = [p for p in root.iterdir() if p.is_dir() and p.stat().st_mtime >= t0 - 2 and (p / 'stderr.log').exists()]
         return str(max(c, key=lambda p: p.stat().st_mtime)) if c else None
     except OSError:

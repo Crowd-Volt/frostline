@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
-spec = importlib.util.spec_from_file_location('provider_runner', ROOT / 'runtime/demoapp-launch/run.py')
+spec = importlib.util.spec_from_file_location('provider_runner', ROOT / 'runtime/app-runner/run.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 spec = importlib.util.spec_from_file_location('launch_under_test', Path(__file__).resolve().parent.parent / 'launch.py')
@@ -36,12 +36,12 @@ class ControlDir(unittest.TestCase):
         name = launch.prepare_run(self.r)
         self.assertRegex(name, r'^\d{8}T\d{6}Z-[0-9a-f]{4}$')
         self.assertTrue(runner.RUN_NAME.fullmatch(name))
-        for folder in ('demoapp-launch', 'demoapp-launch/r', 'demoapp-launch/r/' + name, 'control', 'control/' + name):
+        for folder in ('launch', 'launch/r', 'launch/r/' + name, 'control', 'control/' + name):
             st = os.lstat(self.r / folder)
             self.assertEqual((stat.S_ISDIR(st.st_mode), stat.S_IMODE(st.st_mode)), (True, 0o700), folder)
         run, ctl = runner.run_folders_check(self.r, name)
-        self.assertEqual((run, ctl), (self.r / 'demoapp-launch/r' / name, self.r / 'control' / name))
-        for guest_root in ('tmp', 'demoapp-launch', 'arm-dnssd'):
+        self.assertEqual((run, ctl), (self.r / 'launch/r' / name, self.r / 'control' / name))
+        for guest_root in ('tmp', 'launch', 'arm-dnssd'):
             self.assertFalse(ctl.is_relative_to(self.r / guest_root))
         self.assertNotEqual(launch.prepare_run(self.r), name)
 
@@ -62,12 +62,12 @@ class ControlDir(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.run_folders_check(self.r, '20261120T150000Z-abcd')   # nothing made on the host
         name = launch.prepare_run(self.r)
-        (self.r / 'demoapp-launch/r' / name / 'runner.lock').write_text('')
+        (self.r / 'launch/r' / name / 'runner.lock').write_text('')
         with self.assertRaisesRegex(RuntimeError, 'not fresh'):
             runner.run_folders_check(self.r, name)
         name = launch.prepare_run(self.r)
         os.rmdir(self.r / 'control' / name)
-        (self.r / 'control' / name).symlink_to(self.r / 'demoapp-launch/r' / name)
+        (self.r / 'control' / name).symlink_to(self.r / 'launch/r' / name)
         with self.assertRaises(RuntimeError):
             runner.run_folders_check(self.r, name)
         name = launch.prepare_run(self.r)
@@ -124,7 +124,7 @@ class ControlDir(unittest.TestCase):
         self.assertTrue((self.r / 'control' / live).is_dir())   # its run folder is there
 
     def test_the_runner_never_lists_or_makes_shared_folders(self):
-        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        src = (ROOT / 'runtime/app-runner/run.py').read_text()
         self.assertNotIn('def control_dir_create', src)
         self.assertNotIn("os.listdir(base)", src)
         self.assertNotIn("time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2)", src)

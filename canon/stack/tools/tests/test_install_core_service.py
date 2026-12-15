@@ -3,6 +3,7 @@
 It is held for the whole kit switch by a lock the units and the core honor, released
 and started only on the new kit, as the installing account's own user service."""
 
+import hashlib
 import json
 import os
 import pwd
@@ -2146,3 +2147,221 @@ class TheCompilerLaneCopy(unittest.TestCase):
             pos('doit "The kit prefix in /etc/frostline/home"'),
             pos('doit "The compiler lane in $TOOLCHAIN_DEST" copy_toolchain'),
         )
+
+
+class TheRunnerFolderMovesOnce(unittest.TestCase):
+    """4.38.39 and older keep the runner's state in a folder of another name, with STATE/launch a link to it. The update moves only
+    that folder (matched by the sha256 of its name, which install.sh does not spell; here a sample name stands in for it) to
+    STATE/launch, as each account: a check pass before the hold, the move after it."""
+
+    OLD = "old-runner"
+    WANT = hashlib.sha256(OLD.encode()).hexdigest()
+
+    def run_move(
+        self, state: Path, mode: str = "move"
+    ) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            ["sh", "-c", code_of("MOVE_RUNNER_SH"), "sh", str(state), mode, self.WANT],
+            capture_output=True,
+            text=True,
+            env=CLEAN_ENV,
+        )
+
+    def old_state(self, root: Path, link: bool = True) -> Path:
+        st = root / "st"
+        (st / self.OLD / "r" / "run-1").mkdir(parents=True)
+        (st / self.OLD / "r" / "run-1" / "stderr.log").write_text("x")
+        (st / "protected").mkdir()
+        if link:
+            (st / "launch").symlink_to(self.OLD)
+        return st
+
+    def tree(self, st: Path) -> list[str]:
+        return sorted(str(p.relative_to(st)) for p in st.rglob("*"))
+
+    def test_the_linked_folder_becomes_the_folder_and_a_rerun_is_quiet(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = self.old_state(Path(d))
+            before = self.tree(st)
+            self.assertEqual(self.run_move(st, "check").returncode, 0)
+            self.assertEqual(self.tree(st), before, "the check moves nothing")
+            self.assertEqual(self.run_move(st).returncode, 0)
+            self.assertFalse((st / "launch").is_symlink())
+            self.assertEqual((st / "launch/r/run-1/stderr.log").read_text(), "x")
+            self.assertEqual(sorted(os.listdir(st)), ["launch", "protected"])
+            out = self.run_move(st)
+            self.assertEqual((out.returncode, out.stderr), (0, ""))
+
+    def test_a_move_cut_after_the_link_went_or_never_linked_is_finished(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = self.old_state(Path(d), link=False)
+            self.assertEqual(self.run_move(st).returncode, 0)
+            self.assertEqual((st / "launch/r/run-1/stderr.log").read_text(), "x")
+            self.assertEqual(sorted(os.listdir(st)), ["launch", "protected"])
+
+    def test_a_dangling_link_of_the_old_name_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = Path(d) / "st"
+            st.mkdir()
+            (st / "launch").symlink_to(self.OLD)
+            self.assertEqual(self.run_move(st).returncode, 0)
+            self.assertEqual(os.listdir(st), [])
+
+    def test_both_folders_are_left_as_they_are_and_said(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = self.old_state(Path(d), link=False)
+            (st / "launch" / "r").mkdir(parents=True)
+            before = self.tree(st)
+            for mode in ("check", "move"):
+                out = self.run_move(st, mode)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn("both folders", out.stderr)
+                self.assertEqual(self.tree(st), before)
+
+    def test_a_name_whose_digest_differs_in_its_last_character_is_not_moved(
+        self,
+    ) -> None:
+        near = self.WANT[:-1] + ("0" if self.WANT[-1] != "0" else "1")
+        for link in (True, False):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as d:
+                st = self.old_state(Path(d), link=link)
+                before = self.tree(st)
+                out = subprocess.run(
+                    [
+                        "sh",
+                        "-c",
+                        code_of("MOVE_RUNNER_SH"),
+                        "sh",
+                        str(st),
+                        "move",
+                        near,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=CLEAN_ENV,
+                )
+                self.assertEqual(self.tree(st), before, out.stderr)
+
+    def test_a_launch_file_beside_the_old_folder_is_left_and_named_as_a_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = self.old_state(Path(d), link=False)
+            (st / "launch").write_text("not a folder")
+            before = self.tree(st)
+            out = self.run_move(st)
+            self.assertEqual(out.returncode, 0)
+            self.assertIn("is not a folder", out.stderr)
+            self.assertNotIn("both folders", out.stderr)
+            self.assertEqual(self.tree(st), before)
+
+    def test_a_box_with_nothing_old_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = Path(d)
+            self.assertEqual(self.run_move(st).returncode, 0)
+            self.assertEqual(os.listdir(st), [])
+            (st / "launch" / "r").mkdir(parents=True)
+            self.assertEqual(self.run_move(st).returncode, 0)
+            self.assertTrue((st / "launch" / "r").is_dir())
+
+    def test_a_link_to_anything_but_the_old_folder_is_refused_and_nothing_moves(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            other = Path(d) / "member-b" / "state"
+            (other / "launch" / "r" / "theirs").mkdir(parents=True)
+            targets = (
+                "/etc",
+                str(other),
+                str(other / "launch"),
+                "../member-b/state/launch",
+                "sub/../../member-b/state/launch",
+                self.OLD + "/r",
+                "protected",
+                "gone",
+                "a-file",
+                "a-link",
+                ".",
+                "..",
+                ".hidden",
+                "launch",
+            )
+            for target in targets:
+                for mode in ("check", "move"):
+                    with self.subTest(target=target, mode=mode):
+                        st = self.old_state(Path(d), link=False)
+                        (st / "a-file").write_text("keep")
+                        (st / ".hidden").mkdir()
+                        (st / "sub").mkdir()
+                        (st / "a-link").symlink_to(other / "launch")
+                        (st / "launch").symlink_to(target)
+                        before = self.tree(st)
+                        out = self.run_move(st, mode)
+                        self.assertNotEqual(out.returncode, 0)
+                        self.assertIn("nothing was moved", out.stderr)
+                        self.assertEqual(self.tree(st), before)
+                        self.assertTrue((other / "launch" / "r" / "theirs").is_dir())
+                        shutil.rmtree(st)
+
+    def test_an_old_folder_that_is_a_link_or_a_state_that_is_a_link_is_refused(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            elsewhere = Path(d) / "big-disk"
+            (elsewhere / "r").mkdir(parents=True)
+            st = Path(d) / "st"
+            st.mkdir()
+            (st / self.OLD).symlink_to(elsewhere)
+            (st / "launch").symlink_to(self.OLD)
+            for mode in ("check", "move"):
+                self.assertNotEqual(self.run_move(st, mode).returncode, 0)
+            self.assertTrue((st / "launch").is_symlink() and (elsewhere / "r").is_dir())
+            real = self.old_state(Path(d) / "real")
+            (Path(d) / "via").symlink_to(real)
+            self.assertNotEqual(self.run_move(Path(d) / "via").returncode, 0)
+            self.assertTrue((real / "launch").is_symlink())
+
+    def test_the_link_text_is_never_printed_raw(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            st = Path(d) / "st"
+            st.mkdir()
+            (st / "launch").symlink_to("x\x1b]0;owned\x07\nNext: run rm -rf")
+            out = self.run_move(st, "check")
+            self.assertNotEqual(out.returncode, 0)
+            self.assertNotIn("\x1b", out.stderr)
+            self.assertNotIn("\x07", out.stderr)
+            self.assertEqual(out.stderr.count("\n"), 1, out.stderr)
+
+    def test_every_account_is_checked_before_the_hold_and_moved_after_it(self) -> None:
+        check = pos(
+            'DOIT_NEXT="as the account named above, fix its runner folder, then this installer again (the core was not touched)"'
+            ' doit "Check each account\'s runner folder" move_runner_state check'
+        )
+        self.assertIn("DOIT_RC=3", INSTALL[INSTALL.rindex("\n", 0, check) : check])
+        self.assertLess(
+            check, pos('doit "Hold the Frostline core for the switch" hold_core')
+        )
+        self.assertLess(
+            check, pos('doit "End the free warm-pool standbys" stop_free_standbys')
+        )
+        self.assertLess(
+            pos('doit "Hold the Frostline core for the switch" hold_core'),
+            pos('doit "Move the runner folder to STATE/launch" move_runner_state move'),
+        )
+        fn = shell_function("move_runner_state")
+        self.assertIn("guard_accounts", fn)
+        self.assertIn(
+            'as_user "$acct" sh -c "$MOVE_RUNNER_SH" sh "$st" "$1" "$OLD_RUNNER_SHA256"',
+            fn,
+        )
+        code = code_of("MOVE_RUNNER_SH")
+        self.assertIn('[ -O "$st" ]', code)
+        self.assertIn('[ -O "$o" ]', code)
+
+    def test_the_old_name_is_one_digest_in_the_installer_and_nsd(self) -> None:
+        sha = re.search(r"^OLD_RUNNER_SHA256=([0-9a-f]{64})$", INSTALL, re.M)
+        assert sha
+        nsd = (KIT.parent / "tools" / "frostline_nsd.py").read_text()
+        got = re.search(r'^OLD_RUNNER_DIR_SHA256 = \(?\s*"([0-9a-f]{64})"', nsd, re.M)
+        assert got
+        self.assertEqual(got.group(1), sha.group(1))

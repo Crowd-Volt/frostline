@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = ROOT / "runtime/demoapp-launch/run.py"
+RUN_PY = ROOT / "runtime/app-runner/run.py"
 spec = importlib.util.spec_from_file_location("provider_runner_lsd_user_store", RUN_PY)
 assert spec is not None and spec.loader is not None
 runner: Any = importlib.util.module_from_spec(spec)

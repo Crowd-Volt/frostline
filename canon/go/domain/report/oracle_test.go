@@ -61,8 +61,8 @@ func TestABundleRefusedByItsAuditIsNotPacked(t *testing.T) {
 	if _, err := b.Pack("r1", timeZero); err != nil {
 		t.Fatalf("a scrubbed bundle is refused: %v", err)
 	}
-	b.Raw("demoapp-launch/x.png", []byte("PNG"))
-	if _, err := b.Pack("r1", timeZero); err == nil || !strings.Contains(err.Error(), "demoapp-launch/x.png") {
-		t.Fatalf("a banned name was packed: %v", err)
+	b.put("run/leak.log", []byte("token=abcd1234efgh\n"))
+	if _, err := b.Pack("r1", timeZero); err == nil || !strings.Contains(err.Error(), "run/leak.log") {
+		t.Fatalf("an unscrubbed file was packed: %v", err)
 	}
 }

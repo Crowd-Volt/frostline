@@ -13,7 +13,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
-spec = importlib.util.spec_from_file_location('pid_identity', ROOT / 'runtime/demoapp-launch/pid_identity.py')
+spec = importlib.util.spec_from_file_location('pid_identity', ROOT / 'runtime/app-runner/pid_identity.py')
 PI = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(PI)
 
@@ -103,7 +103,7 @@ class PidReceipts(unittest.TestCase):
 
     def test_the_stage_receipt_is_not_an_input(self):
         # run.py's kill path reads only the app receipt and decides by the kernel tree
-        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        src = (ROOT / 'runtime/app-runner/run.py').read_text()
         fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == 'relaunch_kill_app')
         body = '\n'.join(ast.get_source_segment(src, n) for n in fn.body[1:])   # the code, not the docstring
         self.assertNotIn('provider-stage-pid', body)

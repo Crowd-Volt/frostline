@@ -1681,15 +1681,7 @@
     "ruff:I001": 2,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_launch_alias.py": {
-    "ruff:ANN201": 6,
-    "ruff:UP031": 1,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1,
-    "ty:missing-attribute": 1,
-    "ty:missing-union-attribute": 2,
-    "ty:unsupported-operator": 1
-  },
+
   "canon/stack/tools/tests/test_launch_failed_why.py": {
     "ruff:ANN201": 6,
     "ruff:unformatted": 1,

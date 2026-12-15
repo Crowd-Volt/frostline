@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-SOURCE = (ROOT / "runtime/demoapp-launch/text_input.m").read_text()
+SOURCE = (ROOT / "runtime/app-runner/text_input.m").read_text()
 GO_CUT = (ROOT / "canon/go/domain/observe/treecut.go").read_text()
 
 

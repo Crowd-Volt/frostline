@@ -1790,7 +1790,7 @@ static void *registry_main(void *unused) {
    fprintf(stderr,"linux-display bootstrap-evidence-retention-complete files=16384 later-requests-logged-only=1\n");
   }
 #else
-  /* Optional diagnostic-storage bound (demoapp-launch --bootstrap-evidence-files):
+  /* Optional diagnostic-storage bound (app-runner --bootstrap-evidence-files):
    * keep raw bytes of only the first N requests. Every request is still decoded,
    * admitted or refused, answered and logged exactly as above; the request bound,
    * the unsupported-framing file and the UIS audit file are unchanged. */

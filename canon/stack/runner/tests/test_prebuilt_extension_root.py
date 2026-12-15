@@ -16,7 +16,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
 spec = importlib.util.spec_from_file_location(
-    "provider_runner_ext", ROOT / "runtime/demoapp-launch/run.py"
+    "provider_runner_ext", ROOT / "runtime/app-runner/run.py"
 )
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)

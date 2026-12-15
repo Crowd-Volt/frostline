@@ -1117,13 +1117,13 @@
     "digest": "6997e8b1c02af412d9d7bc69318bb4f1ec692e2843ea3afe5238d5116186a94e"
    }
   },
-  "runtime/demoapp-launch/ax_lookup_cache.m": {
+  "runtime/app-runner/ax_lookup_cache.m": {
    "version": {
     "count": 1,
     "digest": "6222e8174d41f9b9e7ee522c925e78225521cf7d9afd467a4d867275ba094d07"
    }
   },
-  "runtime/demoapp-launch/ax_systemwide.m": {
+  "runtime/app-runner/ax_systemwide.m": {
    "offset": {
     "count": 3,
     "digest": "71130264f073204f262bc32e3dd9d946791093796549c62a05ef6844edeb0663"
@@ -1133,13 +1133,13 @@
     "digest": "81f7c9fca55b920ab5bd41c061499321d16efac292a180ed14541a9ae1173e83"
    }
   },
-  "runtime/demoapp-launch/net_probe_policy.h": {
+  "runtime/app-runner/net_probe_policy.h": {
    "offset": {
     "count": 6,
     "digest": "d5f6c0fbcf341b6d303d551c8355f9e7d0c7822cbd7fb9b64d4b28082ade7f57"
    }
   },
-  "runtime/demoapp-launch/run.py": {
+  "runtime/app-runner/run.py": {
    "offset": {
     "count": 21,
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
@@ -1149,13 +1149,13 @@
     "digest": "c1b88d018b1e452241cf5fa21234ceae6cfde6849a277c367076a470c56eab33"
    }
   },
-  "runtime/demoapp-launch/skia_raster_bg.mm": {
+  "runtime/app-runner/skia_raster_bg.mm": {
    "offset": {
     "count": 7,
     "digest": "2a6bb63c1591e97dddfccf63aac805fd0f515afb53dd526fb644f32a1f42ce4e"
    }
   },
-  "runtime/demoapp-launch/text_input.m": {
+  "runtime/app-runner/text_input.m": {
    "offset": {
     "count": 8,
     "digest": "459d2bf73c3466ea717612e0375305721b54f74e6b596e9c49a892bcfda06179"
@@ -1165,7 +1165,7 @@
     "digest": "24e9ceff3aa0c3072383fc480e13b1a7488c1cae72d92327f5e14719d3d84bb1"
    }
   },
-  "runtime/demoapp-launch/ui_observer.m": {
+  "runtime/app-runner/ui_observer.m": {
    "offset": {
     "count": 1,
     "digest": "67d662f64e224834bc41573a6936ee12e01b78490332b6624c64fdc926da5eec"

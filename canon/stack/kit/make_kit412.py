@@ -377,7 +377,7 @@ def derived_tree_files(layout, records, folder):
 
 
 def put_runner_entrypoints():
-    source_rel = 'frostline/runtime/demoapp-launch/run.py'
+    source_rel = 'frostline/runtime/app-runner/run.py'
     source_digest = sha(STAGE / source_rel)
     entries = {}
     for key, name in (('runner', 'run.py'), ('xct_runner', 'xct-run.py')):
@@ -391,7 +391,7 @@ def put_runner_entrypoints():
 def infra_root_problem(recipe, v10):
     """None when the recipe sealed the infrastructure this build vendors (V10), else why not: a seal made with the inputs'
     `infra` and a build without it (or the reverse) would ship helpers the recipe never pinned."""
-    want = str(v10 / 'demoapp-launch/run.py')
+    want = str(v10 / 'app-runner/run.py')
     if want in ((recipe.get('shared_infrastructure') or {}).get('files') or {}):
         return None
     return ("the recipe pins no %s: seal and build with the same inputs file (no 'infra' for a tree build, the lab root for "
@@ -585,7 +585,7 @@ import re as _re
 _shipped = set(TOOLS) | {'kit_verify.py', 'frostline_derive.py'}
 _missing = set()
 # the installer's own scripts load tools too: 4.38.9-4.38.12 shipped without the tool that moves a 4.38 team box, which only install.sh runs
-for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')] + [STAGE / 'frostline/runtime/demoapp-launch/run.py',
+for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')] + [STAGE / 'frostline/runtime/app-runner/run.py',
                                                                               S / 'kit/install.sh', S / 'kit/userns-setup.sh']:
     if _f.is_file():
         for _m in _re.finditer(r"with_name\('([\w.-]+\.py)'\)|tools/([\w.-]+\.py)", _f.read_text(errors='replace')):
@@ -787,8 +787,8 @@ def tree_receipt_template(text, vendored):
 V10_FILES = vendored_infra_files(V10, FROM_TREE)
 for rel in V10_FILES:
     put('infra/runtime-verdict10/' + rel, V10 / rel)
-(STAGE / 'infra/runtime-verdict10/demoapp-launch').mkdir(parents=True, exist_ok=True)
-put('infra/runtime-verdict10/demoapp-launch/README', text='canon4.10 kit: the runner\'s HERE (launch infrastructure lives in its parent).\n')
+(STAGE / 'infra/runtime-verdict10/app-runner').mkdir(parents=True, exist_ok=True)
+put('infra/runtime-verdict10/app-runner/README', text='canon4.10 kit: the runner\'s HERE (launch infrastructure lives in its parent).\n')
 # kitify: the private output root may be FROSTLINE_STATE (still owned and 0700); FORMAL from the kit; no git in the kit
 w = (V10 / 'arm-cpu-query/workspace.py').read_text()
 w = sub(w, [("def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n    return (",
@@ -897,7 +897,7 @@ put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline:
     # the age `find -mtime +7` meant
     '/usr/bin/python3 -IB @PREFIX@/stack/tools/frostline_gc.py "$S" 192 || rc=1; '
     # what is no record (a test run's .lock file, a link, a hidden folder): gc never lists it, so it goes by its own age
-    'for d in "$S/runs" "$S/demoapp-launch/r"; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 "(" ! -type d -o -name ".*" ")" -mtime +7 -exec rm -rf {} + || rc=1; done; '
+    'for d in "$S/runs" "$S/launch/r"; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 "(" ! -type d -o -name ".*" ")" -mtime +7 -exec rm -rf {} + || rc=1; done; '
     # then the agent sessions that left, are over their grace and have no keeper (a keeper ends after a day and with the
     # box): last, so a core that answers nothing delays no cleanup, and a session that cannot end never fails the unit
     '/usr/local/bin/frostline _session-expire || true; exit $rc\'\n'

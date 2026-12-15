@@ -822,7 +822,7 @@ class LaunchExecStopPost(unittest.TestCase):
             self.assertEqual(sorted(spare), [f'FROSTLINE_VIEW_BUILD_HOME={state}/protected/views/.ns-12345678',
                                              f'FROSTLINE_VIEW_BUILD_NS={state}/{link[0][1][0]}'])
             # nothing that holds other devices' entries is granted from itself
-            self.assertFalse({p for p, _ in paths} & {'appdata/x', 'control', 'demoapp-launch', 'secrets', 'controller-runs'})
+            self.assertFalse({p for p, _ in paths} & {'appdata/x', 'control', 'launch', 'secrets', 'controller-runs'})
 
     def test_a_tree_is_shown_its_secrets_folder_and_a_solo_launchs_trust_roots(self) -> None:
         """the launch secrets come in their own folder (the runner deletes the file on read there, nothing stays on disk) and a
@@ -1163,7 +1163,7 @@ class LaunchExecStopPost(unittest.TestCase):
         return True
 
 
-RUN_PY = HERE.parents[2] / 'runtime' / 'demoapp-launch' / 'run.py'
+RUN_PY = HERE.parents[2] / 'runtime' / 'app-runner' / 'run.py'
 UNIT = '/user.slice/user-1000.slice/user@1000.service/app.slice/ios-linux-app-h85-I-1.service'
 
 
@@ -1193,7 +1193,7 @@ class FakeFs:
 
 
 class RunPyTeardown(unittest.TestCase):
-    """runtime/demoapp-launch/run.py: the cgroup read at stop walks up to the unit, omits raw paths/exception text,
+    """runtime/app-runner/run.py: the cgroup read at stop walks up to the unit, omits raw paths/exception text,
     and can never lose the run record."""
     GOOD = {'/proc/self/cgroup': '0::' + UNIT + '\n', '/sys/fs/cgroup' + UNIT + '/memory.events': 'oom_kill 1\n',
             '/sys/fs/cgroup' + UNIT + '/memory.max': '20\n'}

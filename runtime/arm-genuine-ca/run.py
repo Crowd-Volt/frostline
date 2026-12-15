@@ -262,7 +262,7 @@ def main():
         additions = A.load('url_additions', tool / 'ui-runtime-inputs/additions.py')
         added = additions.install(c['runtime_additions'], c['runtime_additions_receipt'], prefix, files)
         env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE: 'experimental-darwin23', h.EMULATION_VARIABLE: h.EMULATION})
-        # The same simulator launch environment the CA fixture and demoapp-launch give their binaries.
+        # The same simulator launch environment the CA fixture and app-runner give their binaries.
         (Path(prefix) / 'shared-resources').mkdir()
         for relative in ['Library/Preferences', 'Library/Caches', 'Library/Application Support', 'Documents', 'tmp']:
             (Path(prefix) / 'Users/runner' / relative).mkdir(parents=True)
@@ -277,7 +277,7 @@ def main():
             record['resource_view'] = rv.install(*pair('font'), prefix, runtime['runtime_root'],
                 glyph_directory=pair('glyph')[0], glyph_digest=pair('glyph')[1],
                 icu_directory=pair('icu')[0], icu_digest=pair('icu')[1])
-            # The demoapp-launch root policy (run.py): both simulator roots name the view;
+            # The app-runner root policy (run.py): both simulator roots name the view;
             # the loader follows it only when the view carries the pinned image copies.
             env['SIMULATOR_ROOT'] = env['IPHONE_SIMULATOR_ROOT'] = '/Volumes/SystemRoot' + record['resource_view']['view_root']
             if record['resource_view'].get('dyld_root'):
@@ -285,7 +285,7 @@ def main():
         record['icu_requested'] = bool(view and 'icu' in view)
         record['effective_roots'] = {k: env.get(k) for k in ('SIMULATOR_ROOT', 'IPHONE_SIMULATOR_ROOT', 'DYLD_ROOT_PATH')}
         if foreign:
-            # demoapp-launch's software-display input naming the owned registry. The sim libxpc
+            # app-runner's software-display input naming the owned registry. The sim libxpc
             # initializer latches services unavailable without it (getenv at 0x1be84) before
             # consulting the inherited right (genuine-ca-20261101T034314Z-e1fa80); with it, the
             # actual inherited right decides.

@@ -24,7 +24,7 @@ ROOT = HERE.parents[3]
 spec = importlib.util.spec_from_file_location('launch_under_test_webgl', HERE.parent / 'launch.py')
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-rspec = importlib.util.spec_from_file_location('runner_under_test_webgl', ROOT / 'runtime/demoapp-launch/run.py')
+rspec = importlib.util.spec_from_file_location('runner_under_test_webgl', ROOT / 'runtime/app-runner/run.py')
 runner = importlib.util.module_from_spec(rspec)
 rspec.loader.exec_module(runner)
 
@@ -789,7 +789,7 @@ class RunnerWebGLSetup(unittest.TestCase):
         self.assertIn('sealed digest', str(e.exception))
         layer.write_bytes(b'kit-layer')
         self.assertFalse((control / 'webgl').exists())
-        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        src = (ROOT / 'runtime/app-runner/run.py').read_text()
         self.assertIn("os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)", src)
         # a receipt is written once (exclusive create): a second setup in the same run is refused
         runner.webgl_setup(control, view, additions, kit_home, kit_owner=self.me)
@@ -820,7 +820,7 @@ class RunnerWebGLSetup(unittest.TestCase):
         self.assertEqual(args.msl_cache, '/s/flmsl/0123456789ab')
 
     def test_run_py_wiring(self):
-        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        src = (ROOT / 'runtime/app-runner/run.py').read_text()
         self.assertIn("ap.add_argument('--webgl'", src)
         self.assertIn("ap.add_argument('--msl-cache'", src)
         block = body(src, '        if args.webgl:   # webgl lane', '        # lab 2 C180')

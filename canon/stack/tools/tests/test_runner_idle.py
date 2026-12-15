@@ -73,7 +73,7 @@ class BlockingWaits(unittest.TestCase):
             p.wait()
 
     def test_device_channel_wait_uses_select_not_sleep_poll(self):
-        spec = importlib.util.spec_from_file_location('dev_chan_r32', REPO / 'runtime/demoapp-launch/device_channel.py')
+        spec = importlib.util.spec_from_file_location('dev_chan_r32', REPO / 'runtime/app-runner/device_channel.py')
         dc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dc)
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -89,7 +89,7 @@ class BlockingWaits(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 1.0)   # the answer wakes it; the timeout is 2 s (0.2 s failed on a busy box)
 
     def test_device_channel_eof_closes_pidfd(self):
-        spec = importlib.util.spec_from_file_location('dev_chan_eof_r32', REPO / 'runtime/demoapp-launch/device_channel.py')
+        spec = importlib.util.spec_from_file_location('dev_chan_eof_r32', REPO / 'runtime/app-runner/device_channel.py')
         dc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dc)
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

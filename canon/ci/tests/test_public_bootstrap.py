@@ -189,7 +189,7 @@ class RuntimeBase(unittest.TestCase):
 def sealed_lab_files():
     """canon/stack/core.json's shared infrastructure (the lab's sealed recipe) as paths relative to the lab root, in order"""
     files = list(json.loads((STACK / 'core.json').read_text())['shared_infrastructure']['files'])
-    root = next(Path(p).parents[4] for p in files if p.endswith('/demoapp-launch/run.py'))
+    root = next(Path(p).parents[4] for p in files if p.endswith('/app-runner/run.py'))
     return [os.path.relpath(p, root) for p in files]
 
 

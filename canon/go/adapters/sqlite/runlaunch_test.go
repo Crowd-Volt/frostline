@@ -58,7 +58,7 @@ func recorded(t *testing.T, store *sqlite.Store, run string) string {
 	return launch + "@" + device
 }
 
-func appRunOf(id string) string { return "/st/demoapp-launch/r/" + id }
+func appRunOf(id string) string { return "/st/launch/r/" + id }
 
 func TestTheBoxRecordsARunsLaunch(t *testing.T) {
 	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
@@ -96,9 +96,9 @@ func TestNoRunDocumentCallTakesTheLaunchKind(t *testing.T) {
 // Only ids are kept, of folders directly where the box keeps them.
 func TestAPathThatIsNoRunOrAppRunOfTheBoxRecordsNothing(t *testing.T) {
 	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
-	for i, appRun := range []string{"/st/launch/r/L1", "/elsewhere/demoapp-launch/r/L1", "/st/demoapp-launch/r/a/L1",
-		"/st/demoapp-launch/r/..", "/st/demoapp-launch/r", "/st/demoapp-launch/r/.hidden", "/st/demoapp-launch/r/a..b",
-		"/st/demoapp-launch/r/L1/../../../etc", "L1", ""} {
+	for i, appRun := range []string{"/st/runs/L1", "/elsewhere/launch/r/L1", "/st/launch/r/a/L1",
+		"/st/launch/r/..", "/st/launch/r", "/st/launch/r/.hidden", "/st/launch/r/a..b",
+		"/st/launch/r/L1/../../../etc", "L1", ""} {
 		run := fmt.Sprintf("r%d", i)
 		launched(t, store, fmt.Sprintf("d%d", i), run, appRun, boxState)
 		if got := recorded(t, store, run); got != "" {

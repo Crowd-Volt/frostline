@@ -146,7 +146,7 @@ class RecordHoldsItsLease(Base):
     # the runtime side: producers, and the one guest-side reader
     RUNTIME_READERS = {
         "arm-genuine-ca/genuine_ca_output.m": "DisplayHost: the producer",
-        "demoapp-launch/ax_lookup_cache.m": "testmanagerd's _UIRenderDisplay hook reads it inside the device: UI tests hold a pixel lease (lifecycle.TestPixels)",
+        "app-runner/ax_lookup_cache.m": "testmanagerd's _UIRenderDisplay hook reads it inside the device: UI tests hold a pixel lease (lifecycle.TestPixels)",
         "arm-display/probe.m": "the display service's own probe: a producer",
         "arm-display/launcher.c": "the display service: a producer",
         "arm-display/display.c": "the display service: a producer",

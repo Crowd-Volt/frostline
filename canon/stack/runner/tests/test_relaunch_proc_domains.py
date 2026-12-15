@@ -19,7 +19,7 @@ from unittest import mock
 SCRIPT = Path(__file__).resolve()
 REPO = SCRIPT.parents[4]
 NSGUARD = REPO / "canon/stack/tools/frostline_nsguard.py"
-RUNNER = REPO / "runtime/demoapp-launch/run.py"
+RUNNER = REPO / "runtime/app-runner/run.py"
 WAIT = 'import sys; print("ready", flush=True); sys.stdin.read()'
 ORPHAN = """\
 import os, sys

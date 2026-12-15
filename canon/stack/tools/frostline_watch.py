@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared Linux poll() / inotify / pidfd wait helpers for Frostline's Python daemons and runners.
 
-Used by supervise_tail (frostline.py), monitor.py, demoapp-launch/run.py, and flmslc.py serve so idle processes
+Used by supervise_tail (frostline.py), monitor.py, app-runner/run.py, and flmslc.py serve so idle processes
 block in the kernel without short sleep loops, work for fds >= 1024 (select.poll, no FD_SETSIZE limit), reopen watches
 on IN_Q_OVERFLOW / IN_IGNORED / IN_MOVE_SELF / IN_DELETE_SELF / inode replacement, and fall back to a short poll
 cadence whenever a watch is unarmed.

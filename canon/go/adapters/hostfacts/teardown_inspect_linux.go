@@ -276,7 +276,7 @@ func noView(state string, session map[string]any, appRun string) bool {
 	if appRun == "" {
 		return true
 	}
-	if filepath.Dir(appRun) != filepath.Join(state, "demoapp-launch", "r") {
+	if filepath.Dir(appRun) != filepath.Join(state, "launch", "r") {
 		return false
 	}
 	var written string
@@ -456,7 +456,7 @@ func boolOrNil(b *bool) any {
 // receiptIdentity checks the run receipt against the session and the mounts: the shared cache identity it names (when the
 // receipt names one in words), and the retained stable view (nil when none is mounted). An error is an identity not verified.
 func receiptIdentity(state, prefix string, rows []mountRow, session map[string]any, appRun string) (string, map[string]any, error) {
-	if appRun == "" || filepath.Dir(appRun) != filepath.Join(state, "demoapp-launch", "r") {
+	if appRun == "" || filepath.Dir(appRun) != filepath.Join(state, "launch", "r") {
 		return "", nil, refused("no authenticated run")
 	}
 	if recorded, _ := session["app_run"].(string); truthy(session["app_run"]) && filepath.Clean(recorded) != filepath.Clean(appRun) {

@@ -287,7 +287,7 @@ class Wiring(unittest.TestCase):
 
     def test_webkit_bridge_links_the_helper_copy(self):
         # metal-batch-14: WebContent plays <video> and loads FrostlineWebKitBridge, not LinuxUIObserver
-        run = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+        run = (REPO / 'runtime/app-runner/run.py').read_text()
         block = run[run.index("if args.webkit_bridge:   # lab 4 L4-0003"):run.index("record['webkit_bridge'] = {")]
         self.assertIn("('webkit-vmc-qos-guard-compile', SRC / 'linux-ui-observer/vmc_qos_guard.m', run / 'webkit_vmc_qos_guard.o', ['-O2', '-DFL_VMC_QOS_HELPER_ONLY=1'])", block)
         # the bridge's own compile keeps its recorded argv (-O0, no define)

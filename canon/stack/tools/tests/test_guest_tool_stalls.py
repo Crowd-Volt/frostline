@@ -357,7 +357,7 @@ class ExecLocks(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.prefix = base / "demoapp-launch/r/20261213T000000Z-abcd" / "p"
+        self.prefix = base / "launch/r/20261213T000000Z-abcd" / "p"
         self.prefix.mkdir(parents=True)
         self.lockdir = self.prefix / ".frostline-exec"
         self.lockdir.mkdir(mode=0o700)

@@ -68,7 +68,7 @@ LAB_ONLY = ('fastloop-fix1-stage/launch-observed-app5-3.py', LAB_SHARED + '/arm-
 # the runner's harness the kit ships (make_kit412.py): arm-hello and the arm-bootstrap files it imports
 HARNESS_FILES = ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-hello/native_root.py', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
                  'arm-bootstrap/closure.py')
-SHARED_FILES = ('demoapp-launch/run.py', 'arm-workqueue/inputs.json', 'arm-cpu-query/workspace.py', 'arm-cpu-query/source_guard.py',
+SHARED_FILES = ('app-runner/run.py', 'arm-workqueue/inputs.json', 'arm-cpu-query/workspace.py', 'arm-cpu-query/source_guard.py',
                 'arm-dnssd/build.py', 'ui-frame-probe/run.py', 'ui-runtime-inputs/inputs.py', 'ui-runtime-inputs/textinputui.py')
 
 
@@ -572,7 +572,7 @@ def core_darling(core):
 
 def _runner(name, source_root):
     path = STACK / 'runner' / name
-    source = source_root / 'runtime/demoapp-launch/run.py'
+    source = source_root / 'runtime/app-runner/run.py'
     digest = sha(path)
     implementation_digest = sha(source)
     gen = json.loads(path.with_suffix('.py.gen.json').read_text())

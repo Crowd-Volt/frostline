@@ -36,7 +36,7 @@ _TREES: list[_VerdictStore | None] = []
 
 def guest_roots(root=ROOT):
     """every root a launch can grant its guest (source_guard --allow-output): runs, tmp, DNS-SD outputs, dn-* namespaces"""
-    roots = [root / 'tmp', root / 'demoapp-launch', root / 'arm-dnssd']
+    roots = [root / 'tmp', root / 'launch', root / 'arm-dnssd']
     try:
         roots += [p for p in root.iterdir() if re.fullmatch(r'dn-[0-9a-f]{8}', p.name)]
     except OSError:

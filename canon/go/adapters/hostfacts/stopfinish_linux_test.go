@@ -46,7 +46,7 @@ type tdBox struct {
 }
 
 func (b *tdBox) prefix() string { return filepath.Join(b.state, tdNS, "p") }
-func (b *tdBox) appRun() string { return filepath.Join(b.state, "demoapp-launch", "r", tdRun) }
+func (b *tdBox) appRun() string { return filepath.Join(b.state, "launch", "r", tdRun) }
 func (b *tdBox) stableTarget() string {
 	return filepath.Join(b.state, "sr-"+tdGen[:8], "p", "runtime-resources")
 }
@@ -719,7 +719,7 @@ func TestTheOwnAppRunComesFromTheUnitsControllerNotLaunchStdout(t *testing.T) {
 		t.Fatalf("the unit's own controller names %s, got %q", b.appRun(), got)
 	}
 	other := filepath.Join(b.state, "controller-runs", "app-h85-I-20261207T000000Z-ffffff")
-	elsewhere := filepath.Join(b.state, "demoapp-launch", "r", "20261207T000000Z-other")
+	elsewhere := filepath.Join(b.state, "launch", "r", "20261207T000000Z-other")
 	if err := os.MkdirAll(elsewhere, 0o750); err != nil {
 		t.Fatal(err)
 	}

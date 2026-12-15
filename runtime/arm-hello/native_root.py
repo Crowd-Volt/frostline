@@ -3,7 +3,7 @@
 The lock names the root <NATIVE_BUILD>, never a host path. The real folder is the one a caller gives (--native-build), else
 the one the box's administrator names in /etc/frostline/native-build (a root-owned file nobody else can write), else none:
 the root stays <NATIVE_BUILD>, which is all a kit needs to replay its recorded tool steps (their keys hash that name). The
-launcher (demoapp-launch/run.py), the kit's dev_build.py and ui-frame-probe all resolve it here."""
+launcher (app-runner/run.py), the kit's dev_build.py and ui-frame-probe all resolve it here."""
 import os
 import stat
 

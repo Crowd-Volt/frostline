@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE_DIRS = ('canon/stack/tools', 'canon/stack/runner', 'canon/stack/kit',
-               'canon/stack/runtimes', 'runtime/demoapp-launch', 'runtime/ui-runtime-inputs')
+               'canon/stack/runtimes', 'runtime/app-runner', 'runtime/ui-runtime-inputs')
 SOURCE_SUFFIXES = {'.py', '.go', '.sh'}
 
 SCHEMA = r'(?:\bschema(?:_version)?\b|\[["\']schema(?:_version)?["\']\])'

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The observer's own limits for one tree read (runtime/demoapp-launch/text_input.m, TREE_MAX_NODES and TREE_MAX_VISITS). Its
+// The observer's own limits for one tree read (runtime/app-runner/text_input.m, TREE_MAX_NODES and TREE_MAX_VISITS). Its
 // reply names them when it can; an older observer's reply does not, and these stand in.
 const (
 	TreeCapNodes   = 5000

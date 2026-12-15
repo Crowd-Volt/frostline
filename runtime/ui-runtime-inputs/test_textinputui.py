@@ -268,7 +268,7 @@ class TextInputUITests(unittest.TestCase):
             self.assertFalse((prefix / 'runtime-resources').exists())
 
     def test_app_cli_validates_pairs_font_dependency_and_copy_only(self):
-        spec = importlib.util.spec_from_file_location('tui_app_cli', Path(__file__).parent.parent / 'demoapp-launch/run.py')
+        spec = importlib.util.spec_from_file_location('tui_app_cli', Path(__file__).parent.parent / 'app-runner/run.py')
         cli = importlib.util.module_from_spec(spec); spec.loader.exec_module(cli)
         required = ['run.py', '--core-record', 'unused', '--core-sha256', 'unused', '--app-directory', 'unused',
                     '--runtime-composition', 'unused', '--runtime-receipt', 'unused']

@@ -248,7 +248,7 @@ func launchWorkerMain(args []string) int {
 			return 1
 		}
 	}
-	root := plan.OutputRoot + "/demoapp-launch/r/"
+	root := plan.OutputRoot + "/launch/r/"
 	var paths []string
 	// #1184 review: Python's read_text() fails on an unreadable or non-UTF-8 app.stdout before it writes completion.json
 	b, err := readAppStdout(run)

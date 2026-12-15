@@ -254,19 +254,6 @@ TOKEN_RE = _compile_shapes()
 ASSIGN_VALUE_RE = re.compile(ASSIGN_RE)
 
 
-# lab 4 L4-0189 (dogfood 4.34 #10): internal names that must not reach a user's bundle, with their public spelling. The runner's
-# run directory is STATE/demoapp-launch/r/ (the CLI prints STATE/launch/r/, a symlink to it); every path in run records, the
-# session and the logs is rewritten. The audit refuses a bundle that still holds one (BANNED, in file contents or names).
-INTERNAL_NAMES = ((re.compile(rb"(?i)demoapp-launch"), b"launch"),)
-BANNED = (re.compile(r"(?i)demoapp-launch"),)
-
-
-def neutral_names(data: bytes) -> bytes:
-    for rx, public in INTERNAL_NAMES:
-        data = rx.sub(public, data)
-    return data
-
-
 # lab 4 t86: before canon4.26 (and with FROSTLINE_TEXT_LOG=1) the observer logged a text field's content on its stderr line,
 # secure fields included: `frostline-text-cmd n=3 verb=type status=ok responder=UITextField after=<the text> queued_ms=4`.
 # Only the length form `<N chars>` and `<nil>` stay.
@@ -296,7 +283,7 @@ def scrub_bytes(
     if redact_ip_email:
         data = re.sub(EMAIL_RE, _redact_email, data)
         data = re.sub(IP_RE, _redact_ip, data)
-    return neutral_names(data)
+    return data
 
 
 def _b(v: str | bytes | bytearray) -> bytes:

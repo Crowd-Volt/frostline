@@ -443,48 +443,6 @@ def direct_timer_reads(app_dir):
     return out
 
 
-# lab 4 L4-0189 (dogfood 4.34 #10): the runner keeps each app run under STATE/demoapp-launch/r/ (an internal name the sealed
-# runner, the derive guest roots and the gc timer all use, and lab records live there), so the directory itself stays. Users see
-# STATE/launch/r/... instead: `launch` is a relative symlink to it, made on first use, and every path the CLI prints is rewritten
-# to it. Both spellings resolve to the same files.
-LAUNCH_INTERNAL, LAUNCH_PUBLIC = 'demoapp-launch', 'launch'
-
-
-def launch_alias(root=None):
-    """(internal prefix, public prefix) when STATE/launch is (or could be made) the alias of STATE/demoapp-launch, else None"""
-    root = Path(root or R)
-    real, pub = root / LAUNCH_INTERNAL, root / LAUNCH_PUBLIC
-    try:
-        if not real.is_dir():
-            return None
-        if not os.path.lexists(pub):
-            tmp = root / ('.%s.%d' % (LAUNCH_PUBLIC, os.getpid()))
-            os.symlink(LAUNCH_INTERNAL, tmp)
-            os.replace(tmp, pub)
-        if pub.is_symlink() and os.readlink(pub) == LAUNCH_INTERNAL:
-            return str(real), str(pub)
-    except OSError:
-        pass
-    return None
-
-
-def public_paths(obj, alias):
-    """OBJ with every STATE/demoapp-launch path spelled STATE/launch (strings in dicts/lists/tuples, recursively)"""
-    if not alias:
-        return obj
-    src, dst = alias
-
-    def fix(v):
-        if isinstance(v, str):
-            return dst if v == src else (v.replace(src + '/', dst + '/') if src + '/' in v else v)
-        if isinstance(v, dict):
-            return {k: fix(x) for k, x in v.items()}
-        if isinstance(v, (list, tuple)):
-            return type(v)(fix(x) for x in v)
-        return v
-    return fix(obj)
-
-
 def emit(obj, stream=None):
     import frostline_errors as _GATE
     obj = _GATE.check_result(obj)   # rule 2: one gate for every error result (a class on the list, a message that says something)
@@ -496,7 +454,6 @@ def emit(obj, stream=None):
         if recovery:
             obj['recovery'] = recovery
     recovery = obj.pop('recovery', None)
-    obj = public_paths(obj, launch_alias())
     if recovery is not None:
         obj['recovery'] = recovery
     obj.setdefault('ms', round((time.time() - T_START) * 1000, 1))
@@ -4595,7 +4552,7 @@ def own_app_run(s):
 
 def _app_run_since(t0):
     try:
-        cands = [p for p in (R / 'demoapp-launch/r').iterdir() if p.is_dir() and _run_created(p) >= t0 - 2 and (p / 'stderr.log').exists()]
+        cands = [p for p in (R / 'launch/r').iterdir() if p.is_dir() and _run_created(p) >= t0 - 2 and (p / 'stderr.log').exists()]
     except OSError:
         return None
     return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
@@ -5075,7 +5032,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     if DEVICE or own:   # lab 4 L4-0097: its own run, not the newest
         app_run = str(own) if own else None
     else:
-        app_runs = sorted((p for p in (R / 'demoapp-launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
+        app_runs = sorted((p for p in (R / 'launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
                           key=_run_created)
         app_run = str(app_runs[-1]) if app_runs else None
     boot = boot_breakdown(s, home_wall)
@@ -5228,7 +5185,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         if own:
             update(app_run=str(own))
     elif not s.get('app_run'):
-        app_runs = sorted((p for p in (R / 'demoapp-launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
+        app_runs = sorted((p for p in (R / 'launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
                           key=_run_created)
         if app_runs:
             update(app_run=str(app_runs[-1]))
@@ -6576,7 +6533,7 @@ def native_raw_orphans(remove=False):
     """the scratch folders (and switches) of native takes whose recorder is gone, from STATE/tmp: what gc lists and removes, status and
     doctor count (inbox/tooling/FROM-root-killed-recorder-raw-leak.md)"""
     import frostline_record as REC
-    found = REC.native_orphans([R / 'tmp', *sorted((R / 'demoapp-launch' / 'r').glob('*/native/')), *sorted(R.glob('dn-*/native/'))],
+    found = REC.native_orphans([R / 'tmp', *sorted((R / 'launch' / 'r').glob('*/native/')), *sorted(R.glob('dn-*/native/'))],
                             remove=remove)
     return {'count': len(found), 'bytes': sum(f['bytes'] for f in found), 'gb': round(sum(f['bytes'] for f in found) / 1e9, 2),
             'folders': found[:8], 'rule': 'a native take\'s scratch folder whose recorder process is gone (killed): nothing writes or reads it'}

@@ -30,7 +30,7 @@ import frostline_frame as FRAME  # noqa: E402
 import frostline_record as REC  # noqa: E402
 from frostline_run import safe_next  # noqa: E402
 
-RUN_PY = (HERE.parents[2] / "runtime/demoapp-launch/run.py").read_text()
+RUN_PY = (HERE.parents[2] / "runtime/app-runner/run.py").read_text()
 
 
 class Control(unittest.TestCase):

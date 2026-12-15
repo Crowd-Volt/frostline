@@ -490,9 +490,7 @@ class Throwaway(unittest.TestCase):
             / ("app-h85-I-" + unit.removeprefix("ios-linux-app-h85-I-"))
         )
         ctl.mkdir(parents=True, exist_ok=True)
-        (ctl / "app.stdout").write_text(
-            str(self.state / "demoapp-launch/r" / ctl_name) + "\n"
-        )
+        (ctl / "app.stdout").write_text(str(self.state / "launch/r" / ctl_name) + "\n")
         script = "".join(parts) + "drop_launch_geo_cache\n"
         env = {
             "PATH": "/usr/bin:/bin",

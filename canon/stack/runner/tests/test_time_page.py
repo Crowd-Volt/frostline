@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
-RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+RUN = (REPO / 'runtime/app-runner/run.py').read_text()
 m = re.search(r'^class TimePage:.*\n(?:(?:    .*|)\n)+', RUN, re.M)
 assert m, 'run.py has no TimePage'
 NS = {'fcntl': fcntl, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],

@@ -8,7 +8,7 @@ happened in the same `frostline-limit-hit` line every other component writes (se
 `unit-memory` and `unit-pids`), so `frostline run show` and `doctor` put it where they put every other hit.
 
 Two capture points keep the evidence:
-  1. In-unit runner finalization (`runtime/demoapp-launch/run.py`): writes `result.json` `cgroup` =
+  1. In-unit runner finalization (`runtime/app-runner/run.py`): writes `result.json` `cgroup` =
      {'unit': <unit name without uid>, 'files': {name: text}} when the runner reaches its `finally:` block.
   2. Unit stop hook (`canon/stack/runner/launch.py` `ExecStopPost` -> `--stop-post <ctl>/unit-cgroup.json`): runs
      after the unit's main process ends (including SIGKILL / kernel OOM kill) and before systemd `--collect` removes

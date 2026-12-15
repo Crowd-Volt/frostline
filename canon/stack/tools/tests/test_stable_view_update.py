@@ -157,7 +157,7 @@ class LaunchWithAnotherGenerationsStableView(unittest.TestCase):
             )  # nothing there: the refusal stands
 
     def test_run_py_uses_mount_stable_and_logs_the_fallback(self) -> None:
-        text = (RUNTIME / "demoapp-launch/run.py").read_text()
+        text = (RUNTIME / "app-runner/run.py").read_text()
         self.assertIn("view_cache_mod.mount_stable(home, stable, view_channel)", text)
         self.assertIn("this launch uses its private view", text)
         self.assertIn("'state': 'fallback'", text)

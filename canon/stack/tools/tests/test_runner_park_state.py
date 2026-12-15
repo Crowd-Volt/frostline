@@ -1,4 +1,4 @@
-"""go-device-worker r2/r3: the runner state a parked run.py hands over (runtime/demoapp-launch/run.py _ParkPickler,
+"""go-device-worker r2/r3: the runner state a parked run.py hands over (runtime/app-runner/run.py _ParkPickler,
 _park_unpickle, IntegrityRevoke, the sleeping base-layer check). Loads run.py as the installed entrypoint does."""
 from _names import STATE_RUN_DIR
 from _scratch import scratch_dir
@@ -33,7 +33,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-park-state-'))
 
 
 def runner():
-    spec = importlib.util.spec_from_file_location('frostline_provider_runner', REPO / 'runtime/demoapp-launch/run.py')
+    spec = importlib.util.spec_from_file_location('frostline_provider_runner', REPO / 'runtime/app-runner/run.py')
     mod = importlib.util.module_from_spec(spec)
     sys.modules['frostline_provider_runner'] = mod
     spec.loader.exec_module(mod)
@@ -375,7 +375,7 @@ class ParkState(unittest.TestCase):
                         ('base_layer_cache.py', '_Pacer')}   # the last lives in a custody walk's forked workers only
         held = ('Lock', 'RLock', 'Condition', 'Event', 'Semaphore', 'BoundedSemaphore', 'connect', 'socket', 'open')
         missing = []
-        for path in [REPO / 'runtime/demoapp-launch/run.py', *sorted((REPO / 'runtime/ui-runtime-inputs').glob('*.py'))]:
+        for path in [REPO / 'runtime/app-runner/run.py', *sorted((REPO / 'runtime/ui-runtime-inputs').glob('*.py'))]:
             if path.name.startswith('test_'):
                 continue
             for cls in ast.walk(ast.parse(path.read_text())):
@@ -425,7 +425,7 @@ class ParkState(unittest.TestCase):
     def resume_fails(self, **env):
         t = Path(scratch_dir(prefix='fl-park-fail-'))
         (t / 'helper.py').write_text(RESUME_FAIL)
-        e = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_RUNPY=str(REPO / 'runtime/demoapp-launch/run.py'),
+        e = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_RUNPY=str(REPO / 'runtime/app-runner/run.py'),
                  FROSTLINE_HOME=str(TOOLS.parents[1]), **env)
         with open(t / 'out', 'w+') as out, open(t / 'err', 'w+') as err:
             p = subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=e, stdout=out, stderr=err, timeout=60)
@@ -662,7 +662,7 @@ class ParkState(unittest.TestCase):
         # #1212 review 4: the DeviceHost reaped the generation while the runner was parked; its exit packet is on the
         # channel. The verified PID stays the generation's identity (history, kill_session); no pidfd, so no signal by it.
         import socket
-        dc = self.m.load('device_channel', REPO / 'runtime/demoapp-launch/device_channel.py')
+        dc = self.m.load('device_channel', REPO / 'runtime/app-runner/device_channel.py')
         gone = subprocess.Popen(['true'])
         gone.wait()
         a, b = socket.socketpair()
@@ -878,7 +878,7 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
                 t = Path(scratch_dir(prefix='fl-park-b1-'))
                 (t / 'helper.py').write_text(helper)
                 env = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_REPO=str(REPO),
-                           T_RUNPY=str(REPO / 'runtime/demoapp-launch/run.py'),
+                           T_RUNPY=str(REPO / 'runtime/app-runner/run.py'),
                            FROSTLINE_HOME=str(TOOLS.parents[1]), **extra)
                 pids = {}
                 try:

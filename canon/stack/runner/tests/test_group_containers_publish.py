@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[4]
-RUN_PY = ROOT / "runtime/demoapp-launch/run.py"
+RUN_PY = ROOT / "runtime/app-runner/run.py"
 spec = importlib.util.spec_from_file_location("provider_runner_group_publish", RUN_PY)
 assert spec is not None and spec.loader is not None
 runner: Any = importlib.util.module_from_spec(spec)
@@ -67,7 +67,7 @@ class Publish(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.prefix = base / "demoapp-launch/r/20261213T000000Z-abcd/p"
+        self.prefix = base / "launch/r/20261213T000000Z-abcd/p"
         self.users = self.prefix / "Users/runner"
         (self.users / "Library/Preferences").mkdir(parents=True)
         os.symlink("../../shared-resources/var", self.users / "var")

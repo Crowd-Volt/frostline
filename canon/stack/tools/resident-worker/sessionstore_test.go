@@ -63,7 +63,7 @@ func TestASessionIsReadFromTheAccountsOwnCore(t *testing.T) {
 // t.TempDir passed sun_path's 107 bytes: "bind: invalid argument". The tests' sockets are bound below shortDir, whatever TMPDIR
 // is. The subtest starts under that TMPDIR (its own t.TempDir would be made there).
 func TestASocketBindsUnderTheRerunsTMPDIR(t *testing.T) {
-	rerun := filepath.Join(t.TempDir(), "fpc-ee6z0fdk", "x2005", "fl-tests-qappxdhu", "demoapp-launch", "r", "tests")
+	rerun := filepath.Join(t.TempDir(), "fpc-ee6z0fdk", "x2005", "fl-tests-qappxdhu", "launch", "r", "tests")
 	if err := os.MkdirAll(rerun, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -664,10 +664,10 @@ def state_root() -> str:
 
 
 # The lab route (labs 2 and 3: launch.py's `not INSTALLED` branch) hands the launch to the lab's frozen root launcher, outside
-# the kit, which makes LAB_STATE/demoapp-launch/.local/controller-runs/app-h85-I-<unit suffix> and names it in launch.stdout
-# (canary 12-12, MEASURED on lab 3: demoapp-launch 700, .local 775, controller-runs 775, the controller 700, app.stdout 664,
+# the kit, which makes LAB_STATE/launch/.local/controller-runs/app-h85-I-<unit suffix> and names it in launch.stdout
+# (canary 12-12, MEASURED on lab 3: launch 700, .local 775, controller-runs 775, the controller 700, app.stdout 664,
 # all the lab account's with its private group). This branch goes away when the canary build stage moves to the installed route.
-LAB_CONTROLLERS = ("demoapp-launch", ".local", "controller-runs")
+LAB_CONTROLLERS = ("launch", ".local", "controller-runs")
 
 
 def _lab_route(state: object) -> bool:
@@ -709,7 +709,7 @@ def _lab_mode_ok(st: os.stat_result) -> bool:
 def launch_controller(state: object, unit: object) -> tuple[str, str] | None:
     """(controller, unit) of the launch unit UNIT, else None. SEC-2632 F1, as run.sh's control_dir: launch.py names the
     controller STATE/controller-runs/app-h85-I-<unit suffix> (launch_names), the lab route's launcher
-    LAB_STATE/demoapp-launch/.local/controller-runs/app-h85-I-<unit suffix> (_lab_route), so it is derived from the unit the
+    LAB_STATE/launch/.local/controller-runs/app-h85-I-<unit suffix> (_lab_route), so it is derived from the unit the
     supervisor named before anything was spawned, never read from RUN/run/launch.stdout, which a writer of the run folder could
     point at another launch's controller or anywhere (launch.stdout is only checked against it: stdout_names_controller). A
     unit that is not a launch unit name, or a link on the way, is None."""
@@ -798,7 +798,7 @@ def _open_controller(state: str, name: str) -> int | None:
 
 
 def _open_lab_controller(name: str) -> int | None:
-    """the lab route's controller NAME: LAB_STATE/demoapp-launch this uid's and exactly 0700 (SEC-2729 L-1/L-2: owner-only
+    """the lab route's controller NAME: LAB_STATE/launch this uid's and exactly 0700 (SEC-2729 L-1/L-2: owner-only
     at the top, so neither an ACL that shows as group-write nor a group the passwd/group enumeration cannot see, e.g. under
     sssd, reaches below it; MEASURED 700 on lab 3), every folder below it by the lab rule (_lab_mode_ok)"""
     import frostline_config as FC

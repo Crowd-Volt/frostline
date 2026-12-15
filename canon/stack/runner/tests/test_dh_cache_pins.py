@@ -446,7 +446,7 @@ def node(path, predicate):
 
 class RunnerWiring(unittest.TestCase):
     """run.py, executed (fix-1215 P2): DisplayHost gets the cache variables and the reservations only on a PASS"""
-    RUN = ROOT / 'runtime/demoapp-launch/run.py'
+    RUN = ROOT / 'runtime/app-runner/run.py'
     KEYS = ('DYLD_SHARED_CACHE_DIR', 'DYLD_SHARED_REGION', 'LINUX_DISPLAYHOST_DYLD_CACHE', 'LINUX_DISPLAYHOST_ISLANDS')
 
     def runner(self, root, verdict=None, admitted=True, args_extra=None):
@@ -515,7 +515,7 @@ class RunnerWiring(unittest.TestCase):
 
     def test_a_run_time_uncached_retry_downgrades_the_record(self):
         # REVIEW-1675 #1: launcher.c restarts DisplayHost uncached (stderr line) after run.py recorded `mapped`
-        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        src = (ROOT / 'runtime/app-runner/run.py').read_text()
         launcher = (ROOT / 'runtime/arm-display/launcher.c').read_text()
         self.assertIn('frostline-dhcache uncached retry pid=', launcher)
         self.assertIn("line.startswith('frostline-dhcache uncached retry')", src)

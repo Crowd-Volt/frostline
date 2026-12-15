@@ -5,6 +5,7 @@ Run: python3 -m unittest canon/stack/tools/tests/test_nsd.py"""
 
 import contextlib
 import errno
+import hashlib
 import io
 import json
 import os
@@ -1872,7 +1873,7 @@ class TreeState(unittest.TestCase):
         for bad in (
             "appdata",
             "control",
-            "demoapp-launch",
+            "launch",
             "controller-runs",
             "secrets",
             "core-io",
@@ -1892,6 +1893,13 @@ class TreeState(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(N.Refused):
                 N.parse_grant(json.dumps([{"kind": "dir", "path": bad}]))
+        # the old runner folder's name (by its sha256: the source does not spell it) is refused whole like "launch"
+        sample = hashlib.sha256(b"old-runner").hexdigest()
+        with (
+            mock.patch.object(N, "OLD_RUNNER_DIR_SHA256", sample),
+            self.assertRaises(N.Refused),
+        ):
+            N.parse_grant(json.dumps([{"kind": "dir", "path": "old-runner"}]))
         for raw in (
             "{}",
             "[1]",

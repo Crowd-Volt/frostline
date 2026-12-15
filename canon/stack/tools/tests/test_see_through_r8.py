@@ -188,25 +188,14 @@ class GcBox(unittest.TestCase):
         for x in list(d.iterdir()) + [d]:
             os.utime(x, (t, t))
 
-    def test_both_spellings_are_scanned_and_a_link_only_once(self):
-        a, b = self.root / STATE_RUN_DIR / 'r', self.root / 'launch' / 'r'
+    def test_launch_records_are_scanned_under_state_launch_r(self):
+        a = self.root / STATE_RUN_DIR / 'r'
         self.mk(a / '20261101T000000Z-aaaa', 300)
         self.assertEqual(GC.launch_roots(self.root), [a])
-        self.mk(b / '20261102T000000Z-bbbb', 290)
-        self.assertEqual(GC.launch_roots(self.root), [a, b])
         pl = GC.plan(self.runs, GC.launch_roots(self.root), [], GC.pins(self.root, {}), 72, 0, self.now)
-        self.assertEqual(sorted(x['name'] for x in pl['remove']), ['20261101T000000Z-aaaa', '20261102T000000Z-bbbb'])
+        self.assertEqual([x['name'] for x in pl['remove']], ['20261101T000000Z-aaaa'])
         done, refused = GC.remove(pl['remove'], self.runs, GC.launch_roots(self.root), GC.pins(self.root, {}), [])
-        self.assertEqual((len(done), refused), (2, []))
-        with tempfile.TemporaryDirectory() as d2:   # the usual layout: STATE/launch is a link to the run-record directory
-            r2 = Path(d2)
-            self.mk(r2 / STATE_RUN_DIR / 'r' / 'x', 300)
-            os.symlink(STATE_RUN_DIR, r2 / 'launch')
-            self.assertEqual(GC.launch_roots(r2), [r2 / STATE_RUN_DIR / 'r'])
-        with tempfile.TemporaryDirectory() as d3:   # only the short spelling
-            r3 = Path(d3)
-            self.mk(r3 / 'launch' / 'r' / 'x', 300)
-            self.assertEqual(GC.launch_roots(r3), [r3 / 'launch' / 'r'])
+        self.assertEqual((len(done), refused), (1, []))
 
     def test_records_says_what_each_folder_holds_even_when_nothing_is_old_enough(self):
         lr = self.root / STATE_RUN_DIR / 'r'

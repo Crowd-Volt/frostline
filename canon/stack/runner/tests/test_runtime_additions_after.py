@@ -26,7 +26,7 @@ def load(name: str, path: Path) -> types.ModuleType:
 
 
 runner: Any = load(
-    "provider_runner_additions_after", ROOT / "runtime/demoapp-launch/run.py"
+    "provider_runner_additions_after", ROOT / "runtime/app-runner/run.py"
 )
 additions: Any = load(
     "additions_after_under_test", ROOT / "runtime/ui-runtime-inputs/additions.py"
@@ -56,7 +56,7 @@ class AdditionsAfter(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.prefix = base / "demoapp-launch/r/20261213T000000Z-abcd/p"
+        self.prefix = base / "launch/r/20261213T000000Z-abcd/p"
         (self.prefix / "usr/lib").mkdir(parents=True)
         self.installed = self.prefix / additions.RELATIVE
         self.outside = base / "outside.dylib"

@@ -242,8 +242,8 @@ runtime/arm-uis-initialization/
 # runtime/arm-workqueue: the whole folder; every kit vendors it (infra/runtime-verdict10/arm-workqueue), and its patches/ are part
 # of the Darling base the core is built from
 runtime/arm-workqueue/
-# runtime/demoapp-launch: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
-runtime/demoapp-launch/
+# runtime/app-runner: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
+runtime/app-runner/
 runtime/linux-daemon-diag/
 runtime/linux-location-sim/
 runtime/linux-media-import/

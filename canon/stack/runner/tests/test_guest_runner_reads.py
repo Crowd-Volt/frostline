@@ -23,7 +23,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
 spec = importlib.util.spec_from_file_location(
-    "provider_runner_guest_reads", ROOT / "runtime/demoapp-launch/run.py"
+    "provider_runner_guest_reads", ROOT / "runtime/app-runner/run.py"
 )
 assert spec is not None and spec.loader is not None
 runner: Any = importlib.util.module_from_spec(spec)
@@ -73,7 +73,7 @@ class GuestTree(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.run_dir = base / "demoapp-launch/r/20261213T000000Z-abcd"
+        self.run_dir = base / "launch/r/20261213T000000Z-abcd"
         self.prefix = self.run_dir / "p"
         self.lsdb = self.prefix / "shared-resources/var/db/lsd"
         self.lsdb.mkdir(parents=True)
@@ -497,7 +497,7 @@ class DeathTails(GuestTree):
 
 def function_source(name: str) -> str:
     """the source of run.py's top-level function NAME"""
-    text = (ROOT / "runtime/demoapp-launch/run.py").read_text()
+    text = (ROOT / "runtime/app-runner/run.py").read_text()
     tree = ast.parse(text)
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     return ast.get_source_segment(text, fn) or ""

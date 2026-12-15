@@ -24,13 +24,13 @@ func (b *launchingBook) RunLaunch(context.Context, string) (launch, device strin
 func TestRunLaunchOpensOnlyTheRecordedFolderAndNoLaterOne(t *testing.T) {
 	t.Parallel()
 	h, state := newLogReads(t)
-	folder := filepath.Join(state, "demoapp-launch", "r", "L1")
+	folder := filepath.Join(state, "launch", "r", "L1")
 	put(t, filepath.Join(folder, "stderr.log"), "app\n")
 	put(t, filepath.Join(state, "elsewhere", "stderr.log"), "another's\n")
-	if err := os.Symlink(filepath.Join(state, "elsewhere"), filepath.Join(state, "demoapp-launch", "r", "linked")); err != nil {
+	if err := os.Symlink(filepath.Join(state, "elsewhere"), filepath.Join(state, "launch", "r", "linked")); err != nil {
 		t.Fatal(err)
 	}
-	put(t, filepath.Join(state, "demoapp-launch", "r", "a-file"), "x")
+	put(t, filepath.Join(state, "launch", "r", "a-file"), "x")
 	ask := func(b *launchingBook) (string, bool, error) {
 		h.Book = b
 		kept, found, err := h.RunLaunch(t.Context(), "r1")

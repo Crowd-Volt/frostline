@@ -55,7 +55,7 @@ class GuestRoot(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
-        self.rundir = base / "demoapp-launch/r/20261210T000000Z-abcd"
+        self.rundir = base / "launch/r/20261210T000000Z-abcd"
         self.prefix = self.rundir / "p"
         self.frames = self.prefix / "frames"
         self.frames.mkdir(parents=True)

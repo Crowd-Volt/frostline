@@ -149,22 +149,3 @@ func ReadBgFrozen(agentRoot string) *lifecycle.BgPause {
 	}
 	return &lifecycle.BgPause{Launching: rec.Launching, HoldUntil: rec.HoldUntil}
 }
-
-// LaunchAlias is frostline_core.launch_alias: when STATE/demoapp-launch is a folder, STATE/launch is (made, if missing)
-// its alias and replies spell the one as the other. "" when there is none.
-func LaunchAlias(state string) (internal, public string) {
-	internalDir, pub := filepath.Join(state, "demoapp-launch"), filepath.Join(state, "launch")
-	if st, err := os.Stat(internalDir); err != nil || !st.IsDir() {
-		return "", ""
-	}
-	if _, err := os.Lstat(pub); err != nil {
-		tmp := filepath.Join(state, ".launch."+strconv.Itoa(os.Getpid()))
-		if os.Symlink("demoapp-launch", tmp) != nil || os.Rename(tmp, pub) != nil {
-			_ = os.Remove(tmp)
-		}
-	}
-	if to, err := os.Readlink(pub); err == nil && to == "demoapp-launch" {
-		return internalDir, pub
-	}
-	return "", ""
-}

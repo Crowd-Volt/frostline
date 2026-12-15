@@ -9,7 +9,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
-spec = importlib.util.spec_from_file_location('provider_runner_device_jobs', ROOT / 'runtime/demoapp-launch/run.py')
+spec = importlib.util.spec_from_file_location('provider_runner_device_jobs', ROOT / 'runtime/app-runner/run.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 

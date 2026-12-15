@@ -317,7 +317,7 @@ class SharedICUTests(unittest.TestCase):
 
     def test_cli_rejects_unpaired_and_unprotected_shared_requests_before_native(self):
         spec = importlib.util.spec_from_file_location('shared_icu_app_cli',
-            Path(__file__).parent.parent / 'demoapp-launch/run.py')
+            Path(__file__).parent.parent / 'app-runner/run.py')
         cli = importlib.util.module_from_spec(spec); spec.loader.exec_module(cli)
         required = ['run.py', '--core-record', 'unused', '--core-sha256', 'unused',
                     '--app-directory', 'unused', '--runtime-composition', 'unused', '--runtime-receipt', 'unused']

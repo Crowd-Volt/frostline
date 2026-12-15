@@ -25,9 +25,9 @@ var guestFileReaders = []guestFileReader{
 	{"launchUnits", "launch.stdout", `{"unit": "ios-linux-app-x"}` + "\n", launchStdoutMax, func(dir string) bool {
 		return strings.Join(launchUnits(dir), ",") == "ios-linux-app-x"
 	}, false},
-	{"readAppStdout", "app.stdout", "/out/demoapp-launch/r/x\n", appStdoutCut, func(dir string) bool {
+	{"readAppStdout", "app.stdout", "/out/launch/r/x\n", appStdoutCut, func(dir string) bool {
 		b, err := readAppStdout(dir)
-		return err == nil && strings.HasPrefix(string(b), "/out/demoapp-launch/r/x\n") && len(b) <= appStdoutCut
+		return err == nil && strings.HasPrefix(string(b), "/out/launch/r/x\n") && len(b) <= appStdoutCut
 	}, true},
 }
 

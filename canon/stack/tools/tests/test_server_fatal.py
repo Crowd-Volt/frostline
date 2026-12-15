@@ -19,7 +19,7 @@ sys.path.insert(0, str(TOOLS))
 sys.dont_write_bytecode = True
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 _spec = importlib.util.spec_from_file_location(
-    "frostline_provider_runner", REPO / "runtime/demoapp-launch/run.py"
+    "frostline_provider_runner", REPO / "runtime/app-runner/run.py"
 )
 assert _spec is not None and _spec.loader is not None
 RUN = importlib.util.module_from_spec(_spec)

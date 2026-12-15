@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-RUN = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
+RUN = Path(__file__).resolve().parents[4] / 'runtime/app-runner/run.py'
 SOURCE = RUN.read_text()
 TREE = ast.parse(SOURCE)
 

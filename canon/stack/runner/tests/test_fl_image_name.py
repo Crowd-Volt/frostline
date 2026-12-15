@@ -121,8 +121,8 @@ int main(void) {
 
 # (file under runtime/, the add-image hook's first line, the helper that decides) — the helper is the hook itself unless named
 HOOKS = [
-    ('demoapp-launch/diag_hooks.m', 'static int fl_image_enables(const struct mach_header *mh) {', '"../linux-ui-observer/fl_image_name.h"'),
-    ('demoapp-launch/ui_observer.m', 'static void fl_cvms_added(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),
+    ('app-runner/diag_hooks.m', 'static int fl_image_enables(const struct mach_header *mh) {', '"../linux-ui-observer/fl_image_name.h"'),
+    ('app-runner/ui_observer.m', 'static void fl_cvms_added(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),
     ('linux-ui-observer/rb_shadow_guard.m', 'static void rbg_add_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-ui-observer/share_sheet.m', 'static void frostline_ss_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-uikit-mark/uikit_mark.c', 'static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),

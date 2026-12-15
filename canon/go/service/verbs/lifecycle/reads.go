@@ -1,7 +1,6 @@
 package lifecycleverbs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,17 +21,16 @@ import (
 // Reads are the host facts the read verbs of the family (apps, devices, ps) answer from. The core wires them (adapters/
 // hostfacts and the state store); tests replace them.
 type Reads struct { //nolint:govet // fields grouped by what they read, not by pointer alignment
-	BgFrozen    func() *lifecycle.BgPause
-	Procs       func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
-	Profiles    func() ([]status.Profile, error)
-	Types       func() ([]lifecycle.DeviceType, error)
-	Apps        func() ([]lifecycle.App, error)
-	Judge       func() service.Judge
-	Now         func() time.Time
-	HostCPUs    func() []int
-	LaunchAlias func() (internal, public string)
-	Forwards    func(device string) []lifecycle.Forward
-	Sessions    func(ctx context.Context) (map[string]json.RawMessage, error)
+	BgFrozen func() *lifecycle.BgPause
+	Procs    func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
+	Profiles func() ([]status.Profile, error)
+	Types    func() ([]lifecycle.DeviceType, error)
+	Apps     func() ([]lifecycle.App, error)
+	Judge    func() service.Judge
+	Now      func() time.Time
+	HostCPUs func() []int
+	Forwards func(device string) []lifecycle.Forward
+	Sessions func(ctx context.Context) (map[string]json.RawMessage, error)
 	// Changed is closed at the next change to the session record at key: a wait on one reads it again then, not on a timer.
 	Changed func(key string) <-chan struct{}
 	// State is the device runtime's read-only records (status, stats, wait and doctor); StatusHost the host's status facts.
@@ -99,12 +97,6 @@ func (r *Reads) reply(c *service.Request, cmd string, started time.Time, res map
 	body, err := json.Marshal(res)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not encode "+cmd)
-	}
-	if r.LaunchAlias != nil {
-		if internal, public := r.LaunchAlias(); internal != "" {
-			body = bytes.ReplaceAll(body, []byte(`"`+internal+`"`), []byte(`"`+public+`"`))
-			body = bytes.ReplaceAll(body, []byte(internal+"/"), []byte(public+"/"))
-		}
 	}
 	if c.Reply == wire.ReplyTyped {
 		if len(body) > wire.MaxFrame-4096 {

@@ -1,8 +1,7 @@
 """NOTE: the Python functions this records were deleted when the Go core took `logs`; run it from a checkout of 974104aa0 (the parent) to record again.
 Records Python's frostline_report.scrub_bytes, js_redact and collapse_pem over generated lines for scrub_oracle.json.
 Run from canon/stack/tools: OUT=.../scrub_oracle.json python3 .../scrub_oracle_gen.py
-After recording, replace the launcher folder name in the base64 inputs with {internal} (and its capitalised seed with {Internal}):
-the Go test fills in scrub.go's internalName, so a tree that renames the folder keeps the cases."""
+The recorded inputs spell the runner's state folder "launch", its name since the folder rename."""
 import base64, json, os, random, sys
 sys.path.insert(0, '.')
 import frostline_scrub as FR
@@ -25,7 +24,7 @@ SEEDS = [
     '8.8.8.8', '10.1.2.3', '127.0.0.1', '169.254.1.1', '169.1.1.1', '0.0.0.0', '0.1.2.3', '172.16.0.1', '172.32.0.1', '192.168.1.1', '192.0.2.1', '192.1.2.3',
     '1.2.3.4.5', '1.2.3.456', 'v1.2.3.4', '1.2.3.4.', '.1.2.3.4', '255.255.255.255', '01.2.3.4', '1.2.3.4a', 'a1.2.3.4',
     'Fl-abcdefghijkl', 'Fl-short', 'frosty0a1b2c.test', 'labadmin00ff00@lab.invalid', 'frosty0a1b2c@frostline.test', 'frosty123456',
-    '/var/lib/frostline/demoapp-launch/r/x', 'DemoApp-Launch',
+    '/var/lib/frostline/launch/r/x', 'Launch',
     'plain text with nothing', 'Bearer', 'token', 'secret=', 'key=value', 'sk-short', 'ghp_short',
 ]
 FILL = ['', ' ', '\t', ' x ', ': ', '"', "'", '[', '(', 'é', '日本', '\x0b', '\x00', '=', '/', '.', '-', '_', ',', 'A', '9', '@']

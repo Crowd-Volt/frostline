@@ -36,7 +36,7 @@ class SharedDNSSDTests(unittest.TestCase):
         self.workspace = load('dns_candidate_workspace', 'arm-cpu-query/workspace.py')
         manager = patch.object(self.workspace, 'output_root', return_value=self.work)
         manager.start(); self.addCleanup(manager.stop)
-        self.run = self.work / 'demoapp-launch/r/20261101T000000Z-cafe'
+        self.run = self.work / 'launch/r/20261101T000000Z-cafe'
         self.run.mkdir(parents=True, mode=0o700)
         self.tmp = self.work / 'tmp'; self.tmp.mkdir(mode=0o700)
         self.namespace = self.work / 'dn-01234567'; self.namespace.mkdir(mode=0o700)
@@ -44,7 +44,7 @@ class SharedDNSSDTests(unittest.TestCase):
         self.helper_path = TOOL / 'arm-dnssd/serve.py'
         self.helper_sha = rv.sha(self.helper_path)
         self.out = self.work / 'arm-dnssd/runs' / self.run.name
-        tree = self.tree = ast.parse((TOOL / 'demoapp-launch/run.py').read_text())
+        tree = self.tree = ast.parse((TOOL / 'app-runner/run.py').read_text())
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
         self.main = main
         startup = next(n for n in ast.walk(main) if isinstance(n, ast.If)

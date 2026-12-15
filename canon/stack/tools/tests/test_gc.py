@@ -88,19 +88,6 @@ class Plan(Box):
         self.assertEqual([x['name'] for x in pl['remove'] if x['kind'] == 'run'], ['agent-live'])
 
 
-    def test_a_live_run_named_through_the_folder_alias_is_protected(self):
-        # the installed state spells launch records STATE/launch/r/NAME; launch is a link to the run-record directory
-        (self.root / 'launch').symlink_to(self.root / STATE_RUN_DIR)
-        live = str(self.root / 'launch' / 'r' / '20261110T000000Z-aaaa')
-        names = GC.pins(self.root, {})
-        pl = GC.plan(self.runs, self.lr, [live], names, 72, 0, self.now)
-        self.assertNotIn('20261110T000000Z-aaaa', [x['name'] for x in pl['remove']])
-        self.assertEqual(len(pl['kept']['in_use']), 1)
-        done, refused = GC.remove([{'kind': 'launch', 'name': 'x', 'path': str(self.lr / '20261110T000000Z-aaaa')}], self.runs, self.lr, names, [live])
-        self.assertEqual((done, len(refused)), ([], 1))
-        self.assertTrue((self.lr / '20261110T000000Z-aaaa').is_dir())
-
-
     def test_a_record_still_being_written_stays(self):
         (self.runs / 'agent-old1' / 'stderr.log').write_bytes(b'still growing')   # the folder is 200 h old, its log is not
         self.assertNotIn('agent-old1', [x['name'] for x in self.plan(older=0)['remove']])

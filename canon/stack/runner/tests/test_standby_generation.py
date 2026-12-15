@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[4]
-spec = importlib.util.spec_from_file_location('provider_runner_standby_gen', ROOT / 'runtime/demoapp-launch/run.py')
+spec = importlib.util.spec_from_file_location('provider_runner_standby_gen', ROOT / 'runtime/app-runner/run.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 ENV = {'LINUX_DISPLAY_APP_BUNDLE_ID': 'com.apple.Preferences', 'LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME': 'com.apple.Preferences',

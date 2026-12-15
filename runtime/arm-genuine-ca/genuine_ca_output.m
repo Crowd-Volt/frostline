@@ -1071,7 +1071,7 @@ int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
  * +[UIWindow _findWithDisplayPoint:], which takes display PIXELS. At 1x points are pixels, so the fallback was right by luck;
  * at 3x every point outside the main window (keyboard, accessory bar) landed in the main window and the element's visible point
  * was {-1,-1}: 27/27 hittable at 1x, 0/27 at 3x (MEASURED lab 3 v133, Runestone). The system-wide server is a separate process
- * (demoapp-launch/ax_systemwide.m), so DisplayHost serves this hit test (the one touch routing uses) on a Unix stream socket:
+ * (app-runner/ax_systemwide.m), so DisplayHost serves this hit test (the one touch routing uses) on a Unix stream socket:
  * LINUX_DISPLAY_AX_HIT_SOCKET (default /frames/.fl-ax-hit), request {magic, seq, x, y} (display points), answer {magic, seq,
  * rc, context, pid, 0}; rc is cv_gca_hit_test's (0 = context set); #2606 adds the context-orientation request below. Its own
  * thread, up to 8 clients. LINUX_DISPLAY_AX_HIT=0 = off.

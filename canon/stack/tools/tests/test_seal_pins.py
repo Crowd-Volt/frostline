@@ -91,7 +91,7 @@ class SealPins(unittest.TestCase):
             "tools_files": {"frostline.py.orig": "0"},
             "sources": {
                 "arm-display/observed/20261030T145140Z-5e80/server.log": "0",
-                "demoapp-launch/observed/x/stderr.log": "0",
+                "app-runner/observed/x/stderr.log": "0",
             },
             "xct_helper": {"files": {"libFrostlineXCTConfig2.dylib": "0"}},
         }

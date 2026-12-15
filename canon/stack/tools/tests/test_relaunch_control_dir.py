@@ -26,7 +26,7 @@ class RelaunchControlDir(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.r = Path(tmp.name)
-        self.app_run = self.r / "demoapp-launch/r" / NAME
+        self.app_run = self.r / "launch/r" / NAME
         self.app_run.mkdir(parents=True)
         patch = mock.patch.object(F, "R", self.r)
         patch.start()
@@ -99,7 +99,7 @@ class RelaunchControlDir(unittest.TestCase):
         with self.assertRaises(F.Fail):  # not private
             F.control_dir(self.app_run)
         with self.assertRaises(F.Fail):  # not a run name
-            F.control_dir(self.r / "demoapp-launch/r/../../control")
+            F.control_dir(self.r / "launch/r/../../control")
 
     def test_a_link_at_the_request_name_is_replaced_not_followed(self):
         ctl = self.r / "control" / NAME

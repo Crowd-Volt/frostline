@@ -25,7 +25,7 @@ RUNNER = f"""
 import importlib.util, os, sys, time
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', {str(TOOLS.parent)!r})
-spec = importlib.util.spec_from_file_location('frostline_provider_runner', {str(REPO / "runtime/demoapp-launch/run.py")!r})
+spec = importlib.util.spec_from_file_location('frostline_provider_runner', {str(REPO / "runtime/app-runner/run.py")!r})
 m = importlib.util.module_from_spec(spec); sys.modules['frostline_provider_runner'] = m; spec.loader.exec_module(m)
 m.end_on_term(sys.argv[1])
 print('ready', flush=True)

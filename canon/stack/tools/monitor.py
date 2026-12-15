@@ -706,7 +706,7 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         # ~21 s now): c4.9-1 never saw evaluateJavaScript and reported no first UI although home was drawn.
         cutoff = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(T0 - 2))
         try:
-            runs = [p for p in (ROOT / 'demoapp-launch/r').iterdir()
+            runs = [p for p in (ROOT / 'launch/r').iterdir()
                     if p.is_dir() and p.name[:16] >= cutoff]
         except OSError:
             runs = []
