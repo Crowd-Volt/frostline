@@ -104,6 +104,7 @@ func hostReadHelper(file, function string) bool {
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
+		"cli/local/namespace.go:namespaceUp",                             // host: the namespace service's record of the account's namespace (root-written, read-only)
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
 		"adapters/workspace/namespace_linux.go:hold",                     // host: /proc namespaces and root of a device process, by pinned directory
 		"adapters/workspace/namespace_linux.go:checkDeviceProcess",       // host: /proc status of a device process, by pinned directory

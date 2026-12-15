@@ -2,11 +2,14 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"frostline/cli/arbiter"
 )
 
 // StateDir is the account's state folder: FROSTLINE_STATE, else ~/.local/state/frostline. XDG_STATE_HOME is not asked: the
@@ -38,7 +41,7 @@ func InNamespace(kit string, argv []string) (path string, args, env []string) {
 	if state := os.Getenv("FROSTLINE_STATE"); state != "" && filepath.Clean(state) != namespaceState {
 		named = []string{"--state", filepath.Clean(state)}
 	}
-	_ = exec.CommandContext(context.Background(), launcher, append([]string{"up"}, named...)...).Run() //nolint:gosec,errcheck // `enter` below reports it
+	namespaceUp(kit, named)
 	// The person's own values are dropped, not shadowed: of two entries of one name Python reads the first.
 	env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, "FROSTLINE_HOME=") || strings.HasPrefix(entry, "FROSTLINE_STATE=")
@@ -46,6 +49,38 @@ func InNamespace(kit string, argv []string) (path string, args, env []string) {
 	env = append(env, "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+namespaceState)
 	python, client := LegacyClient(kit, argv)
 	return launcher, append(append(append([]string{"enter"}, named...), "--", python), client...), env
+}
+
+// namespaceRecord is the record the namespace service writes into the account's namespace (a read-only /etc/frostline that only
+// root can write on the host): its uid is the caller's only inside that namespace (frostline_launch.inside_namespace).
+const namespaceRecord = "/etc/frostline/userns.json"
+
+// nsdSocket is the namespace service's socket ("" is arbiter.DefaultSocket); tests point it at their own.
+var nsdSocket string
+
+// namespaceUpWait bounds the ask: the service makes a namespace in well under a second; `enter` says why when it is not up.
+const namespaceUpWait = 30 * time.Second
+
+// namespaceUp asks the namespace service to make (or find) the account's namespace for kit, as `frostline_launch.py up` does,
+// without starting Python for it (about 85 ms a verb, MEASURED on a lab 12-15). Inside the namespace there is nothing to ask. A
+// failure is not reported here: `enter`, which runs next, says why the namespace is not there.
+func namespaceUp(kit string, named []string) {
+	if raw, err := os.ReadFile(namespaceRecord); err == nil {
+		var record struct {
+			UID *int `json:"uid"`
+		}
+		if json.Unmarshal(raw, &record) == nil && record.UID != nil && *record.UID == os.Getuid() {
+			return
+		}
+	}
+	fields := arbiter.Fields{"kit": arbiter.String(kit)}
+	if len(named) == 2 {
+		fields["state"] = arbiter.String(named[1])
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), namespaceUpWait)
+	defer cancel()
+	reply, _ := (&arbiter.Client{Socket: nsdSocket}).Call(ctx, "ns.up", fields) //nolint:errcheck // `enter` reports a namespace that is not up
+	reply.Close()
 }
 
 // InstalledKit reads the installed kit's metadata files (render.Version).
