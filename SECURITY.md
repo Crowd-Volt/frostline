@@ -10,6 +10,27 @@ Report security issues privately by email to `security@TODO-root.invalid` (place
 - Clear steps to reproduce and the impact you observed.
 - Sanitized diagnostics only. Do **not** send credentials, tokens, private keys, or third-party data. `frostline report` scrubs typed secrets from logs, but review the archive before sharing it.
 
+## What Happens After You Report
+
+Frostline is maintained by a small team. These are the times we hold ourselves to; a holiday or a large release can stretch
+them, and when it does we tell you.
+
+1. **Acknowledgement within 3 working days.** You get a reply from a person, not an autoresponder, saying who is handling the
+   report.
+2. **Assessment within 10 working days.** We tell you whether we can reproduce the issue, how severe we think it is, and which
+   releases it affects. If we think it is not a vulnerability, we say why, and you are free to disagree and send more detail.
+3. **A fix.** A confirmed issue is fixed in the next alpha release. A severe one (another account's data, root, or a device
+   escaping to the host) gets a release of its own as soon as the fix is ready. We send you the fix to test before it ships if
+   you want to.
+4. **Disclosure.** We ask you to keep the details private until a release with the fix is out, or 90 days after your report,
+   whichever comes first. If a fix needs longer, we ask you before the 90 days end and explain why; if we cannot agree, you may
+   publish. When the fix ships we publish an advisory on this repository: what the issue was, which releases it affects, the
+   release that fixes it, and credit to you by the name you choose (or none). We request a CVE for an issue that affects users.
+
+We will not take legal action against research done in good faith under this policy: on boxes, accounts and devices that are
+yours or that you have permission to test, without reading or changing other people's data, and without degrading a service
+other people use. If you are unsure whether something is in bounds, ask first at the address above.
+
 ## Scope and Support
 
 In scope:
