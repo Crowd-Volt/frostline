@@ -1393,6 +1393,9 @@ private_kit_copy() {
   cp -- "$real" "$KIT_COPY_DIR/$(basename -- "$real")" || { bad "kit" "$real could not be copied"; return 1; }
   KIT="$KIT_COPY_DIR/$(basename -- "$real")"
 }
+# kit_special_members TAR: up to 3 of the archive's members that are not files, folders or links (device nodes, FIFOs ...), as
+# tar -tv lists them; nothing when there are none. Root unpacks the kit as it is, so such a member would be made as root.
+kit_special_members() { tar -tvf "$1" 2>/dev/null | grep -v '^[-dlh]' | head -3 || true; }
 # REVIEW-1430 r2: the one kit name (KIT-FILES.json on stdin): "canon X.Y.Z" from the release, else the format version. Every kit
 # id (kit_id below) comes from it: the kit being installed, an unpacked --kit DIR and an adopted unversioned kit alike.
 kit_name(){ python3 -I -c 'import json,re,sys;d=json.load(sys.stdin);m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(d.get("release") or ""));print("canon "+m.group(1) if m else d.get("version",""))'; }
@@ -1416,6 +1419,8 @@ elif [ -n "$KIT" ]; then
       exit 2
     fi
     members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT_FROM is not a readable tar"; members=""; }
+    special=$(kit_special_members "$KIT")
+    [ -z "$special" ] || bad "kit" "$KIT_FROM has members that are not files, folders or links: ${special//$'\n'/; }"
     missing_k=()
     for m in ./bin/frostline ./stack/tools/frostline.py ./stack/tools/kit_verify.py ./stack/tools/frostline_derive.py \
              ./stack/tools/frostline_runtimes.py ./stack/runtimes/runtime_descriptor.py \
@@ -1769,7 +1774,7 @@ stage_kit() {
       mkdir -m 0755 -- "$1"
       tar -xf "$2" -C "$1" --no-same-owner
       chown -R root:root "$1"
-      chmod -R a+rX,go-w "$1"
+      chmod -R a+rX,go-w,ug-s "$1"   # no setuid or setgid file or folder in a kit, whatever the archive said
     ' _ "$KITS/$KIT_ID.partial" "$KIT"
   fi
   doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"

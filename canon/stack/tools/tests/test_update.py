@@ -114,7 +114,8 @@ class ShaRefusal(unittest.TestCase):
         work = Path(scratch_dir(self.addCleanup))
         p = Path(scratch_dir(self.addCleanup)) / "kit.tar"
         p.write_bytes(b"not a real kit")
-        got = FU.fetch_tarball(str(p), sha_file(p), work)
+        got, sha = FU.fetch_tarball(str(p), sha_file(p), work)
+        self.assertEqual(sha, sha_file(p))
         self.assertEqual(got.parent, work)
         self.assertEqual(os.stat(got).st_mode & 0o777, 0o600)
         p.write_bytes(
@@ -154,7 +155,7 @@ class ShaRefusal(unittest.TestCase):
             d, 0o777
         )  # a hash from SHA256SUMS pins the bytes: the copy is what is checked and read
         self.assertEqual(
-            FU.fetch_tarball(str(p), sha_file(p), work).read_bytes(), b"kit"
+            FU.fetch_tarball(str(p), sha_file(p), work)[0].read_bytes(), b"kit"
         )
 
 
@@ -654,8 +655,11 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             f"--devices-check --prefix {self.home} --user me",
         )
         self.assertEqual(len(self.handed), 2)
-        self.assertTrue(self.handed[1][1].endswith("/install.sh"))
-        self.assertNotEqual(self.handed[1][1], str(self.active / "install/install.sh"))
+        self.assertEqual(
+            self.handed[1][:4], ["sh", "-c", FU.PINNED_RUN, "frostline-update"]
+        )
+        # root's own copy of the kit archive is what installs
+        self.assertTrue(self.handed[1][4].endswith("/kit.tar"))
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,

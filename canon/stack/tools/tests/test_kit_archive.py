@@ -393,7 +393,12 @@ class KitArchive(unittest.TestCase):
         args = SimpleNamespace(src=str(archive), sha256=update.sha256_file(archive), list=False, rollback=False)
 
         def install(argv, interactive):
-            tar = Path(argv[argv.index('--kit') + 1])
+            given = Path(argv[4])
+            self.assertEqual(argv[:4], ['sh', '-c', update.PINNED_RUN, 'frostline-update'])   # root installs from its own copy
+            self.assertEqual(argv[5:7], [str(archive.stat().st_size), args.sha256])   # of the compressed archive that was checked
+            self.assertEqual(given.read_bytes(), archive.read_bytes())
+            (self.root / 'root-copy').mkdir()
+            tar = update.unpack_zstd(given, self.root / 'root-copy')
             self.assertEqual(update.validate_kit(tar)['content_sha256'], self.pin)
             self.assertEqual(update.read_version_from_tar(tar), '4.12.0')
             return 0

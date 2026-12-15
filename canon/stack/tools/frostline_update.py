@@ -165,9 +165,14 @@ def list_kits(cfg):
 def _tar_members(tar_path):
     try:
         with tarfile.open(tar_path) as t:
-            return {m.name for m in t.getmembers()}
+            members = t.getmembers()
     except tarfile.TarError as e:
         raise UpdateError('not a readable kit tarball: %s' % e)
+    # root unpacks the kit as it is: a device node or FIFO would be made as root, so a kit holds files, folders and links only
+    odd = [m.name for m in members if not (m.isreg() or m.isdir() or m.issym() or m.islnk())]
+    if odd:
+        raise UpdateError('the kit has members that are not files, folders or links (%s); nothing was installed' % ', '.join(odd[:3]))
+    return {m.name for m in members}
 
 
 def sha256_file(path, bufsize=1 << 22):
@@ -251,9 +256,10 @@ def _copy_in(src: Path, dest: Path, pinned: bool, bufsize: int = 1 << 22) -> str
 
 
 def fetch_tarball(source, sha256, work):
-    """source -> a verified tarball path inside work (a private folder of the caller's): a URL is downloaded into it and a local
-    file is copied into it, and only that copy is checked and read from then on. A URL REQUIRES --sha256; a mismatch is refused
-    before anything is unpacked."""
+    """source -> (a verified tarball path inside work (a private folder of the caller's), its sha256): a URL is downloaded into
+    it and a local file is copied into it, and only that copy is checked and read from then on. The sha256 is --sha256 when it
+    was given (the copy matched it), else the one taken while copying. A URL REQUIRES --sha256; a mismatch is refused before
+    anything is unpacked."""
     src = Path(source).expanduser()
     if source.startswith(('http://', 'https://')):
         if not sha256:
@@ -274,13 +280,13 @@ def fetch_tarball(source, sha256, work):
             tmp.unlink(missing_ok=True)
             raise UpdateError('sha256 %s, expected %s (nothing was installed)' % (got, sha256.lower()))
         os.replace(tmp, dest)
-        return dest
+        return dest, got
     dest = work / 'kit.tar'
     got = _copy_in(src, dest, pinned=bool(sha256))
     if sha256 and got != sha256.lower():
         dest.unlink(missing_ok=True)
         raise UpdateError('sha256 %s, expected %s (nothing was installed)' % (got, sha256.lower()))
-    return dest
+    return dest, got
 
 
 def unpack_zstd(archive, work):
@@ -529,7 +535,7 @@ def cmd_update(args, cfg):
     root = kits_root(cfg)
     work = Path(tempfile.mkdtemp(prefix='.frostline-update-', dir=str(cfg.state)))
     try:
-        archive = fetch_tarball(args.src, args.sha256, work)
+        archive, archive_sha = fetch_tarball(args.src, args.sha256, work)
         tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)
         newver = kf.get('version') or read_version_from_tar(tar_path)
@@ -540,7 +546,7 @@ def cmd_update(args, cfg):
         except (OSError, ValueError, KeyError):
             pass
         if args.only_tarball:
-            return {'ok': True, 'tarball': str(archive), 'sha256': sha256_file(archive) if args.verbose else None,
+            return {'ok': True, 'tarball': str(archive), 'sha256': archive_sha if args.verbose else None,
                     'version': newver, 'content_sha256': kf.get('content_sha256'), 'from_version': oldver}
         dest = root / ('%s-%s' % (newver, kf['content_sha256'][:10]))
         try:
@@ -722,6 +728,35 @@ def installer_supports_keep_prev(inst):
 
 def _tar_kit_label(kf):
     return '%s (%s)' % (kf.get('release') or kf.get('version') or '?', (kf.get('content_sha256') or '?')[:12])
+
+
+# Root installs from its own copy of the kit archive: the one this account checked is copied (no more than the size checked)
+# into a folder of root's, compared with the archive's sha256 (--sha256 when it was given, else the hash taken while this account
+# copied the archive in, before any check read it), decompressed there, and the installer root runs is the copy's own
+# install/install.sh, given that same copy as --kit. One pin binds the installer, the kit and every check made here; nothing the
+# account (or a process of it) changes afterwards reaches root, and the target installer is passed only options every kit knows.
+PINNED_RUN = r"""set -eu
+src=$1; size=$2; want=$3; shift 3
+d=$(mktemp -d /var/tmp/frostline-update.XXXXXXXX)   # root 0700 in a sticky folder: no other account renames or enters it
+trap 'rm -rf -- "$d"' EXIT
+trap 'exit 1' HUP INT TERM
+head -c "$size" < "$src" > "$d/kit"   # never more than was checked: a link to an endless file stops here too
+got=$(sha256sum < "$d/kit" | cut -d' ' -f1)
+if [ "$got" != "$want" ]; then echo "frostline update: the kit archive changed after it was checked; nothing was installed" >&2; exit 1; fi
+if [ "$(od -An -tx1 -N4 -- "$d/kit" | tr -d '[:space:]')" = 28b52ffd ]; then
+  command -v zstd >/dev/null || { echo "frostline update: this kit needs zstd. Run sudo apt-get install -y zstd, then retry." >&2; exit 2; }
+  zstd -dcq -- "$d/kit" > "$d/kit.tar"; rm -f -- "$d/kit"
+else mv -- "$d/kit" "$d/kit.tar"; fi
+tar -xOf "$d/kit.tar" ./install/install.sh > "$d/install.sh"
+rc=0; bash "$d/install.sh" --kit "$d/kit.tar" "$@" || rc=$?
+exit "$rc"
+"""
+
+
+def pinned_install_argv(archive: Path, size: int, sha256: str, *args: str) -> list[str]:
+    """the root command that installs from root's copy of ARCHIVE (SIZE bytes with SHA256, both taken when it was checked)
+    with ARGS: the copy's own install/install.sh runs with --kit set to that copy"""
+    return ['sh', '-c', PINNED_RUN, 'frostline-update', str(archive), str(size), sha256, *args]
 
 
 def _root(argv, interactive):
@@ -970,7 +1005,8 @@ def installed_update(a, home):
         raise UpdateError('frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
     try:
-        archive = fetch_tarball(a.src, a.sha256, work)
+        archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
+        archive_size = archive.stat().st_size
         tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)
         with tarfile.open(tar_path) as t:
@@ -981,11 +1017,12 @@ def installed_update(a, home):
         if not installer_supports_keep_prev(inst):
             raise UpdateError('%s is older than the alpha release and can\'t be an update target (its installer cannot keep '
                               'the active kit for --rollback); nothing was changed' % _tar_kit_label(kf), next=OLD_KIT_NEXT)
-        (work / 'install.sh').write_bytes(inst)
+        if tar_path != archive:   # root decompresses its own copy: this one was only read for the checks above
+            tar_path.unlink()
         frm = _kit_label(home)
         same = bool(kf.get('content_sha256')) and kf.get('content_sha256') == _kit_sha(home)
         prev_before = _kit_label(prev) if (prev / 'stack/KIT-FILES.json').is_file() else None
-        argv = ['bash', str(work / 'install.sh'), '--yes', '--kit', str(Path(tar_path).resolve()), '--keep-prev', '--user', _account()]
+        argv = pinned_install_argv(archive.resolve(), archive_size, archive_sha, '--yes', '--keep-prev', '--user', _account())
         if getattr(a, 'no_warm', False):
             # canon4.34: setup's prewarm (one Settings launch, once per kit (canon4.34 r8; was: when the core changed)) is kept by default on this route. It
             # seeds and saves LaunchServices' system store for the new kit: without it every launch that ends within ~20 s
