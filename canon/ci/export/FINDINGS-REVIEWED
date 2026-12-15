@@ -111,14 +111,14 @@ gitleaks private-key a152e6d971e6fa1660b61b56e04bbd43da6829eb758da45d713975c7ac4
 gitleaks private-key 3458df571f4bb0180de44a3000c25043f9d90ad19ab37ce1312f3ff57d3be5af a fake marker in the value; test fixture
 gitleaks private-key 9fb8aa391ad2f6b2d28bef0a602b8d28da83203ff5930ff503569d092895dd20 a fake marker in the value; test fixture
 gitleaks private-key c62ec72d8450f8f0452ca1cae420b175351862b45cb0a0cbfe5ab790458140ed a fake marker in the value; test fixture
-gitleaks private-key 9c3c8dedcdb4583f7e9740e25d788dddbc783cfe4adfc00c64a594579ec89d7c a fake marker in the value; test fixture
-gitleaks private-key 119a9c97263ecaa16973a19c7ee72a0886d6a395a953cf37462613d1bf7cd290 a fake marker in the value; test fixture
+gitleaks private-key 9e6de76725963d3bd9fedd49c267b1bf771ef409ac81693acc1fabae036f7eed a span of redaction-oracle cases from one bare `BEGIN PRIVATE KEY` to the next; no key body (no base64 run in it parses as a key); test fixture
+gitleaks private-key 42db515290a56c76965a08813b7ce85a0c2446beb4fb7ddbc01640ed2afd2510 a span of redaction-oracle cases from one bare `BEGIN PRIVATE KEY` to the next; no key body (no base64 run in it parses as a key); test fixture
+gitleaks private-key 771585f4b3459a5ce2d394ccf7acbbdb847acff4bd108fe309edd06ac0f20e7b a span of redaction-oracle cases from one bare `BEGIN PRIVATE KEY` to the next; no key body (no base64 run in it parses as a key); test fixture
+gitleaks private-key a088846e831a9b3e46a451b63a1158c2d9634dc6c6f61da0054b3d6a7ae602fb a span of redaction-oracle cases from one bare `BEGIN PRIVATE KEY` to the next; no key body (no base64 run in it parses as a key); test fixture
 gitleaks private-key b94cfb83fba5fd9a262c9ee6cbb3ddf620860a7d433cee1a250bd7bb6d4e8150 a fake marker in the value; test fixture
 gitleaks private-key ce12035ccbea68e9d263e941e35a3398929cc877e32e535db75224bc9720eb1e a fake marker in the value; test fixture
 gitleaks private-key 9af624cc00ebc456f5179bfb6251db76d6a5f59822d9a1c710a336bb7d9a3fd6 a fake marker in the value; test fixture
 gitleaks private-key d4994c3955d42447d54e1244b27ff01a9fc7de8f9fdd2e8c9b8852a88344431c a fake marker in the value; test fixture
-gitleaks private-key 1b1a51bf7785e9bee65be8d78d8862aa0f593f16dac3c78dc30396285758a165 a fake marker in the value; test fixture
-gitleaks private-key bd2eaa13671d8c56db58c9c00ffffdf8b38772fdd25bb06c1ea0f8f22857317c a fake marker in the value; test fixture
 gitleaks private-key 6c216db944b55e04ee4543486088e59c4020c593b3b7c00b78db2ec8497dc755 a fake marker in the value; test fixture
 gitleaks private-key 72be4861400fd38433fc6a33da111ea6677b10b9aee086c7a76510487579479a a fake marker in the value; test fixture
 gitleaks private-key d4bcf7211e731b75f2a2c08b8fbbfd4c75d586da87a6a8dcc26c287c01a3640b a fake marker in the value; test fixture
@@ -148,7 +148,6 @@ gitleaks private-key 2fc88360f145bcd41b800e25f712406b839725e01ad5c0ff764f0a0f062
 gitleaks private-key c3deee49c396e78cf0092c16bb0e8c7cd99ca73de8afa6ddad1d8b428083e10b a fake marker in the value; test fixture
 gitleaks private-key 728b16ccdfc612ebd0be5811d4cdc733470f37075a0035100b9841dfc0981e0d a fake marker in the value; test fixture
 gitleaks private-key f033d855276e2603303b64aa47afbd02bf210cd8ec2ab4ef5ac599b453e58ac4 a fake marker in the value; test fixture
-gitleaks private-key 22f35a46a4e7ab2f1677a72fa2f98dd2e9834f3d6fe3ada4113a190bb81b2406 a fake marker in the value; test fixture
 gitleaks private-key 85c288d1c2320d3c4b904fb8b644eba3e1349387da39175d2abf32e419ebb78e a fake marker in the value; test fixture
 gitleaks private-key 53528dba9c24894b4912b5baa82fca5bf79820255105c38b25048ba8814bbe84 a fake marker in the value; test fixture
 gitleaks private-key 022dc24fad37070d76ddceb24a48ac81f8ea2345d6524b76bd94fdd6b62b01b8 a fake marker in the value; test fixture
