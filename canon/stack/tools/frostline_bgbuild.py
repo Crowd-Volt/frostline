@@ -3,6 +3,7 @@ kernel's memory kill of the build's launch unit, and a launch that can be ended.
 
 import contextlib
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -215,3 +216,60 @@ def run(
             p.kill()
             out, err = p.communicate()
             return out or "", err or "", 124, error
+
+
+STALE_PUBLISHED = "a published generation cannot be relocated in place"  # dyld_cache._relocate's refusal
+
+
+def heal_stale(
+    rec: dict[str, Any], kit: str, key: str | None, reason: str | None
+) -> dict[str, Any] | None:
+    """#3120 (lab 10 12-14): a build refused as STALE_PUBLISHED (a published generation whose view was built again under its key: it can
+    never be admitted, and this build cannot replace it) asks the namespace service for the account's store prune
+    (frostline_store.prune_published, whose stale check drops it) once per kit and key, so a rollback heals without `frostline gc`.
+    rec["stale_heal"] marks the try; a prune that did not judge the key (no answer, an account error, the folder locked) is asked
+    again by the next failed build. Returns what was dropped, or None."""
+    if STALE_PUBLISHED not in (reason or ""):
+        return None
+    tried, mark = rec.setdefault("stale_heal", {}), key or "unknown key"
+    if tried.get(kit) == mark:
+        return None
+    tried[kit] = mark
+    import frostline_store
+
+    reply = frostline_store.ask_to_prune(False) or {}
+    raw = reply.get("accounts")
+    accounts = (
+        [acct for acct in raw if isinstance(acct, dict)]
+        if isinstance(raw, list)
+        else []
+    )
+    dropped = sorted(
+        {
+            k
+            for acct in accounts
+            for k in set(acct.get("stale") or ()) & set(acct.get("removed") or ())
+        }
+    )
+    locked = any(
+        acct.get("error")
+        or "locked" in str((acct.get("kept") or {}).get(key or "", ""))
+        for acct in accounts
+    )
+    if reply.get("error") or locked:
+        tried.pop(kit, None)
+    if not dropped or (key and key not in dropped):
+        why = str(reply.get("error") or "kept")[:200]
+        print(
+            f"frostline: shared cache {mark[:12]}: the store prune dropped no stale generation of it ({why}); frostline gc --yes says why",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+    names = " ".join(k[:12] for k in dropped)
+    print(
+        f"frostline: shared cache: dropped the published generation {names}, whose view was built again; building it again",
+        file=sys.stderr,
+        flush=True,
+    )
+    return {"dropped": dropped, "at": time.time()}

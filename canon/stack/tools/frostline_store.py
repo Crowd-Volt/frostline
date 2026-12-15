@@ -1147,11 +1147,15 @@ def prune_account(
                 dict.fromkeys(names, why or f"the account's {KITS_FILE} is unreadable")
             )
             return dict(report, bytes=0)
-        wanted = admitted_keys(records, kits) & set(names)
+        stale = stale_generations(store, uid, state, dfd, names)
+        if stale:
+            report["stale"] = sorted(stale)
+        wanted = (admitted_keys(records, kits) & set(names)) - stale
         for name in wanted:
             kept[name] = "an installed kit uses it"
-        if not wanted:
-            newest = max(names, key=lambda n: os.stat(n, dir_fd=dfd).st_mtime_ns)
+        fresh = [n for n in names if n not in stale]
+        if not wanted and fresh:
+            newest = max(fresh, key=lambda n: os.stat(n, dir_fd=dfd).st_mtime_ns)
             kept[newest] = (
                 "the newest: no installed kit has admitted one yet, and the next launch carries it forward"
             )
@@ -1199,6 +1203,119 @@ def prune_account(
                 os.close(fd)
 
 
+RECEIPT_MAX = (
+    16 << 20
+)  # a generation's receipt.json (MEASURED 0.56 MB for 1,701 tracked images, lab 10 12-14)
+
+
+def generation_view(dfd: int, name: str) -> tuple[str, int] | None:
+    """(the view key the generation `name` below dfd was built against, the mtime in ns of its receipt.json), or None when its
+    receipt is not one plain readable file naming a key. A build, a carry and a relocation each write a new receipt; publishing
+    renames it (mtime kept)."""
+    try:
+        gfd = os.open(name, DIRFLAGS, dir_fd=dfd)
+    except OSError:
+        return None
+    try:
+        fd = os.open("receipt.json", FILEFLAGS, dir_fd=gfd)
+    except OSError:
+        os.close(gfd)
+        return None
+    try:
+        held = os.fstat(fd)
+        if not stat.S_ISREG(held.st_mode) or held.st_size > RECEIPT_MAX:
+            return None
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            view = json.loads(handle.read(RECEIPT_MAX + 1))["generation"]["view"]
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+        os.close(gfd)
+    if not isinstance(view, str) or not HEX64.fullmatch(view):
+        return None
+    return view, held.st_mtime_ns
+
+
+def view_built(dirs: list[int], key: str) -> float | None:
+    """When the view `key` was built (its donor.json "built"), from the first of `dirs` that holds it (the store's published
+    views, then the account's own), its folder opened without following a link. None: no such view, or nothing readable."""
+    for vfd in dirs:
+        try:
+            kfd = os.open(key, DIRFLAGS, dir_fd=vfd)
+        except OSError:
+            continue
+        try:
+            built = json.loads(read_bounded(kfd, "donor.json") or b"null")["built"]
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            RecursionError,
+        ):  # the account writes its own donor.json
+            continue
+        finally:
+            os.close(kfd)
+        if isinstance(built, (int, float)) and not isinstance(built, bool):
+            return float(built)
+    return None
+
+
+def view_dirs(store: Path, uid: int, state: Path) -> list[int]:
+    """Descriptors of the account's published views folder (root's) and of its state's own (the account's); the caller closes them."""
+    out = []
+    for path, owner in (
+        (own_dir(store, uid) / "protected/views", OWNER[0]),
+        (state / "protected/views", uid),
+    ):
+        with contextlib.suppress(Unsafe):
+            out.append(open_chain(path, owner))
+    return out
+
+
+def stale_generations(
+    store: Path, uid: int, state: Path, dfd: int, names: list[str]
+) -> set[str]:
+    """The published generations (below dfd) whose view was built again after them (#3069 relocation follow-up, lab 10 12-14).
+    A generation records the identities of its view's files; a view rebuilt under the same key has new inodes, so the
+    generation's admission must relocate it in place, which a published one (a read-only bind) never can: every launch of the
+    kit ran uncached (cache-failed) for good. Such a generation is no use to anyone; the next launch builds the key again."""
+    dirs = view_dirs(store, uid, state)
+    try:
+        out = set()
+        for name in names:
+            made = generation_view(dfd, name)
+            if made is None:
+                continue
+            built = view_built(dirs, made[0])
+            if built is not None and built * 1e9 > made[1]:
+                out.add(name)
+        return out
+    finally:
+        for fd in dirs:
+            os.close(fd)
+
+
+def generation_views(store: Path, uid: int, skip: set[str]) -> set[str]:
+    """The view keys the account's published generations (all but `skip`) were built against. prune_views keeps those views:
+    removing one while its generation stays (the generation kept as the newest carry donor, the view's kit gone) let a return to
+    that kit build the view again under the same key, and the generation could never be admitted again (MEASURED lab 7 12-14)."""
+    try:
+        dfd = open_chain(own_dir(store, uid) / "protected/dyld", OWNER[0])
+    except Unsafe:
+        return set()
+    try:
+        out = set()
+        for name in os.listdir(dfd):
+            if HEX64.fullmatch(name) and name not in skip:
+                made = generation_view(dfd, name)
+                if made is not None:
+                    out.add(made[0])
+        return out
+    finally:
+        os.close(dfd)
+
+
 USE_MOUNT = re.compile(r"/views/([0-9a-f]{64})/runtime-resources(?:/|$)")
 VIEW_SOURCE = "frostline/runtime/ui-runtime-inputs/resource_view.py"  # a kit's launches key their views by its digest
 
@@ -1238,10 +1355,17 @@ def kit_view_sources(prefix: Path, kits: Path) -> set[str]:
 
 
 def prune_views(
-    store: Path, uid: int, state: Path, sources: set[str], stagefd: int, dry_run: bool
+    store: Path,
+    uid: int,
+    state: Path,
+    sources: set[str],
+    stagefd: int,
+    dry_run: bool,
+    pinned: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, object] | None:
     """One account's published resource views that no installed kit can use (`sources`: kit_view_sources, against the key in the
-    view's donor.json: its record.json is tens of MB) and no launch mounts.
+    view's donor.json: its record.json is tens of MB), no launch mounts and no published generation that stays was built against
+    (`pinned`: generation_views).
     They are root's, mounted read-only into the account's namespace, so its own views gc (frostline_views.plan, the same
     view_source rule) cannot remove them. The caller holds the store's lock. None: it has none."""
     try:
@@ -1275,7 +1399,7 @@ def prune_views(
                 source = json.loads(read_bounded(dfd, f"{name}/donor.json") or b"null")[
                     "key"
                 ]["view_source"]
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError, RecursionError):
                 source = None
             if not sources or source is None:
                 kept[name] = (
@@ -1285,6 +1409,8 @@ def prune_views(
                 )
             elif source in sources:
                 kept[name] = "an installed kit uses it"
+            elif name in pinned:
+                kept[name] = "a published shared cache was built against it"
             elif name in used:
                 kept[name] = "mounted by a launch"
             if name in kept:
@@ -1325,6 +1451,38 @@ def account_home_state(uid: int) -> Path | None:
         return None
 
 
+def prune_one(
+    store: Path,
+    uid: int,
+    state: Path,
+    layout: tuple[Path, Path],
+    stagefd: int,
+    dry_run: bool,
+    accounts: list[dict[str, object]],
+) -> None:
+    """One account's part of prune_published: its caches, then its views; its report joins `accounts`."""
+    report = prune_account(store, uid, state, installed_kits(*layout), stagefd, dry_run)
+    gone = set(cast("list[str]", (report or {}).get("removed", [])))
+    views = prune_views(
+        store,
+        uid,
+        state,
+        kit_view_sources(*layout),
+        stagefd,
+        dry_run,
+        generation_views(store, uid, gone),
+    )
+    if views:
+        report = dict(
+            report or {"uid": uid, "removed": [], "kept": {}, "bytes": 0},
+            views=views,
+        )
+    if report:
+        accounts.append(report)
+        if (report["removed"] or (views or {}).get("removed")) and not dry_run:
+            refresh_namespace(uid)
+
+
 def prune_published(
     store: Path,
     only: int | None = None,
@@ -1357,24 +1515,22 @@ def prune_published(
                     state = (states or {}).get(uid) or account_home_state(uid)
                     if state is None:
                         continue  # an account that is gone: its folder is the administrator's to delete
-                    report = prune_account(
-                        store, uid, state, installed_kits(*layout), stagefd, dry_run
-                    )
-                    views = prune_views(
-                        store, uid, state, kit_view_sources(*layout), stagefd, dry_run
-                    )
-                    if views:
-                        report = dict(
-                            report
-                            or {"uid": uid, "removed": [], "kept": {}, "bytes": 0},
-                            views=views,
+                    try:
+                        prune_one(store, uid, state, layout, stagefd, dry_run, accounts)
+                    except Exception as error:  # noqa: BLE001 - one account's tree never stops the others' prune (SEC-3120 F1)
+                        accounts.append(
+                            {
+                                "uid": uid,
+                                "removed": [],
+                                "kept": {},
+                                "bytes": 0,
+                                "error": f"{type(error).__name__}: {str(error)[:200]}",
+                            }
                         )
-                    if report:
-                        accounts.append(report)
-                        if (
-                            report["removed"] or (views or {}).get("removed")
-                        ) and not dry_run:
-                            refresh_namespace(uid)
+                        if not dry_run:
+                            refresh_namespace(
+                                uid
+                            )  # what it removed before the error leaves its namespace too
             finally:
                 os.close(stagefd)
         finally:

@@ -909,6 +909,103 @@ class CacheFailure(unittest.TestCase):
         self.assertNotIn('shared_cache', doctor)
         self.assertNotIn('shared cache', {row['name'] for row in doctor['checks']})
 
+    def test_a_stale_published_generation_points_at_gc_not_setup(self) -> None:
+        # lab 10 12-14: a published generation whose view was built again can never be admitted, and `frostline setup` only builds
+        # the same key again; the store's prune (frostline gc) is what drops it
+        F._bg_write({'state': 'failed', 'pid': 42, 'result': {'dyld_cache': {
+            'reason': "ValueError('a published generation cannot be relocated in place')"}}})
+        row = F._shared_cache_state()
+        self.assertEqual(row['background'], 'failed')
+        self.assertEqual(row['next'], F.CACHE_GC)
+        self.assertIn('frostline gc --yes', F.CACHE_GC)
+        F._bg_write({'state': 'failed', 'pid': 42, 'result': {'dyld_cache': {'reason': 'x'}, 'next': 'recorded fix'}})
+        self.assertEqual(F._shared_cache_state()['next'], 'recorded fix')   # what the build recorded still wins
+
+    def test_a_build_refused_as_stale_published_heals_once_through_the_store_prune(self) -> None:
+        # root 12-14: a user rolling back to an old kit is never told to run gc; the build asks the store prune itself, once
+        import frostline_store
+        key, refusal = 'a' * 64, "ValueError('a published generation cannot be relocated in place')"
+        calls = []
+
+        def prune(dry_run: bool) -> dict:
+            calls.append(dry_run)
+            return {'accounts': [{'removed': [key, 'b' * 64], 'stale': [key]}]}
+
+        rec: dict = {}
+        with mock.patch.object(frostline_store, 'ask_to_prune', prune), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, 'builder inputs missing'))   # another refusal: nothing asked
+            self.assertEqual(calls, [])
+            self.assertEqual(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal)['dropped'], [key])
+            self.assertEqual(calls, [False])
+            self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal))   # once per kit and key
+            self.assertEqual(calls, [False])
+        self.assertIn('dropped the published generation aaaaaaaaaaaa', err.getvalue())
+
+    def test_a_stale_heal_of_another_key_is_no_heal_of_this_one(self) -> None:
+        # SEC-3120 F4 (M11): the prune dropped a stale generation, but not the one this build failed on
+        import frostline_store
+        reply = {'accounts': [{'removed': ['b' * 64], 'stale': ['b' * 64]}]}
+        with mock.patch.object(frostline_store, 'ask_to_prune', lambda dry_run: reply), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(F._bb().heal_stale({}, str(F.CFG.home), 'a' * 64, 'a published generation cannot be relocated in place'))
+
+    def test_a_prune_that_could_not_judge_the_key_is_asked_again(self) -> None:
+        # SEC-3120 F5: the account's folder was locked (a build or admission of its own), or the service did not answer
+        import frostline_store
+        key, refusal, calls = 'a' * 64, 'a published generation cannot be relocated in place', []
+        replies = [{'accounts': [{'removed': [], 'kept': {key: "the account's shared-cache folder is locked (...)"}}]},
+                   {'error': 'the namespace service did not answer: x'},
+                   {'accounts': [{'removed': [key], 'stale': [key]}]}]
+
+        def prune(dry_run: bool) -> dict:
+            calls.append(dry_run)
+            return replies[len(calls) - 1]
+
+        rec: dict = {}
+        with mock.patch.object(frostline_store, 'ask_to_prune', prune), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal))
+            self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal))
+            self.assertEqual(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal)['dropped'], [key])
+            self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal))
+        self.assertEqual(len(calls), 3)
+
+    def test_the_gc_hint_reads_the_cache_reason_not_a_builder_line(self) -> None:
+        # SEC-3120 F3: the combined message can end in a line of the guest-written builder log
+        F._bg_write({'state': 'failed', 'pid': 42, 'result': {'dyld_cache': {'reason': 'build failed'},
+                                                              'message': 'x: a published generation cannot be relocated in place'}})
+        self.assertEqual(F._shared_cache_state()['next'], F.CACHE_RETRY)
+
+    def test_an_account_error_in_the_prune_is_asked_again(self) -> None:
+        import frostline_store
+        key, rec = 'a' * 64, {}
+        reply = {'accounts': [{'uid': 1, 'removed': [], 'kept': {}, 'error': 'RecursionError: x'}]}
+        with mock.patch.object(frostline_store, 'ask_to_prune', lambda dry_run: reply), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, 'a published generation cannot be relocated in place'))
+        self.assertNotIn(str(F.CFG.home), rec.get('stale_heal', {}))
+
+    def test_the_build_heals_on_the_cache_reason_and_queues_one_build(self) -> None:
+        # SEC-3120 F3 and F6: the heal gets the dyld_cache record's own reason; a queued build is not written over
+        seen = []
+        dc = {'key': 'a' * 64, 'reason': 'the cache reason'}
+        with mock.patch.object(F._bb(), 'heal_stale', lambda rec, kit, key, reason: seen.append((key, reason)) or {'dropped': [key]}):
+            F.BG_WANT.unlink(missing_ok=True)
+            rec = {'result': {'message': 'a combined message'}}
+            self.assertTrue(F._bg_heal_after_build(rec, dc, 'App.app', ''))
+            self.assertEqual(seen, [('a' * 64, 'the cache reason')])
+            self.assertEqual(rec['healed'], {'dropped': ['a' * 64]})
+            self.assertIn('view was built again', F.BG_WANT.read_text())
+            F.BG_WANT.write_text('{"app": "queued"}\n')
+            F._bg_heal_after_build({}, dc, 'App.app', '')
+            self.assertEqual(F.BG_WANT.read_text(), '{"app": "queued"}\n')
+            F.BG_WANT.unlink()
+
+    def test_a_stale_heal_that_drops_nothing_says_so(self) -> None:
+        import frostline_store
+        with mock.patch.object(frostline_store, 'ask_to_prune', lambda dry_run: {'accounts': [{'removed': [], 'stale': ['a' * 64]}]}), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(F._bb().heal_stale({}, str(F.CFG.home), 'a' * 64, 'a published generation cannot be relocated in place'))
+        self.assertIn('dropped no stale generation', err.getvalue())
+
     def test_every_host_doctor_check_matches_the_row_schema(self) -> None:
         stack = self.root / 'stack'
         (stack / 'tools').mkdir(parents=True)

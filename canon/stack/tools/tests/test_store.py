@@ -328,6 +328,7 @@ def inode(path: Path) -> tuple[int, int]:
 
 
 ADMITTED, OLD, SPARE = "a" * 64, "b" * 64, "c" * 64
+VIEW, VIEW2 = "d" * 64, "e" * 64
 
 # a whole prune in a child with 1 GiB of address space: a read that blocks ends at the timeout, one that eats memory in MemoryError
 BOUNDED_PRUNE = """
@@ -445,6 +446,121 @@ class Prune(unittest.TestCase):
         self.record({"manifest:gone": {"key": ADMITTED}})
         self.assertEqual(self.prune()["removed"], [ADMITTED, OLD])
         self.assertEqual(self.left(), [SPARE])
+
+    def made(self, key: str, view: str, at: float) -> None:
+        """The generation `key` was built against view `view` at `at` (its receipt's mtime); its folder keeps its age."""
+        folder = self.own / key
+        age = folder.stat().st_mtime_ns
+        receipt = folder / "receipt.json"
+        receipt.write_text(json.dumps({"generation": {"view": view}}))
+        os.utime(receipt, (at, at))
+        os.utime(folder, ns=(age, age))
+
+    def view(self, root: Path, view: str, built: float) -> None:
+        (root / view).mkdir(parents=True, exist_ok=True)
+        (root / view / "donor.json").write_text(json.dumps({"built": built}))
+
+    def test_a_generation_whose_view_was_built_again_goes_although_admitted(
+        self,
+    ) -> None:
+        # lab 10 12-14: the published 0339d892 (receipt 18:19) named view cef2588b, rebuilt under that key at 19:39 after the
+        # store prune had removed it; the generation's 109 view-layer images had new inodes, admission had to relocate it in
+        # place, a published generation never can, and every launch of the kit ran uncached
+        self.record({self.kid: {"key": ADMITTED, "keys": [ADMITTED, OLD]}})
+        views = self.d / f"store.a/{self.uid}/protected/views"
+        self.made(ADMITTED, VIEW, 1000.0)
+        self.view(views, VIEW, 2000.0)
+        self.made(OLD, VIEW2, 3000.0)  # built after its view: it stays
+        self.view(views, VIEW2, 2500.0)
+        out = self.prune()
+        self.assertEqual(out["removed"], [ADMITTED, SPARE])
+        self.assertEqual(out["stale"], [ADMITTED])
+        self.assertEqual(self.left(), [OLD])
+        self.assertFalse((self.mounts / ADMITTED).exists())
+
+    def test_a_view_built_again_in_the_account_state_counts_too(self) -> None:
+        # the view a return to the kit rebuilt is the account's own until the next install publishes it
+        self.record({self.kid: {"key": ADMITTED}})
+        self.made(ADMITTED, VIEW, 1000.0)
+        self.view(self.state / "protected/views", VIEW, 2000.0)
+        self.assertEqual(self.prune(dry_run=True)["stale"], [ADMITTED])
+        self.assertEqual(self.prune()["removed"], [ADMITTED, OLD])
+
+    def test_a_stale_generation_is_not_kept_as_the_newest(self) -> None:
+        self.record({"manifest:gone": {"key": ADMITTED}})
+        self.made(SPARE, VIEW, 1000.0)
+        self.view(self.state / "protected/views", VIEW, 2000.0)
+        self.assertEqual(self.prune()["removed"], [ADMITTED, SPARE])
+        self.assertEqual(self.left(), [OLD])
+
+    def test_a_leased_stale_generation_stays(self) -> None:
+        self.record({self.kid: {"key": ADMITTED}})
+        self.made(ADMITTED, VIEW, 1000.0)
+        self.view(self.state / "protected/views", VIEW, 2000.0)
+        lease = os.open(self.own / ADMITTED, S.DIRFLAGS)
+        self.addCleanup(os.close, lease)
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        out = self.prune()
+        self.assertEqual(out["kept"][ADMITTED], "leased by a running device")
+        self.assertIn(ADMITTED, self.left())
+
+    def test_a_linked_view_or_receipt_proves_nothing(self) -> None:
+        self.record({self.kid: {"key": ADMITTED}})
+        elsewhere = self.d / "elsewhere"
+        self.view(elsewhere, VIEW, 2000.0)
+        (self.state / "protected/views").mkdir(parents=True)
+        (self.state / "protected/views" / VIEW).symlink_to(elsewhere / VIEW)
+        self.made(ADMITTED, VIEW, 1000.0)
+        self.assertNotIn("stale", self.prune(dry_run=True))
+        (self.own / OLD / "receipt.json").symlink_to(
+            self.own / ADMITTED / "receipt.json"
+        )
+        own = os.open(self.own, S.DIRFLAGS)
+        self.addCleanup(os.close, own)
+        self.assertIsNone(S.generation_view(own, OLD))
+        self.assertEqual(S.generation_view(own, ADMITTED), (VIEW, 1000 * 10**9))
+
+    def test_a_deeply_nested_donor_or_receipt_is_no_answer(self) -> None:
+        # SEC-3120 F1: the account writes its state's donor.json; json.loads of a deep nest raises RecursionError, which
+        # stopped the prune of every account after it
+        self.record({self.kid: {"key": ADMITTED}})
+        deep = b"[" * 200000 + b"]" * 200000
+        (self.state / "protected/views" / VIEW).mkdir(parents=True)
+        (self.state / "protected/views" / VIEW / "donor.json").write_bytes(
+            deep[:900000]
+        )
+        self.made(ADMITTED, VIEW, 1000.0)
+        (self.own / OLD / "receipt.json").write_bytes(deep[:900000])
+        out = self.prune()
+        self.assertNotIn("stale", out)
+        self.assertEqual(out["removed"], [OLD, SPARE])
+
+    def test_one_account_that_fails_does_not_stop_the_next(self) -> None:
+        # SEC-3120 F1: the install-time prune walks every account; an error in one is its report, and the loop goes on
+        self.record({self.kid: {"key": ADMITTED}})
+        other = 1 if self.uid != 1 else 2
+        (self.d / f"store.a/{other}/protected/dyld").mkdir(parents=True)
+        real = S.prune_account
+
+        def account(store: Path, uid: int, *rest: object) -> dict[str, object]:
+            if uid == other:
+                raise RecursionError("maximum recursion depth exceeded")
+            return real(store, uid, *rest)
+
+        with (
+            mock.patch.object(S, "prune_account", account),
+            mock.patch.object(S, "kit_dir", lambda: self.d / "nowhere/stack"),
+            mock.patch.object(S, "refresh_namespace", lambda uid: None),
+        ):
+            out = S.prune_published(
+                self.store,
+                states={self.uid: self.state, other: self.d / "other"},
+                prefix=str(self.d / "frostline"),
+                kits=str(self.kit.parent),
+            )
+        by_uid = {a["uid"]: a for a in out["accounts"]}
+        self.assertIn("RecursionError", by_uid[other]["error"])
+        self.assertEqual(by_uid[self.uid]["removed"], [OLD, SPARE])
 
     def test_a_record_that_cannot_be_read_keeps_everything(self) -> None:
         (self.mounts / S.KITS_FILE).symlink_to("/etc/hostname")
@@ -637,6 +753,37 @@ class PruneViews(unittest.TestCase):
         shutil.rmtree(self.kits)
         out = self.prune()
         self.assertEqual((out["removed"], len(list(self.own.iterdir()))), ([], 4))
+
+    def test_a_deeply_nested_view_donor_keeps_the_view(self) -> None:
+        # SEC-3120: the views read takes RecursionError as an unreadable donor.json, as the readers of the stale check do
+        (self.own / self.key["gone"] / "donor.json").write_bytes(b"[" * 200000)
+        out = self.prune(dry_run=True)
+        self.assertEqual(out["removed"], [self.key["gone2"]])
+        self.assertEqual(out["kept"][self.key["gone"]], "its donor.json is unreadable")
+
+    def test_a_view_a_published_generation_was_built_against_stays(self) -> None:
+        # lab 7 12-14: the store prune removed the view of the kit that was gone and kept its generation (the newest, a carry
+        # donor); the return to that kit built the view again under the same key and the generation was never admitted again
+        dyld = self.d / f"store.a/{self.uid}/protected/dyld"
+        for key, view in (("f" * 64, self.key["gone"]), ("9" * 64, "0" * 64)):
+            (dyld / key).mkdir(parents=True)
+            (dyld / key / "receipt.json").write_text(
+                json.dumps({"generation": {"view": view}})
+            )
+        out = S.prune_published(
+            self.store,
+            only=self.uid,
+            states={self.uid: self.state},
+            prefix=str(self.d / "frostline"),
+            kits=str(self.kits),
+            dry_run=True,
+        )
+        views = out["accounts"][0]["views"]
+        self.assertEqual(views["removed"], [self.key["gone2"]])
+        self.assertEqual(
+            views["kept"][self.key["gone"]],
+            "a published shared cache was built against it",
+        )
 
     def test_the_whole_prune_counts_views_with_the_caches(self) -> None:
         out = S.prune_published(

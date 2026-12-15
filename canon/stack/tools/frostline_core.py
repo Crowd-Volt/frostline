@@ -6255,6 +6255,7 @@ def cmd_status_config():
 
 CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
 CACHE_TOOLS_REPAIR = 'frostline setup --runtime-tools --runtime-tools-dmg /path/to/runtime.dmg'
+CACHE_GC = 'frostline gc --yes   (drops the published shared cache whose view was built again), then frostline wait --for cache-ready'
 CACHE_WARNING_PREFIX = 'frostline: launching uncached ('
 
 
@@ -6275,6 +6276,12 @@ def _cache_failure(rec):
     reason = (result.get('message') or (result.get('dyld_cache') or {}).get('reason')
               or 'the shared cache was not admitted and the build recorded no reason')
     return ' '.join(str(reason).split())[:400]
+
+
+def _cache_fix(rec, default=CACHE_RETRY):
+    """A failed build's fix: what it recorded, else frostline gc for a stale published generation (the cache's own reason), else default."""
+    result = rec.get('result') or {}
+    return result.get('next') or (CACHE_GC if _bb().STALE_PUBLISHED in str((result.get('dyld_cache') or {}).get('reason')) else default)
 
 
 def _bg_record_is_current(rec: dict[str, Any]) -> bool:
@@ -6337,7 +6344,7 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
         if rec.get('state') == 'done' or ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted':
             return None
         if rec.get('state') == 'failed':
-            reason, fix = _cache_failure(rec), (rec.get('result') or {}).get('next') or CACHE_RETRY
+            reason, fix = _cache_failure(rec), _cache_fix(rec)
         elif _bg_building() or BG_WANT.exists() or _bg_starting():
             reason, fix = 'the shared-cache build has not finished', 'frostline wait --for cache-ready'
         else:
@@ -6436,13 +6443,13 @@ def _shared_cache_state(s=None):
             out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next='frostline test xctest PRODUCTS   (the next XCUITest launch tries again; its record keeps the reason)',
                        note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
         if out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
-            out.update(reason=_cache_failure(rec), next=(rec.get('result') or {}).get('next') or CACHE_RETRY)
+            out.update(reason=_cache_failure(rec), next=_cache_fix(rec))
             out['note'] = 'the shared cache is admitted, but its build failed (%s): its load-order and keyboard passes did not run' % out['reason']
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
         missing = _cache_tools_problem() if result.get('up_ok') and not result.get('dyld_cache') and not result.get('message') else None
         reason = missing or _cache_failure(rec)
-        repair = result.get('next') or (CACHE_TOOLS_REPAIR if missing else CACHE_RETRY)
+        repair = _cache_fix(rec, CACHE_TOOLS_REPAIR if missing else CACHE_RETRY)
         out.update(background='failed', uncached=True, reason=reason, note='cache: failed (%s), launches are uncached' % reason, next=repair)
     else:
         out['uncached'] = True
@@ -14170,10 +14177,15 @@ def cmd_cache_build(a):
                            **({'next': CACHE_TOOLS_REPAIR} if missing else {}),
                            'down_exit_status': down_exit,
                            **({'down_error': down_error or down_stderr.strip()[-400:]} if down_exit != 0 else {})})
+        if ok:
+            rec.pop('stale_heal', None)   # a later return to a stale generation heals again
         _bg_write(rec)
         if lease is not None:   # the box's build is over: the next member's goes now, not after this account's order passes
             lease.release()
             lease = None
+        if not ok:   # after the lease (SEC-3120 F2: the prune can take minutes)
+            _bg_heal_after_build(rec, dc, a.app, a.variant)
+            _bg_write(rec)
         if ok and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
             _bg_holder_write('reorder')
             t1 = time.time()
@@ -14205,6 +14217,16 @@ def cmd_cache_build(a):
         os.close(fd)
     nxt = _bg_yield_to_build()
     return {'ok': ok, 'shared_cache': rec, 'yielded_to_build': nxt}
+
+
+def _bg_heal_after_build(rec, dc, app, variant):
+    """frostline_bgbuild.heal_stale on the reason the cache recorded (dc), never the combined message, which can end in a line of the
+    guest-written builder log; a healed key queues the build again unless one is queued already (F6)."""
+    if healed := _bb().heal_stale(rec, str(CFG.home), dc.get('key'), dc.get('reason')):
+        rec['healed'] = healed
+        if not BG_WANT.exists():
+            _bg_want_write(app, variant, 'retry: the store dropped the published generation whose view was built again')
+    return healed
 
 
 def _bg_restale_drain(me, env):
