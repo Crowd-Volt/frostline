@@ -321,15 +321,18 @@ first_setup_again() {   # every first setup the record names, started again (the
   done 5< "$FIRST_SETUP_STOPPED"
   rm -f -- "$FIRST_SETUP_STOPPED"
 }
-# first_setup_synced SYNC_ANSWER: the record keeps only the accounts the team sync did not start again (its "restarted": a member
-# it skipped, with no manager running or one that did not answer, is started by on_exit). An answer that cannot be read keeps all.
+# first_setup_synced SYNC_ANSWER: the record keeps only the accounts the team sync did not start again (its "restarted") or defer
+# (its "deferred": the service's tick restarts each when its own jobs end, and starts its first setup then). A member it skipped, with
+# no manager running or one that did not answer, is started by on_exit. An answer that cannot be read keeps all.
 first_setup_synced() {
   local left
   [ -e "$FIRST_SETUP_STOPPED" ] || return 0
   left=$(printf '%s\n' "$1" | tail -n 1 | python3 -I -c 'import json, sys
-done = json.loads(sys.stdin.read()).get("restarted")
-if not isinstance(done, list):
+answer = json.loads(sys.stdin.read())
+done, later = answer.get("restarted"), answer.get("deferred") or []
+if not isinstance(done, list) or not isinstance(later, list):
     raise SystemExit(1)
+done += later
 for line in open(sys.argv[1]):
     if line.split() and line.split()[0] not in done:
         print(line.rstrip())' "$FIRST_SETUP_STOPPED") || return 0

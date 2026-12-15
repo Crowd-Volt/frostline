@@ -1070,11 +1070,24 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         rc, left, _ = self.sync(json.dumps({"restarted": ["m1", "m2"], "skipped": []}))
         self.assertEqual((rc, left), (0, None))
 
+    def test_a_member_the_sync_deferred_is_the_ticks_to_start_not_on_exits(
+        self,
+    ) -> None:
+        """A member whose own jobs run (a shared-cache build) is deferred: the service's tick restarts its core when they end and
+        starts its first setup then. on_exit must not start one against the core it has not restarted yet."""
+        answer = json.dumps({"restarted": ["m1"], "deferred": ["m2"], "skipped": []})
+        self.assertEqual(self.sync(answer)[:2], (0, None))
+        rc, left, _ = self.sync(
+            json.dumps({"restarted": [], "deferred": ["m2"], "skipped": ["m1"]})
+        )
+        self.assertEqual((rc, left), (0, "m1 2000\n"))
+
     def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
         for answer in (
             "not json",
             json.dumps({"restarted": "m1"}),
             json.dumps({"skipped": []}),
+            json.dumps({"restarted": ["m1"], "deferred": "m2"}),
         ):
             rc, left, _ = self.sync(answer)
             self.assertEqual((rc, left), (0, "m1 2000\nm2 2001\n"), answer)

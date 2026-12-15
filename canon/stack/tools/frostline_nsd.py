@@ -2952,13 +2952,14 @@ def require_forward_guard() -> None:
 
 def tick_due(force: bool = False, now: Callable[[], float] = time.time) -> bool:
     """whether this tick has work: a fresh start, a box that holds the forward guard, a team box (its ceilings follow what the members
-    hold), a build lease, or pressure samples"""
+    hold), a build lease, pressure samples, or a member whose team sync waits for its own jobs"""
     return (
         force
         or forwards_guarded()
         or ARB.limits_due()
         or os.path.exists(ARB.BUILD_LEASE)
         or ARB.pressure_due(now())
+        or os.path.exists(ARB.TEAM_SYNC_DUE)
     )
 
 
@@ -2969,6 +2970,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
         ("forward guard", guard_forwards),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
+        ("team sync", lambda: ARB.team_sync_waiting(now())),
     ):
         try:
             step()

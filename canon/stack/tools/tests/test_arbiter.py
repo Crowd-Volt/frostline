@@ -106,6 +106,8 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                     ("PROC", os.path.join(d, "proc")),
                     ("BOOST_DIR", os.path.join(d, "boost")),
                     ("PRESSURE_DIR", os.path.join(d, "pressure")),
+                    ("TEAM_SYNC_DUE", os.path.join(d, "team-sync.json")),
+                    ("TEAM_SYNC_LOCK", os.path.join(d, "team-sync.lock")),
                 ):
                     more.enter_context(mock.patch.object(ARB, name, value))
                 more.enter_context(
@@ -4142,6 +4144,214 @@ class HideProcesses(unittest.TestCase):
         said, ran, tab = self.hide(hidden, self.FSTAB)
         self.assertEqual((said, ran), ("already", ["/usr/sbin/groupadd (fstab plain)"]))
         self.assertIn("hidepid=invisible,gid=997", tab)
+
+
+class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
+    """Lab 7, 12-14: the installer's admin setup started that account's shared-cache build, and the team sync's core restart two
+    seconds later ended it (core_lost; users-check found no cache). counts() leaves the runtime's own chores out, so the sync took
+    the account for idle. Such a member's restart now waits for them (deferred), and the tick restarts it when they end, or when
+    it has waited TEAM_SYNC_WAIT_S."""
+
+    def sync(
+        self, d: str, now: float | None = None
+    ) -> tuple[dict[str, Any] | list[str], list[str]]:
+        """op_team_sync (NOW None) or the tick's pass at NOW -> (its answer, the member commands it ran)"""
+        calls: list[str] = []
+
+        def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
+            calls.append(" ".join(argv))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(ARB, "root_run", side_effect=fake),
+            mock.patch.object(
+                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
+            ),
+            mock.patch.object(ARB, "hide_processes", return_value="already"),
+            mock.patch.object(
+                ARB.os.path,
+                "exists",
+                side_effect=lambda p: p.endswith("/bus") or os.access(p, os.F_OK),
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            reply = (
+                ARB.op_team_sync(None, peer(uid=0), {}, [])
+                if now is None
+                else ARB.team_sync_waiting(now)
+            )
+        self.said = said.getvalue()
+        return reply, calls
+
+    @staticmethod
+    def restarted(calls: list[str]) -> bool:
+        return any("try-restart frostline-core.service" in c for c in calls)
+
+    def deferred(self, d: str) -> float:
+        """the member's sync, while its shared-cache build runs: deferred, nothing restarted -> when it began to wait"""
+        reply, calls = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual((reply["restarted"], reply["deferred"]), ([], [MYNAME]), reply)
+        self.assertFalse(self.restarted(calls), calls)
+        self.assertFalse([c for c in calls if "frostline-first-setup" in c], calls)
+        return json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+
+    def test_a_running_shared_cache_build_defers_the_restart_counts_do_not_see_it(
+        self,
+    ) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            self.assertEqual(
+                (ARB.counts(ME)[0], ARB.internal_held(ME)), (0, 1)
+            )  # what the sync read before: idle
+            self.deferred(d)
+
+    def test_a_build_that_waits_for_memory_before_its_slot_defers_it_too(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            Path(ARB.BUILD_LEASE).write_text(
+                json.dumps(
+                    {
+                        "uid": ME,
+                        "name": MYNAME,
+                        "pid": os.getpid(),
+                        "start": N.start_time(os.getpid()),
+                        "ceiling": 0,
+                        "need": 20 << 30,
+                    }
+                )
+            )
+            self.assertEqual(ARB.internal_work(ME), (0, True))
+            self.deferred(d)
+
+    def test_the_tick_restarts_it_once_its_jobs_end_and_starts_its_first_setup(
+        self,
+    ) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            reply, calls = self.sync(d, now=since + 60)
+            self.assertEqual(reply, [])  # still building: it still waits
+            self.assertFalse(self.restarted(calls), calls)
+            os.unlink(os.path.join(d, "slots", str(ME), "bgcache"))
+            reply, calls = self.sync(d, now=since + 90)
+            self.assertFalse(
+                os.path.exists(ARB.TEAM_SYNC_DUE)
+            )  # SEC-3148 F1: in the box's folder, not /run
+        self.assertEqual(reply, [MYNAME])
+        self.assertTrue(self.restarted(calls), calls)
+        self.assertTrue(
+            [c for c in calls if "--unit=frostline-first-setup" in c], calls
+        )
+
+    def test_the_wait_is_bounded_then_the_core_restarts_whatever_runs(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            again, _ = self.sync(
+                d
+            )  # a second update while it waits keeps its first time: the bound is from then
+            assert isinstance(again, dict)
+            self.assertEqual(again["deferred"], [MYNAME])
+            self.assertEqual(
+                json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)], since
+            )
+            reply, calls = self.sync(d, now=since + ARB.TEAM_SYNC_WAIT_S - 1)
+            self.assertFalse(self.restarted(calls), calls)
+            reply, calls = self.sync(d, now=since + ARB.TEAM_SYNC_WAIT_S)
+        self.assertEqual(reply, [MYNAME])
+        self.assertTrue(self.restarted(calls), calls)
+
+    def test_an_idle_member_is_restarted_at_once_and_the_tick_has_nothing_to_do(
+        self,
+    ) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            reply, calls = self.sync(d)
+            assert isinstance(reply, dict)
+            self.assertEqual((reply["restarted"], reply["deferred"]), ([MYNAME], []))
+            self.assertTrue(self.restarted(calls), calls)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+            self.assertEqual(self.sync(d, now=time.time())[0], [])
+
+    def test_a_member_who_left_while_it_waited_is_forgotten(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            write_registry(doc({}))
+            reply, calls = self.sync(d, now=since + ARB.TEAM_SYNC_WAIT_S)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+        self.assertEqual((reply, self.restarted(calls)), ([], False))
+
+    def test_the_service_ticks_while_a_member_waits(self) -> None:
+        with (
+            box(doc({MYNAME: member(slots=6)})),
+            mock.patch.object(ARB, "limits_due", return_value=False),
+            mock.patch.object(ARB, "pressure_due", return_value=False),
+        ):
+            self.assertFalse(N.tick_due())
+            Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): 1.0}))
+            self.assertTrue(N.tick_due())
+            with mock.patch.object(ARB, "team_sync_waiting") as waiting:
+                N.tick_work()
+            waiting.assert_called_once()
+
+    def test_the_wait_is_half_an_hour_a_build_leases_longest(self) -> None:
+        """SEC-3148 F2: the bound is a number, not just a name"""
+        self.assertEqual(ARB.TEAM_SYNC_WAIT_S, 1800)
+
+    def test_the_record_is_roots_alone(self) -> None:
+        """SEC-3148 F3: who was building at an update is no member's to read (the build lease is 0600 for the same reason)"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            Path(ARB.TEAM_SYNC_DUE + ".new").write_text("{}")
+            os.chmod(
+                ARB.TEAM_SYNC_DUE + ".new", 0o644
+            )  # a temp file left from before keeps no wider mode
+            self.deferred(d)
+            self.assertEqual(os.stat(ARB.TEAM_SYNC_DUE).st_mode & 0o777, 0o600)
+
+    def test_a_time_that_is_not_one_ends_the_wait_and_says_so(self) -> None:
+        """SEC-3148 F4 (root: fail toward restart): Infinity, a future time or a word is a wait that is over"""
+        for since in ("Infinity", time.time() + 3600, "NaN", "soon"):
+            with box(doc({MYNAME: member(slots=6)})) as d:
+                running(d, ME, "bgcache", member=MYNAME)
+                Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): since}))
+                reply, calls = self.sync(d, now=time.time())
+            self.assertEqual(reply, [MYNAME], since)
+            self.assertTrue(self.restarted(calls), since)
+            self.assertIn("restarts now", self.said, since)
+
+    def test_a_record_that_cannot_be_read_restarts_every_member_now(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            Path(ARB.TEAM_SYNC_DUE).write_text("{not json")
+            reply, calls = self.sync(d, now=time.time())
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+        self.assertEqual(reply, [MYNAME])
+        self.assertTrue(self.restarted(calls), calls)
+        self.assertIn("cannot be read", self.said)
+
+    def test_a_device_started_while_it_waits_drops_the_wait_and_says_whose(
+        self,
+    ) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            os.unlink(os.path.join(d, "slots", str(ME), "bgcache"))
+            running(d, ME, "d1", member=MYNAME)
+            reply, calls = self.sync(d, now=since + 60)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+        self.assertEqual((reply, self.restarted(calls)), ([], False))
+        self.assertIn(
+            f"(uid {ME}) started a device while its restart waited", self.said
+        )
+
+    def test_the_tick_does_no_root_attach_while_the_member_waits(self) -> None:
+        """SEC-3148 F5: the tick reads the member's own jobs before the store attach it would make every 30 s"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            _, calls = self.sync(d, now=since + 60)
+        self.assertFalse([c for c in calls if "attach" in c], calls)
 
 
 if __name__ == "__main__":

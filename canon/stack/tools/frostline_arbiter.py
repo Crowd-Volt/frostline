@@ -20,6 +20,7 @@ import errno
 import fcntl
 import grp
 import json
+import math
 import os
 import pwd
 import re
@@ -58,6 +59,11 @@ QUEUE_PER_BOX = 64
 QUEUE_GRACE_S = 60.0  # a ticket this long past its bound is out of line whatever its worker does (REV-2646 #1)
 QUEUE_TICK_S = 1.0  # how often a waiting worker looks again (under SLOT_LOCK) and checks that its caller is still there
 TEAM_LOCK = os.path.join(proto.RUN_DIR, "team.lock")
+# A member whose sync waits for its own jobs to end ({uid: when it began to wait}), and the lock a sync and the tick that finishes
+# a waiting one hold: a core restart ended a member's shared-cache build (lab 7, 12-14: users-check found no cache)
+TEAM_SYNC_DUE = os.path.join(proto.RUN_DIR, "team-sync.json")
+TEAM_SYNC_LOCK = os.path.join(proto.RUN_DIR, "team-sync.lock")
+TEAM_SYNC_WAIT_S = 1800  # the longest a member's restart waits for its jobs (a build's lease lasts at most 30 minutes)
 BOOST_DIR = os.path.join(
     proto.RUN_DIR, "boost"
 )  # the launch-boost tokens' locks (op_boost_lease)
@@ -401,6 +407,14 @@ def internal_held(uid: int, dirpath: str | None = None) -> int:
         for e in _entries(dirpath)
         if e.get("uid") == uid and e.get("device") in INTERNAL_DEVICES
     )
+
+
+def internal_work(uid: int, dirpath: str | None = None) -> tuple[int, bool]:
+    """The runtime's own work the account runs now, which its core's restart would end: (its chores' slots, internal_held: the
+    shared-cache build, prewarm order, the launch-services pass; whether it holds or waits for the box's build lease: a build waits
+    for memory before it takes its slot). counts() leaves both out."""
+    building = build_lease_of(uid) is not None or build_wait_of(uid) > 0
+    return internal_held(uid, dirpath), building
 
 
 def holds_any(uid: int, dirpath: str | None = None) -> bool:
@@ -3184,89 +3198,189 @@ def op_team_sync(
 ) -> dict[str, Any]:
     """After a kit switch (root, the installer): every member's own units pick up the new kit. A member whose devices are up keeps its
     running units until its next update; a unit that is not running is not started, except the cleanup timer, which members
-    who joined before MEMBER_UNITS had it lack."""
+    who joined before MEMBER_UNITS had it lack. A member whose own jobs run (internal_work) is "deferred": the service's tick
+    restarts it when they end (team_sync_waiting)."""
     team = load_team()
+    out: dict[str, list[str]] = {"restarted": [], "skipped": [], "deferred": []}
     if team is None:
-        return {"ok": True, "restarted": [], "skipped": []}
-    done: list[str] = []
-    skipped: list[str] = []
-    for name in sorted(team["members"]):
-        e = team["members"][name]
-        try:
-            pw = pwd.getpwuid(e["uid"])
-        except KeyError:
-            skipped.append(name)
-            continue
-        if pw.pw_name != name:
-            skipped.append(name)
-            continue
-        # the member's view of the shared store: made again when the store was (the installer rebuilds it after a teardown, and a view of
-        # an older store is not mounted); idempotent while it is there. Membership is read again and the view made under the lock
-        # `team remove` holds while it takes the entry out: a remove that came after this sync began never has its view mounted again
-        # after its teardown (it waits for this one attach, then detaches)
-        with locked(TEAM_LOCK):
-            now = load_team()
-            if now is None or (now["members"].get(name) or {}).get("uid") != e["uid"]:
-                skipped.append(name)
-                continue
-            try:
-                attached = root_run(
-                    [
-                        "/usr/bin/python3",
-                        "-B",
-                        os.path.join(N.HERE, "frostline_store.py"),
-                        "attach",
-                        "--account",
-                        name,
-                    ],
-                    300,
-                )
-            except N.Refused:
-                attached = None  # a hang or a failure of one member's mount is that member's: the others still get their units
-        if attached is None or attached.returncode:
-            skipped.append(name)
-            continue
-        try:
-            protect_manager(
-                pw.pw_uid
-            )  # root's, so a member whose devices are up gets it too (one who joined before it had none)
-        except N.Refused:
-            pass  # a systemctl that hangs is logged by root_run; the next sync tries again
-        if not os.path.exists(f"/run/user/{pw.pw_uid}/bus"):
-            skipped.append(
-                name
-            )  # no manager running: its units start with its next login (its view is made already)
-            continue
-        if counts(e["uid"])[0]:
-            skipped.append(name)
-            continue
-        try:
-            systemctl_user(pw, "daemon-reload", timeout=30)
-            systemctl_user(pw, "enable", "--now", CLEANUP_TIMER, timeout=60)
-            systemctl_user(
-                pw,
-                "try-restart",
-                "frostline-core.service",
-                "frostline-serve.service",
-                "frostline-mcp-broker.service",
-                "frostline-forward-broker.service",
-                timeout=60,
+        return {"ok": True, **out}
+    with locked(TEAM_SYNC_LOCK):
+        due = _sync_due()
+        for name in sorted(team["members"]):
+            uid = team["members"][name]["uid"]
+            out[sync_member(name, uid, time.time(), due.get(uid))].append(name)
+    return {"ok": True, **out, "processes": hide_processes()}
+
+
+def team_sync_waiting(now: float | None = None) -> list[str]:
+    """The service's tick: each member whose sync waits (TEAM_SYNC_DUE) is synced again, so its core restarts once its own jobs end,
+    or when it has waited TEAM_SYNC_WAIT_S. Nothing while a sync runs: that sync does it. Returns the members restarted."""
+    with locked(TEAM_SYNC_LOCK, wait=False) as free:
+        due = _sync_due() if free else {}
+        names = (
+            {e["uid"]: n for n, e in ((load_team() or {}).get("members") or {}).items()}
+            if due
+            else {}
+        )
+        return [
+            names[uid]
+            for uid, since in sorted(due.items())
+            if sync_member(
+                names.get(uid, ""), uid, time.time() if now is None else now, since
             )
-            start_first_setup(
-                pw
-            )  # the new kit's views and shared cache, built by the member's own account in the background
+            == "restarted"
+        ]
+
+
+def _sync_due() -> dict[int, float]:
+    """{uid: when its sync began to wait}. It fails toward the restart: a time that is not one (not finite, in the future) reads 0,
+    the wait over; a record that cannot be read is said, removed, and every member reads 0."""
+    try:
+        with open(TEAM_SYNC_DUE) as f:
+            raw = json.load(f)
+        due = {int(k): float(v) for k, v in raw.items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        _say(
+            f"the wait record cannot be read ({type(e).__name__}): every member's core restarts now"
+        )
+        with contextlib.suppress(OSError):
+            os.unlink(TEAM_SYNC_DUE)
+        return {
+            m["uid"]: 0.0 for m in ((load_team() or {}).get("members") or {}).values()
+        }
+    for uid, since in due.items():
+        if not math.isfinite(since) or since > time.time():
+            _say(
+                f"uid {uid}'s wait began at {since}, not a time: its core restarts now"
+            )
+            due[uid] = 0.0
+    return due
+
+
+def _say(what: str) -> None:
+    print(f"frostline-nsd: team sync: {what}", file=sys.stderr, flush=True)
+
+
+def sync_member(name: str, uid: int, now: float, since: float | None) -> str:
+    """One member's part of a team sync (held: TEAM_SYNC_LOCK): "restarted", "skipped" or "deferred". A deferred member is recorded
+    with SINCE, when it began to wait (now, the first time); any other answer ends its wait."""
+    result = _sync_member(name, uid, now, since) if name else "skipped"
+    due = _sync_due()
+    if result == "deferred":
+        due[uid] = now if since is None else since
+    else:
+        due.pop(uid, None)
+    if due:  # root's alone, as the build lease is: who was building at an update is no member's to read
+        tmp = f"{TEAM_SYNC_DUE}.new"
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        with open(fd, "w") as f:
+            os.fchmod(
+                fd, 0o600
+            )  # a file left from before keeps its mode through O_CREAT
+            json.dump({str(k): v for k, v in due.items()}, f)
+        os.replace(tmp, TEAM_SYNC_DUE)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(TEAM_SYNC_DUE)
+    return result
+
+
+def _waits(name: str, uid: int, now: float, since: float | None) -> bool:
+    """The account's own jobs (internal_work) end with its core: its restart waits while they run, TEAM_SYNC_WAIT_S at most from
+    SINCE (when it began to wait; None: now)."""
+    held, building = internal_work(uid)
+    if not (held or building):
+        return False
+    if since is not None and now - since >= TEAM_SYNC_WAIT_S:
+        _say(
+            f"{name}'s wait is up ({now - since:.0f} s): its core restarts with its own jobs running"
+        )
+        return False
+    if since is None:  # said once, when it begins: the tick asks again every 30 s
+        _say(
+            f"{name}'s core restarts when its own jobs end ({held} chore slot(s), build lease {'held' if building else 'none'};"
+            f" at most {TEAM_SYNC_WAIT_S} s)"
+        )
+    return True
+
+
+def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError:
+        return "skipped"
+    if pw.pw_name != name:
+        return "skipped"
+    if since is not None and _waits(name, uid, now, since):
+        return "deferred"  # the tick reads the member's own jobs first: no root attach while they run
+    # the member's view of the shared store: made again when the store was (the installer rebuilds it after a teardown, and a view of
+    # an older store is not mounted); idempotent while it is there. Membership is read again and the view made under the lock
+    # `team remove` holds while it takes the entry out: a remove that came after this sync began never has its view mounted again
+    # after its teardown (it waits for this one attach, then detaches)
+    with locked(TEAM_LOCK):
+        team = load_team()
+        if team is None or (team["members"].get(name) or {}).get("uid") != uid:
+            return "skipped"
+        try:
+            attached = root_run(
+                [
+                    "/usr/bin/python3",
+                    "-B",
+                    os.path.join(N.HERE, "frostline_store.py"),
+                    "attach",
+                    "--account",
+                    name,
+                ],
+                300,
+            )
         except N.Refused:
-            skipped.append(
-                name
-            )  # a manager that does not answer is that member's, not the install's, to fix
-            continue
-        done.append(name)
-    return {
-        "ok": True,
-        "restarted": done,
-        "skipped": skipped,
-        "processes": hide_processes(),
-    }
+            attached = None  # a hang or a failure of one member's mount is that member's: the others still get their units
+    if attached is None or attached.returncode:
+        return "skipped"
+    try:
+        protect_manager(
+            pw.pw_uid
+        )  # root's, so a member whose devices are up gets it too (one who joined before it had none)
+    except N.Refused:
+        pass  # a systemctl that hangs is logged by root_run; the next sync tries again
+    if not os.path.exists(f"/run/user/{pw.pw_uid}/bus"):
+        return "skipped"  # no manager running: its units start with its next login (its view is made already)
+    if counts(uid)[0]:
+        if since is not None:
+            _say(
+                f"{name} (uid {uid}) started a device while its restart waited: it keeps its units until its next update"
+            )
+        return "skipped"
+    if since is None and _waits(
+        name, uid, now, since
+    ):  # the tick asked before the attach
+        return "deferred"
+    if since is not None:
+        _say(f"{name}'s core restarts after {now - since:.0f} s")
+    try:
+        systemctl_user(pw, "daemon-reload", timeout=30)
+        systemctl_user(pw, "enable", "--now", CLEANUP_TIMER, timeout=60)
+        systemctl_user(
+            pw,
+            "try-restart",
+            "frostline-core.service",
+            "frostline-serve.service",
+            "frostline-mcp-broker.service",
+            "frostline-forward-broker.service",
+            timeout=60,
+        )
+        start_first_setup(
+            pw
+        )  # the new kit's views and shared cache, built by the member's own account in the background
+    except N.Refused:
+        return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
+    return "restarted"
 
 
 ENROLL_ACTIONS = ("mint", "revoke")
