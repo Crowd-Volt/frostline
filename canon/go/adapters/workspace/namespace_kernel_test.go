@@ -391,6 +391,48 @@ func writeMaskFixtureJSON(t *testing.T, path string, value map[string]any) {
 // A thread that exits while its cgroup's thread list is read is printed as 0 (MEASURED on lab 7, kernel 7.0: a quarter of
 // reads under churn). Such a list must not refuse private staging (exit 22 under load): it is read again.
 func TestAThreadListReadUnderChurnIsNotRefused(t *testing.T) {
+	if os.Getenv(churnChildEnv) != "" {
+		churnAndRead(t)
+		return
+	}
+	// The churn must be this test's alone. Its own cgroup is the whole check's under pr_check, where every other test binary's
+	// threads come and go too, so a 0 can be named in every read the check makes (12-14 and 12-15 release checks: "lists "0"
+	// after 7 reads"; 8 copies in one scope on a pool runner: 8 of 24 refused, one copy alone: 10 of 10 taken). The test runs
+	// again in a cgroup made for it, which holds its threads and nothing else.
+	text, err := os.ReadFile("/proc/self/cgroup")
+	own := statusField(string(text), "0::")
+	if err != nil || !filepath.IsAbs(own) {
+		t.Skipf("no unified cgroup: %v", err)
+	}
+	cgroup := "/sys/fs/cgroup" + filepath.Join(own, "churn-"+strconv.Itoa(os.Getpid()))
+	if mkErr := os.Mkdir(cgroup, 0o755); mkErr != nil { //nolint:gosec // a child of this test process's own cgroup
+		t.Skipf("cannot make a cgroup of its own for the churn: %v", mkErr)
+	}
+	defer func() { must(t, os.Remove(cgroup)) }() // the child has exited: the cgroup is empty
+	dir, err := os.Open(cgroup)                   //nolint:gosec // the cgroup this test just made
+	must(t, err)
+	defer func() { _ = dir.Close() }()
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAThreadListReadUnderChurnIsNotRefused$", "-test.v") //nolint:gosec // the test binary itself
+	child.Env = append(os.Environ(), churnChildEnv+"=1")
+	child.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(dir.Fd())} // born in it: no thread of it runs elsewhere
+	out, err := child.CombinedOutput()
+	switch {
+	case err != nil && strings.Contains(string(out), "--- FAIL"):
+		t.Fatalf("in a cgroup of its own:\n%s", out)
+	case err != nil:
+		t.Skipf("cannot start the test in a cgroup of its own: %v %s", err, out)
+	case strings.Contains(string(out), "--- SKIP"):
+		t.Skipf("in a cgroup of its own:\n%s", out)
+	}
+	t.Logf("in a cgroup of its own:\n%s", out)
+}
+
+const churnChildEnv = "FROSTLINE_TEST_CHURN_CHILD"
+
+// churnAndRead starts and ends threads as fast as it can and reads its own cgroup's thread list meanwhile: a read that names an
+// exiting thread 0 must still be taken by the check's own read of the list.
+func churnAndRead(t *testing.T) {
+	t.Helper()
 	text, err := os.ReadFile("/proc/self/cgroup")
 	own := statusField(string(text), "0::")
 	list := "/sys/fs/cgroup" + filepath.Join(own, "cgroup.threads")
