@@ -56,6 +56,13 @@ def snippet(name: str) -> str:
     return m.group(1).replace("'\"'\"'", "'")
 
 
+def kit_jobs() -> str:
+    """install.sh's one list of the kit's own launches, as the snippets read it from their environment"""
+    m = re.search(r"^KIT_JOBS='(.*)'$", install_text(), re.M)
+    assert m, 'KIT_JOBS not found in install.sh'
+    return m.group(1)
+
+
 def old_kit_fn() -> str:
     m = re.search(r'^stop_old_cache_session\(\) \{[^\n]*\n.*?^\}\n', install_text(), re.S | re.M)
     assert m, 'stop_old_cache_session not found in install.sh'
@@ -457,7 +464,8 @@ class StopOldCacheSession(unittest.TestCase):
     def read(self, keep: str = '', roots: list[str] | None = None, owner: int | None = None) -> str:
         roots = [str(self.kit.resolve())] if roots is None else roots
         r = subprocess.run([sys.executable, '-I', '-c', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep,
-                            str(os.getuid() if owner is None else owner), *roots], input=self.doc(), capture_output=True, text=True, timeout=20)
+                            str(os.getuid() if owner is None else owner), *roots], input=self.doc(), capture_output=True, text=True, timeout=20,
+                           env=dict(os.environ, KIT_JOBS=kit_jobs()))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
@@ -619,7 +627,9 @@ class StopOldCacheSession(unittest.TestCase):
         (shims / 'runuser').write_text('#!/bin/sh\nshift 3\nexec "$@"\n')   # runuser -u USER -- COMMAND...
         (shims / 'runuser').chmod(0o755)
         roots = [self.kit.resolve()] if roots is None else roots
-        script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\nBG_SESSION_DOC_PY=$5\n{old_kit_fn()}\n'
+        # KIT_JOBS as install.sh has it: a shell variable, not exported, so only a call that passes it gives it
+        script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\nBG_SESSION_DOC_PY=$5\n'
+                  f"KIT_JOBS='{kit_jobs()}'\n{old_kit_fn()}\n"
                   'stop_old_cache_session "$2" "$3" "$4"')
         env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}", PREFIX='/unused', KITS='/unused', ROOT_UID=str(os.getuid()),
                    STATE=str(self.state), TEST_ROOTS='\n'.join(map(str, roots)),

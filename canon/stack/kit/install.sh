@@ -6,6 +6,7 @@
 #   ./install.sh --check                   report only; changes nothing (no sudo needed)
 #   sudo ./install.sh --uninstall          stop the account's devices and remove its Frostline user units (INSTALL.md "Uninstall")
 #   sudo ./install.sh --devices-check      end every account's free standbys; exit 3 when any account's device is up (frostline update)
+#   sudo ./install.sh --first-setup-again  start the first setups the guard ended again (frostline update, after a failed hand-off)
 #
 # Frostline runs as YOU. There is no service user and no sudo rule: the core is a systemd user service (lingering on) of the
 # account that installed it, its state is ~/.local/state/frostline, and its socket is $XDG_RUNTIME_DIR/frostline/core.sock. Root is
@@ -68,6 +69,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
     --devices-check) MODE=devices ;;   # root 12-14: frostline update's guard alone (exit 3: devices up)
+    --first-setup-again) MODE=first-setup ;;   # SEC-3084: the first setups the guard ended, started again
     --yes|-y) MODE=install ;;
     --uninstall) MODE=uninstall ;;   # review 16 (lab 5 r24): remove the guard units this installer wrote
     --prefix) PREFIX="$2"; shift ;;
@@ -208,9 +210,14 @@ for (doc,) in db.execute("SELECT doc FROM session_docs"):
     sb = s.get("standby") if isinstance(s, dict) else None
     if isinstance(sb, dict) and sb and not sb.get("claimed_at") and isinstance(s.get("id"), str):
         print(s["id"])'
+# The sessions the kit itself launches, by their exact names: the shared-cache build and the launch-services
+# prep (on the internal bgcache and bgls devices), setup's prewarm and its order recordings (no device). Every snippet below that tells
+# the kit's own launches from a caller's reads this list from its environment (KIT_JOBS); without it nothing is the kit's.
+KIT_JOBS='(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}'
 # stdin: the device list; argv[1]: the unclaimed standby sessions of the records. Prints "free DEVICE SESSION" for each free standby
-# up, "up DEVICE SESSION" for each other device up (? for a name that is not a plain word: it is never put on a command line).
-FREE_STANDBYS_PY='import json, re, sys
+# up, "kit - SESSION" for each of the kit's own launches with no device (KIT_JOBS: setup's prewarm and order recordings), "up DEVICE
+# SESSION" for each other device up (? for a name that is not a plain word: it is never put on a command line).
+FREE_STANDBYS_PY='import json, os, re, sys
 try:
     rows = json.loads(sys.stdin.read().strip().splitlines()[-1]).get("devices") or []
     if not isinstance(rows, list):
@@ -223,12 +230,15 @@ if rows is None:
     sys.exit(0)
 docs = set(sys.argv[1].split()) if len(sys.argv) > 1 else set()
 word = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
+kit_job = re.compile(os.environ.get("KIT_JOBS") or r"(?!)").fullmatch
 for r in rows:
     if not isinstance(r, dict) or r.get("internal") or r.get("state") in ("ended", "failed", "orphaned"):
         continue
     d, s = (x if isinstance(x, str) and word(x) else None for x in (r.get("device"), r.get("session")))
     if d and s and (r.get("standby") is True or r.get("state") == "standby" or s in docs):
         print("free", d, s)
+    elif r.get("device") is None and s and kit_job(s):
+        print("kit - " + s)
     else:
         print("up", d or "?", s or "?")'
 STANDBY_SETTLE_S=3   # between a round of downs and the next read; at most 4 rounds and one quiet read: under 20 s
@@ -274,37 +284,122 @@ device_rows() {   # device_rows ACCOUNT UID STATE [member]
     return 0
   fi
   docs=$(as_user "$1" timeout 30 python3 -I -c "$STANDBY_DOCS_PY" "$3" 2>/dev/null | head -c 65536) || docs=''   # after the list: as new
-  printf '%s\n' "$list" | python3 -I -c "$FREE_STANDBYS_PY" "$docs" ${4:+strict}
+  printf '%s\n' "$list" | KIT_JOBS=$KIT_JOBS python3 -I -c "$FREE_STANDBYS_PY" "$docs" ${4:+strict}
 }
-stop_free_standbys() {   # every account's free standbys ended; 1, with the devices still up named, when any account has one
-  local accounts acct uid st rows free up d s n round quiet member deadline all='' who='' shown=''
-  accounts=$(guard_accounts) || { echo "the team registry $TEAM_JSON could not be read, so the members' devices could not be counted (the core was not touched)" >&2; return 1; }
-  while read -r acct uid st <&4; do
-    round=0; quiet=1; member=member; [ "$acct" != "$RUN_ACCOUNT" ] || member=''
-    deadline=$((SECONDS + 180))   # a member's standbys: ended within 3 minutes, or left up (and refused)
-    while :; do
-      rows=$(device_rows "$acct" "$uid" "$st" $member); free=$(sed -n 's/^free //p' <<< "$rows")
-      if [ -n "$free" ] && [ "$round" -lt 4 ] && { [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ]; }; then
-        round=$((round+1)); quiet=0
-        while read -r d s; do
-          [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ] || break
-          as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device "$d" down --session "$s" --only-unclaimed || true
-        done <<< "$free"
-        sleep "$STANDBY_SETTLE_S"; continue
-      fi
-      if [ -z "$free" ] && [ "$quiet" = 0 ]; then quiet=1; sleep "$STANDBY_SETTLE_S"; continue; fi   # after a down: read once more
-      break
-    done
-    up=$(sed -n 's/^\(free\|up\) //p' <<< "$rows"); [ -n "$up" ] || continue
+# #2963 (release team leg .39, lab 4): about 40 s after an update the arbiter's member sync starts each member's first setup
+# (frostline-first-setup.service, the new kit's cache and views), whose prewarm launches have no device; `update --rollback` then
+# counted one as the member's device up and refused. The guard first reads every account and ends nothing: a device the account
+# started refuses with nothing touched. Then, per account, every process of that unit is ended by the unit's exact name
+# in the account's own manager (the unit keeps KillMode=process, so a stop alone leaves setup's warm-up and cache-build children
+# running: SEC-3084 F1; the kill comes first, while the collected unit is still loaded), and the guard waits for the unit's control
+# group to empty or refuses: no first-use warm-up starts after the check. Each kit warm-up is then ended by its exact session, as a
+# free standby is, and the list is read again before anything goes on.
+# A first setup the guard ended starts again on every way out: the team sync of an install that gets there starts the
+# members it restarted (first_setup_synced); the guard's refusal, any exit of the install (on_exit: before the sync, or a member the
+# sync skipped), and `--first-setup-again` (frostline update, after the installer it handed off to failed; under the install lock)
+# start the ones FIRST_SETUP_STOPPED names. That record is root's, in /run (a
+# reboot starts every member's through the sync), and --devices-check leaves it for the installer it hands off to, so no warm-up
+# starts between the check and the switch. Each starts as frostline_arbiter.start_first_setup starts it: the same unit, in the
+# account's own manager, with the active kit's client.
+FIRST_SETUP_STOPPED=/run/frostline-first-setup-stopped
+first_setup_stopped() {   # first_setup_stopped ACCOUNT UID: the guard ended that account's first setup
+  ( umask 077; printf '%s %s\n' "$1" "$2" >> "$FIRST_SETUP_STOPPED" )
+}
+first_setup_again() {   # every first setup the record names, started again (the record goes); a failed start is that account's
+  local acct uid kit
+  [ -e "$FIRST_SETUP_STOPPED" ] || return 0
+  kit=$(readlink -f -- "$PREFIX") || kit=$PREFIX
+  while read -r acct uid <&5; do
+    [ -n "$uid" ] && [ "$(id -u -- "$acct" 2>/dev/null)" = "$uid" ] || continue   # an account gone or made again since: not its
+    as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 30 systemctl --user reset-failed frostline-first-setup.service > /dev/null 2>&1 || true
+    as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 30 /usr/bin/systemd-run --user --collect --quiet --unit=frostline-first-setup --setenv=FROSTLINE_HOME="$kit" --property=Nice=10 --property=KillMode=process -- "$kit/libexec/frostline-client/frostline-linux-arm64" setup > /dev/null 2>&1 || true
+  done 5< "$FIRST_SETUP_STOPPED"
+  rm -f -- "$FIRST_SETUP_STOPPED"
+}
+# first_setup_synced SYNC_ANSWER: the record keeps only the accounts the team sync did not start again (its "restarted": a member
+# it skipped, with no manager running or one that did not answer, is started by on_exit). An answer that cannot be read keeps all.
+first_setup_synced() {
+  local left
+  [ -e "$FIRST_SETUP_STOPPED" ] || return 0
+  left=$(printf '%s\n' "$1" | tail -n 1 | python3 -I -c 'import json, sys
+done = json.loads(sys.stdin.read()).get("restarted")
+if not isinstance(done, list):
+    raise SystemExit(1)
+for line in open(sys.argv[1]):
+    if line.split() and line.split()[0] not in done:
+        print(line.rstrip())' "$FIRST_SETUP_STOPPED") || return 0
+  if [ -n "$left" ]; then ( umask 077; printf '%s\n' "$left" > "$FIRST_SETUP_STOPPED" ); else rm -f -- "$FIRST_SETUP_STOPPED"; fi
+}
+team_sync() {   # every member's core, serve and brokers on the kit now active, and its first setup started (the arbiter's team.sync)
+  local out rc=0
+  out=$(python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync) || rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" = 0 ] || return "$rc"
+  first_setup_synced "$out"
+}
+on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a first setup it ended starts again
+  [ -z "${KIT_COPY_DIR:-}" ] || rm -rf -- "$KIT_COPY_DIR"
+  [ "${PHASE:-}" != apply ] || first_setup_again   # only an install (root) ran the guard
+}
+first_setup_ended() {   # first_setup_ended UID: 0 once the account's first-setup unit holds no process (at most 10 s)
+  local c="/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/frostline-first-setup.service/cgroup.events" i
+  for i in $(seq 20); do
+    { [ ! -e "$c" ] || grep -qx 'populated 0' "$c"; } && return 0
+    sleep 0.5
+  done
+  return 1
+}
+stop_free_standbys() {   # every account's free standbys and kit warm-ups ended; 1, with the devices still up named, when any account has one
+  local accounts acct uid st rows free kit up d s n round quiet member deadline all='' who='' shown=''
+  local -A first
+  accounts=$(guard_accounts) || { first_setup_again; echo "the team registry $TEAM_JSON could not be read, so the members' devices could not be counted (the core was not touched)" >&2; return 1; }
+  while read -r acct uid st <&4; do   # pass 1: read only
+    member=member; [ "$acct" != "$RUN_ACCOUNT" ] || member=''
+    rows=$(device_rows "$acct" "$uid" "$st" $member); first[$acct]=$rows
+    up=$(sed -n 's/^up //p' <<< "$rows"); [ -n "$up" ] || continue
     who+="${who:+, }$acct"
     if [ "$acct" = "$RUN_ACCOUNT" ]; then all+="$up"$'\n'; else all+=$(sed "s/^/$acct:/" <<< "$up")$'\n'; fi
   done 4<<< "$accounts"
+  if [ -z "$all" ]; then while read -r acct uid st <&4; do   # pass 2: end the kit's own
+    round=0; quiet=0; member=member; [ "$acct" != "$RUN_ACCOUNT" ] || member=''
+    deadline=$((SECONDS + 180))   # a member's standbys: ended within 3 minutes, or left up (and refused)
+    as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 60 systemctl --user kill --kill-whom=all --signal=SIGTERM frostline-first-setup.service 2>/dev/null && first_setup_stopped "$acct" "$uid"
+    as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 60 systemctl --user stop frostline-first-setup.service 2>/dev/null || true
+    rows=${first[$acct]}
+    if ! first_setup_ended "$uid"; then rows+=$'\n'"up first-setup -"; fi
+    while :; do
+      free=$(sed -n 's/^free //p' <<< "$rows"); kit=$(sed -n 's/^kit - //p' <<< "$rows")
+      if grep -q '^up ' <<< "$rows"; then break; fi
+      if [ -n "$free$kit" ] && [ "$round" -lt 4 ] && { [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ]; }; then
+        round=$((round+1)); quiet=0
+        while read -r d s; do
+          [ -n "$d" ] || continue
+          [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ] || break
+          as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device "$d" down --session "$s" --only-unclaimed || true
+        done <<< "$free"
+        while read -r s; do
+          [ -n "$s" ] || continue
+          [ -z "$member" ] || [ "$SECONDS" -lt "$deadline" ] || break
+          as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" down --session "$s" --why "kit update: a first-use warm-up" || true
+        done <<< "$kit"
+        sleep "$STANDBY_SETTLE_S"; rows=$(device_rows "$acct" "$uid" "$st" $member); continue
+      fi
+      if [ -z "$free$kit" ] && [ "$quiet" = 0 ]; then   # after a down or the unit's end: read once more
+        quiet=1; sleep "$STANDBY_SETTLE_S"; rows=$(device_rows "$acct" "$uid" "$st" $member); continue
+      fi
+      break
+    done
+    up=$(sed -n 's/^\(free\|kit\|up\) //p' <<< "$rows"); [ -n "$up" ] || continue
+    who+="${who:+, }$acct"
+    if [ "$acct" = "$RUN_ACCOUNT" ]; then all+="$up"$'\n'; else all+=$(sed "s/^/$acct:/" <<< "$up")$'\n'; fi
+  done 4<<< "$accounts"; fi
   [ -n "$all" ] || return 0
   n=$(grep -c . <<< "$all")
   while read -r d s; do shown+="${shown:+, }$d/$s"; done <<< "$(head -n 4 <<< "$all")"
   [ "$n" -le 4 ] || shown+=" and $((n - 4)) more"
   if [ "$n" = 1 ]; then n="1 device is"; else n="$n devices are"; fi
   case "$who" in (*,*) who="each of $who" ;; esac
+  first_setup_again   # before the refusal: its line is the last one (frostline_update.refuse_devices_up says it)
   echo "$n up (device/session $shown): as $who run frostline down --all, then this installer again (the core was not touched)" >&2
   return 1
 }
@@ -315,6 +410,15 @@ if [ "$MODE" = devices ]; then
   [ "$(id -u)" -eq 0 ] || { echo "install.sh: --devices-check reads every account's devices: run it with sudo" >&2; exit 2; }
   WRAP=/usr/local/bin/frostline; RUN_ACCOUNT=$ACCOUNT; RUN_UID=$ACCOUNT_UID; RUN_STATE=$STATE
   stop_free_standbys || exit 3
+  exit 0
+fi
+if [ "$MODE" = first-setup ]; then   # frostline update, after the installer it handed off to failed
+  [ "$(id -u)" -eq 0 ] || { echo "install.sh: --first-setup-again starts other accounts' first setup: run it with sudo" >&2; exit 2; }
+  # under the installers' own lock: an install that runs meanwhile owns the record. One that holds it past the wait
+  # leaves the record for its own exit or sync
+  exec {install_lock}>>/run/frostline-install.lock
+  flock -w 600 "$install_lock" || exit 0
+  first_setup_again
   exit 0
 fi
 user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
@@ -1042,8 +1146,8 @@ try:
     s = json.loads(sys.stdin.read())
     sid, pid = s["id"], int(s["supervisor_pid"])
     # Every job the kit itself runs on bgcache: the cache build, the launch-services prep, prewarm and its order recording (canary
-    # 11-29: an order recording the old kit started 2 min before the update was skipped here, then refused the update as live).
-    if (not re.fullmatch(r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}", sid)
+    # 11-29: an order recording the old kit started 2 min before the update was skipped here, then refused the update as live): KIT_JOBS
+    if (not re.fullmatch(os.environ.get("KIT_JOBS") or r"(?!)", sid)
             or s.get("state") in ("ended", "failed") or not 1 < pid < 1 << 22):
         sys.exit(0)
     pfd = os.pidfd_open(pid)
@@ -1139,7 +1243,7 @@ stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KI
   [ -z "$root_list" ] || mapfile -t roots <<< "$root_list"
   [ "${#roots[@]}" -gt 0 ] || { echo "warning: no root-owned kit directory to take the old warm-up from: left to end by itself"; return 0; }
   local doc; doc=$(as_user "$2" python3 -I -c "$BG_SESSION_DOC_PY" "${OLD_STATE:-$STATE}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
-  out=$(printf '%s' "$doc" | python3 -I -c "$STOP_BG_SESSION_PY" "$1" "$2" "$3" "$ROOT_UID" "${roots[@]}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
+  out=$(printf '%s' "$doc" | KIT_JOBS=$KIT_JOBS python3 -I -c "$STOP_BG_SESSION_PY" "$1" "$2" "$3" "$ROOT_UID" "${roots[@]}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
   printf '%s\n' "$out" | grep -v '^STOP' || true
   line=$(printf '%s\n' "$out" | grep '^STOP' | head -n 1 || true)
   [ -n "$line" ] || return 0
@@ -1274,7 +1378,7 @@ private_kit_copy() {
     [ -z "$loose" ] || { bad "kit" "$loose: put the kit where only root or you can write, then pass --kit FILE"; return 1; }
   done
   KIT_COPY_DIR=$(mktemp -d /var/tmp/frostline-kit.XXXXXXXX) || { bad "kit" "no private folder for a copy of $real"; return 1; }
-  trap 'rm -rf -- "$KIT_COPY_DIR"' EXIT
+  trap on_exit EXIT   # the copy goes on every exit (and a first setup the guard ended starts again)
   cp -- "$real" "$KIT_COPY_DIR/$(basename -- "$real")" || { bad "kit" "$real could not be copied"; return 1; }
   KIT="$KIT_COPY_DIR/$(basename -- "$real")"
 }
@@ -1946,8 +2050,8 @@ for device, doc in db.execute("SELECT device, doc FROM session_docs ORDER BY dev
         continue
     if not isinstance(s, dict) or s.get("state") in ("ended", "failed") or s.get("supervisor_ino"):
         continue
-    if own_jobs and device == "bgcache" and re.fullmatch(r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}", str(s.get("id"))):
-        continue   # the same pattern as STOP_BG_SESSION_PY: the installer stops it before the switch
+    if own_jobs and device == "bgcache" and re.fullmatch(os.environ.get("KIT_JOBS") or r"(?!)", str(s.get("id"))):
+        continue   # KIT_JOBS, as STOP_BG_SESSION_PY reads it: the installer stops it before the switch
     pid = s.get("supervisor_pid")
     if (s.get("boot_id") and s["boot_id"] != boot) or not isinstance(pid, int) or pid <= 1:
         continue
@@ -2090,7 +2194,7 @@ if [ -n "$old_kit" ] && ! grep -q supervisor_ino "$old_kit/stack/tools/frostline
   while IFS= read -r acct; do
     [ -n "$acct" ] || continue
     st="$(getent passwd "$acct" | cut -d: -f6)/.local/state/frostline"; own=""; [ "$acct" != "$RUN_ACCOUNT" ] || { st=$RUN_STATE; own=own-jobs; }
-    if live=$(as_user "$acct" python3 -I -c "$PRE_INODE_LIVE_PY" "$st" ${own:+"$own"} 2>/dev/null); then
+    if live=$(as_user "$acct" KIT_JOBS="$KIT_JOBS" python3 -I -c "$PRE_INODE_LIVE_PY" "$st" ${own:+"$own"} 2>/dev/null); then
       [ -z "$live" ] || { bad "devices up" "$acct's devices were launched by a kit that knew their supervisor by pid alone; this kit would judge them gone: run frostline down --all as $acct, then this installer again; up now: ${live//$'\n'/ }"; exit 1; }
     else bad "devices up" "$acct's session records could not be read ($st): the switch to pidfs-inode records is refused"; exit 1; fi
   done <<< "$inode_accounts"
@@ -2109,6 +2213,7 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
   doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$RUN_STATE/frostline-agent" "$RUN_ACCOUNT" ""
 fi
 # exit 3: devices are up (the only step that refuses so; callers can tell it from a failed install, rc 1)
+[ "$PHASE" != apply ] || trap on_exit EXIT   # SEC-3084: from the guard on, any exit starts the first setups it ended again
 if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
 doit "Hold the Frostline core for the switch" hold_core
 if [ "$UPGRADE" = 1 ]; then
@@ -2578,7 +2683,7 @@ fi
 # A team box that is one already: every member's own core, serve and brokers pick up the new kit, and each member's account builds the
 # new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
 if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
-  doit "The members' cores and serves" python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync
+  doit "The members' cores and serves" team_sync
 fi
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.

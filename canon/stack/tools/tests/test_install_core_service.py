@@ -5,6 +5,7 @@ and started only on the new kit, as the installing account's own user service.""
 
 import json
 import os
+import pwd
 import re
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2] / "kit"
@@ -477,13 +479,16 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         team: dict[str, list[dict[str, object]] | str] | None = None,
         units_up: bool = False,
         registry: str | None = None,
+        setup_stuck: bool = False,
+        record: str = "",
     ) -> tuple[int, list[str], str]:
         """run the installer's call site of stop_free_standbys and the hold after it, with the account's front replaced: the
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
         empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
         team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
         "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
-        has no account on the box."""
+        has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
+        left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
 
         def code(name: str) -> str:
             start = pos(f"{name}='") + len(f"{name}='")
@@ -495,6 +500,9 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             calls, state = Path(d, "calls"), Path(d, "state")
             calls.touch()
+            record_file = Path(d, "first-setup-stopped")
+            if record:
+                record_file.write_text(record)
             answers = [
                 "noise\n" + json.dumps({"devices": r}) for r in [rows, *(then or [])]
             ]
@@ -535,11 +543,16 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 '  shift 2; echo "$p$*" >> "$CALLS"\n'
                 '  case "$*" in *"device list"*) n=$(cat "$L/n" 2>/dev/null || echo 0)\n'
                 '    if [ -e "$L/list$n" ]; then echo $((n + 1)) > "$L/n"; else n=$((n - 1)); fi; cat "$L/list$n" ;; esac; }\n'
-                'id() { [ "$3" != gone ] && echo 2000; }\n'
+                'id() { case "$3" in gone) return 1 ;; me) echo 1000 ;; *) echo 2000 ;; esac; }\n'
                 + (
                     "member_units_up() { true; }\n"
                     if units_up
                     else "member_units_up() { false; }\n"
+                )
+                + (
+                    "first_setup_ended() { false; }\n"
+                    if setup_stuck
+                    else "first_setup_ended() { true; }\n"
                 )
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
@@ -547,6 +560,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 "STANDBY_SETTLE_S=0\n"
                 + shell_function("guard_accounts")
                 + shell_function("device_rows")
+                + shell_function("first_setup_stopped")
+                + shell_function("first_setup_again")
                 + shell_function("stop_free_standbys")
                 + site[0]
                 + "\n"
@@ -558,6 +573,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 env={  # nothing of the caller's (BASH_ENV would source a bashrc into `bash -u`)
                     "PATH": os.environ["PATH"],
                     "FREE_STANDBYS_PY": code("FREE_STANDBYS_PY"),
+                    "KIT_JOBS": code("KIT_JOBS"),
+                    "FIRST_SETUP_STOPPED": str(record_file),
                     "STANDBY_DOCS_PY": code("STANDBY_DOCS_PY"),
                     "TEAM_MEMBERS_PY": code("TEAM_MEMBERS_PY"),
                     "TEAM_JSON": str(registry_file),
@@ -574,7 +591,22 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 text=True,
                 timeout=60,
             )
-            return done.returncode, calls.read_text().splitlines(), done.stderr
+            self.record_left = record_file.exists()
+            return (
+                done.returncode,
+                calls.read_text().replace(d, "KIT").splitlines(),
+                done.stderr,
+            )
+
+    SETUP = [
+        "systemctl --user kill --kill-whom=all --signal=SIGTERM frostline-first-setup.service",
+        "systemctl --user stop frostline-first-setup.service",
+    ]
+    AGAIN = [  # frostline_arbiter.start_first_setup's start, with the active kit (test_the_start_is_the_arbiters)
+        "systemctl --user reset-failed frostline-first-setup.service",
+        "/usr/bin/systemd-run --user --collect --quiet --unit=frostline-first-setup --setenv=FROSTLINE_HOME=KIT"
+        " --property=Nice=10 --property=KillMode=process -- KIT/libexec/frostline-client/frostline-linux-arm64 setup",
+    ]
 
     def down(self, device: str, session: str) -> str:
         return (
@@ -607,7 +639,9 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         )
         self.assertEqual(rc, 0, err)
         lst = f"{self.FRONT} device list"
-        self.assertEqual(calls, [lst, self.down("a-2", "s-2"), lst, lst, "HOLD"])
+        self.assertEqual(
+            calls, [lst, *self.SETUP, self.down("a-2", "s-2"), lst, lst, "HOLD"]
+        )
 
     def test_a_booting_standby_marked_on_its_row_is_ended(self) -> None:
         """a kit with #2897 marks an unclaimed standby `standby: true` in every live state"""
@@ -736,8 +770,9 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
 
     def test_a_members_device_refuses_too(self) -> None:
         """root 12-14 (team lab, 4.38.38): an admin's update replaced the kit under a member's parked devices; the guard read
-        only the admin's. Every account in the team registry is read, as itself; a member's free standby is ended as that
-        member, a member's device up refuses, named with its account"""
+        only the admin's. Every account in the team registry is read, as itself, and a member's device up refuses, named with
+        its account. SEC-3084 F2: every account is read before anything is ended, so the refusal touches nothing (m1's free
+        standby stays, no first setup is stopped)"""
         rc, calls, err = self.stop(
             [],
             team={
@@ -747,21 +782,359 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             },
         )
         self.assertEqual(rc, 1)
-        self.assertNotIn("HOLD", calls)
+        lst = f"{self.FRONT} device list"
+        self.assertEqual(calls, [lst, f"m1: {lst}", f"m2: {lst}"])
+        self.assertIn(
+            "1 device is up (device/session m2:b-1/s-9): as m2 run frostline down --all, then this installer again",
+            err,
+        )
+        self.assertNotIn("first setup", err)
+
+    def test_a_members_free_standby_is_ended_as_that_member(self) -> None:
+        rc, calls, err = self.stop(
+            [], team={"m1": [{"device": "c-1", "state": "standby", "session": "s-1"}]}
+        )
+        self.assertEqual(rc, 0, err)
         lst = f"{self.FRONT} device list"
         self.assertEqual(
             calls,
             [
                 lst,
                 f"m1: {lst}",
+                *self.SETUP,
+                lst,  # the unit's end: read once more
+                *(f"m1: {c}" for c in self.SETUP),
                 "m1: " + self.down("c-1", "s-1"),
                 f"m1: {lst}",
                 f"m1: {lst}",  # after a down, read once more
-                f"m2: {lst}",
+                "HOLD",
             ],
         )
+
+    def test_a_members_first_use_warm_up_is_ended_after_its_setup_is_stopped(
+        self,
+    ) -> None:
+        """#2963 (release team leg .39, lab 4): the arbiter's sync after an update starts each member's first setup, whose
+        prewarm launch has no device; `update --rollback` counted it as the member's device up and refused. Each account's
+        first-setup unit is stopped first (no warm-up starts after the check), then the warm-up is ended by its own session"""
+        warm = "prewarm-20261214T180906-0a1b2c"
+        rc, calls, err = self.stop(
+            [],
+            team={"m1": [{"device": None, "state": "booting", "session": warm}]},
+        )
+        self.assertEqual(rc, 0, err)
+        lst = f"{self.FRONT} device list"
+        self.assertEqual(
+            calls,
+            [
+                lst,
+                f"m1: {lst}",
+                *self.SETUP,
+                lst,
+                *(f"m1: {c}" for c in self.SETUP),
+                f"m1: {self.FRONT} down --session {warm} --why kit update: a first-use warm-up",
+                f"m1: {lst}",
+                f"m1: {lst}",
+                "HOLD",
+            ],
+        )
+
+    def test_every_launch_of_the_kit_with_no_device_is_ended_from_one_list(
+        self,
+    ) -> None:
+        """SEC-3084 F7: setup's order recordings (prewarm-order-*, -again too) launch with no device, as its prewarm does, and
+        are ended the same way; the cache build and launch-services prep (bgcache-*, lsprep-*) on the internal devices are never
+        counted. One list (KIT_JOBS) names them for every snippet that tells the kit's launches from a caller's."""
+        names = [
+            "prewarm-order-cde0fb0d-1797278938",
+            "prewarm-order-again-cde0fb0d-1797278938",
+            "bgcache-20261214T200427",
+            "lsprep-20261214T200427",
+        ]
+        rows: list[dict[str, object]] = [
+            {"device": None, "state": "ready", "session": n} for n in names
+        ]
+        rows.append(
+            {
+                "device": "bgcache",
+                "state": "ready",
+                "internal": True,
+                "session": "bgcache-20261214T200428",
+            }
+        )
+        rc, calls, err = self.stop([], team={"m1": rows})
+        self.assertEqual(rc, 0, err)
+        downs = [c for c in calls if " down --session " in c]
+        self.assertEqual(
+            downs,
+            [
+                f"m1: {self.FRONT} down --session {n} --why kit update: a first-use warm-up"
+                for n in names
+            ],
+        )
+        literal = r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}"
+        self.assertEqual(INSTALL.count(literal), 1)
+        self.assertEqual(INSTALL.count('os.environ.get("KIT_JOBS") or r"(?!)"'), 3)
+
+    def test_a_name_off_the_list_or_no_list_at_all_is_the_accounts(self) -> None:
+        """a session that only starts like a kit launch is the account's; and a classifier given no list (KIT_JOBS unset) calls
+        nothing the kit's: it fails closed, every such row up"""
+        rows: list[dict[str, object]] = [
+            {"device": None, "state": "ready", "session": "prewarm-order-mine"},
+            {"device": None, "state": "ready", "session": "bgcache-today"},
+        ]
+        rc, _, err = self.stop([], team={"m1": rows})
+        self.assertEqual(rc, 1)
+        self.assertIn("m1:?/prewarm-order-mine, m1:?/bgcache-today", err)
+        code_start = pos("FREE_STANDBYS_PY='") + len("FREE_STANDBYS_PY='")
+        code = INSTALL[code_start : INSTALL.index("'\n", code_start)]
+        warm = {
+            "device": None,
+            "state": "ready",
+            "session": "prewarm-20261214T180906-0a1b2c",
+        }
+        out = subprocess.run(
+            [sys.executable, "-I", "-c", code, ""],
+            input=json.dumps({"devices": [warm]}),
+            capture_output=True,
+            text=True,
+            env=CLEAN_ENV,
+            timeout=60,
+        ).stdout
+        self.assertEqual(out, "up ? prewarm-20261214T180906-0a1b2c\n")
+
+    def test_a_first_setup_whose_processes_do_not_end_refuses(self) -> None:
+        """SEC-3084 F1: the unit keeps KillMode=process; every process of it gets SIGTERM, and a control group that does not
+        empty refuses (its warm-up could start a launch after the check), naming the stopped setup's way back"""
+        rc, calls, err = self.stop([], setup_stuck=True)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("HOLD", calls)
+        self.assertEqual(
+            calls[-2:], self.AGAIN
+        )  # the refusal starts it again (SEC-3084)
+        self.assertEqual(
+            err.splitlines()[-1],
+            "1 device is up (device/session first-setup/-): as me run frostline down --all, then this installer again"
+            " (the core was not touched)",
+        )
+        self.assertFalse(self.record_left)
+
+    def test_every_account_whose_setup_was_ended_gets_it_back_on_a_refusal(
+        self,
+    ) -> None:
+        """SEC-3084: every account whose first setup the guard ended gets it back when the guard refuses, each as itself, and
+        the refusal stays the last line (frostline update says it)"""
+        rc, calls, err = self.stop([], team={"m1": []}, setup_stuck=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls[-4:], [*self.AGAIN, *(f"m1: {c}" for c in self.AGAIN)])
+        self.assertTrue(
+            err.splitlines()[-1].startswith(
+                "2 devices are up (device/session first-setup/-, m1:first-setup/-)"
+            )
+        )
+        self.assertFalse(self.record_left)
+
+    def test_a_refusal_that_touched_nothing_starts_what_an_earlier_check_ended(
+        self,
+    ) -> None:
+        """the active kit's --devices-check ended m1's first setup and handed off; this installer refuses on a device up
+        (pass 1, nothing touched): m1's first setup starts again"""
+        rc, calls, _ = self.stop(
+            [{"device": "a-3", "state": "ready", "session": "s-3"}],
+            team={"m1": []},
+            record="m1 2000\n",
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls[-2:], [f"m1: {c}" for c in self.AGAIN])
+        self.assertNotIn(self.SETUP[0], calls)
+        self.assertFalse(self.record_left)
+
+    def test_an_unreadable_registry_starts_them_again_too(self) -> None:
+        rc, calls, _ = self.stop([], registry="{", record="m1 2000\n")
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [f"m1: {c}" for c in self.AGAIN])
+
+    def test_an_account_made_again_since_is_not_started(self) -> None:
+        """the record names the account and its uid: an account removed and made again (another uid) is not the one ended"""
+        rc, calls, _ = self.stop(
+            [{"device": "a-3", "state": "ready", "session": "s-3"}],
+            record="m1 1234\ngone 2000\n",
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse([c for c in calls if "first-setup" in c])
+        self.assertFalse(self.record_left)
+
+    def test_a_check_that_goes_on_leaves_the_record_for_the_switch(self) -> None:
+        """no warm-up may start between the check and the switch: what the guard ended stays ended, named in the record, for
+        the install's sync (or its exit) to start again"""
+        rc, calls, _ = self.stop([], team={"m1": []})
+        self.assertEqual(rc, 0)
+        self.assertFalse([c for c in calls if "systemd-run" in c])
+        self.assertTrue(self.record_left)
+
+    def test_every_exit_of_an_install_after_the_guard_starts_them_again(self) -> None:
+        """on_exit is the installer's EXIT trap from the guard on (and the private kit copy's, so neither replaces the other),
+        and an install that gets to the team sync leaves them to it"""
+        self.assertEqual(INSTALL.count("trap on_exit EXIT"), 2)
+        self.assertFalse(
+            re.search(r"^\s*trap (?!on_exit EXIT\b)[^\n]*\bEXIT\b", INSTALL, re.M)
+        )
+        trap = pos('[ "$PHASE" != apply ] || trap on_exit EXIT')
+        self.assertLess(trap, pos('if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT='))
+        self.assertIn('  doit "The members\' cores and serves" team_sync\n', INSTALL)
+        self.assertIn("--first-setup-again) MODE=first-setup", INSTALL)
+        # SEC-3084 D2: --first-setup-again takes the installers' lock first, and leaves the record when it does not come
+        mode = INSTALL[pos('if [ "$MODE" = first-setup ]; then') :]
+        mode = mode[: mode.index("\nfi\n")]
+        self.assertLess(
+            mode.index(
+                'exec {install_lock}>>/run/frostline-install.lock\n  flock -w 600 "$install_lock" || exit 0\n'
+            ),
+            mode.index("  first_setup_again\n"),
+        )
+        for phase, started in (("apply", True), ("preflight", False)):
+            with tempfile.TemporaryDirectory() as d:
+                calls, record = Path(d, "calls"), Path(d, "record")
+                record.write_text("m1 2000\n")
+                calls.touch()
+                script = (
+                    'as_user() { a=$1; shift; while [ "${1#*=}" != "$1" ]; do shift; done; shift 2; echo "$a: $*" >> "$CALLS"; }\n'
+                    "id() { echo 2000; }\n"
+                    + shell_function("first_setup_again")
+                    + shell_function("on_exit")
+                    + 'KIT_COPY_DIR=$DIR/copy; mkdir "$KIT_COPY_DIR"\n'
+                    + "trap on_exit EXIT\nexit 5\n"
+                )
+                done = subprocess.run(
+                    [*BASH, "-uo", "pipefail", "-c", script],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "CALLS": str(calls),
+                        "DIR": d,
+                        "PREFIX": d,
+                        "PHASE": phase,
+                        "FIRST_SETUP_STOPPED": str(record),
+                    },
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(done.returncode, 5, done.stderr)
+                self.assertFalse(Path(d, "copy").exists())
+                said = calls.read_text().replace(d, "KIT").splitlines()
+                self.assertEqual(
+                    said, [f"m1: {c}" for c in self.AGAIN] if started else [], phase
+                )
+                self.assertEqual(record.exists(), not started, phase)
+
+    def sync(
+        self, answer: str, rc: int = 0, record: str = "m1 2000\nm2 2001\n"
+    ) -> tuple[int, str | None, str]:
+        """team_sync with the arbiter's sync answering ANSWER (exit RC) -> (rc, the record left or None, what it printed)"""
+        with tempfile.TemporaryDirectory() as d:
+            tools = Path(d, "stack/tools")
+            tools.mkdir(parents=True)
+            Path(tools, "frostline_launch.py").write_text(
+                f"import sys\nprint({answer!r})\nsys.exit({rc})\n"
+            )
+            record_file = Path(d, "record")
+            record_file.write_text(record)
+            script = (
+                shell_function("first_setup_synced")
+                + shell_function("team_sync")
+                + "team_sync\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-uo", "pipefail", "-c", script],
+                env={**CLEAN_ENV, "PREFIX": d, "FIRST_SETUP_STOPPED": str(record_file)},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            left = record_file.read_text() if record_file.exists() else None
+            return done.returncode, left, done.stdout
+
+    def test_the_sync_takes_from_the_record_only_the_members_it_started(self) -> None:
+        """SEC-3084 D1: a member the team sync skipped (no manager running, one that did not answer, devices counted) keeps
+        its entry, for on_exit to start; those it restarted are its own"""
+        answer = json.dumps(
+            {"restarted": ["m1"], "skipped": ["m2"], "processes": "hidden"}
+        )
+        rc, left, said = self.sync(answer)
+        self.assertEqual((rc, left), (0, "m2 2001\n"))
+        self.assertIn('"restarted"', said)  # the answer still goes to the log
+        rc, left, _ = self.sync(json.dumps({"restarted": ["m1", "m2"], "skipped": []}))
+        self.assertEqual((rc, left), (0, None))
+
+    def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
+        for answer in (
+            "not json",
+            json.dumps({"restarted": "m1"}),
+            json.dumps({"skipped": []}),
+        ):
+            rc, left, _ = self.sync(answer)
+            self.assertEqual((rc, left), (0, "m1 2000\nm2 2001\n"), answer)
+
+    def test_a_failed_sync_fails_the_step_and_keeps_the_record(self) -> None:
+        rc, left, _ = self.sync(
+            json.dumps({"restarted": ["m1", "m2"], "processes": "failed: x"}), rc=1
+        )
+        self.assertEqual((rc, left), (1, "m1 2000\nm2 2001\n"))
+
+    def test_the_start_is_the_arbiters(self) -> None:
+        """the installer starts a first setup again as the arbiter's member sync starts it: the same unit, properties and
+        client, so the next sync's start and a member's own `frostline setup` meet the same unit"""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import frostline_arbiter as ARB  # noqa: PLC0415
+        import frostline_nsd as NSD  # noqa: PLC0415
+
+        started: list[list[str]] = []
+        with (
+            unittest.mock.patch.object(ARB, "N", NSD),
+            unittest.mock.patch.object(ARB, "systemctl_user", lambda *a, **k: None),
+            unittest.mock.patch.object(
+                ARB, "as_member", lambda _pw, argv, _t: started.append(argv)
+            ),
+        ):
+            ARB.start_first_setup(pwd.getpwuid(os.getuid()))
+        self.assertEqual(len(started), 1)
+        self.assertEqual(" ".join(started[0]).replace(NSD.KIT, "KIT"), self.AGAIN[1])
+
+    def test_a_warm_up_that_will_not_end_refuses(self) -> None:
+        """SEC-3084 F3: a warm-up whose down does not take (a core that refuses or hangs) is still up, and refuses"""
+        warm = "prewarm-20261214T180906-0a1b2c"
+        row: dict[str, object] = {"device": None, "state": "ready", "session": warm}
+        rc, calls, err = self.stop([row], left=json.dumps({"devices": [row]}))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("HOLD", calls)
+        self.assertEqual(len([c for c in calls if f"down --session {warm}" in c]), 4)
+        self.assertIn(f"1 device is up (device/session -/{warm})", err)
+
+    def test_a_device_that_only_looks_like_a_warm_up_still_refuses(self) -> None:
+        """the warm-up is the kit's by both marks: no device and prewarm's own session name; a device the account named, or a
+        device-less session of another name, is the account's"""
+        rc, calls, err = self.stop(
+            [
+                {
+                    "device": "a-1",
+                    "state": "ready",
+                    "session": "prewarm-20261214T180906-0a1b2c",
+                },
+                {"device": None, "state": "ready", "session": "mine"},
+                {
+                    "device": None,
+                    "state": "ready",
+                    "session": "prewarm-20261214T180906-0a1b2",
+                },
+            ]
+        )
+        self.assertEqual(rc, 1)
+        self.assertNotIn("HOLD", calls)
+        self.assertEqual([c for c in calls if " down " in c], [])
         self.assertIn(
-            "1 device is up (device/session m2:b-1/s-9): as m2 run frostline down --all, then this installer again",
+            "3 devices are up (device/session a-1/prewarm-20261214T180906-0a1b2c, ?/mine, ?/prewarm-",
             err,
         )
 

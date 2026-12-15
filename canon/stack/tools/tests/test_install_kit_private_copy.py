@@ -25,6 +25,9 @@ def helpers() -> str:
     return (
         INSTALL[i : INSTALL.index("\n'\n", i) + 3]
         + one_line
+        + shell_function(
+            "on_exit"
+        )  # the installer's one EXIT trap: the copy goes (no PHASE here: nothing else runs)
         + shell_function("private_kit_copy")
     )
 

@@ -21,6 +21,13 @@ def snippet(name: str) -> str:
     return m.group(1)
 
 
+def kit_jobs() -> str:
+    """install.sh's one list of the kit's own launches, as the snippets read it from their environment"""
+    m = re.search(r"^KIT_JOBS='(.*)'$", INSTALL.read_text(), re.M)
+    assert m, "KIT_JOBS not found in install.sh"
+    return m.group(1)
+
+
 class PreInodeSessions(unittest.TestCase):
     def test_only_a_running_record_without_an_inode_holds_the_switch(self) -> None:
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -60,6 +67,7 @@ class PreInodeSessions(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=True,
+                env=dict(os.environ, KIT_JOBS=kit_jobs()),
             )
         self.assertEqual(out.stdout.split(), ["pre-inode"])
 
@@ -90,6 +98,7 @@ class PreInodeSessions(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     check=True,
+                    env=dict(os.environ, KIT_JOBS=kit_jobs()),
                 ).stdout.split()
 
         for sid in (
@@ -109,11 +118,15 @@ class PreInodeSessions(unittest.TestCase):
         self.assertEqual(
             run({"other": live("bgcache-20261207T134333")}, "own-jobs"), ["other"]
         )  # a job's name on another device is a device
-        # one rule for "the kit's own job": the stop and this check read the same pattern
-        jobs = re.compile(r're\.fullmatch\(r"([^"]+)"')
-        self.assertEqual(
-            jobs.findall(snippet("PRE_INODE_LIVE_PY")),
-            jobs.findall(snippet("STOP_BG_SESSION_PY")),
+        # one rule for "the kit's own job": the stop and this check read the same list (KIT_JOBS), and nothing else names it
+        for name in ("PRE_INODE_LIVE_PY", "STOP_BG_SESSION_PY"):
+            self.assertIn(
+                're.fullmatch(os.environ.get("KIT_JOBS") or r"(?!)"', snippet(name)
+            )
+        self.assertEqual(INSTALL.read_text().count(kit_jobs()), 1)
+        self.assertIn(
+            'KIT_JOBS="$KIT_JOBS" python3 -I -c "$PRE_INODE_LIVE_PY"',
+            INSTALL.read_text(),
         )
         # only the account whose warm-up the installer stops gets the skip, and it reaches the check
         loop = INSTALL.read_text()

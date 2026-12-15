@@ -923,6 +923,13 @@ def refuse_devices_up(home, interactive, again):
     raise UpdateError(f'the active kit could not check that every device is down, so nothing was changed ({why})')
 
 
+def first_setup_again(home, interactive):
+    """SEC-3084: the installer this update handed off to failed. --devices-check left the first setups it ended for that installer to
+    start again, and an older one does not know them: the active kit's installer starts them (no answer changes this update's)."""
+    _root(['bash', os.path.join(os.path.realpath(home), 'install/install.sh'), '--first-setup-again', '--prefix', str(home),
+           '--user', _account()], interactive)
+
+
 def installed_update(a, home):
     t0 = time.time()
     interactive = sys.stdin.isatty()
@@ -952,6 +959,7 @@ def installed_update(a, home):
             argv.append('--lab-validation')
         refuse_devices_up(home, interactive, 'frostline update --rollback')
         if _root(argv, interactive):
+            first_setup_again(home, interactive)
             if _kit_label(home) == to:
                 raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor')
             raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
@@ -988,6 +996,7 @@ def installed_update(a, home):
         refuse_devices_up(home, interactive, 'frostline update')
         rc = _root(argv, interactive)
         if rc:
+            first_setup_again(home, interactive)
             raise UpdateError(installer_failed_message(home, prev, frm, prev_before))
         install_s = round(time.time() - t1, 1)
         warm = _warm_installed(home, t1, a, interactive)

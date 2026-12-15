@@ -680,6 +680,38 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.update(rollback=True)
         self.assertEqual(self.handed, [])
 
+    def test_a_failed_hand_off_starts_the_ended_first_setups_again(self) -> None:
+        """SEC-3084: --devices-check leaves the first setups it ended for the installer it hands off to; when that installer
+        fails (an older one does not know them), the active kit's installer starts them again, on both routes"""
+        self.answer(0)
+        again = [
+            "bash",
+            os.path.realpath(self.active / "install/install.sh"),
+            "--first-setup-again",
+            "--prefix",
+            str(self.home),
+            "--user",
+            "me",
+        ]
+        for kw in ({"rollback": True}, {"src": self.guardless_target()}):
+            self.handed.clear()
+            with unittest.mock.patch.object(
+                FU,
+                "_root",
+                lambda argv, _i: self.handed.append(argv) or int(again != argv),
+            ):
+                with self.assertRaises(FU.UpdateError):
+                    self.update(**kw)
+            self.assertEqual(len(self.handed), 2, kw)
+            self.assertEqual(self.handed[1], again, kw)
+
+    def test_a_hand_off_that_works_leaves_them_to_its_installer(self) -> None:
+        self.answer(0)
+        self.update(rollback=True)
+        self.update(src=self.guardless_target())
+        self.assertEqual(len(self.handed), 2)
+        self.assertFalse(any("--first-setup-again" in argv for argv in self.handed))
+
     def test_a_check_that_cannot_run_refuses(self) -> None:
         """fail closed: no answer from the active kit's check (sudo refused, an installer error) hands nothing off"""
         self.answer(1, "sudo: a password is required")
