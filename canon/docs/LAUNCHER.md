@@ -136,6 +136,16 @@ Root builds it once, in place; accounts read it, nobody writes it through their 
 - `frostline_store.py attach --account NAME` makes `<store>.a/<uid>` (root's, 0700, tied to the account's name: a uid that a new account reuses after the old one was removed gets a fresh folder, the old one is moved aside) and `<store>.d/<uid>` (the store) and `<store>.d/<uid>.own` (its published folder), read-only **idmapped** binds (root → the
   account's ids). Inside it every file shows as the account's own with the mode it was built with, which is what the runtime's checks
   of its layers (owned by the user, receipts 0600, views 0700) were written for: they hold unchanged. The service refuses a view that mountinfo does not show as read-only, idmapped and a bind of the right source.
+  Because the account owns every file it sees there, it can open any of them, root's 0600 files included, and so lock it or (as
+  the owner) lease it. So `attach` turns file leases off box-wide (`fs.leases-enable = 0`) before it mounts a view and refuses
+  to mount one when it cannot (`check` names leases that are on, and every lease or NFS delegation still held on the store's file
+  system from before, from `/proc/locks`; `attach` says those too), and no lock root waits on is in the store or in an account's
+  published folder: the store build's setup lock is `<store>.locks/setup.lock` (root's, 0700), publish and prune lock
+  `<store>.a/.lock`, and the build runs no views gc on the store (its lock is on the store's `protected/dyld`, a folder every
+  account can open). `publish` tries the account's own `protected/dyld` lock once, without waiting, before it takes
+  `<store>.a/.lock` (as prune does), so no account's lock holds up another's publish or prune. Root-only store files are
+  readable through every view; that is accepted, and `check` bounds it: it fails on any store file other accounts cannot read,
+  outside the kit's two pinned 0600 receipts (`derived/coreglyphs/receipt.json`, `derived/extra-fonts/receipt.json`).
 - The kit and `/etc/frostline` are root's files: they show as uid 0 inside the namespace (there is no user namespace), and the service checks
   before it builds that the path and every parent are root's and closed to others, mounts them read-only, and lists them in
   `/etc/frostline/userns.json`. `store_trust` accepts a file that is root's or lies on a mount that record lists (the store's folders show

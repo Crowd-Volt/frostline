@@ -1137,17 +1137,35 @@ class Publish(unittest.TestCase):
         self.assertTrue((self.view / "runtime-resources/f").exists())  # not renamed
         self.assertFalse(self.published("protected/views/" + self.VIEW).exists())
 
-    def test_a_held_shared_cache_folder_keeps_the_caches_and_fails_nothing(
+    def test_a_held_shared_cache_folder_keeps_the_caches_without_waiting_under_the_store_lock(
         self,
     ) -> None:
         held = os.open(self.dyld, S.DIRFLAGS)  # a carry, or a build's publication
         self.addCleanup(os.close, held)
         fcntl.flock(held, fcntl.LOCK_EX)
-        with mock.patch.object(S, "LOCK_WAIT_S", 1):
+        store_free: list[bool] = []
+
+        def bounded(fd: int, seconds: int, what: str) -> None:
+            # any wait publish makes: is every other account's publish and prune free to go meanwhile?
+            probe = os.open(S.publish_lock(self.store), os.O_RDWR)
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                store_free.append(True)
+            except BlockingIOError:
+                store_free.append(False)
+            finally:
+                os.close(probe)
+            raise S.Unsafe(f"{what} stayed locked for {seconds} s")
+
+        with mock.patch.object(S, "lock_bounded", bounded):
             rc, report = self.publish()
         self.assertEqual((rc, report["refused"]), (0, {}))
-        self.assertIn("stayed locked", report["kept"]["protected/dyld"])
+        self.assertNotIn(False, store_free)
+        self.assertIn("locked", report["kept"]["protected/dyld"])
         self.assertEqual(report["published"], ["protected/views/" + self.VIEW])
+        self.assertEqual(
+            os.stat(self.dyld / self.OLD).st_uid, self.ACCOUNT
+        )  # not moved
 
     def test_the_background_pass_cannot_start_while_publish_moves_keys(self) -> None:
         lock = self.state / "frostline-agent/bgcache.lock"
@@ -1207,6 +1225,285 @@ class Unmount(unittest.TestCase):
     def test_a_view_that_cannot_be_unmounted_is_said(self) -> None:
         gone, ran = self.views([["/nowhere/store.d/7"]], rc=32)
         self.assertEqual((gone, len(ran)), (False, 1))
+
+
+class RootWaitsOnNothingInAView(unittest.TestCase):
+    """An account's view of the store shows every store file as its own: through it the account can open (and lock) even root's
+    0600 files, and lease any of them. So no lock root waits on is in the store or an account's published folder, and no view is
+    mounted while file leases are on."""
+
+    def setUp(self) -> None:
+        self.d = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.store = self.d / "store"
+        (self.store / "cache").mkdir(parents=True)
+        self.leases = self.d / "leases-enable"
+        self.leases.write_text("1\n")
+        self.locks = self.d / "locks"
+        self.locks.write_text("")
+        for patch in (
+            mock.patch.object(S, "POINTER", self.d / "etc/store"),
+            mock.patch.object(S, "LEASES", self.leases),
+            mock.patch.object(S, "LOCKS", self.locks),
+            mock.patch.object(S, "require_root"),
+            mock.patch.object(S.os, "chown"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def build(self) -> list[dict[str, str]]:
+        """frostline_store.py build with the setup steps recorded, not run: the environment of each."""
+        envs: list[dict[str, str]] = []
+
+        def run(argv: list[str], env: dict[str, str], **_: object) -> mock.Mock:
+            envs.append(env)
+            return mock.Mock(returncode=0)
+
+        args = types.SimpleNamespace(
+            store=str(self.store), min_free_gb=0, setup_args=[], xctest_platform=None
+        )
+        with (
+            mock.patch.object(S.subprocess, "run", run),
+            mock.patch.object(S, "normalize"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(S.build(args), 0)
+        self.assertEqual(len(envs), 2)
+        return envs
+
+    def assert_outside_every_view(self, path: Path) -> None:
+        for source in (self.store, S.own_dir(self.store, os.getuid())):
+            self.assertFalse(path.is_relative_to(source), f"{path} is in {source}")
+        self.assertFalse(path.is_relative_to(Path(f"{self.store}.d")), path)
+
+    def test_the_setup_and_publish_locks_are_outside_every_view(self) -> None:
+        for env in self.build():
+            lock = Path(env["FROSTLINE_SETUP_LOCK"])
+            self.assert_outside_every_view(lock)
+            self.assertEqual(stat.S_IMODE(os.lstat(lock.parent).st_mode), 0o700)
+        self.assert_outside_every_view(S.publish_lock(self.store))
+
+    def test_a_lock_held_on_the_stores_cache_does_not_stop_roots_setup(
+        self,
+    ) -> None:
+        import frostline_setup
+
+        (self.store / "cache/.lock").write_text("")
+        env = self.build()[0]
+        self.assertFalse((self.store / "cache/.lock").exists())
+        # an account holds the lock file setup took in the store before: it is back (any open of it through a view) and held
+        held = os.open(self.store / "cache/.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with frostline_setup.cache_lock(self.store / "cache"):
+                # and two of root's builds still do not meet
+                with self.assertRaises(frostline_setup.SetupError):
+                    with frostline_setup.cache_lock(self.store / "cache"):
+                        pass
+
+    def test_the_build_runs_no_views_gc_on_the_store(self) -> None:
+        # its blocking lock on the store's protected/dyld is a folder any account can open and hold
+        import frostline_config
+        import frostline_setup
+        import frostline_views
+
+        env = self.build()[1]
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(frostline_config, "resolve") as resolve,
+            mock.patch.object(frostline_views, "gc_for") as gc_for,
+        ):
+            self.assertIsNone(frostline_setup.gc_views_after_derive({"done": True}))
+        resolve.assert_not_called()
+        gc_for.assert_not_called()
+
+    def attach(self, report: list[dict[str, Any]] | None = None) -> list[str]:
+        """frostline_store.py attach with the mounts recorded: the leases setting when each ran."""
+        seen: list[str] = []
+
+        def run(argv: list[str], **_: object) -> mock.Mock:
+            seen.append(self.leases.read_text().strip())
+            return mock.Mock(returncode=0)
+
+        args = types.SimpleNamespace(
+            store=str(self.store), account=None, uid=4242, no_unit=True
+        )
+        with (
+            mock.patch.object(S, "resolve_uid", return_value=(4242, 4242)),
+            mock.patch.object(S, "ensure_own"),
+            mock.patch.object(S, "is_view", return_value=False),
+            mock.patch.object(S, "unmount", return_value=True),
+            mock.patch.object(S.subprocess, "run", run),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            S.attach(args)
+        if report is not None:
+            report.append(json.loads(out.getvalue()))
+        return seen
+
+    def test_no_view_is_mounted_while_leases_are_on(self) -> None:
+        seen = self.attach()
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {"0"})
+
+    def test_a_box_where_leases_stay_on_gets_no_view(self) -> None:
+        self.leases.chmod(0o444)  # as /proc/sys is in a container that cannot change it
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                self.attach()
+        self.assertIn("leases-enable", err.getvalue())
+        self.assertEqual(self.leases.read_text(), "1\n")
+
+    def test_check_names_leases_that_are_on(self) -> None:
+        args = types.SimpleNamespace(store=str(self.d / "empty"))
+        (self.d / "empty").mkdir()
+        for value, rc in (("1", 1), ("0", 0)):
+            self.leases.write_text(value + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(S.check(args), rc)
+            self.assertEqual(
+                any("leases" in p for p in json.loads(out.getvalue())["problems"]),
+                rc == 1,
+            )
+
+    def lease_line(self, path: Path, kind: str = "LEASE", pid: int = 4321) -> str:
+        dev = os.stat(path).st_dev
+        return (
+            f"7: {kind}  ACTIVE    READ {pid} {os.major(dev):02x}:{os.minor(dev):02x}:"
+            f"{os.stat(path).st_ino} 0 EOF\n"
+        )
+
+    def test_check_and_attach_name_a_lease_held_from_before_leases_went_off(
+        self,
+    ) -> None:
+        self.leases.write_text("0\n")
+        (self.store / "machine.json").write_text("{}")
+        os.chmod(self.store / "machine.json", 0o644)
+        other = (0xFE, 0x1)  # a lease on another file system is not the store's
+        self.locks.write_text(
+            "1: FLOCK  ADVISORY  WRITE 99 00:01:5 0 EOF\n"
+            f"2: LEASE  ACTIVE    READ 98 {other[0]:02x}:{other[1]:02x}:7 0 EOF\n"
+            + self.lease_line(self.store / "machine.json")
+            + "8: -> "
+            + self.lease_line(self.store / "machine.json", "DELEG", 4322)[3:]
+        )
+        with (
+            mock.patch.object(S, "OWNER", (os.getuid(), os.getgid())),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(S.check(types.SimpleNamespace(store=str(self.store))), 1)
+        problems = json.loads(out.getvalue())["problems"]
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("pid 4321 holds a lease", problems[0])
+        self.assertIn("pid 4322 holds a deleg", problems[1])
+        reports: list[dict[str, Any]] = []
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertTrue(self.attach(reports))  # said, and the view is still made
+        self.assertIn("pid 4321", err.getvalue())
+        self.assertEqual(len(reports[0]["leases_held"]), 2)
+        self.locks.write_text(self.locks.read_text().splitlines()[0] + "\n")
+        with (
+            mock.patch.object(S, "OWNER", (os.getuid(), os.getgid())),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(S.check(types.SimpleNamespace(store=str(self.store))), 0)
+
+    def test_check_fails_when_the_lock_list_cannot_be_read(self) -> None:
+        self.leases.write_text("0\n")
+        self.locks.unlink()
+        with (
+            mock.patch.object(S, "OWNER", (os.getuid(), os.getgid())),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(S.check(types.SimpleNamespace(store=str(self.store))), 1)
+        self.assertIn("could not be read", json.loads(out.getvalue())["problems"][0])
+
+
+class CheckReadable(unittest.TestCase):
+    """Every account's view shows each store file as its own, root's 0600 ones too: the store keeps nothing private, and `check`
+    names any store file closed to other accounts outside the kit's two pinned 0600 receipts."""
+
+    def setUp(self) -> None:
+        self.d = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.store = self.d / "store"
+        for rel in ("derived/coreglyphs", "derived/extra-fonts", "cache/runtimes"):
+            (self.store / rel).mkdir(parents=True)
+            os.chmod(self.store / rel, 0o700)  # the derive layouts' root_mode
+        for rel in sorted(S.PRIVATE_OK):
+            self.write(rel, 0o600)
+        self.write("cache/runtimes/seal.json", 0o644)
+        leases = self.d / "leases-enable"
+        leases.write_text("0\n")
+        (self.d / "locks").write_text("")
+        for patch in (
+            mock.patch.object(S, "LEASES", leases),
+            mock.patch.object(S, "LOCKS", self.d / "locks"),
+            mock.patch.object(S, "OWNER", (os.getuid(), os.getgid())),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write(self, rel: str, mode: int, root: Path | None = None) -> Path:
+        path = (root or self.store) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+        os.chmod(path, mode)
+        return path
+
+    def check(self) -> tuple[int, dict[str, Any]]:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = S.check(types.SimpleNamespace(store=str(self.store)))
+        return rc, json.loads(out.getvalue())
+
+    def test_the_pinned_receipts_and_world_readable_files_pass(self) -> None:
+        rc, report = self.check()
+        self.assertEqual((rc, report["problems"]), (0, []))
+
+    def test_a_private_store_file_is_named(self) -> None:
+        for mode in (0o600, 0o640, 0o400):
+            with self.subTest(mode=oct(mode)):
+                path = self.write("cache/runtimes/token", mode)
+                rc, report = self.check()
+                self.assertEqual(rc, 1)
+                self.assertEqual(len(report["problems"]), 1)
+                self.assertIn(str(path), report["problems"][0])
+                self.assertIn("closed to other accounts", report["problems"][0])
+                path.unlink()
+
+    def test_a_pinned_receipt_at_another_private_mode_is_named(self) -> None:
+        os.chmod(self.store / "derived/coreglyphs/receipt.json", 0o640)
+        rc, report = self.check()
+        self.assertEqual(rc, 1)
+        self.assertIn("coreglyphs/receipt.json", report["problems"][0])
+
+    def test_the_allowlist_name_elsewhere_is_named(self) -> None:
+        self.write("cache/derived/coreglyphs/receipt.json", 0o600)
+        self.assertEqual(self.check()[0], 1)
+
+    def test_a_published_folder_keeps_its_private_modes(self) -> None:
+        # <store>.a/<uid> is shown only to that account, whose own launches built it (views 0700)
+        self.write("4242/protected/views/k/record.json", 0o600, Path(f"{self.store}.a"))
+        self.assertEqual(self.check()[0], 0)
+
+    def test_the_walk_stops_at_the_problem_cap(self) -> None:
+        for n in range(S.PROBLEMS_MAX + 5):
+            self.write(f"cache/runtimes/private-{n}", 0o600)
+        rc, report = self.check()
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(report["problems"]), S.PROBLEMS_MAX)
+        self.assertTrue(report["stopped_early"])
+
+    def test_the_allowlist_is_exactly_the_kits_private_derive_files(self) -> None:
+        spec = TOOLS.parent / "derive-spec"
+        private = {
+            f"derived/{layout.parent.name}/{entry['p']}"
+            for layout in spec.glob("*/layout.json")
+            for entry in json.loads(layout.read_text())["entries"]
+            if entry.get("k") == "f" and not entry["m"] & 0o004
+        }
+        self.assertEqual(private, set(S.PRIVATE_OK))
 
 
 if __name__ == "__main__":

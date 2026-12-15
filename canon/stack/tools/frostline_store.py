@@ -19,8 +19,13 @@ folder, at the paths the seals and cache keys were made for.
              it every file shows as the account's own, with the mode it was built with: the runtime's checks of its layers
              (owned by the user, receipts 0600, views 0700) hold unchanged, while nothing can be written through it by anyone. One
              systemd unit per account (frostline-store@UID.service) makes it at boot, before the account's manager starts.
+             Because the account owns every file it sees there, it could take a lease on a store file (every other open of it
+             then waits for the lease-break time) and open any file in it to lock it: attach turns file leases off box-wide
+             (fs.leases-enable = 0) before it mounts a view, and every lock root takes around the store is outside the store and
+             outside the account's published folder (lock_dir, publish_lock).
   detach     the reverse (an account removed from the box).
-  check      what is in the store, and whether anything under it is writable by anyone but root.
+  check      what is in the store, and whether anything under it is writable by anyone but root, closed to other accounts (every
+             account reads it through its view; PRIVATE_OK are the only exceptions), or leased (leases on, or one still held).
   prune      remove the published shared caches that no installed kit admitted and no running device uses, and the published views
              no installed kit can use (install.sh, around an update; `frostline gc` asks the namespace service for the
              caller's own).
@@ -59,6 +64,17 @@ STATE_TARGET = "/var/lib/frostline"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYED = ("protected/views", "protected/dyld")
 BUILD_UMASK = 0o002  # the builders were written for the service user's umask: they record the modes they intend (setup, derive)
+LEASES = Path("/proc/sys/fs/leases-enable")
+LOCKS = Path("/proc/locks")
+SETUP_LOCK = "setup.lock"
+# Store files closed to other accounts (no o+r). Every account's view shows each store file as its own, so it reads these all the
+# same: the store holds nothing private, and `check` refuses any other such file. These two are the only ones: the kit's derive
+# layouts pin them 0600 with their sha256 (derive-spec/{coreglyphs,extra-fonts}/layout.json) and the runtime refuses the CoreGlyphs
+# one at any other mode (resource_view.verify_glyph). They list the sha256 of Apple font files every account's runtime already has.
+PRIVATE_OK = frozenset(
+    {"derived/coreglyphs/receipt.json", "derived/extra-fonts/receipt.json"}
+)
+PROBLEMS_MAX = 20
 
 
 def die(msg: str, code: int = 2) -> NoReturn:
@@ -105,19 +121,50 @@ def ensure_store(store: Path) -> None:
             os.unlink(tmp)
 
 
+def lock_dir(store: Path) -> Path:
+    """Root's folder for the locks it takes around the store (`<store>.locks`, 0700). Never in the store: an account's view shows
+    every store file and folder as its own, so it could open and hold any lock file there, and root's build would fail or wait on it."""
+    d = Path(f"{store}.locks")
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(d, 0o700)
+    if not stat.S_ISDIR(os.lstat(d).st_mode):
+        die(f"{d} is not a folder")
+    os.chmod(d, 0o700)
+    os.chown(d, 0, 0)
+    return d
+
+
+def publish_lock(store: Path) -> Path:
+    """The lock publish and prune take: in `<store>.a`, beside the accounts' folders, never inside one (its view shows it as the
+    account's own)."""
+    return Path(f"{store}.a/.lock")
+
+
+def build_env(store: Path, kit: Path) -> dict[str, str]:
+    """The setup's environment. Its cache lock is in lock_dir, not in the store's cache, and it runs no views gc after a derive:
+    the store holds no views or dyld caches of its own (publish moves them to <store>.a, prune removes them there), and the gc's
+    lock on the store's protected/dyld is a folder any account can open and hold."""
+    return dict(
+        os.environ,
+        FROSTLINE_HOME=str(kit),
+        FROSTLINE_STATE=STATE_TARGET,
+        FROSTLINE_OUTPUT="human",
+        FROSTLINE_SETUP_LOCK=str(lock_dir(store) / SETUP_LOCK),
+        FROSTLINE_VIEW_GC="off",
+    )
+
+
 def build(args: argparse.Namespace) -> int:
     """frostline setup as root, in place. The mount namespace is root's own (no user namespace): STATE is the store, at the path
     every account sees it at, so keys that contain the state path are the same for all of them."""
     require_root()
     store = store_dir(args.store)
     ensure_store(store)
+    # setup's lock in the store's cache, before it moved to lock_dir
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(store / "cache/.lock")
     kit = kit_dir()
-    env = dict(
-        os.environ,
-        FROSTLINE_HOME=str(kit),
-        FROSTLINE_STATE=STATE_TARGET,
-        FROSTLINE_OUTPUT="human",
-    )
+    env = build_env(store, kit)
     base = [
         "/usr/bin/python3",
         "-B",
@@ -268,7 +315,7 @@ def list_names(fd: int, room: int) -> list[str]:
         return [e.name for e in itertools.islice(entries, room + 1)]
 
 
-LOCK_WAIT_S = 300  # for the shared cache's own lock: admissions, publications, relocations and builds hold it
+LOCK_WAIT_S = 300  # prune's wait for the store's publish lock (a publish holds it while its keys move)
 
 
 @dataclasses.dataclass
@@ -493,6 +540,24 @@ def try_lock(name: str, dir_fd: int, flags: int) -> int | None:
     except BlockingIOError:
         os.close(fd)
         return None
+    return fd
+
+
+def account_lock(pfd: int, name: str, account: int) -> int:
+    """The account's folder `name` below pfd, flock'd LOCK_EX without waiting: its descriptor (closing it ends the lock); -1 when
+    someone holds it; -2 when there is no such folder of the account's own."""
+    try:
+        fd = os.open(name, DIRFLAGS, dir_fd=pfd)
+    except OSError:
+        return -2
+    if os.fstat(fd).st_uid != account:
+        os.close(fd)
+        return -2
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return -1
     return fd
 
 
@@ -783,7 +848,20 @@ def publish(args: argparse.Namespace) -> int:
         sfd = open_chain(state, uid)
     except Unsafe as error:
         die(str(error))
-    lock = os.open(f"{store}.a/.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        account = os.fstat(sfd).st_uid
+        pfd = os.open("protected", DIRFLAGS, dir_fd=sfd)
+    except OSError as error:
+        die(f"{state}/protected: {error.strerror}")
+    # the account's shared-cache folder lock (no publication or removal of a generation while its keys move), tried once before
+    # the store's lock and never waited on: the account decides how long it holds its own, and every other account's publish and
+    # prune wait on the store's lock
+    dyld = account_lock(pfd, "dyld", account)
+    if dyld == -1:
+        kept["protected/dyld"] = (
+            "the account's shared-cache folder is locked (a build, admission or publication of its own): kept for a later publish"
+        )
+    lock = os.open(publish_lock(store), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)  # two publishes must not meet
     import frostline_nsd
 
@@ -791,33 +869,29 @@ def publish(args: argparse.Namespace) -> int:
     stagefd = os.open(f"{store}.a/.stage", DIRFLAGS)
     for leftover in os.listdir(stagefd):
         remove_tree(stagefd, leftover)
-    try:
-        account = os.fstat(sfd).st_uid
-        pfd = os.open("protected", DIRFLAGS, dir_fd=sfd)
-    except OSError as error:
-        die(f"{state}/protected: {error.strerror}")
     folders: list[int] = []
     leases: list[int] = []
     keys: dict[str, Candidate] = {}
     trees = {}
     for rel in KEYED:
         kind = rel.split("/")[1]
+        if kind == "dyld" and dyld < 0:
+            continue  # none of the account's own, or locked (kept)
         try:
-            kfd = os.open(kind, DIRFLAGS, dir_fd=pfd)
             dfd = open_chain(own_dir(store, uid) / rel, 0)
         except (OSError, Unsafe):
             continue
-        folders += [kfd, dfd]
+        folders.append(dfd)
+        if kind == "dyld":
+            kfd, dyld = dyld, -2  # closed with the folders, which ends the lock
+        else:
+            try:
+                kfd = os.open(kind, DIRFLAGS, dir_fd=pfd)
+            except OSError:
+                continue
+        folders.append(kfd)
         if os.fstat(kfd).st_uid != account:
             continue
-        if kind == "dyld":
-            try:  # the cache's own namespace lock: no publication or removal of a generation while these keys move
-                lock_bounded(kfd, LOCK_WAIT_S, "the account's shared-cache folder")
-            except (
-                Unsafe
-            ) as error:  # these stay for a later install; the install goes on
-                kept[rel] = str(error)
-                continue
         for name in sorted(os.listdir(kfd)):
             key = f"{rel}/{name}"
             try:
@@ -948,6 +1022,8 @@ def publish(args: argparse.Namespace) -> int:
                 refused[key] = f"{type(error).__name__}: {error}"
         if key in refused and not remove_tree(stagefd, item.stage):
             refused[key] += " (left in the staging folder)"
+    if dyld >= 0:
+        folders.append(dyld)
     for fd in [*leases, *folders, pfd, sfd, stagefd, lock]:
         os.close(fd)
     if background is not None:
@@ -1506,7 +1582,9 @@ def prune_published(
     accounts: list[dict[str, object]] = []
     if top.is_dir():
         layout = kit_layout(prefix, kits)
-        lock = os.open(top / ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        lock = os.open(
+            publish_lock(store), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600
+        )
         try:
             lock_bounded(lock, LOCK_WAIT_S, "the store")  # never beside a publish
             (top / ".stage").mkdir(mode=0o700, exist_ok=True)
@@ -1699,6 +1777,62 @@ def resolve_uid(args: argparse.Namespace) -> tuple[int, int]:
     return pw.pw_uid, pw.pw_gid
 
 
+def leases_on() -> bool:
+    try:
+        return LEASES.read_text().strip() != "0"
+    except OSError:
+        return True
+
+
+def leases_off() -> None:
+    """File leases off, box-wide. Through its view an account owns every store file, and the owner of a file may lease it: every
+    other open of that file (another account's launch, root's build) then waits for the lease-break time, again and again. No view
+    is mounted while they are on."""
+    if leases_on():
+        with contextlib.suppress(OSError):
+            LEASES.write_text("0\n")
+    if leases_on():
+        die(
+            f"{LEASES} is not 0 and could not be set: an account could lease the store's files through its view, so none is made"
+        )
+
+
+def store_devices(store: Path) -> set[tuple[int, int]]:
+    """(major, minor) of the file systems the store and the published folders are on."""
+    out = set()
+    for root in (store, Path(f"{store}.a")):
+        with contextlib.suppress(OSError):
+            dev = os.stat(root).st_dev
+            out.add((os.major(dev), os.minor(dev)))
+    return out
+
+
+def held_leases(devices: set[tuple[int, int]], locks: Path | None = None) -> list[str]:
+    """The leases (and NFS delegations) the kernel holds on files of these file systems, from /proc/locks. Turning leases off
+    refuses new ones only: one taken before (a box updated from a release that had views, or a holder that started before the
+    first attach of this boot) stays until it is broken or its holder ends. OSError when the list cannot be read."""
+    out = []
+    for line in (locks or LOCKS).read_text().splitlines():
+        parts = [p for p in line.split() if p != "->"]
+        if len(parts) < 6 or parts[1] not in ("LEASE", "DELEG"):
+            continue
+        where = next(
+            (
+                p.split(":")
+                for p in parts[2:]
+                if re.fullmatch(r"[0-9a-f]+:[0-9a-f]+:[0-9]+", p)
+            ),
+            None,
+        )
+        if where is None or (int(where[0], 16), int(where[1], 16)) not in devices:
+            continue
+        pid = parts[parts.index(":".join(where)) - 1]
+        out.append(
+            f"pid {pid} holds a {parts[1].lower()} ({parts[2].lower()}) on inode {where[2]} of the store's file system"
+        )
+    return out
+
+
 def attach(args: argparse.Namespace) -> int:
     require_root()
     uid, gid = resolve_uid(args)
@@ -1707,6 +1841,16 @@ def attach(args: argparse.Namespace) -> int:
     store = store_dir(args.store)
     ensure_store(store)
     ensure_own(store, uid)
+    leases_off()
+    try:
+        held = held_leases(store_devices(store))
+    except OSError as error:
+        held = [f"{LOCKS} could not be read: {error.strerror}"]
+    for line in held:  # said, not refused: a lease left from before costs one wait per lease, never a view
+        print(
+            f"frostline_store: {line}: it stays until broken or its holder ends (end that process, or reboot)",
+            file=sys.stderr,
+        )
     views = []
     for own in (False, True):
         source = own_dir(store, uid) if own else store
@@ -1740,7 +1884,7 @@ def attach(args: argparse.Namespace) -> int:
         write_unit(uid)
     if args.no_unit is False:  # the installer's call, not the boot unit's
         refresh_namespace(uid)
-    print(json.dumps({"ok": True, "views": views}))
+    print(json.dumps({"ok": True, "views": views, "leases_held": held}))
     return 0
 
 
@@ -1760,22 +1904,74 @@ def detach(args: argparse.Namespace) -> int:
 
 
 def check(args: argparse.Namespace) -> int:
+    """What is in the store and what is wrong with it: a file not root's, one anybody can write, a store file closed to other
+    accounts (outside PRIVATE_OK), another file system mounted inside, leases on or still held. The walk stays on each root's file
+    system and stops at PROBLEMS_MAX problems."""
     store = store_dir(args.store)
     bad = []
+    if leases_on():
+        bad.append(
+            f"{LEASES} is not 0: an account can lease the store's files through its view (attach turns leases off)"
+        )
+    try:
+        bad += [
+            f"{line}: taken before leases were turned off, it stays until broken or its holder ends (end that process, or reboot)"
+            for line in held_leases(store_devices(store))
+        ]
+    except OSError as error:
+        bad.append(f"{LOCKS} could not be read: {error.strerror}")
     count = 0
     for root in (store, Path(f"{store}.a")):
+        try:
+            device = os.lstat(root).st_dev
+        except OSError:
+            continue
+        # every account's view shows the store; <store>.a/<uid> only to that account, whose own launches built it
+        shared = root == store
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            for name in dirnames + filenames:
+            if len(bad) >= PROBLEMS_MAX:
+                break
+            for name in [*dirnames, *filenames]:
                 p = os.path.join(dirpath, name)
-                st = os.lstat(p)
+                try:
+                    st = os.lstat(p)
+                except FileNotFoundError:
+                    continue
                 count += 1
-                if st.st_uid != 0 and not stat.S_ISLNK(st.st_mode):
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                if st.st_dev != device:
+                    bad.append(f"{p}: another file system mounted in the store")
+                    with contextlib.suppress(ValueError):
+                        dirnames.remove(name)
+                elif st.st_uid != OWNER[0]:
                     bad.append(f"{p}: owner {st.st_uid}")
-                elif st.st_mode & 0o002 and not stat.S_ISLNK(st.st_mode):
+                elif st.st_mode & 0o002:
                     bad.append(f"{p}: writable by everyone")
-                if len(bad) >= 20:
+                elif (
+                    shared
+                    and stat.S_ISREG(st.st_mode)
+                    and not st.st_mode & 0o004
+                    and not (
+                        os.path.relpath(p, root) in PRIVATE_OK
+                        and stat.S_IMODE(st.st_mode) == 0o600
+                    )
+                ):
+                    bad.append(
+                        f"{p}: closed to other accounts (mode {stat.S_IMODE(st.st_mode):o}), but every account reads it through its view"
+                    )
+                if len(bad) >= PROBLEMS_MAX:
                     break
-    print(json.dumps({"store": str(store), "entries": count, "problems": bad[:20]}))
+    print(
+        json.dumps(
+            {
+                "store": str(store),
+                "entries": count,
+                "problems": bad[:PROBLEMS_MAX],
+                "stopped_early": len(bad) >= PROBLEMS_MAX,
+            }
+        )
+    )
     return 1 if bad else 0
 
 

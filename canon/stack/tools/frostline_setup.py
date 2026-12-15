@@ -961,15 +961,14 @@ def cache_safe(cache: Path) -> None:
 def cache_lock(cache):
     cache.mkdir(parents=True, exist_ok=True)
     cache_safe(cache)
-    f = os.fdopen(os.open(cache / '.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'w')
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise SetupError('another frostline setup holds %s/.lock' % cache)
-    try:
+    path = os.environ.get('FROSTLINE_SETUP_LOCK') or str(cache / '.lock')  # root's store build: not in the store (lock_dir)
+    f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'w')
+    with f:  # closed when setup ends, and when another holds the lock
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError('another frostline setup holds %s' % path) from None
         yield
-    finally:
-        f.close()
 
 
 def need(path, nbytes, min_free, what):
