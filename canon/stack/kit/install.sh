@@ -30,7 +30,6 @@
 #   --single-owner    one person (or one CI job) owns every device on this box: start the kernel's page merging (ksmd) at
 #                     boot and let devices join it (about twice as many idle devices fit in the same memory).
 #                     --no-single-owner turns it off again. The choice is kept on upgrade.
-#   --no-low-ports    with the kit's device-namespace launcher: do not let accounts bind ports 80 and up (net.ipv4.ip_unprivileged_port_start)
 #   --team            this box is a team box: several accounts, each with its own core, share it. Makes /etc/frostline/team.json with the
 #                     installing account as its first administrator (more members: `sudo frostline team add NAME`). --box-slots N sets the
 #                     number of devices the whole box may run at once (default 24). On a box that is already a team box this changes nothing.
@@ -66,7 +65,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -86,7 +85,6 @@ while [ $# -gt 0 ]; do
     --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
     --no-single-owner) SINGLE_OWNER=0 ;;
     --no-warm) ;;   # accepted for the canary's bootstrap install: there is no team update that waits for a shared cache
-    --no-low-ports) LOWPORTS=0 ;;   # the account's device namespace: do not let accounts bind ports 80 and up (userns-setup.sh)
     --team) TEAM=1 ;;
     --box-slots) BOX_SLOTS="$2"; shift ;;
     --no-code-mode) CODE_MODE=0 ;;   # Code Mode is on by default; this writes the admin's `off`
@@ -2579,7 +2577,7 @@ fi
 if [ "$PHASE" = apply ]; then
   [ -f "$PREFIX/install/userns-setup.sh" ] && [ -f "$PREFIX/stack/tools/frostline_launch.py" ] \
     || { bad "kit" "this kit has no device namespace launcher: install a current kit"; exit 1; }
-  doit "The account's device namespace" bash "$PREFIX/install/userns-setup.sh" --account "$ACCOUNT" --kits "$KITS" --kit "$(readlink -f -- "$PREFIX")" $([ "$LOWPORTS" = 1 ] || echo --no-low-ports)
+  doit "The account's device namespace" bash "$PREFIX/install/userns-setup.sh" --account "$ACCOUNT" --kits "$KITS" --kit "$(readlink -f -- "$PREFIX")"
   # the outgoing kit's workers outlive that restart (KillMode=process): they only lower ceilings from here on (frostline_nsd.orphaned)
   if from=$(fair_shares_from "$(readlink -f -- "$PREFIX")" "$(readlink -f -- "$KITS/prev" 2>/dev/null)"); then
     /usr/bin/python3 -IB "$from/stack/tools/frostline_nsd.py" fair-shares \

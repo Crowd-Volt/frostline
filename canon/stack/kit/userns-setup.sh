@@ -8,17 +8,17 @@
 #      kernel.apparmor_restrict_unprivileged_userns change: the host keeps whatever it restricts. (Round 1 of this lane used a
 #      profile and a sysctl fallback; this script removes both when it finds them.)
 #   2. the mount points the namespace binds the account's state and settings over (/var/lib/frostline, /etc/frostline)
-#   3. privileged ports: a device's forwards listen on 127.100.x.y:PORT, often 80 and 443; the kernel lets an account bind below 1024
-#      only with this sysctl: net.ipv4.ip_unprivileged_port_start=80 (/etc/sysctl.d/62-frostline-ports.conf; --no-low-ports skips it;
-#      ports 1-79 stay root's: ssh, dns, mail). It is box-wide: any account may then bind 80-1023. Reversible by deleting the file.
+#   3. privileged ports: none. A device's forward gets its listener from the namespace service (frostline_fwlease: root binds
+#      ADDR:HIGH and a DNAT maps the device's PORT to it), so no account binds below 1024. An older kit let every account bind 80-1023
+#      box-wide (/etc/sysctl.d/62-frostline-ports.conf): close_low_ports removes that file and puts the kernel's 1024 back.
 #   4. resource usage stays the account's own (#2124): systemd keeps no counters for an account's slice, user manager or login
 #      sessions, and the system bus answers no process list to an account other than root (see private_usage below).
-# Usage: userns-setup.sh --account NAME --kits DIR --kit DIR [--no-low-ports] [--check]
+# Usage: userns-setup.sh --account NAME --kits DIR --kit DIR [--check]
 set -euo pipefail
-ACCOUNT=""; KITS=""; KIT=""; LOWPORTS=1; CHECK=0
+ACCOUNT=""; KITS=""; KIT=""; CHECK=0
 while [ $# -gt 0 ]; do case "$1" in
   --account) ACCOUNT=$2; shift ;; --kits) KITS=$2; shift ;; --kit) KIT=$2; shift ;;
-  --no-low-ports) LOWPORTS=0 ;; --check) CHECK=1 ;;
+  --check) CHECK=1 ;;
   *) echo "userns-setup.sh: unknown option $1" >&2; exit 2 ;; esac; shift; done
 [ -n "$ACCOUNT" ] && [ -n "$KITS" ] && [ -n "$KIT" ] || { echo "userns-setup.sh: --account, --kits and --kit are required" >&2; exit 2; }
 say() { printf '%s\n' "$*"; }
@@ -123,14 +123,14 @@ if ! selftest; then
 fi
 say "namespace service: $ACCOUNT can have its own device namespace"
 
-# 3. privileged ports
-if [ "$LOWPORTS" = 1 ]; then
-  cur=$(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null || echo 1024)
-  if [ "$cur" -gt 80 ]; then
-    printf '# Frostline (userns-setup.sh): device forwards listen on 127.100.x.y:PORT, often 80 and 443. Delete this file and run:\n# sysctl -w net.ipv4.ip_unprivileged_port_start=1024   to undo.\nnet.ipv4.ip_unprivileged_port_start = 80\n' > /etc/sysctl.d/62-frostline-ports.conf
-    sysctl -q -w net.ipv4.ip_unprivileged_port_start=80
-    say "ports: an account may bind ports 80 and up (net.ipv4.ip_unprivileged_port_start=80)"
-  else
-    say "ports: unprivileged ports already start at $cur"
+# 3. privileged ports: an older kit's box-wide 80 goes (the value is put back only when it is still the one that file set)
+PORTS_CONF=/etc/sysctl.d/62-frostline-ports.conf
+close_low_ports() {
+  [ -e "$PORTS_CONF" ] || [ -L "$PORTS_CONF" ] || return 0
+  rm -f -- "$PORTS_CONF"
+  if [ "$(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null)" = 80 ]; then
+    sysctl -q -w net.ipv4.ip_unprivileged_port_start=1024
   fi
-fi
+  say "ports: below 1024 are root's again (removed $PORTS_CONF)"
+}
+close_low_ports
