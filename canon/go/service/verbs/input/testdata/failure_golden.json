@@ -578,5 +578,37 @@
   },
   "exit": 10,
   "started": true
+ },
+ {
+  "name": "type/verify-body/json",
+  "stdout": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "echo: field unavailable; input not replayed",
+  "wire_effect": "applied",
+  "row": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}",
+  "wire_data": {
+   "error": "verify",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 10,
+  "started": true
+ },
+ {
+  "name": "type/verify-body/human",
+  "stdout": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "echo: field unavailable; input not replayed",
+  "wire_effect": "applied",
+  "row": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}",
+  "wire_data": {
+   "error": "verify",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 10,
+  "started": true
  }
 ]

@@ -352,16 +352,50 @@ func FailureLines(m status.Marks, message, why, next string) []string {
 	return append(lines, "  Next:  "+next)
 }
 
-// Printed is the object the CLI prints for the failure: its own body, else the standard object of the verb cmd.
+// Printed is the object the CLI prints for the failure: its own body, else the standard object of the verb cmd. A body that
+// says no message of its own carries the failure's: every failed answer says why (canary b29b0da07, `type --via hid`: a
+// verify answer printed its check and no message).
 func (f *Failure) Printed(cmd string) json.RawMessage {
 	if f.Body != nil {
-		return f.Body
+		return withMessage(f.Body, f.Message)
 	}
 	body, err := json.Marshal(f.Object(cmd))
 	if err != nil {
 		return nil
 	}
 	return body
+}
+
+// withMessage is the object BODY with "message": MESSAGE when its own message is missing or blank. A body that is no object, or
+// a blank MESSAGE, stays as it is. A missing message goes last, so the body keeps its order.
+func withMessage(body json.RawMessage, message string) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if strings.TrimSpace(message) == "" || json.Unmarshal(body, &obj) != nil || obj == nil {
+		return body
+	}
+	var said string
+	raw, has := obj["message"]
+	if has && json.Unmarshal(raw, &said) == nil && strings.TrimSpace(said) != "" {
+		return body
+	}
+	text, err := json.Marshal(message)
+	if err != nil {
+		return body
+	}
+	if has {
+		obj["message"] = text
+		out, err := json.Marshal(obj)
+		if err != nil {
+			return body
+		}
+		return out
+	}
+	open := strings.TrimRight(string(body), " \t\r\n")
+	open = strings.TrimSuffix(open, "}")
+	if len(obj) != 0 {
+		open += ","
+	}
+	return json.RawMessage(open + `"message":` + string(text) + "}")
 }
 
 // Reply answers the call with the failure: the CLI's one JSON object on stdout (the human lines on stderr), then the reply that

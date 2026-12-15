@@ -60,6 +60,19 @@ func TestEveryInputRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		c.Verb, c.RequestID = "type", "r1"
 		return (&typeFailure{kind: "verify", class: service.ClassVerify, message: "the field does not hold the text", applied: true}).outcome(c, start)
 	})
+	g.Both("type/verify-body", func(c *service.Request) service.Reply {
+		// a check that failed after keys were sent answers with the whole reply: its message is the check (canary b29b0da07,
+		// `type --via hid` printed a verify answer with no message)
+		c.Verb, c.RequestID = "type", "r1"
+		body := newFields()
+		body.set("text", "hello")
+		body.set("via", "hid")
+		body.set("ok", false)
+		body.set("error", "verify")
+		body.set("check", "echo: field unavailable; input not replayed")
+		return (&typeFailure{body: body, kind: "verify", class: service.ClassVerify, message: "echo: field unavailable; input not replayed",
+			applied: true}).outcome(c, start)
+	})
 	g.Check("failure_golden.json")
 }
 
